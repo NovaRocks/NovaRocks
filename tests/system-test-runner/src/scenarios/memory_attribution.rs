@@ -102,6 +102,8 @@ impl Scenario for ObservationFamilies {
             "backend observation must come from three independent processes"
         );
         let baseline = query_lifecycle::resource_snapshot(context)?;
+        let funding_baseline = retained_funding_records(context)?;
+        let work_baseline = work_records(context)?;
         let mut session =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         for (ordinal, (sql, expected)) in [
@@ -151,12 +153,31 @@ impl Scenario for ObservationFamilies {
             combine(primary, cleanup)?;
         }
         query_lifecycle::await_resource_convergence(context, &baseline)?;
+        let funding_after_query = loop {
+            let current = retained_funding_records(context)?;
+            if current
+                .iter()
+                .zip(&funding_baseline)
+                .all(|(now, before)| now <= before)
+            {
+                break current;
+            }
+            let remaining = context.remaining(&format!(
+                "reclaim stopped funding records {current:?} to the idle baseline {funding_baseline:?}"
+            ))?;
+            thread::sleep(remaining.min(Duration::from_millis(50)));
+        };
         let mut actor = CancellationQuery::start(session, context.deadline())?;
-        let activity = (|| -> Result<QueryExecutionResourceSnapshot> {
+        let activity = (|| -> Result<(QueryExecutionResourceSnapshot, Vec<WorkRecords>)> {
             loop {
                 let snapshot = query_lifecycle::resource_snapshot(context)?;
-                if snapshot != baseline && !actor.is_finished() {
-                    return Ok(snapshot);
+                let work = work_records(context)?;
+                let original_work_is_active = work
+                    .iter()
+                    .zip(&work_baseline)
+                    .any(|(now, before)| now.active > before.active);
+                if snapshot != baseline && original_work_is_active && !actor.is_finished() {
+                    return Ok((snapshot, work));
                 }
                 ensure!(
                     !actor.is_finished(),
@@ -216,13 +237,26 @@ impl Scenario for ObservationFamilies {
         let result = combine(activity, cleanup);
         // Resource convergence remains an independent original Native oracle.
         let convergence = query_lifecycle::await_resource_convergence(context, &baseline);
-        let during = combine(result, convergence)?;
+        let (during, work_during) = combine(result, convergence)?;
         let after = query_lifecycle::resource_snapshot(context)?;
         let regexp = cancel_during_regexp(
             context,
             &self.intent.take(OBSERVATION_QUERIES.len())?,
             &baseline,
         )?;
+        let work_after =
+            loop {
+                let sample = work_records(context)?;
+                if sample.iter().zip(&work_baseline).all(|(now, before)| {
+                    now.active <= before.active && now.residual <= before.residual
+                }) {
+                    break sample;
+                }
+                let remaining = context.remaining(&format!(
+                "release original Work sources {sample:?} to the idle baseline {work_baseline:?}"
+            ))?;
+                thread::sleep(remaining.min(Duration::from_millis(50)));
+            };
         let transport_bytes = (0..context.handle().be_count())
             .map(|backend| {
                 let sample = context.handle().backend_metrics_text(backend)?;
@@ -250,7 +284,7 @@ impl Scenario for ObservationFamilies {
         fs::write(
             context.scenario_root().join("memory-attribution.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
-                "schema_version": 5,
+                "schema_version": 6,
                 "backend_process_ids": ids.backends,
                 "functional_native_observation": true,
                 "active_cancellation_observed": true,
@@ -258,12 +292,50 @@ impl Scenario for ObservationFamilies {
                 "during_query": resource_record(&during),
                 "after_cancel": resource_record(&after),
                 "regexp_cancellation": regexp,
+                "retained_funding_records_before_queries": funding_baseline,
+                "retained_funding_records_after_queries": funding_after_query,
+                "work_sources_before_queries": work_baseline,
+                "work_sources_during_cancellation": work_during,
+                "work_sources_after_exit": work_after,
                 "native_transport_tagged_bytes_after_exit": transport_bytes,
             }))?,
         )?;
         context.action("verified distributed rows, original Native boundary evidence and active Trino cancellation with actual reader exit and resource convergence on independent backends");
         Ok(())
     }
+}
+
+#[derive(Debug, serde::Serialize)]
+struct WorkRecords {
+    active: u64,
+    residual: u64,
+}
+
+fn work_records(context: &mut ScenarioContext) -> Result<Vec<WorkRecords>> {
+    (0..context.handle().be_count())
+        .map(|backend| {
+            let sample = context.handle().backend_metrics_text(backend)?;
+            let count = |label: &str| -> Result<u64> {
+                let prefix = format!("novarocks_backend_memory_work_records{{state=\"{label}\"}} ");
+                sample
+                    .lines()
+                    .find_map(|line| line.strip_prefix(&prefix))
+                    .with_context(|| format!("BE[{backend}] missing Work source count {label}"))?
+                    .parse()
+                    .with_context(|| format!("BE[{backend}] invalid Work source count {label}"))
+            };
+            Ok(WorkRecords {
+                active: count("active")?,
+                residual: count("residual")?,
+            })
+        })
+        .collect()
+}
+
+fn retained_funding_records(context: &mut ScenarioContext) -> Result<Vec<f64>> {
+    (0..context.handle().be_count())
+        .map(|index| context.handle().backend_retained_funding_records(index))
+        .collect()
 }
 
 fn cancel_during_regexp(

@@ -266,6 +266,21 @@ impl PureFunctionMetadataOwner for WindowOffsetOwner {
     fn implementation_declarations(&self) -> &[PureImplementationDeclaration] {
         &self.implementations
     }
+    fn admit_partially_known_profile_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        _lifecycle: crate::PureCallLifecycle,
+        is_unresolved: &dyn Fn(usize) -> bool,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        // The offset type does not affect the common value/default profile.
+        if logical_argument_count == 3 && !is_unresolved(0) && !is_unresolved(2) {
+            self.admit_selected_profile_observed(selected, logical_argument_count, control)?;
+        }
+        Ok(())
+    }
+
     fn admit_selected_profile_observed(
         &self,
         selected: &FunctionBindingSelection,
@@ -310,6 +325,8 @@ impl PureFunctionMetadataOwner for WindowOffsetOwner {
 }
 
 impl FunctionEffectOwner for WindowOffsetOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -347,6 +364,8 @@ impl FunctionEffectOwner for WindowOffsetOwner {
 }
 
 impl PureWindowImplementation for WindowOffsetOwner {
+    crate::register_checked_pure_preparation!(window, "window-offset-profile-v1");
+
     fn prepare_window(
         &self,
         input: CallEffectInput<'_>,

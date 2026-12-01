@@ -388,7 +388,7 @@ impl<'a> TextTyping<'a> {
                 }
                 let index = self.lower(&subscript.index, work, next)?;
                 self.type_call(
-                    NodeShape::Operator(OperatorFunction::ArraySubscript),
+                    NodeShape::ArrayOrVariantSubscript,
                     vec![base, index],
                     span,
                     work,

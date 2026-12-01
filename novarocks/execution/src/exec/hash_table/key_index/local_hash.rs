@@ -102,6 +102,10 @@ impl ByteHashKernel for Xxh3Kernel {
         state.digest()
     }
 }
+pub(super) const EXCLUDED: u8 = 0;
+pub(super) const MATCHABLE: u8 = 1;
+pub(super) const INDEPENDENT: u8 = 2;
+
 /// Selection-occurrence aligned hashes and match participation. NULL and a
 /// failed/incomplete operation cannot be inferred from an unwritten hash slot.
 pub(crate) struct LocalHashBatch {
@@ -133,9 +137,12 @@ impl LocalHashBatch {
             .ok_or_else(|| invariant(ValueViolation::Bounds))
     }
     pub(crate) fn participates(&self, occurrence: usize) -> ExecutionResult<bool> {
+        self.matchability(occurrence).map(|value| value != EXCLUDED)
+    }
+    pub(super) fn matchability(&self, occurrence: usize) -> ExecutionResult<u8> {
         self.validity
             .get(occurrence)
-            .map(|&v| v != 0)
+            .copied()
             .ok_or_else(|| invariant(ValueViolation::Bounds))
     }
     pub(crate) fn validate(
@@ -171,7 +178,7 @@ pub(crate) fn hash_batch(
     for i in 0..rows.len() {
         checkpoint_at(i, checkpoint)?;
         combined.push(initial);
-        valid.push(1u8);
+        valid.push(MATCHABLE);
     }
     let mut component = vector(owner, rows.len())?;
     for i in 0..rows.len() {
@@ -180,7 +187,31 @@ pub(crate) fn hash_batch(
     }
     for column in 0..prepared.spec.types().len() {
         checkpoint()?;
-        if let Some(bytes) = prepared.bytes(column)? {
+        if prepared.spec.uses_variant(column) {
+            let array = &prepared.input.arrays()[column];
+            super::variant::hashes(
+                prepared,
+                column,
+                rows,
+                policy.seed(),
+                |ordinal, facts| {
+                    component[ordinal] = facts.hash;
+                    if array.is_null(rows[ordinal])
+                        && prepared.spec.nulls()[column] == NullPolicy::Unmatchable
+                    {
+                        valid[ordinal] = EXCLUDED;
+                    } else if !facts.matchable && valid[ordinal] != EXCLUDED {
+                        valid[ordinal] = if prepared.spec.independent_variant_groups() {
+                            INDEPENDENT
+                        } else {
+                            EXCLUDED
+                        };
+                    }
+                    Ok(())
+                },
+                checkpoint,
+            )?;
+        } else if let Some(bytes) = prepared.bytes(column)? {
             hash_into(
                 &bytes,
                 &Xxh3Kernel,
@@ -219,7 +250,7 @@ pub(crate) fn hash_batch(
         } else {
             match prepared.spec.equalities()[column] {
                 KeyEquality::IeeeFloat => return Err(invariant(ValueViolation::Carrier)),
-                KeyEquality::SqlGrouping(_) => complex_hashes::<false>(
+                KeyEquality::SqlGrouping(_) | KeyEquality::Variant(_) => complex_hashes::<false>(
                     prepared,
                     column,
                     policy.seed(),
@@ -411,7 +442,9 @@ fn fixed_hashes(
         DataType::UInt32 => primitive!(UInt32Array, |v: u32| v),
         DataType::UInt64 => primitive!(UInt64Array, |v: u64| v),
         DataType::Float32 => match prepared.spec.equalities()[column] {
-            KeyEquality::SqlGrouping(_) => primitive!(Float32Array, canonical_f32_bits),
+            KeyEquality::SqlGrouping(_) | KeyEquality::Variant(_) => {
+                primitive!(Float32Array, canonical_f32_bits)
+            }
             KeyEquality::IeeeFloat => {
                 primitive!(Float32Array, canonical_f32_bits, |value: f32| !value
                     .is_nan())
@@ -419,7 +452,9 @@ fn fixed_hashes(
             KeyEquality::ResultContent => primitive!(Float32Array, content_f32_bits),
         },
         DataType::Float64 => match prepared.spec.equalities()[column] {
-            KeyEquality::SqlGrouping(_) => primitive!(Float64Array, canonical_f64_bits),
+            KeyEquality::SqlGrouping(_) | KeyEquality::Variant(_) => {
+                primitive!(Float64Array, canonical_f64_bits)
+            }
             KeyEquality::IeeeFloat => {
                 primitive!(Float64Array, canonical_f64_bits, |value: f64| !value
                     .is_nan())

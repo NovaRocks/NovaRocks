@@ -112,11 +112,34 @@ SELECT g, approx_distinct(x, IF(keep_row, DOUBLE '0.023', DOUBLE '-1'))
 FROM ${case_db}.filter_two_phase GROUP BY g;
 
 -- query 12
+-- @skip_result_check=true
+-- @result_contains=HASH AGGREGATE (LOCAL)
+-- @result_contains=HASH AGGREGATE (GLOBAL)
+-- @result_contains=act={rows=
+-- @be_log_be_count_at_least=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK,2
+EXPLAIN ANALYZE
+SELECT g, approx_distinct(x) FILTER (WHERE keep_row) AS kept,
+       approx_distinct(x, 2.3E-2) FILTER (WHERE keep_row) AS explicit_kept,
+       approx_distinct(x % 2 = 0) FILTER (WHERE keep_row) AS kept_boolean,
+       approx_distinct(x) FILTER (WHERE false) AS empty_count
+FROM ${case_db}.filter_two_phase GROUP BY g;
+
+-- query 13
+-- @skip_result_check=true
+-- @result_contains=HASH AGGREGATE (SINGLE)
+-- @result_not_contains=HASH AGGREGATE (LOCAL)
+-- @result_contains=act={rows=
+EXPLAIN ANALYZE
+SELECT g, approx_distinct(x, IF(keep_row, DOUBLE '0.023', DOUBLE '-1'))
+           FILTER (WHERE keep_row) AS dynamic_kept
+FROM ${case_db}.filter_two_phase GROUP BY g;
+
+-- query 14
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.filter_two_phase;
 
--- query 13
+-- query 15
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.approx_distinct_vectors (
     part_id INTEGER, g INTEGER, x BIGINT
@@ -125,7 +148,7 @@ INSERT INTO ${case_db}.approx_distinct_vectors
 SELECT CAST((x - 1) % 6 AS INTEGER), 7, x
 FROM TABLE(sequence(1, 8192)) AS vector(x);
 
--- query 14
+-- query 16
 -- @explain_contains=HASH AGGREGATE (LOCAL,
 -- @explain_contains=HASH AGGREGATE (GLOBAL,
 -- @be_log_be_count_at_least=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK,2
@@ -139,7 +162,7 @@ SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
        approx_distinct(x, 4.0625E-3) AS crossing_high
 FROM ${case_db}.approx_distinct_vectors GROUP BY g;
 
--- query 15
+-- query 17
 -- @explain_contains=HASH AGGREGATE (SINGLE,
 -- @explain_not_contains=HASH AGGREGATE (LOCAL,
 WITH SESSION disable_optimizer_rules = 'SplitAggregateRule', pipeline_dop = 1
@@ -153,7 +176,7 @@ SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
        approx_distinct(x, 4.0625E-3) AS crossing_high
 FROM ${case_db}.approx_distinct_vectors GROUP BY g;
 
--- query 16
+-- query 18
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.approx_distinct_vectors;

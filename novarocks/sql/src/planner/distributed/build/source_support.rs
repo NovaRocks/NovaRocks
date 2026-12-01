@@ -234,6 +234,23 @@ fn check_source_definitions(
                             }
                         }
                         SqlCallDependencySite::Table { .. } => PureCallLifecycle::Table,
+                        SqlCallDependencySite::Aggregate { source, .. }
+                            if source.binding.phase.consumes_logical_arguments() =>
+                        {
+                            PureCallLifecycle::AggregateModifiers {
+                                distinct: source.distinct,
+                                ordered: !source.order_by.is_empty(),
+                            }
+                        }
+                        SqlCallDependencySite::Aggregate { source, .. } => {
+                            source.binding.state_interpretation().map_or(
+                                PureCallLifecycle::Aggregate,
+                                |original| PureCallLifecycle::AggregateModifiers {
+                                    distinct: original.distinct,
+                                    ordered: !original.order_keys.is_empty(),
+                                },
+                            )
+                        }
                         _ => PureCallLifecycle::Aggregate,
                     };
                     let loan = owner

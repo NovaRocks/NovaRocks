@@ -777,7 +777,7 @@ fn checked_sql_constants_reject_actual_null_and_nominal_lookalikes() {
     )
     .unwrap();
     let nominal = constant_pool(
-        Arc::new(LargeBinaryArray::from(vec![b"\x01\x20".as_slice(); 3])),
+        Arc::new(LargeBinaryArray::from(vec![b"\x02\x20".as_slice(); 3])),
         ty,
     );
     assert!(matches!(

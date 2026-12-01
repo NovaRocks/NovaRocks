@@ -16,7 +16,10 @@
 // under the License.
 
 //! Constant, destructor-free TLS. Hooks only copy Cells and use lane atomics.
-use crate::lane::{RecordRef, SlotCore, global_store};
+use crate::lane::{
+    RecordRef, SlotCore, global_store,
+    work::{WorkCommitment, WorkStock},
+};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
@@ -25,6 +28,7 @@ const UNASSIGNED_SHARD: u8 = u8::MAX;
 struct ThreadState {
     ambient: RecordRef,
     explicit: RecordRef,
+    work: WorkBinding,
     slot: SlotCore,
     shard: u8,
     role: u8,
@@ -34,13 +38,14 @@ impl ThreadState {
         Self {
             ambient: RecordRef::NONE,
             explicit: RecordRef::NONE,
+            work: WorkBinding::EMPTY,
             slot: SlotCore::new(),
             shard: UNASSIGNED_SHARD,
             role: 0,
         }
     }
     fn buffered(self) -> bool {
-        self.ambient.is_record() || self.explicit.is_record()
+        self.ambient.is_record() || self.explicit.is_record() || self.work.source.is_record()
     }
 }
 const _: () = assert!(!std::mem::needs_drop::<ThreadState>());
@@ -60,6 +65,8 @@ pub(crate) fn effective_owner() -> RecordRef {
             let state = cell.get();
             let owner = if !state.explicit.is_none() {
                 state.explicit
+            } else if state.work.source.is_record() {
+                state.work.source.work_footer()
             } else {
                 state.ambient
             };
@@ -72,6 +79,139 @@ pub(crate) fn effective_owner() -> RecordRef {
         })
         .unwrap_or_else(|_| global_store().unattributed_ref(0, crate::lane::faults::stack_shard()))
 }
+#[derive(Clone, Copy)]
+struct WorkBinding {
+    source: RecordRef,
+    commitment: *const WorkCommitment,
+    stock: WorkStock,
+    cleanup: bool,
+}
+
+impl WorkBinding {
+    const EMPTY: Self = Self {
+        source: RecordRef::NONE,
+        commitment: std::ptr::null(),
+        stock: WorkStock::new(),
+        cleanup: false,
+    };
+
+    fn finish(&mut self) {
+        // SAFETY: a non-null binding was installed by with_work, and the
+        // original scope remains alive through restoration.
+        if let Some(work) = unsafe { self.commitment.as_ref() } {
+            self.stock.finish(work);
+        }
+    }
+}
+
+struct RestoreWork(WorkBinding);
+
+impl Drop for RestoreWork {
+    fn drop(&mut self) {
+        let _ = replace_work(self.0);
+    }
+}
+
+fn replace_work(next: WorkBinding) -> Result<WorkBinding, crate::WorkPublicationError> {
+    STATE
+        .try_with(|cell| {
+            let mut state = cell.get();
+            state.work.finish();
+            // SAFETY: the outgoing observation slot owns its unique pin.
+            unsafe { state.slot.flush(global_store()) };
+            let previous = std::mem::replace(&mut state.work, next);
+            cell.set(state);
+            previous
+        })
+        .map_err(|_| crate::WorkPublicationError::BindingUnavailable)
+}
+
+pub(crate) fn with_work<T>(
+    source: RecordRef,
+    commitment: &WorkCommitment,
+    cleanup: bool,
+    run: impl FnOnce() -> T,
+) -> Result<T, crate::WorkPublicationError> {
+    let already_bound = STATE
+        .try_with(|cell| {
+            let current = cell.get().work;
+            current.source == source && current.cleanup == cleanup
+        })
+        .map_err(|_| crate::WorkPublicationError::BindingUnavailable)?;
+    if already_bound {
+        // The outer scope retains the exact attribution and its stock.
+        return Ok(run());
+    }
+    let previous = replace_work(WorkBinding {
+        source,
+        commitment,
+        stock: WorkStock::new(),
+        cleanup,
+    })?;
+    let _restore = RestoreWork(previous);
+    Ok(run())
+}
+
+pub(crate) fn without_work<T>(run: impl FnOnce() -> T) -> T {
+    let _restore = replace_work(WorkBinding::EMPTY).ok().map(RestoreWork);
+    run()
+}
+
+pub(crate) fn return_work_idle(source: RecordRef) {
+    let _ = STATE.try_with(|cell| {
+        let mut state = cell.get();
+        if state.work.source == source {
+            // SAFETY: exact active binding, protected by its Work scope.
+            let work = unsafe { &*state.work.commitment };
+            state.work.stock.return_idle(work);
+            cell.set(state);
+        }
+    });
+}
+
+/// Updates the original Work's limit before publishing the independent signed
+/// observation. The live source or backing protects the record through both.
+pub(crate) unsafe fn add_tagged(footer: RecordRef, bytes: i64, count: i64) {
+    let (source, ordinary) = footer.split_footer();
+    if ordinary && bytes != 0 {
+        let local = STATE.try_with(|cell| {
+            let mut state = cell.get();
+            let active = state.work;
+            if active.source == source {
+                // SAFETY: the caller's scope is still bound to the exact Work.
+                let work = unsafe { &*active.commitment };
+                if bytes < 0 {
+                    state.work.stock.release(work, bytes.unsigned_abs());
+                } else if active.cleanup {
+                    work.record_growth(bytes as u64);
+                } else {
+                    state.work.stock.consume(work, bytes as u64);
+                }
+                cell.set(state);
+                return true;
+            }
+            // A cross-Work grow that already succeeded belongs to its old
+            // backing. The operation's coverage error belongs to the caller.
+            if bytes > 0 && count == 0 && !active.commitment.is_null() {
+                unsafe { &*active.commitment }.flag_coverage();
+            }
+            false
+        });
+        if matches!(local, Ok(true)) {
+            // The local slot and active scope protect the observation until
+            // it publishes its signed delta.
+            unsafe { add_transfer(source, bytes, 0, count) };
+        } else if let Some(record) = global_store().resolve_hook(source) {
+            // An unrelated scope cannot delay this Work's published
+            // consumption after the original Work's last scope exits.
+            // SAFETY: the live backing protects this original generation.
+            unsafe { record.adjust_ordinary_direct(bytes, count) };
+        }
+    } else {
+        unsafe { add(source, bytes, 0, count) };
+    }
+}
+
 /// Stable execution-thread shard. It grants no owner or allocation access.
 pub(crate) fn current_shard() -> usize {
     STATE

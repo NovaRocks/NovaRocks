@@ -728,3 +728,24 @@ fn json_constructor_trial_restores_events_before_a_complete_function_follow() {
     assert!(matches!(&control.condition, Expr::Parameter(p) if p.position == 2));
     assert!(matches!(&control.true_value, Expr::Parameter(p) if p.position == 3));
 }
+
+#[test]
+fn trino_json_path_parser_consumes_the_decoded_outer_literal() {
+    use novarocks_parser::json_path::{PathMode, Step, parse_observed};
+
+    let source = r#"JSON_QUERY(doc, 'strict $."it''s"."a""b"')"#;
+    let expression = parse_expression(source).unwrap();
+    let query = query(&expression);
+    let path = &query.path_invocation.json_path;
+    assert_eq!(
+        &source[path.span.start()..path.span.end()],
+        r#"'strict $."it''s"."a""b"'"#
+    );
+    assert_eq!(path.value, r#"strict $."it's"."a""b""#);
+    let decoded = parse_observed(&path.value, || Ok::<_, core::convert::Infallible>(())).unwrap();
+    assert_eq!(decoded.mode(), PathMode::Strict);
+    assert!(matches!(
+        decoded.nodes()[2].step,
+        Step::Member { base: 1, .. }
+    ));
+}

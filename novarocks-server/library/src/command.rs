@@ -206,10 +206,8 @@ fn run_backend(
     runtime: &tokio::runtime::Runtime,
 ) -> anyhow::Result<()> {
     initialize_backend_file_caches(&role.config);
-    let filesystem = composition::compose_connector_file_planning_resources(
-        &role.config,
-        runtime.handle().clone(),
-    )?;
+    let filesystem =
+        composition::compose_backend_file_resources(runtime.handle().clone(), &memory_authority)?;
     let scan_io = start_backend_scan_io(&role.config, &memory_authority)?;
     let backend = match composition::compose_backend_server_config(
         &role.config,
@@ -285,7 +283,7 @@ async fn run_all_in_one(
     let fe_filesystem =
         composition::compose_connector_file_planning_resources(&fe.config, runtime.clone())?;
     let be_filesystem =
-        composition::compose_connector_file_planning_resources(&be.config, runtime.clone())?;
+        composition::compose_backend_file_resources(runtime.clone(), &memory_authority)?;
     let frontend = composition::compose_frontend_role_config(
         &fe.config,
         build,
@@ -510,11 +508,41 @@ fn build_information_value(
 ) -> anyhow::Result<serde_json::Value> {
     let functions = composition::compose_process_function_set()?;
     let seal = crate::compiled_composition::seal_pure_catalog(functions.catalog())?;
+    let installed_overloads: Vec<_> = seal
+        .catalog
+        .metadata()
+        .checked_pure_installations()
+        .map(|entry| entry.identity().implementation.overload.as_str().to_owned())
+        .collect();
+    let declared_only_overloads: Vec<_> = seal
+        .catalog
+        .metadata()
+        .definitions()
+        .iter()
+        .flat_map(|definition| {
+            let declaration = definition
+                .binding_declaration()
+                .expect("sealed definition is bound");
+            declaration
+                .overloads()
+                .iter()
+                .filter(|overload| definition.is_declared_only_pure_overload(&overload.identity))
+                .map(|overload| {
+                    serde_json::json!({
+                        "function": declaration.function_id().as_str(),
+                        "kind": format!("{:?}", declaration.kind()),
+                        "overload": overload.identity.as_str(),
+                    })
+                })
+        })
+        .collect();
     let mut value = crate::build_information::value(build);
     value["static_plan_interpreter"] = serde_json::json!({
         "name": "compiled_package",
         "pure_function_catalog_digest": hex::encode(seal.catalog.digest()),
         "sealed_definition_count": seal.installed_definitions,
+        "installed_overloads": installed_overloads,
+        "declared_only_overloads": declared_only_overloads,
         "excluded_definitions": seal.excluded,
     });
     Ok(value)
@@ -612,6 +640,23 @@ mod tests {
         assert_eq!(
             interpreter["pure_function_catalog_digest"],
             hex::encode(seal.catalog.digest())
+        );
+        let installed_overloads = interpreter["installed_overloads"].as_array().unwrap();
+        let actual: Vec<_> = installed_overloads
+            .iter()
+            .map(|overload| overload.as_str().unwrap())
+            .collect();
+        let expected: Vec<_> = seal
+            .catalog
+            .metadata()
+            .checked_pure_installations()
+            .map(|entry| entry.identity().implementation.overload.as_str().to_owned())
+            .collect();
+        assert_eq!(actual, expected);
+        assert!(actual.contains(&"iceberg/theta-stat/binary/v1"));
+        assert!(
+            value.to_string().len() < 64 * 1024,
+            "native harness role capture reads a bounded 64 KiB build report"
         );
     }
 
@@ -725,15 +770,27 @@ mod tests {
             selected.aggregate.as_ref().unwrap().state_format.as_str(),
             novarocks_connector_iceberg_functions::ICEBERG_THETA_STATE_FORMAT_IDENTITY
         );
+        let seal = crate::compiled_composition::seal_pure_catalog(catalog)
+            .expect("production seal includes actual provider installations");
         for overload in declaration.overloads() {
-            let installed = catalog
-                .pure_overload_declaration_observed(
+            let installed = seal
+                .catalog
+                .installed_overload_observed(
                     declaration.function_id(),
                     FunctionKind::Aggregate,
                     &overload.identity,
                     &novarocks_sql::compiler::SqlCompileControl::unbounded(),
                 )
                 .expect("actual process installs the original Theta pure attachment");
+            let (record, version) = installed
+                .checked_installation()
+                .expect("Theta has a registered checked preparation");
+            assert_eq!(record.function, *declaration.function_id());
+            assert_eq!(
+                record.aggregate_state_format.as_ref().unwrap().as_str(),
+                novarocks_connector_iceberg_functions::ICEBERG_THETA_STATE_FORMAT_IDENTITY
+            );
+            assert!(!version.is_empty());
             assert_eq!(installed.implementation().overload, overload.identity);
             assert_eq!(
                 installed.implementation().abi,

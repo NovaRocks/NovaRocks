@@ -183,6 +183,8 @@ impl PureFunctionMetadataOwner for StringParseUrlOwner {
 }
 
 impl FunctionEffectOwner for StringParseUrlOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -220,6 +222,8 @@ impl FunctionEffectOwner for StringParseUrlOwner {
 }
 
 impl PureScalarImplementation for StringParseUrlOwner {
+    crate::register_checked_pure_preparation!(scalar, "string-parse-url-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

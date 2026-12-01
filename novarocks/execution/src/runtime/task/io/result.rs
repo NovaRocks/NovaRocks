@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::exec::chunk::Chunk;
 use crate::runtime::observable::{BoundedNotification, Observable};
 use novarocks_execution_contract::TaskIdentity;
-use novarocks_types::{FieldRenderSchema, PrimitiveType, SlotId, UniqueId};
+use novarocks_types::{FieldRenderSchema, PrimitiveType, QueryExecutionId, SlotId, UniqueId};
 
 use super::TaskIoError;
 
@@ -25,6 +25,7 @@ pub enum ResultAbort {
 pub struct ResultWriteCredit {
     bytes: usize,
     release: Option<Box<dyn Fn(usize) + Send + Sync + 'static>>,
+    work_backing: Option<novarocks_memory::WorkBackingCredit>,
 }
 
 impl ResultWriteCredit {
@@ -32,7 +33,21 @@ impl ResultWriteCredit {
         Self {
             bytes,
             release: Some(Box::new(release)),
+            work_backing: None,
         }
+    }
+
+    /// Installs the already admitted Work side of the same physical credit.
+    /// The result owner must obtain both constraints before exposing this credit.
+    pub fn with_work_backing(
+        mut self,
+        backing: Option<novarocks_memory::WorkBackingCredit>,
+    ) -> Self {
+        if let Some(backing) = &backing {
+            assert_eq!(self.bytes as u64, backing.bytes());
+        }
+        self.work_backing = backing;
+        self
     }
 
     pub const fn bytes(&self) -> usize {
@@ -52,6 +67,9 @@ impl ResultWriteCredit {
             // Commit the smaller ownership before invoking host code so an
             // unwinding release callback cannot make Drop return the original
             // reservation a second time.
+            if let Some(backing) = self.work_backing.as_mut() {
+                backing.shrink_to(retained_bytes as u64);
+            }
             self.bytes = retained_bytes;
             if let Some(release) = self.release.as_ref() {
                 release(released);
@@ -72,6 +90,9 @@ impl std::fmt::Debug for ResultWriteCredit {
 
 impl Drop for ResultWriteCredit {
     fn drop(&mut self) {
+        // The backing itself is already gone. Publish the Work refund before
+        // the retained-budget wake makes the original credit reusable.
+        drop(self.work_backing.take());
         if let Some(release) = self.release.take() {
             release(self.bytes);
         }
@@ -223,6 +244,7 @@ pub struct ResultWriteSpec {
     presentation: ResultPresentation,
     projections: Option<Vec<ResultProjection>>,
     typed: bool,
+    work: Option<(QueryExecutionId, novarocks_memory::Account)>,
 }
 
 impl ResultWriteSpec {
@@ -238,6 +260,7 @@ impl ResultWriteSpec {
             presentation,
             projections,
             typed,
+            work: None,
         }
     }
 
@@ -253,6 +276,22 @@ impl ResultWriteSpec {
 
     pub const fn task_identity(&self) -> Option<TaskIdentity> {
         self.task_identity
+    }
+
+    pub fn with_query_memory(
+        mut self,
+        binding: &crate::runtime::query_memory::QueryMemoryBinding,
+    ) -> Self {
+        self.work = binding
+            .delivery_account()
+            .map(|account| (binding.execution(), account.clone()));
+        self
+    }
+
+    pub fn governed_work(&self) -> Option<(QueryExecutionId, &novarocks_memory::Account)> {
+        self.work
+            .as_ref()
+            .map(|(execution, work)| (*execution, work))
     }
 
     pub const fn task_key(&self) -> UniqueId {
@@ -1377,6 +1416,11 @@ impl RootResultInput {
 /// finite producer advances the one admitted input/cursor under its quantum.
 pub trait RootResultSession: Send + Sync + 'static {
     fn spec(&self) -> &RootResultWriteSpec;
+    /// The original fixed Root metadata backing already admitted this
+    /// session's bounded factory and driver constructors.
+    fn precredited_observation(&self) -> Option<&novarocks_memory::LaneShards> {
+        None
+    }
     fn try_acquire_input(&self) -> Result<RootInputAdmission, TaskIoError>;
     fn writable_observable(&self) -> Arc<Observable>;
     /// Before acceptance the caller retains its original slot, including on

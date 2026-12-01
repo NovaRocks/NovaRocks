@@ -190,6 +190,8 @@ impl PureFunctionMetadataOwner for ArrayStructSubfieldOwner {
 }
 
 impl FunctionEffectOwner for ArrayStructSubfieldOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -240,6 +242,11 @@ impl FunctionEffectOwner for ArrayStructSubfieldOwner {
 }
 
 impl PureInvocationScalarImplementation for ArrayStructSubfieldOwner {
+    crate::register_checked_pure_preparation!(
+        invocation_scalar,
+        "array-struct-subfield-profile-v1"
+    );
+
     fn prepare_invocation_scalar(
         &self,
         input: CallEffectInput<'_>,

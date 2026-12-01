@@ -150,6 +150,12 @@ struct TypeReservation {
     tracker: Arc<MemTracker>,
     requested: Mutex<i64>,
 }
+fn reservation_lifetime(reservation: &Option<Arc<TypeReservation>>) -> ValueTypeStorageLifetime {
+    match reservation {
+        Some(reservation) => ValueTypeStorageLifetime::held(reservation.clone()),
+        None => ValueTypeStorageLifetime::pure(),
+    }
+}
 impl ValueTypeStorageHold for TypeReservation {}
 impl Drop for TypeReservation {
     fn drop(&mut self) {
@@ -255,7 +261,8 @@ impl TypeReservation {
 /// Mutable decoder resources remain separate from immutable native facts.
 /// The caller supplies the established BE query's actual tracker and stop view.
 pub(crate) struct NativeTypeConstruction<'control> {
-    reservation: Arc<TypeReservation>,
+    tracker: Arc<MemTracker>,
+    reservation: Option<Arc<TypeReservation>>,
     control: ConstructionControl<'control>,
 }
 enum ConstructionControl<'control> {
@@ -307,8 +314,16 @@ impl<'control> NativeTypeConstruction<'control> {
         tracker: Arc<MemTracker>,
         control: ConstructionControl<'control>,
     ) -> Result<Self, NativeTypeConstructionError> {
-        let reservation = TypeReservation::try_new(tracker, &control)?;
+        let reservation = if tracker.tracks_bytes() {
+            Some(TypeReservation::try_new(Arc::clone(&tracker), &control)?)
+        } else {
+            control
+                .checkpoint(CompilePhase::LowerProgram, 0)
+                .map_err(NativeTypeConstructionError::Control)?;
+            None
+        };
         Ok(Self {
+            tracker,
             reservation,
             control,
         })
@@ -318,8 +333,15 @@ impl<'control> NativeTypeConstruction<'control> {
     /// this parent's reservation nor the stop controller. Operation-wide
     /// checkpoints and structural/count models remain owned by the caller.
     pub(crate) fn begin_scope(&self) -> Result<NativeTypeScope<'_>, NativeTypeConstructionError> {
+        if self.reservation.is_none() {
+            self.checkpoint(CompilePhase::LowerProgram, 0)?;
+        }
         Ok(NativeTypeScope {
-            reservation: TypeReservation::try_new(self.reservation.tracker.clone(), &self.control)?,
+            reservation: self
+                .reservation
+                .as_ref()
+                .map(|original| TypeReservation::try_new(original.tracker.clone(), &self.control))
+                .transpose()?,
             control: &self.control,
         })
     }
@@ -332,21 +354,29 @@ impl<'control> NativeTypeConstruction<'control> {
         novarocks_type_contract::ValueSchemaScopeBeginFailure<O, NativeTypeConstructionError>,
     > {
         Ok(NativeTypeScope {
-            reservation: TypeReservation::try_new_observed(
-                self.reservation.tracker.clone(),
-                &self.control,
-                Some(observe),
-            )?,
+            reservation: self
+                .reservation
+                .as_ref()
+                .map(|original| {
+                    TypeReservation::try_new_observed(
+                        original.tracker.clone(),
+                        &self.control,
+                        Some(observe),
+                    )
+                })
+                .transpose()?,
             control: &self.control,
         })
     }
 
     pub(crate) fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
-        ValueTypeStorageLifetime::held(self.reservation.clone())
+        reservation_lifetime(&self.reservation)
     }
     pub(crate) fn request_layout(&self, layout: Layout) -> Result<(), NativeTypeConstructionError> {
         self.checkpoint(CompilePhase::LowerProgram, 0)?;
-        self.reservation.request(layout)
+        self.reservation
+            .as_ref()
+            .map_or(Ok(()), |reservation| reservation.request(layout))
     }
 
     /// A locked-library construction reports its opaque byte upper bound
@@ -357,7 +387,9 @@ impl<'control> NativeTypeConstruction<'control> {
         bytes: usize,
     ) -> Result<(), NativeTypeConstructionError> {
         self.checkpoint(CompilePhase::LowerProgram, 0)?;
-        self.reservation.request_bytes(bytes)
+        self.reservation
+            .as_ref()
+            .map_or(Ok(()), |reservation| reservation.request_bytes(bytes))
     }
     #[cfg(test)]
     pub(crate) fn request(
@@ -375,7 +407,7 @@ impl<'control> NativeTypeConstruction<'control> {
 /// created here. Dropping the scope releases its requests unless a published
 /// entity still owns this scope's storage lifetime.
 pub(crate) struct NativeTypeScope<'control> {
-    reservation: Arc<TypeReservation>,
+    reservation: Option<Arc<TypeReservation>>,
     control: &'control dyn PureCompileControl,
 }
 impl NativeTypeScope<'_> {
@@ -383,18 +415,22 @@ impl NativeTypeScope<'_> {
         TypeReservation::allocation_layout()
     }
     pub(crate) fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
-        ValueTypeStorageLifetime::held(self.reservation.clone())
+        reservation_lifetime(&self.reservation)
     }
     pub(crate) fn request_layout(&self, layout: Layout) -> Result<(), NativeTypeConstructionError> {
         self.checkpoint(CompilePhase::LowerProgram, 0)?;
-        self.reservation.request(layout)
+        self.reservation
+            .as_ref()
+            .map_or(Ok(()), |reservation| reservation.request(layout))
     }
     pub(crate) fn request_opaque_upper_bound(
         &self,
         bytes: usize,
     ) -> Result<(), NativeTypeConstructionError> {
         self.checkpoint(CompilePhase::LowerProgram, 0)?;
-        self.reservation.request_bytes(bytes)
+        self.reservation
+            .as_ref()
+            .map_or(Ok(()), |reservation| reservation.request_bytes(bytes))
     }
     #[cfg(test)]
     pub(crate) fn request(
@@ -443,6 +479,9 @@ impl<'borrow, 'control> NativeTypeFactory<'borrow, 'control> {
             creation,
             request_upper: std::cell::Cell::new(0),
         }
+    }
+    pub(crate) fn tracker(&self) -> &Arc<MemTracker> {
+        &self.creation.tracker
     }
     #[cfg(test)]
     pub(crate) fn construction_request_bytes_upper_bound(&self) -> usize {
@@ -499,11 +538,18 @@ impl novarocks_type_contract::ValueSchemaCreationFactory<NativeTypeConstructionE
     where
         E: From<LayoutResourceError>,
     {
-        visit(TypeReservation::pure_allocation_layout()?)
+        if self.creation.reservation.is_some() {
+            visit(TypeReservation::pure_allocation_layout()?)?;
+        }
+        Ok(())
     }
     fn begin_scope(&self) -> Result<Self::Scope<'_>, NativeTypeConstructionError> {
-        let holder = NativeTypeScope::reservation_allocation_layout()?;
-        let next = self.request_upper.get().checked_add(holder.size()).ok_or(
+        let holder_bytes = if self.creation.reservation.is_some() {
+            NativeTypeScope::reservation_allocation_layout()?.size()
+        } else {
+            0
+        };
+        let next = self.request_upper.get().checked_add(holder_bytes).ok_or(
             NativeTypeConstructionError::Resource(LayoutResourceError::Arithmetic),
         )?;
         let scope = self.creation.begin_scope()?;
@@ -527,11 +573,17 @@ impl novarocks_type_contract::ValueSchemaCreationFactory<NativeTypeConstructionE
             .checkpoint(CompilePhase::LowerProgram, 0)
             .map_err(NativeTypeConstructionError::Control)
             .map_err(Failure::Creator)?;
-        let holder = NativeTypeScope::reservation_allocation_layout().map_err(Failure::Creator)?;
+        let holder_bytes = if self.creation.reservation.is_some() {
+            NativeTypeScope::reservation_allocation_layout()
+                .map_err(Failure::Creator)?
+                .size()
+        } else {
+            0
+        };
         let next = self
             .request_upper
             .get()
-            .checked_add(holder.size())
+            .checked_add(holder_bytes)
             .ok_or(Failure::Creator(NativeTypeConstructionError::Resource(
                 LayoutResourceError::Arithmetic,
             )))?;
@@ -564,6 +616,21 @@ mod tests {
     use super::*;
     use novarocks_spi::connector::ConnectorStopOwner;
     use novarocks_type_contract::{ValueKind, ValueTypeRef};
+
+    #[test]
+    fn json_path_keeps_the_original_observation_only_preparation_tracker() {
+        let process = MemTracker::new_root("native type creation test");
+        let tracker = MemTracker::new_observation_query("query preparation", &process);
+        let stop = ConnectorStopOwner::new();
+        let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
+        let construction =
+            NativeTypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
+        assert!(construction.reservation.is_none());
+        assert!(Arc::ptr_eq(
+            NativeTypeFactory::new(&construction).tracker(),
+            &tracker
+        ));
+    }
 
     #[test]
     fn independent_type_keeps_actual_creation_requests_until_its_last_reference() {

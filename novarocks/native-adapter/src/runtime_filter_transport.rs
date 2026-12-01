@@ -21,6 +21,8 @@
 //! Worker participant domain and canonical contribution/artifact semantics
 //! remain outside this module.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -326,6 +328,27 @@ pub struct GrpcRuntimeFilterEnvelopeSink {
     >,
 }
 
+pub(crate) struct PreparedRuntimeFilterTransport {
+    pub(crate) sink: Arc<GrpcRuntimeFilterEnvelopeSink>,
+    sender: Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+impl PreparedRuntimeFilterTransport {
+    pub(crate) fn start(
+        self,
+        runtime: BackendDataRuntime,
+        work: novarocks_worker::RuntimeFilterSenderWork,
+    ) -> Arc<GrpcRuntimeFilterEnvelopeSink> {
+        let worker = runtime.spawn_with_obligation(work, self.sender);
+        *self
+            .sink
+            .worker
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(worker);
+        self.sink
+    }
+}
+
 #[allow(
     dead_code,
     reason = "Retained for target-specific native integration and regression coverage."
@@ -335,9 +358,11 @@ impl GrpcRuntimeFilterEnvelopeSink {
         runtime: BackendDataRuntime,
         work: novarocks_worker::RuntimeFilterSenderWork,
     ) -> Arc<Self> {
-        Self::new_with_client_and_capacities(
-            runtime.clone(),
-            work,
+        Self::prepare(&runtime).start(runtime, work)
+    }
+
+    pub(crate) fn prepare(runtime: &BackendDataRuntime) -> PreparedRuntimeFilterTransport {
+        Self::prepare_with_client_and_capacities(
             Arc::new(LiveRuntimeFilterEnvelopeUnaryClient {
                 runtime: runtime.clone(),
             }),
@@ -356,22 +381,17 @@ impl GrpcRuntimeFilterEnvelopeSink {
         if request_capacity == 0 || completion_capacity == 0 {
             return Err("runtime filter sink capacities must be nonzero".to_string());
         }
-        Ok(Self::new_with_client_and_capacities(
-            test_backend_data_runtime(),
-            work,
-            client,
-            request_capacity,
-            completion_capacity,
-        ))
+        Ok(
+            Self::prepare_with_client_and_capacities(client, request_capacity, completion_capacity)
+                .start(test_backend_data_runtime(), work),
+        )
     }
 
-    fn new_with_client_and_capacities(
-        runtime: BackendDataRuntime,
-        work: novarocks_worker::RuntimeFilterSenderWork,
+    fn prepare_with_client_and_capacities(
         client: Arc<dyn BackendRuntimeFilterEnvelopeUnaryClient>,
         request_capacity: usize,
         completion_capacity: usize,
-    ) -> Arc<Self> {
+    ) -> PreparedRuntimeFilterTransport {
         let (request_tx, request_rx) = mpsc::channel(request_capacity);
         let (completion_tx, completion_rx) = mpsc::channel(completion_capacity);
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -383,15 +403,16 @@ impl GrpcRuntimeFilterEnvelopeSink {
             shutdown_notify: Arc::clone(&shutdown_notify),
             worker: Mutex::new(None),
         });
-        let worker = runtime.spawn_with_obligation(
-            work,
-            run_worker(request_rx, completion_tx, client, shutdown, shutdown_notify),
-        );
-        *sink
-            .worker
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(worker);
-        sink
+        PreparedRuntimeFilterTransport {
+            sink,
+            sender: Box::pin(run_worker(
+                request_rx,
+                completion_tx,
+                client,
+                shutdown,
+                shutdown_notify,
+            )),
+        }
     }
 }
 

@@ -36,6 +36,7 @@ pub struct AuthorityConfig {
     pub top_up: TopUpPolicy,
     pub max_active_owners: u32,
     pub metadata_budget_bytes: u64,
+    pub work_reservation_slots: std::num::NonZeroUsize,
 }
 impl AuthorityConfig {
     pub const fn new(
@@ -52,6 +53,7 @@ impl AuthorityConfig {
             top_up: TopUpPolicy::uniform(256 * 1024),
             max_active_owners: 65_536,
             metadata_budget_bytes: 64 * 1024 * 1024,
+            work_reservation_slots: std::num::NonZeroUsize::MIN,
         }
     }
     pub const fn validate(&self) -> Result<(), ConfigError> {
@@ -96,6 +98,7 @@ impl AuthorityConfig {
 #[derive(Debug)]
 pub(crate) struct Shared {
     pub record_store: crate::lane::RecordStorePin,
+    pub work_authority: crate::lane::work::WorkAuthority,
     pub observation_lanes: Mutex<crate::lane::registry::ObservationRegistry>,
     pub ceiling: u64,
     pub top_up: TopUpPolicy,
@@ -145,6 +148,7 @@ impl MemoryAuthority {
         };
         let shared = Arc::new(Shared {
             record_store,
+            work_authority: crate::lane::work::WorkAuthority::default(),
             observation_lanes: Mutex::new(crate::lane::registry::ObservationRegistry::new(
                 record_capacity,
             )),
@@ -256,6 +260,23 @@ impl MemoryAuthority {
     pub const fn process_bound_bytes(&self) -> u64 {
         self.config.process_bound_bytes
     }
+    pub fn observation_record_capacity(&self) -> u32 {
+        let (start, end) = self
+            .shared
+            .record_store
+            .store()
+            .region_bounds(crate::lane::RecordRegion::Observation);
+        end - start
+    }
+
+    pub fn work_memory_sample(&self) -> crate::lane::store::WorkMemorySample {
+        let _gate = self.root.0.gate.write().unwrap();
+        self.shared
+            .record_store
+            .store()
+            .sample_work(&self.shared.work_authority)
+    }
+
     pub fn live_accounts(&self) -> u32 {
         self.shared
             .account_list()
@@ -270,6 +291,35 @@ impl MemoryAuthority {
     ) -> Result<Account, CapacityError> {
         self.root.create_child(kind, external)
     }
+    pub fn create_governed_work(
+        &self,
+        external: ExternalRef,
+        limit: std::num::NonZeroU64,
+    ) -> Result<Account, CapacityError> {
+        self.create_governed_work_with_slots(
+            external,
+            limit,
+            self.config.work_reservation_slots.get(),
+        )
+    }
+
+    /// Opens one Work using the BE's effective number of executor threads
+    /// as its reservation-slot budget across all execution pools.
+    pub fn create_governed_work_with_slots(
+        &self,
+        external: ExternalRef,
+        limit: std::num::NonZeroU64,
+        ordinary_slots: usize,
+    ) -> Result<Account, CapacityError> {
+        if limit.get() > self.config.capacity_bytes {
+            return Err(CapacityError::Invalid {
+                detail: "Work limit exceeds configured node capacity",
+            });
+        }
+        self.root
+            .create_governed_work(external, limit, ordinary_slots)
+    }
+
     /// Precommit the floor before admitting work. Duplicate or late assembly
     /// is an error; a policy number alone never backs control traffic.
     pub fn install_control_branch(&self, bytes: u64) -> Result<&Account, CapacityError> {

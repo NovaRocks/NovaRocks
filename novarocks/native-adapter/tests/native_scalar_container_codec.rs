@@ -255,7 +255,7 @@ fn struct_with_nested_list_and_null_member_round_trips() {
 #[test]
 fn nested_json_leaf_requires_its_logical_metadata() {
     let schema = schema(list_of(leaf(true, ScalarValueType::Json), true));
-    let json = b"\x01\x80\x08\x01\x01a\x4a\x01\x00\x00\x00";
+    let json = b"\x02\x80\x08\x01\x01a\x4a\x01\x00\x00\x00";
     let make = |metadata: bool| {
         let mut item = Field::new("item", DataType::LargeBinary, true);
         if metadata {
@@ -270,7 +270,7 @@ fn nested_json_leaf_requires_its_logical_metadata() {
             Arc::new(LargeBinaryArray::from(vec![
                 Some(json.as_slice()),
                 None,
-                Some(b"\x01\x20".as_slice()),
+                Some(b"\x02\x20".as_slice()),
             ])),
             None,
         )
@@ -282,7 +282,7 @@ fn nested_json_leaf_requires_its_logical_metadata() {
         ScalarRecord::Value(ScalarValue::List(vec![
             ScalarValue::Json(json.to_vec()),
             ScalarValue::Null,
-            ScalarValue::Json(vec![1, 0x20]),
+            ScalarValue::Json(vec![2, 0x20]),
         ]))
     );
     assert!(matches!(

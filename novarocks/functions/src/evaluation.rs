@@ -267,6 +267,8 @@ impl<'a> EvaluatedArgument<'a> {
 #[derive(Clone, Debug)]
 enum RowDiagnostic {
     Bounded(Box<str>),
+    Static(&'static str),
+    Observed(crate::aggregate_invocation_backing::HostDiagnostic),
     Domain(novarocks_failure_contract::SharedFailureCause),
     NegationOverflow(NegationOverflow),
 }
@@ -387,6 +389,67 @@ impl RowDataError {
         }
     }
 
+    pub fn with_static_reason(
+        selected_ordinal: usize,
+        reason: DataFailureReason,
+        message: &'static str,
+    ) -> Self {
+        Self {
+            selected_ordinal,
+            reason,
+            message: RowDiagnostic::Static(message),
+        }
+    }
+
+    pub fn with_observed_diagnostic(
+        selected_ordinal: usize,
+        reason: DataFailureReason,
+        message: fmt::Arguments<'_>,
+        host: std::sync::Arc<dyn crate::AggregateStateAllocator>,
+        control: &dyn crate::KernelEvaluationControl,
+    ) -> Result<Self, crate::KernelFailure> {
+        struct BoundedWriter<'a> {
+            writer: &'a mut dyn fmt::Write,
+            left: usize,
+        }
+        impl fmt::Write for BoundedWriter<'_> {
+            fn write_str(&mut self, value: &str) -> fmt::Result {
+                if value.len() <= self.left {
+                    self.left -= value.len();
+                    return self.writer.write_str(value);
+                }
+                let mut end = self.left;
+                while !value.is_char_boundary(end) {
+                    end -= 1;
+                }
+                self.left = 0;
+                self.writer.write_str(&value[..end])
+            }
+        }
+
+        use std::fmt::Write;
+        let mut work = crate::EvaluationCheckpoints::new(control);
+        work.flush()?;
+        let host = crate::aggregate_host_allocator::HostAggregateAllocator::try_new(host)?;
+        let diagnostic = crate::aggregate_invocation_backing::HostDiagnostic::prepare(
+            &host,
+            &mut work,
+            |writer| {
+                BoundedWriter {
+                    writer,
+                    left: MAX_ROW_ERROR_MESSAGE_BYTES,
+                }
+                .write_fmt(message)
+            },
+        )?;
+        work.finish()?;
+        Ok(Self {
+            selected_ordinal,
+            reason,
+            message: RowDiagnostic::Observed(diagnostic),
+        })
+    }
+
     pub(crate) fn negation_overflow(selected_ordinal: usize, overflow: NegationOverflow) -> Self {
         Self {
             selected_ordinal,
@@ -405,6 +468,8 @@ impl RowDataError {
     pub fn message(&self) -> &str {
         match &self.message {
             RowDiagnostic::Bounded(message) => message,
+            RowDiagnostic::Static(message) => message,
+            RowDiagnostic::Observed(message) => message.message(),
             RowDiagnostic::Domain(source) => source.detail(),
             RowDiagnostic::NegationOverflow(overflow) => overflow.message(),
         }

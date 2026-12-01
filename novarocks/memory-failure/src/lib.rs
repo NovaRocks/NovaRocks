@@ -26,7 +26,9 @@ use novarocks_failure_contract::{
     FailureClass, FailureFact, FailureProjection, FailureReason, ResourceDimension, ResourceFacts,
     ResourceScope, domain,
 };
-use novarocks_memory::{CapacityError, ConstraintKind, Refusal, ShortageReceipt};
+use novarocks_memory::{
+    CapacityError, ConstraintKind, Refusal, ShortageReceipt, WorkPublicationError,
+};
 use std::num::NonZeroU16;
 
 /// A borrowed projection, not a new failure occurrence or a capacity grant.
@@ -43,6 +45,54 @@ pub struct ShortageFailureProjection<'a>(&'a ShortageReceipt);
 impl<'a> ShortageFailureProjection<'a> {
     pub const fn new(receipt: &'a ShortageReceipt) -> Self {
         Self(receipt)
+    }
+}
+
+/// A post-production decision has no requested allocation size or
+/// simultaneously observed physical live total.
+#[derive(Clone, Copy, Debug)]
+pub struct WorkPublicationFailureProjection<'a>(&'a WorkPublicationError);
+impl<'a> WorkPublicationFailureProjection<'a> {
+    pub const fn new(cause: &'a WorkPublicationError) -> Self {
+        Self(cause)
+    }
+}
+
+/// Keeps the typed cause with the original Task or independent Work owner.
+#[derive(Debug)]
+pub struct WorkPublicationFailure(pub WorkPublicationError);
+
+impl std::fmt::Display for WorkPublicationFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+impl std::error::Error for WorkPublicationFailure {}
+
+impl FailureProjection for WorkPublicationFailure {
+    fn failure_fact(&self) -> FailureFact {
+        WorkPublicationFailureProjection::new(&self.0).failure_fact()
+    }
+}
+
+impl FailureProjection for WorkPublicationFailureProjection<'_> {
+    fn failure_fact(&self) -> FailureFact {
+        match self.0 {
+            WorkPublicationError::Capacity(CapacityError::QueryLimit(refusal)) => {
+                let mut resources = refusal_facts(refusal);
+                resources.request_scope = Some(ResourceScope::Query);
+                resources.constraint_scope = Some(ResourceScope::Query);
+                if refusal.requested == 0 {
+                    resources.requested = None;
+                    resources.required_growth = None;
+                }
+                fact(FailureClass::Resource, 1).with_resource(resources)
+            }
+            WorkPublicationError::Capacity(error) => {
+                CapacityFailureProjection::new(error).failure_fact()
+            }
+            WorkPublicationError::BindingUnavailable => fact(FailureClass::Invariant, 6),
+        }
     }
 }
 
@@ -72,7 +122,16 @@ impl FailureProjection for CapacityFailureProjection<'_> {
     fn failure_fact(&self) -> FailureFact {
         match self.0 {
             CapacityError::QueryLimit(refusal) => {
-                fact(FailureClass::Resource, 1).with_resource(refusal_facts(refusal))
+                let mut resources = refusal_facts(refusal);
+                if refusal.dimension == Some(novarocks_memory::LimitDimension::Work) {
+                    resources.request_scope = Some(ResourceScope::Query);
+                    resources.constraint_scope = Some(ResourceScope::Query);
+                    if refusal.requested == 0 {
+                        resources.requested = None;
+                        resources.required_growth = None;
+                    }
+                }
+                fact(FailureClass::Resource, 1).with_resource(resources)
             }
             CapacityError::ImpossibleRequest(refusal) => {
                 fact(FailureClass::Resource, 2).with_resource(refusal_facts(refusal))
@@ -105,6 +164,33 @@ impl FailureProjection for ShortageFailureProjection<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ordinary_publication_reports_known_query_commitment_without_fabricated_bytes() {
+        use novarocks_memory::{AccountId, LimitDimension, PolicyVersion};
+        let id = AccountId::new(17);
+        let cause = WorkPublicationError::Capacity(CapacityError::QueryLimit(Refusal {
+            request_account: id,
+            constraint_account: id,
+            constraint_kind: ConstraintKind::AccountPolicy,
+            dimension: Some(LimitDimension::Work),
+            requested: 0,
+            required_growth: 6,
+            ledger_revision: 4,
+            limit: 100,
+            committed: 106,
+            policy_revision: PolicyVersion::new(1),
+            capacity_revision: 0,
+        }));
+        let projected = WorkPublicationFailureProjection::new(&cause).failure_fact();
+        assert_eq!(projected.class(), FailureClass::Resource);
+        let resources = projected.resource().unwrap();
+        assert_eq!(resources.constraint_scope, Some(ResourceScope::Query));
+        assert_eq!(resources.committed, Some(106));
+        assert_eq!(resources.requested, None);
+        assert_eq!(resources.required_growth, None);
+        assert_eq!(resources.live, None);
+    }
+
     #[test]
     fn metadata_limit_preserves_known_limit_without_inventing_live_usage() {
         let cause = CapacityError::MetadataExhausted {

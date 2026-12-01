@@ -159,6 +159,13 @@ impl LaneShards {
             None => crate::attribution::scope::run_shadowed(step),
         }
     }
+    /// Runs process-owned work with its service lanes even when the caller is
+    /// inside an ordinary query Work scope. Only the original service
+    /// owner should use this boundary.
+    #[cfg(not(loom))]
+    pub fn run_service<T>(&self, step: impl FnOnce() -> T) -> T {
+        crate::attribution::tls::without_work(|| self.run(step))
+    }
     #[cfg(not(loom))]
     pub fn run_observed<T>(
         &self,
@@ -176,6 +183,11 @@ impl LaneShards {
             Some(lane) => crate::attribution::explicit::ExplicitOwner::new(lane.clone()),
             None => crate::attribution::explicit::ExplicitOwner::uncovered(),
         }
+    }
+    /// Observes the exact allocation backed by an original independent credit.
+    #[cfg(not(loom))]
+    pub fn run_precredited<T>(&self, step: impl FnOnce() -> T) -> T {
+        self.explicit_owner().run_precredited(step)
     }
     pub fn stop_producing(&self) -> Result<(), CoverageError> {
         let ShardsState::Covered(lanes) = &*self.0 else {

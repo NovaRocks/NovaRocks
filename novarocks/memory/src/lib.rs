@@ -40,7 +40,11 @@ pub mod observe;
 pub mod policy;
 pub mod snapshot;
 mod sync;
-pub use account::{ACCOUNT_METADATA_BYTES, Account, InteractionSnapshot, TopUpPolicy};
+pub use account::{
+    ACCOUNT_METADATA_BYTES, Account, InteractionSnapshot, TopUpPolicy, WorkBackingCredit,
+};
+#[cfg(not(loom))]
+pub use account::{WorkCleanupBinding, WorkPublicationError};
 pub use authority::{AuthorityConfig, CapacityWriter, MemoryAuthority};
 pub use domain::{DomainSnapshot, FundingDomain, OWNER_METADATA_BYTES};
 pub use error::{CapacityError, ConfigError, ConstraintKind, MetadataRegistryLabel, Refusal};

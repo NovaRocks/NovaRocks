@@ -716,3 +716,88 @@ fn theta_created_writer_preserves_every_actual_first_h_and_control_prefix_withou
         }
     }
 }
+
+#[test]
+fn theta_created_validation_keeps_original_loan_through_sealed_partial_preparation() {
+    use novarocks_functions::{
+        AggregateKernelPhase, AggregatePreparationOptions, CallArgumentUses, CallEffectInput,
+        PreparedPureKernel, PureCallPreparation, PureKernelAbi, ScopedRelationalEffects,
+    };
+    use novarocks_type_contract::{
+        CallProofScope, DecimalOverflowPolicy, ExpressionUseId, RelationCallId,
+        RelationEffectContext, SemanticParameters,
+    };
+
+    let metadata = catalog();
+    let mut expected = EngineFunctionCatalogBuilder::new();
+    crate::IcebergFunctionBundle
+        .contribute(&mut expected)
+        .unwrap();
+    let seal = expected
+        .seal_checked_pure(metadata.checked_pure_installations())
+        .unwrap();
+    let source = argument(FunctionValueType::new(DataType::Int64, true));
+    let control = Control::default();
+    let bound = seal
+        .metadata()
+        .resolve_bound_trusted(
+            ICEBERG_THETA_AGGREGATE_NAME,
+            FunctionKind::Aggregate,
+            request(&source),
+            &control,
+        )
+        .unwrap();
+    let selected = Arc::new(bound.selected);
+    let context = RelationEffectContext::call(RelationCallId::new(0));
+    let parameters = SemanticParameters::default();
+    let uses = [Some(ExpressionUseId::new(1))];
+    let input = CallEffectInput {
+        context: context.into(),
+        function_id: &bound.function_id,
+        kind: bound.kind,
+        selected: &selected,
+        request: request(&source),
+        argument_uses: CallArgumentUses::SelectedChannels(&uses),
+        environment: &[],
+        parameters: &parameters,
+        decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+        proof_scope: CallProofScope::Relation(context.identity),
+    };
+    let options = || PureCallPreparation::Aggregate {
+        arguments: ScopedRelationalEffects::pure_value(context),
+        options: AggregatePreparationOptions {
+            phase: AggregateKernelPhase::Partial,
+            distinct: false,
+            order_keys: Arc::from([]),
+            state_input_type: None,
+            state_interpretation: None,
+        },
+    };
+    let fresh = seal
+        .prepare_fresh(input, selected.clone(), options(), &control)
+        .unwrap();
+    let (_facts, mut scope) = Scope::new(None);
+    let checked = seal
+        .prepare_frozen_with_creator_in(
+            input,
+            selected.clone(),
+            fresh.call_contract().effects(),
+            options(),
+            &mut scope,
+            &control,
+        )
+        .unwrap();
+    assert_eq!(checked.implementation().abi, PureKernelAbi::AggregateV1);
+    let PreparedPureKernel::Aggregate(prepared) = checked.prepared() else {
+        panic!("Theta must install AggregateV1");
+    };
+    assert_eq!(prepared.contract().phase(), AggregateKernelPhase::Partial);
+    assert_eq!(
+        prepared.contract().state_format().as_str(),
+        ICEBERG_THETA_STATE_FORMAT_IDENTITY
+    );
+    assert_eq!(
+        prepared.contract().intermediate_type().data_type(),
+        &DataType::Binary
+    );
+}

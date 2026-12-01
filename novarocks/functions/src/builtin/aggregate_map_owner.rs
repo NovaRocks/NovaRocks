@@ -32,6 +32,8 @@ use novarocks_type_contract::{
 };
 use std::sync::Arc;
 
+const STATE_FORMAT: &str = "novarocks/map_agg/state-v1";
+
 pub(super) fn effects() -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Immutable,
@@ -76,9 +78,10 @@ impl MapOwner {
             && declaration.overloads().iter().all(|overload| {
                 overload.identity.as_str() == format!("builtin.aggregate/{name}/derived-v1")
                     && overload.effects.as_ref() == Some(&expected)
-                    && overload.aggregate.as_ref().is_some_and(|state| {
-                        state.state_format.as_str() == format!("novarocks/{name}/state-v1")
-                    })
+                    && overload
+                        .aggregate
+                        .as_ref()
+                        .is_some_and(|state| state.state_format.as_str() == STATE_FORMAT)
             });
         if !valid {
             return Err(FunctionCatalogError::InvalidStableIdentity {
@@ -194,6 +197,8 @@ impl PureFunctionMetadataOwner for MapOwner {
     }
 }
 impl FunctionEffectOwner for MapOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -228,6 +233,15 @@ impl FunctionEffectOwner for MapOwner {
     }
 }
 impl PureAggregateImplementation for MapOwner {
+    crate::register_checked_pure_preparation!(aggregate, "map-aggregate-profile-v1");
+
+    fn installed_state_format(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::AggregateStateFormatIdentity> {
+        crate::AggregateStateFormatIdentity::try_new(STATE_FORMAT).ok()
+    }
+
     type Kernel = MapKernel;
     fn prepare_aggregate(
         &self,

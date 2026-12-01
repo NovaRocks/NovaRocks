@@ -16,6 +16,12 @@
 // under the License.
 
 //! Account-local balances and ordered hierarchical transactions.
+mod work;
+pub use work::WorkBackingCredit;
+use work::WorkBudget;
+#[cfg(not(loom))]
+pub use work::{WorkCleanupBinding, WorkPublicationError};
+
 use crate::sync::{
     Arc, AtomicU64, Mutex, MutexGuard, Ordering, RwLock, RwLockReadGuard, RwLockWriteGuard,
 };
@@ -159,6 +165,7 @@ pub(crate) struct Ledger {
 }
 #[derive(Debug)]
 pub(crate) struct AccountState {
+    pub work: Option<WorkBudget>,
     pub members: crate::membership::Membership,
     pub membership: Mutex<Option<Arc<crate::membership::MemberNode>>>,
     pub retired: AtomicU64,
@@ -275,6 +282,13 @@ impl Path {
     pub fn node(&self, i: usize) -> &Account {
         self.nodes[i].as_ref().unwrap()
     }
+    pub(crate) fn work(&self) -> Option<(usize, &Account, &WorkBudget)> {
+        self.nodes
+            .iter()
+            .flatten()
+            .enumerate()
+            .find_map(|(index, account)| account.0.work.as_ref().map(|work| (index, account, work)))
+    }
     pub fn growth_locks(&self, bytes: u64) -> [Option<LedgerGuard<'_>>; MAX_DEPTH] {
         self.demand_locks(bytes, false)
     }
@@ -359,6 +373,7 @@ impl Account {
     }
     pub(crate) fn new_root(shared: Arc<Shared>) -> Self {
         Self(Arc::new(AccountState {
+            work: None,
             members: crate::membership::Membership::default(),
             membership: Mutex::new(None),
             retired: AtomicU64::new(0),
@@ -394,6 +409,25 @@ impl Account {
         kind: AccountKind,
         external: ExternalRef,
     ) -> Result<Self, CapacityError> {
+        self.create_child_with_budget(kind, external, None)
+    }
+
+    pub(crate) fn create_governed_work(
+        &self,
+        external: ExternalRef,
+        limit: std::num::NonZeroU64,
+        ordinary_slots: usize,
+    ) -> Result<Self, CapacityError> {
+        let _assembly = self.0.shared.assembly.lock().unwrap();
+        self.create_child_with_budget(AccountKind::Work, external, Some((limit, ordinary_slots)))
+    }
+
+    fn create_child_with_budget(
+        &self,
+        kind: AccountKind,
+        external: ExternalRef,
+        work: Option<(std::num::NonZeroU64, usize)>,
+    ) -> Result<Self, CapacityError> {
         if kind == AccountKind::Process || Path::new(self).len == MAX_DEPTH {
             return Err(CapacityError::Invalid {
                 detail: "invalid account kind or tree depth",
@@ -401,11 +435,16 @@ impl Account {
         }
         // Allocation precedes admission locks. Only a weak entry is published
         // while the parent lifecycle gate prevents closing underneath it.
+        let id = AccountId::new(self.0.shared.next_identity()?);
+        let work = work
+            .map(|(limit, slots)| WorkBudget::new(id, &self.0.shared, limit, slots))
+            .transpose()?;
         let child = Self(Arc::new(AccountState {
+            work,
             members: crate::membership::Membership::default(),
             membership: Mutex::new(None),
             retired: AtomicU64::new(0),
-            id: AccountId::new(self.0.shared.next_identity()?),
+            id,
             kind,
             external,
             parent: Some(self.clone()),
@@ -471,6 +510,9 @@ impl Account {
         drop(registry);
         self.0.members.insert(&member);
         *child.0.membership.lock().unwrap() = Some(member);
+        if let Some(work) = &child.0.work {
+            work.publish_source();
+        }
         // The node was allocated before admission; linking creates no allocation.
         Ok(child)
     }
@@ -499,6 +541,9 @@ impl Account {
             let mut s = self.0.ledger.lock().unwrap();
             s.closed = true;
             s.revision += 1;
+            if let Some(work) = &self.0.work {
+                work.close(self.id());
+            }
             self.0.closed.store(1, Ordering::Release);
         }
         // Publication excludes new subtree admission before collection; no
@@ -522,6 +567,9 @@ impl Account {
             let _gates = path.exclusive_gates();
             let mut s = account.0.ledger.lock().unwrap();
             s.closed = true;
+            if let Some(work) = &account.0.work {
+                work.close(account.id());
+            }
             account.0.closed.store(1, Ordering::Release);
         }
         members
@@ -610,7 +658,7 @@ impl Account {
         let _gates = path.shared_gates();
         qualify(self, &path, bytes, spare)?;
         let mut states = path.growth_locks(bytes);
-        grow_locked(self, &path, &mut states, bytes, spare)
+        grow_locked(self, &path, &mut states, bytes, spare, false)
     }
     pub fn return_slack(&self, bytes: u64) -> u64 {
         // The control treasury contains only prepaid floor backing. Uncovered
@@ -638,6 +686,7 @@ pub(crate) fn grow_locked(
     states: &mut [Option<LedgerGuard<'_>>; MAX_DEPTH],
     bytes: u64,
     spare: bool,
+    check_work_pressure: bool,
 ) -> Result<(), CapacityError> {
     let mut demand = bytes;
     let mut increments = [0; MAX_DEPTH];
@@ -648,7 +697,8 @@ pub(crate) fn grow_locked(
         if s.closed {
             return Err(CapacityError::Closed { account: node.id() });
         }
-        let target = if node.0.parent.is_none() {
+        let root = node.0.parent.is_none();
+        let target = if root {
             node.0.shared.target.load(Ordering::Acquire)
         } else {
             s.policy.map_or(u64::MAX, |p| p.limit_bytes())
@@ -657,8 +707,29 @@ pub(crate) fn grow_locked(
             return Err(request.refusal(node, s, bytes, true));
         }
         increments[i] = demand;
-        if demand > target.saturating_sub(s.committed) {
-            return Err(request.refusal(node, s, bytes, false));
+        let mut committed = s.committed;
+        if root && check_work_pressure && demand != 0 {
+            let shared = &node.0.shared;
+            let sample = shared
+                .record_store
+                .store()
+                .sample_work(&shared.work_authority);
+            // Covered records give exact additional bytes. An unfinished
+            // observation may be low even when positive; the sum of limit
+            // comparisons is conservative because it includes all funding and stock.
+            let extra = sample
+                .covered_extra()
+                .map_or(sample.upper_comparison, |(query, residual)| {
+                    query.saturating_add(residual)
+                });
+            committed = committed.saturating_add(extra);
+        }
+        if demand > target.saturating_sub(committed) {
+            let mut error = request.refusal(node, s, bytes, false);
+            if let CapacityError::ShortageCandidate(ref mut refusal) = error {
+                refusal.committed = committed;
+            }
+            return Err(error);
         }
         if i + 1 < path.len
             && let Some(parent) = states[i + 1].as_ref()
@@ -667,6 +738,9 @@ pub(crate) fn grow_locked(
             consumed[i + 1] = demand.min(available);
             demand -= consumed[i + 1];
         }
+    }
+    if let Some((index, owner, work)) = path.work() {
+        work.authorize_funded(owner, request.id(), bytes, increments[index])?;
     }
     for i in 0..path.len {
         if increments[i] != 0 || consumed[i] != 0 {
@@ -699,6 +773,9 @@ pub(crate) fn release_locked(
     // Returning backing never manufactures root slack. The configured target
     // remains an independent ceiling even after unbacked allocation is freed.
     states[0].as_mut().unwrap().slack -= bytes;
+    if let Some((_, _, work)) = path.work() {
+        work.refund_funded(bytes);
+    }
     for (i, s) in states.iter_mut().enumerate().take(path.len) {
         let s = s.as_mut().unwrap();
         s.committed -= bytes;
@@ -762,7 +839,10 @@ impl Drop for AccountState {
             let path = Path::new(parent);
             let _gates = path.exclusive_gates();
             let mut states = path.locks();
-            crate::settlement::adjust_commitment(&path, &mut states, amount, 0);
+            let _ = crate::settlement::adjust_commitment(&path, &mut states, amount, 0);
+            if let Some(work) = &self.work {
+                work.mark_retired();
+            }
             if self.storage_backed.load(Ordering::Acquire) != 0 {
                 let root_index = path.len - 1;
                 let root = states[root_index].as_mut().unwrap();

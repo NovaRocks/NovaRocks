@@ -58,6 +58,7 @@ pub(super) fn definition(
     )
 }
 struct ApproxPercentileOwner {
+    state_format: crate::AggregateStateFormatIdentity,
     resolver: Arc<BuiltinAggregateResolver>,
     declaration: FunctionBindingDeclaration,
     operation: super::aggregate_approx_percentile::ApproxPercentileOperation,
@@ -69,21 +70,28 @@ impl ApproxPercentileOwner {
         declaration: FunctionBindingDeclaration,
         resolver: Arc<BuiltinAggregateResolver>,
     ) -> Result<Self, FunctionCatalogError> {
+        let state_format = crate::AggregateStateFormatIdentity::try_from_boxed(
+            format!("novarocks/{name}/state-v1").into_boxed_str(),
+        )
+        .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+            subject: "installed aggregate state format",
+            value: error.to_string().into(),
+        })?;
         let expected = effects();
-        let valid = matches!(
-            name,
-            "percentile_approx" | "percentile_approx_weighted" | "percentile_union"
-        ) && declaration.function_id().as_str()
-            == format!("builtin.aggregate/{name}/v1")
-            && declaration.kind() == FunctionKind::Aggregate
-            && declaration.overloads().len() == 1
-            && declaration.overloads().iter().all(|overload| {
-                overload.identity.as_str() == format!("builtin.aggregate/{name}/derived-v1")
-                    && overload.effects.as_ref() == Some(&expected)
-                    && overload.aggregate.as_ref().is_some_and(|state| {
-                        state.state_format.as_str() == format!("novarocks/{name}/state-v1")
-                    })
-            });
+        let valid =
+            matches!(
+                name,
+                "percentile_approx" | "percentile_approx_weighted" | "percentile_union"
+            ) && declaration.function_id().as_str() == format!("builtin.aggregate/{name}/v1")
+                && declaration.kind() == FunctionKind::Aggregate
+                && declaration.overloads().len() == 1
+                && declaration.overloads().iter().all(|overload| {
+                    overload.identity.as_str() == format!("builtin.aggregate/{name}/derived-v1")
+                        && overload.effects.as_ref() == Some(&expected)
+                        && overload.aggregate.as_ref().is_some_and(|state| {
+                            state.state_format.as_str() == state_format.as_str()
+                        })
+                });
         if !valid {
             return Err(FunctionCatalogError::InvalidStableIdentity {
                 subject: "builtin approximate percentile aggregate pure declaration",
@@ -102,6 +110,7 @@ impl ApproxPercentileOwner {
             })
             .collect();
         Ok(Self {
+            state_format,
             resolver,
             declaration,
             operation: match name {
@@ -210,6 +219,8 @@ impl PureFunctionMetadataOwner for ApproxPercentileOwner {
     }
 }
 impl FunctionEffectOwner for ApproxPercentileOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -244,6 +255,15 @@ impl FunctionEffectOwner for ApproxPercentileOwner {
     }
 }
 impl PureAggregateImplementation for ApproxPercentileOwner {
+    crate::register_checked_pure_preparation!(aggregate, "approx-percentile-aggregate-profile-v1");
+
+    fn installed_state_format(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::AggregateStateFormatIdentity> {
+        Some(self.state_format.clone())
+    }
+
     type Kernel = ApproxPercentileKernel;
     fn prepare_aggregate(
         &self,

@@ -15,6 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use arrow_schema::DataType;
+use novarocks_type_contract::{JSON_CANONICAL_VIEW_FUNCTION_ID, JoinKeyMatch, ValueLogicalType};
+
+use crate::{Distribution, EdgeId, ExprKind, Fragment, NodeKind, ValueId, ValueOrigin};
+
 /// The closed hash-join condition, independent of expression representation.
 /// `K` is the owner's ordered key collection. NULL-aware value comparisons and
 /// eligibility scopes have distinct ordinal domains and must never be flattened
@@ -106,5 +111,93 @@ impl<K, E> HashJoinCondition<K, E> {
                 eligibility: eligibility.map(&mut expression).transpose()?,
             },
         })
+    }
+}
+
+/// Local forms of a checked canonical JOIN key. The full-plan author verifies
+/// the exact remote producing value for each imported key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonJoinKeySource {
+    Project { input: ValueId },
+    Exchange { edge: EdgeId, source: ValueId },
+}
+
+pub fn json_join_key_source(fragment: &Fragment, value: ValueId) -> Option<JsonJoinKeySource> {
+    let value = fragment.values().get(&value)?;
+    if !JoinKeyMatch::JsonCanonical.supports_typed(&value.ty, false) {
+        return None;
+    }
+    match value.origin {
+        ValueOrigin::Expr { .. } => {
+            let (unit, function, args) = projected_call(fragment, value.id)?;
+            let [argument] = args else {
+                return None;
+            };
+            let input = unit.definition(*argument)?;
+            let input_value = input.kind.input_value()?;
+            let data = fragment.values().get(&input_value)?;
+            (function.function_id.as_str() == JSON_CANONICAL_VIEW_FUNCTION_ID
+                && input.ty == data.ty
+                && data.ty.logical_type() == ValueLogicalType::Json
+                && *data.ty.data_type() == DataType::LargeBinary
+                && data.ty.nullable() == value.ty.nullable())
+            .then_some(JsonJoinKeySource::Project { input: input_value })
+        }
+        ValueOrigin::ExchangeImport { edge, source_value } => Some(JsonJoinKeySource::Exchange {
+            edge,
+            source: source_value,
+        }),
+        _ => None,
+    }
+}
+
+pub(crate) fn projected_call(
+    fragment: &Fragment,
+    value: ValueId,
+) -> Option<(
+    &crate::BoundExprSet,
+    &crate::BoundFunction,
+    &[crate::ExprId],
+)> {
+    let value = fragment.values().get(&value)?;
+    let ValueOrigin::Expr { node, root } = value.origin else {
+        return None;
+    };
+    let owner = fragment.nodes().get(&node)?;
+    let NodeKind::Project { expressions } = &owner.kind else {
+        return None;
+    };
+    if !expressions.contains(&(root, value.id)) {
+        return None;
+    }
+    let definition = fragment.root_expression(node, root)?;
+    let ExprKind::FunctionCall { function, args } = &definition.kind else {
+        return None;
+    };
+    if definition.ty != value.ty {
+        return None;
+    }
+    Some((fragment.unit(node)?, function, args))
+}
+
+/// Canonical join keys are private to the match. After that occurrence their
+/// distribution ceases to be expressible over the published values.
+pub fn retain_join_distribution_keys(
+    distribution: Distribution,
+    output: &[ValueId],
+) -> Distribution {
+    let available = match &distribution {
+        Distribution::Hash { keys, .. } | Distribution::BucketShuffle { keys, .. } => {
+            keys.iter().all(|key| output.contains(key))
+        }
+        Distribution::ConditionalKey { applies, keys, .. } => {
+            output.contains(applies) && keys.iter().all(|key| output.contains(key))
+        }
+        _ => true,
+    };
+    if available {
+        distribution
+    } else {
+        Distribution::Unconstrained
     }
 }

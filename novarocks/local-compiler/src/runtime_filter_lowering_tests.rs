@@ -285,7 +285,6 @@ fn add_scan_typed_at(
                 })),
                 provider_outputs: columns.iter().cloned().zip(provider.clone()).collect(),
                 residuals: Box::default(),
-                derived_values: Box::default(),
             },
             provider.clone().into_boxed_slice(),
         )
@@ -1846,6 +1845,7 @@ fn finish_with_requests(
         entries.push((
             site,
             PhysicalCallRequest {
+                json_path: None,
                 arguments: Box::default(),
                 logical_argument_count: 0,
                 expected_result_type: None,

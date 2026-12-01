@@ -124,6 +124,7 @@ impl HydrateInput {
                     self.construction.as_deref(),
                     ctx.value_conversions(),
                 )?;
+                ctx.check_publication()?;
                 if let (Some(profile), Some(stats)) = (&self.profile, stats) {
                     profile.record(stats);
                 }

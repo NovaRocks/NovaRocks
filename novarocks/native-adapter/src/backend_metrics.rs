@@ -228,6 +228,9 @@ struct AttributionGauges {
     high_water: IntGaugeVec,
     draining: IntGaugeVec,
     segment_requested: IntGaugeVec,
+    work_records: IntGaugeVec,
+    work_bytes: IntGaugeVec,
+    work_revision: IntGaugeVec,
     metadata: IntGaugeVec,
     batch_threshold: IntGaugeVec,
     pinned_slots: IntGaugeVec,
@@ -352,6 +355,24 @@ impl AttributionGauges {
                 registry,
                 "novarocks_backend_memory_lane_record_segment_requested_bytes",
                 "Requested backing of published record segments; excludes inline/control storage and is not resident memory.",
+                &[],
+            )?,
+            work_records: gauge(
+                registry,
+                "novarocks_backend_memory_work_records",
+                "Live Work attribution sources and the number with incomplete ordinary coverage.",
+                &["state"],
+            )?,
+            work_bytes: gauge(
+                registry,
+                "novarocks_backend_memory_work_bytes",
+                "Versioned Work observations. Ordinary samples may be signed. Settled commitment is reported only when coverage is complete. Limit peaks are a sum of per-Work peaks.",
+                &["quantity"],
+            )?,
+            work_revision: gauge(
+                registry,
+                "novarocks_backend_memory_work_observation_revision",
+                "Publication revision of the Work observation.",
                 &[],
             )?,
             metadata: gauge(
@@ -507,6 +528,47 @@ impl AttributionGauges {
             &self.segment_requested,
             i128::from(sample.record_segment_requested_bytes),
         );
+        if let Some(work) = sample.work_memory {
+            for (state, count) in [
+                ("active", work.active_records),
+                ("residual", work.residual_records),
+                ("incomplete", work.incomplete_records),
+            ] {
+                self.work_records
+                    .with_label_values(&[state])
+                    .set(gauge_value(count));
+            }
+            for (quantity, value) in [
+                ("limit_comparison", i128::from(work.upper_comparison)),
+                ("limit_peaks_sum", i128::from(work.limit_peaks)),
+                ("active_ordinary_sample", work.query_ordinary),
+                ("residual_ordinary_sample", work.residual_ordinary),
+                (
+                    "active_independent_funding",
+                    i128::from(work.query_independent),
+                ),
+                (
+                    "residual_independent_funding",
+                    i128::from(work.residual_independent),
+                ),
+            ] {
+                self.work_bytes
+                    .with_label_values(&[quantity])
+                    .set(signed_gauge_value(value));
+            }
+            if work.incomplete_records == 0 && work.revision_stable {
+                self.work_bytes
+                    .with_label_values(&["settled_commitment"])
+                    .set(gauge_value(work.upper_comparison));
+            } else {
+                let _ = self.work_bytes.remove_label_values(&["settled_commitment"]);
+            }
+            scalar(&self.work_revision, i128::from(work.revision));
+        } else {
+            self.work_records.reset();
+            self.work_bytes.reset();
+            self.work_revision.reset();
+        }
         optional(&self.metadata, sample.observation_metadata_bytes);
         scalar(
             &self.batch_threshold,
@@ -2600,6 +2662,19 @@ mod tests {
         sample.record_high_water = UNATTRIBUTED_RECORDS + 45;
         sample.draining_records = 3;
         sample.record_segment_requested_bytes = 262144;
+        sample.work_memory = Some(novarocks_memory::lane::store::WorkMemorySample {
+            query_ordinary: 420,
+            residual_ordinary: 120,
+            query_independent: 44,
+            residual_independent: 12,
+            upper_comparison: 704,
+            limit_peaks: 822,
+            active_records: 2,
+            residual_records: 1,
+            incomplete_records: 0,
+            revision: 5,
+            revision_stable: true,
+        });
         sample.observation_metadata_bytes = Some(2048);
         sample.faults.binding_failures = 1;
         sample.faults.record_exhaustions = 2;
@@ -2760,6 +2835,18 @@ mod tests {
             ),
             ("memory_lane_records_draining", vec![], 3),
             ("memory_lane_record_segment_requested_bytes", vec![], 262144),
+            ("memory_work_records", vec![("state", "residual")], 1),
+            (
+                "memory_work_bytes",
+                vec![("quantity", "settled_commitment")],
+                704,
+            ),
+            (
+                "memory_work_bytes",
+                vec![("quantity", "active_ordinary_sample")],
+                420,
+            ),
+            ("memory_work_observation_revision", vec![], 5),
             ("memory_observation_metadata_bytes", vec![], 2048),
             (
                 "memory_attribution_faults_total",
@@ -2858,6 +2945,7 @@ mod tests {
             current.regions[1].residual_r1_small_bytes = -19;
             current.ledger_blind_spot_bytes = -7;
             current.tagged_reconciliation_bytes = 8;
+            current.work_memory = None;
             current.observation_metadata_bytes = None;
             current.sampled_at_unix_millis = None;
         }
@@ -2886,6 +2974,9 @@ mod tests {
             ));
             assert!(rendered.contains("novarocks_backend_process_counted_operations_total{band=\"small\",kind=\"dealloc\"} 2"));
             assert!(!rendered.contains("novarocks_backend_memory_observation_metadata_bytes "));
+            assert!(!rendered.contains("novarocks_backend_memory_work_records{"));
+            assert!(!rendered.contains("novarocks_backend_memory_work_bytes{"));
+            assert!(!rendered.contains("novarocks_backend_memory_work_observation_revision "));
             assert!(
                 !rendered.contains("novarocks_backend_memory_attribution_sample_unixtime_seconds ")
             );

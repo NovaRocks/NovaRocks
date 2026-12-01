@@ -415,11 +415,12 @@ impl SourceKernel for JoinFinalizeSource {
                 .ok_or(ConstructionFailure::MissingOwner)?,
             control: &self.control,
         };
+        let account = ctx.delivery_account();
         let result = self
             .worker
             .as_mut()
             .ok_or_else(|| build_contract("join finalizer polled after its real exit"))?
-            .step(&frame, ctx.work(), &work);
+            .step_with_delivery(&frame, ctx.work(), &work, account);
         self.record_key_work();
         let step = match result {
             Ok(step) => step,

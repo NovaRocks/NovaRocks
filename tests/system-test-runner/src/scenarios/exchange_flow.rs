@@ -45,6 +45,9 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[path = "exchange_flow_cte_retained.rs"]
+mod cte_retained;
+
 const CATALOG: &str = "exchange_flow";
 const DATABASE: &str = "native_flow";
 const TABLE: &str = "exchange_flow.native_flow.rows";
@@ -217,7 +220,7 @@ pub(super) fn await_flow_idle(context: &mut ScenarioContext) -> Result<Vec<FlowS
     }
 }
 
-fn retain(context: &ScenarioContext, name: &str, value: &impl Serialize) -> Result<()> {
+pub(super) fn retain(context: &ScenarioContext, name: &str, value: &impl Serialize) -> Result<()> {
     std::fs::write(
         context.scenario_root().join(name),
         serde_json::to_vec_pretty(value)?,
@@ -359,13 +362,22 @@ impl QueryJob {
     }
 
     fn finish(&mut self, context: &mut ScenarioContext, expected: Outcome) -> Result<Value> {
+        self.finish_with_rows(context, expected, ROWS)
+    }
+
+    fn finish_with_rows(
+        &mut self,
+        context: &mut ScenarioContext,
+        expected: Outcome,
+        expected_rows: i64,
+    ) -> Result<Value> {
         let receiver = self
             .result
             .take()
             .context("Exchange SQL outcome already consumed")?;
         let mut sql_terminal = false;
         let mut consumed = false;
-        let primary = (|| -> Result<Value> {
+        let mut primary = (|| -> Result<Value> {
             let actual = receiver
                 .recv_timeout(context.remaining("receive original Exchange SQL outcome")?)?;
             consumed = true;
@@ -375,15 +387,15 @@ impl QueryJob {
                     let mut rows = sql::integer_column(&result)?;
                     rows.sort_unstable();
                     ensure!(
-                        rows.len() == ROWS as usize,
+                        rows.len() == expected_rows as usize,
                         "Exchange result row cardinality changed"
                     );
                     ensure!(
-                        rows.iter().copied().eq(1..=ROWS),
+                        rows.iter().copied().eq(1..=expected_rows),
                         "Exchange result contains a missing, repeated or wrong row"
                     );
                     Ok(
-                        json!({"outcome":"rows","client_query_id":self.client_query_id,"rows":ROWS,"independent_oracle":"every integer 1..=24576 exactly once"}),
+                        json!({"outcome":"rows","client_query_id":self.client_query_id,"rows":expected_rows,"independent_oracle":"every integer from one through the fixture cardinality exactly once"}),
                     )
                 }
                 (Outcome::Deadline, Err(failure)) => {
@@ -401,6 +413,14 @@ impl QueryJob {
                     // the same-query Native observation proves owner exit.
                     Ok(
                         json!({"outcome":"query_cancelled","client_query_id":self.client_query_id,
+                        "trino_error_code":error.error_code,"trino_error_name":error.error_name,
+                        "trino_error_type":error.error_type,"message":error.message}),
+                    )
+                }
+                (Outcome::WorkLimit(..), Err(failure)) => {
+                    let error = expected_failure(failure, expected)?;
+                    Ok(
+                        json!({"outcome":"query_work_limit","client_query_id":self.client_query_id,
                         "trino_error_code":error.error_code,"trino_error_name":error.error_name,
                         "trino_error_type":error.error_type,"message":error.message}),
                     )
@@ -433,7 +453,46 @@ impl QueryJob {
                 matches!(expected, Outcome::Rows) && primary.is_ok(),
                 self.deadline,
             );
-        cleanup = combine(cleanup, terminal.map(|_| ()));
+        cleanup = combine(cleanup, terminal.and_then(|terminal| {
+            if let Outcome::WorkLimit(limit, expected_backend) = expected {
+                let Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
+                    identity,
+                    phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                }) = terminal.failure_site.as_ref() else {
+                    bail!("the original Work limit did not originate during Task execution: {terminal:?}");
+                };
+                ensure!(
+                    identity.backend_process_id() == expected_backend,
+                    "the original Work limit did not originate on the held probe sender's BE: {terminal:?}"
+                );
+                let fact = terminal.failure_fact.context("original Work limit fact is absent")?;
+                super::execution_failure::assert_query_work_limit_fact(fact, limit)?;
+                let resource = fact.resource().expect("checked Work limit resources");
+                ensure!(
+                    resource.requested.is_none()
+                        && resource.required_growth.is_none()
+                        && resource.live.is_none()
+                        && terminal.worker_participations_converged,
+                    "the retained query did not report an ordinary post-production refusal: {terminal:?}"
+                );
+                let work_limit = json!({
+                    "failure_site": format!("{:?}", terminal.failure_site),
+                    "stage": identity.stage_id().get(),
+                    "task": identity.task_id().get(),
+                    "committed_bytes": resource.committed,
+                    "limit_bytes": resource.limit,
+                    "requested": resource.requested,
+                    "required_growth": resource.required_growth,
+                    "live": resource.live,
+                    "worker_participations_converged": terminal.worker_participations_converged,
+                });
+                retain(context, "cte-retained-original-work-limit.json", &work_limit)?;
+                if let Ok(primary) = &mut primary {
+                    primary["work_limit"] = work_limit;
+                }
+            }
+            Ok(())
+        }));
         cleanup = combine(
             cleanup,
             context
@@ -523,6 +582,14 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
                         && error.error_name == "USER_CANCELED"
                         && error.error_type == "USER_ERROR"
                 }
+                Outcome::WorkLimit(..) => {
+                    error.error_code == 131072
+                        && error.error_name == "GENERIC_INSUFFICIENT_RESOURCES"
+                        && error.error_type == "INSUFFICIENT_RESOURCES"
+                        && error
+                            .message
+                            .starts_with("[query.execution.resource_exhausted] ")
+                }
                 Outcome::Rows => false,
             } =>
         {
@@ -536,13 +603,14 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
 #[derive(Clone, Copy)]
 enum Outcome {
     Rows,
+    WorkLimit(u64, novarocks_types::BackendProcessId),
     Deadline,
     Cancelled,
 }
 
-type FileGeometryRow = (i32, String, String, i64, i64);
+pub(super) type FileGeometryRow = (i32, String, String, i64, i64);
 
-fn file_geometry(result: &StatementResult) -> Result<Vec<FileGeometryRow>> {
+pub(super) fn file_geometry(result: &StatementResult) -> Result<Vec<FileGeometryRow>> {
     ensure!(
         result.is_result_set() && result.columns.len() == 5,
         "Exchange file geometry must be the original five-column result set"
@@ -727,6 +795,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
             intent: SqlIntentOwner::default(),
         }) as Box<dyn Scenario>
     })
+    .chain(cte_retained::scenarios())
     .collect()
 }
 
@@ -746,6 +815,31 @@ impl ExchangeFlow {
             Case::Replay | Case::Rebuild => vec![gather_sql()],
         }
     }
+}
+
+fn exchange_launch_config() -> Result<ScenarioLaunchConfig> {
+    let mut config = connector_launch_config();
+    let original = config
+        .config_overlay
+        .be
+        .take()
+        .context("connector runtime overlay is absent")?;
+    ensure!(
+        original.contains("[runtime]\n"),
+        "connector overlay has no runtime table"
+    );
+    config.config_overlay.be = Some(original.replacen("[runtime]\n", &format!(
+        "[runtime]\nexchange_instance_floor_slots = 1\nexchange_instance_max_slots = 2\nexchange_floating_slots = 1\nexchange_stream_window = 2\nexchange_transport_timeout_ms = {TRANSPORT_MILLIS}\nexchange_io_max_inflight_bytes = 262144\nexchange_max_transmit_batched_bytes = 8192\n"
+    ), 1));
+    config.native_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
+        backend_indices: (0..3).collect(),
+        bounds: RootReplyFaultBounds::default(),
+    });
+    config.native_fault_proxies = CrossProcessNativeFaultProxyConfig {
+        // Keep the existing Root actor's separate Control TCP budget.
+        backend_retained_byte_limits: (0..3).map(|index| (index, 1024 * 1024)).collect(),
+    };
+    Ok(config)
 }
 
 impl Scenario for ExchangeFlow {
@@ -773,28 +867,7 @@ impl Scenario for ExchangeFlow {
     }
 
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
-        let mut config = connector_launch_config();
-        let original = config
-            .config_overlay
-            .be
-            .take()
-            .context("connector runtime overlay is absent")?;
-        ensure!(
-            original.contains("[runtime]\n"),
-            "connector overlay has no runtime table"
-        );
-        config.config_overlay.be = Some(original.replacen("[runtime]\n", &format!(
-            "[runtime]\nexchange_instance_floor_slots = 1\nexchange_instance_max_slots = 2\nexchange_floating_slots = 1\nexchange_stream_window = 2\nexchange_transport_timeout_ms = {TRANSPORT_MILLIS}\nexchange_io_max_inflight_bytes = 262144\nexchange_max_transmit_batched_bytes = 8192\n"
-        ), 1));
-        config.native_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
-            backend_indices: (0..3).collect(),
-            bounds: RootReplyFaultBounds::default(),
-        });
-        config.native_fault_proxies = CrossProcessNativeFaultProxyConfig {
-            // Keep the existing Root actor's separate Control TCP budget.
-            backend_retained_byte_limits: (0..3).map(|index| (index, 1024 * 1024)).collect(),
-        };
-        Ok(config)
+        exchange_launch_config()
     }
 
     fn test_session_plan(
@@ -905,7 +978,7 @@ impl Scenario for ExchangeFlow {
 }
 
 #[derive(Serialize)]
-struct ExplainedPlan {
+pub(super) struct ExplainedPlan {
     physical_tree: String,
     contract: String,
 }
@@ -944,7 +1017,7 @@ impl ExplainedPlan {
         receiver_contract(&self.contract, singleton_receiver_node(&self.contract)?)
     }
 
-    fn build_receiver(&self, partitioned: bool) -> Result<ExplainedReceiver> {
+    fn require_join_distribution(&self, partitioned: bool) -> Result<()> {
         let label = if partitioned {
             "HASH JOIN (PARTITIONED,"
         } else {
@@ -955,23 +1028,201 @@ impl ExplainedPlan {
             "join distribution differs from the required physical tree/Contract: {}",
             self.physical_tree
         );
+        Ok(())
+    }
+
+    fn build_receiver(&self, partitioned: bool) -> Result<ExplainedReceiver> {
+        self.require_join_distribution(partitioned)?;
         receiver_contract(&self.contract, build_receiver_node(&self.contract)?)
+    }
+
+    /// The bound source handoff observes the EdgeId as well as the original
+    /// receiver node, so its consumers can keep repeated local NodeIds.
+    pub(super) fn exact_join_receiver(
+        &self,
+        partitioned: bool,
+        build: bool,
+    ) -> Result<ExplainedReceiver> {
+        self.require_join_distribution(partitioned)?;
+        receiver_contract_on(&self.contract, &join_receiver_node(&self.contract, build)?)
+    }
+
+    pub(super) fn partial_group_receiver(&self) -> Result<ExplainedReceiver> {
+        let nodes = plan_nodes(&self.contract)?;
+        let mut selected = None;
+        for (index, node) in nodes.iter().enumerate() {
+            if !node.header.trim_start().starts_with("HASH EXCHANGE (") {
+                continue;
+            }
+            let edge = receiver_contract_on(&self.contract, node)?;
+            let local = nodes
+                .iter()
+                .find(|source| source.fragment == edge.source_fragment);
+            let global = nodes[..index].iter().rfind(|parent| {
+                parent.fragment == edge.destination_fragment && parent.depth < node.depth
+            });
+            if local.is_some_and(|node| {
+                node.header
+                    .trim_start()
+                    .starts_with("HASH AGGREGATE (LOCAL)")
+            }) && global.is_some_and(|parent| {
+                parent.depth + 1 == node.depth
+                    && parent
+                        .header
+                        .trim_start()
+                        .starts_with("HASH AGGREGATE (GLOBAL)")
+            }) {
+                ensure!(
+                    selected.is_none(),
+                    "group has more than one local-to-global hash edge"
+                );
+                selected = Some(edge);
+            }
+        }
+        selected.context("group has no actual local-to-global hash edge")
+    }
+
+    pub(super) fn require_canonical_json_group_key(&self, edge: &ExplainedReceiver) -> Result<()> {
+        let (source, destination) = self
+            .edge_text(edge)?
+            .split_once(" destination={")
+            .context("group edge omitted its frozen destination")?;
+        let hash_key = |side: &str| -> Result<u32> {
+            let key = side
+                .split_once("distribution=hash(keys=[")
+                .and_then(|(_, tail)| tail.split_once("], space="))
+                .context("group edge omitted its frozen hash key")?
+                .0;
+            contract_value_id(key)
+        };
+        let source_key = hash_key(source)?;
+        let destination_key = hash_key(destination)?;
+        let source_fragment = fragment_contract(&self.contract, edge.source_fragment)?;
+        let target_fragment = fragment_contract(&self.contract, edge.destination_fragment)?;
+
+        let cut = format!(
+            "inbound edge{} kind=stream source=f{} destination=n{} imports=[",
+            edge.edge, edge.source_fragment, edge.node
+        );
+        let import = format!("v{source_key}:BinaryView/nullable->v{destination_key}");
+        ensure!(
+            target_fragment.lines().any(|line| {
+                line.trim_start()
+                    .strip_prefix(&cut)
+                    .and_then(|rest| rest.split_once("] source-distribution="))
+                    .is_some_and(|(imports, _)| imports.split(',').any(|entry| entry == import))
+            }),
+            "group edge did not import its exact BinaryView key: {import}"
+        );
+
+        // Resolve the source ValueId through its original project root. The
+        // displayed name can follow the input expression through each phase.
+        let value = source_fragment
+            .lines()
+            .find_map(|line| {
+                let (value, declaration) = line.trim_start().split_once(" : ")?;
+                (contract_value_id(value).ok() == Some(source_key)).then_some(declaration)
+            })
+            .context("group source fragment omitted its hash key value definition")?;
+        let origin = value
+            .strip_prefix("BinaryView/nullable origin=expr(")
+            .context("group source hash key is not an expression-authored BinaryView")?;
+        let node = number_after::<i32>(origin, "node=n")?;
+        let root = number_after::<u32>(origin, "root=r")?;
+        let root_prefix = format!("n{node}:r{root} = n{node}:e");
+        let root_line = source_fragment
+            .lines()
+            .map(str::trim_start)
+            .find(|line| line.starts_with(&root_prefix))
+            .context("group source hash key omitted its original root definition")?;
+        let expression = number_after::<u32>(root_line, &root_prefix)?;
+        let canonical = format!(
+            "n{node}:e{expression} = {}@",
+            novarocks_type_contract::JSON_CANONICAL_VIEW_FUNCTION_ID
+        );
+        ensure!(
+            source_fragment.lines().any(|line| {
+                line.trim_start().starts_with(&canonical)
+                    && line.ends_with(" : BinaryView/nullable")
+            }),
+            "group source hash key did not originate from the exact canonical JSON function"
+        );
+        Ok(())
+    }
+
+    pub(super) fn require_contract_text(&self, text: &str) -> Result<()> {
+        ensure!(
+            self.contract.contains(text),
+            "EXPLAIN CONTRACT omitted {text}: {}",
+            self.contract
+        );
+        Ok(())
+    }
+
+    pub(super) fn require_edge_text(&self, edge: &ExplainedReceiver, text: &str) -> Result<()> {
+        ensure!(
+            self.edge_text(edge)?.contains(text),
+            "EXPLAIN CONTRACT edge {} omitted {text}",
+            edge.edge
+        );
+        Ok(())
+    }
+
+    pub(super) fn require_probe_scan(&self, build: &ExplainedReceiver, table: &str) -> Result<()> {
+        ensure!(
+            plan_nodes(&self.contract)?.iter().any(|node| {
+                node.fragment == build.destination_fragment
+                    && node.header.trim_start().starts_with("SCAN ")
+                    && node.header.contains(table)
+            }),
+            "broadcast join has no local probe scan for {table}"
+        );
+        Ok(())
+    }
+
+    pub(super) fn joined_result_receiver(
+        &self,
+        build: &ExplainedReceiver,
+    ) -> Result<ExplainedReceiver> {
+        let nodes = plan_nodes(&self.contract)?;
+        let mut selected = None;
+        for node in nodes
+            .iter()
+            .filter(|node| node.header.contains("(EXCHANGE ID:"))
+        {
+            let result = receiver_contract_on(&self.contract, node)?;
+            if result.source_fragment == build.destination_fragment
+                && self
+                    .edge_text(&result)?
+                    .split_once(" destination={")
+                    .is_some_and(|(_, dest)| {
+                        dest.contains("distribution=singleton, multiplicity=single-copy")
+                    })
+            {
+                ensure!(
+                    selected.is_none(),
+                    "join has multiple singleton result edges"
+                );
+                selected = Some(result);
+            }
+        }
+        selected.context("distributed join has no singleton result edge")
+    }
+
+    fn edge_text(&self, edge: &ExplainedReceiver) -> Result<&str> {
+        contract_edge_line(&self.contract, edge.edge)
     }
 }
 
 #[derive(Debug, Serialize)]
-struct ExplainedReceiver {
-    destination_fragment: u32,
-    node: i32,
-    edge: u32,
-    source_fragment: u32,
+pub(super) struct ExplainedReceiver {
+    pub(super) destination_fragment: u32,
+    pub(super) node: i32,
+    pub(super) edge: u32,
+    pub(super) source_fragment: u32,
 }
 
 fn receiver_contract(plan: &str, node: i32) -> Result<ExplainedReceiver> {
-    receiver_contract_at(plan, node, None)
-}
-
-fn receiver_contract_at(plan: &str, node: i32, fragment: Option<u32>) -> Result<ExplainedReceiver> {
     let nodes = plan_nodes(plan)?;
     // The transport selector accepts a node within an actual Task. It cannot
     // reconstruct the scheduler's StageId from a display fragment ordinal.
@@ -979,47 +1230,107 @@ fn receiver_contract_at(plan: &str, node: i32, fragment: Option<u32>) -> Result<
     // this original node ID before using that selector across its Tasks.
     let receivers: Vec<_> = nodes
         .iter()
-        .filter(|actual| {
-            actual.node == node
-                && fragment.is_none_or(|fragment| actual.fragment == fragment)
-                && actual.header.contains("(EXCHANGE ID:")
-        })
+        .filter(|actual| actual.node == node && actual.header.contains("(EXCHANGE ID:"))
         .collect();
     ensure!(
         receivers.len() == 1,
         "original receiver node is ambiguous across frozen fragments"
     );
-    let receiver = receivers[0];
-    let edge = number_after::<u32>(receiver.header, "(EXCHANGE ID: ")?;
-    let edges: Vec<_> = plan
-        .lines()
-        .filter(|line| line.trim_start().starts_with(&format!("edge{edge} kind=")))
-        .collect();
+    receiver_contract_on(plan, receivers[0])
+}
+
+fn receiver_contract_at(plan: &str, fragment: u32, node: i32) -> Result<ExplainedReceiver> {
+    let nodes = plan_nodes(plan)?;
+    let mut receivers = nodes.iter().filter(|actual| {
+        actual.fragment == fragment
+            && actual.node == node
+            && actual.header.contains("(EXCHANGE ID:")
+    });
+    let receiver = receivers
+        .next()
+        .context("missing exact original receiver")?;
     ensure!(
-        edges.len() == 1,
-        "selected receiver has no unique original edge"
+        receivers.next().is_none(),
+        "duplicate exact original receiver"
     );
-    let (source, destination) = edges[0]
+    receiver_contract_on(plan, receiver)
+}
+
+fn contract_edge_line(plan: &str, edge: u32) -> Result<&str> {
+    let edge_prefix = format!("edge{edge} kind=");
+    let mut edges = plan
+        .lines()
+        .filter(|line| line.trim_start().starts_with(&edge_prefix));
+    let found = edges
+        .next()
+        .context("selected receiver has no original edge")?;
+    ensure!(
+        edges.next().is_none(),
+        "selected receiver repeats an original edge"
+    );
+    Ok(found)
+}
+
+fn fragment_contract(plan: &str, fragment: u32) -> Result<&str> {
+    let header = format!("\nPLAN FRAGMENT {fragment}\n");
+    let (_, fragment) = plan
+        .split_once(&header)
+        .context("EXPLAIN omitted a group fragment")?;
+    Ok(fragment
+        .split_once("\nPLAN FRAGMENT ")
+        .map_or(fragment, |(body, _)| body))
+}
+
+fn contract_value_id(value: &str) -> Result<u32> {
+    let value = value
+        .strip_prefix('v')
+        .context("expected an original ValueId")?;
+    let extent = value
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(value.len());
+    let (id, label) = value.split_at(extent);
+    ensure!(
+        label.is_empty()
+            || label
+                .strip_prefix('{')
+                .and_then(|text| text.strip_suffix('}'))
+                .is_some_and(|text| !text.contains('}')),
+        "expected one original ValueId"
+    );
+    id.parse().context("invalid original ValueId")
+}
+
+fn receiver_contract_on(plan: &str, receiver: &PlanNode<'_>) -> Result<ExplainedReceiver> {
+    let edge = number_after::<u32>(receiver.header, "(EXCHANGE ID: ")?;
+    let (source, destination) = contract_edge_line(plan, edge)?
         .split_once(" destination={")
         .context("edge has no frozen destination")?;
     let destination_fragment = number_after(destination, "fragment=f")?;
     ensure!(
         destination_fragment == receiver.fragment
-            && number_after::<i32>(destination, "node=n")? == node,
+            && number_after::<i32>(destination, "node=n")? == receiver.node,
         "receiver node and frozen edge destination disagree"
     );
     Ok(ExplainedReceiver {
         destination_fragment,
-        node,
+        node: receiver.node,
         edge,
         source_fragment: number_after(source, "source={fragment=f")?,
     })
 }
 
 fn explain(context: &mut ScenarioContext, sql: &str, partitioned: bool) -> Result<ExplainedPlan> {
+    explain_with_settings(context, sql, &settings(partitioned, 120))
+}
+
+pub(super) fn explain_with_settings(
+    context: &mut ScenarioContext,
+    sql: &str,
+    settings: &[String],
+) -> Result<ExplainedPlan> {
     let mut control =
         SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-    for setting in settings(partitioned, 120) {
+    for setting in settings {
         control.execute(setting)?;
     }
     let physical_tree = plan_text(&control.execute(format!(
@@ -1030,17 +1341,18 @@ fn explain(context: &mut ScenarioContext, sql: &str, partitioned: bool) -> Resul
     ))?)?;
     // Retain both original replies even if the subsequent format/identity
     // checks reject the fixture. No display ordinal is used as a wire ID.
-    let input = format!("{partitioned}:{sql}");
-    let digest = format!("{:x}", Sha256::digest(input.as_bytes()));
+    let input = serde_json::to_vec(&(settings, sql))?;
+    let digest = format!("{:x}", Sha256::digest(input));
     retain(
         context,
         &format!("exchange-explain-{digest}.json"),
-        &json!({"sql":sql,"settings":settings(partitioned,120),
+        &json!({"sql":sql,"settings":settings,
             "physical_tree":physical_tree,"contract":contract}),
     )?;
     ExplainedPlan::new(physical_tree, contract)
 }
 
+#[derive(Clone, Copy)]
 struct PlanNode<'a> {
     header: &'a str,
     line: usize,
@@ -1150,10 +1462,15 @@ where
 /// EXPLAIN is an independent shape oracle; the actor later binds the actual
 /// Task/query/BE identities. A node number alone never supplies Task authority.
 fn build_receiver_node(plan: &str) -> Result<i32> {
-    input_receiver_location(plan, true).map(|(_, node)| node)
+    Ok(join_receiver_node(plan, true)?.node)
 }
 
-fn input_receiver_location(plan: &str, build: bool) -> Result<(u32, i32)> {
+fn build_receiver_input(plan: &str) -> Result<(u32, i32)> {
+    let receiver = join_receiver_node(plan, true)?;
+    Ok((receiver.fragment, receiver.node))
+}
+
+fn join_receiver_node(plan: &str, build: bool) -> Result<PlanNode<'_>> {
     let lines: Vec<_> = plan.lines().collect();
     let nodes = plan_nodes(plan)?;
     let joins: Vec<_> = nodes
@@ -1170,7 +1487,7 @@ fn input_receiver_location(plan: &str, build: bool) -> Result<(u32, i32)> {
         .get(join_index + 1)
         .context("hash join has no actual inputs")?;
     let detail = lines[join.line + 1..next.line].join("\n");
-    let ordinal = if detail.contains("build-side=right,") {
+    let build_ordinal = if detail.contains("build-side=right,") {
         1
     } else {
         ensure!(
@@ -1179,6 +1496,11 @@ fn input_receiver_location(plan: &str, build: bool) -> Result<(u32, i32)> {
         );
         0
     };
+    let ordinal = if build {
+        build_ordinal
+    } else {
+        1 - build_ordinal
+    };
     let children: Vec<_> = nodes[join_index + 1..]
         .iter()
         .enumerate()
@@ -1186,8 +1508,7 @@ fn input_receiver_location(plan: &str, build: bool) -> Result<(u32, i32)> {
         .filter(|(_, node)| node.depth == join.depth + 1)
         .collect();
     ensure!(children.len() == 2, "hash join has no exact two-input tree");
-    let input = if build { ordinal } else { 1 - ordinal };
-    let branch_index = join_index + 1 + children[input].0;
+    let branch_index = join_index + 1 + children[ordinal].0;
     let branch = &nodes[branch_index];
     let exchanges: Vec<_> = nodes[branch_index..]
         .iter()
@@ -1196,13 +1517,13 @@ fn input_receiver_location(plan: &str, build: bool) -> Result<(u32, i32)> {
             *offset == 0 || (node.fragment == branch.fragment && node.depth > branch.depth)
         })
         .filter(|(_, node)| node.header.contains("(EXCHANGE ID:"))
-        .map(|(_, node)| node.node)
+        .map(|(_, node)| *node)
         .collect();
     ensure!(
         exchanges.len() == 1,
-        "join input is not one actual remote Exchange: {plan}"
+        "selected join input is not one actual remote Exchange: {plan}"
     );
-    Ok((join.fragment, exchanges[0]))
+    Ok(exchanges[0])
 }
 
 /// Return candidate [source stage, destination stage, receiver node] for the
@@ -1214,17 +1535,8 @@ pub(super) fn explain_partitioned_join_streams(
 ) -> Result<[[u32; 3]; 2]> {
     let plan = explain(context, sql, true)?;
     retain(context, "join-explain.json", &plan)?;
-    ensure!(
-        plan.physical_tree.contains("HASH JOIN (PARTITIONED,")
-            && plan.contract.contains("HASH JOIN (PARTITIONED,"),
-        "expected the original partitioned hash join"
-    );
-    let branch = |build| {
-        let (fragment, node) = input_receiver_location(&plan.contract, build)?;
-        receiver_contract_at(&plan.contract, node, Some(fragment))
-    };
-    let build = branch(true)?;
-    let probe = branch(false)?;
+    let build = plan.exact_join_receiver(true, true)?;
+    let probe = plan.exact_join_receiver(true, false)?;
     ensure!(
         build.source_fragment != probe.source_fragment
             && build.destination_fragment == probe.destination_fragment,
@@ -2251,6 +2563,13 @@ mod tests {
                 selected.source_fragment
             ),
             (1, 1, 12, 3)
+        );
+        let probe = plan.exact_join_receiver(true, false).unwrap();
+        assert_eq!((probe.node, probe.edge, probe.source_fragment), (0, 11, 2));
+        let output = plan.joined_result_receiver(&selected).unwrap();
+        assert_eq!(
+            (output.node, output.edge, output.source_fragment),
+            (0, 10, 1)
         );
         assert!(plan.build_receiver(false).is_err());
         assert!(build_receiver_node(tree).is_err());

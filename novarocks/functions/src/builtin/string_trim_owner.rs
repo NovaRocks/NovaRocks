@@ -188,6 +188,8 @@ impl PureFunctionMetadataOwner for StringTrimOwner {
 }
 
 impl FunctionEffectOwner for StringTrimOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -225,6 +227,8 @@ impl FunctionEffectOwner for StringTrimOwner {
 }
 
 impl PureScalarImplementation for StringTrimOwner {
+    crate::register_checked_pure_preparation!(scalar, "string-trim-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

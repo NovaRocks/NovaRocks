@@ -44,6 +44,7 @@ pub(crate) struct PlannerColumnStatistic {
     pub max_value: f64,
     pub nulls_fraction: f64,
     pub average_row_size: f64,
+    pub reported_width_source: Option<crate::optimizer::stats_input::StatsSource>,
     pub ndv: Option<f64>,
     pub confidence: PlannerConfidence,
 }

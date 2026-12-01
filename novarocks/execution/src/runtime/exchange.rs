@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 #[cfg(test)]
 use std::io::{Cursor, Read};
@@ -200,6 +200,7 @@ pub struct ExecutionExchangeRegistry {
     unit_slots: super::exchange_slots::ExchangeSlotRegistry,
     canceled_keys: Mutex<HashMap<ExchangeKey, Instant>>,
     receivers: Mutex<HashMap<ExchangeKey, Arc<Receiver>>>,
+    directory_observation: Option<novarocks_memory::LaneShards>,
 }
 
 impl Default for ExecutionExchangeRegistry {
@@ -214,10 +215,28 @@ impl ExecutionExchangeRegistry {
     }
 
     pub fn with_flow_limits(limits: super::execution_runtime::ExchangeFlowLimits) -> Self {
+        Self::with_directory_observation(limits, None)
+    }
+
+    pub(super) fn with_directory_observation(
+        limits: super::execution_runtime::ExchangeFlowLimits,
+        observation: Option<novarocks_memory::LaneShards>,
+    ) -> Self {
         Self {
-            unit_slots: super::exchange_slots::ExchangeSlotRegistry::new(limits),
+            unit_slots: super::exchange_slots::ExchangeSlotRegistry::with_directory_observation(
+                limits,
+                observation.clone(),
+            ),
             canceled_keys: Mutex::new(HashMap::new()),
             receivers: Mutex::new(HashMap::new()),
+            directory_observation: observation,
+        }
+    }
+
+    fn with_directory_owner<T>(&self, step: impl FnOnce() -> T) -> T {
+        match &self.directory_observation {
+            Some(observation) => observation.run_service(step),
+            None => step(),
         }
     }
 }
@@ -242,7 +261,7 @@ fn mark_key_canceled(registry: &ExecutionExchangeRegistry, key: ExchangeKey) {
         .lock()
         .expect("exchange canceled keys lock");
     cleanup_canceled_keys_locked(&mut guard, now);
-    guard.insert(key, now);
+    registry.with_directory_owner(|| guard.insert(key, now));
 }
 
 fn is_key_canceled(registry: &ExecutionExchangeRegistry, key: &ExchangeKey) -> bool {
@@ -326,7 +345,6 @@ struct ReceiverState {
     #[cfg(novarocks_dev_controls)]
     test_observer: Option<Arc<dyn TestEventObserver>>,
     expected: Option<ExpectedReceiverSchema>,
-    finished: HashSet<ExchangeSenderIdentity>,
     chunks: VecDeque<SourcedExchangeChunk>,
     recv_request_count: u128,
     recv_payload_bytes: u128,
@@ -421,6 +439,9 @@ fn get_or_create(registry: &ExecutionExchangeRegistry, key: ExchangeKey) -> Arc<
 
     let mut guard = registry.receivers.lock().expect("exchange lock");
     let existed = guard.contains_key(&key);
+    if !existed {
+        registry.with_directory_owner(|| guard.reserve(1));
+    }
     let receiver = guard
         .entry(key)
         .or_insert_with(|| {
@@ -779,6 +800,7 @@ impl ExecutionExchangeRegistry {
         for chunk in st.chunks.iter_mut() {
             chunk.transfer_to(&tracker);
         }
+        st.units.transfer_to(&tracker);
         st.mem_tracker = Some(Arc::clone(&tracker));
         Ok(tracker)
     }
@@ -871,11 +893,12 @@ impl ExchangeReceiverPin {
         let canceled = st.canceled;
         let has_chunks = !st.chunks.is_empty() || st.units.has_pending_transfers();
         let expected = st.expected_senders.max(expected_senders);
-        let finished = st.finished.len();
+        let finished = st.units.finished_senders();
         let finished_ready = expected == 0 || finished >= expected;
         let res = canceled || has_chunks || finished_ready;
         if res && should_log_exchange_ready() {
-            let queued_rows: usize = st.chunks.iter().map(|c| c.len()).sum();
+            let (unit_chunks, unit_rows) = st.units.ready_extent();
+            let queued_rows = st.chunks.iter().map(|c| c.len()).sum::<usize>() + unit_rows;
             debug!(
                 "exchange ready: task_key={} node_id={} expected_param={} expected_senders={} finished_senders={} queued_chunks={} queued_rows={} canceled={} ready_chunks={} ready_finished={}",
                 self.key.task_key_uuid(),
@@ -883,21 +906,22 @@ impl ExchangeReceiverPin {
                 expected_senders,
                 expected,
                 finished,
-                st.chunks.len(),
+                st.chunks.len() + unit_chunks,
                 queued_rows,
                 canceled,
                 has_chunks,
                 finished_ready
             );
         } else if !res && should_log_exchange_not_ready() {
-            let queued_rows: usize = st.chunks.iter().map(|c| c.len()).sum();
+            let (unit_chunks, unit_rows) = st.units.ready_extent();
+            let queued_rows = st.chunks.iter().map(|c| c.len()).sum::<usize>() + unit_rows;
             debug!(
                 "exchange not ready: task_key={} node_id={} expected_senders={} finished_senders={} queued_chunks={} queued_rows={} canceled={}",
                 self.key.task_key_uuid(),
                 self.key.node_id,
                 expected,
                 finished,
-                st.chunks.len(),
+                st.chunks.len() + unit_chunks,
                 queued_rows,
                 canceled
             );
@@ -956,11 +980,12 @@ impl ExecutionExchangeRegistry {
             guard.get(&key).cloned()
         }?;
         let st = receiver.mu.lock().expect("exchange receiver lock");
-        let queued_rows = st.chunks.iter().map(|c| c.len()).sum::<usize>();
+        let (unit_chunks, unit_rows) = st.units.ready_extent();
+        let queued_rows = st.chunks.iter().map(|c| c.len()).sum::<usize>() + unit_rows;
         Some(ExchangeReceiverSnapshot {
             expected_senders: st.expected_senders,
-            finished_senders: st.finished.len(),
-            queued_chunks: st.chunks.len(),
+            finished_senders: st.units.finished_senders(),
+            queued_chunks: st.chunks.len() + unit_chunks,
             queued_rows,
             canceled: st.canceled,
         })
@@ -2327,7 +2352,7 @@ mod typed_receiver_header_tests {
             )
             .unwrap(),
         );
-        let json: ArrayRef = Arc::new(LargeBinaryArray::from(vec![&[1, 0x80, 1, 0][..]; rows]));
+        let json: ArrayRef = Arc::new(LargeBinaryArray::from(vec![&[2, 0x80, 1, 0][..]; rows]));
         #[allow(deprecated)]
         let field = Field::new_dict("wire_payload", text.data_type().clone(), false, 271, false);
         let schema = Schema::new(vec![
@@ -2462,7 +2487,7 @@ mod typed_receiver_header_tests {
                 .downcast_ref::<LargeBinaryArray>()
                 .unwrap()
                 .value(0),
-            &[1, 0x80, 1, 0]
+            &[2, 0x80, 1, 0]
         );
         registry.remove_exchange_key(key());
         drop(registry);
@@ -2568,8 +2593,8 @@ mod bounded_root_header_tests {
             2,
         );
         let json = Arc::new(LargeBinaryArray::from(vec![
-            &[1, 0x80, 1, 0][..],
-            &[1, 0x60, 1, 0][..],
+            &[2, 0x80, 1, 0][..],
+            &[2, 0x60, 1, 0][..],
         ]));
         let json = source(
             Arc::new(

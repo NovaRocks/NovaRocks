@@ -65,7 +65,8 @@ pub fn case_static_own_effects<'a, E: From<CompileControlError>>(
     comparison_error: impl Fn(ComparisonPrepareError) -> E,
 ) -> Result<novarocks_type_contract::ExpressionEffects, E> {
     let mut effects = novarocks_type_contract::ExpressionEffects::PURE_VALUE;
-    if let Some(operand) = operand.filter(|ty| PreparedCompositeComparisonRecipe::is_composite(ty))
+    if let Some(operand) =
+        operand.filter(|ty| PreparedCompositeComparisonRecipe::uses_typed_key_relation(ty))
     {
         for label in labels {
             work.step()?;
@@ -236,79 +237,77 @@ fn compile_core<H>(
                     "missing primitive definition",
                 ))?
                 .kind();
-            match kind {
-                StaticExprKind::Case {
-                    ieee_float_equality,
-                    has_case_expr: true,
-                    has_else_expr,
-                    children,
-                } => {
-                    let ControlShape::Case {
-                        simple: true,
-                        arms,
-                        has_else,
-                    } = invocation.control
-                    else {
-                        return Err(ProgramPrimitiveError::Invalid(
-                            "simple CASE differs from actual control shape",
-                        )
-                        .into());
-                    };
-                    let count = (arms as usize)
-                        .checked_mul(2)
-                        .and_then(|n| n.checked_add(1 + usize::from(has_else)))
-                        .ok_or(ProgramPrimitiveError::Invalid("CASE arity overflow"))?;
-                    if arms == 0
-                        || has_else != *has_else_expr
-                        || count != children.len()
-                        || invocation.arguments.len() != count
-                    {
-                        return Err(ProgramPrimitiveError::Invalid(
-                            "simple CASE differs from its ordered children",
-                        )
-                        .into());
-                    }
-                    for (ordinal, definition) in children.iter().enumerate() {
-                        if flow.uses()[&invocation.arguments[ordinal]].definition != *definition {
-                            return Err(ProgramPrimitiveError::Invalid(
-                                "simple CASE child differs from actual use",
-                            )
-                            .into());
-                        }
-                        work.step()?;
-                    }
-                    for arm in 0..arms {
-                        work.flush()?;
-                        let left = value(children[0])?;
-                        let right = value(children[1 + arm as usize * 2])?;
-                        let recipe = if *ieee_float_equality {
-                            PreparedNodeComparison::Ordinary(
-                                PreparedComparisonRecipe::try_new_ieee_float_equality(
-                                    left, right, control,
-                                )?,
-                            )
-                        } else if let Some(recipe) =
-                            PreparedCompositeComparisonRecipe::try_new_for_operator(
-                                OperatorFunction::Equal,
-                                [left, right],
-                                control,
-                            )?
-                        {
-                            PreparedNodeComparison::Composite(recipe)
-                        } else {
-                            PreparedNodeComparison::Ordinary(prepare_comparison_node(
-                                ComparisonOperator::Eq,
-                                left,
-                                right,
-                                control,
-                            )?)
-                        };
-                        before_recipe_insert(&recipes, retained, work)?;
-                        recipes.insert(ComparisonSite::CaseWhen { occurrence, arm }, recipe);
-                        work.step()?;
-                    }
+            if let StaticExprKind::Case {
+                ieee_float_equality,
+                has_case_expr: true,
+                has_else_expr,
+                children,
+            } = kind
+            {
+                let ControlShape::Case {
+                    simple: true,
+                    arms,
+                    has_else,
+                } = invocation.control
+                else {
+                    return Err(ProgramPrimitiveError::Invalid(
+                        "simple CASE differs from actual control shape",
+                    )
+                    .into());
+                };
+                let count = (arms as usize)
+                    .checked_mul(2)
+                    .and_then(|n| n.checked_add(1 + usize::from(has_else)))
+                    .ok_or(ProgramPrimitiveError::Invalid("CASE arity overflow"))?;
+                if arms == 0
+                    || has_else != *has_else_expr
+                    || count != children.len()
+                    || invocation.arguments.len() != count
+                {
+                    return Err(ProgramPrimitiveError::Invalid(
+                        "simple CASE differs from its ordered children",
+                    )
+                    .into());
                 }
-                _ => {}
+                for (ordinal, definition) in children.iter().enumerate() {
+                    if flow.uses()[&invocation.arguments[ordinal]].definition != *definition {
+                        return Err(ProgramPrimitiveError::Invalid(
+                            "simple CASE child differs from actual use",
+                        )
+                        .into());
+                    }
+                    work.step()?;
+                }
+                for arm in 0..arms {
+                    work.flush()?;
+                    let left = value(children[0])?;
+                    let right = value(children[1 + arm as usize * 2])?;
+                    let recipe = if *ieee_float_equality {
+                        PreparedNodeComparison::Ordinary(
+                            PreparedComparisonRecipe::try_new_ieee_float_equality(
+                                left, right, control,
+                            )?,
+                        )
+                    } else if let Some(recipe) =
+                        PreparedCompositeComparisonRecipe::try_new_for_operator(
+                            OperatorFunction::Equal,
+                            [left, right],
+                            control,
+                        )?
+                    {
+                        PreparedNodeComparison::Composite(recipe)
+                    } else {
+                        PreparedNodeComparison::Ordinary(prepare_comparison_node(
+                            ComparisonOperator::Eq,
+                            left,
+                            right,
+                            control,
+                        )?)
+                    };
+                    before_recipe_insert(&recipes, retained, work)?;
+                    recipes.insert(ComparisonSite::CaseWhen { occurrence, arm }, recipe);
+                    work.step()?;
+                }
             }
         }
     }

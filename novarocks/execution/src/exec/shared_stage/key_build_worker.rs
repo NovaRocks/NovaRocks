@@ -28,6 +28,7 @@ use crate::{
     },
     runtime::{observable::Observable, task::ExecutionResult},
 };
+use novarocks_memory::Account;
 use novarocks_type_contract::ValueTypeStorageLifetime;
 
 struct Retained {
@@ -83,6 +84,7 @@ impl KeyBuildWorker {
     pub(crate) fn retained(&self) -> usize {
         self.retained.len()
     }
+    #[cfg(test)]
     pub(crate) fn step(
         &mut self,
         graph: &BulkBuildGraph,
@@ -90,7 +92,18 @@ impl KeyBuildWorker {
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<KeyWorkerStep> {
-        self.step_inner(graph, changed, turn, work)
+        self.step_with_delivery(graph, changed, turn, work, None)
+    }
+
+    pub(crate) fn step_with_delivery(
+        &mut self,
+        graph: &BulkBuildGraph,
+        changed: &Observable,
+        turn: &mut TurnWork,
+        work: &BulkWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<KeyWorkerStep> {
+        self.step_inner(graph, changed, turn, work, account)
             .map_err(|cause| {
                 let cause = graph.fail(cause);
                 changed.notify_observers();
@@ -103,6 +116,7 @@ impl KeyBuildWorker {
         changed: &Observable,
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
+        account: Option<&Account>,
     ) -> ExecutionResult<KeyWorkerStep> {
         work.control.checkpoint(0)?;
         if !turn.try_consume(1) {
@@ -117,7 +131,7 @@ impl KeyBuildWorker {
         }
         // Even when every worker retains a route, K may issue an eager merge
         // using the same actual position. Never gate claim on retained.len().
-        let pending = match graph.claim(work)? {
+        let pending = match graph.claim_with_delivery(work, account)? {
             BulkClaim::Step(task) => {
                 #[cfg(test)]
                 self.claims.push(task.phase_name_for_test());
@@ -154,7 +168,7 @@ impl KeyBuildWorker {
                 StepAdvance::Done => {
                     let retained = self.retained.swap_remove(index);
                     let mut completion = retained.task.finish()?;
-                    graph.complete(&mut completion, work)?;
+                    graph.complete_with_work(&mut completion, work, account)?;
                     for task in &mut self.retained {
                         task.blocked = false;
                     }

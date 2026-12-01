@@ -85,6 +85,7 @@ pub enum TaskCloseIntent {
     Abort(AbortCause),
 }
 
+// Design: ADR-0290 (docs/adr/ADR-0290-participation-observations-follow-original-close-facts.md)
 /// The origin of the winning Participation Abort decision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ParticipationAbortOrigin {

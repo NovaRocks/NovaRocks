@@ -67,6 +67,7 @@ impl FundingDomain {
             });
         }
         s.active = true;
+        s.awaiting_first_scope = false;
         s.generation += 1;
         self.0
             .lane

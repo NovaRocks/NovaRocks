@@ -558,7 +558,7 @@ mod tests {
 
     #[test]
     fn explicit_root_domains_are_preserved_in_typed_value_buckets() {
-        let array = arrow_array::LargeBinaryArray::from(vec![b"\x01\x20".as_slice()]);
+        let array = arrow_array::LargeBinaryArray::from(vec![b"\x02\x20".as_slice()]);
         let physical = value(Arc::new(array.clone()), false);
         let json = ConstantPool::try_new(
             Arc::new(Field::new("literal", DataType::LargeBinary, false)),

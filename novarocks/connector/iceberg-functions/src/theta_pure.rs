@@ -223,6 +223,8 @@ impl PureFunctionMetadataOwner for ThetaPureOwner {
     }
 }
 impl FunctionEffectOwner for ThetaPureOwner {
+    novarocks_functions::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -256,6 +258,15 @@ impl FunctionEffectOwner for ThetaPureOwner {
     }
 }
 impl PureAggregateImplementation for ThetaPureOwner {
+    novarocks_functions::register_checked_pure_preparation!(aggregate, "iceberg-theta-profile-v1");
+
+    fn installed_state_format(
+        &self,
+        _overload: &FunctionOverloadId,
+    ) -> Option<AggregateStateFormatIdentity> {
+        AggregateStateFormatIdentity::try_new(ICEBERG_THETA_STATE_FORMAT_IDENTITY).ok()
+    }
+
     type Kernel = PreparedThetaKernel;
     fn prepare_aggregate(
         &self,

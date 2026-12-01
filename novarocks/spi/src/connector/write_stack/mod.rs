@@ -118,5 +118,6 @@ pub use target::{
 };
 pub use writer::{
     ConnectorBatchWriter, ConnectorOpenWriterRequest, ConnectorPositionShardSource,
-    ConnectorWriteExecution, ConnectorWriteExecutionFactory, ConnectorWriterPhysicalContext,
+    ConnectorPreparedWriterFinish, ConnectorWriteExecution, ConnectorWriteExecutionFactory,
+    ConnectorWriterPhysicalContext,
 };

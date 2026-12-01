@@ -69,8 +69,6 @@ pub struct RuntimeState {
         Option<std::sync::Arc<dyn crate::runtime::join_test_control::JoinBuildPublicationControl>>,
     #[cfg(novarocks_dev_controls)]
     content_apply_insert_control: Option<ContentApplyInsertControl>,
-    #[cfg(novarocks_dev_controls)]
-    query_tracker_witness: std::sync::Weak<MemTracker>,
 }
 
 impl std::fmt::Debug for RuntimeState {
@@ -343,8 +341,6 @@ impl Default for RuntimeState {
             join_build_control: None,
             #[cfg(novarocks_dev_controls)]
             content_apply_insert_control: None,
-            #[cfg(novarocks_dev_controls)]
-            query_tracker_witness: std::sync::Weak::new(),
         }
     }
 }
@@ -373,8 +369,6 @@ impl Clone for RuntimeState {
             join_build_control: self.join_build_control.clone(),
             #[cfg(novarocks_dev_controls)]
             content_apply_insert_control: self.content_apply_insert_control.clone(),
-            #[cfg(novarocks_dev_controls)]
-            query_tracker_witness: self.query_tracker_witness.clone(),
         }
     }
 }
@@ -393,14 +387,6 @@ impl RuntimeState {
         self.content_apply_insert_control.clone()
     }
 
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) fn install_query_tracker_witness(&mut self, tracker: std::sync::Weak<MemTracker>) {
-        self.query_tracker_witness = tracker;
-    }
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) fn query_tracker_witness(&self) -> std::sync::Weak<MemTracker> {
-        self.query_tracker_witness.clone()
-    }
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn install_join_build_control(
         &mut self,
@@ -504,8 +490,6 @@ impl RuntimeState {
             join_build_control: None,
             #[cfg(novarocks_dev_controls)]
             content_apply_insert_control: None,
-            #[cfg(novarocks_dev_controls)]
-            query_tracker_witness: std::sync::Weak::new(),
         }
     }
 
@@ -541,6 +525,10 @@ impl RuntimeState {
 
     pub(crate) fn query_memory(&self) -> Option<&crate::runtime::query_memory::QueryMemoryBinding> {
         self.query_memory.as_ref()
+    }
+
+    pub fn query_delivery_account(&self) -> Option<&novarocks_memory::Account> {
+        self.query_memory()?.delivery_account()
     }
 
     /// Observation from the binding checked when the original Task was prepared.

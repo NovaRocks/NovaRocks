@@ -307,7 +307,7 @@ impl PreparedScalarKernel for BinaryOperatorKernel {
         let allocator = match self.operation.as_ref() {
             Operation::CompositeCompare { recipe, .. } if recipe.requires_allocator() => {
                 Some(ComparisonAllocator::try_new(host.ok_or_else(|| {
-                    invalid("MAP comparison requires its allocation host")
+                    invalid("Typed key comparison requires its allocation host")
                 })?)?)
             }
             _ => None,
@@ -399,6 +399,10 @@ impl ScalarKernelInstance for Instance {
             Operation::CompositeCompare { negated, recipe } => {
                 let selection = input.selection();
                 let observed = crate::KernelControlObservation::new(control);
+                let mut key_scope = self
+                    .1
+                    .as_ref()
+                    .map(|host| recipe.key_scope(host, &observed));
                 capacity(selection.len(), 1)?;
                 work.flush()?;
                 let mut output = BooleanBuilder::with_capacity(selection.len());
@@ -411,7 +415,7 @@ impl ScalarKernelInstance for Instance {
                         *right,
                         ordinal,
                         row,
-                        self.1.as_ref(),
+                        key_scope.as_mut(),
                         &observed,
                     )?;
                     match result {

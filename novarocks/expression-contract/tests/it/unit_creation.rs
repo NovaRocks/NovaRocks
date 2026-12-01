@@ -554,6 +554,7 @@ fn candidate_group_members_use_the_original_request_creator_and_storage_hold() {
     use novarocks_function_contract::{FunctionArgument, FunctionCandidate};
 
     let source = PhysicalCallRequest {
+        json_path: None,
         logical_argument_count: 2,
         expected_result_type: None,
         arguments: Box::from([

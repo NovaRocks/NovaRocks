@@ -204,23 +204,6 @@ mod scalar_domain_tests {
             .map(|column| factory.logical_type(column.column_id))
             .collect()
     }
-    fn assert_public_variant_cast_unsupported(sql: &str) {
-        let error = super::super::analyze(&query(sql), &Catalog, "db").unwrap_err();
-        let offset = sql.find(" as variant").unwrap() + " as ".len();
-        assert_eq!(
-            error.kind(),
-            crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression,
-            "{sql}: {error}"
-        );
-        assert_eq!(error.message(), "SQL type variant is not supported");
-        assert_eq!(
-            error.span(),
-            Some(novarocks_parser::Span::new(
-                offset,
-                offset + "variant".len()
-            ))
-        );
-    }
     fn fixture_control() -> &'static crate::compiler::SqlCompileControl {
         static CONTROL: std::sync::OnceLock<crate::compiler::SqlCompileControl> =
             std::sync::OnceLock::new();
@@ -651,13 +634,13 @@ mod scalar_domain_tests {
 
     #[test]
     fn m07_scalar_nullif_comparator_does_not_supply_the_returned_domain() {
+        use novarocks_type_contract::ValueLogicalType;
+
         for sql in [
             "select nullif(h,b) from t",
             "select nullif(j,s) from t",
             "select nullif(s,j) from t",
             "select nullif(h,h) from t",
-            "select nullif(j,j) from t",
-            "select nullif(null,j) from t",
         ] {
             let error = super::super::analyze(&query(sql), &Catalog, "db").unwrap_err();
             assert!(
@@ -665,26 +648,69 @@ mod scalar_domain_tests {
                 "{sql}: {error}"
             );
         }
-        let expression = output_expressions("select nullif(null,bigint '1')").remove(0);
-        let ExprKind::FunctionCall { binding, args, .. } = &expression.kind else {
-            panic!("actual nullif owner");
-        };
-        let novarocks_functions::FunctionResultType::Scalar(result) = &binding.selected.result_type
-        else {
-            panic!("scalar");
-        };
-        assert_eq!(result, &expression.value_type);
-        assert_eq!(result.data_type(), &DataType::Null);
-        assert!(args[0].value_type.nullable());
-        assert!(
-            super::super::value_conversion::constant_is_null(
-                &args[0],
-                crate::constant::test_constant_policy(),
-                fixture_control()
-            )
-            .unwrap()
-        );
-        assert_eq!(args[1].value_type.data_type(), &DataType::Int64);
+        let json = (DataType::LargeBinary, ValueLogicalType::Json);
+        let unknown = (DataType::Null, ValueLogicalType::Physical);
+        for (sql, (left_carrier, left_domain), left_nullable, (right_carrier, right_domain)) in [
+            (
+                "select nullif(j,j) from t",
+                json.clone(),
+                true,
+                json.clone(),
+            ),
+            (
+                "select nullif(null,j) from t",
+                unknown.clone(),
+                true,
+                json.clone(),
+            ),
+            (
+                "select nullif(JSON '1.00', JSON '1')",
+                json.clone(),
+                false,
+                json,
+            ),
+            (
+                "select nullif(null,bigint '1')",
+                unknown,
+                true,
+                (DataType::Int64, ValueLogicalType::Physical),
+            ),
+        ] {
+            let expression = output_expressions(sql).remove(0);
+            let ExprKind::FunctionCall { binding, args, .. } = &expression.kind else {
+                panic!("the original NULLIF call for {sql}");
+            };
+            assert_eq!(binding.function_id.as_str(), "builtin.scalar/nullif/v1");
+            let novarocks_functions::FunctionResultType::Scalar(result) =
+                &binding.selected.result_type
+            else {
+                panic!("the NULLIF scalar result for {sql}");
+            };
+            let [left, right] = args.as_slice() else {
+                panic!("both original NULLIF arguments for {sql}");
+            };
+            assert_eq!(left.value_type.data_type(), &left_carrier, "{sql}");
+            assert_eq!(left.value_type.logical_type(), left_domain, "{sql}");
+            assert_eq!(left.value_type.nullable(), left_nullable, "{sql}");
+            assert_eq!(right.value_type.data_type(), &right_carrier, "{sql}");
+            assert_eq!(right.value_type.logical_type(), right_domain, "{sql}");
+            assert_eq!(
+                *result,
+                left.value_type.with_nullable(true).unwrap(),
+                "{sql}"
+            );
+            assert_eq!(result, &expression.value_type, "{sql}");
+            if left_carrier == DataType::Null {
+                assert!(
+                    super::super::value_conversion::constant_is_null(
+                        left,
+                        crate::constant::test_constant_policy(),
+                        fixture_control()
+                    )
+                    .unwrap()
+                );
+            }
+        }
     }
 
     #[test]
@@ -952,7 +978,7 @@ mod scalar_domain_tests {
     }
 
     #[test]
-    fn m07_window_json_defaults_keep_identity_and_variant_casts_are_rejected() {
+    fn m07_window_cast_defaults_keep_json_and_variant_identity() {
         assert_eq!(
             output_domains(
                 "select lead(j,1,cast(null as json)) over (order by 1),lag(j,1,cast(null as json)) over (order by 1) from t"
@@ -971,7 +997,7 @@ mod scalar_domain_tests {
             "select first_value(cast(X'AB01' as variant)) over ()",
             "select first_value(cast(cast(X'AB01' as varbinary) as variant)) over ()",
         ] {
-            assert_public_variant_cast_unsupported(sql);
+            assert_eq!(output_domains(sql), vec![Some(SqlType::Variant)], "{sql}");
         }
         // A NULL default cannot erase a known sibling in a partial Struct or
         // a nested Map value. SqlType has no complete Null-bearing counterpart.
@@ -1018,7 +1044,7 @@ mod scalar_domain_tests {
     }
 
     #[test]
-    fn m07_public_variant_cast_is_refused_even_with_a_known_input_domain() {
+    fn m07_public_variant_cast_keeps_nominal_result_from_each_supported_source() {
         for sql in [
             "select cast(v as variant) from t",
             "select cast((v) as variant) from t",
@@ -1026,21 +1052,10 @@ mod scalar_domain_tests {
             "select cast(j as variant) from t",
             "select cast(X'AB01' as variant)",
             "select cast(cast(X'AB01' as varbinary) as variant)",
+            "select cast(cast(v as varbinary) as variant) from t",
         ] {
-            assert_public_variant_cast_unsupported(sql);
+            assert_eq!(output_domains(sql), vec![Some(SqlType::Variant)], "{sql}");
         }
-        let sql = "select cast(cast(v as varbinary) as variant) from t";
-        let error = super::super::analyze(&query(sql), &Catalog, "db").unwrap_err();
-        assert_eq!(
-            error.kind(),
-            crate::analyze_error::AnalyzeErrorKind::TypeMismatch
-        );
-        let inner = "cast(v as varbinary)";
-        let offset = sql.find(inner).unwrap();
-        assert_eq!(
-            error.span(),
-            Some(novarocks_parser::Span::new(offset, offset + inner.len()))
-        );
         assert_eq!(
             output_domains("select v,cast(j as json),cast(s as json) from t"),
             vec![
@@ -2000,7 +2015,7 @@ mod scalar_domain_tests {
     }
 
     #[test]
-    fn m07_container_keeps_json_casts_and_rejects_public_variant_casts() {
+    fn m07_container_keeps_json_and_variant_casts() {
         let expression = output_expressions("select repeat(cast(null as json),2)").remove(0);
         let DataType::List(item) = expression.value_type.data_type() else {
             panic!("typed NULL List");
@@ -2025,7 +2040,11 @@ mod scalar_domain_tests {
             "select repeat(cast(v as variant),2) from t",
             "select repeat(cast('x' as variant),2)",
         ] {
-            assert_public_variant_cast_unsupported(sql);
+            assert_eq!(
+                output_domains(sql),
+                vec![Some(SqlType::Array(Box::new(SqlType::Variant)))],
+                "{sql}"
+            );
         }
     }
 

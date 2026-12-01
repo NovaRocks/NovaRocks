@@ -68,6 +68,12 @@ pub struct UnitRecipes {
 pub struct CompiledExprSet {
     pub(crate) parts: CompiledParts,
     calls: BTreeMap<ExpressionUseId, PureCallSpecialization>,
+    pub(crate) json_paths: BTreeMap<
+        CompiledExprId,
+        novarocks_functions::json_path::PreparedJsonPath<
+            novarocks_constant_contract::ConstantReference,
+        >,
+    >,
     recipes: UnitRecipes,
     inputs: BTreeMap<ExpressionUseId, InputBinding>,
     owners: BTreeMap<ExpressionUseId, RootOrdinal>,
@@ -108,6 +114,28 @@ pub fn compile_expr_set<H, F: ValueSchemaCreationFactory<H>>(
     creation: ExprCreation<'_, H, F>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Arc<CompiledExprSet>, ExprCompileFailure<H>> {
+    compile_expr_set_with_path_allocator(
+        unit,
+        environment,
+        scopes,
+        policy,
+        catalog,
+        creation,
+        None,
+        work,
+    )
+}
+
+pub fn compile_expr_set_with_path_allocator<H, F: ValueSchemaCreationFactory<H>>(
+    unit: &BoundExprSet,
+    environment: EvaluationEnvironment<'_>,
+    scopes: ScopeLayouts<'_>,
+    policy: ConstantValidation,
+    catalog: &PureEngineFunctionCatalog,
+    creation: ExprCreation<'_, H, F>,
+    path_allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Arc<CompiledExprSet>, ExprCompileFailure<H>> {
     compile_core(
         unit,
         environment,
@@ -117,6 +145,7 @@ pub fn compile_expr_set<H, F: ValueSchemaCreationFactory<H>>(
         Some(creation.temporary),
         Some(creation.retained),
         Some(creation.factory),
+        path_allocator,
         work,
     )
 }
@@ -129,6 +158,27 @@ pub fn compile_expr_set_pure(
     catalog: &PureEngineFunctionCatalog,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Arc<CompiledExprSet>, ExprCompileError> {
+    compile_expr_set_pure_with_path_allocator(
+        unit,
+        environment,
+        scopes,
+        policy,
+        catalog,
+        None,
+        work,
+    )
+}
+
+/// Prepare the path on a caller's host even when type creation remains pure.
+pub fn compile_expr_set_pure_with_path_allocator(
+    unit: &BoundExprSet,
+    environment: EvaluationEnvironment<'_>,
+    scopes: ScopeLayouts<'_>,
+    policy: ConstantValidation,
+    catalog: &PureEngineFunctionCatalog,
+    path_allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Arc<CompiledExprSet>, ExprCompileError> {
     compile_core::<std::convert::Infallible, crate::creation::NoFactory>(
         unit,
         environment,
@@ -138,6 +188,7 @@ pub fn compile_expr_set_pure(
         None,
         None,
         None,
+        path_allocator,
         work,
     )
     .map_err(ExprCompileFailure::into_pure)
@@ -152,6 +203,7 @@ fn compile_core<H, F: ValueSchemaCreationFactory<H>>(
     mut temporary: Option<&mut dyn ValueSchemaCreationScope<H>>,
     mut retained: Option<&mut dyn ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
+    path_allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Arc<CompiledExprSet>, ExprCompileFailure<H>> {
     let control = work.control();
@@ -234,7 +286,7 @@ fn compile_core<H, F: ValueSchemaCreationFactory<H>>(
         crate::creation::borrow_scope(&mut retained),
     )?;
     let creation = factory.map(|f| (f, &policy));
-    let (calls, effects, lambdas) = crate::compiler::prepare_core(
+    let (calls, effects, lambdas, json_paths) = crate::compiler::prepare_core(
         unit,
         environment,
         &lowered,
@@ -244,6 +296,7 @@ fn compile_core<H, F: ValueSchemaCreationFactory<H>>(
         creation,
         crate::creation::borrow_scope(&mut temporary),
         crate::creation::borrow_scope(&mut retained),
+        path_allocator,
     )?;
     let mut inputs = BTreeMap::new();
     let mut roots = Vec::new();
@@ -406,6 +459,7 @@ fn compile_core<H, F: ValueSchemaCreationFactory<H>>(
     Ok(Arc::new(CompiledExprSet {
         parts,
         calls: calls.into_iter().collect(),
+        json_paths,
         recipes: UnitRecipes { casts, comparisons },
         inputs,
         owners,

@@ -220,6 +220,26 @@ fn convert(
 ) -> Result<Result<ArrayRef, RowDataError>, CastFault> {
     let root = Node::from_root(raw)?;
     root.validate(|| work.step())?;
+    let value = build_row(target, staging, host, work, |builder, staging, work| {
+        append_value(root, target.value_type(), builder, staging, work)
+    })?;
+    if has_duplicate_map_key(target, &value, work)? {
+        return Ok(Err(map_mode::duplicate_map_key_error(ordinal)));
+    }
+    Ok(Ok(value))
+}
+
+pub(in crate::cast) fn build_row<E: From<KernelFailure>>(
+    target: &FunctionValueType,
+    staging: &mut OpaqueRetainedCharge,
+    host: &Arc<dyn AggregateStateAllocator>,
+    work: &mut EvaluationCheckpoints<'_>,
+    append: impl FnOnce(
+        &mut dyn ArrayBuilder,
+        &mut RowStaging<'_>,
+        &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), E>,
+) -> Result<ArrayRef, E> {
     let view_count = count_view_leaves(target.data_type(), work)?;
     let view_scratch = view_count
         .checked_mul(size_of::<Option<ViewDraft>>() + size_of::<ViewSlot>())
@@ -240,35 +260,28 @@ fn convert(
     } else {
         make_view_row_builder(target.data_type(), &mut staging, work)?
     };
-    append_value(
-        root,
-        target.value_type(),
-        builder.as_mut(),
-        &mut staging,
-        work,
-    )?;
+    append(builder.as_mut(), &mut staging, work)?;
     if view_count != 0 {
         finish_view_leaves(target.data_type(), builder.as_mut(), &mut staging, work)?;
     }
     work.flush()?;
     let value = builder.finish();
     work.flush()?;
-    if has_duplicate_map_key(target, &value, work)? {
-        return Ok(Err(map_mode::duplicate_map_key_error(ordinal)));
-    }
-    Ok(Ok(value))
+    Ok(value)
 }
 
-fn builder_as<T: 'static>(builder: &mut dyn ArrayBuilder) -> Result<&mut T, KernelFailure> {
+pub(in crate::cast) fn builder_as<T: 'static>(
+    builder: &mut dyn ArrayBuilder,
+) -> Result<&mut T, KernelFailure> {
     builder
         .as_any_mut()
         .downcast_mut::<T>()
         .ok_or_else(|| internal("JSON CAST builder differs from its frozen target"))
 }
 
-struct RowStaging<'a> {
-    json: &'a mut OpaqueRetainedCharge,
-    host: &'a Arc<dyn AggregateStateAllocator>,
+pub(in crate::cast) struct RowStaging<'a> {
+    pub(in crate::cast) json: &'a mut OpaqueRetainedCharge,
+    pub(in crate::cast) host: &'a Arc<dyn AggregateStateAllocator>,
     views: Vec<Option<ViewDraft>>,
 }
 
@@ -325,7 +338,7 @@ fn count_view_leaves(
 ) -> Result<usize, KernelFailure> {
     work.step()?;
     match ty {
-        DataType::Utf8View => Ok(1),
+        DataType::Utf8View | DataType::BinaryView => Ok(1),
         DataType::List(field) | DataType::Map(field, _) => {
             count_view_leaves(field.data_type(), work)
         }
@@ -345,10 +358,11 @@ fn make_view_row_builder(
 ) -> Result<Box<dyn ArrayBuilder>, KernelFailure> {
     work.step()?;
     Ok(match ty {
-        DataType::Utf8View => {
+        DataType::Utf8View | DataType::BinaryView => {
             let index = staging.views.len();
+            let layout = ByteLayout::from_data_type(ty).expect("validated view carrier");
             staging.views.push(Some(ViewDraft {
-                builder: ValueBuilder::new(ByteLayout::Utf8View),
+                builder: ValueBuilder::new(layout),
                 charge: ByteViewOutputCharge::new(Some(staging.host))?,
             }));
             work.flush()?;
@@ -404,7 +418,7 @@ fn finish_view_leaves(
 ) -> Result<(), KernelFailure> {
     work.step()?;
     match ty {
-        DataType::Utf8View => {
+        DataType::Utf8View | DataType::BinaryView => {
             let slot = builder_as::<ViewSlot>(builder)?;
             let draft = staging.views[slot.index]
                 .take()
@@ -776,19 +790,13 @@ fn append_text(
     staging: &mut RowStaging<'_>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<(), CastFault> {
-    if let Some(slot) = builder.as_any_mut().downcast_mut::<ViewSlot>() {
-        let draft = staging.views[slot.index]
-            .as_mut()
-            .ok_or_else(|| internal("JSON CAST view leaf has already finished"))?;
-        let mut grow = |layout| draft.charge.grow(layout);
-        let mut observe = |units| observe_byte_view_work(work, units);
-        match value {
-            Some(text) => draft.builder.append_str(text, &mut grow, &mut observe),
-            None => draft.builder.append_null(&mut grow, &mut observe),
-        }
-        .map_err(byte_view_write_failure)?;
-        slot.len = draft.builder.len();
-        return Ok(());
+    if builder.as_any().is::<ViewSlot>() {
+        return Ok(append_view(
+            builder,
+            value.map(str::as_bytes),
+            staging,
+            work,
+        )?);
     }
     let out = builder_as::<StringBuilder>(builder)?;
     if let Some(text) = value {
@@ -808,6 +816,33 @@ fn append_text(
     Ok(())
 }
 
+pub(in crate::cast) fn append_view(
+    builder: &mut dyn ArrayBuilder,
+    value: Option<&[u8]>,
+    staging: &mut RowStaging<'_>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<(), KernelFailure> {
+    let slot = builder_as::<ViewSlot>(builder)?;
+    let draft = staging.views[slot.index]
+        .as_mut()
+        .ok_or_else(|| internal("CAST view leaf has already finished"))?;
+    let mut grow = |layout| draft.charge.grow(layout);
+    let mut observe = |units| observe_byte_view_work(work, units);
+    match value {
+        Some(bytes) if draft.builder.layout().is_utf8() => {
+            // Both callers validate their complete text before selecting a view.
+            let text =
+                std::str::from_utf8(bytes).map_err(|_| internal("CAST view text is not UTF-8"))?;
+            draft.builder.append_str(text, &mut grow, &mut observe)
+        }
+        Some(bytes) => draft.builder.append_bytes(bytes, &mut grow, &mut observe),
+        None => draft.builder.append_null(&mut grow, &mut observe),
+    }
+    .map_err(byte_view_write_failure)?;
+    slot.len = draft.builder.len();
+    Ok(())
+}
+
 fn check_child_offset(length: usize) -> Result<(), KernelFailure> {
     i32::try_from(length).map_err(|_| KernelFailure::ResourceExhausted)?;
     Ok(())
@@ -817,7 +852,7 @@ fn assembly_failure(cause: arrow_schema::ArrowError) -> KernelFailure {
     crate::control_values::AssemblyFailure::arrow("JSON CAST child assembly", cause).into_kernel()
 }
 
-fn has_duplicate_map_key(
+pub(in crate::cast) fn has_duplicate_map_key(
     value: &FunctionValueType,
     array: &ArrayRef,
     work: &mut EvaluationCheckpoints<'_>,

@@ -346,7 +346,7 @@ fn walk_and_collect_equi(arena: &ScalarArena, expr: ScalarId, out: &mut Vec<(Sca
         if [left, right].into_iter().all(|operand| {
             matches!(arena.node(operand), ScalarNode::ColumnRef(_))
                 && crate::common::binary_operator::permits_equality_substitution(
-                    arena.data_type(operand),
+                    arena.value_type(operand),
                 )
         }) {
             out.push((left, right));
@@ -567,7 +567,6 @@ mod tests {
                 .collect(),
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }))
     }

@@ -2010,6 +2010,29 @@ fn float_join_match_declaration_roundtrips_and_unknown_wire_values_are_rejected(
 }
 
 #[test]
+fn json_join_match_declaration_roundtrips_with_ordinary_null_behavior() {
+    let c = Control::default();
+    let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Validate).unwrap();
+    let mut original = wire::JoinKey {
+        left_root: Some(1),
+        right_root: Some(2),
+        null_safe: false,
+        match_relation: wire::JoinKeyMatch::JsonCanonical as i32,
+    };
+    let keys = decode_join_keys(std::slice::from_ref(&original), &mut work).unwrap();
+    assert_eq!(
+        keys[0].match_relation,
+        novarocks_type_contract::JoinKeyMatch::JsonCanonical
+    );
+    assert_eq!(
+        encode_join_keys(&keys, &mut work).unwrap(),
+        [original.clone()]
+    );
+    original.null_safe = true;
+    assert!(decode_join_keys(&[original], &mut work).is_err());
+}
+
+#[test]
 fn null_aware_condition_roundtrip_preserves_independent_key_domains_and_resources() {
     let fixture = Fixture::new();
     let c = Control::default();

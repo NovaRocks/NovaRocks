@@ -318,8 +318,9 @@ impl FieldAdaptation {
         &self,
         source: &ArrayRef,
         path: &str,
+        check_active: &mut dyn FnMut() -> Result<(), ConnectorError>,
     ) -> Result<ArrayRef, ConnectorError> {
-        self.apply(Some(source), source.len(), None, path)
+        self.apply(Some(source), source.len(), None, path, check_active)
     }
 
     fn apply(
@@ -328,6 +329,7 @@ impl FieldAdaptation {
         len: usize,
         reachable: Option<&NullBuffer>,
         path: &str,
+        check_active: &mut dyn FnMut() -> Result<(), ConnectorError>,
     ) -> Result<ArrayRef, ConnectorError> {
         let source = match &self.kind {
             Adaptation::InitialDefault(field) => {
@@ -351,9 +353,13 @@ impl FieldAdaptation {
             .then(|| NullBuffer::union(reachable, source.nulls()))
             .flatten();
         match &self.kind {
-            Adaptation::Leaf(adaptation) => {
-                apply_adaptation(source, self.target.as_ref(), path, *adaptation)
-            }
+            Adaptation::Leaf(adaptation) => apply_adaptation(
+                source,
+                self.target.as_ref(),
+                path,
+                *adaptation,
+                check_active,
+            ),
             Adaptation::Struct(children) => {
                 let structure = source
                     .as_any()
@@ -367,6 +373,7 @@ impl FieldAdaptation {
                         len,
                         reachable.as_ref(),
                         path,
+                        check_active,
                     )?;
                     fields.push(runtime_field(&member.adaptation.target, &value));
                     values.push(value);
@@ -380,7 +387,9 @@ impl FieldAdaptation {
                 .map(|array| Arc::new(array) as ArrayRef)
                 .map_err(|error| corrupt(format!("iceberg nested struct in {path}: {error}")))
             }
-            Adaptation::List(item) => self.apply_list(item, source, reachable.as_ref(), path),
+            Adaptation::List(item) => {
+                self.apply_list(item, source, reachable.as_ref(), path, check_active)
+            }
             Adaptation::Map(entries) => {
                 let map = source
                     .as_any()
@@ -392,7 +401,13 @@ impl FieldAdaptation {
                     map.value_offsets(),
                     reachable.as_ref(),
                 );
-                let output = entries.apply(Some(&values), values.len(), mask.as_ref(), path)?;
+                let output = entries.apply(
+                    Some(&values),
+                    values.len(),
+                    mask.as_ref(),
+                    path,
+                    check_active,
+                )?;
                 let DataType::Map(_, sorted) = self.target.data_type() else {
                     unreachable!("map adaptation has a map target");
                 };
@@ -415,6 +430,7 @@ impl FieldAdaptation {
         source: &ArrayRef,
         reachable: Option<&NullBuffer>,
         path: &str,
+        check_active: &mut dyn FnMut() -> Result<(), ConnectorError>,
     ) -> Result<ArrayRef, ConnectorError> {
         let values;
         let mask;
@@ -452,6 +468,7 @@ impl FieldAdaptation {
                     values.len(),
                     mask.as_ref(),
                     path,
+                    check_active,
                 )?;
                 return rebuild_container(
                     source,
@@ -467,6 +484,7 @@ impl FieldAdaptation {
             values.len(),
             mask.as_ref(),
             path,
+            check_active,
         )?;
         rebuild_container(
             source,

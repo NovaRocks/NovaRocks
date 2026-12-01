@@ -74,6 +74,7 @@ fn reference(pool: u32, ordinal: u32) -> ConstantReference {
 }
 fn request(arguments: Vec<StaticFunctionArgument<ConstantReference>>) -> PhysicalCallRequest {
     PhysicalCallRequest {
+        json_path: None,
         logical_argument_count: arguments.len(),
         arguments: arguments.into_boxed_slice(),
         expected_result_type: None,

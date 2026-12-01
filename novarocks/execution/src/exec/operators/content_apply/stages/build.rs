@@ -131,6 +131,18 @@ fn begin_build(
     })
 }
 
+fn publish_index(
+    frame: &Frame,
+    index: ContentApplyIndex,
+    work: &BulkWork<'_>,
+    account: Option<&novarocks_memory::Account>,
+) -> ExecutionResult<StepResult> {
+    let keys = index.len();
+    let artifact = funded_shared(work.owner, index)?;
+    frame.inputs.publish_prepared(artifact, keys, account)?;
+    Ok(StepResult::new(None, NextStep::Finished, 0))
+}
+
 pub(super) fn drive_finalize(
     host: &Host,
     state: &mut Finalize,
@@ -141,6 +153,7 @@ pub(super) fn drive_finalize(
     let generation = observable.generation();
     let owner = host.owner()?;
     let work = host.work(owner.as_ref())?;
+    let account = ctx.delivery_account();
     match state {
         Finalize::Collect => {
             let (inputs, mut begin_obligation) =
@@ -164,13 +177,15 @@ pub(super) fn drive_finalize(
                 };
             *state =
                 begin_build(inputs, frame, &work).map_err(|cause| begin_obligation.fail(cause))?;
-            frame.inputs.complete_begin(&mut begin_obligation)?;
+            frame
+                .inputs
+                .complete_begin_with_work(&mut begin_obligation, account)?;
         }
         Finalize::Build {
             graph,
             worker,
             weights,
-        } => match worker.step(graph, &observable, ctx.work(), &work)? {
+        } => match worker.step_with_delivery(graph, &observable, ctx.work(), &work, account)? {
             KeyWorkerStep::Finished => {
                 let ready = graph
                     .take_ready(&work)?
@@ -198,11 +213,7 @@ pub(super) fn drive_finalize(
                     };
                     return Ok(StepResult::new(None, NextStep::Runnable, 0));
                 }
-                let keys = index.len();
-                frame
-                    .inputs
-                    .publish(funded_shared(work.owner, index)?, keys)?;
-                return Ok(StepResult::new(None, NextStep::Finished, 0));
+                return publish_index(frame, index, &work, account);
             }
             return Ok(StepResult::new(None, NextStep::Yield, 0));
         }
@@ -220,7 +231,10 @@ pub(super) fn drive_finalize(
                 }
                 let end = *next_key + count;
                 match index.export_demand(*next_key..end, &work) {
-                    Ok(demand) => producer.submit(demand.arrays())?,
+                    Ok(demand) => {
+                        ctx.check_publication()?;
+                        producer.submit(demand.arrays())?;
+                    }
                     Err(cause) if cause.failure_fact().class() == FailureClass::Resource => {
                         producer.fail(crate::runtime_filter::RuntimeFilterProducerFailure::UpstreamUnavailable)?;
                     }
@@ -229,16 +243,13 @@ pub(super) fn drive_finalize(
                 *next_key = end;
             }
             if *next_key == index.len() || !producer.accepts_input() {
+                ctx.check_publication()?;
                 producer.finish()?;
                 let Finalize::Demand { index, .. } = std::mem::replace(state, Finalize::Done)
                 else {
                     unreachable!()
                 };
-                let keys = index.len();
-                frame
-                    .inputs
-                    .publish(funded_shared(work.owner, index)?, keys)?;
-                return Ok(StepResult::new(None, NextStep::Finished, 0));
+                return publish_index(frame, index, &work, account);
             }
         }
         Finalize::Done => return Ok(StepResult::new(None, NextStep::Finished, 0)),

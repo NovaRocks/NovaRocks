@@ -638,6 +638,8 @@ fn validate_exchange_inputs(
                         algorithm,
                         novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV1
                             | novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV2
+                            | novarocks_type_contract::PartitionHashAlgorithm::NativeVariantV1
+                            | novarocks_type_contract::PartitionHashAlgorithm::NativeVariantGroupingV1
                             | novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1
                     )
                 }
@@ -680,6 +682,7 @@ fn validate_exchange_inputs(
                     return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
                 }
             }
+            let mut variant_leaf = false;
             for key in &input.hash_partition_slots {
                 let mut occurrences = 0usize;
                 let mut supported = false;
@@ -689,6 +692,10 @@ fn validate_exchange_inputs(
                         supported = algorithm.is_some_and(|algorithm| {
                             let data_type = transport.schema().field(ordinal).data_type();
                             if let Some((semantic, _)) = transport.slot_metadata_at(ordinal) {
+                                if algorithm.is_variant() {
+                                    variant_leaf |=
+                                        novarocks_type_contract::contains_variant(semantic);
+                                }
                                 algorithm.supports_partition_binding(semantic, data_type)
                             } else {
                                 algorithm.supports_partition_key(data_type)
@@ -700,6 +707,9 @@ fn validate_exchange_inputs(
                 if occurrences != 1 || !supported {
                     return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
                 }
+            }
+            if algorithm.is_some_and(|algorithm| algorithm.is_variant()) && !variant_leaf {
+                return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
             }
         }
         Ok(())

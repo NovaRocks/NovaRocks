@@ -1202,8 +1202,8 @@ mod runtime_projection_tests {
         let input = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
             source_schema.clone(),
             vec![Arc::new(LargeBinaryArray::from(vec![
-                b"\x01\x80\x01\x00".as_slice(),
-                b"\x01\x60\x01\x00".as_slice(),
+                b"\x02\x80\x01\x00".as_slice(),
+                b"\x02\x60\x01\x00".as_slice(),
             ])) as ArrayRef],
             2,
             owner.storage_lifetime(),
@@ -1229,7 +1229,7 @@ mod runtime_projection_tests {
                 .downcast_ref::<LargeBinaryArray>()
                 .unwrap()
                 .value(1),
-            b"\x01\x60\x01\x00"
+            b"\x02\x60\x01\x00"
         );
         let weak = Arc::downgrade(&factory);
         let output = output.into_batch_projection();

@@ -161,10 +161,10 @@ pub(super) fn evaluate_variable<'a>(
         }
         let allocator = HostAggregateAllocator::try_new(Arc::clone(host))?;
         match operation {
-            Operation::To => assemble_bytes::<i64>(
+            Operation::To => assemble_bytes::<i64, Vec<u8>>(
                 ty, selection, inherited, suppress, &allocator, host, &mut work, evaluate,
             ),
-            Operation::From(Target::Varchar(_)) => assemble_bytes::<i32>(
+            Operation::From(Target::Varchar(_)) => assemble_bytes::<i32, Vec<u8>>(
                 ty, selection, inherited, suppress, &allocator, host, &mut work, evaluate,
             ),
             _ => Err(internal("JSON CAST has an unexpected variable output type")),
@@ -305,7 +305,7 @@ pub(super) fn evaluate_fixed(
     }
 }
 
-fn fixed_value(
+pub(super) fn fixed_value(
     value: Scalar<'_>,
     target: Target,
     work: &mut EvaluationCheckpoints<'_>,

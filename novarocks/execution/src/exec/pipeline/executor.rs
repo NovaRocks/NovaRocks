@@ -532,11 +532,9 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
         width.expect("positive original root width was checked"),
         authors,
     )?;
-    for summary in sink.summaries {
-        graph
-            .append_summary_pipeline(summary.source, summary.sink)
-            .map_err(compiled_pipeline_launch_error)?;
-    }
+    graph
+        .append_output_pipelines(sink.independent)
+        .map_err(compiled_pipeline_launch_error)?;
     prepare_pipeline_execution_from_graph(
         graph,
         time_slice,
@@ -606,6 +604,32 @@ fn prepare_pipeline_execution_from_graph(
             backend_num,
         )
     });
+    if let Some(account) = runtime_state.query_delivery_account() {
+        let slots = graph
+            .pipelines
+            .iter()
+            .try_fold(0usize, |total, pipeline| {
+                total.checked_add(pipeline.dop.max(1) as usize)
+            })
+            .ok_or_else(|| {
+                crate::exec::fragment::error::program_binding_failure(
+                    crate::exec::fragment::error::FragmentBindingErrorKind::MissingAssignment,
+                    "pipeline driver inventory overflows address space",
+                )
+            })?;
+        let scheduler = ctx.event_scheduler();
+        super::driver_step::run_work(Some(account), || {
+            scheduler.reserve_driver_slots(slots).map_err(|source| {
+                ExecutionFailure::from_domain(
+                    novarocks_functions::allocation_failure::AllocationRefusal::new(
+                        "reserve Task scheduler storage",
+                        source,
+                    ),
+                )
+            })
+        })?;
+        super::driver_step::check_work(Some(account))?;
+    }
     let mut sink = Some(sink);
 
     // Collect all drivers

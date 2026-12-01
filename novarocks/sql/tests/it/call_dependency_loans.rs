@@ -323,9 +323,9 @@ fn sql_call_dependency_loan_does_not_add_scope_step_or_success_footer_and_latche
             &mut work,
         )
         .unwrap();
-    // Entry and loan flushes, then two owner, three unit/entry/kind, three
-    // origin/scope/count, and one original channel check. The caller owns finish.
-    assert_eq!(&*success.events.lock().unwrap(), &[0, 0, 9]);
+    // Entry and loan flushes, then two owner, three unit/entry/kind, two
+    // scope/count, and one original channel check. The caller owns finish.
+    assert_eq!(&*success.events.lock().unwrap(), &[0, 0, 8]);
     work.finish().unwrap();
     for cause in [
         CompileControlError::Cancelled,

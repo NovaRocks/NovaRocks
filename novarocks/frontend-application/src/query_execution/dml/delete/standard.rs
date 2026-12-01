@@ -525,12 +525,6 @@ fn validate_where_predicate(
                 // correctness to the per-row evaluator in evaluate_where_at_row.
                 if extract_scalar_fn_comparison(&expression.value, &comparison.right, parameters)
                     .is_some()
-                    || extract_variant_get_comparison(
-                        &expression.value,
-                        &comparison.right,
-                        parameters,
-                    )
-                    .is_some()
                 {
                     return Ok(());
                 }
@@ -622,56 +616,6 @@ fn extract_scalar_fn_comparison<'a>(
         return Some((fn_name, col_name, left, true));
     }
     None
-}
-
-/// Detect a `variant_get(col, 'path', 'type') <op> literal` predicate.
-///
-/// The generated DELETE rewrite runs the original WHERE clause through the
-/// normal query pipeline, where `variant_get` is evaluated with full analyzer
-/// and execution support. The Iceberg predicate translator only needs to
-/// accept this shape and avoid unsafe file pruning, so callers treat it as
-/// `AlwaysTrue`.
-fn extract_variant_get_comparison<'a>(
-    left: &'a Expr,
-    right: &'a Expr,
-    parameters: Option<&SqlPreparedParameters>,
-) -> Option<(String, &'a Expr, bool)> {
-    if let Some(col_name) = expr_as_variant_get_on_col(left)
-        && is_supported_value(right, parameters)
-    {
-        return Some((col_name, right, false));
-    }
-    if let Some(col_name) = expr_as_variant_get_on_col(right)
-        && is_supported_value(left, parameters)
-    {
-        return Some((col_name, left, true));
-    }
-    None
-}
-
-fn expr_as_variant_get_on_col(expr: &Expr) -> Option<String> {
-    let Expr::FunctionCall(func) = expr else {
-        return None;
-    };
-    let name = func
-        .name
-        .parts
-        .iter()
-        .map(|ident| ident.value.as_str())
-        .collect::<Vec<_>>()
-        .join(".")
-        .to_ascii_lowercase();
-    if !matches!(name.as_str(), "variant_get" | "try_variant_get") {
-        return None;
-    }
-    let args = function_expr_args(func)?;
-    if args.len() != 3 {
-        return None;
-    }
-    let col_name = expr_to_column_name(args[0]).ok()?;
-    extract_string_literal(args[1])?;
-    extract_string_literal(args[2])?;
-    Some(col_name)
 }
 
 /// Return `(fn_name_lowercase, col_name_lowercase)` when `expr` is a
@@ -944,17 +888,6 @@ fn validate_value_for_column(
     .map_err(Into::into)
 }
 
-/// Extract the string value from a SQL literal expression (`'...'` or `"..."`).
-fn extract_string_literal(expr: &Expr) -> Option<&str> {
-    match expr {
-        Expr::Literal(literal) => match &literal.kind {
-            LiteralKind::String(value) => Some(value.as_str()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use arrow::datatypes::DataType;
@@ -1217,13 +1150,6 @@ mod tests {
                 Err(crate::dml::error::DmlExecutionError::Analyze(_))
             ));
         }
-    }
-
-    #[test]
-    fn delete_validate_accepts_variant_get_predicate_for_pipeline_filtering() {
-        let where_clause = where_expr("try_variant_get(v, '$.a', 'bigint') = 2");
-        super::validate_where(&where_clause, &columns_with_variant())
-            .expect("variant_get predicate should be delegated to the query pipeline");
     }
 
     #[test]

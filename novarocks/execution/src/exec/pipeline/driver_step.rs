@@ -90,11 +90,66 @@ impl novarocks_functions::KernelEvaluationControl for StepKernelControl<'_> {
     }
 }
 
+/// Bind the original Work when a producer runs outside the driver turn.
+pub(crate) fn run_work<T>(
+    account: Option<&novarocks_memory::Account>,
+    step: impl FnOnce() -> ExecutionResult<T>,
+) -> ExecutionResult<T> {
+    match account {
+        Some(account) => account.run_work_scope(step).map_err(work_failure)?,
+        None => step(),
+    }
+}
+
+pub(crate) fn check_work(account: Option<&novarocks_memory::Account>) -> ExecutionResult<()> {
+    if let Some(account) = account {
+        account
+            .check_work_publication()
+            .map_err(|cause| work_failure(cause.into()))?;
+    }
+    Ok(())
+}
+
+/// The caller holds the original queue lock and has checked closure. Any
+/// replacement storage must be ready before deciding first visibility.
+pub(crate) fn publish_to_queue<T>(
+    account: Option<&novarocks_memory::Account>,
+    queue: &mut std::collections::VecDeque<T>,
+    value: T,
+) -> ExecutionResult<()> {
+    let mut replacement = None;
+    if queue.len() == queue.capacity() {
+        let mut next = std::collections::VecDeque::new();
+        let capacity = queue.len().saturating_mul(2).max(4);
+        run_work(account, || {
+            next.try_reserve_exact(capacity).map_err(|source| {
+                ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
+                    requested: capacity.saturating_mul(size_of::<T>()),
+                    source,
+                })
+            })
+        })?;
+        replacement = Some(next);
+    }
+    check_work(account)?;
+    if let Some(mut next) = replacement {
+        next.append(queue);
+        *queue = next;
+    }
+    queue.push_back(value);
+    Ok(())
+}
+
+pub(crate) fn work_failure(failure: novarocks_memory::WorkPublicationError) -> ExecutionFailure {
+    ExecutionFailure::from_domain(novarocks_memory_failure::WorkPublicationFailure(failure))
+}
+
 pub struct DriverStep<'a> {
     control: &'a RuntimeErrorState,
     work: &'a mut TurnWork,
     value_conversions: &'a mut ValueConversionContext,
     site: Option<OperatorFailureSite>,
+    delivery_account: Option<&'a novarocks_memory::Account>,
 }
 impl<'a> DriverStep<'a> {
     pub(crate) fn new(
@@ -107,8 +162,25 @@ impl<'a> DriverStep<'a> {
             work,
             value_conversions,
             site: None,
+            delivery_account: None,
         }
     }
+    pub(crate) fn with_delivery_account(
+        mut self,
+        account: Option<&'a novarocks_memory::Account>,
+    ) -> Self {
+        self.delivery_account = account;
+        self
+    }
+
+    pub(crate) fn delivery_account(&self) -> Option<&'a novarocks_memory::Account> {
+        self.delivery_account
+    }
+
+    pub(crate) fn check_publication(&self) -> ExecutionResult<()> {
+        check_work(self.delivery_account).map_err(|error| self.locate(error))
+    }
+
     /// Current-call metadata is a short reborrow, never an indexed capability
     /// table or a second allowance. Nested work keeps this exact turn's budget.
     pub(crate) fn operator_step(
@@ -120,6 +192,7 @@ impl<'a> DriverStep<'a> {
             control: self.control,
             work: &mut *self.work,
             value_conversions: &mut *self.value_conversions,
+            delivery_account: self.delivery_account,
             site: Some(OperatorFailureSite {
                 operator_ordinal,
                 operation,
@@ -137,6 +210,7 @@ impl<'a> DriverStep<'a> {
             control: self.control,
             work: &mut *self.work,
             value_conversions: &mut *self.value_conversions,
+            delivery_account: self.delivery_account,
             site: self
                 .site
                 .map(|site| OperatorFailureSite { operation, ..site }),

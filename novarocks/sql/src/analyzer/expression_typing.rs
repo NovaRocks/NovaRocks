@@ -497,7 +497,7 @@ impl AnalyzerContext<'_> {
         })
     }
 
-    fn with_typing<T>(
+    pub(super) fn with_typing<T>(
         &self,
         span: Span,
         action: impl FnOnce(
@@ -755,6 +755,14 @@ pub(super) fn type_scalar_call_with_finalizer(
                     Origin::RowConstructor,
                     Some(target.clone()),
                 )
+            } else if let NodeShape::TrustedCallReturning { result, .. } = shape {
+                finalizer.finish_with(
+                    binding,
+                    name,
+                    span,
+                    Origin::JsonPathReturning,
+                    Some(result.clone()),
+                )
             } else {
                 finalizer.finish(binding, name, span)
             }?;
@@ -782,7 +790,6 @@ fn scalar_selection_error(
             if !matches!(
                 error,
                 FunctionBindingError::UnavailableImplementation(_)
-                    | FunctionBindingError::VariantTargetType(_)
                     | FunctionBindingError::InvalidArguments(_)
                     | FunctionBindingError::ValueType(
                         novarocks_type_contract::ValueTypeError::InvalidCharacterWidth { .. }
@@ -830,7 +837,7 @@ fn with_typing<T>(
     })
 }
 
-enum SqlTypingError {
+pub(super) enum SqlTypingError {
     Typing(TypingError),
     Analysis(AnalyzeError),
 }

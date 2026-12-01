@@ -1143,6 +1143,7 @@ fn admit_call_protocol(
             ControlShape::If
             | ControlShape::Coalesce
             | ControlShape::Try
+            | ControlShape::JsonPath(_)
             | ControlShape::TemporalSource(_),
             PreparedPureKernel::ControlIntrinsic(_),
         ) => {

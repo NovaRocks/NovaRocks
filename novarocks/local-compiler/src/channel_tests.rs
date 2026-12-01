@@ -191,6 +191,7 @@ fn package_with_outputs(
         })
         .collect::<Box<[_]>>();
     let original_request = novarocks_expression_contract::PhysicalCallRequest {
+        json_path: None,
         arguments: original_arguments,
         logical_argument_count: request.logical_argument_count,
         expected_result_type: request.expected_result_type.cloned(),

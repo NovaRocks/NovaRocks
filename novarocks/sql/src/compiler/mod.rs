@@ -350,6 +350,18 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         Ok(())
     }
 
+    /// Final SQL shape with the original argument sources. Only DESCRIBE uses
+    /// parameter provenance to defer an unresolved type at this boundary.
+    fn admit_call_lifecycle_observed(
+        &self,
+        binding: &novarocks_functions::ResolvedFunctionBinding,
+        _arguments: &[novarocks_functions::FunctionArgument],
+        lifecycle: novarocks_functions::PureCallLifecycle,
+        control: &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<(), novarocks_functions::FunctionBindingError> {
+        self.admit_bound_lifecycle_observed(binding, lifecycle, control)
+    }
+
     /// Exact time dependencies of the selected scalar, if its declaration
     /// belongs to this SQL catalogue.
     fn scalar_time_dependencies(
@@ -386,6 +398,29 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
     /// granted. An already scoped snapshot preserves its one projection.
     fn snapshot_for_scalar_presence(&self) -> Arc<dyn SqlFunctionCatalog> {
         scalar_presence_catalog::scope(self.snapshot())
+    }
+
+    /// Borrow the execution catalogue already held by this statement owner.
+    fn execution_seal(&self) -> Option<&Arc<novarocks_functions::PureEngineFunctionCatalog>> {
+        None
+    }
+
+    /// Freeze the original binding owner with the one immutable execution
+    /// catalogue supplied by the statement's compilation authority.
+    fn snapshot_with_execution(
+        &self,
+        installed: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    ) -> Arc<dyn SqlFunctionCatalog> {
+        scalar_presence_catalog::scope_execution(self.snapshot(), installed)
+    }
+
+    /// Retain the original parameter backing identities for one DESCRIBE.
+    #[doc(hidden)]
+    fn snapshot_for_description(
+        &self,
+        parameters: Arc<[novarocks_constant_contract::ConstantBackingIdentity]>,
+    ) -> Arc<dyn SqlFunctionCatalog> {
+        scalar_presence_catalog::scope_description(self.snapshot(), parameters)
     }
 
     /// Instantiate only this exact installed identity and overload. This does
@@ -645,6 +680,22 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
 
     /// Planner-only normalization selected after JSON membership admission.
     fn resolve_json_canonical_key_binding(
+        &self,
+        _argument: &novarocks_functions::FunctionArgument,
+        control: &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<
+        novarocks_functions::ResolvedFunctionBinding,
+        novarocks_functions::FunctionBindingError,
+    > {
+        control.checkpoint(
+            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            0,
+        )?;
+        Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
+    }
+
+    /// Planner-only normalization for a proven ordinary JSON relation key.
+    fn resolve_json_canonical_key_view_binding(
         &self,
         _argument: &novarocks_functions::FunctionArgument,
         control: &dyn novarocks_type_contract::PureCompileControl,
@@ -1111,12 +1162,22 @@ pub enum SqlFinalPlanEvent {
 /// Passive observation only. Compilation takes no authority from the observer.
 pub type SqlFinalPlanObserver = dyn Fn(SqlFinalPlanEvent) + Send + Sync;
 
-/// Read-only request control observed by compiler phases.
+/// Creates an optional path fold's opaque allocation host from original statement custody.
+pub type SqlJsonPathFoldAllocator = dyn Fn(
+        &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<
+        Arc<dyn novarocks_functions::AggregateStateAllocator>,
+        novarocks_type_contract::CompileControlError,
+    > + Send
+    + Sync;
+
+/// Request control observed by compiler phases with an optional path-only host.
 #[derive(Clone)]
 pub struct SqlCompileControl {
     deadline: Option<Instant>,
     cancellation: Arc<dyn SqlCancellationObservation>,
     fold_dependency_observer: Option<Arc<dyn SqlFoldDependencyObserver>>,
+    json_path_fold_allocator: Option<Arc<SqlJsonPathFoldAllocator>>,
     final_plan_observer: Option<Arc<SqlFinalPlanObserver>>,
 }
 
@@ -1137,6 +1198,7 @@ impl SqlCompileControl {
             deadline,
             cancellation,
             fold_dependency_observer: None,
+            json_path_fold_allocator: None,
             final_plan_observer: None,
         }
     }
@@ -1149,6 +1211,7 @@ impl SqlCompileControl {
             deadline: None,
             cancellation: Arc::new(SqlNeverCancelled),
             fold_dependency_observer: None,
+            json_path_fold_allocator: None,
             final_plan_observer: None,
         }
     }
@@ -1165,6 +1228,19 @@ impl SqlCompileControl {
     pub fn with_final_plan_observer(mut self, observer: Arc<SqlFinalPlanObserver>) -> Self {
         self.final_plan_observer = Some(observer);
         self
+    }
+
+    /// Attach a lazy allocation author for this statement's SQL/JSON path folds.
+    pub fn with_json_path_fold_allocator(
+        mut self,
+        allocator: Arc<SqlJsonPathFoldAllocator>,
+    ) -> Self {
+        self.json_path_fold_allocator = Some(allocator);
+        self
+    }
+
+    pub(crate) fn json_path_fold_allocator(&self) -> Option<&Arc<SqlJsonPathFoldAllocator>> {
+        self.json_path_fold_allocator.as_ref()
     }
 
     fn observe_final_plan(&self, event: SqlFinalPlanEvent) {
@@ -1353,7 +1429,7 @@ impl<'a> SqlAnalyzeRequest<'a> {
         // Retain the same original catalogue after the original entry control check.
         let scoped = self
             .function_catalog()
-            .map(|functions| functions.snapshot_for_scalar_presence());
+            .map(|functions| functions.snapshot_with_execution(Arc::clone(&self.sealed_functions)));
         self.functions = None;
         self.owned_functions = scoped;
     }
@@ -1579,6 +1655,7 @@ pub struct SqlMvRefreshAnalysisContext<'a> {
     pub current_database: String,
     pub catalog: &'a dyn SqlCatalogSnapshot,
     pub functions: &'a dyn SqlFunctionCatalog,
+    pub sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     pub constant_policy: novarocks_functions::ConstantValidation,
     pub control: SqlCompileControl,
 }
@@ -1593,6 +1670,7 @@ pub fn analyze_mv_refresh_input(
         current_database,
         catalog,
         functions,
+        sealed_functions,
         constant_policy,
         control,
     } = context;
@@ -1603,7 +1681,7 @@ pub fn analyze_mv_refresh_input(
         &crate::sql_mode::SqlSemanticSettings::default(),
     )
     .map_err(SqlCompileError::Compilation)?;
-    let scoped_functions = functions.snapshot_for_scalar_presence();
+    let scoped_functions = functions.snapshot_with_execution(sealed_functions);
     let functions = scoped_functions.as_ref();
     let admitted = crate::analyzer::analyze_mv_definition(
         &query,
@@ -1775,9 +1853,8 @@ impl SqlCompileOutput {
     }
 }
 
-/// A supported physical shape which requires decoupled retained output before
-/// it can run with bounded receivers. This is a SQL planning capability fact,
-/// not cancellation, malformed input, or an encoder-authored failure.
+/// A bounded data wait cycle that the planner cannot break with eligible
+/// retained CTE branches. This is a SQL planning capability fact.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StructuralWaitCycle {
     detail: Box<str>,
@@ -1827,8 +1904,7 @@ impl From<novarocks_functions::FunctionBindingError> for SqlCompileError {
     fn from(error: novarocks_functions::FunctionBindingError) -> Self {
         match error {
             novarocks_functions::FunctionBindingError::Control(error) => error.into(),
-            error @ (novarocks_functions::FunctionBindingError::VariantTargetType(_)
-            | novarocks_functions::FunctionBindingError::InvalidArguments(_)) => {
+            error @ novarocks_functions::FunctionBindingError::InvalidArguments(_) => {
                 Self::Analyze(AnalyzeError::function_binding(error))
             }
             error @ novarocks_functions::FunctionBindingError::UnavailableImplementation(_) => {
@@ -1933,6 +2009,19 @@ use completion_driver::{
     resume_statistics,
 };
 pub(crate) use system_table_completion::install as install_system_table_snapshots;
+
+pub(crate) fn admit_owned_function_catalog(
+    functions: Arc<dyn SqlFunctionCatalog>,
+    installed: &Arc<novarocks_functions::PureEngineFunctionCatalog>,
+) -> Arc<dyn SqlFunctionCatalog> {
+    if functions
+        .execution_seal()
+        .is_some_and(|actual| Arc::ptr_eq(actual, installed))
+    {
+        return functions;
+    }
+    scalar_presence_catalog::scope_execution(functions, Arc::clone(installed))
+}
 
 impl SqlCompiler {
     pub fn analyze(request: SqlAnalyzeRequest<'_>) -> Result<SqlAnalyzeOutput, SqlCompileError> {
@@ -2287,7 +2376,7 @@ impl SqlCompiler {
                     decimal_overflow_policy,
                     &control,
                 )
-                .with_fold_dependency_observer(control.fold_dependency_observer().cloned()),
+                .with_fold_services(&control),
             ),
             None => crate::optimizer::optimize(
                 optimizer_expr,
@@ -2302,7 +2391,7 @@ impl SqlCompiler {
                     decimal_overflow_policy,
                     &control,
                 )
-                .with_fold_dependency_observer(control.fold_dependency_observer().cloned()),
+                .with_fold_services(&control),
             ),
         }?;
         control.check()?;
@@ -3182,6 +3271,8 @@ mod tests {
         let catalog = SqlPlannerTableSnapshot::new(&catalog);
         let functions = crate::functions::build_builtin_engine_function_catalog().unwrap();
         let error = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
+            sealed_functions:
+                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query(
                 "WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' SELECT k FROM missing_table",
@@ -3229,6 +3320,8 @@ mod tests {
         let functions = crate::functions::build_builtin_engine_function_catalog()
             .expect("builtin function catalog");
         let input = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
+            sealed_functions:
+                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query("SELECT order_id FROM orders"),
             current_database: "db".to_string(),
@@ -3258,6 +3351,8 @@ mod tests {
         let functions = crate::functions::build_builtin_engine_function_catalog()
             .expect("builtin function catalog");
         let error = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
+            sealed_functions:
+                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query("SELECT order_id FROM missing_orders"),
             current_database: "db".to_string(),

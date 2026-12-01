@@ -74,6 +74,7 @@ pub enum TypeSpec {
     Character(CharacterKind, CharacterWidth),
     /// Explicit JSON semantics carried by the versioned LargeBinary value.
     Json,
+    Variant,
     Uuid,
     Binary,
     /// Explicit bitmap bytes; the Binary carrier does not authorize this domain.
@@ -276,6 +277,7 @@ impl TypeSpec {
             Self::Utf8 => output.push_str("varchar"),
             Self::Character(_, _) => self.write_canonical(output),
             Self::Json => output.push_str("json"),
+            Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
             Self::Binary => output.push_str("varbinary"),
             Self::Bitmap => output.push_str("bitmap"),
@@ -349,6 +351,7 @@ impl TypeSpec {
                 .expect("writing to a String cannot fail");
             }
             Self::Json => output.push_str("json"),
+            Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
             Self::Binary => output.push_str("binary"),
             Self::Bitmap => output.push_str("bitmap"),
@@ -424,7 +427,7 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
         (TypeSpec::Float64, DataType::Float64) => true,
         (TypeSpec::Utf8, DataType::Utf8) => true,
         (TypeSpec::Utf8, DataType::LargeUtf8 | DataType::Utf8View) => true,
-        (TypeSpec::Json, DataType::LargeBinary) => true,
+        (TypeSpec::Json | TypeSpec::Variant, DataType::LargeBinary) => true,
         (TypeSpec::Uuid, DataType::FixedSizeBinary(16)) => true,
         (TypeSpec::Bitmap, DataType::Binary) => true,
         (TypeSpec::Binary, DataType::Binary) => true,
@@ -526,7 +529,7 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings) -> Result<DataType, 
         TypeSpec::Float32 => DataType::Float32,
         TypeSpec::Float64 => DataType::Float64,
         TypeSpec::Utf8 => bindings.ordinary_string_layout(),
-        TypeSpec::Json => DataType::LargeBinary,
+        TypeSpec::Json | TypeSpec::Variant => DataType::LargeBinary,
         TypeSpec::Uuid => DataType::FixedSizeBinary(16),
         TypeSpec::Character(..) => {
             return Err("character declarations require complete SQL value types".into());
@@ -1507,10 +1510,14 @@ pub(super) fn unify_value_with_construction<E>(
                 || (ty.logical_type() == ValueLogicalType::Bitmap
                     && ty.data_type() == &DataType::Binary)
         }
-        TypeSpec::Json => {
+        TypeSpec::Json | TypeSpec::Variant => {
+            let domain = if matches!(spec, TypeSpec::Json) {
+                ValueLogicalType::Json
+            } else {
+                ValueLogicalType::Variant
+            };
             ty.data_type() == &DataType::Null
-                || (ty.logical_type() == ValueLogicalType::Json
-                    && ty.data_type() == &DataType::LargeBinary)
+                || (ty.logical_type() == domain && ty.data_type() == &DataType::LargeBinary)
         }
         TypeSpec::Uuid => {
             ty.data_type() == &DataType::Null

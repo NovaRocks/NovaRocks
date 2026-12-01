@@ -22,7 +22,7 @@
 
 use super::*;
 use crate::runtime::exchange_slots::{
-    ExchangeSlotAdmission, ExchangeSlotInstance, ExchangeSlotRegistration,
+    ExchangeSlotAdmission, ExchangeSlotError, ExchangeSlotInstance, ExchangeSlotRegistration,
 };
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::io::exchange_receiver::ExchangeReceiverKey;
@@ -33,8 +33,8 @@ use crate::runtime::task::io::exchange_unit::{
 use novarocks_execution_contract::ordered_retained_stream::exchange::{
     ExchangeDecodeCommit, ExchangeStreamFacts, ExchangeUnitItem, ExchangeUnitSequence,
 };
-use novarocks_memory::lane::LaneShards;
-use std::collections::BTreeMap;
+use novarocks_memory::{Account, CapacityError, WorkPublicationError, lane::LaneShards};
+use novarocks_memory_failure::WorkPublicationFailure;
 
 #[derive(Clone)]
 pub(super) struct UnitReceiverOwner {
@@ -42,6 +42,8 @@ pub(super) struct UnitReceiverOwner {
     control: Arc<RuntimeErrorState>,
     streams: Vec<ExchangeStreamIdentity>,
     observation: Option<LaneShards>,
+    delivery: Option<Account>,
+    eof_failure: Arc<std::sync::OnceLock<crate::runtime::task::ExecutionFailure>>,
 }
 
 #[cfg(test)]
@@ -49,24 +51,181 @@ type EndProjectionPause = Box<dyn FnOnce(&Receiver, ExchangeUnitReceipt) + Send>
 
 #[derive(Default)]
 pub(super) struct UnitQueue {
-    pending: BTreeMap<(ExchangeStreamIdentity, u64), Vec<Chunk>>,
-    enqueued: BTreeMap<ExchangeStreamIdentity, u64>,
-    ends: BTreeMap<ExchangeStreamIdentity, ExchangeUnitSequence>,
-    boundaries: VecDeque<UnitBoundary>,
+    entries: Vec<Option<QueuedUnit>>,
+    vacant: Vec<usize>,
+    pending: Vec<((ExchangeStreamIdentity, u64), usize)>,
+    ready: VecDeque<usize>,
+    streams: HashMap<ExchangeStreamIdentity, UnitProgress>,
+    finished_senders: usize,
+    local_eof: Option<Result<(), CapacityError>>,
     #[cfg(test)]
     before_end_projection: Option<EndProjectionPause>,
+    #[cfg(test)]
+    before_work_refusal: Option<Box<dyn FnOnce() + Send>>,
+}
+
+struct QueuedUnit {
+    stream: ExchangeStreamIdentity,
+    sequence: ExchangeUnitSequence,
+    chunks: std::vec::IntoIter<Chunk>,
+}
+
+#[derive(Default)]
+struct UnitProgress {
+    enqueued: u64,
+    end: Option<ExchangeUnitSequence>,
+    finished: bool,
 }
 
 impl UnitQueue {
-    pub(super) fn has_pending_transfers(&self) -> bool {
-        !self.boundaries.is_empty()
+    fn try_new(
+        streams: &[ExchangeStreamIdentity],
+        max_slots: usize,
+    ) -> Result<Self, ExchangeFailure> {
+        let mut queue = Self::default();
+        let reserve_failure = super::failure::allocation;
+        queue
+            .entries
+            .try_reserve_exact(max_slots)
+            .map_err(reserve_failure)?;
+        queue
+            .vacant
+            .try_reserve_exact(max_slots)
+            .map_err(reserve_failure)?;
+        queue
+            .pending
+            .try_reserve_exact(max_slots)
+            .map_err(reserve_failure)?;
+        queue
+            .ready
+            .try_reserve_exact(max_slots)
+            .map_err(reserve_failure)?;
+        queue
+            .streams
+            .try_reserve(streams.len())
+            .map_err(reserve_failure)?;
+        queue.entries.resize_with(max_slots, || None);
+        queue.vacant.extend(0..max_slots);
+        queue.streams.extend(
+            streams
+                .iter()
+                .map(|stream| (*stream, UnitProgress::default())),
+        );
+        Ok(queue)
     }
-}
 
-struct UnitBoundary {
-    stream: ExchangeStreamIdentity,
-    sequence: ExchangeUnitSequence,
-    remaining: usize,
+    pub(super) fn has_pending_transfers(&self) -> bool {
+        !self.ready.is_empty()
+    }
+
+    pub(super) fn finished_senders(&self) -> usize {
+        self.finished_senders
+    }
+
+    pub(super) fn ready_extent(&self) -> (usize, usize) {
+        let chunks = self.ready.iter().flat_map(|index| {
+            self.entries[*index]
+                .as_ref()
+                .expect("queued unit")
+                .chunks
+                .as_slice()
+        });
+        chunks.fold((0, 0), |(count, rows), chunk| {
+            (count + 1, rows + chunk.len())
+        })
+    }
+
+    pub(super) fn transfer_to(&mut self, tracker: &Arc<MemTracker>) {
+        for entry in self.entries.iter_mut().flatten() {
+            for chunk in entry.chunks.as_mut_slice() {
+                chunk.transfer_to(tracker);
+            }
+        }
+    }
+
+    fn observe_end(&mut self, stream: ExchangeStreamIdentity, end: ExchangeUnitSequence) {
+        // A close may already have moved the entire queue to its cleanup owner.
+        if let Some(progress) = self.streams.get_mut(&stream) {
+            progress.end = Some(end);
+        }
+    }
+
+    fn enqueue(
+        &mut self,
+        stream: ExchangeStreamIdentity,
+        sequence: ExchangeUnitSequence,
+        chunks: Vec<Chunk>,
+    ) {
+        // The still-live unique decode slot is included in max_slots.
+        let index = self
+            .vacant
+            .pop()
+            .expect("a live decode owns one preallocated position");
+        self.entries[index] = Some(QueuedUnit {
+            stream,
+            sequence,
+            chunks: chunks.into_iter(),
+        });
+        let key = (stream, sequence.get());
+        let position = self
+            .pending
+            .binary_search_by_key(&key, |(key, _)| *key)
+            .expect_err("only the unique unit can enter its slot");
+        self.pending.insert(position, (key, index));
+    }
+
+    fn expose_prefix(&mut self, stream: ExchangeStreamIdentity, facts: ExchangeStreamFacts) {
+        let Some(progress) = self.streams.get_mut(&stream) else {
+            return;
+        };
+        while let Some(next) = progress.enqueued.checked_add(1) {
+            if next > facts.custody_through {
+                break;
+            }
+            let Ok(position) = self
+                .pending
+                .binary_search_by_key(&(stream, next), |(key, _)| *key)
+            else {
+                break;
+            };
+            let (_, index) = self.pending.remove(position);
+            self.ready.push_back(index);
+            progress.enqueued = next;
+        }
+        if !progress.finished
+            && progress
+                .end
+                .is_some_and(|end| end.get() <= facts.custody_through)
+        {
+            progress.finished = true;
+            self.finished_senders += 1;
+        }
+    }
+
+    fn handoff_marker(&self) -> Option<(ExchangeStreamIdentity, ExchangeUnitSequence)> {
+        let index = *self.ready.front()?;
+        let unit = self.entries[index].as_ref().expect("ready unit");
+        (unit.chunks.len() <= 1).then_some((unit.stream, unit.sequence))
+    }
+
+    // Preserve the exhausted unit's allocation in the caller's custody until
+    // the slot transaction has unlocked. No user backing is dropped here.
+    fn pop_chunk(&mut self) -> (Option<SourcedExchangeChunk>, Option<QueuedUnit>) {
+        let index = *self.ready.front().expect("nonempty ready queue");
+        let unit = self.entries[index].as_mut().expect("ready unit");
+        let chunk = unit.chunks.next().map(|chunk| SourcedExchangeChunk {
+            source: Some(unit.stream.source()),
+            chunk,
+        });
+        let exhausted = if unit.chunks.len() == 0 {
+            self.ready.pop_front();
+            self.vacant.push(index);
+            self.entries[index].take()
+        } else {
+            None
+        };
+        (chunk, exhausted)
+    }
 }
 
 fn receiver_key(key: ExchangeKey) -> ExchangeReceiverKey {
@@ -76,40 +235,18 @@ fn receiver_key(key: ExchangeKey) -> ExchangeReceiverKey {
     }
 }
 
-impl ReceiverState {
-    fn expose_unit_prefix(&mut self, stream: ExchangeStreamIdentity, facts: ExchangeStreamFacts) {
-        let mut through = self.units.enqueued.get(&stream).copied().unwrap_or(0);
-        while let Some(next) = through.checked_add(1) {
-            if next > facts.custody_through {
-                break;
-            }
-            let Some(chunks) = self.units.pending.remove(&(stream, next)) else {
-                break;
-            };
-            self.units.boundaries.push_back(UnitBoundary {
-                stream,
-                sequence: ExchangeUnitSequence::try_new(next).expect("an admitted unit sequence"),
-                remaining: chunks.len(),
-            });
-            self.chunks
-                .extend(chunks.into_iter().map(|chunk| SourcedExchangeChunk {
-                    source: Some(stream.source()),
-                    chunk,
-                }));
-            through = next;
-        }
-        self.units.enqueued.insert(stream, through);
-        if self
-            .units
-            .ends
-            .get(&stream)
-            .is_some_and(|end| end.get() <= facts.custody_through)
-        {
-            self.finished.insert(ExchangeSenderIdentity::native(
-                stream.source().task_key(),
-                stream.source().sender_ordinal(),
-            ));
-        }
+fn publication_failure(error: impl Into<WorkPublicationError>) -> ExchangeFailure {
+    ExchangeFailure::Execution(crate::runtime::task::ExecutionFailure::from_domain(
+        WorkPublicationFailure(error.into()),
+    ))
+}
+
+fn slot_failure(error: ExchangeSlotError) -> ExchangeFailure {
+    match error {
+        ExchangeSlotError::Publication(refusal) => ExchangeFailure::Execution(
+            crate::runtime::task::ExecutionFailure::from_domain(refusal.into_failure()),
+        ),
+        other => ExchangeFailure::from(other),
     }
 }
 
@@ -146,18 +283,21 @@ impl Receiver {
         let Some(owner) = owner else {
             return Ok(());
         };
+        let mut discarded = None;
         let clear_queue = || {
             let mut st = self.mu.lock().expect("exchange receiver lock");
             st.canceled = true;
-            st.chunks.clear();
-            st.units.pending.clear();
-            st.units.boundaries.clear();
+            discarded = Some((
+                std::mem::take(&mut st.chunks),
+                std::mem::take(&mut st.units),
+            ));
         };
         if failed {
             owner
                 .slots
                 .retire_failed_with(clear_queue)
                 .map_err(ExchangeFailure::from)?;
+            drop(discarded);
             self.observable.defer_notify().arm();
             return Ok(());
         }
@@ -184,6 +324,7 @@ impl Receiver {
             .slots
             .retire_with(&closes, clear_queue)
             .map_err(ExchangeFailure::from)?;
+        drop(discarded);
 
         #[cfg(novarocks_dev_controls)]
         {
@@ -234,6 +375,25 @@ impl ExecutionExchangeRegistry {
         grantable_unit_bytes: u64,
         observation: Option<LaneShards>,
     ) -> Result<(), ExchangeFailure> {
+        self.bind_unit_receiver_with_work(
+            key,
+            streams,
+            control,
+            grantable_unit_bytes,
+            observation,
+            None,
+        )
+    }
+
+    pub(crate) fn bind_unit_receiver_with_work(
+        &self,
+        key: ExchangeKey,
+        streams: Vec<ExchangeStreamIdentity>,
+        control: Arc<RuntimeErrorState>,
+        grantable_unit_bytes: u64,
+        observation: Option<LaneShards>,
+        delivery: Option<Account>,
+    ) -> Result<(), ExchangeFailure> {
         let receiver = self
             .receivers
             .lock()
@@ -276,6 +436,18 @@ impl ExecutionExchangeRegistry {
                 ));
             }
         }
+        let prepare = || UnitQueue::try_new(&streams, self.unit_slots.instance_max_slots());
+        let queue = if let Some(account) = &delivery {
+            let queue = account
+                .run_work_scope(prepare)
+                .map_err(publication_failure)??;
+            account
+                .check_work_publication()
+                .map_err(publication_failure)?;
+            queue
+        } else {
+            prepare()?
+        };
         let slots = self
             .unit_slots
             .register(ExchangeSlotRegistration {
@@ -286,11 +458,14 @@ impl ExecutionExchangeRegistry {
                 grantable_unit_bytes,
             })
             .map_err(ExchangeFailure::from)?;
+        receiver.mu.lock().expect("exchange receiver lock").units = queue;
         *binding = Some(UnitReceiverOwner {
             slots,
             control,
             streams,
             observation,
+            delivery,
+            eof_failure: Arc::new(std::sync::OnceLock::new()),
         });
         Ok(())
     }
@@ -391,8 +566,8 @@ impl ExecutionExchangeRegistry {
         }
         let admission = owner
             .slots
-            .begin_admission(stream, frame.item)
-            .map_err(ExchangeFailure::from)?;
+            .begin_work_admission(stream, frame.item, owner.delivery.as_ref())
+            .map_err(slot_failure)?;
         let deliver = || receiver.deliver_admitted_unit(&owner, frame, admission, decode);
         // The Native caller still holds the exact live route. A replay never
         // acquires a decode permit; only the Decode arm creates new chunks.
@@ -438,8 +613,7 @@ impl Receiver {
                 .lock()
                 .expect("exchange receiver lock")
                 .units
-                .ends
-                .insert(stream, end);
+                .observe_end(stream, end);
         }
         match admission {
             ExchangeSlotAdmission::Observed(receipt) => {
@@ -454,7 +628,7 @@ impl Receiver {
                 {
                     state.recv_request_count = state.recv_request_count.saturating_add(1);
                 }
-                state.expose_unit_prefix(stream, facts);
+                state.units.expose_prefix(stream, facts);
                 drop(state);
                 self.observable.defer_notify().arm();
                 Ok(receipt)
@@ -468,12 +642,15 @@ impl Receiver {
                     stream.source().sender_ordinal(),
                 );
                 let start = Instant::now();
-                let mut chunks = match decode(sender, &frame.payload) {
-                    Ok(chunks) => chunks,
-                    Err(error) => {
-                        // Publish to the original Task owner even when the RPC
-                        // reply has already been lost. Lease release is only
-                        // physical cleanup and never substitutes for this cause.
+                let decoded = match owner.delivery.as_ref() {
+                    Some(account) => account.run_work_scope(|| decode(sender, &frame.payload)),
+                    None => Ok(decode(sender, &frame.payload)),
+                };
+                let (mut chunks, qualification) = match decoded {
+                    Ok(Ok(chunks)) => (Some(chunks), Ok(())),
+                    Ok(Err(error)) => {
+                        // Publish through the original Task even after a lost
+                        // RPC reply. Lease destruction only returns its slot.
                         let error = error.into_execution();
                         owner.control.set_error(error.clone());
                         lease.abandon();
@@ -482,37 +659,104 @@ impl Receiver {
                         self.observable.defer_notify().arm();
                         return Err(ExchangeFailure::Execution(error));
                     }
+                    Err(error) => (None, Err(error)),
                 };
+                #[cfg(novarocks_dev_controls)]
+                let mut work_refusal = None;
                 let receipt = lease
-                    .finish_with(|result| {
-                        let mut st = self.mu.lock().expect("exchange receiver lock");
-                        if result.disposition != ExchangeDecodeCommit::Discarded {
-                            if let Some(tracker) = st.mem_tracker.as_ref() {
-                                for chunk in &mut chunks {
-                                    chunk.transfer_to(tracker);
+                    .finish_publication(
+                        || {
+                            qualification?;
+                            if let Some(account) = &owner.delivery {
+                                let publication = account.check_work_publication();
+                                #[cfg(novarocks_dev_controls)]
+                                if let Err(CapacityError::QueryLimit(refusal)) = &publication
+                                    && refusal.requested == 0
+                                {
+                                    work_refusal =
+                                        Some((account.id(), refusal.limit, refusal.committed));
                                 }
+                                publication?;
                             }
-                            st.recv_request_count = st.recv_request_count.saturating_add(1);
-                            st.recv_payload_bytes = st
-                                .recv_payload_bytes
-                                .saturating_add(frame.payload.len() as u128);
-                            st.recv_deserialize_ns = st
-                                .recv_deserialize_ns
-                                .saturating_add(start.elapsed().as_nanos());
-                            st.recv_chunks = st.recv_chunks.saturating_add(chunks.len() as u128);
-                            st.recv_rows = st.recv_rows.saturating_add(
-                                chunks.iter().map(|chunk| chunk.len() as u128).sum::<u128>(),
-                            );
-                            st.units.pending.insert((stream, sequence.get()), chunks);
-                            st.expose_unit_prefix(stream, result.receipt.facts);
+                            Ok(())
+                        },
+                        |result| {
+                            if result.disposition != ExchangeDecodeCommit::Discarded {
+                                let mut st = self.mu.lock().expect("exchange receiver lock");
+                                let mut chunks = chunks.take().expect("authorized decoded chunks");
+                                if owner.delivery.is_none()
+                                    && let Some(tracker) = st.mem_tracker.as_ref()
+                                {
+                                    for chunk in &mut chunks {
+                                        chunk.transfer_to(tracker);
+                                    }
+                                }
+                                st.recv_request_count = st.recv_request_count.saturating_add(1);
+                                st.recv_payload_bytes = st
+                                    .recv_payload_bytes
+                                    .saturating_add(frame.payload.len() as u128);
+                                st.recv_deserialize_ns = st
+                                    .recv_deserialize_ns
+                                    .saturating_add(start.elapsed().as_nanos());
+                                st.recv_chunks =
+                                    st.recv_chunks.saturating_add(chunks.len() as u128);
+                                st.recv_rows = st.recv_rows.saturating_add(
+                                    chunks.iter().map(|chunk| chunk.len() as u128).sum::<u128>(),
+                                );
+                                st.units.enqueue(stream, sequence, chunks);
+                                st.units.expose_prefix(stream, result.receipt.facts);
+                            }
+                            result.receipt
+                        },
+                    )
+                    .map_err(slot_failure);
+                if let Err(ExchangeFailure::Execution(error)) = &receipt {
+                    // The slot and receiver are both unlocked before the
+                    // original Task accepts its first failure or frees data.
+                    #[cfg(novarocks_dev_controls)]
+                    if let Some((account, limit, committed)) = work_refusal {
+                        let observer = self
+                            .mu
+                            .lock()
+                            .expect("exchange receiver lock")
+                            .test_observer
+                            .clone();
+                        let destination = stream.destination();
+                        let execution = destination.query_execution_id();
+                        emit_exchange_snapshot_marker(observer.as_deref(), || {
+                            format!(
+                                "event=unit_work_publish_refused execution_id={}:{}:{} destination_stage={} destination_task={} node_id={} sender_task_key={} sequence={} work_account={} work_limit={limit} work_committed={committed}",
+                                execution.query_id().high(),
+                                execution.query_id().low(),
+                                execution.attempt_id().get(),
+                                destination.stage_id().get(),
+                                destination.task_id().get(),
+                                stream.destination_node().get(),
+                                stream.source().task_key(),
+                                sequence.get(),
+                                account.get(),
+                            )
+                        });
+                    }
+                    #[cfg(test)]
+                    {
+                        let pause = self
+                            .mu
+                            .lock()
+                            .expect("exchange receiver lock")
+                            .units
+                            .before_work_refusal
+                            .take();
+                        if let Some(pause) = pause {
+                            pause();
                         }
-                        result.receipt
-                    })
-                    .map_err(ExchangeFailure::from)?;
+                    }
+                    owner.control.set_error(error.clone());
+                }
                 #[cfg(novarocks_dev_controls)]
                 self.observe_unit_decode("unit_decode_exited", sequence);
                 self.observable.defer_notify().arm();
-                Ok(receipt)
+                receipt
             }
         }
     }
@@ -525,40 +769,24 @@ impl ExchangeReceiverPin {
         expected_senders: usize,
     ) -> Result<Option<SourcedExchangePopResult>, ExchangeFailure> {
         loop {
-            let item = owner
+            let mut rejected_eof = None;
+            let (item, exhausted) = owner
                 .slots
-                .consume_with(
-                    || {
-                        let state = self.receiver.mu.lock().expect("exchange receiver lock");
-                        state
-                            .units
-                            .boundaries
-                            .front()
-                            .filter(|unit| unit.remaining <= 1)
-                            .map(|unit| (unit.stream, unit.sequence))
-                    },
-                    || {
-                        let mut st = self.receiver.mu.lock().expect("exchange receiver lock");
+                .consume_with_queue(
+                    || self.receiver.mu.lock().expect("exchange receiver lock"),
+                    |st| st.units.handoff_marker(),
+                    |st| {
                         if st.canceled {
                             return Err(exchange_stopped());
                         }
-                        if let Some(boundary) = st.units.boundaries.front_mut() {
-                            if boundary.remaining == 0 {
-                                st.units.boundaries.pop_front();
-                                return Ok(None);
-                            }
-                            boundary.remaining -= 1;
-                            if boundary.remaining == 0 {
-                                st.units.boundaries.pop_front();
-                            }
-                            let chunk = st
-                                .chunks
-                                .pop_front()
-                                .expect("unit boundary owns its decoded queue prefix");
-                            return Ok(Some(Some(SourcedExchangePopResult::Chunk(chunk))));
+                        if st.units.has_pending_transfers() {
+                            let (chunk, exhausted) = st.units.pop_chunk();
+                            let item =
+                                chunk.map(|chunk| Some(SourcedExchangePopResult::Chunk(chunk)));
+                            return Ok((item, exhausted));
                         }
                         let expected = st.expected_senders.max(expected_senders);
-                        let item = (st.finished.len() >= expected).then(|| {
+                        let item = (st.units.finished_senders() >= expected).then(|| {
                             SourcedExchangePopResult::Finished(ExchangeRecvStats {
                                 request_received: st.recv_request_count,
                                 bytes_received: st.recv_payload_bytes,
@@ -567,10 +795,36 @@ impl ExchangeReceiverPin {
                                 rows_received: st.recv_rows,
                             })
                         });
-                        Ok(Some(item))
+                        if item.is_some()
+                            && let Some(work) = &owner.delivery
+                        {
+                            let first = st.units.local_eof.is_none();
+                            let decision = st
+                                .units
+                                .local_eof
+                                .get_or_insert_with(|| work.check_work_publication());
+                            if let Err(error) = decision {
+                                rejected_eof = Some((error.clone(), first));
+                                return Ok((Some(None), None));
+                            }
+                        }
+                        Ok((Some(item), None))
                     },
                 )
                 .map_err(ExchangeFailure::from)??;
+            drop(exhausted);
+            if let Some((error, first)) = rejected_eof {
+                // Failure projection and Task notification can allocate or
+                // enter application code, so both follow the slot transaction.
+                let failure = owner
+                    .eof_failure
+                    .get_or_init(|| publication_failure(error).into_execution())
+                    .clone();
+                if first {
+                    owner.control.set_error(failure.clone());
+                }
+                return Err(ExchangeFailure::Execution(failure));
+            }
             if let Some(item) = item {
                 return Ok(item);
             }
@@ -587,8 +841,9 @@ impl ExchangeReceiverPin {
                 let st = self.receiver.mu.lock().expect("exchange receiver lock");
                 !st.canceled
                     && st.chunks.is_empty()
-                    && st.units.boundaries.is_empty()
+                    && !st.units.has_pending_transfers()
                     && st.units.pending.is_empty()
+                    && (owner.delivery.is_none() || matches!(st.units.local_eof, Some(Ok(()))))
             })
             .map_err(ExchangeFailure::from)?;
         if !completed {
@@ -605,9 +860,11 @@ impl ExchangeReceiverPin {
 mod tests {
     use super::*;
     use crate::runtime::execution_runtime::ExchangeFlowLimits;
+    use crate::runtime::task::io::exchange_unit::ExchangeAdmissionVerdict;
     use crate::runtime::task_control::test_support::Owner;
     use arrow::array::Int32Array;
     use arrow::datatypes::Field;
+    use novarocks_execution_contract::failure::FailureProjection;
     use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitDemand;
     use novarocks_execution_contract::{TaskConclusionPort, TaskFailurePhase, TaskIdentity};
     use novarocks_types::{StageId, TaskId};
@@ -652,6 +909,15 @@ mod tests {
             grantable: u64,
             observation: Option<LaneShards>,
         ) -> Self {
+            Self::with_work(registry, grantable, observation, None)
+        }
+
+        fn with_work(
+            registry: Arc<ExecutionExchangeRegistry>,
+            grantable: u64,
+            observation: Option<LaneShards>,
+            work: Option<Account>,
+        ) -> Self {
             let task = Owner::new();
             let destination = task.identity();
             let key = ExchangeKey {
@@ -690,7 +956,7 @@ mod tests {
                 )
                 .unwrap();
             registry
-                .bind_unit_receiver(
+                .bind_unit_receiver_with_work(
                     key,
                     vec![stream],
                     Arc::new(RuntimeErrorState::for_task(Arc::new(
@@ -698,6 +964,7 @@ mod tests {
                     ))),
                     grantable,
                     observation,
+                    work,
                 )
                 .unwrap();
             Self {
@@ -735,6 +1002,12 @@ mod tests {
                 payload,
                 next_demand: None,
             }
+        }
+
+        fn end(&self, n: u64) -> ExchangeUnitReceiverFrame {
+            let mut frame = self.unit_frame(n, Bytes::new(), false);
+            frame.item = ExchangeUnitItem::End(ExchangeUnitSequence::try_new(n).unwrap());
+            frame
         }
 
         fn register(&self, frame: &ExchangeUnitReceiverFrame) -> ExchangeStreamObservation {
@@ -968,9 +1241,15 @@ mod tests {
                 assert_eq!(snapshot.facts.custody_through, 2);
                 assert_eq!(snapshot.decoding_positions, 0);
                 let queue = receiver.mu.lock().unwrap();
-                assert!(queue.units.ends.is_empty());
-                assert!(queue.finished.is_empty());
-                assert_eq!(queue.chunks.len(), 1);
+                assert!(
+                    queue
+                        .units
+                        .streams
+                        .values()
+                        .all(|progress| progress.end.is_none())
+                );
+                assert_eq!(queue.units.finished_senders(), 0);
+                assert_eq!(queue.units.ready_extent().0, 1);
             }));
         let admitted = f.registry.receive_unit(f.key, end).unwrap();
         assert_eq!(
@@ -1148,6 +1427,463 @@ mod tests {
         assert_eq!(f.values(&receiver), [7]);
         receiver.complete_input_consumption(1).unwrap();
         f.registry.remove_exchange_key(f.key);
+    }
+
+    fn governed_fixture() -> (
+        Fixture,
+        Arc<novarocks_memory::MemoryAuthority>,
+        Account,
+        u64,
+    ) {
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        let authority = crate::runtime::execution_runtime::test_memory_authority();
+        let work = authority
+            .create_governed_work(
+                novarocks_memory::ExternalRef::NONE,
+                std::num::NonZeroU64::new(LIMIT).unwrap(),
+            )
+            .unwrap();
+        let flow = ExchangeFlowLimits::try_new(
+            3,
+            3,
+            0,
+            3,
+            Duration::from_secs(30),
+            std::num::NonZeroUsize::new(
+                novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let f = Fixture::with_work(
+            Arc::new(ExecutionExchangeRegistry::with_flow_limits(flow)),
+            64 * 1024 * 1024,
+            None,
+            Some(work.clone()),
+        );
+        (f, authority, work, LIMIT)
+    }
+
+    #[test]
+    fn first_local_eof_rejects_when_sibling_work_is_over_limit() {
+        use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+        use std::alloc::{GlobalAlloc, Layout, System};
+
+        for data_then_end in [false, true] {
+            let (f, _authority, work, limit) = governed_fixture();
+            let receiver = f.receiver();
+            let frame = if data_then_end {
+                let frame = f.frame(1, &[17], true);
+                f.register(&frame);
+                assert_eq!(
+                    f.registry
+                        .receive_unit(f.key, frame.clone())
+                        .unwrap()
+                        .facts
+                        .custody_through,
+                    2
+                );
+                assert_eq!(f.values(&receiver), [17]);
+                frame
+            } else {
+                f.end(1)
+            };
+            let allocator = AttributingAllocator::new(System);
+            let layout = Layout::from_size_align(512, 8).unwrap();
+            let initial = work.work_committed_bytes().unwrap();
+            work.prefund(limit - initial + 1 - (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64)
+                .unwrap();
+            let backing = work
+                .run_work_scope(|| unsafe { allocator.alloc(layout) })
+                .unwrap();
+            assert!(!backing.is_null());
+            let expected_prefix = if data_then_end { 2 } else { 1 };
+            let receipt = f.registry.receive_unit(f.key, frame.clone()).unwrap();
+            assert_eq!(receipt.facts.custody_through, expected_prefix);
+            assert!(receiver.has_output_or_finished(1));
+            assert!(
+                work.work_terminal_failure().is_none(),
+                "readiness cannot decide EOF"
+            );
+            let result = receiver.try_pop_next_with_stats(1);
+            // The original holder releases exactly the actual sibling backing.
+            unsafe { allocator.dealloc(backing, layout) };
+            let first = match result {
+                Err(error) => error.into_execution(),
+                Ok(_) => panic!("first EOF must refuse the original Work"),
+            };
+            let cause = work.work_terminal_failure().unwrap();
+            assert!(
+                matches!(cause, CapacityError::QueryLimit(refusal) if refusal.committed == limit + 1)
+            );
+            let repeated = match receiver.try_pop_next_with_stats(1) {
+                Err(error) => error.into_execution(),
+                Ok(_) => panic!("repeated EOF must preserve the first refusal"),
+            };
+            assert!(first.same_occurrence(&repeated));
+            assert!(
+                f.task
+                    .accepted()
+                    .unwrap()
+                    .originating_failure()
+                    .unwrap()
+                    .same_occurrence(&first)
+            );
+            assert!(receiver.complete_input_consumption(1).is_err());
+            let replay = f.registry.receive_unit(f.key, frame).unwrap();
+            assert_eq!(replay.verdict, ExchangeAdmissionVerdict::Idempotent);
+            assert_eq!(replay.facts.custody_through, expected_prefix);
+            assert_eq!(
+                f.registry.stream_close_facts(f.key, &[f.stream]).unwrap()[0].disposition,
+                ExchangeCloseDisposition::Withdrawn,
+            );
+            f.registry.remove_exchange_key(f.key);
+        }
+    }
+
+    #[test]
+    fn accepted_local_eof_is_not_requalified_on_replay() {
+        let (f, _authority, work, limit) = governed_fixture();
+        let receiver = f.receiver();
+        let end = f.end(1);
+        assert_eq!(
+            f.registry
+                .receive_unit(f.key, end.clone())
+                .unwrap()
+                .facts
+                .custody_through,
+            1
+        );
+        assert!(matches!(
+            receiver.try_pop_next_with_stats(1),
+            Ok(Some(ExchangePopResult::Finished(_)))
+        ));
+        work.prefund(limit - work.work_committed_bytes().unwrap())
+            .unwrap();
+        let allocator =
+            novarocks_memory::attribution::AttributingAllocator::new(std::alloc::System);
+        let layout = std::alloc::Layout::from_size_align(512, 8).unwrap();
+        use std::alloc::GlobalAlloc as _;
+        let backing = work
+            .run_work_scope(|| unsafe { allocator.alloc(layout) })
+            .unwrap();
+        assert!(!backing.is_null());
+        let repeated = receiver.try_pop_next_with_stats(1);
+        let proof = receiver.complete_input_consumption(1);
+        unsafe { allocator.dealloc(backing, layout) };
+        assert!(matches!(repeated, Ok(Some(ExchangePopResult::Finished(_)))));
+        proof.unwrap();
+        assert!(work.work_terminal_failure().is_none());
+        assert_eq!(
+            f.registry.receive_unit(f.key, end).unwrap().verdict,
+            ExchangeAdmissionVerdict::Idempotent
+        );
+        f.registry.remove_exchange_key(f.key);
+    }
+
+    #[test]
+    fn refused_data_keeps_its_observed_end_and_the_earlier_prefix() {
+        use std::alloc::{GlobalAlloc, Layout, System};
+
+        let (f, _authority, work, limit) = governed_fixture();
+        let prefix = f.frame(1, &[11], false);
+        f.register(&prefix);
+        f.registry.receive_unit(f.key, prefix.clone()).unwrap();
+        let final_data = f.frame(2, &[29], true);
+        f.register(&final_data);
+        work.prefund(limit - work.work_committed_bytes().unwrap())
+            .unwrap();
+        let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
+        let layout = Layout::from_size_align(512, 8).unwrap();
+        let backing = work
+            .run_work_scope(|| unsafe { allocator.alloc(layout) })
+            .unwrap();
+        assert!(!backing.is_null());
+        let rejected = f
+            .registry
+            .receive_unit(f.key, final_data.clone())
+            .unwrap_err();
+        unsafe { allocator.dealloc(backing, layout) };
+        let slots = f.registry.unit_slots.get(receiver_key(f.key)).unwrap();
+        let stream = slots.stream_snapshot(f.stream).unwrap();
+        assert_eq!(
+            stream.observed_end,
+            Some(ExchangeUnitSequence::try_new(3).unwrap())
+        );
+        assert_eq!(slots.facts(f.stream).unwrap().custody_through, 1);
+        assert_eq!(f.values(&f.receiver()), [11]);
+        assert_eq!(
+            f.registry
+                .receive_unit(f.key, prefix)
+                .unwrap()
+                .facts
+                .custody_through,
+            1
+        );
+        assert_eq!(
+            f.registry
+                .receive_unit(f.key, final_data)
+                .unwrap_err()
+                .failure_fact(),
+            rejected.failure_fact(),
+        );
+        assert!(f.receiver().complete_input_consumption(1).is_err());
+        f.registry.remove_exchange_key(f.key);
+    }
+
+    #[test]
+    fn retained_arrow_slices_use_one_work_origin_and_do_not_hold_exchange_slots() {
+        use arrow::buffer::{Buffer, ScalarBuffer};
+        use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::ptr::NonNull;
+
+        struct Body {
+            pointer: NonNull<u8>,
+            layout: Layout,
+            allocator: Arc<AttributingAllocator<System>>,
+        }
+        // SAFETY: the initialized bytes are immutable after publication. The
+        // owner can move and release its unique allocation on any thread.
+        unsafe impl Send for Body {}
+        impl AsRef<[u8]> for Body {
+            fn as_ref(&self) -> &[u8] {
+                // SAFETY: this owner holds the initialized bytes of this layout.
+                unsafe { std::slice::from_raw_parts(self.pointer.as_ptr(), self.layout.size()) }
+            }
+        }
+        impl Drop for Body {
+            fn drop(&mut self) {
+                // SAFETY: this is the last owner of the exact allocator layout.
+                unsafe { self.allocator.dealloc(self.pointer.as_ptr(), self.layout) };
+            }
+        }
+
+        let (f, authority, work, limit) = governed_fixture();
+        let layout = Layout::from_size_align(512, 64).unwrap();
+        let actual_bytes = (layout.size() + ATTRIBUTION_TOKEN_BYTES) as i128;
+        let allocator = Arc::new(AttributingAllocator::new(System));
+        let before = authority.work_memory_sample();
+        let receiver = f.receiver();
+        let slots = f.registry.unit_slots.get(receiver_key(f.key)).unwrap();
+        let mut slices = Vec::new();
+        for n in 1..=128 {
+            let frame = f.frame(n, &[n as i32, 0], false);
+            f.register(&frame);
+            f.registry
+                .receive_unit_with(f.key, frame, |_, _| {
+                    // SAFETY: the aligned and zero-initialized backing enters
+                    // unique Body custody before any alias can be created.
+                    let pointer = NonNull::new(unsafe { allocator.alloc_zeroed(layout) }).unwrap();
+                    unsafe { pointer.cast::<i32>().as_ptr().write(n as i32) };
+                    let bytes = Bytes::from_owner(Body {
+                        pointer,
+                        layout,
+                        allocator: allocator.clone(),
+                    });
+                    let values = ScalarBuffer::new(Buffer::from(bytes), 0, 2);
+                    Ok(vec![
+                        Chunk::try_new_with_columns(
+                            f.schema.clone(),
+                            vec![Arc::new(Int32Array::new(values, None))],
+                        )
+                        .unwrap(),
+                    ])
+                })
+                .unwrap();
+            let Some(ExchangePopResult::Chunk(chunk)) =
+                receiver.try_pop_next_with_stats(1).unwrap()
+            else {
+                panic!("ready unit must transfer its chunk");
+            };
+            slices.push(chunk.record_batch().column(0).slice(0, 1));
+            assert_eq!(slots.snapshot().in_use, 0);
+            if matches!(n, 8 | 128) {
+                let sample = authority.work_memory_sample();
+                assert_eq!(sample.active_records, before.active_records);
+                assert_eq!(
+                    sample.query_ordinary,
+                    before.query_ordinary + i128::from(n) * actual_bytes
+                );
+            }
+        }
+        let sibling = authority
+            .create_governed_work(
+                novarocks_memory::ExternalRef::NONE,
+                std::num::NonZeroU64::new(limit).unwrap(),
+            )
+            .unwrap();
+        let other = Fixture::with_work(
+            Arc::new(ExecutionExchangeRegistry::default()),
+            64 * 1024 * 1024,
+            None,
+            Some(sibling.clone()),
+        );
+        let frame = other.frame(1, &[123], true);
+        other.register(&frame);
+        other.registry.receive_unit(other.key, frame).unwrap();
+        assert_eq!(other.values(&other.receiver()), [123]);
+        other.registry.remove_exchange_key(other.key);
+        sibling.retire_after_owner_exit().unwrap();
+        f.registry.remove_exchange_key(f.key);
+        work.retire_after_owner_exit().unwrap();
+        assert_eq!(
+            authority.work_memory_sample().residual_ordinary,
+            128 * actual_bytes
+        );
+        std::thread::spawn(move || {
+            for (i, buffer) in slices.into_iter().enumerate() {
+                assert_eq!(
+                    buffer
+                        .as_any()
+                        .downcast_ref::<Int32Array>()
+                        .unwrap()
+                        .value(0),
+                    (i + 1) as i32,
+                );
+            }
+        })
+        .join()
+        .unwrap();
+        assert_eq!(allocator.snapshot().live_bytes, 0);
+        let after = authority.work_memory_sample();
+        assert_eq!(after.residual_ordinary, 0);
+        assert_eq!(after.residual_records, 0);
+    }
+
+    #[test]
+    fn work_refusal_returns_one_slot_and_preserves_original_replay_facts() {
+        use novarocks_memory::attribution::AttributingAllocator;
+        use std::alloc::{GlobalAlloc, Layout, System};
+
+        let (f, _authority, work, limit) = governed_fixture();
+        let first = f.frame(1, &[1], false);
+        let rejected = f.frame(2, &[2], false);
+        let next = f.frame(3, &[3], false);
+        f.register(&first);
+        assert_eq!(
+            f.registry
+                .receive_unit(f.key, first.clone())
+                .unwrap()
+                .facts
+                .custody_through,
+            1
+        );
+        f.register(&rejected);
+        f.register(&next);
+        let slots = f.registry.unit_slots.get(receiver_key(f.key)).unwrap();
+        assert_eq!(slots.facts(f.stream).unwrap().granted_through, 3);
+        let committed = work.work_committed_bytes().unwrap();
+        work.prefund(limit - committed).unwrap();
+        let receiver = f.receiver();
+        let (report_waiting, wait_for_report) = std::sync::mpsc::channel();
+        let (resume_report, report_resume) = std::sync::mpsc::channel();
+        receiver
+            .receiver
+            .mu
+            .lock()
+            .unwrap()
+            .units
+            .before_work_refusal = Some(Box::new(move || {
+            report_waiting.send(()).unwrap();
+            report_resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        }));
+        let registry = f.registry.clone();
+        let key = f.key;
+        let original_frame = rejected.clone();
+        let deliver = std::thread::spawn(move || {
+            let allocator = AttributingAllocator::new(System);
+            let layout = Layout::from_size_align(1024, 8).unwrap();
+            let mut scratch = std::ptr::null_mut();
+            let original = registry.receive_unit_with(key, original_frame, |sender, payload| {
+                // SAFETY: this block uses the same allocator and layout for its release.
+                scratch = unsafe { allocator.alloc(layout) };
+                assert!(!scratch.is_null());
+                registry.decode_chunks_for_sender(key, sender, payload)
+            });
+            assert!(!scratch.is_null(), "the unique decoder ran");
+            // SAFETY: the unique layout and allocator are the ones used above.
+            unsafe { allocator.dealloc(scratch, layout) };
+            original.unwrap_err().into_execution()
+        });
+        wait_for_report
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        let capacity = work.work_terminal_failure().expect("query work sealed");
+        let refused = publication_failure(capacity).failure_fact();
+        assert!(f.task.accepted().is_none());
+        assert_eq!(slots.snapshot().decoding, 0);
+        assert_eq!(slots.snapshot().in_use, 2);
+        for frame in [rejected, next] {
+            let reply = f
+                .registry
+                .receive_unit_with(f.key, frame, |_, _| panic!("query work is sealed"))
+                .unwrap_err();
+            assert_eq!(reply.failure_fact(), refused);
+            assert_eq!(slots.snapshot().in_use, 2);
+        }
+        let replay = f
+            .registry
+            .receive_unit_with(f.key, first, |_, _| panic!("accepted replay cannot decode"))
+            .unwrap();
+        assert_eq!(replay.verdict, ExchangeAdmissionVerdict::Idempotent);
+        assert_eq!(replay.facts.custody_through, 1);
+        resume_report.send(()).unwrap();
+        let original = deliver.join().unwrap();
+        assert_eq!(original.failure_fact(), refused);
+        assert!(
+            f.task
+                .accepted()
+                .unwrap()
+                .originating_failure()
+                .unwrap()
+                .same_occurrence(&original)
+        );
+        assert_eq!(f.values(&f.receiver()), [1]);
+        assert_eq!(slots.snapshot().in_use, 1);
+        f.registry.cancel_exchange_key(f.key);
+        assert_eq!(slots.snapshot().in_use, 0);
+    }
+
+    #[test]
+    fn actual_receiver_retirement_wins_over_post_decode_work_refusal() {
+        use novarocks_memory::attribution::AttributingAllocator;
+        use std::alloc::{GlobalAlloc, Layout, System};
+
+        let (f, _authority, work, limit) = governed_fixture();
+        let frame = f.frame(1, &[41], true);
+        f.register(&frame);
+        let slots = f.registry.unit_slots.get(receiver_key(f.key)).unwrap();
+        work.prefund(limit - work.work_committed_bytes().unwrap())
+            .unwrap();
+        let allocator = AttributingAllocator::new(System);
+        let layout = Layout::from_size_align(1024, 8).unwrap();
+        let mut scratch = std::ptr::null_mut();
+        let receipt = f
+            .registry
+            .receive_unit_with(f.key, frame, |sender, payload| {
+                // SAFETY: this block uses the same allocator and layout for its release.
+                scratch = unsafe { allocator.alloc(layout) };
+                assert!(!scratch.is_null());
+                let chunks = f
+                    .registry
+                    .decode_chunks_for_sender(f.key, sender, payload)?;
+                f.registry.cancel_exchange_key(f.key);
+                assert_eq!(slots.snapshot().decoding, 1);
+                Ok(chunks)
+            })
+            .unwrap();
+        assert!(!scratch.is_null(), "the unique decoder ran");
+        // SAFETY: the unique layout and allocator are the ones used above.
+        unsafe { allocator.dealloc(scratch, layout) };
+        assert_eq!(receipt.facts.custody_through, 0);
+        assert_eq!(
+            receipt.facts.receiver_closed,
+            Some(ExchangeCloseDisposition::Withdrawn)
+        );
+        assert_eq!(work.work_terminal_failure(), None);
+        assert_eq!(slots.snapshot().in_use, 0);
+        assert!(f.task.accepted().is_none());
     }
 
     #[test]

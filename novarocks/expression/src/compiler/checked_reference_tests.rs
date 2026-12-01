@@ -214,8 +214,9 @@ fn prepare_calls(
         None,
         None,
         None,
+        None,
     )
-    .map(|(calls, _, _)| calls)
+    .map(|(calls, _, _, _)| calls)
     .map_err(ExprCompileFailure::into_pure);
     finish(result, &mut work)
 }

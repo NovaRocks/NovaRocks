@@ -191,6 +191,97 @@ fn sql_snapshot_selected_port_preserves_actual_installed_owner_and_direct_trace(
 }
 
 #[test]
+fn sealed_snapshot_uses_one_execution_entry_with_or_without_metadata_attachment() {
+    let original = build_builtin_engine_function_catalog().unwrap();
+    let definition = original
+        .definition("cardinality", FunctionKind::Scalar)
+        .unwrap();
+    let mut metadata = EngineFunctionCatalogBuilder::new();
+    metadata
+        .register(
+            FunctionDefinition::try_new_bound(
+                definition.canonical_name(),
+                definition.visibility(),
+                definition.binding_declaration().unwrap().clone(),
+                Arc::new(definition.binding_resolver().unwrap().clone()),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let metadata = metadata.seal_bound().unwrap();
+    let control = Control::default();
+    let arguments = arguments();
+    let source =
+        SqlFunctionCatalog::resolve_scalar_binding(&original, "cardinality", &arguments, &control)
+            .unwrap();
+    let declaration_only =
+        SqlFunctionCatalog::resolve_scalar_binding(&metadata, "cardinality", &arguments, &control)
+            .unwrap();
+    assert_eq!(source, declaration_only);
+    assert!(matches!(
+        metadata.pure_overload_declaration_observed(
+            &source.function_id,
+            source.kind,
+            &source.selected.overload,
+            &control,
+        ),
+        Err(FunctionSpecializationFailure::MissingPureImplementation(_))
+    ));
+    let installed = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let selected = Arc::new(source.selected.clone());
+    let uses = [Some(ExpressionUseId::new(0))];
+    let parameters = SemanticParameters::try_new([]).unwrap();
+    let call = input(&source, &selected, &arguments, &uses, &parameters);
+    let direct = installed
+        .prepare_fresh(call, selected.clone(), options(), &control)
+        .unwrap();
+    let expected = installed
+        .installed_overload_observed(
+            &source.function_id,
+            source.kind,
+            &source.selected.overload,
+            &control,
+        )
+        .unwrap()
+        .static_scalar_effects_observed(&source.function_id, &source.selected, &control)
+        .unwrap();
+
+    for catalog in [&original, &metadata] {
+        let sql = catalog.snapshot_with_execution(installed.clone());
+        let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
+            functions: Some(sql.as_ref()),
+            control: &control,
+        };
+        assert_eq!(effects.selected_call(&source).unwrap(), Some(expected));
+        let binding = sql
+            .resolve_scalar_binding("cardinality", &arguments, &control)
+            .unwrap();
+        assert_eq!(binding.selected, source.selected);
+        assert_eq!(
+            binding.admitted_execution_abi,
+            Some(PureKernelAbi::ScalarV1)
+        );
+        let fresh = sql
+            .prepare_fresh_selected(call, selected.clone(), options(), &control)
+            .unwrap();
+        assert_eq!(fresh.call_contract(), direct.call_contract());
+        assert_eq!(fresh.effects(), direct.effects());
+    }
+
+    let absent =
+        original.snapshot_with_execution(Arc::new(novarocks_functions::testkit::rng_subset()));
+    let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
+        functions: Some(absent.as_ref()),
+        control: &control,
+    };
+    assert!(effects.selected_call(&source).unwrap().is_none());
+    assert!(matches!(
+        absent.resolve_scalar_binding("cardinality", &arguments, &control),
+        Err(FunctionBindingError::UnavailableImplementation(overload)) if overload == source.selected.overload
+    ));
+}
+
+#[test]
 fn sql_selected_port_rejects_substituted_owner_full_type_and_prepares_table_lifecycle() {
     let catalog = build_builtin_engine_function_catalog().unwrap();
     let control = Control::default();

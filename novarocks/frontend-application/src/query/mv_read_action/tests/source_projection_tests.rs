@@ -237,6 +237,7 @@ impl SourceFixture {
             "sales",
             &query,
             builtin_sql_function_catalog(),
+            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::application::test_constant_policy(),
             control.clone(),
         )

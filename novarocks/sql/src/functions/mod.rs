@@ -450,6 +450,23 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         )
     }
 
+    fn resolve_json_canonical_key_view_binding(
+        &self,
+        argument: &FunctionArgument,
+        control: &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
+        self.resolve_bound_trusted(
+            novarocks_functions::json_canonical::VIEW_FUNCTION_NAME,
+            FunctionKind::Scalar,
+            FunctionBindingRequest {
+                arguments: std::slice::from_ref(argument),
+                logical_argument_count: 1,
+                expected_result_type: None,
+            },
+            control,
+        )
+    }
+
     fn resolve_window_binding(
         &self,
         name: &str,
@@ -667,17 +684,15 @@ pub(crate) fn resolve_sql_aggregate_call(
                 catalog.resolve_distinct_aggregate(aggregate, request, control)
             }
         }?;
-        if distinct
-            && matches!(
-                bound.function_id.as_str(),
-                "builtin.aggregate/approx_percentile/v1"
-                    | "builtin.aggregate/approx_most_frequent/v1"
-            )
-        {
-            return Err(FunctionBindingError::UnavailableImplementation(
-                bound.selected.overload,
-            ));
-        }
+        catalog.admit_call_lifecycle_observed(
+            &bound,
+            request.arguments,
+            novarocks_functions::PureCallLifecycle::AggregateModifiers {
+                distinct,
+                ordered: !order_by.is_empty(),
+            },
+            control,
+        )?;
         Ok(bound)
     })
 }
@@ -705,7 +720,12 @@ pub(crate) fn resolve_sql_aggregate_window_call(
             ordered: !order_by.is_empty(),
         };
         if order_by.is_empty() {
-            catalog.admit_bound_lifecycle_observed(&logical, lifecycle, control)?;
+            catalog.admit_call_lifecycle_observed(
+                &logical,
+                request.arguments,
+                lifecycle,
+                control,
+            )?;
             return Ok(logical);
         }
         let selected = catalog
@@ -730,7 +750,7 @@ pub(crate) fn resolve_sql_aggregate_window_call(
                 "function ORDER BY changed the selected aggregate window overload".into(),
             ));
         }
-        catalog.admit_bound_lifecycle_observed(&selected, lifecycle, control)?;
+        catalog.admit_call_lifecycle_observed(&selected, request.arguments, lifecycle, control)?;
         Ok(selected)
     })
 }
@@ -992,6 +1012,27 @@ pub(crate) fn test_installed_blob_aggregate_catalog() -> EngineFunctionCatalog {
         )
         .expect("register installed test aggregate");
     builder.seal_bound().expect("test aggregate catalogue")
+}
+
+#[cfg(test)]
+pub(crate) fn test_installed_blob_aggregate_seal()
+-> Arc<novarocks_functions::PureEngineFunctionCatalog> {
+    let builtin = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let builtin = builtin.metadata();
+    let theta = test_installed_blob_aggregate_catalog();
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    for definition in builtin.definitions().iter().chain(theta.definitions()) {
+        builder.register(definition.clone()).unwrap();
+    }
+    Arc::new(
+        builder
+            .seal_checked_pure(
+                builtin
+                    .checked_pure_installations()
+                    .chain(theta.checked_pure_installations()),
+            )
+            .unwrap(),
+    )
 }
 
 /// Build a test-only catalog whose custom aggregate has the same exact,
@@ -1282,45 +1323,6 @@ mod tests {
     }
 
     #[test]
-    fn m07_variant_output_domain_respects_literal_selected_result() {
-        use novarocks_types::schema::SqlType;
-
-        let catalog = build_builtin_engine_function_catalog().unwrap();
-        for name in ["variant_get", "try_variant_get"] {
-            let mut arguments = vec![
-                FunctionArgument::Value {
-                    value_type: FunctionValueType::try_with_logical_type(
-                        DataType::LargeBinary,
-                        true,
-                        novarocks_type_contract::ValueLogicalType::Variant,
-                    )
-                    .unwrap(),
-                    constant: None,
-                },
-                value_argument(DataType::Utf8, false, Some(test_utf8_constant("$.value"))),
-            ];
-            let binding = resolve_exact_scalar(&catalog, name, &arguments);
-            assert_eq!(
-                scalar_result(&binding).data_type().clone(),
-                DataType::LargeBinary
-            );
-            assert_eq!(scalar_output_logical_type(&binding), Some(SqlType::Variant));
-            let mut changed = binding.clone();
-            changed.selected.result_type =
-                FunctionResultType::Scalar(FunctionValueType::new(DataType::Binary, true));
-            assert_eq!(scalar_output_logical_type(&changed), None);
-            arguments.push(value_argument(
-                DataType::Utf8,
-                false,
-                Some(test_utf8_constant("BIGINT")),
-            ));
-            let binding = resolve_exact_scalar(&catalog, name, &arguments);
-            assert_eq!(scalar_result(&binding).data_type().clone(), DataType::Int64);
-            assert_eq!(scalar_output_logical_type(&binding), None);
-        }
-    }
-
-    #[test]
     fn json_output_domain_uses_bound_identity_not_shadowed_function_spelling() {
         let builtin = build_builtin_engine_function_catalog().unwrap();
         let args = [value_argument(DataType::Utf8, false, None)];
@@ -1480,25 +1482,6 @@ mod tests {
             scalar_result(&rounded).data_type().clone(),
             DataType::Decimal128(19, 6)
         );
-
-        let variant = resolve_exact_scalar(
-            &catalog,
-            "variant_get",
-            &[
-                FunctionArgument::Value {
-                    value_type: FunctionValueType::try_with_logical_type(
-                        DataType::LargeBinary,
-                        false,
-                        novarocks_type_contract::ValueLogicalType::Variant,
-                    )
-                    .unwrap(),
-                    constant: None,
-                },
-                value_argument(DataType::Utf8, false, Some(test_utf8_constant("$.x"))),
-                value_argument(DataType::Utf8, false, Some(test_utf8_constant("BIGINT"))),
-            ],
-        );
-        assert_eq!(scalar_result(&variant).data_type().clone(), DataType::Int64);
     }
 
     #[test]

@@ -98,6 +98,100 @@ fn mixed_normal_and_withdrawn_probe_only_releases_demand_without_tail_or_publica
     assert!(c.published().unwrap().is_none());
     assert!(c.tail_status().is_err());
 }
+
+#[test]
+fn prepared_stage_backing_is_checked_only_when_original_demand_remains() {
+    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
+    use novarocks_memory::{AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority};
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::num::NonZeroU64;
+    use std::sync::atomic::AtomicPtr;
+
+    struct Backing<'a> {
+        allocator: &'a AttributingAllocator<System>,
+        pointer: AtomicPtr<u8>,
+        layout: Layout,
+    }
+    impl Drop for Backing<'_> {
+        fn drop(&mut self) {
+            // SAFETY: this value retains the original pointer and layout.
+            unsafe { self.allocator.dealloc(*self.pointer.get_mut(), self.layout) };
+        }
+    }
+
+    let mut config = AuthorityConfig::new(128 * 1024, 64 * 1024, 64 * 1024);
+    config.max_accounts = 32;
+    config.metadata_budget_bytes = 16 * 1024;
+    config.max_active_owners = 4;
+    let authority = MemoryAuthority::new(config).unwrap();
+    let layout = Layout::from_size_align(ATTRIBUTION_THRESHOLD_BYTES * 2, 8).unwrap();
+    let limit = ATTRIBUTION_THRESHOLD_BYTES as u64;
+    let work = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
+        .unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let prepare = || {
+        work.run_work_scope(|| {
+            // SAFETY: the taggable layout is valid and the artifact owns the allocation.
+            let pointer = unsafe { allocator.alloc(layout) };
+            assert!(!pointer.is_null());
+            Arc::new(Backing {
+                allocator: &allocator,
+                pointer: AtomicPtr::new(pointer),
+                layout,
+            })
+        })
+        .unwrap()
+    };
+    let (owner, _) = fixture();
+    let stage = || {
+        StageCompletion::new(
+            participants(2, 1, 0),
+            None,
+            None,
+            Arc::new(Observable::new()),
+            owner.as_ref(),
+            &Control,
+            test_contract,
+        )
+        .unwrap()
+    };
+
+    let withdrawn = stage();
+    let artifact = prepare();
+    withdrawn.withdraw(0).unwrap();
+    let generation = withdrawn.observable().generation();
+    let returned = withdrawn
+        .publish_prepared(artifact.clone(), 1, Some(&work))
+        .unwrap();
+    assert!(
+        matches!(returned, PublishResult::NotNeeded(ref value) if Arc::ptr_eq(value, &artifact))
+    );
+    assert_eq!(withdrawn.observable().generation(), generation);
+    assert_eq!(
+        work.work_committed_bytes(),
+        Some((layout.size() + 8) as u64)
+    );
+    assert!(work.work_terminal_failure().is_none());
+    drop(returned);
+    drop(artifact);
+    assert_eq!(work.work_committed_bytes(), Some(0));
+
+    let needed = stage();
+    let artifact = prepare();
+    let cause = error(needed.publish_prepared(artifact, 1, Some(&work)));
+    assert!(needed.published().unwrap().is_none());
+    assert_eq!(allocator.snapshot().live_bytes, 0);
+    assert_eq!(cause.failure_fact().class(), FailureClass::Resource);
+    assert!(
+        matches!(work.work_terminal_failure(), Some(CapacityError::QueryLimit(refusal))
+        if refusal.limit == limit && refusal.committed > refusal.limit)
+    );
+    assert!(needed.fail(cause.clone()).same_occurrence(&cause));
+    assert!(error(needed.published()).same_occurrence(&cause));
+}
+
 #[test]
 fn tail_requires_publication_and_every_probe_normal_under_same_mutex() {
     let (owner, _) = fixture();

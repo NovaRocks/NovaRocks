@@ -95,8 +95,6 @@ impl OperatorFactory for CompiledJoinInputSinkFactory {
             #[cfg(novarocks_dev_controls)]
             diagnostics: None,
             #[cfg(novarocks_dev_controls)]
-            query_tracker_witness: None,
-            #[cfg(novarocks_dev_controls)]
             observed_retained_rows: 0,
             declaration: Arc::clone(&self.declaration),
             frame: None,
@@ -129,8 +127,6 @@ impl OperatorFactory for CompiledJoinInputSinkFactory {
 struct JoinInputSink {
     #[cfg(novarocks_dev_controls)]
     diagnostics: Option<crate::runtime::writer_diagnostics::WriterDiagnostics>,
-    #[cfg(novarocks_dev_controls)]
-    query_tracker_witness: Option<std::sync::Weak<MemTracker>>,
     #[cfg(novarocks_dev_controls)]
     observed_retained_rows: usize,
     name: String,
@@ -180,13 +176,13 @@ impl JoinInputSink {
         {
             return None;
         }
-        let root = self.query_tracker_witness.as_ref()?.upgrade()?;
+        let work = self.control.query_memory()?.delivery_account()?;
+        let limit = work.work_limit_bytes()?;
         let task = self.error.task_identity()?;
-        let tracker = self.tracker.as_ref()?;
         let slot = self.slot?;
         scope.emit("join_build_keys_retained", || format!(
-            "attempt={} node={} slot={slot} input_slots={} retained_rows={rows} closing={closing} query_limit={} unique_query_limit={}",
-            task.query_execution_id().attempt_id().get(), self.declaration.node().index(), self.declaration.participants.inputs, root.limit(), tracker.is_unique_limit_owner(&root)
+            "attempt={} node={} slot={slot} input_slots={} retained_rows={rows} closing={closing} work_account={} query_limit={limit}",
+            task.query_execution_id().attempt_id().get(), self.declaration.node().index(), self.declaration.participants.inputs, work.id().get()
         ));
         Some(rows)
     }
@@ -414,7 +410,6 @@ impl OperatorLifecycle for JoinInputSink {
         {
             self.diagnostics =
                 crate::runtime::writer_diagnostics::WriterDiagnostics::from_runtime(state);
-            self.query_tracker_witness = Some(state.query_tracker_witness());
         }
         Ok(())
     }
@@ -679,12 +674,14 @@ impl SinkKernel for JoinInputSink {
             let _ = self.observe_retained_payload(true);
             let receipt = self.writer.as_mut().expect("actual E writer").seal(&work)?;
             if let Some(producers) = &mut self.producers {
+                ctx.check_publication()?;
                 producers.finish()?;
             }
-            frame.inputs.normal_input(
+            frame.inputs.normal_input_with_work(
                 self.slot
                     .ok_or_else(|| build_contract("join input finish has no installed E slot"))?,
                 receipt,
+                ctx.delivery_account(),
             )?;
             self.writer = None;
             self.normal = true;

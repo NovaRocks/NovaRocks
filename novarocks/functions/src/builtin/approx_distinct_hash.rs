@@ -28,10 +28,10 @@ use arrow_array::{
     Int64Array, LargeBinaryArray, LargeListArray, LargeStringArray, ListArray, MapArray,
     StringArray, StringViewArray, StructArray,
 };
-use arrow_schema::DataType;
+use arrow_schema::{DataType, Fields};
 use novarocks_type_contract::{
-    CharacterKind, PICOS_PER_DAY, PICOS_PER_MINUTE, TemporalType, TemporalValue, ValueKind,
-    ValueLogicalType, ValueTypeRef,
+    CharacterKind, CompileCheckpoints, CompileControlError, PICOS_PER_DAY, PICOS_PER_MINUTE,
+    TemporalType, TemporalValue, ValueField, ValueKind, ValueLogicalType, ValueTypeRef,
 };
 use novarocks_value_arrays::decode::PreparedTemporalArray;
 use std::sync::Arc;
@@ -113,18 +113,43 @@ impl PartialEq for HashProfile {
 impl Eq for HashProfile {}
 
 impl HashProfile {
-    pub(super) fn prepare(value: &FunctionValueType) -> Option<Self> {
+    pub(super) fn admits(
+        value: &FunctionValueType,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<bool, CompileControlError> {
+        map_hash_type_result(HashNode::new(value.value_type(), value.data_type()).admit(work))
+            .map(|shape| shape.is_some())
+    }
+
+    pub(super) fn prepare_observed(
+        value: &FunctionValueType,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Option<Self>, CompileControlError> {
         let mut transport = Vec::new();
-        let recipe = HashRecipe::prepare(
-            value.value_type(),
-            value.data_type(),
+        let recipe = map_hash_type_result(HashRecipe::prepare(
+            HashNode::new(value.value_type(), value.data_type()),
             HashOperation::XxHash64,
             &mut transport,
-        )?;
-        Some(Self(Arc::new(PreparedHash {
-            recipe,
-            transport: transport.into_boxed_slice(),
-        })))
+            work,
+        ))?;
+        Ok(recipe.map(|recipe| {
+            Self(Arc::new(PreparedHash {
+                recipe,
+                transport: transport.into_boxed_slice(),
+            }))
+        }))
+    }
+
+    #[cfg(test)]
+    pub(super) fn prepare(value: &FunctionValueType) -> Option<Self> {
+        let mut work = CompileCheckpoints::try_new(
+            crate::binding_test_control(),
+            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+        )
+        .unwrap();
+        let prepared = Self::prepare_observed(value, &mut work).unwrap();
+        work.finish().unwrap();
+        prepared
     }
 
     pub(super) fn transport_profile(&self) -> &[u8] {
@@ -141,22 +166,65 @@ impl HashProfile {
     }
 }
 
-impl HashRecipe {
-    fn prepare(
-        value: &ValueTypeRef,
-        layout: &DataType,
-        operation: HashOperation,
-        transport: &mut Vec<u8>,
-    ) -> Option<Self> {
+#[derive(Clone, Copy)]
+struct HashNode<'a> {
+    value: &'a ValueTypeRef,
+    layout: &'a DataType,
+}
+
+enum HashShape<'a> {
+    Leaf(u8, HashKind),
+    Temporal(TemporalType),
+    List(HashNode<'a>),
+    Row {
+        fields: &'a [ValueField],
+        layouts: &'a Fields,
+        columns: u16,
+    },
+    Map(HashNode<'a>, HashNode<'a>),
+}
+
+enum HashTypeError {
+    Unsupported,
+    Control(CompileControlError),
+}
+
+impl From<CompileControlError> for HashTypeError {
+    fn from(error: CompileControlError) -> Self {
+        Self::Control(error)
+    }
+}
+
+fn map_hash_type_result<T>(
+    result: Result<T, HashTypeError>,
+) -> Result<Option<T>, CompileControlError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(HashTypeError::Unsupported) => Ok(None),
+        Err(HashTypeError::Control(cause)) => Err(cause),
+    }
+}
+
+fn row_nodes<'a>(
+    fields: &'a [ValueField],
+    layouts: &'a Fields,
+) -> impl Iterator<Item = HashNode<'a>> {
+    fields
+        .iter()
+        .zip(layouts.iter())
+        .map(|(field, layout)| HashNode::new(field.value_type(), layout.data_type()))
+}
+
+impl<'a> HashNode<'a> {
+    fn new(value: &'a ValueTypeRef, layout: &'a DataType) -> Self {
+        Self { value, layout }
+    }
+
+    fn shape(self, work: &mut CompileCheckpoints<'_>) -> Result<HashShape<'a>, HashTypeError> {
+        work.step()?;
         use HashKind as Kind;
-        // Each record starts with its requested operator and domain. Containers
-        // have fixed arity except for ROW, whose field count precedes its children.
-        transport.push(match operation {
-            HashOperation::XxHash64 => 0,
-            HashOperation::HashCode => 1,
-        });
-        let kind = match (value.kind(), layout) {
-            (ValueKind::Scalar(ty), _) if ty == layout => {
+        let node = match (self.value.kind(), self.layout) {
+            (ValueKind::Scalar(ty), layout) if ty == layout => {
                 let (tag, kind) = match ty {
                     DataType::Null => (0, Kind::Null),
                     DataType::Boolean => (1, Kind::Boolean),
@@ -171,30 +239,108 @@ impl HashRecipe {
                         (9, Kind::Decimal { short: true })
                     }
                     DataType::Decimal128(..) => (10, Kind::Decimal { short: false }),
-                    _ => return None,
+                    _ => return Err(HashTypeError::Unsupported),
                 };
-                transport.push(tag);
-                kind
+                HashShape::Leaf(tag, kind)
             }
             (
                 ValueKind::String | ValueKind::BoundedCharacter(_),
                 DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View,
             ) => {
                 let trim_padding = matches!(
-                    value.kind(),
+                    self.value.kind(),
                     ValueKind::BoundedCharacter(ty) if ty.kind() == CharacterKind::Char
                 );
-                transport.push(if trim_padding { 12 } else { 11 });
-                Kind::Text { trim_padding }
+                HashShape::Leaf(
+                    if trim_padding { 12 } else { 11 },
+                    Kind::Text { trim_padding },
+                )
             }
             (
                 ValueKind::Binary,
                 DataType::Binary | DataType::LargeBinary | DataType::BinaryView,
-            ) => {
-                transport.push(13);
-                Kind::Binary
+            ) => HashShape::Leaf(13, Kind::Binary),
+            (ValueKind::Temporal(temporal), layout) if layout == &temporal.carrier() => {
+                HashShape::Temporal(*temporal)
             }
-            (ValueKind::Temporal(temporal), _) if layout == &temporal.carrier() => {
+            (ValueKind::Nominal(ValueLogicalType::Uuid), DataType::FixedSizeBinary(16)) => {
+                HashShape::Leaf(15, Kind::Uuid)
+            }
+            (ValueKind::Nominal(ValueLogicalType::Json), DataType::LargeBinary) => {
+                HashShape::Leaf(16, Kind::Json)
+            }
+            (ValueKind::List(item), DataType::List(field) | DataType::LargeList(field)) => {
+                HashShape::List(Self::new(item, field.data_type()))
+            }
+            (ValueKind::Struct(fields), DataType::Struct(layouts))
+                if fields.len() == layouts.len() =>
+            {
+                // The transport records ROW arity in two bytes.
+                let columns =
+                    u16::try_from(fields.len()).map_err(|_| HashTypeError::Unsupported)?;
+                HashShape::Row {
+                    fields,
+                    layouts,
+                    columns,
+                }
+            }
+            (ValueKind::Map { key, value }, DataType::Map(layout_entries, _)) => {
+                let DataType::Struct(fields) = layout_entries.data_type() else {
+                    return Err(HashTypeError::Unsupported);
+                };
+                let [key_field, value_field] = &fields[..] else {
+                    return Err(HashTypeError::Unsupported);
+                };
+                HashShape::Map(
+                    Self::new(key, key_field.data_type()),
+                    Self::new(value, value_field.data_type()),
+                )
+            }
+            // VARIANT needs both its reference operator and a recipe over
+            // admitted values before it can enter this hash domain.
+            _ => return Err(HashTypeError::Unsupported),
+        };
+        Ok(node)
+    }
+
+    fn admit(self, work: &mut CompileCheckpoints<'_>) -> Result<(), HashTypeError> {
+        // Each borrowed edge follows a child of the validated ValueTypeRef.
+        // Recursion uses its existing MAX_VALUE_TYPE_DEPTH bound regardless
+        // of the Arrow layout wrappers or the number of fields in a ROW.
+        match self.shape(work)? {
+            HashShape::Leaf(..) | HashShape::Temporal(_) => Ok(()),
+            HashShape::List(item) => item.admit(work),
+            HashShape::Row {
+                fields, layouts, ..
+            } => row_nodes(fields, layouts).try_for_each(|child| child.admit(work)),
+            HashShape::Map(key, value) => {
+                key.admit(work)?;
+                value.admit(work)
+            }
+        }
+    }
+}
+
+impl HashRecipe {
+    fn prepare(
+        node: HashNode<'_>,
+        operation: HashOperation,
+        transport: &mut Vec<u8>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, HashTypeError> {
+        // Each record starts with its requested operator and domain. Containers
+        // have fixed arity except for ROW, whose field count precedes its children.
+        let shape = node.shape(work)?;
+        transport.push(match operation {
+            HashOperation::XxHash64 => 0,
+            HashOperation::HashCode => 1,
+        });
+        let kind = match shape {
+            HashShape::Leaf(tag, kind) => {
+                transport.push(tag);
+                kind
+            }
+            HashShape::Temporal(temporal) => {
                 let precision = temporal.precision().digits();
                 let domain = match temporal {
                     TemporalType::Time(_) => 0,
@@ -205,62 +351,33 @@ impl HashRecipe {
                     TemporalType::Interval(_) => 5,
                 };
                 transport.extend_from_slice(&[14, domain, precision]);
-                Kind::Temporal(*temporal)
+                HashKind::Temporal(temporal)
             }
-            (ValueKind::Nominal(ValueLogicalType::Uuid), DataType::FixedSizeBinary(16)) => {
-                transport.push(15);
-                Kind::Uuid
-            }
-            (ValueKind::Nominal(ValueLogicalType::Json), DataType::LargeBinary) => {
-                transport.push(16);
-                Kind::Json
-            }
-            (ValueKind::List(item), DataType::List(field) | DataType::LargeList(field)) => {
+            HashShape::List(item) => {
                 transport.push(17);
-                let item = Self::prepare(item, field.data_type(), operation, transport)?;
-                Kind::List(Box::new(item))
+                HashKind::List(Box::new(Self::prepare(item, operation, transport, work)?))
             }
-            (ValueKind::Struct(fields), DataType::Struct(layout_fields))
-                if fields.len() == layout_fields.len() =>
-            {
-                let columns = u16::try_from(fields.len()).ok()?;
+            HashShape::Row {
+                fields,
+                layouts,
+                columns,
+            } => {
                 transport.push(18);
                 transport.extend_from_slice(&columns.to_le_bytes());
-                let fields = fields
-                    .iter()
-                    .zip(layout_fields.iter())
-                    .map(|(field, layout_field)| {
-                        Self::prepare(
-                            field.value_type(),
-                            layout_field.data_type(),
-                            HashOperation::HashCode,
-                            transport,
-                        )
-                    })
-                    .collect::<Option<Box<[_]>>>()?;
-                Kind::Row(fields)
+                let children = row_nodes(fields, layouts)
+                    .map(|child| Self::prepare(child, HashOperation::HashCode, transport, work))
+                    .collect::<Result<Box<[_]>, _>>()?;
+                HashKind::Row(children)
             }
-            (ValueKind::Map { key, value }, DataType::Map(layout_entries, _)) => {
-                let DataType::Struct(fields) = layout_entries.data_type() else {
-                    return None;
-                };
-                let [key_field, value_field] = &fields[..] else {
-                    return None;
-                };
+            HashShape::Map(key, value) => {
                 transport.push(19);
-                let key = Self::prepare(key, key_field.data_type(), operation, transport)?;
-                let value = Self::prepare(value, value_field.data_type(), operation, transport)?;
-                Kind::Map {
-                    key: Box::new(key),
-                    value: Box::new(value),
+                HashKind::Map {
+                    key: Box::new(Self::prepare(key, operation, transport, work)?),
+                    value: Box::new(Self::prepare(value, operation, transport, work)?),
                 }
             }
-            // VARIANT is outside the installed hash domain until the public
-            // logical type has both its reference operator and a NovaRocks
-            // recipe over the admitted values.
-            _ => return None,
         };
-        Some(Self { operation, kind })
+        Ok(Self { operation, kind })
     }
 
     fn hash(

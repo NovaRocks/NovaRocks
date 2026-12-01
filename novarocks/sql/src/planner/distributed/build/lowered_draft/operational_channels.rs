@@ -35,12 +35,10 @@ use {
 use super::super::unit_source::{ScalarUnitOwner, UnitDefinitions};
 use super::{
     CheckedExpressionLogicalSourceEntry, CheckedTableLogicalSourceEntry,
-    CheckedWindowLogicalSourceEntry, LoweredExpressionLogicalSource, SqlExpressionCallKind,
-    SqlSourceJournalError,
+    CheckedWindowLogicalSourceEntry, SqlExpressionCallKind, SqlSourceJournalError,
 };
-use crate::{
-    binding::{CapturedAggregateLogicalRequest, CapturedLogicalCallArguments, SqlFunctionBinding},
-    common::variant_source::DerivedVariantSource,
+use crate::binding::{
+    CapturedAggregateLogicalRequest, CapturedLogicalCallArguments, SqlFunctionBinding,
 };
 
 /// A borrowed view of an actual capture. Neither constructor authors channels,
@@ -81,8 +79,6 @@ pub(in crate::planner::distributed::build) enum SqlOperationalChannelRole {
     ValueWithoutConstant,
     CapturedConstant,
     Lambda,
-    DerivedVariantPath,
-    DerivedVariantTypeLiteral,
 }
 
 #[derive(Debug)]
@@ -173,11 +169,7 @@ impl<'a> CheckedExpressionLogicalSourceEntry<'a> {
             owner: self.entry.owner.clone(),
             lambda_scope: self.entry.lambda_scope,
             kind: Some(self.entry.kind),
-            captured: CapturedOperationalSource::call(self.entry.captured.captured()),
-            derived: match &self.entry.captured {
-                LoweredExpressionLogicalSource::DerivedVariant(source) => Some(source.as_ref()),
-                LoweredExpressionLogicalSource::Owned(_) => None,
-            },
+            captured: CapturedOperationalSource::call(&self.entry.captured),
             arguments: &self.entry.arguments,
             channels: &self.entry.channels,
         };
@@ -204,7 +196,6 @@ impl<'a> CheckedWindowLogicalSourceEntry<'a> {
             lambda_scope: None,
             kind: Some(SqlExpressionCallKind::Window),
             captured: CapturedOperationalSource::call(&self.entry.captured),
-            derived: None,
             arguments: &self.entry.arguments,
             channels: &self.entry.channels,
         };
@@ -233,7 +224,6 @@ impl<'a> CheckedTableLogicalSourceEntry<'a> {
             lambda_scope: None,
             kind: None,
             captured: CapturedOperationalSource::call(&self.entry.captured),
-            derived: None,
             arguments: &self.entry.arguments,
             channels: &self.entry.channels,
         };
@@ -257,7 +247,6 @@ pub(in crate::planner::distributed::build) struct EmittedOperationalCall<'a> {
     pub(in crate::planner::distributed::build) lambda_scope: Option<ExprId>,
     pub(in crate::planner::distributed::build) kind: Option<SqlExpressionCallKind>,
     pub(in crate::planner::distributed::build) captured: CapturedOperationalSource<'a>,
-    pub(in crate::planner::distributed::build) derived: Option<&'a DerivedVariantSource>,
     pub(in crate::planner::distributed::build) arguments: &'a [ExprId],
     pub(in crate::planner::distributed::build) channels: &'a [LoweredOperationalChannel],
 }
@@ -276,7 +265,6 @@ pub(in crate::planner::distributed::build) fn project_emitted_call_arguments_obs
         lambda_scope: input.lambda_scope,
         kind: input.kind,
         captured: input.captured,
-        derived: input.derived,
         arguments: input.arguments,
         channels: input.channels,
     };
@@ -322,7 +310,6 @@ struct Projection<'a> {
     lambda_scope: Option<ExprId>,
     kind: Option<SqlExpressionCallKind>,
     captured: CapturedOperationalSource<'a>,
-    derived: Option<&'a DerivedVariantSource>,
     arguments: &'a [ExprId],
     channels: &'a [LoweredOperationalChannel],
 }
@@ -518,40 +505,6 @@ impl Projection<'_> {
                     },
                 ) => {
                     exact_type(value_type, value.value_type(), work)?;
-                    verify_constant(expression, value, pools, work)?;
-                    constant_argument(value, work)?
-                }
-                (
-                    SqlOperationalChannelRole::DerivedVariantPath
-                    | SqlOperationalChannelRole::DerivedVariantTypeLiteral,
-                    FunctionArgument::Value { .. },
-                ) => {
-                    let lawful = self.kind == Some(SqlExpressionCallKind::DerivedVariant);
-                    work.step()?;
-                    require(
-                        lawful,
-                        "derived operational channel has a different original producer",
-                    )?;
-                    let source =
-                        self.derived
-                            .ok_or(SqlOperationalProjectionError::InvalidSource(
-                                "derived operational channel lacks its original descriptor",
-                            ))?;
-                    let (expected_ordinal, value) = match channel.role {
-                        SqlOperationalChannelRole::DerivedVariantPath => {
-                            (1, source.canonical_path())
-                        }
-                        SqlOperationalChannelRole::DerivedVariantTypeLiteral => {
-                            (2, source.type_literal())
-                        }
-                        _ => unreachable!("matched derived roles"),
-                    };
-                    let exact_ordinal = ordinal == expected_ordinal;
-                    work.step()?;
-                    require(
-                        exact_ordinal,
-                        "derived operational role is at a different request ordinal",
-                    )?;
                     verify_constant(expression, value, pools, work)?;
                     constant_argument(value, work)?
                 }

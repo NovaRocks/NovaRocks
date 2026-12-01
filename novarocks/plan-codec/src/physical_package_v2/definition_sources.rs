@@ -35,6 +35,7 @@ use crate::physical_cuts_v2::CutsTypeIds;
 use crate::physical_expression_v2::ExpressionTypeIds;
 use crate::physical_table_write_nodes_v2::TableWriteTypeIds;
 use crate::physical_value_v2::ValueSource;
+use novarocks_function_contract::json_path::JsonPathSourceFact;
 use novarocks_physical_plan as p;
 use novarocks_type_contract::{CompileCheckpoints, CompileControlError, PureCompileControl};
 use std::ops::Range;
@@ -87,6 +88,7 @@ struct RequestRow {
     definition: RequestAddress,
     arguments: Range<usize>,
     expected: Option<u32>,
+    json_path: Range<usize>,
 }
 enum WriterNodeKind {
     Writer {
@@ -621,6 +623,14 @@ impl<'source> Visitor<'source> for CountPass<'_, 'source, '_> {
             }
             self.completed(4, budget, work)?;
         }
+        if let Some(path) = &r.json_path {
+            path.visit_source_facts(|fact| {
+                if matches!(fact, JsonPathSourceFact::ValueType(_)) {
+                    self.counts.request_parameters = add(self.counts.request_parameters, 1)?;
+                }
+                self.completed(2, budget, work)
+            })?;
+        }
         self.completed(4, budget, work)
     }
     fn ty(
@@ -903,10 +913,24 @@ impl<'source> Visitor<'source> for FillPass<'_, '_, '_, 'source> {
             .as_ref()
             .map(|ty| self.root(owner, Channel::ExpectedResult, ty, budget, work))
             .transpose()?;
+        let path_start = self.sources.request_parameters.len();
+        if let Some(path) = &r.json_path {
+            let mut ordinal = 0;
+            path.visit_source_facts(|fact| {
+                if let JsonPathSourceFact::ValueType(ty) = fact {
+                    let root = self.root(owner, Channel::JsonPath(ordinal), ty, budget, work)?;
+                    self.sources.request_parameters.push(root);
+                    ordinal += 1;
+                }
+                work.step()?;
+                Ok::<_, Error>(())
+            })?;
+        }
         self.sources.requests.push(RequestRow {
             definition,
             arguments: start..self.sources.arguments.len(),
             expected,
+            json_path: path_start..self.sources.request_parameters.len(),
         });
         work.step()?;
         Ok(())
@@ -1366,6 +1390,7 @@ impl<'rows, 'source> PreparedRequestArguments<'rows, 'source> {
                     definition,
                     arguments: &self.arguments[row.arguments.clone()],
                     expected_result_type: row.expected,
+                    json_path: &self.sources.request_parameters[row.json_path.clone()],
                 });
             }
             work.step()?;
@@ -1406,6 +1431,7 @@ impl<'rows, 'source> PreparedRequestArguments<'rows, 'source> {
                     definition,
                     arguments: &self.arguments[row.arguments.clone()],
                     expected_result_type: row.expected,
+                    json_path: &self.sources.request_parameters[row.json_path.clone()],
                 });
             }
             work.step()?;

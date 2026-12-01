@@ -34,7 +34,7 @@ use std::sync::Arc;
 use super::driver::{PipelineDriver, PipelineDriverBindings};
 use super::instance::OperatorInstance;
 use super::operator::input_construction::{
-    InputConstructionProfile, try_runtime_input_construction_factory,
+    ConstructionFailure, InputConstructionProfile, try_task_input_construction_factory,
 };
 use super::operator_factory::OperatorFactory;
 use super::task_context::TaskContext;
@@ -149,17 +149,15 @@ impl Pipeline {
                 }
                 // Keep the original-input root edge outside ordinary input
                 // construction. Its permit and actual-exit owner stay intact.
-                let construction_factory = if op.creates_typed_storage() {
-                    operator_mem_tracker
-                        .as_ref()
-                        .map(|tracker| {
-                            try_runtime_input_construction_factory(
-                                representation_construction_profile()?,
-                                Arc::clone(tracker),
-                                ctx.runtime_state().error_state(),
-                            )
-                        })
-                        .transpose()?
+                let governed = ctx.runtime_state().query_delivery_account().is_some();
+                let construction_factory = if op.creates_typed_storage()
+                    && (governed || operator_mem_tracker.is_some())
+                {
+                    Some(try_task_input_construction_factory(
+                        representation_construction_profile().map_err(ConstructionFailure::from)?,
+                        operator_mem_tracker.clone().filter(|_| !governed),
+                        ctx.runtime_state().error_state(),
+                    )?)
                 } else {
                     None
                 };

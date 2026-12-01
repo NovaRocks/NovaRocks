@@ -266,15 +266,13 @@ impl FragmentValidationIndexes {
         output_ports: &BTreeMap<NodeId, Arc<ValuePortIndex>>,
         mut admission: Option<&mut IndexAdmission<'_, '_>>,
     ) -> Result<VisibleInputIndex, ControlResourceError> {
-        // A scan reads both provider columns and its original derived values.
+        // A scan reads the provider columns through its own port.
         let visible = if let NodeKind::Scan {
-            provider_outputs,
-            derived_values,
-            ..
+            provider_outputs, ..
         } = &node.kind
         {
             let values = if let Some(owner) = admission.as_deref_mut() {
-                let count = control_resource_add(provider_outputs.len(), derived_values.len())?;
+                let count = provider_outputs.len();
                 owner.counter.buffer::<ValueId>(count, 1)?;
                 owner.counter.tree::<ValueId, usize>(count)?;
                 owner.counter.arc::<ValuePortIndex>(1)?;
@@ -282,11 +280,7 @@ impl FragmentValidationIndexes {
                 owner.gate()?;
                 let mut values = Vec::new();
                 owner.reserve(&mut values, count)?;
-                for value in provider_outputs
-                    .iter()
-                    .map(|(_, value)| *value)
-                    .chain(derived_values.iter().copied())
-                {
+                for value in provider_outputs.iter().map(|(_, value)| *value) {
                     values.push(value);
                     owner.work.step()?;
                 }
@@ -295,7 +289,6 @@ impl FragmentValidationIndexes {
                 provider_outputs
                     .iter()
                     .map(|(_, value)| *value)
-                    .chain(derived_values.iter().copied())
                     .collect::<Vec<_>>()
             };
             let port = if admission.is_some() {

@@ -222,6 +222,20 @@ impl Lane {
         let _guard = AmbientStep::enter(self, Some(Observation::Funding(observation)), false);
         step()
     }
+    /// Run a funded body under its admitted writer, ahead of any enclosing
+    /// ordinary delivery group. Refuse an uncovered body before it mutates.
+    pub fn try_run_funded<T>(
+        &self,
+        observation: &mut AmbientStepObservation,
+        step: impl FnOnce() -> T,
+    ) -> Result<T, crate::CapacityError> {
+        let refused = || crate::CapacityError::Invalid {
+            detail: "funded operation could not bind its active allocation writer",
+        };
+        let _guard = AmbientStep::enter(self, Some(Observation::Funding(observation)), false)
+            .ok_or_else(refused)?;
+        super::explicit::try_run_bound(self, step).ok_or_else(refused)
+    }
     pub(crate) fn run_or_shadow<T>(&self, step: impl FnOnce() -> T) -> T {
         let _guard = AmbientStep::enter(self, None, true);
         step()

@@ -1164,6 +1164,26 @@ mod data_stream_sink_hash_partition {
         factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
         checkpoint: &dyn Fn() -> ExecutionResult<()>,
     ) -> ExecutionResult<Vec<Chunk>> {
+        partition_chunk_by_hash_arrays_created_with(
+            chunk,
+            keys,
+            key_type,
+            partitions,
+            crc,
+            checkpoint,
+            |source, rows| take_partition_rows_created(source, rows, factory, checkpoint),
+        )
+    }
+
+    pub(crate) fn partition_chunk_by_hash_arrays_created_with<'a, T: Default>(
+        chunk: &Chunk,
+        keys: &[ArrayRef],
+        key_type: impl Fn(usize) -> ExecutionResult<&'a novarocks_type_contract::ValueTypeRef>,
+        partitions: usize,
+        crc: bool,
+        checkpoint: &dyn Fn() -> ExecutionResult<()>,
+        take_rows: impl FnMut(&Chunk, &[u32]) -> ExecutionResult<T>,
+    ) -> ExecutionResult<Vec<T>> {
         checkpoint()?;
         let output = partition_chunk_by_hash_arrays_with(
             chunk,
@@ -1172,7 +1192,7 @@ mod data_stream_sink_hash_partition {
             partitions,
             crc,
             checkpoint,
-            |source, rows| take_partition_rows_created(source, rows, factory, checkpoint),
+            take_rows,
         )?;
         checkpoint()?;
         Ok(output)
@@ -1194,17 +1214,17 @@ mod data_stream_sink_hash_partition {
             .transpose()
     }
 
-    fn partition_chunk_by_hash_arrays_with<'a>(
+    fn partition_chunk_by_hash_arrays_with<'a, T: Default>(
         chunk: &Chunk,
         partition_arrays: &[ArrayRef],
         key_type: impl Fn(usize) -> ExecutionResult<Option<&'a novarocks_type_contract::ValueTypeRef>>,
         num_partitions: usize,
         use_crc32: bool,
         checkpoint: &dyn Fn() -> ExecutionResult<()>,
-        mut take_rows: impl FnMut(&Chunk, &[u32]) -> ExecutionResult<Chunk>,
-    ) -> ExecutionResult<Vec<Chunk>> {
+        mut take_rows: impl FnMut(&Chunk, &[u32]) -> ExecutionResult<T>,
+    ) -> ExecutionResult<Vec<T>> {
         if chunk.is_empty() {
-            return Ok(vec![Chunk::default(); num_partitions]);
+            return Ok((0..num_partitions).map(|_| T::default()).collect());
         }
 
         check_partition_row_extent(chunk.len())?;
@@ -1318,7 +1338,7 @@ mod data_stream_sink_hash_partition {
         let mut partition_chunks = Vec::with_capacity(num_partitions);
         for rows in &partition_row_indices {
             if rows.is_empty() {
-                partition_chunks.push(Chunk::default());
+                partition_chunks.push(T::default());
             } else {
                 partition_chunks.push(take_rows(chunk, rows)?);
             }
@@ -1472,8 +1492,11 @@ impl CompiledPartitionRoute {
     fn uses_typed_hash(self) -> bool {
         matches!(
             self,
-            Self::OrdinaryHash(novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV2)
-                | Self::HierarchicalV1
+            Self::OrdinaryHash(
+                novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV2
+                    | novarocks_type_contract::PartitionHashAlgorithm::NativeVariantV1
+                    | novarocks_type_contract::PartitionHashAlgorithm::NativeVariantGroupingV1
+            ) | Self::HierarchicalV1
                 | Self::ConditionalKeyV1
         )
     }
@@ -1620,7 +1643,7 @@ impl PartitionExpressionInput<'_> {
                     stream_contract("compiled partition key references an absent input channel")
                 })?);
             }
-            project_chunk_by_slot_ids_with_creation(self.source, &slots, self.factory)?
+            project_chunk_by_slot_ids_with_creation(self.source, &slots, None, self.factory)?
         };
         let compact = crate::exec::pipeline::operator::hydrate_for_downstream_with_factory(
             &compact,
@@ -1694,7 +1717,8 @@ fn selected_partition_rows(
 
 /// Form disjoint original-row selections using the shared canonical tuple
 /// author and this level's frozen domain. Bypass is per row and per producer,
-/// and advances only for FALSE/NULL applicability rows across batch boundaries.
+/// and advances only for bypassed conditional rows or independent grouping
+/// occurrences across batch boundaries.
 fn instance_partition_rows(
     keys: &CompiledPartitionBatch,
     source: &Chunk,
@@ -1705,6 +1729,7 @@ fn instance_partition_rows(
 ) -> ExecutionResult<Vec<Vec<u32>>> {
     use crate::exec::hash_table::partition_keys::{
         native_exchange_v2_hashes_observed, native_tuple_hashes_observed, require_non_null_keys,
+        variant_tuple_hashes_observed,
     };
     use novarocks_type_contract::{PartitionHashAlgorithm, PartitionHashDomain};
     use novarocks_value_arrays::reachability::ReachableRows;
@@ -1717,6 +1742,9 @@ fn instance_partition_rows(
     }
     let ordinary_v2 = keys.route
         == CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::NativeExchangeV2);
+    let variant = matches!(keys.route, CompiledPartitionRoute::OrdinaryHash(algorithm) if algorithm.is_variant());
+    let variant_grouping = keys.route
+        == CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::NativeVariantGroupingV1);
     let conditional = keys.route == CompiledPartitionRoute::ConditionalKeyV1;
     if conditional != keys.selected_rows.is_some() {
         return Err(stream_contract(
@@ -1758,6 +1786,8 @@ fn instance_partition_rows(
         }
         let hash_row = if ordinary_v2 {
             native_exchange_v2_hashes_observed
+        } else if variant {
+            variant_tuple_hashes_observed
         } else {
             native_tuple_hashes_observed
         };
@@ -1790,20 +1820,23 @@ fn instance_partition_rows(
             Some(_) => None,
         };
         let destination = if let Some(selected) = selected_index {
-            let hash = hashes
+            let batch = hashes
                 .as_ref()
-                .and_then(|batch| batch.as_slice()[selected])
+                .ok_or_else(|| stream_contract("selected exchange batch has no canonical hash"))?;
+            let hash = batch.as_slice()[selected]
                 .ok_or_else(|| stream_contract("selected exchange key has no canonical hash"))?;
-            let hash = if ordinary_v2 {
-                hash
+            if variant_grouping && !batch.is_matchable(selected) {
+                next_partition_destination(bypass_cursor, destinations)
             } else {
-                PartitionHashDomain::InstanceV1.mix(hash)
-            };
-            (hash % destinations as u64) as usize
+                let hash = if ordinary_v2 {
+                    hash
+                } else {
+                    PartitionHashDomain::InstanceV1.mix(hash)
+                };
+                (hash % destinations as u64) as usize
+            }
         } else {
-            let destination = *bypass_cursor % destinations;
-            *bypass_cursor = (destination + 1) % destinations;
-            destination
+            next_partition_destination(bypass_cursor, destinations)
         };
         counts[destination] += 1;
         assignment.push(destination);
@@ -1821,7 +1854,19 @@ fn instance_partition_rows(
     Ok(rows)
 }
 
+pub(super) fn next_partition_destination(cursor: &mut usize, destinations: usize) -> usize {
+    let destination = *cursor % destinations;
+    *cursor = (destination + 1) % destinations;
+    destination
+}
+
 /// Factory for distributed stream sinks that serialize and transmit chunks to remote fragment instances.
+#[derive(Clone)]
+struct RetainedStreamInput {
+    layout: novarocks_local_program::StaticLayout,
+    output_sources: Arc<[SlotId]>,
+}
+
 pub struct DataStreamSinkFactory {
     name: String,
     init_error: Option<ExecutionFailure>,
@@ -1835,6 +1880,7 @@ pub struct DataStreamSinkFactory {
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     compiled_partition: Option<CompiledPartitionKeys>,
     multicast_branch: bool,
+    retained_input: Option<RetainedStreamInput>,
     frozen_output: Option<novarocks_local_program::StaticLayout>,
 }
 
@@ -1868,6 +1914,7 @@ impl DataStreamSinkFactory {
             edge_gates: None,
             compiled_partition: None,
             multicast_branch: false,
+            retained_input: None,
             frozen_output: None,
         }
     }
@@ -1882,6 +1929,18 @@ impl DataStreamSinkFactory {
 
     pub(crate) fn for_multicast_branch(mut self) -> Self {
         self.multicast_branch = true;
+        self
+    }
+
+    pub(crate) fn with_retained_input(
+        mut self,
+        layout: &novarocks_local_program::StaticLayout,
+        output_sources: Arc<[SlotId]>,
+    ) -> Self {
+        self.retained_input = Some(RetainedStreamInput {
+            layout: layout.clone(),
+            output_sources,
+        });
         self
     }
 
@@ -2032,6 +2091,8 @@ impl OperatorFactory for DataStreamSinkFactory {
             construction_factory: None,
             frozen_output: self.frozen_output.clone(),
             multicast_branch: self.multicast_branch,
+            retained_input: self.retained_input.clone(),
+            retained_wire_schema: None,
             empty_projection: None,
             recipe: None,
             prepared: false,
@@ -2048,6 +2109,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             pending_chunks_mem_tracker: None,
             pending_payload_mem_tracker: None,
             retained_payload_mem_tracker: None,
+            delivery_account: None,
             edge_gates: self.edge_gates.clone(),
             compiled_partition: self.compiled_partition.clone().map(|keys| {
                 CompiledPartitionState {
@@ -2144,12 +2206,15 @@ struct DataStreamSinkOperator {
     pending_chunks_mem_tracker: Option<Arc<MemTracker>>,
     pending_payload_mem_tracker: Option<Arc<MemTracker>>,
     retained_payload_mem_tracker: Option<Arc<MemTracker>>,
+    delivery_account: Option<novarocks_memory::Account>,
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     compiled_partition: Option<CompiledPartitionState>,
     construction_factory:
         Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     frozen_output: Option<novarocks_local_program::StaticLayout>,
     multicast_branch: bool,
+    retained_input: Option<RetainedStreamInput>,
+    retained_wire_schema: Option<crate::exec::chunk::ChunkSchemaRef>,
     empty_projection: Option<crate::exec::chunk::ChunkSchemaRef>,
     recipe: Option<Arc<crate::runtime::exchange::online_unit::ExchangeRecipe>>,
     prepared: bool,
@@ -2202,6 +2267,7 @@ impl OperatorLifecycle for DataStreamSinkOperator {
 
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.error_state = Some(state.error_state());
+        self.delivery_account = state.query_delivery_account().cloned();
         #[cfg(novarocks_dev_controls)]
         {
             self.writer_diagnostics =
@@ -2247,13 +2313,14 @@ impl OperatorLifecycle for DataStreamSinkOperator {
                 })
             })
             .collect::<ExecutionResult<Vec<_>>>()?;
-        self.send_group.bind(
+        self.send_group.bind_with_work(
             state.error_state(),
             configs,
             self.transmitter.clone(),
             runtime.exchange_unit_scheduler(),
             gates,
             state.memory_observation(),
+            self.delivery_account.as_ref(),
         )?;
         Ok(())
     }
@@ -2271,12 +2338,33 @@ impl OperatorLifecycle for DataStreamSinkOperator {
             .as_ref()
             .ok_or_else(|| stream_contract("exchange sender has no frozen output declaration"))?;
         let schema = factory.create_compiled_chunk_schema(output)?;
+        let partition_schema = if let Some(retained) = &self.retained_input {
+            if retained.output_sources.len() != self.input.output_columns.len() {
+                return Err(stream_contract(
+                    "retained stream output mapping differs from its frozen output",
+                ));
+            }
+            let input = factory.create_compiled_chunk_schema(&retained.layout)?;
+            if retained
+                .output_sources
+                .iter()
+                .any(|slot| input.index_of(*slot).is_none())
+            {
+                return Err(stream_contract(
+                    "retained stream output mapping names an absent input",
+                ));
+            }
+            self.retained_wire_schema = Some(Arc::clone(&schema));
+            input
+        } else {
+            Arc::clone(&schema)
+        };
         if let Some(partition) = &mut self.compiled_partition {
-            partition.input_schema = Some(Arc::clone(&schema));
+            partition.input_schema = Some(Arc::clone(&partition_schema));
         }
         if self.multicast_branch
             && self.input.output_columns.is_empty()
-            && !schema.slots().is_empty()
+            && (!schema.slots().is_empty() || !partition_schema.slots().is_empty())
         {
             self.empty_projection = Some(empty_projection_schema(&schema, factory.as_ref())?);
         }
@@ -2817,9 +2905,13 @@ impl DataStreamSinkOperator {
                 // Preserve the ordinary path's exact historical refusal.
                 // New routes use the signed logical type rather than guessing
                 // VARIANT from a plain binary carrier.
+                let variant_route = matches!(
+                    state.keys.route, CompiledPartitionRoute::OrdinaryHash(algorithm) if algorithm.is_variant()
+                );
                 if (!state.keys.route.uses_typed_hash()
                     && matches!(array.data_type(), DataType::LargeBinary))
-                    || ty.logical_type() == novarocks_type_contract::ValueLogicalType::Variant
+                    || (!variant_route
+                        && novarocks_type_contract::contains_variant(ty.value_type()))
                 {
                     return Err(stream_contract(
                         "VARIANT is not supported in HASH_PARTITIONED partition keys",
@@ -3117,11 +3209,29 @@ impl DataStreamSinkOperator {
             for chunk in chunks {
                 let projected_chunk = match &self.empty_projection {
                     Some(schema) => project_empty_chunk(chunk.len(), schema, factory.as_ref())?,
-                    None => project_chunk_by_slot_ids_with_creation(
-                        chunk,
-                        &self.input.output_columns,
-                        factory.as_ref(),
-                    )?,
+                    None => {
+                        let output = self.input.output_columns.as_slice();
+                        let (sources, wire) = match &self.retained_input {
+                            Some(input) => (
+                                input.output_sources.as_ref(),
+                                Some((
+                                    output,
+                                    self.retained_wire_schema.as_ref().ok_or_else(|| {
+                                        stream_contract(
+                                            "retained stream output declaration was not installed",
+                                        )
+                                    })?,
+                                )),
+                            ),
+                            None => (output, None),
+                        };
+                        project_chunk_by_slot_ids_with_creation(
+                            chunk,
+                            sources,
+                            wire,
+                            factory.as_ref(),
+                        )?
+                    }
                 };
                 projected.push(projected_chunk);
             }
@@ -3138,23 +3248,27 @@ impl DataStreamSinkOperator {
             .as_ref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
         let control = RuntimeKernelControl::new(error_state.clone());
-        let payload = match chunks {
-            [] => Vec::new(),
-            [chunk] => crate::runtime::exchange::online_unit::encode(
-                self.recipe.as_deref().ok_or_else(|| {
-                    stream_contract("exchange sender recipe was not installed during preparation")
-                })?,
-                chunk,
-                factory.as_ref(),
-                &control,
-            )
-            .map_err(|error| error.into_execution())?,
-            _ => {
-                return Err(stream_contract(
+        let delivery_account = self.delivery_account.clone();
+        let payload = crate::exec::pipeline::driver_step::run_work(
+            delivery_account.as_ref(),
+            || match chunks {
+                [] => Ok(Vec::new()),
+                [chunk] => crate::runtime::exchange::online_unit::encode(
+                    self.recipe.as_deref().ok_or_else(|| {
+                        stream_contract(
+                            "exchange sender recipe was not installed during preparation",
+                        )
+                    })?,
+                    chunk,
+                    factory.as_ref(),
+                    &control,
+                )
+                .map_err(|error| error.into_execution()),
+                _ => Err(stream_contract(
                     "one exchange unit must contain exactly one complete batch",
-                ));
-            }
-        };
+                )),
+            },
+        )?;
         let encode_ns = encode_start.elapsed().as_nanos();
         let payload_bytes = payload.len();
         if payload_bytes > self.max_unit_payload_bytes {
@@ -3194,9 +3308,10 @@ impl DataStreamSinkOperator {
             .pending_payload_mem_tracker
             .as_ref()
             .map(|tracker| TrackedBytes::new(payload_capacity_bytes, Arc::clone(tracker)));
+        let retained = ExchangeRetainedPayload::new(payload, accounting);
         let payload = PendingPayload {
             be_number,
-            payload: ExchangeRetainedPayload::new(payload, accounting),
+            payload: retained,
             payload_bytes,
             rows: row_count,
             eos,
@@ -3217,7 +3332,12 @@ impl DataStreamSinkOperator {
                 );
                 Ok(PayloadEnqueue::Discarded)
             }
-            PayloadEnqueue::NoCapacity(payload) => Ok(PayloadEnqueue::NoCapacity(payload)),
+            PayloadEnqueue::NoCapacity(payload) => {
+                // Parking this unit ends the current production step. The
+                // original stream will check again if it later publishes it.
+                crate::exec::pipeline::driver_step::check_work(delivery_account.as_ref())?;
+                Ok(PayloadEnqueue::NoCapacity(payload))
+            }
             PayloadEnqueue::Oversized { .. } => Err(stream_contract(
                 "parked exchange payload cannot request another row split",
             )),
@@ -3989,6 +4109,7 @@ fn project_empty_chunk(
 fn project_chunk_by_slot_ids_with_creation(
     chunk: &Chunk,
     slot_ids: &[SlotId],
+    wire: Option<(&[SlotId], &crate::exec::chunk::ChunkSchemaRef)>,
     factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
 ) -> ExecutionResult<Chunk> {
     use crate::exec::chunk::{ArrayNormalizationStep, ChunkSchema, ChunkSlotSchema};
@@ -4013,7 +4134,7 @@ fn project_chunk_by_slot_ids_with_creation(
             .map_err(ConstructionFailure::from)?,
     )?;
     let mut columns = Vec::with_capacity(slot_ids.len());
-    for slot_id in slot_ids {
+    for (ordinal, slot_id) in slot_ids.iter().enumerate() {
         owner.observe(
             0,
             &[],
@@ -4024,7 +4145,16 @@ fn project_chunk_by_slot_ids_with_creation(
                 "output_columns slot id {slot_id} missing from chunk schema"
             ))
         })?;
-        slots.push(chunk.chunk_schema().slots()[index].clone());
+        let slot = match wire {
+            Some((output, schema)) => {
+                let target = schema.index_of(output[ordinal]).ok_or_else(|| {
+                    stream_contract("retained stream output slot is absent from its frozen schema")
+                })?;
+                &schema.slots()[target]
+            }
+            None => &chunk.chunk_schema().slots()[index],
+        };
+        slots.push(slot.clone());
         columns.push(chunk.columns()[index].clone());
     }
     let schema = ChunkSchema::try_new_typed_observed::<ConstructionFailure>(

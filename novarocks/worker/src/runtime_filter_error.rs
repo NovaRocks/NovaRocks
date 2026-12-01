@@ -22,6 +22,8 @@
 //! context or task.  Keeping the vocabulary here prevents an adapter-local
 //! error type from becoming a second runtime-filter authority.
 
+use novarocks_execution_contract::failure::{BoundedDetail, SharedFailureCause};
+
 /// Why a runtime-filter contract path refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeFilterContractErrorCode {
@@ -31,27 +33,37 @@ pub enum RuntimeFilterContractErrorCode {
     /// The participant that would have to answer is not the one this attempt
     /// installed, so there is nothing left to bind.
     ParticipantClosed,
+    /// The installed sender Work refused the candidate retained publication.
+    WorkPublication,
 }
 
 /// One runtime-filter contract refusal, with the detail its producer wrote.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeFilterContractError {
     code: RuntimeFilterContractErrorCode,
-    detail: novarocks_execution_contract::failure::BoundedDetail,
+    detail: BoundedDetail,
+    work_publication: Option<SharedFailureCause>,
 }
 
 impl RuntimeFilterContractError {
     pub fn new(code: RuntimeFilterContractErrorCode, detail: impl Into<String>) -> Self {
         Self {
             code,
-            detail: novarocks_execution_contract::failure::BoundedDetail::truncating(
-                &detail.into(),
-            ),
+            detail: BoundedDetail::truncating(&detail.into()),
+            work_publication: None,
         }
     }
 
     pub fn invalid_contract(detail: impl Into<String>) -> Self {
         Self::new(RuntimeFilterContractErrorCode::InvalidContract, detail)
+    }
+
+    pub fn from_work_publication(cause: SharedFailureCause) -> Self {
+        Self {
+            code: RuntimeFilterContractErrorCode::WorkPublication,
+            detail: BoundedDetail::truncating_display(&cause),
+            work_publication: Some(cause),
+        }
     }
 
     pub const fn code(&self) -> RuntimeFilterContractErrorCode {
@@ -69,7 +81,13 @@ impl std::fmt::Display for RuntimeFilterContractError {
     }
 }
 
-impl std::error::Error for RuntimeFilterContractError {}
+impl std::error::Error for RuntimeFilterContractError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.work_publication
+            .as_ref()
+            .map(|cause| cause as &dyn std::error::Error)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -98,6 +116,9 @@ impl novarocks_execution_contract::failure::FailureProjection for RuntimeFilterC
     fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
         use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+        if let Some(cause) = &self.work_publication {
+            return cause.failure_fact();
+        }
         let reason = match self.code {
             RuntimeFilterContractErrorCode::InvalidContract => R::RuntimeFilterInvalidContract,
             // This code identifies an attempt/participant binding mismatch,
@@ -105,6 +126,7 @@ impl novarocks_execution_contract::failure::FailureProjection for RuntimeFilterC
             RuntimeFilterContractErrorCode::ParticipantClosed => {
                 R::RuntimeFilterParticipantMismatch
             }
+            RuntimeFilterContractErrorCode::WorkPublication => R::RuntimeFilterInvalidContract,
         };
         FailureFact::new(FailureClass::Invariant, reason.reason())
     }

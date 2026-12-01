@@ -24,7 +24,7 @@ use arrow::datatypes::DataType;
 use crate::analysis::{OutputColumn, ProjectItem, SortItem, TypedExpr};
 use crate::binding::SqlTableBindingId;
 use crate::column_id::ColumnId;
-use crate::common::{ScanVariantColumn, SqlTopNType};
+use crate::common::SqlTopNType;
 use crate::planner::table::TableDef;
 
 /// SQL-optimizer identity of one pre-rewrite scan occurrence.
@@ -200,7 +200,6 @@ pub struct PlanScanNode {
     pub columns: Vec<OutputColumn>,
     pub predicates: Vec<TypedExpr>,
     pub required_columns: Option<Vec<ColumnId>>,
-    pub variant_columns: Vec<ScanVariantColumn>,
     pub mv_rewritten_from: Option<MvRewriteSelection>,
 }
 

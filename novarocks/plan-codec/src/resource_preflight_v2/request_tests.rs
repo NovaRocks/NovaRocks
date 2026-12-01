@@ -66,6 +66,7 @@ fn limits() -> DecodeProjectionLimits {
 }
 fn request() -> wire::UnitCallRequest {
     wire::UnitCallRequest {
+        json_path: None,
         definition_id: Some(0),
         arguments: vec![
             wire::OriginalFunctionArgument {
@@ -477,4 +478,103 @@ fn wide_request_wire_is_refused_before_prost_and_observes_real_decode_quanta() {
         trace.len() - 1,
     ];
     assert_prefixes(&model, &raw, limits(), &trace, &positions);
+}
+
+#[test]
+fn json_path_payload_charges_generated_backing_and_large_text_before_decode() {
+    use novarocks_proto_models::call_request as call;
+
+    let mut original = request();
+    let regex = "字".repeat(4_000);
+    let path = call::JsonPathCall {
+        mode: call::json_path_call::Mode::Strict as i32,
+        inputs: vec![],
+        nodes: vec![call::JsonPathNode {
+            subtree_start: 0,
+            kind: Some(call::json_path_node::Kind::LikeRegex(call::JsonPathRegex {
+                value: Some(0),
+                pattern: Some(regex.clone()),
+                case_insensitive: true,
+                ..Default::default()
+            })),
+        }],
+        result_value_type_id: Some(0),
+        policy: Some(call::json_path_call::Policy::Exists(call::JsonPathExists {
+            on_error: call::json_path_exists::Behavior::Error as i32,
+        })),
+    };
+    original.json_path = Some(Box::new(path));
+    let raw = wrap_request(&original.encode_to_vec());
+    let model = model();
+    let projection = model
+        .preflight(&raw, limits(), &Control::default())
+        .unwrap();
+    assert_eq!(projection.status, ResourceCursorStatus::Complete);
+    assert!(!projection.contains_retired_field);
+    let usage = projection.usage;
+    assert!(usage.copied_bytes_upper >= regex.len());
+    let live_floor = size::<call::JsonPathCall>() + size::<call::JsonPathNode>() + regex.len();
+    assert!(usage.cumulative_requested_heap_bytes_upper >= live_floor);
+
+    let decoded = wire::FragmentPackage::decode(raw.as_slice()).unwrap();
+    assert_eq!(&decoded_requests(&decoded)[0], &original);
+    assert!(matches!(
+        model.preflight(
+            &raw,
+            DecodeProjectionLimits {
+                max_requested_heap_bytes: usage.cumulative_requested_heap_bytes_upper - 1,
+                ..limits()
+            },
+            &Control::default()
+        ),
+        Err(ResourceModelError::Limit(_))
+    ));
+}
+
+#[test]
+fn json_path_payload_at_relational_request_tag_is_refused_as_reserved() {
+    // Fragment.call_requests.entries carries OriginalCallRequest. Tag six
+    // belongs only to the separate UnitCallRequest message.
+    let raw = ld(3, &ld(9, &ld(1, &ld(6, &[]))));
+    let model = model();
+    let control = Control::default();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
+    let token = crate::physical_package_v2::prepare_package_wire_in(
+        &raw,
+        &model,
+        limits(),
+        &mut |_| Ok(()),
+        &mut work,
+    )
+    .unwrap();
+    assert!(matches!(
+        token.materialize_in(&mut |_| Ok(()), &mut work),
+        Err(crate::physical_package_v2::PackageWireError::InvalidSource(
+            "package contains a retired wire field"
+        )),
+    ));
+    work.finish().unwrap();
+}
+
+#[test]
+fn json_path_box_is_charged_before_an_invalid_optional_message_wire_type() {
+    use novarocks_proto_models::call_request::JsonPathCall;
+    let model = model();
+    let mut unit = request().encode_to_vec();
+    let base = model
+        .preflight(&wrap_request(&unit), limits(), &Control::default())
+        .unwrap()
+        .usage;
+    encode_key(6, WireType::Varint, &mut unit);
+    encode_varint(0, &mut unit);
+    let bytes = wrap_request(&unit);
+    let malformed = model
+        .preflight(&bytes, limits(), &Control::default())
+        .unwrap();
+    assert_eq!(malformed.status, ResourceCursorStatus::MalformedPrefix);
+    assert_eq!(
+        malformed.usage.cumulative_requested_heap_bytes_upper,
+        base.cumulative_requested_heap_bytes_upper + size::<JsonPathCall>(),
+    );
+    assert!(wire::FragmentPackage::decode(bytes.as_slice()).is_err());
 }

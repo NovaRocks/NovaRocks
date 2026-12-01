@@ -416,6 +416,119 @@ fn grant_precedes_offer_and_shared_activity_and_capacity_wait_spends_no_sequence
 }
 
 #[test]
+fn work_publication_waits_for_original_sender_capacity_and_precedes_sequence() {
+    use novarocks_memory::attribution::AttributingAllocator;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::ptr::NonNull;
+
+    struct Payload {
+        allocator: Arc<AttributingAllocator<System>>,
+        data: NonNull<u8>,
+        layout: Layout,
+    }
+    // SAFETY: the allocation is moved into Bytes, shared only immutably, and
+    // released by its sole owner on the thread dropping the last alias.
+    unsafe impl Send for Payload {}
+    impl AsRef<[u8]> for Payload {
+        fn as_ref(&self) -> &[u8] {
+            // SAFETY: the live, initialized allocation spans this exact slice.
+            unsafe { std::slice::from_raw_parts(self.data.as_ptr(), self.layout.size()) }
+        }
+    }
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            // SAFETY: release the successful allocation with its original layout.
+            unsafe { self.allocator.dealloc(self.data.as_ptr(), self.layout) };
+        }
+    }
+
+    let limit = 16 * 1024 * 1024;
+    let authority = crate::runtime::execution_runtime::test_memory_authority();
+    let work = authority
+        .create_governed_work(
+            novarocks_memory::ExternalRef::NONE,
+            std::num::NonZeroU64::new(limit).unwrap(),
+        )
+        .unwrap();
+    let transport = Arc::new(Scripted::default());
+    let sender = ExchangeStreamSender::try_new_with_work(
+        ExchangeStreamSenderConfig {
+            stream: stream_in_query(1, 1),
+            destination: RuntimeEndpoint::new("127.0.0.1", 9000).unwrap(),
+            sender_count: 16,
+            sender_id: 4,
+            backend_number: 5,
+            delivery: ExchangeDeliveryRequirement::DemandDriven,
+            retained_window: 64,
+            max_unit_bytes: 1024,
+            retry_delay: Duration::from_millis(1),
+        },
+        transport.clone(),
+        scheduler(4096),
+        Arc::new(Observable::new()),
+        None,
+        Some(&work),
+    )
+    .unwrap();
+    let first = Bytes::from_static(b"existing");
+    let ExchangeUnitPublishOutcome::Published(range) = sender.publish(&first, false).unwrap()
+    else {
+        panic!("the original sender has a position");
+    };
+    assert_eq!(range.data_sequence, Some(1));
+
+    work.prefund(limit - work.work_committed_bytes().unwrap())
+        .unwrap();
+    let layout = Layout::from_size_align(1024, 8).unwrap();
+    let allocator = Arc::new(AttributingAllocator::new(System));
+    let payload = work
+        .run_work_scope(|| {
+            // SAFETY: initialize all bytes; Payload takes the sole release.
+            let data = NonNull::new(unsafe { allocator.alloc_zeroed(layout) }).unwrap();
+            Bytes::from_owner(Payload {
+                allocator: allocator.clone(),
+                data,
+                layout,
+            })
+        })
+        .unwrap();
+    let before = sender.snapshot();
+    assert_eq!(
+        sender.publish(&payload, true),
+        Ok(ExchangeUnitPublishOutcome::Backpressured)
+    );
+    assert_eq!(sender.snapshot(), before);
+    assert_eq!(work.work_terminal_failure(), None);
+
+    transport.notice(
+        sender.config.stream,
+        ExchangeGrantNotice::Facts(ExchangeStreamFacts {
+            granted_through: 1,
+            ..Default::default()
+        }),
+    );
+    let in_flight = transport.take();
+    let before = sender.snapshot();
+    let refusal = sender.publish(&payload, true).unwrap_err();
+    assert!(matches!(refusal, ExchangeUnitSenderError::Publication(_)));
+    assert_eq!(sender.snapshot(), before);
+    assert_eq!(
+        ExchangeUnitSenderError::Publication(
+            novarocks_memory::WorkPublicationError::from(work.work_terminal_failure().unwrap())
+                .into(),
+        ),
+        refusal
+    );
+    assert_eq!(sender.finish(), Err(refusal));
+    assert_eq!(sender.snapshot(), before);
+    assert_eq!(transport.queued(), 0);
+    drop(payload);
+    assert_eq!(allocator.snapshot().live_bytes, 0);
+    in_flight.complete(1, 1);
+    sender.stop();
+}
+
+#[test]
 fn unknown_retains_bytes_but_actual_exit_unblocks_a_healthy_peer() {
     let transport = Scripted::granting();
     let scheduler = scheduler(3);

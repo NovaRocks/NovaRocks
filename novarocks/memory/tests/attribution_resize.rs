@@ -16,10 +16,13 @@
 // under the License.
 
 #![cfg(not(loom))]
+mod common;
 use novarocks_memory::attribution::{AttributingAllocator, binding};
 use novarocks_memory::lane::{RecordStorePin, ResponsibilityClass, global_store};
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+#[path = "common/resize.rs"]
+mod resize;
+use resize::{AlwaysInPlace, AlwaysMoving};
 fn layout(size: usize) -> Layout {
     Layout::from_size_align(size, 8).unwrap()
 }
@@ -193,100 +196,6 @@ fn failed_alloc_and_zeroed_alloc_publish_no_lane_facts() {
     assert_eq!(a.snapshot().live_bytes, 0);
 }
 
-struct AlwaysMoving;
-
-// SAFETY: every allocation uses System with the exact supplied layout. Resize
-// allocates while the old block remains live, copies the required prefix, then
-// releases the old block. Failure leaves the old block untouched.
-unsafe impl GlobalAlloc for AlwaysMoving {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        unsafe { System.dealloc(p, l) };
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        let Ok(next_layout) = Layout::from_size_align(n, l.align()) else {
-            return std::ptr::null_mut();
-        };
-        let next = unsafe { System.alloc(next_layout) };
-        if !next.is_null() {
-            unsafe {
-                std::ptr::copy_nonoverlapping(p, next, l.size().min(n));
-                System.dealloc(p, l);
-            }
-        }
-        next
-    }
-}
-
-/// One block with spare backing solely to force the in-place allocator contract.
-/// Cell deliberately prevents shared concurrent use of this single-block fixture.
-/// Its backing size is not an attribution or performance oracle.
-struct AlwaysInPlace {
-    pointer: Cell<*mut u8>,
-    requested: Cell<usize>,
-    alignment: Cell<usize>,
-    invalid_layout: Cell<bool>,
-}
-impl AlwaysInPlace {
-    const CAPACITY: usize = 4096;
-    const fn new() -> Self {
-        Self {
-            pointer: Cell::new(std::ptr::null_mut()),
-            requested: Cell::new(0),
-            alignment: Cell::new(0),
-            invalid_layout: Cell::new(false),
-        }
-    }
-    fn matches(&self, p: *mut u8, l: Layout) -> bool {
-        let matches = self.pointer.get() == p
-            && self.requested.get() == l.size()
-            && self.alignment.get() == l.align();
-        if !matches {
-            self.invalid_layout.set(true);
-        }
-        matches
-    }
-}
-// SAFETY: this single-thread fixture admits one allocation and retains its real
-// System backing through every bounded resize. It verifies the wrapper's exact
-// current layout and frees with the original backing layout, without unwinding.
-unsafe impl GlobalAlloc for AlwaysInPlace {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        if !self.pointer.get().is_null() || l.size() > Self::CAPACITY {
-            return std::ptr::null_mut();
-        }
-        let Ok(backing) = Layout::from_size_align(Self::CAPACITY, l.align()) else {
-            return std::ptr::null_mut();
-        };
-        let p = unsafe { System.alloc(backing) };
-        if !p.is_null() {
-            self.pointer.set(p);
-            self.requested.set(l.size());
-            self.alignment.set(l.align());
-        }
-        p
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        if !self.matches(p, l) {
-            return;
-        }
-        let Ok(backing) = Layout::from_size_align(Self::CAPACITY, l.align()) else {
-            return;
-        };
-        unsafe { System.dealloc(p, backing) };
-        self.pointer.set(std::ptr::null_mut());
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        if !self.matches(p, l) || n > Self::CAPACITY {
-            return std::ptr::null_mut();
-        }
-        self.requested.set(n);
-        p
-    }
-}
-
 fn verify_deterministic_resize<A: GlobalAlloc>(
     a: &AttributingAllocator<A>,
     old_size: usize,
@@ -394,4 +303,168 @@ fn moving_resize_preserves_contents_owner_and_facts_in_every_route() {
         let a = AttributingAllocator::new(AlwaysMoving);
         verify_deterministic_resize(&a, old, new, true);
     }
+}
+
+#[test]
+fn work_footer_preserves_original_amount_through_moving_and_in_place_resize() {
+    fn run<A: GlobalAlloc>(allocator: &AttributingAllocator<A>, moves: bool) {
+        let authority = common::authority(16 << 20);
+        let work = authority
+            .create_governed_work(
+                novarocks_memory::ExternalRef::NONE,
+                std::num::NonZeroU64::new(1 << 20).unwrap(),
+            )
+            .unwrap();
+        let mut size = 1024;
+        let mut pointer = work
+            .run_work_scope(|| unsafe { allocator.alloc_zeroed(layout(size)) })
+            .unwrap();
+        assert!(!pointer.is_null());
+        assert!(
+            unsafe { std::slice::from_raw_parts(pointer, size) }
+                .iter()
+                .all(|&byte| byte == 0)
+        );
+        assert_eq!(work.work_committed_bytes(), Some(1032));
+        unsafe { pointer.write_bytes(0xa8, size) };
+        for next_size in [1500, 1020, 1300] {
+            let next = work
+                .run_work_scope(|| unsafe { allocator.realloc(pointer, layout(size), next_size) })
+                .unwrap();
+            assert!(!next.is_null());
+            assert_eq!(pointer != next, moves);
+            assert!(
+                unsafe { std::slice::from_raw_parts(next, size.min(next_size).min(1020)) }
+                    .iter()
+                    .all(|&byte| byte == 0xa8)
+            );
+            assert_eq!(work.work_committed_bytes(), Some((next_size + 8) as u64));
+            assert_eq!(allocator.snapshot().live_bytes, (next_size + 8) as u64);
+            pointer = next;
+            size = next_size;
+        }
+        work.check_work_publication().unwrap();
+        unsafe { allocator.dealloc(pointer, layout(size)) };
+        assert_eq!(work.work_committed_bytes(), Some(0));
+        assert_eq!(allocator.snapshot().live_bytes, 0);
+    }
+    let in_place = AttributingAllocator::new(AlwaysInPlace::new());
+    run(&in_place, false);
+    assert!(!in_place.inner().invalid_layout.get());
+    assert_eq!(in_place.inner().requested.get(), 1308);
+    run(&AttributingAllocator::new(AlwaysMoving), true);
+}
+
+#[test]
+fn failed_work_resize_and_band_crossing_preserve_the_original_obligation() {
+    let allocator = AttributingAllocator::new(Failable {
+        fail: AtomicBool::new(false),
+    });
+    let authority = common::authority(16 << 20);
+    let work = authority
+        .create_governed_work(
+            novarocks_memory::ExternalRef::NONE,
+            std::num::NonZeroU64::new(1 << 20).unwrap(),
+        )
+        .unwrap();
+    let small = unsafe { allocator.alloc(layout(511)) };
+    assert!(!small.is_null());
+    let tagged = work
+        .run_work_scope(|| unsafe { allocator.realloc(small, layout(511), 513) })
+        .unwrap();
+    assert!(!tagged.is_null());
+    unsafe { tagged.write_bytes(0xc7, 513) };
+    allocator.inner().fail.store(true, Ordering::Relaxed);
+    let failed = work
+        .run_work_scope(|| unsafe { allocator.realloc(tagged, layout(513), 511) })
+        .unwrap();
+    assert!(failed.is_null());
+    assert_eq!(work.work_committed_bytes(), Some(521));
+    assert_eq!(allocator.snapshot().live_bytes, 521);
+    assert!(
+        unsafe { std::slice::from_raw_parts(tagged, 513) }
+            .iter()
+            .all(|&byte| byte == 0xc7)
+    );
+    allocator.inner().fail.store(false, Ordering::Relaxed);
+    let small = unsafe { allocator.realloc(tagged, layout(513), 511) };
+    assert!(!small.is_null());
+    assert_eq!(work.work_committed_bytes(), Some(0));
+    assert_eq!(allocator.band_snapshot().small.live_bytes, 511);
+    assert_eq!(allocator.band_snapshot().tagged.live_bytes, 0);
+    unsafe { allocator.dealloc(small, layout(511)) };
+}
+
+#[test]
+fn limit_reads_old_responsibility_until_the_successful_hook_records_it() {
+    use std::sync::Barrier;
+
+    struct PausedAfterSystem {
+        completed: Barrier,
+        resume: Barrier,
+    }
+    impl PausedAfterSystem {
+        fn pause(&self) {
+            self.completed.wait();
+            self.resume.wait();
+        }
+    }
+    // SAFETY: the test forwards each original pointer and layout unchanged.
+    // Each hook only waits after System has finished using that input.
+    unsafe impl GlobalAlloc for PausedAfterSystem {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let pointer = unsafe { System.alloc(layout) };
+            self.pause();
+            pointer
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, bytes: usize) -> *mut u8 {
+            let pointer = unsafe { System.realloc(ptr, layout, bytes) };
+            self.pause();
+            pointer
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) };
+            self.pause();
+        }
+    }
+
+    let authority = common::authority(16 << 20);
+    let work = authority
+        .create_governed_work(
+            novarocks_memory::ExternalRef::NONE,
+            std::num::NonZeroU64::new(32768).unwrap(),
+        )
+        .unwrap();
+    let allocator = AttributingAllocator::new(PausedAfterSystem {
+        completed: Barrier::new(2),
+        resume: Barrier::new(2),
+    });
+    let after_hook = Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let first = work
+                .run_work_scope(|| unsafe { allocator.alloc(layout(600)) })
+                .unwrap();
+            after_hook.wait();
+            let grown = work
+                .run_work_scope(|| unsafe { allocator.realloc(first, layout(600), 680) })
+                .unwrap();
+            after_hook.wait();
+            let shrunk = work
+                .run_work_scope(|| unsafe { allocator.realloc(grown, layout(680), 640) })
+                .unwrap();
+            after_hook.wait();
+            unsafe { allocator.dealloc(shrunk, layout(640)) };
+            after_hook.wait();
+        });
+        for (old, new) in [(0, 608), (608, 688), (688, 648), (648, 0)] {
+            allocator.inner().completed.wait();
+            assert_eq!(work.work_committed_bytes(), Some(old));
+            work.check_work_publication().unwrap();
+            allocator.inner().resume.wait();
+            after_hook.wait();
+            assert_eq!(work.work_committed_bytes(), Some(new));
+        }
+    });
+    assert_eq!(allocator.snapshot().live_bytes, 0);
 }

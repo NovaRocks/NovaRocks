@@ -307,6 +307,8 @@ impl PureFunctionMetadataOwner for ValueConversionOwner {
 }
 
 impl FunctionEffectOwner for ValueConversionOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -344,6 +346,8 @@ impl FunctionEffectOwner for ValueConversionOwner {
 }
 
 impl PureScalarImplementation for ValueConversionOwner {
+    crate::register_checked_pure_preparation!(scalar, "value-conversion-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

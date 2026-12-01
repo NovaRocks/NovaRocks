@@ -227,3 +227,60 @@ fn published_free_before_cover_cannot_mint_spare_under_freeze() {
         assert_eq!(authority.root().committed_bytes(), before - 2);
     });
 }
+
+#[test]
+fn governed_work_rechecks_the_exact_limit_for_concurrent_funded_growth() {
+    model(|| {
+        let authority = authority(1);
+        let work = authority
+            .create_governed_work(ExternalRef::NONE, std::num::NonZeroU64::new(100).unwrap())
+            .unwrap();
+        work.prefund(94).unwrap();
+        let sibling = work.clone();
+        let second = thread::spawn(move || sibling.prefund(6));
+        let first = work.prefund(6);
+        let second = second.join().unwrap();
+        assert_ne!(first.is_ok(), second.is_ok());
+        let error = first.err().or_else(|| second.err()).unwrap();
+        assert!(matches!(error, crate::CapacityError::QueryLimit(refusal)
+            if refusal.committed == 106 && refusal.limit == 100));
+        assert_eq!(work.work_committed_bytes(), Some(100));
+        assert!(work.work_terminal_failure().is_none());
+        assert_eq!(work.return_slack(6), 6);
+        assert_eq!(work.work_committed_bytes(), Some(94));
+    });
+}
+
+#[test]
+fn reservation_refill_and_close_share_the_original_order() {
+    model(|| {
+        use crate::lane::work::{WorkAuthority, WorkCommitmentRef, WorkStock};
+
+        const LIMIT: u64 = 1024 * 1024;
+        const BATCH: u64 = LIMIT / (16 * 2);
+        const ALLOCATION: u64 = 4096;
+        let owner =
+            WorkCommitmentRef::governed_with_reservations(&WorkAuthority::default(), LIMIT, 1);
+        let work = owner.get();
+        work.charge(LIMIT - BATCH, LIMIT).unwrap();
+        let producer = owner.clone();
+        let allocating = thread::spawn(move || {
+            let work = producer.get();
+            let mut stock = WorkStock::new();
+            stock.consume(work, ALLOCATION);
+            let observed = work.committed_bytes();
+            stock.finish(work);
+            observed
+        });
+        work.close_scopes();
+        let observed = allocating.join().unwrap();
+        assert!(observed == LIMIT || observed == LIMIT - BATCH + ALLOCATION);
+        assert_eq!(work.committed_bytes(), LIMIT - BATCH + ALLOCATION);
+        let mut after_close = WorkStock::new();
+        after_close.consume(work, ALLOCATION);
+        assert_eq!(work.committed_bytes(), LIMIT - BATCH + 2 * ALLOCATION);
+        after_close.finish(work);
+        work.refund(2 * ALLOCATION);
+        assert_eq!(work.committed_bytes(), LIMIT - BATCH);
+    });
+}

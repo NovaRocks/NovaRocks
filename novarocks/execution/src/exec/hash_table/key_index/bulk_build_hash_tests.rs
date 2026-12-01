@@ -498,6 +498,90 @@ fn full_frontier_stops_route_data_without_stopping_eager_merge_progress() {
 }
 
 #[test]
+fn refused_merge_delivery_never_reopens_the_committed_frontier_slot() {
+    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
+    use novarocks_memory::{AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority};
+    use std::{
+        alloc::{GlobalAlloc, Layout, System},
+        num::NonZeroU64,
+    };
+
+    let (owner, tracker) = fixture();
+    let ports = work(owner.as_ref(), &tracker, &Control);
+    let (input, _) = bytes_input(
+        IndexPurpose::KeyIds,
+        NullPolicy::Equal,
+        true,
+        2,
+        80,
+        false,
+        &ports,
+    );
+    let graph = BulkBuildGraph::begin(
+        input,
+        NonZeroUsize::new(2).unwrap(),
+        NonZeroUsize::new(1).unwrap(),
+        &ports,
+    )
+    .unwrap();
+    let mut routes = [task(&graph, &ports), task(&graph, &ports)];
+    for route in &mut routes {
+        assert_eq!(route.advance(256, &ports).unwrap(), StepAdvance::Progressed);
+    }
+    let mut merge = task(&graph, &ports);
+    assert!(matches!(graph.claim(&ports).unwrap(), Claim::Pending));
+
+    let mut config = AuthorityConfig::new(128 * 1024, 64 * 1024, 64 * 1024);
+    config.max_accounts = 32;
+    config.metadata_budget_bytes = 16 * 1024;
+    config.max_active_owners = 4;
+    let authority = MemoryAuthority::new(config).unwrap();
+    let limit = ATTRIBUTION_THRESHOLD_BYTES as u64;
+    let account = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
+        .unwrap();
+    let advanced = merge.advance(1, &ports).unwrap();
+    assert_eq!(advanced, StepAdvance::Done);
+    assert!(matches!(graph.claim(&ports).unwrap(), Claim::Pending));
+
+    // Keep sibling ordinary backing live across this first shared handoff.
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(ATTRIBUTION_THRESHOLD_BYTES * 2, 8).unwrap();
+    let backing = account
+        .run_work_scope(|| {
+            // SAFETY: the checked layout is retained through its matching deallocation.
+            unsafe { allocator.alloc(layout) }
+        })
+        .unwrap();
+    assert!(!backing.is_null());
+    let mut completion = merge.finish().unwrap();
+    let result = graph.complete_with_work(&mut completion, &ports, Some(&account));
+    // SAFETY: the test still owns the original pointer and exact layout.
+    unsafe { allocator.dealloc(backing, layout) };
+
+    let cause = error(result);
+    assert_eq!(cause.failure_fact().class(), FailureClass::Resource);
+    assert!(
+        matches!(account.work_terminal_failure(), Some(CapacityError::QueryLimit(refusal))
+        if refusal.limit == limit && refusal.committed > limit)
+    );
+    assert_eq!(account.work_committed_bytes(), Some(0));
+    assert!(error(graph.claim(&ports)).same_occurrence(&cause));
+    assert_eq!(
+        graph
+            .0
+            .state()
+            .unwrap()
+            .hash
+            .as_ref()
+            .unwrap()
+            .frontier_counts(),
+        (0, 1, 1)
+    );
+}
+
+#[test]
 fn exact_empty_build_keeps_all_null_unmatchable_occurrences_and_presence_has_no_assignment() {
     for (pages, page_rows) in [(3, 37), (0, 0), (1, 0)] {
         for purpose in [IndexPurpose::KeyIds, IndexPurpose::PresenceOnly] {

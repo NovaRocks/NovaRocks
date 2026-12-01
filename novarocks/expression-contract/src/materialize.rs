@@ -81,6 +81,12 @@ pub struct MaterializedCallRequest<'a> {
     _storage: ValueTypeStorageLifetime,
 }
 impl MaterializedCallRequest<'_> {
+    pub fn json_path(
+        &self,
+    ) -> Option<&novarocks_function_contract::json_path::JsonPathCall<ConstantReference>> {
+        self.source.json_path.as_ref()
+    }
+
     pub fn request(&self) -> FunctionBindingRequest<'_> {
         FunctionBindingRequest {
             arguments: &self.arguments,

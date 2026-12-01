@@ -23,7 +23,7 @@ use allocator_api2::vec::Vec as AllocatedVec;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
     FixedSizeBinaryArray, FixedSizeListArray, Float32Array, Float64Array, Int8Array, Int16Array,
-    Int32Array, Int64Array, LargeListArray, ListArray, MapArray, StructArray,
+    Int32Array, Int64Array, LargeBinaryArray, LargeListArray, ListArray, MapArray, StructArray,
     TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
     TimestampSecondArray,
 };
@@ -31,7 +31,7 @@ use arrow_schema::{DataType, TimeUnit};
 use novarocks_type_contract::{
     CarrierNullabilityPolicy, FunctionValueType, KeyComparison, KeyLeaf, KeyRelation,
     UnsupportedKeyType, ValueKind, ValueTypeRef, canonical_f32_bits, canonical_f64_bits,
-    key_character_bytes_observed, key_domains_match_observed, key_leaf,
+    key_character_bytes_observed, key_domains_match_observed, key_leaf_with_json,
     value_layout_matches_carrier_with_nullability_observed,
 };
 
@@ -42,9 +42,12 @@ use crate::{
     control::{Growth, Work},
     decode::PreparedTemporalArray,
     reachability::SelectionSet,
+    variant::VariantRef,
 };
 
+mod canonical;
 mod retained;
+pub use canonical::{KeyWriter, VariantLeafWriter};
 pub use retained::{RetainedKeyChild, RetainedKeyContents, RetainedKeyValue};
 
 #[derive(Debug)]
@@ -65,12 +68,39 @@ pub enum KeyRows<'a> {
 pub struct PreparedKeyOperations {
     declaration: FunctionValueType,
     relation: KeyRelation,
+    has_json: bool,
+    variant_leaves: bool,
 }
 
 pub struct BoundKeyArray<'a> {
     operations: &'a PreparedKeyOperations,
     array: &'a ArrayRef,
     rows: KeyRows<'a>,
+}
+
+/// A reachable non-NULL JSON leaf in the caller's current input scope.
+#[derive(Clone, Copy)]
+pub struct JsonKeyInput<'a> {
+    array: &'a LargeBinaryArray,
+    row: usize,
+}
+
+impl<'a> JsonKeyInput<'a> {
+    /// Use this coordinate only while the input arrays remain in scope.
+    pub fn location(self) -> (usize, usize) {
+        (std::ptr::from_ref(self.array).addr(), self.row)
+    }
+
+    pub fn bytes(self) -> &'a [u8] {
+        self.array.value(self.row)
+    }
+}
+
+/// The caller owns actual key preparation and its storage for one input scope.
+/// Value Arrays supplies typed coordinates and compares the complete key bytes.
+pub trait JsonKeyStorage<E> {
+    fn prepare(&mut self, input: JsonKeyInput<'_>) -> Result<(), E>;
+    fn prepared(&self, input: JsonKeyInput<'_>) -> Option<&[u8]>;
 }
 
 /// The search result keeps absence separate from evaluated uncertainty.
@@ -81,20 +111,89 @@ pub enum KeyLookup {
     Indeterminate,
 }
 
+/// Key-specific facts consumed by actual placement and matching owners.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyHash {
+    pub hash: u64,
+    pub matchable: bool,
+}
+
+pub type VariantLeafComparison<'a, E> = dyn FnMut(VariantRef<'_>, VariantRef<'_>, &mut Work<'_, E>) -> Result<bool, ValueFailure<E>>
+    + 'a;
+
+pub type VariantLeafHash<'a, E> =
+    dyn FnMut(VariantRef<'_>, &mut Work<'_, E>) -> Result<KeyHash, ValueFailure<E>> + 'a;
+
 impl PreparedKeyOperations {
     pub fn prepare_observed<E>(
         declaration: &FunctionValueType,
         relation: KeyRelation,
         work: &mut Work<'_, E>,
     ) -> Result<Self, KeyPreparationFailure<E>> {
+        Self::prepare_with_variant_leaves_observed(declaration, relation, false, work)
+    }
+
+    pub fn prepare_with_variant_leaves_observed<E>(
+        declaration: &FunctionValueType,
+        relation: KeyRelation,
+        variant_leaves: bool,
+        work: &mut Work<'_, E>,
+    ) -> Result<Self, KeyPreparationFailure<E>> {
         relation
-            .validate_type_observed(declaration.value_type(), &mut *work)
+            .validate_with_variant_leaves_observed(
+                declaration.value_type(),
+                variant_leaves,
+                &mut *work,
+            )
             .map_err(KeyPreparationFailure::Caller)?
             .map_err(KeyPreparationFailure::Unsupported)?;
         Ok(Self {
             declaration: declaration.clone(),
             relation,
+            has_json: false,
+            variant_leaves,
         })
+    }
+
+    /// This recipe must receive the caller's JSON key storage whenever an
+    /// operation consumes a JSON leaf.
+    pub fn prepare_with_json_observed<E>(
+        declaration: &FunctionValueType,
+        relation: KeyRelation,
+        work: &mut Work<'_, E>,
+    ) -> Result<Self, KeyPreparationFailure<E>> {
+        let has_json = relation
+            .validate_type_with_json_observed(declaration.value_type(), &mut *work)
+            .map_err(KeyPreparationFailure::Caller)?
+            .map_err(KeyPreparationFailure::Unsupported)?;
+        Ok(Self {
+            declaration: declaration.clone(),
+            relation,
+            has_json,
+            variant_leaves: false,
+        })
+    }
+
+    /// SQL comparison supplies JSON key storage and the Variant leaf relation.
+    pub fn prepare_with_json_and_variant_leaves_observed<E>(
+        declaration: &FunctionValueType,
+        relation: KeyRelation,
+        work: &mut Work<'_, E>,
+    ) -> Result<Self, KeyPreparationFailure<E>> {
+        let has_json = relation
+            .validate_with_json_and_variant_leaves_observed(declaration.value_type(), &mut *work)
+            .map_err(KeyPreparationFailure::Caller)?
+            .map_err(KeyPreparationFailure::Unsupported)?;
+        Ok(Self {
+            declaration: declaration.clone(),
+            relation,
+            has_json,
+            variant_leaves: true,
+        })
+    }
+
+    pub const fn has_json_leaves(&self) -> bool {
+        self.has_json
     }
 
     pub fn bind_observed<'a, E>(
@@ -148,6 +247,8 @@ impl PreparedKeyOperations {
             growth,
             work,
             allocator: &Global,
+            json: None,
+            compare_variant: &mut unsupported_variant_comparison,
         }
         .compare(left, right)
     }
@@ -162,12 +263,76 @@ impl PreparedKeyOperations {
         allocator: &A,
         work: &mut Work<'_, E>,
     ) -> Result<KeyComparison, ValueFailure<E>> {
+        self.compare_in_with_json_and_variant(
+            left,
+            right,
+            rows,
+            allocator,
+            None,
+            work,
+            &mut unsupported_variant_comparison,
+        )
+    }
+
+    pub fn compare_with_json_in_observed<A: Allocator + Clone, E>(
+        &self,
+        left: &BoundKeyArray<'_>,
+        right: &BoundKeyArray<'_>,
+        rows: (usize, usize),
+        allocator: &A,
+        json: &mut dyn JsonKeyStorage<E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<KeyComparison, ValueFailure<E>> {
+        self.compare_in_with_json_and_variant(
+            left,
+            right,
+            rows,
+            allocator,
+            Some(json),
+            work,
+            &mut unsupported_variant_comparison,
+        )
+    }
+
+    pub fn compare_in_with_variant<A: Allocator + Clone, E>(
+        &self,
+        left: &BoundKeyArray<'_>,
+        right: &BoundKeyArray<'_>,
+        rows: (usize, usize),
+        allocator: &A,
+        work: &mut Work<'_, E>,
+        compare_variant: &mut VariantLeafComparison<'_, E>,
+    ) -> Result<KeyComparison, ValueFailure<E>> {
+        self.compare_in_with_json_and_variant(
+            left,
+            right,
+            rows,
+            allocator,
+            None,
+            work,
+            compare_variant,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn compare_in_with_json_and_variant<A: Allocator + Clone, E>(
+        &self,
+        left: &BoundKeyArray<'_>,
+        right: &BoundKeyArray<'_>,
+        rows: (usize, usize),
+        allocator: &A,
+        json: Option<&mut dyn JsonKeyStorage<E>>,
+        work: &mut Work<'_, E>,
+        compare_variant: &mut VariantLeafComparison<'_, E>,
+    ) -> Result<KeyComparison, ValueFailure<E>> {
         self.check_pair(left, right, work)?;
         ComparisonWork {
             relation: self.relation,
             growth: &mut |_| Ok(()),
             work,
             allocator,
+            json,
+            compare_variant,
         }
         .compare(left.position(rows.0)?, right.position(rows.1)?)
     }
@@ -189,6 +354,8 @@ impl PreparedKeyOperations {
             growth,
             work,
             allocator: &Global,
+            json: None,
+            compare_variant: &mut unsupported_variant_comparison,
         };
         for (&(left_row, right_row), output) in pairs.iter().zip(&mut output) {
             *output = comparison.compare(left.position(left_row)?, right.position(right_row)?)?;
@@ -213,9 +380,11 @@ impl PreparedKeyOperations {
             growth,
             work,
             allocator: &Global,
+            json: None,
+            compare_variant: &mut unsupported_variant_comparison,
         };
         let mut uncertain = false;
-        let mut scan = |operation: &mut ComparisonWork<'_, '_, '_, E, Global>,
+        let mut scan = |operation: &mut ComparisonWork<'_, '_, '_, '_, '_, E, Global>,
                         row|
          -> Result<Option<KeyLookup>, ValueFailure<E>> {
             let candidate = candidates.position(row)?;
@@ -269,7 +438,42 @@ impl PreparedKeyOperations {
         work: &mut Work<'_, E>,
     ) -> Result<u64, ValueFailure<E>> {
         self.check_input(values, work)?;
-        hash(values.position(row)?, work)
+        hash(values.position(row)?, None, work)
+    }
+
+    pub fn prepare_json_leaves_observed<E>(
+        &self,
+        values: &BoundKeyArray<'_>,
+        row: usize,
+        json: &mut dyn JsonKeyStorage<E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<(), ValueFailure<E>> {
+        self.check_input(values, work)?;
+        prepare_json_leaves(values.position(row)?, json, work)
+    }
+
+    /// Hashing itself has no allocation authority. The supplied storage must
+    /// already own the keys for this selected position.
+    pub fn hash_prepared_json_observed<E>(
+        &self,
+        values: &BoundKeyArray<'_>,
+        row: usize,
+        json: &dyn JsonKeyStorage<E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<u64, ValueFailure<E>> {
+        self.check_input(values, work)?;
+        hash(values.position(row)?, Some(json), work)
+    }
+
+    pub fn hash_with_variant<E>(
+        &self,
+        values: &BoundKeyArray<'_>,
+        row: usize,
+        work: &mut Work<'_, E>,
+        hash_variant: &mut VariantLeafHash<'_, E>,
+    ) -> Result<KeyHash, ValueFailure<E>> {
+        self.check_input(values, work)?;
+        hash_key(values.position(row)?, None, work, hash_variant)
     }
 
     /// Proves absence of reachable NULL. A false result does not imply that a
@@ -291,7 +495,22 @@ impl PreparedKeyOperations {
     ) -> Result<u64, ValueFailure<E>> {
         hash(
             Position::retained(self.declaration.value_type(), Some(value)),
+            None,
             work,
+        )
+    }
+
+    pub fn hash_retained_with_variant<E>(
+        &self,
+        value: &dyn RetainedKeyValue,
+        work: &mut Work<'_, E>,
+        hash_variant: &mut VariantLeafHash<'_, E>,
+    ) -> Result<KeyHash, ValueFailure<E>> {
+        hash_key(
+            Position::retained(self.declaration.value_type(), Some(value)),
+            None,
+            work,
+            hash_variant,
         )
     }
 
@@ -304,12 +523,31 @@ impl PreparedKeyOperations {
         allocator: &A,
         work: &mut Work<'_, E>,
     ) -> Result<KeyComparison, ValueFailure<E>> {
+        self.compare_retained_in_with_variant(
+            left,
+            right,
+            allocator,
+            work,
+            &mut unsupported_variant_comparison,
+        )
+    }
+
+    pub fn compare_retained_in_with_variant<A: Allocator + Clone, E>(
+        &self,
+        left: &dyn RetainedKeyValue,
+        right: &dyn RetainedKeyValue,
+        allocator: &A,
+        work: &mut Work<'_, E>,
+        compare_variant: &mut VariantLeafComparison<'_, E>,
+    ) -> Result<KeyComparison, ValueFailure<E>> {
         let declaration = self.declaration.value_type();
         ComparisonWork {
             relation: self.relation,
             growth: &mut |_| Ok(()),
             work,
             allocator,
+            json: None,
+            compare_variant,
         }
         .compare(
             Position::retained(declaration, Some(left)),
@@ -323,6 +561,8 @@ impl PreparedKeyOperations {
         work: &mut Work<'_, E>,
     ) -> Result<(), ValueFailure<E>> {
         if self.relation != values.operations.relation
+            || self.variant_leaves != values.operations.variant_leaves
+            || self.has_json != values.operations.has_json
             || (!std::ptr::eq(self, values.operations)
                 && !key_domains_match_observed(
                     self.declaration.value_type(),
@@ -344,6 +584,28 @@ impl PreparedKeyOperations {
     ) -> Result<(), ValueFailure<E>> {
         self.check_input(left, work)?;
         self.check_input(right, work)
+    }
+}
+
+fn unsupported_variant_comparison<E>(
+    _: VariantRef<'_>,
+    _: VariantRef<'_>,
+    _: &mut Work<'_, E>,
+) -> Result<bool, ValueFailure<E>> {
+    Err(invalid(ValueViolation::Carrier).into())
+}
+
+fn unsupported_variant_hash<E>(
+    _: VariantRef<'_>,
+    _: &mut Work<'_, E>,
+) -> Result<KeyHash, ValueFailure<E>> {
+    Err(invalid(ValueViolation::Carrier).into())
+}
+
+fn readable_leaf(ty: &ValueTypeRef) -> Result<Option<KeyLeaf>, ValueError> {
+    match key_leaf_with_json(ty) {
+        Err(UnsupportedKeyType::Variant) => Ok(Some(KeyLeaf::Variant)),
+        other => other.map_err(|_| invalid(ValueViolation::Carrier)),
     }
 }
 
@@ -454,7 +716,7 @@ impl<'a> Position<'a> {
                 downcast::<$array>(array)?.value(row)
             };
         }
-        let leaf = key_leaf(ty).map_err(|_| invalid(ValueViolation::Carrier))?;
+        let leaf = readable_leaf(ty)?;
         Ok(match leaf {
             Some(KeyLeaf::Null) => return self.null().map_err(Into::into),
             Some(KeyLeaf::Float32) => Value::Float32(primitive!(Float32Array)),
@@ -466,6 +728,14 @@ impl<'a> Position<'a> {
             Some(KeyLeaf::FixedBytes) => {
                 Value::Bytes(downcast::<FixedSizeBinaryArray>(array)?.value(row))
             }
+            Some(KeyLeaf::Json) => Value::Json(JsonKeyInput {
+                array: downcast(array)?,
+                row,
+            }),
+            Some(KeyLeaf::Variant) => Value::Variant(
+                VariantRef::from_serialized(primitive!(arrow_array::LargeBinaryArray))
+                    .map_err(ValueError::Variant)?,
+            ),
             Some(KeyLeaf::Temporal(declaration)) => {
                 let input =
                     PreparedTemporalArray::bind(declaration, array.as_ref(), ty.nullable())?;
@@ -618,6 +888,8 @@ enum Value<'a> {
     Float64(f64),
     Inline([u8; 32], usize),
     Bytes(&'a [u8]),
+    Json(JsonKeyInput<'a>),
+    Variant(VariantRef<'a>),
     Sequence(Sequence<'a>),
     Map(MapValue<'a>),
 }
@@ -725,7 +997,12 @@ fn determinate<E>(position: Position<'_>, work: &mut Work<'_, E>) -> Result<bool
                 }
             }
         }
-        Value::Float32(_) | Value::Float64(_) | Value::Inline(..) | Value::Bytes(_) => {}
+        Value::Float32(_)
+        | Value::Float64(_)
+        | Value::Inline(..)
+        | Value::Bytes(_)
+        | Value::Json(_)
+        | Value::Variant(_) => {}
     }
     Ok(true)
 }
@@ -745,38 +1022,94 @@ fn hash_bytes<E>(bytes: &[u8], work: &mut Work<'_, E>) -> Result<u64, ValueFailu
     Ok(seed)
 }
 
-fn hash<E>(position: Position<'_>, work: &mut Work<'_, E>) -> Result<u64, ValueFailure<E>> {
-    Ok(match position.read(work)? {
+fn prepare_json_leaves<E>(
+    position: Position<'_>,
+    json: &mut dyn JsonKeyStorage<E>,
+    work: &mut Work<'_, E>,
+) -> Result<(), ValueFailure<E>> {
+    match position.read(work)? {
+        Value::Json(input) => {
+            work(0).map_err(ValueFailure::Caller)?;
+            json.prepare(input).map_err(ValueFailure::Caller)?;
+        }
+        Value::Sequence(sequence) => {
+            for index in 0..sequence.len() {
+                prepare_json_leaves(sequence.at(index), json, work)?;
+            }
+        }
+        Value::Map(map) => {
+            for row in map.rows.clone() {
+                prepare_json_leaves(map.value(row), json, work)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn json_key<'a, E>(
+    storage: Option<&'a dyn JsonKeyStorage<E>>,
+    input: JsonKeyInput<'_>,
+) -> Result<&'a [u8], ValueFailure<E>> {
+    storage
+        .and_then(|storage| storage.prepared(input))
+        .ok_or_else(|| invalid(ValueViolation::UndefinedRow).into())
+}
+
+fn hash<E>(
+    position: Position<'_>,
+    json: Option<&dyn JsonKeyStorage<E>>,
+    work: &mut Work<'_, E>,
+) -> Result<u64, ValueFailure<E>> {
+    hash_key(position, json, work, &mut unsupported_variant_hash).map(|facts| facts.hash)
+}
+
+fn hash_key<E>(
+    position: Position<'_>,
+    json: Option<&dyn JsonKeyStorage<E>>,
+    work: &mut Work<'_, E>,
+    hash_variant: &mut VariantLeafHash<'_, E>,
+) -> Result<KeyHash, ValueFailure<E>> {
+    let mut matchable = true;
+    let hash = match position.read(work)? {
         Value::Null => 0x7d8a_f0e6_1988_75fa,
         Value::Float32(value) => hash_bytes(&canonical_f32_bits(value).to_le_bytes(), work)?,
         Value::Float64(value) => hash_bytes(&canonical_f64_bits(value).to_le_bytes(), work)?,
         Value::Inline(bytes, len) => hash_bytes(&bytes[..len], work)?,
         Value::Bytes(bytes) => hash_bytes(bytes, work)?,
+        Value::Json(input) => hash_bytes(json_key(json, input)?, work)?,
+        Value::Variant(value) => return hash_variant(value, work),
         Value::Sequence(sequence) => {
             let mut state = mix(HASH_SEED, sequence.len() as u64);
             for index in 0..sequence.len() {
-                state = mix(state, hash(sequence.at(index), work)?);
+                let part = hash_key(sequence.at(index), json, work, hash_variant)?;
+                state = mix(state, part.hash);
+                matchable &= part.matchable;
             }
             state
         }
         Value::Map(map) => {
             let mut state = mix(HASH_SEED, map.rows.len() as u64);
             for row in map.rows.clone() {
-                let key = hash(map.key(row), work)?;
-                let value = hash(map.value(row), work)?;
+                let key = hash_key(map.key(row), None, work, hash_variant)?;
+                let value = hash_key(map.value(row), json, work, hash_variant)?;
                 // Order-independent accumulation over directional key-value pairs.
-                state = state.wrapping_add(mix(key, value));
+                state = state.wrapping_add(mix(key.hash, value.hash));
+                matchable &= key.matchable && value.matchable;
             }
             state
         }
-    })
+    };
+    Ok(KeyHash { hash, matchable })
 }
 
-struct ComparisonWork<'a, 'g, 'w, E, A> {
+struct ComparisonWork<'a, 'g, 'w, 'json, 'v, E, A> {
     relation: KeyRelation,
     growth: &'a mut Growth<'g, E>,
     work: &'a mut Work<'w, E>,
     allocator: &'a A,
+    json: Option<&'json mut dyn JsonKeyStorage<E>>,
+    compare_variant: &'a mut VariantLeafComparison<'v, E>,
 }
 
 fn merge(left: KeyComparison, right: KeyComparison) -> KeyComparison {
@@ -789,7 +1122,7 @@ fn merge(left: KeyComparison, right: KeyComparison) -> KeyComparison {
     }
 }
 
-impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, E, A> {
+impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, E, A> {
     fn compare(
         &mut self,
         left: Position<'_>,
@@ -815,6 +1148,24 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, E, A> {
             },
             (Value::Inline(a, a_len), Value::Inline(b, b_len)) => (a[..a_len] == b[..b_len]).into(),
             (Value::Bytes(a), Value::Bytes(b)) => equal_bytes(a, b, self.work)?.into(),
+            (Value::Json(left), Value::Json(right)) => {
+                let json = self
+                    .json
+                    .as_deref_mut()
+                    .ok_or(invalid(ValueViolation::Layout))?;
+                (self.work)(0).map_err(ValueFailure::Caller)?;
+                json.prepare(left).map_err(ValueFailure::Caller)?;
+                json.prepare(right).map_err(ValueFailure::Caller)?;
+                equal_bytes(
+                    json_key(Some(json), left)?,
+                    json_key(Some(json), right)?,
+                    self.work,
+                )?
+                .into()
+            }
+            (Value::Variant(a), Value::Variant(b)) => {
+                (self.compare_variant)(a, b, self.work)?.into()
+            }
             (Value::Sequence(a), Value::Sequence(b)) => {
                 if a.len() != b.len() {
                     return Ok(False);
@@ -891,7 +1242,7 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, E, A> {
         map: &MapValue<'_>,
         index: &MatchIndex<A>,
     ) -> Result<KeyLookup, ValueFailure<E>> {
-        let hash = hash(key, self.work)?;
+        let hash = hash(key, None, self.work)?;
         let mut slot = index.slot(hash);
         while let Some(candidate) = index.slots[slot] {
             (self.work)(1).map_err(ValueFailure::Caller)?;
@@ -1009,7 +1360,7 @@ impl<A: Allocator + Clone> MatchIndex<A> {
             if relation == KeyRelation::Equal && index.determinate {
                 index.determinate = determinate(key, work)?;
             }
-            let hash = hash(key, work)?;
+            let hash = hash(key, None, work)?;
             let mut slot = index.slot(hash);
             while index.slots[slot].is_some() {
                 work(1).map_err(ValueFailure::Caller)?;

@@ -334,14 +334,14 @@ fn byte_factories_build_each_exact_offset_or_view_carrier_without_domain_downgra
     let cv = ConstantValue::from_binary(
         field(&json),
         json.clone(),
-        b"\x01\x20",
+        b"\x02\x20",
         policy(),
         CompilePhase::Validate,
         &Control::default(),
     )
     .unwrap();
     assert_eq!(cv.value_type(), &json);
-    assert_eq!(cv.try_binary().unwrap(), Some(b"\x01\x20".as_slice()));
+    assert_eq!(cv.try_binary().unwrap(), Some(b"\x02\x20".as_slice()));
     let variant = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         false,

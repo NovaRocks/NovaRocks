@@ -327,7 +327,7 @@ impl TableWriterOperatorFactory {
         let fragment_encoder = Arc::clone(&plan.fragment_encoder);
         let result_tracker = Arc::new(Mutex::new(None));
         let result_tracker_for_actor = Arc::clone(&result_tracker);
-        let writer = AsyncWriterOwner::new(
+        let writer = AsyncWriterOwner::new_dormant(
             Arc::clone(&plan.execution),
             request,
             AsyncWriterQueueConfig::default(),
@@ -663,12 +663,24 @@ impl OperatorLifecycle for TableWriterOperator {
         if let Some(partial) = self.partial_aggregate.as_mut() {
             partial.activate(state)?;
         }
+        if state.query_delivery_account().is_some() {
+            // The finish actor settles actual encoded backing in the original
+            // Work before the Provider releases deletion authority.
+            self.result_tracker
+                .lock()
+                .expect("table writer result tracker lock")
+                .take();
+        }
         let result = state
             .sink_io_executor()
             .map_err(crate::runtime::task::ExecutionFailure::from)
             .and_then(|executor| {
-                self.writer
-                    .bind(executor, state.error_state(), state.memory_observation())
+                self.writer.bind_with_delivery(
+                    executor,
+                    state.error_state(),
+                    state.memory_observation(),
+                    state.query_delivery_account(),
+                )
             });
         if result.is_err() {
             self.state = TableWriterState::Failed;
@@ -2674,7 +2686,7 @@ pub(crate) mod tests {
             DataType::Int32 => Arc::new(Int32Array::from(vec![1])),
             DataType::Int64 => Arc::new(Int64Array::from(vec![1])),
             DataType::LargeBinary => Arc::new(arrow::array::LargeBinaryArray::from(vec![
-                b"\x01\x80\x01\x00".as_slice(),
+                b"\x02\x80\x01\x00".as_slice(),
             ])),
             _ => panic!(
                 "the writer lifecycle fixture declares only its original scalar source types"

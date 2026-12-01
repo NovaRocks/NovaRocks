@@ -42,7 +42,7 @@ use novarocks_control_runtime_core::{
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
 use novarocks_execution_contract::{
     ParticipationRef,
-    failure::{FailureClass, FailureFact, FailureProjection},
+    failure::{FailureClass, FailureFact, FailureProjection, SharedFailureCause},
 };
 use novarocks_memory::{Account, AccountKind, CapacityError, ExternalRef, MemoryAuthority};
 use std::collections::BTreeMap;
@@ -153,6 +153,8 @@ struct State {
     scan_after: Option<WorkId>,
     query_memory: Option<QueryMemoryRetirement>,
     query_observation: Option<novarocks_memory::lane::LaneShards>,
+    delivery_failure: Option<SharedFailureCause>,
+    delivery_failure_reported: bool,
 }
 struct Wake {
     runtime: ActorRuntime<WorkerActor>,
@@ -212,6 +214,8 @@ impl ParticipationWorkRegistry {
                 scan_after: None,
                 query_memory: None,
                 query_observation: None,
+                delivery_failure: None,
+                delivery_failure_reported: false,
             }),
         })))
     }
@@ -475,6 +479,30 @@ impl ParticipationWorkRegistry {
             .scan_requested = true;
         self.notify();
     }
+
+    fn report_delivery_failure(&self, failure: SharedFailureCause) {
+        let mut state = self
+            .0
+            .state
+            .lock()
+            .expect("Participation work registry lock");
+        if state.delivery_failure_reported {
+            return;
+        }
+        state.delivery_failure_reported = true;
+        state.delivery_failure = Some(failure);
+        drop(state);
+        self.notify();
+    }
+
+    pub(super) fn take_delivery_failure(&self) -> Option<SharedFailureCause> {
+        self.0
+            .state
+            .lock()
+            .expect("Participation work registry lock")
+            .delivery_failure
+            .take()
+    }
     fn notify(&self) {
         if let Some(wake) = &self.0.wake {
             wake.notice.notify();
@@ -527,7 +555,27 @@ impl ParticipationWorkRegistry {
             obligation
         };
         let outcome = match obligation.0.retire_after_owner_exit() {
-            Ok(receipt) => QueryMemoryRetirement::Settled { _receipt: receipt },
+            Ok(receipt) => {
+                if let (Some(limit_bytes), Some(committed_bytes), Some(peak_committed_bytes)) = (
+                    obligation.0.work_limit_bytes(),
+                    obligation.0.work_committed_bytes(),
+                    obligation.0.work_peak_committed_bytes(),
+                ) {
+                    let execution = self.0.participation.query_execution_id();
+                    tracing::debug!(
+                        target: "novarocks::query_work",
+                        query = %execution.query_id(),
+                        attempt = execution.attempt_id().get(),
+                        backend = %self.0.participation.backend_process_id(),
+                        account = obligation.0.id().get(),
+                        committed_bytes,
+                        peak_committed_bytes,
+                        limit_bytes,
+                        "{}", novarocks_failpoint::observation_marker::QUERY_WORK_RETIREMENT,
+                    );
+                }
+                QueryMemoryRetirement::Settled { _receipt: receipt }
+            }
             Err(error) => {
                 // Current attributed work and explicit external responsibility
                 // must be gone by the original execution-scope exit. Retain
@@ -592,6 +640,7 @@ impl InstanceWorkIssuer {
     pub fn open_query_memory_binding(
         &self,
         authority: &Arc<MemoryAuthority>,
+        effective_limit: Option<std::num::NonZeroU64>,
     ) -> Result<novarocks_execution::runtime::query_memory::QueryMemoryBinding, CapacityError> {
         let original = &self.registry.0;
         let mut state = original
@@ -605,10 +654,11 @@ impl InstanceWorkIssuer {
         }
         let execution = original.participation.query_execution_id();
         let query = execution.query_id();
-        let account = authority.create_account(
-            AccountKind::Work,
-            ExternalRef::new(query.high() as u64, query.low() as u64),
-        )?;
+        let external = ExternalRef::new(query.high() as u64, query.low() as u64);
+        let account = match effective_limit {
+            Some(cap) => authority.create_governed_work(external, cap)?,
+            None => authority.create_account(AccountKind::Work, external)?,
+        };
         state.query_memory = Some(QueryMemoryRetirement::Pending(
             QueryMemoryRetirementObligation(account.clone()),
         ));
@@ -616,9 +666,34 @@ impl InstanceWorkIssuer {
             execution, account,
         )
         .bind(execution, authority.clone())
-        .expect("the original account was opened by this authority");
+        .map_err(|error| match error {
+            novarocks_execution::runtime::query_memory::QueryMemoryBindingError::Authority(
+                cause,
+            ) => cause,
+            _ => CapacityError::Invalid {
+                detail: "original query memory binding does not match its owner",
+            },
+        })?;
         state.query_observation = Some(binding.observation().clone());
         Ok(binding)
+    }
+
+    /// Derives the governed accounting authority from this exact registered
+    /// Instance. A retired or observation-only Work supplies no authority.
+    pub fn memory_delivery(&self) -> Option<InstanceMemoryDelivery> {
+        let state = self
+            .registry
+            .0
+            .state
+            .lock()
+            .expect("Participation work registry lock");
+        let QueryMemoryRetirement::Pending(QueryMemoryRetirementObligation(account)) =
+            state.query_memory.as_ref()?
+        else {
+            return None;
+        };
+        account.work_limit_bytes()?;
+        Some(InstanceMemoryDelivery(account.clone()))
     }
 
     pub fn runtime_filter_sender(&self) -> Result<RuntimeFilterSenderWork, ParticipationWorkError> {
@@ -629,22 +704,50 @@ impl InstanceWorkIssuer {
             work: Some(work),
             panic,
             observation: self.registry.query_memory_observation(),
+            memory_delivery: self.memory_delivery(),
             wake: ParticipationWorkWake {
                 registry: self.registry.clone(),
             },
         })
     }
 }
+/// Checked ordinary-production authority borrowed from the original
+/// Instance. Uninstalled production remains subject to the Work stop gate.
+#[derive(Clone)]
+pub struct InstanceMemoryDelivery(Account);
+
+impl InstanceMemoryDelivery {
+    pub fn account(&self) -> &Account {
+        &self.0
+    }
+}
+
 /// An original RF sender obligation and its supervising owner's panic/wake ports.
 pub struct RuntimeFilterSenderWork {
     work: Option<ExitObligation>,
     panic: PanicSink,
     wake: ParticipationWorkWake,
     observation: Option<novarocks_memory::LaneShards>,
+    memory_delivery: Option<InstanceMemoryDelivery>,
 }
 impl RuntimeFilterSenderWork {
+    pub fn memory_delivery(&self) -> Option<&InstanceMemoryDelivery> {
+        self.memory_delivery.as_ref()
+    }
+
     pub fn observation(&self) -> Option<&novarocks_memory::LaneShards> {
         self.observation.as_ref()
+    }
+
+    /// Submit the first typed refusal to the Participation that issued this
+    /// sender. The receipt does not grant retirement or actual-exit authority.
+    pub fn delivery_failure_reporter(&self) -> Arc<dyn Fn(SharedFailureCause) + Send + Sync> {
+        let owner = Arc::downgrade(&self.wake.registry.0);
+        Arc::new(move |failure| {
+            if let Some(owner) = owner.upgrade() {
+                ParticipationWorkRegistry(owner).report_delivery_failure(failure);
+            }
+        })
     }
 
     pub fn into_parts(mut self) -> (ExitObligation, PanicSink, ParticipationWorkWake) {

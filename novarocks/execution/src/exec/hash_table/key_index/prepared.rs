@@ -53,13 +53,14 @@ pub(crate) enum NullPolicy {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum KeyEquality {
     SqlGrouping(NullPolicy),
+    Variant(NullPolicy),
     IeeeFloat,
     ResultContent,
 }
 impl KeyEquality {
     fn null_policy(self) -> NullPolicy {
         match self {
-            Self::SqlGrouping(nulls) => nulls,
+            Self::SqlGrouping(nulls) | Self::Variant(nulls) => nulls,
             Self::IeeeFloat => NullPolicy::Unmatchable,
             Self::ResultContent => NullPolicy::Equal,
         }
@@ -91,12 +92,14 @@ enum ComplexKeyMode {
     Temporal,
     Zoned,
     UnorderedMap,
+    Variant,
 }
 
 impl ComplexKeyMode {
     fn from_declaration(
         declaration: &novarocks_type_contract::ValueTypeRef,
         unordered_maps: bool,
+        variant_keys: bool,
         checkpoint: &dyn Fn() -> ExecutionResult<()>,
     ) -> ExecutionResult<Self> {
         use novarocks_type_contract::{
@@ -107,6 +110,18 @@ impl ComplexKeyMode {
         visit_value_type_observed(declaration, |event| {
             checkpoint()?;
             if let ValueSemanticVisit::Node(value) = event {
+                if mode == Self::Variant {
+                    return Ok(());
+                }
+                if variant_keys
+                    && matches!(
+                        value.kind(),
+                        ValueKind::Nominal(novarocks_type_contract::ValueLogicalType::Variant)
+                    )
+                {
+                    mode = Self::Variant;
+                    return Ok(());
+                }
                 if unordered_maps && matches!(value.kind(), ValueKind::Map { .. }) {
                     mode = Self::UnorderedMap;
                 }
@@ -132,6 +147,7 @@ struct SpecData {
     nulls: Vec<NullPolicy>,
     equalities: Vec<KeyEquality>,
     complex_modes: Vec<ComplexKeyMode>,
+    independent_variant_groups: bool,
     #[cfg_attr(
         not(test),
         expect(
@@ -225,13 +241,19 @@ impl KeySpec {
             }
             copied_nulls.push(policy.null_policy());
             equalities.push(policy);
-            complex_modes.push(ComplexKeyMode::from_declaration(
+            let mode = ComplexKeyMode::from_declaration(
                 ty.value_type(),
                 unordered_maps,
+                unordered_maps || matches!(policy, KeyEquality::Variant(_)),
                 checkpoint,
-            )?);
-            canonical |=
-                !is_fixed(ty.data_type()) && ByteLayout::from_data_type(ty.data_type()).is_none();
+            )?;
+            if matches!(policy, KeyEquality::Variant(_)) && mode != ComplexKeyMode::Variant {
+                return Err(invariant(ValueViolation::Carrier));
+            }
+            complex_modes.push(mode);
+            canonical |= mode == ComplexKeyMode::Variant
+                || !is_fixed(ty.data_type())
+                    && ByteLayout::from_data_type(ty.data_type()).is_none();
         }
         let strategy = if canonical {
             KeyStrategy::Canonical
@@ -249,11 +271,20 @@ impl KeySpec {
                 nulls: copied_nulls,
                 equalities,
                 complex_modes,
+                independent_variant_groups: unordered_maps,
                 strategy,
                 _storage: owner.storage_lifetime(),
             },
         )?))
     }
+    pub(super) fn uses_variant(&self, column: usize) -> bool {
+        self.0.complex_modes.get(column) == Some(&ComplexKeyMode::Variant)
+    }
+
+    pub(super) fn independent_variant_groups(&self) -> bool {
+        self.0.independent_variant_groups
+    }
+
     pub(crate) fn equalities(&self) -> &[KeyEquality] {
         &self.0.equalities
     }
@@ -854,6 +885,11 @@ impl<'a> PreparedKeyBatch<'a> {
         checkpoint: &dyn Fn() -> ExecutionResult<()>,
     ) -> ExecutionResult<crate::exec::hash_table::allocation::AggregateVec<u8>> {
         let mode = self.complex_mode(column)?;
+        if mode == ComplexKeyMode::Variant {
+            return super::variant::encode_component::<CONTENT, REPRESENTATIVE>(
+                self, column, row, checkpoint,
+            );
+        }
         if mode == ComplexKeyMode::UnorderedMap {
             use crate::exec::hash_table::key_builder::{
                 append_map_identity_nullable, append_temporal_nullable_tracked_observed,
@@ -869,10 +905,10 @@ impl<'a> PreparedKeyBatch<'a> {
                 crate::exec::hash_table::allocation::AggregateVec::new_in(self.allocator.clone());
             let dual = REPRESENTATIVE && !array.is_null(physical);
             if dual {
-                out.try_reserve_exact(5).map_err(|source| {
-                    self.allocator
-                        .allocation_error("reserve MAP representative frame", source)
-                })?;
+                self.allocator
+                    .reserve_operation("reserve MAP representative frame", || {
+                        out.try_reserve_exact(5)
+                    })?;
                 out.extend_from_slice(&[2, 0, 0, 0, 0]);
             }
             append_map_identity_nullable(array, physical, declaration, &mut out, checkpoint)?;
@@ -903,10 +939,10 @@ impl<'a> PreparedKeyBatch<'a> {
             {
                 // Retain both the comparison bytes and the actually admitted
                 // value in the original byte page and its existing budget.
-                out.try_reserve_exact(5).map_err(|error| {
-                    self.allocator
-                        .allocation_error("reserve temporal representative frame", error)
-                })?;
+                self.allocator
+                    .reserve_operation("reserve temporal representative frame", || {
+                        out.try_reserve_exact(5)
+                    })?;
                 out.extend_from_slice(&[2, 0, 0, 0, 0]);
                 append_temporal_nullable_tracked_observed::<false, false>(
                     array,
@@ -971,7 +1007,9 @@ impl<'a> PreparedKeyBatch<'a> {
         use crate::exec::hash_table::key_builder::{
             canonical_nullable_equals_with_policy_observed, identity_bytes_equal,
         };
-        if self.complex_mode(column)? == ComplexKeyMode::UnorderedMap {
+        if self.spec.uses_variant(column)
+            || self.complex_mode(column)? == ComplexKeyMode::UnorderedMap
+        {
             let actual = self.encode_component_row::<CONTENT, false>(column, row, checkpoint)?;
             return identity_bytes_equal(&actual, expected, checkpoint);
         }
@@ -999,6 +1037,9 @@ impl<'a> PreparedKeyBatch<'a> {
         self.input.len()
     }
     pub(crate) fn bytes(&self, column: usize) -> ExecutionResult<Option<PreparedBytes<'_>>> {
+        if self.spec.uses_variant(column) {
+            return Ok(None);
+        }
         self.preparation.bytes(column)
     }
 

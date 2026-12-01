@@ -42,6 +42,79 @@ impl ScalarStateAllocator for TestAllocator {
 }
 
 #[test]
+fn count_distinct_retains_the_actual_hash_reserve_refusal_and_capacity() {
+    use crate::aggregate_host_allocator::HostAggregateAllocator;
+    use crate::{AggregateStateAllocator, KernelCapacityRefusal, KernelFailure};
+    use novarocks_failure_contract::{FailureProjection, FailureReason, domain};
+    use std::num::NonZeroU16;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Host {
+        refuse: AtomicBool,
+    }
+    impl AggregateStateAllocator for Host {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
+            if self.refuse.load(Ordering::Acquire) {
+                let request = layout.size() as u64;
+                return Err(KernelFailure::Capacity(KernelCapacityRefusal::new(
+                    FailureReason::new(domain::MEMORY, NonZeroU16::new(1).unwrap()),
+                    request,
+                    request - 1,
+                    request,
+                )));
+            }
+            Ok(Global.allocate(layout).unwrap().cast())
+        }
+        unsafe fn release(&self, block: NonNull<u8>, layout: Layout) {
+            // SAFETY: this host delegates every actual original layout to Global.
+            unsafe { Global.deallocate(block, layout) };
+        }
+    }
+
+    let host = Arc::new(Host {
+        refuse: AtomicBool::new(false),
+    });
+    let allocator = HostAggregateAllocator::try_new(host.clone()).unwrap();
+    let mut state = CountDistinctState::new(allocator.clone());
+    state.insert(vec![0]).unwrap();
+    let capacity = state.values.capacity();
+    assert!(capacity < 255);
+    for key in 1..capacity {
+        state.insert(vec![key as u8]).unwrap();
+    }
+    let contents = |current: &CountDistinctState<HostAggregateAllocator>| {
+        let mut values: Vec<_> = current.iter().map(|key| key[0]).collect();
+        values.sort_unstable();
+        values
+    };
+    let original = contents(&state);
+    let before = state.table_bytes();
+    host.refuse.store(true, Ordering::Release);
+    let failure = state.insert(vec![255]).unwrap_err();
+    assert_eq!(
+        failure.failure_fact().reason().domain(),
+        domain::MEMORY.get()
+    );
+    assert!(
+        failure
+            .failure_fact()
+            .resource()
+            .unwrap()
+            .requested
+            .unwrap()
+            > before as u64
+    );
+    assert_eq!(contents(&state), original);
+    assert_eq!(state.values.capacity(), capacity);
+    assert_eq!(state.table_bytes(), before);
+    assert_eq!(allocator.recorded_failure(), None);
+    host.refuse.store(false, Ordering::Release);
+    state.insert(vec![255]).unwrap();
+    assert_eq!(state.len(), capacity + 1);
+}
+
+#[test]
 fn count_distinct_core_high_cardinality_observation_work_stays_linear() {
     use crate::kernel_input::EvaluationCheckpoints;
     use crate::{KernelEvaluationControl, KernelFailure};
@@ -261,4 +334,75 @@ fn count_distinct_core_variadic_tuple_is_the_original_packed_struct_key() {
         .unwrap();
         assert_eq!(legacy.as_deref(), tuple.as_ref().map(|key| key.as_slice()));
     }
+}
+
+#[test]
+fn variant_distinct_merges_sets_and_independent_occurrences_with_exact_framing() {
+    let mut work = ScalarWork::new(None);
+    let mut first = VariantDistinctState::new(TestAllocator);
+    for key in [b"embedded null".as_slice(), b"one"] {
+        first
+            .insert_owned(
+                scalar::scalar_bytes(TestAllocator, key, &mut work).unwrap(),
+                &mut work,
+            )
+            .unwrap();
+    }
+    first.add_independent(2).unwrap();
+    let first_state = first.serialize(Vec::new(), &mut work).unwrap();
+    assert_eq!(first.count().unwrap(), 4);
+
+    let mut second = VariantDistinctState::new(TestAllocator);
+    second
+        .insert_owned(
+            scalar::scalar_bytes(TestAllocator, b"one", &mut work).unwrap(),
+            &mut work,
+        )
+        .unwrap();
+    second.add_independent(1).unwrap();
+    let second_state = second.serialize(Vec::new(), &mut work).unwrap();
+
+    let mut merged = VariantDistinctState::new(TestAllocator);
+    merged.merge(&first_state, &mut work).unwrap();
+    merged.merge(&second_state, &mut work).unwrap();
+    assert_eq!(merged.count().unwrap(), 5);
+
+    let old = CountDistinctState::<TestAllocator>::new(TestAllocator);
+    let old_state = serialize_set(&old, Vec::new(), &mut work).unwrap();
+    assert!(merged.merge(&old_state, &mut work).is_err());
+    assert!(deserialize_set(&first_state, Vec::<Vec<u8>>::new(), &mut work).is_err());
+    let mut trailing = first_state;
+    trailing.push(0);
+    assert!(merged.merge(&trailing, &mut work).is_err());
+}
+
+#[test]
+fn variant_distinct_checked_cardinality_includes_the_matchable_set() {
+    use novarocks_failure_contract::FailureProjection;
+
+    let mut work = ScalarWork::new(None);
+    let mut state = VariantDistinctState::new(TestAllocator);
+    state
+        .insert_owned(
+            scalar::scalar_bytes(TestAllocator, b"one", &mut work).unwrap(),
+            &mut work,
+        )
+        .unwrap();
+    state.add_independent(i64::MAX - 1).unwrap();
+    let cause = state.add_independent(1).unwrap_err();
+    assert_eq!(
+        cause.failure_fact(),
+        crate::DataFailureReason::NumericOutOfRange.failure_fact()
+    );
+    assert_eq!(state.count().unwrap(), i64::MAX);
+    let mut second = VariantDistinctState::new(TestAllocator);
+    second.add_independent(1).unwrap();
+    let second_state = second.serialize(Vec::new(), &mut work).unwrap();
+    assert_eq!(
+        state
+            .merge(&second_state, &mut work)
+            .unwrap_err()
+            .failure_fact(),
+        cause.failure_fact()
+    );
 }

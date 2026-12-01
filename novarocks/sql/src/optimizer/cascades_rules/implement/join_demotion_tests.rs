@@ -94,7 +94,6 @@ fn mk_typed_scan_group(memo: &mut Memo, columns: &[(&str, DataType)]) -> usize {
             columns: output_columns.clone(),
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }),
         children: vec![],

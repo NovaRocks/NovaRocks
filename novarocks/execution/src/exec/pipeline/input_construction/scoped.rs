@@ -42,6 +42,9 @@ pub struct InputConstructionProfile {
 /// mint a capacity grant nor publish allocator facts. Release balances the
 /// successful requests after the actual constructed storage loses its hold.
 pub trait InputConstructionRequestHost: Send + Sync {
+    fn tracks_legacy_requests(&self) -> bool {
+        true
+    }
     fn request(&self, layout: Layout) -> Result<(), ConstructionFailure>;
     fn observe_opaque_bound(&self, bytes_upper: usize) -> Result<(), ConstructionFailure>;
     fn release_requested_bytes(&self, bytes: usize);
@@ -303,7 +306,11 @@ struct Scope {
 }
 impl InputConstructionOwner for Scope {
     fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
-        ValueTypeStorageLifetime::held(self.guard.clone())
+        if self.guard.host.tracks_legacy_requests() {
+            ValueTypeStorageLifetime::held(self.guard.clone())
+        } else {
+            ValueTypeStorageLifetime::pure()
+        }
     }
     fn request(&self, layout: Layout) -> Result<(), ConstructionFailure> {
         self.control.checkpoint(0)?;

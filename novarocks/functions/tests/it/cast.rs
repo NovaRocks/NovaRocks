@@ -29,6 +29,7 @@ mod float_decimal128;
 
 mod decimal_largeint;
 mod float_bool_largeint;
+mod variant;
 
 use std::{sync::Arc, time::Duration};
 

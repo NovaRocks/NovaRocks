@@ -59,6 +59,7 @@ pub(super) struct PendingHostJobs {
     pub(super) route_sweep_complete: bool,
     pub(super) route_after: Option<novarocks_control_runtime_core::identity::InputId>,
     pub(super) route_until: Option<novarocks_control_runtime_core::identity::InputId>,
+    delivery_failure: Option<novarocks_execution_contract::failure::SharedFailureCause>,
 }
 
 #[derive(Debug)]
@@ -325,6 +326,35 @@ impl ParticipationHostRecord {
             progress.returned = returns.observed;
         } else {
             progress.returned = jobs.poll_returns()?;
+        }
+        if failed.is_none()
+            && let Some(registry) = &self.resources.work_registry
+        {
+            let pending = &mut self.resources.pending_host_jobs.delivery_failure;
+            if pending.is_none() {
+                *pending = registry.take_delivery_failure();
+            }
+            if let Some(cause) = pending.as_ref() {
+                let mut submitted = false;
+                for original in self.tasks.values() {
+                    let (super::TaskHostOwner::Ready(task)
+                    | super::TaskHostOwner::Initializing(task)) = original
+                    else {
+                        continue;
+                    };
+                    let port = task.port();
+                    if !port.current().is_terminal() {
+                        port.submit(novarocks_execution_contract::TaskConclusionProposal::Failed {
+                            cause: novarocks_execution::runtime::task::ExecutionFailure::from_domain(cause.clone()),
+                            phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                        });
+                        submitted = true;
+                    }
+                }
+                if submitted {
+                    *pending = None;
+                }
+            }
         }
         if let Some(registry) = &self.resources.work_registry
             && let Err(error) = registry.retire_ready(budget)

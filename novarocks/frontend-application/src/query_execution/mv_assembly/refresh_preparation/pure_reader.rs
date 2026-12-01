@@ -448,6 +448,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
         current_database,
         visible_query,
         ports.function_catalog().as_ref(),
+        ports.sealed_functions().clone(),
         ports.constant_policy(),
         crate::query_execution::planning::sql_compile_control_from_connector_request(
             connector_context,
@@ -596,6 +597,7 @@ async fn prepare_managed_repartition_transition(
         current_database,
         &query,
         source.function_catalog().as_ref(),
+        source.sealed_functions().clone(),
         source.constant_policy(),
         completion_control.clone(),
     )?;

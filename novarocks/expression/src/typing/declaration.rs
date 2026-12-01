@@ -316,6 +316,7 @@ fn resolve_leaf(
         }
         "varbinary" => (ValueKind::Binary, Binary),
         "json" => (ValueKind::Nominal(ValueLogicalType::Json), LargeBinary),
+        "variant" => (ValueKind::Nominal(ValueLogicalType::Variant), LargeBinary),
         "uuid" => (
             ValueKind::Nominal(ValueLogicalType::Uuid),
             FixedSizeBinary(16),
@@ -383,8 +384,7 @@ fn resolve_leaf(
             }
             return Ok(scalar(Decimal128(precision as u8, scale as i8)));
         }
-        "number" | "variant" | "ipaddress" | "hyperloglog" | "p4hyperloglog" | "qdigest"
-        | "tdigest" => {
+        "number" | "ipaddress" | "hyperloglog" | "p4hyperloglog" | "qdigest" | "tdigest" => {
             return Err(unsupported(
                 span,
                 format!("SQL type {name} is not supported"),

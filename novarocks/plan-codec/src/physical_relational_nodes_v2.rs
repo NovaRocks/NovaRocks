@@ -328,6 +328,12 @@ fn encode_join_keys(
                 novarocks_type_contract::JoinKeyMatch::IeeeFloat => {
                     wire::JoinKeyMatch::IeeeFloat as i32
                 }
+                novarocks_type_contract::JoinKeyMatch::VariantV1 => {
+                    wire::JoinKeyMatch::VariantV1 as i32
+                }
+                novarocks_type_contract::JoinKeyMatch::JsonCanonical => {
+                    wire::JoinKeyMatch::JsonCanonical as i32
+                }
             },
         });
         w.step()?;
@@ -343,11 +349,18 @@ fn decode_join_keys(
     for key in keys {
         let match_relation = match wire::JoinKeyMatch::try_from(key.match_relation) {
             Ok(wire::JoinKeyMatch::Grouping) => novarocks_type_contract::JoinKeyMatch::Grouping,
+            Ok(wire::JoinKeyMatch::VariantV1) => novarocks_type_contract::JoinKeyMatch::VariantV1,
             Ok(wire::JoinKeyMatch::IeeeFloat) if !key.null_safe => {
                 novarocks_type_contract::JoinKeyMatch::IeeeFloat
             }
             Ok(wire::JoinKeyMatch::IeeeFloat) => {
                 return Err(invalid("IEEE hash equality cannot be null-safe"));
+            }
+            Ok(wire::JoinKeyMatch::JsonCanonical) if !key.null_safe => {
+                novarocks_type_contract::JoinKeyMatch::JsonCanonical
+            }
+            Ok(wire::JoinKeyMatch::JsonCanonical) => {
+                return Err(invalid("JSON canonical join equality cannot be null-safe"));
             }
             _ => return Err(invalid("missing or unknown hash join key match relation")),
         };
@@ -1430,9 +1443,9 @@ fn emit_decode(
                 Some(wire::hash_join_node::Condition::NullAwareEqual(v)) => {
                     let value_equal_keys = decode_join_keys(&v.value_equal_keys, w)?;
                     for key in &value_equal_keys {
-                        if key.match_relation != novarocks_type_contract::JoinKeyMatch::Grouping {
+                        if !key.match_relation.supports_null_aware() {
                             return Err(invalid(
-                                "NULL-aware membership value keys require grouping equality",
+                                "NULL-aware membership value keys require a supported match relation",
                             ));
                         }
                         w.step()?;

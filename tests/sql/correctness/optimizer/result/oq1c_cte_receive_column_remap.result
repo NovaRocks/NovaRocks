@@ -5,7 +5,7 @@ k
 3
 
 -- query 5
--- legacy
+-- types	integer	integer
 k	payload
 2	200
 3	300
@@ -16,14 +16,14 @@ payload
 300
 
 -- query 7
--- legacy
+-- types	integer
 k
 1
 2
 3
 
 -- query 10
--- legacy
+-- types	varchar
 Explain String
 RUNTIME FILTER GRAPH
   runtime filter channel 1
@@ -31,10 +31,14 @@ RUNTIME FILTER GRAPH
     consumer binding 1, fragment = 3, node = 6, expr = (k), activation = NonBlockingLive(Batch)
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
+  STAGE PLACEMENT: singleton
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
 0:GATHER stats={rows=3}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
+  STAGE PLACEMENT: singleton
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
     EXCHANGE ID: 0
@@ -43,21 +47,25 @@ PLAN FRAGMENT 1
   2:GATHER stats={rows=3}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
+  STAGE PLACEMENT: scan-work
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
     EXCHANGE ID: 8
-    PARTITION: UNPARTITIONED
+    PARTITION: RANDOM
   STREAM DATA SINK
     EXCHANGE ID: 12
-    PARTITION: UNPARTITIONED
+    PARTITION: RANDOM
 3:PROJECT [k, v, payload] stats={rows=3}
-  4:SCAN db_sqlt_c0ebef7038b04fb9.oq1c_cte_src stats={rows=3}
-       TABLE: db_sqlt_c0ebef7038b04fb9.oq1c_cte_src
+  4:SCAN ${case_db}.oq1c_cte_src stats={rows=3}
+       TABLE: ${case_db}.oq1c_cte_src
        columns: k, v, payload
        min-max stats
 PLAN FRAGMENT 3
   OUTPUT EXPRS: *
-  PARTITION: UNPARTITIONED
+  STAGE PLACEMENT: follow-sources([2])
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: RANDOM
   STREAM DATA SINK
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
@@ -65,16 +73,18 @@ PLAN FRAGMENT 3
   6:HASH JOIN (BROADCAST, INNER, eq: [k = k]) bcast_verdict=feasible stats={rows=3}
     7:FILTER stats={rows=3}
       predicate: k IS NOT NULL
-      8:GATHER stats={rows=3}
+      8:RANDOM EXCHANGE stats={rows=3}
     9:BROADCAST EXCHANGE stats={rows=1}
 PLAN FRAGMENT 4
   OUTPUT EXPRS: *
-  PARTITION: UNPARTITIONED
+  STAGE PLACEMENT: follow-sources([2])
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: RANDOM
   STREAM DATA SINK
     EXCHANGE ID: 9
     PARTITION: BROADCAST
 10:FILTER stats={rows=1}
   predicate: k IS NOT NULL
   11:FILTER stats={rows=2}
-    predicate: CAST(v AS Int64) >= 20
-    12:GATHER stats={rows=3}
+    predicate: 20 <= v
+    12:RANDOM EXCHANGE stats={rows=3}

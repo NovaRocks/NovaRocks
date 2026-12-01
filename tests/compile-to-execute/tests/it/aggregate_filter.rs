@@ -27,7 +27,9 @@ use novarocks_physical_plan::{
     PhysicalPlan, ValueId, ValueOrigin,
 };
 use novarocks_sql_testkit::{installed_builtin_owner_catalogue, sql_source};
-use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
+use novarocks_test_compile_to_execute::programs::{
+    programs_with_catalogue, programs_with_checked_catalogue,
+};
 use novarocks_type_contract::EvaluationDemand;
 
 fn aggregates(
@@ -423,8 +425,8 @@ fn approx_distinct_fixed_accuracy_consumes_multiple_nonempty_filtered_partial_st
 fn assert_approx_distinct_multiple_filtered_partials(explicit_accuracy: bool) {
     use arrow::array::{Array, ArrayRef, BinaryArray, Float64Array, Int64Array};
     use novarocks_functions::{
-        AggregateStateColumn, EvaluatedArgument, KernelEvaluationControl, KernelFailure,
-        SelectedAggregateMergeInput, SelectedAggregateUpdateInput, Selection,
+        AggregateKernelPhase, AggregateStateColumn, EvaluatedArgument, KernelEvaluationControl,
+        KernelFailure, SelectedAggregateMergeInput, SelectedAggregateUpdateInput, Selection,
         UnaccountedAggregateStateAllocator,
     };
     use novarocks_local_program::{ProgramCallSite, ProgramStateTemplate};
@@ -446,7 +448,8 @@ fn assert_approx_distinct_multiple_filtered_partials(explicit_accuracy: bool) {
         DataType::Int64,
     );
     let plan = source.plan();
-    let programs = programs_with_catalogue(&source, &installed_builtin_owner_catalogue());
+    let functions = installed_builtin_owner_catalogue();
+    let programs = programs_with_checked_catalogue(&source, &functions);
     let mut nodes = aggregates(plan).collect::<Vec<_>>();
     nodes.sort_by_key(|(_, _, calls)| calls[0].binding.phase.produces_final_result());
     let [
@@ -475,6 +478,19 @@ fn assert_approx_distinct_multiple_filtered_partials(explicit_accuracy: bool) {
         "novarocks/approx_distinct/hll-xxhash64-parameterized-v2"
     );
     assert_eq!(final_state.state_format, partial_state.state_format);
+    let entry = functions
+        .installed_overload_observed(
+            &partial.binding.function.function_id,
+            partial.binding.function.kind,
+            &partial.binding.function.overload,
+            &novarocks_sql::compiler::SqlCompileControl::unbounded(),
+        )
+        .unwrap();
+    let (installed, _) = entry.checked_installation().unwrap();
+    assert_eq!(
+        installed.aggregate_state_format.as_ref().unwrap(),
+        &partial_state.state_format
+    );
     assert!(partial.filter_root.is_some());
     assert!(final_call.filter_root.is_none());
     let imported = input_value(consumer, merge, final_call.arguments[0]);
@@ -494,6 +510,18 @@ fn assert_approx_distinct_multiple_filtered_partials(explicit_accuracy: bool) {
     };
     let update = handle(&programs[&producer.id()], update);
     let merge = handle(&programs[&consumer.id()], merge);
+    assert_eq!(update.contract().phase(), AggregateKernelPhase::Partial);
+    assert_eq!(merge.contract().phase(), AggregateKernelPhase::Final);
+    for handle in [&update, &merge] {
+        assert_eq!(
+            handle.contract().state_format(),
+            &partial_state.state_format
+        );
+        assert_eq!(
+            handle.contract().call().selected().overload,
+            installed.implementation.overload
+        );
+    }
     let mut payloads = Vec::new();
     for values in [[1, -100, 2], [3, -200, 4]] {
         let mut states = AggregateStateColumn::try_new(
@@ -582,7 +610,8 @@ fn approx_distinct_explicit_precision_requires_the_original_fixed_value_for_both
             "SELECT approx_distinct(k, {expression}) FILTER (WHERE k > 0) FROM fixture.source"
         );
         let source = sql_source(&sql, DataType::Int64);
-        let programs = programs_with_catalogue(&source, &installed_builtin_owner_catalogue());
+        let programs =
+            programs_with_checked_catalogue(&source, &installed_builtin_owner_catalogue());
         let nodes = aggregates(source.plan()).collect::<Vec<_>>();
         if distributed {
             assert_eq!(nodes.len(), 2, "{sql}");
@@ -610,6 +639,10 @@ fn approx_distinct_explicit_precision_requires_the_original_fixed_value_for_both
             else {
                 panic!("expected prepared Single aggregate for {sql}");
             };
+            assert_eq!(
+                kernel.contract().phase(),
+                novarocks_functions::AggregateKernelPhase::Single
+            );
             assert!(kernel.local_stages().is_none(), "{sql}");
         }
     }

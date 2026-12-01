@@ -25,6 +25,14 @@ use std::{alloc::Layout, marker::PhantomData, rc::Rc};
 pub struct ExplicitOwner {
     lane: Option<Lane>,
 }
+impl Lane {
+    /// Bind explicit allocator facts to this original lane without opening
+    /// a writer or authorizing growth.
+    pub fn explicit_owner(&self) -> ExplicitOwner {
+        ExplicitOwner::new(self.clone())
+    }
+}
+
 struct ExplicitStep {
     previous: Option<RecordRef>,
     _thread: PhantomData<Rc<()>>,
@@ -77,6 +85,18 @@ impl ExplicitOwner {
             previous,
             _thread: PhantomData,
         }
+    }
+    /// Assigns the actual process queue backing to this owner, including when
+    /// the caller is running inside query delivery preparation.
+    pub fn reserve_deque<T>(&self, queue: &mut std::collections::VecDeque<T>, additional: usize) {
+        self.run_precredited(|| queue.reserve(additional));
+    }
+
+    /// Attributes already covered backing ahead of an enclosing ordinary
+    /// delivery group. The caller holds the exact original credit throughout.
+    pub(crate) fn run_precredited<T>(&self, step: impl FnOnce() -> T) -> T {
+        let _binding = self.bind();
+        step()
     }
     /// Calls an allocation operation through the wrapped global allocator using
     /// this exact requested layout. Ok must mean a real successful allocation;
@@ -145,6 +165,15 @@ impl ExplicitOwner {
         }
         result
     }
+}
+
+pub(crate) fn try_run_bound<T>(lane: &Lane, operation: impl FnOnce() -> T) -> Option<T> {
+    let previous = unsafe { binding::try_install_explicit(lane.reference()) }?;
+    let _step = ExplicitStep {
+        previous: Some(previous),
+        _thread: PhantomData,
+    };
+    Some(operation())
 }
 
 #[cfg(test)]

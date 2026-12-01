@@ -245,6 +245,8 @@ impl PureFunctionMetadataOwner for StringPadOwner {
 }
 
 impl FunctionEffectOwner for StringPadOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -282,6 +284,8 @@ impl FunctionEffectOwner for StringPadOwner {
 }
 
 impl PureScalarImplementation for StringPadOwner {
+    crate::register_checked_pure_preparation!(scalar, "string-pad-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

@@ -357,7 +357,7 @@ fn actual_reader_scalar_bits_interval_and_nonzero_ordinal_preserve_source_arc() 
 
 #[test]
 fn actual_reader_exact_empty_timezone_and_nominal_metadata_retain_source_author() {
-    let document = b"\x01\x80\x08\x01\x01x\x4a\x01\x00\x00\x00".as_slice();
+    let document = b"\x02\x80\x08\x01\x01x\x4a\x01\x00\x00\x00".as_slice();
     let cases: [(ArrayRef, FunctionValueType, HashMap<String, String>); 2] = [
         (
             Arc::new(TimestampNanosecondArray::from(vec![Some(-71), None]).with_timezone("")),

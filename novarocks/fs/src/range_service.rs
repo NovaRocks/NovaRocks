@@ -31,7 +31,8 @@ use std::task::{Context, Poll};
 
 use bytes::{Bytes, BytesMut};
 use novarocks_spi::connector::read_stack::{
-    ConnectorOperationTicket, ConnectorSourceOperations, ConnectorWorkObservation,
+    ConnectorOperationTicket, ConnectorSourceOperations, ConnectorWorkDelivery,
+    ConnectorWorkObservation,
 };
 use novarocks_spi::connector::{ConnectorError, ConnectorRangeScope};
 use tokio::runtime::Handle;
@@ -134,6 +135,19 @@ struct Admission {
     id: u64,
     cancellation: FileCancellation,
     ticket: ConnectorOperationTicket,
+}
+
+impl Admission {
+    fn prepare<T>(&self, step: impl FnOnce() -> FileResult<T>) -> FileResult<T> {
+        let result = self
+            .ticket
+            .work_observation()
+            .run(|| self.ticket.work_delivery().run(step));
+        if let Some(cause) = result.as_ref().err().and_then(FileError::delivery_cause) {
+            self.ticket.report_work_failure(cause.clone());
+        }
+        result
+    }
 }
 
 enum Queued<T> {
@@ -323,21 +337,18 @@ impl FileRangeBinding {
     fn admit(&self, cancellation: &FileCancellation) -> FileResult<Admission> {
         cancellation.check()?;
         let id = self.service.next_request_id()?;
-        let cancellation = cancellation.child();
-        let stop = {
+        let (ticket, cancellation) = self.operations.admit_with(|| {
+            let cancellation = cancellation.child();
+            let stop_cancellation = cancellation.clone();
             let service = Arc::downgrade(&self.service);
-            let cancellation = cancellation.clone();
-            Arc::new(move || {
-                cancellation.cancel();
+            let stop = Arc::new(move || {
+                stop_cancellation.cancel();
                 if let Some(service) = service.upgrade() {
                     service.stop_request(id);
                 }
-            })
-        };
-        let ticket = self
-            .operations
-            .admit(stop)
-            .map_err(|_| FileError::cancelled("range request source is closed"))?;
+            });
+            (stop, cancellation)
+        })?;
         Ok(Admission {
             id,
             cancellation,
@@ -656,8 +667,9 @@ impl RequestWork {
         }
     }
 
-    /// Publishes the result of work every unit of which completed.
-    fn publish(self) {
+    /// Prepares the final backing, then transfers it through the original
+    /// result channel. A source failure leaves physical exit to its own owner.
+    fn publish(self, delivery: &ConnectorWorkDelivery) -> Option<ConnectorError> {
         match self {
             Self::Read {
                 completed,
@@ -665,41 +677,56 @@ impl RequestWork {
                 result: Some(sender),
                 ..
             } => {
-                let mut segments = completed.into_iter();
-                let mut backing = segments
-                    .next()
-                    .expect("nonempty range")
-                    .expect("completed segment");
-                for segment in segments {
-                    backing.unsplit(segment.expect("completed segment"));
-                }
-                let result =
-                    if backing.len() == expected_length && backing.capacity() == expected_length {
-                        Ok(RangeOutput {
-                            bytes: backing.freeze(),
-                            retained_backing_capacity: expected_length,
-                        })
-                    } else {
-                        Err(FileError::new(
+                let result = delivery.run(|| {
+                    let mut segments = completed.into_iter();
+                    let mut backing = segments
+                        .next()
+                        .expect("nonempty range")
+                        .expect("completed segment");
+                    for segment in segments {
+                        backing.unsplit(segment.expect("completed segment"));
+                    }
+                    if backing.len() != expected_length || backing.capacity() != expected_length {
+                        return Err(FileError::new(
                             FileErrorKind::Internal,
                             "range target changed its reserved length or capacity",
-                        ))
-                    };
+                        ));
+                    }
+                    Ok(RangeOutput {
+                        bytes: backing.freeze(),
+                        retained_backing_capacity: expected_length,
+                    })
+                });
+                let failure = result
+                    .as_ref()
+                    .err()
+                    .and_then(FileError::delivery_cause)
+                    .cloned();
                 let _ = sender.send(result);
+                failure
             }
             Self::Stat {
                 size,
                 result: Some(sender),
                 ..
             } => {
-                let _ = sender.send(size.ok_or_else(|| {
-                    FileError::new(
-                        FileErrorKind::Internal,
-                        "stat request exited without a size",
-                    )
-                }));
+                let result = delivery.run(|| {
+                    size.ok_or_else(|| {
+                        FileError::new(
+                            FileErrorKind::Internal,
+                            "stat request exited without a size",
+                        )
+                    })
+                });
+                let failure = result
+                    .as_ref()
+                    .err()
+                    .and_then(FileError::delivery_cause)
+                    .cloned();
+                let _ = sender.send(result);
+                failure
             }
-            Self::Read { result: None, .. } | Self::Stat { result: None, .. } => {}
+            Self::Read { result: None, .. } | Self::Stat { result: None, .. } => None,
         }
     }
 }
@@ -736,6 +763,13 @@ struct RequestState {
 }
 
 impl RequestState {
+    fn work_delivery(&self) -> ConnectorWorkDelivery {
+        self.ticket
+            .as_ref()
+            .map(ConnectorOperationTicket::work_delivery)
+            .unwrap_or_default()
+    }
+
     fn work_observation(&self) -> ConnectorWorkObservation {
         self.ticket
             .as_ref()
@@ -763,6 +797,7 @@ struct Dispatch {
     cancellation: FileCancellation,
     unit: DispatchUnit,
     observation: ConnectorWorkObservation,
+    delivery: ConnectorWorkDelivery,
 }
 
 pub struct FileRangeService {
@@ -780,9 +815,13 @@ pub struct FileRangeService {
     observation: ConnectorWorkObservation,
 }
 
+type RangeIoBody = Pin<Box<dyn Future<Output = FileResult<UnitOutput>> + Send>>;
+
 struct ObservedFileIo {
     observation: ConnectorWorkObservation,
-    body: Option<FileIoFuture>,
+    delivery: ConnectorWorkDelivery,
+    body: Option<RangeIoBody>,
+    result: Option<oneshot::Sender<FileResult<UnitOutput>>>,
 }
 
 impl Future for ObservedFileIo {
@@ -791,7 +830,20 @@ impl Future for ObservedFileIo {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
         let body = this.body.as_mut().expect("live physical range job");
-        this.observation.run(|| body.as_mut().poll(cx))
+        let result = this.observation.run(|| {
+            this.delivery.run(|| match body.as_mut().poll(cx) {
+                Poll::Pending => Ok(Poll::Pending),
+                Poll::Ready(result) => result.map(Poll::Ready),
+            })
+        });
+        let result = match result {
+            Ok(Poll::Pending) => return Poll::Pending,
+            Ok(Poll::Ready(value)) => Ok(value),
+            Err(error) => Err(error),
+        };
+        let sender = this.result.take().expect("one original range job result");
+        let _ = sender.send(result);
+        Poll::Ready(())
     }
 }
 
@@ -1009,47 +1061,59 @@ impl FileRangeService {
                 return Ok(Queued::Deferred(admission));
             }
         }
-        let (pending, completed, partial_copy_bytes) = admission
-            .ticket
-            .work_observation()
-            .run(|| prepare_segments(offset, length, present))?;
-        let (result_sender, result) = oneshot::channel();
-        let (exit_sender, exit) = oneshot::channel();
+        let (
+            (pending, completed, partial_copy_bytes),
+            (result_sender, result),
+            (exit_sender, exit),
+        ) = admission.prepare(|| {
+            Ok((
+                prepare_segments(offset, length, present)?,
+                oneshot::channel(),
+                oneshot::channel(),
+            ))
+        })?;
         let Admission {
             id,
             cancellation,
             ticket,
         } = admission;
-        state.requests.insert(
-            id,
-            RequestState {
-                scope,
-                class,
-                paused: false,
-                file: file.clone(),
-                cancellation: cancellation.clone(),
-                work: RequestWork::Read {
-                    pending,
-                    completed,
-                    expected_length: length,
-                    result: Some(result_sender),
+        // The shared index and scheduling queues outlive this operation. The
+        // request's backing and result pair above were created in its Work.
+        let finish_now = self.observation.run(|| {
+            state.requests.insert(
+                id,
+                RequestState {
+                    scope,
+                    class,
+                    paused: false,
+                    file: file.clone(),
+                    cancellation: cancellation.clone(),
+                    work: RequestWork::Read {
+                        pending,
+                        completed,
+                        expected_length: length,
+                        result: Some(result_sender),
+                    },
+                    active: 0,
+                    failed: false,
+                    exit_error: None,
+                    cleanup_unresolved: false,
+                    exit: Some(exit_sender),
+                    ticket: Some(ticket),
+                    holds: Vec::new(),
                 },
-                active: 0,
-                failed: false,
-                exit_error: None,
-                cleanup_unresolved: false,
-                exit: Some(exit_sender),
-                ticket: Some(ticket),
-                holds: Vec::new(),
-            },
-        );
-        if !state.requests[&id].work.has_pending() {
+            );
+            let finish_now = !state.requests[&id].work.has_pending();
+            if !finish_now {
+                match class {
+                    FileRangeClass::Demand => state.demand.push_back(id),
+                    FileRangeClass::Prefetch => state.prefetch.push_back(id),
+                };
+            }
+            finish_now
+        });
+        if finish_now {
             self.finish_locked(&mut state, id);
-        } else {
-            match class {
-                FileRangeClass::Demand => state.demand.push_back(id),
-                FileRangeClass::Prefetch => state.prefetch.push_back(id),
-            };
         }
         drop(state);
         self.dispatch();
@@ -1083,36 +1147,38 @@ impl FileRangeService {
         if !self.make_demand_room_locked(&mut state) {
             return Ok(Queued::Deferred(admission));
         }
-        let (size_sender, size) = oneshot::channel();
-        let (exit_sender, exit) = oneshot::channel();
+        let ((size_sender, size), (exit_sender, exit)) =
+            admission.prepare(|| Ok((oneshot::channel(), oneshot::channel())))?;
         let Admission {
             id,
             cancellation,
             ticket,
         } = admission;
-        state.requests.insert(
-            id,
-            RequestState {
-                scope,
-                class: FileRangeClass::Demand,
-                paused: false,
-                file,
-                cancellation: cancellation.clone(),
-                work: RequestWork::Stat {
-                    pending: true,
-                    size: None,
-                    result: Some(size_sender),
+        self.observation.run(|| {
+            state.requests.insert(
+                id,
+                RequestState {
+                    scope,
+                    class: FileRangeClass::Demand,
+                    paused: false,
+                    file,
+                    cancellation: cancellation.clone(),
+                    work: RequestWork::Stat {
+                        pending: true,
+                        size: None,
+                        result: Some(size_sender),
+                    },
+                    active: 0,
+                    failed: false,
+                    exit_error: None,
+                    cleanup_unresolved: false,
+                    exit: Some(exit_sender),
+                    ticket: Some(ticket),
+                    holds: Vec::new(),
                 },
-                active: 0,
-                failed: false,
-                exit_error: None,
-                cleanup_unresolved: false,
-                exit: Some(exit_sender),
-                ticket: Some(ticket),
-                holds: Vec::new(),
-            },
-        );
-        state.demand.push_back(id);
+            );
+            state.demand.push_back(id);
+        });
         drop(state);
         self.dispatch();
         Ok(Queued::Started(FileStatRequest {
@@ -1245,6 +1311,9 @@ impl FileRangeService {
         };
         request.work_observation().run(|| {
             if !request.failed {
+                if let Some((ticket, cause)) = request.ticket.as_ref().zip(error.delivery_cause()) {
+                    ticket.report_work_failure(cause.clone());
+                }
                 request.cancellation.cancel();
                 request.failed = true;
                 request.work.fail(error);
@@ -1262,8 +1331,9 @@ impl FileRangeService {
             return;
         };
         let observation = request.work_observation();
+        let delivery = request.work_delivery();
         let ticket = request.ticket.take();
-        let (exit, error, cleanup_unresolved) = observation.run(|| {
+        let (exit, error, cleanup_unresolved, work_failure) = observation.run(|| {
             let RequestState {
                 work,
                 exit,
@@ -1274,13 +1344,16 @@ impl FileRangeService {
                 cancellation,
                 ..
             } = request;
-            work.publish();
+            let work_failure = work.publish(&delivery);
             drop((holds, file, cancellation));
-            (exit, exit_error, cleanup_unresolved)
+            (exit, exit_error, cleanup_unresolved, work_failure)
         });
         // The holders and their query scope exit before Worker can see the
         // original I/O-exit notification.
         if let Some(ticket) = ticket {
+            if let Some(cause) = work_failure {
+                ticket.report_work_failure(cause);
+            }
             ticket.end(match &error {
                 None => novarocks_spi::connector::read_stack::ConnectorOperationExit::Exited,
                 Some(error) if cleanup_unresolved => {
@@ -1317,10 +1390,18 @@ impl FileRangeService {
                     };
                     let request = state.requests.get_mut(&id).expect("queued range request");
                     let observation = request.work_observation();
-                    let (file, cancellation, unit) = observation.run(|| {
-                        let unit = request.work.next_unit();
-                        (request.file.clone(), request.cancellation.child(), unit)
+                    let delivery = request.work_delivery();
+                    let captures = observation.run(|| {
+                        delivery.run(|| Ok((request.file.clone(), request.cancellation.child())))
                     });
+                    let (file, cancellation) = match captures {
+                        Ok(captures) => captures,
+                        Err(error) => {
+                            self.fail_request_locked(&mut state, id, error);
+                            continue;
+                        }
+                    };
+                    let unit = request.work.next_unit();
                     let work = Dispatch {
                         id,
                         scope: request.scope,
@@ -1328,6 +1409,7 @@ impl FileRangeService {
                         cancellation,
                         unit,
                         observation,
+                        delivery,
                     };
                     let has_more = request.work.has_pending();
                     let class = request.class;
@@ -1445,19 +1527,20 @@ impl FileRangeService {
             cancellation,
             unit,
             observation,
+            delivery,
         } = work;
-        let (sender, receiver) = oneshot::channel();
-        let task = observation.run(|| -> FileIoFuture {
-            let body: FileIoFuture = match unit {
-                DispatchUnit::Segment(Segment {
-                    offset,
-                    mut bytes,
-                    index,
-                }) => {
-                    let len = bytes.len() as u64;
-                    Box::pin(async move {
-                        let result = file
-                            .read_into(
+        let prepared = observation.run(|| {
+            delivery.run(|| {
+                let (sender, receiver) = oneshot::channel();
+                let body: RangeIoBody = match unit {
+                    DispatchUnit::Segment(Segment {
+                        offset,
+                        mut bytes,
+                        index,
+                    }) => {
+                        let len = bytes.len() as u64;
+                        Box::pin(async move {
+                            file.read_into(
                                 FileReadRange::Bounded {
                                     offset,
                                     length: len,
@@ -1466,20 +1549,32 @@ impl FileRangeService {
                                 &cancellation,
                             )
                             .await
-                            .map(|()| UnitOutput::Segment { index, bytes });
-                        let _ = sender.send(result);
-                    })
-                }
-                DispatchUnit::Stat => Box::pin(async move {
-                    let result = file.stat(&cancellation).await.map(UnitOutput::Stat);
-                    let _ = sender.send(result);
-                }),
-            };
-            Box::pin(ObservedFileIo {
-                observation: observation.clone(),
-                body: Some(body),
+                            .map(|()| UnitOutput::Segment { index, bytes })
+                        })
+                    }
+                    DispatchUnit::Stat => {
+                        Box::pin(
+                            async move { file.stat(&cancellation).await.map(UnitOutput::Stat) },
+                        )
+                    }
+                };
+                let task: FileIoFuture = Box::pin(ObservedFileIo {
+                    observation: observation.clone(),
+                    delivery: delivery.clone(),
+                    body: Some(body),
+                    result: Some(sender),
+                });
+                Ok((task, receiver))
             })
         });
+        let (task, receiver) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.unit_result(id, Err(error), &observation);
+                self.settle_segment_exit(id, scope, SegmentExit::Drained(Ok(())));
+                return;
+            }
+        };
         let task = self.io_spawner.spawn(task);
         match task {
             Ok(mut task) => {
@@ -1503,7 +1598,7 @@ impl FileRangeService {
             }
             Err(error) => {
                 self.unit_result(id, Err(error), &observation);
-                self.segment_exit(id, scope, SegmentExit::Drained(Ok(())));
+                self.settle_segment_exit(id, scope, SegmentExit::Drained(Ok(())));
             }
         }
     }
@@ -1530,6 +1625,11 @@ impl FileRangeService {
     }
 
     fn segment_exit(self: &Arc<Self>, id: u64, scope: FileRangeScope, exit: SegmentExit) {
+        self.settle_segment_exit(id, scope, exit);
+        self.dispatch();
+    }
+
+    fn settle_segment_exit(&self, id: u64, scope: FileRangeScope, exit: SegmentExit) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -1573,7 +1673,6 @@ impl FileRangeService {
         }
         drop(state);
         self.changed.notify_waiters();
-        self.dispatch();
     }
 }
 
@@ -1826,6 +1925,100 @@ mod tests {
         );
         service.close_admission();
         service.drain().await.expect("service drain");
+    }
+
+    #[tokio::test]
+    async fn m03b_range_denial_before_admission_creates_no_io_or_exit_obligation() {
+        use novarocks_spi::connector::ConnectorErrorKind;
+        use novarocks_spi::connector::read_stack::ConnectorSourceFailureEvent;
+
+        let (_dir, file) = fixture();
+        let spawner = GateSpawner::new();
+        let one = NonZeroUsize::new(1).unwrap();
+        let service = FileRangeService::new(one, one, one, spawner.clone(), Handle::current());
+        let original =
+            ConnectorError::new(ConnectorErrorKind::ResourceExhausted, "range Work full");
+        let refusal = original.clone();
+        let operations =
+            ConnectorSourceOperations::for_test().with_work_delivery(move |_| Err(refusal.clone()));
+        let mut events = operations.claim_failure_receiver().unwrap();
+        let source = service.bind(scope(1, 1), operations.clone());
+        let error = source
+            .start(
+                FileRangeClass::Demand,
+                file,
+                range(0, 4),
+                FileCancellation::new(),
+            )
+            .err()
+            .expect("original Work refusal");
+        assert_eq!(ConnectorError::from(&error), original);
+        assert_eq!(operations.live_operations(), 0);
+        assert_eq!(spawner.started(), 0);
+        let event = std::future::poll_fn(|cx| events.poll_event(cx)).await;
+        assert!(
+            matches!(event, Some(ConnectorSourceFailureEvent::Required(cause)) if cause == original)
+        );
+        operations.seal();
+        assert!(operations.is_exited());
+    }
+
+    #[tokio::test]
+    async fn m03b_range_denial_on_physical_poll_reports_exact_error_and_drains() {
+        use novarocks_spi::connector::ConnectorErrorKind;
+        use novarocks_spi::connector::read_stack::ConnectorSourceFailureEvent;
+
+        let (_dir, file) = fixture();
+        let spawner = GateSpawner::new();
+        let one = NonZeroUsize::new(1).unwrap();
+        let service = FileRangeService::new(one, one, one, spawner.clone(), Handle::current());
+        let original = ConnectorError::new(
+            ConnectorErrorKind::ResourceExhausted,
+            "range poll Work full",
+        );
+        let refusal = original.clone();
+        let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gate = Arc::clone(&refused);
+        let operations = ConnectorSourceOperations::for_test().with_work_delivery(move |step| {
+            if gate.load(Ordering::Acquire) {
+                // Let the real producer run, then reject its retained outcome.
+                step();
+                Err(refusal.clone())
+            } else {
+                step();
+                Ok(())
+            }
+        });
+        let mut events = operations.claim_failure_receiver().unwrap();
+        let source = service.bind(scope(1, 1), operations.clone());
+        let mut request = source
+            .start(
+                FileRangeClass::Demand,
+                file,
+                range(0, 4),
+                FileCancellation::new(),
+            )
+            .expect("original slot and job");
+        assert_eq!(spawner.started(), 1);
+        assert_eq!(operations.live_operations(), 1);
+        refused.store(true, Ordering::Release);
+        spawner.release(1);
+        let error = request
+            .result_ready()
+            .await
+            .expect_err("no unaccepted bytes");
+        assert_eq!(ConnectorError::from(&error), original);
+        let event = std::future::poll_fn(|cx| events.poll_event(cx)).await;
+        assert!(
+            matches!(event, Some(ConnectorSourceFailureEvent::Required(cause)) if cause == original)
+        );
+        request
+            .drained()
+            .await
+            .expect("original physical exit succeeds");
+        operations.seal();
+        assert!(operations.is_exited());
+        service.drain().await.expect("physical slot released");
     }
 
     #[tokio::test]
@@ -2473,8 +2666,12 @@ mod tests {
         );
         let present = PreparedFileInput::new(&file, 4, BytesMut::from(&b"efgh"[..]))
             .expect("prepared middle span");
+        let operations = ConnectorSourceOperations::for_test().with_work_delivery(|step| {
+            step();
+            Ok(())
+        });
         let mut request = match service
-            .bind(scope(1, 1), ConnectorSourceOperations::for_test())
+            .bind(scope(1, 1), operations)
             .try_start_with_present(
                 FileRangeClass::Demand,
                 file,
@@ -2490,11 +2687,27 @@ mod tests {
         assert_eq!(request.partial_copy_bytes(), 4);
         assert_eq!(request.missing_bytes(), 8);
         assert_eq!(spawner.started(), 2);
+        let middle = {
+            let state = service.state.lock().expect("range state");
+            let RequestWork::Read { completed, .. } = &state.requests[&request.id].work else {
+                panic!("the range must retain its prepared middle segment");
+            };
+            completed[1]
+                .as_ref()
+                .expect("prepared middle segment")
+                .as_ptr()
+        };
         spawner.release(2);
+        let result = request.result_ready().await.expect("filled input");
+        assert_eq!(result, b"abcdefghijkl"[..]);
+        let alias = result.slice(4..8);
         assert_eq!(
-            request.result_ready().await.expect("filled input"),
-            b"abcdefghijkl"[..]
+            alias.as_ptr(),
+            middle,
+            "final publication reunites the original backing"
         );
+        drop(result);
+        assert_eq!(alias, b"efgh"[..]);
         request.drained().await.expect("actual exit");
         service.close_admission();
         service.drain().await.expect("service drain");

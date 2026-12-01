@@ -399,11 +399,11 @@ control plane 与 admission 各有自己的 availability 指标和采样边界�
 
 ## 内存分配归属与残留诊断
 
-每个 BE 的上述 management 端口导出进程本地内存读数；不要从一个 BE 推断全体 BE，FE 与 BE 的 registry 也不混合。Server 全局 allocator 已使用尺寸分段归属包装器，生产 query/R1 的资金接线尚未完成，当前 query=0 不能证明查询没有内存或已受硬限保护。
+每个 BE 的 management 端口导出本进程的内存读数。Server 全局 allocator 记录不同尺寸的请求。Work 裁决使用原资金和实际交付的承诺，query 和 residual 读数是独立的物理字节采样。普通小对象可能进入进程盲区。
 
 | 指标 | 口径与有界标签 |
 |---|---|
-| `novarocks_backend_process_counted_live_bytes{band}` | small/tagged 的存活请求字节；tagged 含 8 B token |
+| `novarocks_backend_process_counted_live_bytes{band}` | small/tagged 的存活请求字节。tagged 含 8 B token，普通混合扩容含 24 B 尾部。 |
 | `novarocks_backend_process_counted_operations_total{band,kind}` | alloc/dealloc/realloc/failure 事件，跨段是一次 realloc |
 | `novarocks_backend_process_counted_requested_bytes_total{band,flow}` | 请求字节流量；含完整块跨段迁移，不是只有 process delta |
 | `novarocks_backend_memory_attributed_bytes{band,class}` | tagged/r1_small × query/residual/service 的 signed 独立事实采样 |
@@ -413,6 +413,8 @@ control plane 与 admission 各有自己的 availability 指标和采样边界�
 | `novarocks_backend_memory_lane_records{class,production}` | 四类责任 × producing/sealed/stopped 的记录数 |
 | `novarocks_backend_memory_lane_record_capacity`, `_high_water`, `novarocks_backend_memory_lane_records_draining` | 固定记录容量、采样扫描前缀与待回收数 |
 | `novarocks_backend_memory_lane_record_segment_requested_bytes`, `novarocks_backend_memory_observation_metadata_bytes` | segment 请求 backing 与本 authority 观测控制估计；不等于 resident，不加入 S1 的资金 C |
+| `novarocks_backend_memory_delivery_records{state}`, `novarocks_backend_memory_delivery_pins` | 原普通交付记录的总容量、已用过的槽、当前被持有的槽、带 backing 的槽、退休后仍带 backing 的槽及独立采样的 pin 数。 |
+| `novarocks_backend_memory_delivery_metadata_requested_bytes` | 已请求的普通交付记录分段和静态索引字节。启动日志同时列出进程账本为记录池预留的容量。 |
 | `novarocks_backend_memory_batch_threshold_bytes`, `_pinned_slots`, `_slot_balance_estimate_bytes` | Q=1 MiB、独立采样 pins 与 Q×pins，排除在途项 |
 | `novarocks_backend_memory_attribution_faults_total{kind}` | 七类固定故障计数；观测不拒绝 SQL |
 | `novarocks_backend_memory_attribution_sample_unixtime_seconds`, `_sequence_sum` | 采样时间与独立序号的 wrapping sum；不是一致快照或结清收据 |
@@ -570,7 +572,9 @@ identity 的不同 descriptor announce 也会拒绝。二者完全一致才调�
 
 ### MEM-1-M07 配置迁移
 
-`[runtime.frontend_workload]` 中的 `control_bytes`、`per_scope_bytes` 已退役，旧键会报配置错误。FE 使用计数准入与原结果窗口；不再从进程内存上限派生通用 LRA result budget。进程 MemoryAuthority 的控制 floor 使用 `[runtime.memory].control_bytes`，默认保持 64 MiB，FE/BE 进程启动仍在 work account 之前安装该保护。需要调整控制 floor 的部署应把原控制值移到新位置；`per_scope_bytes` 无替代 FE 配置。BE retained 保护与 M03/M04 后续接线边界保持独立。
+`[runtime.frontend_workload]` 中的 `control_bytes`、`per_scope_bytes` 已退役，旧键会报配置错误。FE 使用计数准入与原结果窗口；不再从进程内存上限派生通用 LRA result budget。进程 MemoryAuthority 的控制 floor 使用 `[runtime.memory].control_bytes`，默认保持 64 MiB，FE/BE 进程启动仍在 work account 之前安装该保护。需要调整控制 floor 的部署应把原控制值移到新位置；`per_scope_bytes` 无替代 FE 配置。
+
+BE 的 `[runtime.memory].query_max_memory_per_node_bytes` 设置一个查询尝试在该节点的字节上限。显式值必须大于零且不超过该 BE 的配置治理容量。缺省值为配置治理容量的四分之一，按字节向下取整。例如，配置治理容量为 512 MiB 时，缺省查询上限为 128 MiB。会话 `query_mem_limit` 可以调低本次尝试在各 BE 的有效上限。节点在建立 Participation 时固定该尝试的上限，所有本地 Task 和独立生产工作共用这份账本。传输服务自己的编码缓冲仍由 `headroom_bytes` 覆盖。见 [ADR-0282](../../adr/ADR-0282-be-query-memory-is-decided-by-the-original-work.md)。
 
 ### 原结果保留预算与大快照
 

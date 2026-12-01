@@ -85,14 +85,30 @@ impl<A: GlobalAlloc> AttributingAllocator<A> {
             // owner or immortal unattributed record is held through publication.
             unsafe {
                 owner.write(p.add(layout.size()));
-                tls::add(owner, extended.size() as i64, 0, 1)
-            };
+                tls::add_tagged(owner, extended.size() as i64, 1);
+            }
         }
         p
     }
+
+    fn record_resize(
+        &self,
+        next: *mut u8,
+        old_tagged: bool,
+        new_tagged: bool,
+        old_size: usize,
+        new_size: usize,
+    ) {
+        if old_tagged == new_tagged {
+            self.counters
+                .band(new_tagged)
+                .record_reallocation(next, old_size, new_size);
+        } else {
+            self.counters.migrate(old_tagged, old_size, new_size);
+        }
+    }
 }
-// SAFETY: the wrapper reserves exactly eight tail bytes for tagged layouts,
-// retains the user's alignment/content, and translates every release/resize to
+// SAFETY: tagged layouts reserve one source footer. The allocator retains the user's alignment/content, and translates every release/resize to
 // the exact corresponding inner layout. Facts publish before pointer escape;
 // a genuine allocation or slot pin protects the last record update on release.
 unsafe impl<A: GlobalAlloc> GlobalAlloc for AttributingAllocator<A> {
@@ -113,21 +129,22 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for AttributingAllocator<A> {
             self.counters.record_deallocation(false);
             return;
         }
-        // A valid live tagged block implies this checked layout exists. Invalid
-        // caller layouts are outside GlobalAlloc's contract; still never unwind.
+        // SAFETY: the base is initialized for every live tagged allocation.
+        let tail = unsafe { p.add(layout.size()) };
+        let owner = unsafe { RecordRef::read(tail) };
         let Some(extended) = tagged_layout(layout) else {
             self.counters.tagged.record_failure();
             return;
         };
-        // SAFETY: genuine live allocation's initialized tail before release.
-        let owner = unsafe { RecordRef::read(p.add(layout.size())) };
-        let valid = global_store().resolve_hook(owner).is_some();
+        let valid = global_store()
+            .resolve_hook(owner.split_footer().0)
+            .is_some();
         // SAFETY: exactly the layout used to allocate this pointer.
         unsafe { self.inner.dealloc(p, extended) };
         if valid {
             // SAFETY: published count or source slot pin keeps the record alive
             // until this final decrement. No record is read after the decrement.
-            unsafe { tls::add(owner, -(extended.size() as i64), 0, -1) };
+            unsafe { tls::add_tagged(owner, -(extended.size() as i64), -1) };
         }
         self.counters.tagged.record_release(extended.size());
         self.counters.record_deallocation(true);
@@ -144,6 +161,13 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for AttributingAllocator<A> {
                 .record_reallocation(next, layout.size(), new_size);
             return next;
         }
+        let old_owner = if old_tagged {
+            // SAFETY: the contract guarantees the live original tagged layout.
+            let tail = unsafe { p.add(layout.size()) };
+            Some(unsafe { RecordRef::read(tail) })
+        } else {
+            None
+        };
         let new_layout = Layout::from_size_align(new_size, layout.align())
             .ok()
             .and_then(|l| {
@@ -166,14 +190,11 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for AttributingAllocator<A> {
             self.counters.band(new_tagged).record_failure();
             return ptr::null_mut();
         };
-        let owner = if old_tagged {
-            // SAFETY: read before inner realloc may invalidate the old pointer.
-            unsafe { RecordRef::read(p.add(layout.size())) }
-        } else {
-            Self::owner()
-        };
+        let owner = old_owner.unwrap_or_else(Self::owner);
         let valid = if old_tagged {
-            global_store().resolve_hook(owner).is_some()
+            global_store()
+                .resolve_hook(owner.split_footer().0)
+                .is_some()
         } else {
             true
         };
@@ -196,18 +217,15 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for AttributingAllocator<A> {
             };
             // SAFETY: original live allocation protects resize/removal; current
             // binding owner protects a newly established source. Static store.
-            unsafe { tls::add(owner, bytes, 0, count) };
+            unsafe { tls::add_tagged(owner, bytes, count) };
         }
-        if old_tagged == new_tagged {
-            self.counters.band(new_tagged).record_reallocation(
-                next,
-                old_layout.size(),
-                new_layout.size(),
-            );
-        } else {
-            self.counters
-                .migrate(old_tagged, old_layout.size(), new_layout.size());
-        }
+        self.record_resize(
+            next,
+            old_tagged,
+            new_tagged,
+            old_layout.size(),
+            new_layout.size(),
+        );
         next
     }
 }

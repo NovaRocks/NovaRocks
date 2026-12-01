@@ -119,23 +119,13 @@ impl Fixture {
                     .clone(),
             )
             .unwrap();
-        // This single-owner fixture has an independently specified installed
-        // record. It does not assert closure of the full builtin catalogue.
+        let unnest = FunctionId::try_new("builtin.table/unnest/v1").unwrap();
         let catalog = builder
-            .seal_pure([InstalledPureKernel {
-                function: FunctionId::try_new("builtin.table/unnest/v1").unwrap(),
-                kind: FunctionKind::Table,
-                implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new("builtin.table/unnest/array-variadic-v1")
-                        .unwrap(),
-                    implementation: PureImplementationId::try_new(
-                        "builtin.table/unnest/selected-v1",
-                    )
-                    .unwrap(),
-                    abi: PureKernelAbi::TableV1,
-                },
-                aggregate_state_format: None,
-            }])
+            .seal_checked_pure(
+                original
+                    .checked_pure_installations()
+                    .filter(|entry| entry.identity().function == unnest),
+            )
             .unwrap();
         let arguments: Vec<_> = types
             .iter()
@@ -294,6 +284,25 @@ fn installed_unnest_fresh_and_frozen_keep_exact_selection_full_fields_and_table_
     let source =
         FunctionValueType::from_legacy_declared_projection(DataType::List(items.clone()), true);
     let fixture = Fixture::new(std::slice::from_ref(&source));
+    let installed = fixture
+        .catalog
+        .installed_overload_observed(
+            &fixture.function,
+            FunctionKind::Table,
+            &fixture.selected.overload,
+            &CompileControl::default(),
+        )
+        .unwrap();
+    let (installed, _) = installed.checked_installation().unwrap();
+    assert_eq!(
+        installed.implementation.overload.as_str(),
+        "builtin.table/unnest/array-variadic-v1"
+    );
+    assert_eq!(
+        installed.implementation.implementation.as_str(),
+        "builtin.table/unnest/selected-v1"
+    );
+    assert_eq!(installed.implementation.abi, PureKernelAbi::TableV1);
     let fresh = fixture.prepare(&CompileControl::default()).unwrap();
     let frozen = fixture
         .catalog

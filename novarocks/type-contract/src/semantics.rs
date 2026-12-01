@@ -96,6 +96,17 @@ pub struct SemanticParameterRef {
     pub expected_key: SemanticParameterKey,
 }
 
+impl SemanticParameterRef {
+    pub const STATEMENT_START: Self = Self {
+        id: SemanticParameterId::new(4),
+        expected_key: SemanticParameterKey::StatementStartUtc,
+    };
+    pub const STATEMENT_TIME_ZONE: Self = Self {
+        id: SemanticParameterId::new(5),
+        expected_key: SemanticParameterKey::TimeZone,
+    };
+}
+
 pub const MAX_SEMANTIC_PARAMETERS: usize = 4096;
 
 /// The actual start of an admitted statement, measured on the FE wall clock.

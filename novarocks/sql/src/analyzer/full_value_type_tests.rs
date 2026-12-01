@@ -1293,53 +1293,47 @@ fn explicit_cast_preserves_the_original_json_source_across_legacy_sql_modes() {
 }
 
 #[test]
-fn variant_get_text_admission_preserves_parse_json_and_original_union_common_type() {
+fn variant_subscript_preserves_json_union_operand_and_exact_cast_result() {
     use novarocks_functions::FunctionArgumentType;
-    for (sql, expected_source) in [
-        (
-            r#"SELECT variant_get(json_parse('{"a":1}'),'$.a','bigint')"#,
-            ValueLogicalType::Json,
-        ),
-        (
-            r#"SELECT try_variant_get('{"a":99}','$.a','bigint')"#,
-            ValueLogicalType::Physical,
-        ),
-        (
-            r#"WITH source_values AS (
+
+    for sql in [
+        r#"SELECT CAST(CAST(json_parse('{"a":1}') AS VARIANT)['a'] AS BIGINT)"#,
+        r#"WITH source_values AS (
             SELECT 1 AS id, json_parse('{"a":1,"b":"x"}') AS v
             UNION ALL SELECT 2, json_parse('{"a":99,"b":"y"}')
             UNION ALL SELECT 3, json_parse('{"b":"no-a"}')
             UNION ALL SELECT 4, json_parse('{"a":1.5}')
             UNION ALL SELECT 5, NULL
             UNION ALL SELECT 6, json_parse('{"a":"abc"}')
-        ) SELECT id, try_variant_get(v, '$.a', 'bigint') FROM source_values ORDER BY id"#,
-            ValueLogicalType::Json,
-        ),
+        ) SELECT id, CAST(CAST(v AS VARIANT)['a'] AS BIGINT) FROM source_values ORDER BY id"#,
     ] {
         let query = analyze(sql);
         let QueryBody::Select(select) = &query.body else {
-            panic!("original outer SELECT")
+            panic!("original outer SELECT");
         };
-        let expression = &select.projection.last().unwrap().expr;
-        let ExprKind::FunctionCall { args, binding, .. } = &expression.kind else {
-            panic!("original scalar")
+        let result = &select.projection.last().unwrap().expr;
+        let subscript = explicit_cast_source(result);
+        let ExprKind::FunctionCall { args, binding, .. } = &subscript.kind else {
+            panic!("bound Variant subscript");
         };
-        let expected_carrier = if expected_source == ValueLogicalType::Json {
-            DataType::LargeBinary
-        } else {
-            DataType::Utf8View
-        };
-        assert_eq!(args[0].value_type.data_type(), &expected_carrier);
-        assert_eq!(args[0].value_type.logical_type(), expected_source);
+        assert_eq!(
+            binding.function_id,
+            novarocks_type_contract::OperatorFunction::VariantSubscript.function_id()
+        );
         assert_eq!(
             binding.selected.argument_types[0],
             FunctionArgumentType::Value(args[0].value_type.clone())
         );
-        assert_eq!(expression.value_type.data_type(), &DataType::Int64);
         assert_eq!(
-            expression.value_type.logical_type(),
-            ValueLogicalType::Physical
+            subscript.value_type.logical_type(),
+            ValueLogicalType::Variant
         );
-        assert!(expression.value_type.nullable());
+        assert!(subscript.value_type.nullable());
+        let json = explicit_cast_source(&args[0]);
+        assert_eq!(json.value_type.data_type(), &DataType::LargeBinary);
+        assert_eq!(json.value_type.logical_type(), ValueLogicalType::Json);
+        assert_eq!(result.value_type.data_type(), &DataType::Int64);
+        assert_eq!(result.value_type.logical_type(), ValueLogicalType::Physical);
+        assert!(result.value_type.nullable());
     }
 }

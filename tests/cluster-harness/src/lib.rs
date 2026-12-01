@@ -4893,6 +4893,17 @@ impl CrossProcessCluster {
             .with_context(|| format!("scrape cross-process BE[{index}] /metrics"))
     }
 
+    /// Stopped funding records whose original storage has not been reclaimed.
+    pub fn backend_retained_funding_records(&self, index: usize) -> Result<f64> {
+        let metrics = self.backend_prometheus_text(index)?;
+        prometheus_labeled_sample(
+            &metrics,
+            "novarocks_backend_memory_lane_record_region",
+            &[("region", "funding"), ("state", "residual_retained")],
+        )
+        .with_context(|| format!("read BE[{index}] retained funding records"))
+    }
+
     /// Scan stream polls on BE[`index`] that returned no page for `reason`
     /// (`budget_yield` or `wait`). A reason no poll has hit yet has no sample,
     /// which is a count of zero rather than a missing metric.

@@ -65,6 +65,40 @@ mod tests {
     }
 
     #[test]
+    fn governed_work_freezes_the_node_or_narrower_session_limit() {
+        let runtime =
+            NativeQueryContextRuntime::new(crate::backend_test_support::test_memory_authority())
+                .with_query_work_limit(std::num::NonZeroU64::new(4096));
+        for (index, session, expected) in [
+            (1, None, 4096),
+            (2, Some(2048), 2048),
+            (3, Some(8192), 4096),
+        ] {
+            let context = runtime
+                .establish_query_resources(execution(QueryId::new(91200, index), 1), session)
+                .unwrap();
+            let account = context.memory_binding().delivery_account().unwrap();
+            assert_eq!(account.work_limit_bytes(), Some(expected));
+            assert!(
+                runtime
+                    .prepare_query_memory_typed(&context, session)
+                    .is_ok()
+            );
+            assert!(
+                runtime
+                    .prepare_query_memory_typed(&context, Some(1024))
+                    .is_err()
+            );
+            assert_eq!(account.work_limit_bytes(), Some(expected));
+        }
+        assert!(
+            runtime
+                .establish_query_resources(execution(QueryId::new(91200, 4), 1), Some(0))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn preparation_rollback_releases_only_its_task_reference_and_keeps_the_participation_owner() {
         let runtime =
             NativeQueryContextRuntime::new(crate::backend_test_support::test_memory_authority());

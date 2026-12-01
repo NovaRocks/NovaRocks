@@ -166,3 +166,9 @@ SELECT typeof(CAST(missing_input AS INTEGER));
 
 -- query 29
 SELECT typeof(JSON '{"a":1}') AS json_type;
+
+-- query 30
+SELECT typeof(JSON_EXISTS('{"a":1}', 'lax $.a')) AS exists_type,
+       typeof(JSON_VALUE('{"a":1}', 'lax $.a' RETURNING BIGINT)) AS value_type,
+       typeof(JSON_QUERY('{"a":[1]}', 'lax $.a')) AS text_type,
+       typeof(JSON_QUERY(JSON '{"a":[1]}', 'lax $.a')) AS json_type;

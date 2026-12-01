@@ -156,12 +156,12 @@ k	a
 5	5
 
 -- query 20
--- legacy
+-- types	bigint
 k
 1
 
 -- query 21
--- legacy
+-- types	bigint	json
 k	_col1
 1	[1]
 

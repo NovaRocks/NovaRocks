@@ -714,8 +714,17 @@ impl ParticipationHostInstance for SenderInstance {
             .fetch_add(1, Ordering::SeqCst);
         let binding = captures
             .issuer
-            .open_query_memory_binding(&captures.boundary.memory_authority)
+            .open_query_memory_binding(
+                &captures.boundary.memory_authority,
+                std::num::NonZeroU64::new(1 << 20),
+            )
             .expect("the original materialization creates its query account");
+        let delivery = captures
+            .issuer
+            .memory_delivery()
+            .expect("governed original Work");
+        assert_eq!(delivery.account().id(), binding.account().id());
+        assert_eq!(delivery.account().work_limit_bytes(), Some(1 << 20));
         let retained = binding
             .observation()
             .run(|| Arc::new(RetainedQueryBytes::allocate()));

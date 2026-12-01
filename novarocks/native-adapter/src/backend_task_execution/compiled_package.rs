@@ -81,6 +81,7 @@ pub enum CompiledPackageError {
     TypeMaterialization(TypeMaterializationRefusal),
     ProjectMetadata(PreparationMemoryRefusal),
     ProjectMetadataRequest(MetadataRequestError),
+    JsonPathAllocator(novarocks_functions::KernelFailure),
 }
 
 impl fmt::Display for CompiledPackageError {
@@ -95,6 +96,7 @@ impl fmt::Display for CompiledPackageError {
             Self::TypeMaterialization(cause) => cause.fmt(f),
             Self::ProjectMetadata(cause) => cause.fmt(f),
             Self::ProjectMetadataRequest(cause) => cause.fmt(f),
+            Self::JsonPathAllocator(cause) => cause.fmt(f),
         }
     }
 }
@@ -111,6 +113,7 @@ impl Error for CompiledPackageError {
             Self::TypeMaterialization(cause) => Some(cause),
             Self::ProjectMetadata(cause) => Some(cause),
             Self::ProjectMetadataRequest(cause) => Some(cause),
+            Self::JsonPathAllocator(cause) => Some(cause),
         }
     }
 }
@@ -127,6 +130,7 @@ impl FailureProjection for CompiledPackageError {
             Self::TypeMaterialization(source) => source.failure_fact(),
             Self::ProjectMetadata(source) => source.failure_fact(),
             Self::ProjectMetadataRequest(source) => source.failure_fact(),
+            Self::JsonPathAllocator(source) => source.failure_fact(),
         }
     }
 }
@@ -528,6 +532,30 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
             kernel_abi: KernelAbiVersion::CURRENT,
             constants: novarocks_functions::ConstantValidation::INPUT_DERIVED,
         };
+        let mut path_allocator = None;
+        if let Some(host) = project_host.as_deref() {
+            let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)
+                .map_err(CompiledPackageError::Control)?;
+            'nodes: for node in validated.package().fragment().nodes().values() {
+                work.step().map_err(CompiledPackageError::Control)?;
+                if let Some(unit) = &node.expressions {
+                    for request in unit.requests().values() {
+                        work.step().map_err(CompiledPackageError::Control)?;
+                        if request.json_path.is_some() {
+                            work.flush().map_err(CompiledPackageError::Control)?;
+                            let tracker = Arc::clone(type_scopes.inner.tracker());
+                            path_allocator = Some(
+                                novarocks_execution::runtime::preparation_memory::json_path_preparation_allocator(
+                                    tracker, host.binding(),
+                                ).map_err(CompiledPackageError::JsonPathAllocator)?,
+                            );
+                            break 'nodes;
+                        }
+                    }
+                }
+            }
+            work.finish().map_err(CompiledPackageError::Control)?;
+        }
         let program = match project_host {
             Some(project_host) => compile_fragment_with_creation_and_project_metadata_host(
                 validated,
@@ -538,6 +566,7 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
                 type_scopes,
                 control,
                 project_host,
+                path_allocator,
             ),
             None => compile_fragment_with_creation(
                 validated,

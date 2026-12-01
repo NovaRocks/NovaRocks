@@ -39,12 +39,14 @@ use novarocks_execution_contract::ordered_retained_stream::{
     RetainedStreamSnapshot, RetainedStreamWindow, StreamError,
 };
 use novarocks_execution_contract::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
+use novarocks_memory::{Account, WorkPublicationError};
 use novarocks_types::identity::{BackendProcessId, QueryExecutionId};
 use tokio_util::sync::CancellationToken;
 
 use crate::runtime::endpoint::RuntimeEndpoint;
+use crate::runtime::exchange_slots::ExchangePublicationRefusal;
 use crate::runtime::observable::Observable;
-use crate::runtime::task::ExecutionReason;
+use crate::runtime::task::{ExecutionReason, SharedDomainFailure};
 
 use super::ExchangeFrameTransmitter;
 use super::exchange::ExchangeNormalCloseAccepted;
@@ -62,6 +64,8 @@ pub enum ExchangeUnitSenderError {
     UnitTooLarge,
     Stopped,
     AfterEnd,
+    RetentionBacking(SharedDomainFailure),
+    Publication(ExchangePublicationRefusal),
     Kernel(StreamError),
 }
 
@@ -78,6 +82,8 @@ impl fmt::Display for ExchangeUnitSenderError {
             Self::UnitTooLarge => f.write_str("exchange unit exceeds its grantable Native bound"),
             Self::Stopped => f.write_str("exchange stream sender has stopped"),
             Self::AfterEnd => f.write_str("exchange stream cannot publish after End"),
+            Self::RetentionBacking(error) => error.fmt(f),
+            Self::Publication(error) => error.fmt(f),
             Self::Kernel(error) => error.fmt(f),
         }
     }
@@ -85,8 +91,11 @@ impl fmt::Display for ExchangeUnitSenderError {
 impl std::error::Error for ExchangeUnitSenderError {}
 impl FailureProjection for ExchangeUnitSenderError {
     fn failure_fact(&self) -> FailureFact {
-        if let Self::Kernel(error) = self {
-            return error.failure_fact();
+        match self {
+            Self::Kernel(error) => return error.failure_fact(),
+            Self::RetentionBacking(error) => return error.failure_fact(),
+            Self::Publication(error) => return error.clone().into_failure().failure_fact(),
+            _ => {}
         }
         let class = match self {
             Self::UnitTooLarge => FailureClass::Resource,
@@ -437,7 +446,7 @@ enum TestDispatch {
 
 struct SenderState {
     kernel: OrderedRetainedStream,
-    payloads: BTreeMap<u64, RetainedPayload>,
+    payloads: VecDeque<(u64, RetainedPayload)>,
     pending: Option<u64>,
     granted: u64,
     status: ExchangeStreamSenderStatus,
@@ -463,6 +472,16 @@ struct SenderState {
     test_dispatch: TestDispatch,
 }
 
+impl SenderState {
+    fn payload(&self, sequence: u64) -> Option<&RetainedPayload> {
+        let offset = sequence.checked_sub(self.payloads.front()?.0)?;
+        self.payloads
+            .get(usize::try_from(offset).ok()?)
+            .filter(|(current, _)| *current == sequence)
+            .map(|(_, payload)| payload)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct SendCandidate {
     sequence: u64,
@@ -478,6 +497,16 @@ pub struct ExchangeStreamSender {
     stop_cancellation: CancellationToken,
     state: Mutex<SenderState>,
     observation: Option<novarocks_memory::lane::LaneShards>,
+    work: Option<Account>,
+}
+
+fn publication_error(error: WorkPublicationError) -> ExchangeUnitSenderError {
+    ExchangeUnitSenderError::Publication(error.into())
+}
+
+fn check_publication(work: &Account) -> Result<(), ExchangeUnitSenderError> {
+    work.check_work_publication()
+        .map_err(|cause| publication_error(cause.into()))
 }
 
 impl ExchangeStreamSender {
@@ -487,6 +516,50 @@ impl ExchangeStreamSender {
         scheduler: Arc<ExchangeUnitSendScheduler>,
         observable: Arc<Observable>,
         observation: Option<novarocks_memory::lane::LaneShards>,
+    ) -> Result<Arc<Self>, ExchangeUnitSenderError> {
+        Self::try_new_with_work(
+            config,
+            transmitter,
+            scheduler,
+            observable,
+            observation,
+            None,
+        )
+    }
+
+    pub(super) fn try_new_with_work(
+        config: ExchangeStreamSenderConfig,
+        transmitter: Arc<dyn ExchangeFrameTransmitter>,
+        scheduler: Arc<ExchangeUnitSendScheduler>,
+        observable: Arc<Observable>,
+        observation: Option<novarocks_memory::lane::LaneShards>,
+        work: Option<&Account>,
+    ) -> Result<Arc<Self>, ExchangeUnitSenderError> {
+        let build = || {
+            Self::build(
+                config,
+                transmitter,
+                scheduler,
+                observable,
+                observation,
+                work.cloned(),
+            )
+        };
+        let Some(work) = work else {
+            return build();
+        };
+        let sender = work.run_work_scope(build).map_err(publication_error)??;
+        check_publication(work)?;
+        Ok(sender)
+    }
+
+    fn build(
+        config: ExchangeStreamSenderConfig,
+        transmitter: Arc<dyn ExchangeFrameTransmitter>,
+        scheduler: Arc<ExchangeUnitSendScheduler>,
+        observable: Arc<Observable>,
+        observation: Option<novarocks_memory::lane::LaneShards>,
+        work: Option<Account>,
     ) -> Result<Arc<Self>, ExchangeUnitSenderError> {
         if config.sender_count == 0
             || config.stream.source().sender_ordinal() >= config.sender_count
@@ -512,6 +585,15 @@ impl ExchangeStreamSender {
             .map_err(ExchangeUnitSenderError::Kernel)?;
         let kernel =
             OrderedRetainedStream::try_new(window).map_err(ExchangeUnitSenderError::Kernel)?;
+        let mut payloads = VecDeque::new();
+        payloads.try_reserve_exact(positions).map_err(|error| {
+            ExchangeUnitSenderError::RetentionBacking(SharedDomainFailure::new(
+                novarocks_functions::allocation_failure::AllocationRefusal::new(
+                    "reserve exchange sender payload positions",
+                    error,
+                ),
+            ))
+        })?;
         Ok(Arc::new(Self {
             config,
             transmitter,
@@ -520,9 +602,10 @@ impl ExchangeStreamSender {
             cancellation: CancellationToken::new(),
             stop_cancellation: CancellationToken::new(),
             observation,
+            work,
             state: Mutex::new(SenderState {
                 kernel,
-                payloads: BTreeMap::new(),
+                payloads,
                 pending: None,
                 granted: 0,
                 status: ExchangeStreamSenderStatus::Open,
@@ -605,10 +688,7 @@ impl ExchangeStreamSender {
         })
     }
 
-    /// Borrows the driver-owned payload and retains a shared reference only on
-    /// publication. Backpressured is normal flow control: it consumes no sequence
-    /// and changes no failure state. The driver keeps the payload and waits for
-    /// this sender's observable before retrying publication.
+    /// Borrows the existing payload and retains an alias only on publication.
     pub fn publish(
         self: &Arc<Self>,
         payload: &Bytes,
@@ -633,15 +713,17 @@ impl ExchangeStreamSender {
             }
             let range = state
                 .kernel
-                .publish_data(payload.len(), end_after_unit)
-                .map_err(ExchangeUnitSenderError::Kernel)?;
+                .publish_data_with(payload.len(), end_after_unit, || {
+                    self.work.as_ref().map_or(Ok(()), check_publication)
+                })
+                .map_err(ExchangeUnitSenderError::Kernel)??;
             let sequence = range.data_sequence.expect("data publication");
-            state.payloads.insert(
+            state.payloads.push_back((
                 sequence,
                 RetainedPayload {
                     bytes: payload.clone(),
                 },
-            );
+            ));
             state.pending = Some(sequence);
             range
         };
@@ -658,8 +740,8 @@ impl ExchangeStreamSender {
             }
             state
                 .kernel
-                .publish_end()
-                .map_err(ExchangeUnitSenderError::Kernel)?
+                .publish_end_with(|| self.work.as_ref().map_or(Ok(()), check_publication))
+                .map_err(ExchangeUnitSenderError::Kernel)??
         };
         self.notify();
         self.refresh();
@@ -947,7 +1029,13 @@ impl ExchangeStreamSender {
                 .acknowledge(custody_through)
                 .map_err(|_| contract_failure())?;
             let custody = state.kernel.snapshot().consumed_through;
-            state.payloads.retain(|sequence, _| *sequence > custody);
+            while state
+                .payloads
+                .front()
+                .is_some_and(|(sequence, _)| *sequence <= custody)
+            {
+                state.payloads.pop_front();
+            }
             state.replay_due.retain(|sequence| *sequence > custody);
             state.retry_pending.retain(|sequence| *sequence > custody);
             state.granted = state.granted.max(facts.granted_through);
@@ -1023,9 +1111,9 @@ impl ExchangeStreamSender {
         let snapshot = state.kernel.snapshot();
         state
             .payloads
-            .keys()
-            .copied()
-            .find(|sequence| *sequence <= snapshot.offered_through)
+            .front()
+            .map(|(sequence, _)| *sequence)
+            .filter(|sequence| *sequence <= snapshot.offered_through)
             .or(snapshot
                 .end_sequence
                 .filter(|end| *end > snapshot.consumed_through && *end <= snapshot.offered_through))
@@ -1057,7 +1145,7 @@ impl ExchangeStreamSender {
                         .pending
                         .filter(|pending| state.demand_registered != Some(*pending))
                         .map(|pending| {
-                            let payload = &state.payloads[&pending];
+                            let payload = state.payload(pending).expect("pending payload");
                             let demand = ExchangeUnitDemand {
                                 sequence: ExchangeUnitSequence::try_new(pending)
                                     .expect("published"),
@@ -1280,11 +1368,11 @@ impl ExchangeStreamSender {
             if next > snapshot.produced_through {
                 return None;
             }
-            if state.payloads.contains_key(&next) {
+            if state.payload(next).is_some() {
                 let retained = state
                     .payloads
-                    .keys()
-                    .filter(|sequence| **sequence <= snapshot.offered_through)
+                    .iter()
+                    .filter(|(sequence, _)| *sequence <= snapshot.offered_through)
                     .count();
                 if retained >= self.config.retained_window || next > state.granted {
                     return None;
@@ -1293,8 +1381,7 @@ impl ExchangeStreamSender {
             next
         };
         let bytes = state
-            .payloads
-            .get(&sequence)
+            .payload(sequence)
             .map_or(1, |payload| payload.bytes.len());
         Some(SendCandidate { sequence, bytes })
     }
@@ -1328,7 +1415,9 @@ impl ExchangeStreamSender {
                         }
                         let (item, payload) = match item.kind {
                             RetainedItemKind::Data { end_after_data, .. } => {
-                                let payload = &state.payloads[&candidate.sequence];
+                                let payload = state
+                                    .payload(candidate.sequence)
+                                    .expect("retained data payload");
                                 (
                                     ExchangeUnitItem::Unit {
                                         demand: ExchangeUnitDemand {

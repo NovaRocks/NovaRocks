@@ -84,6 +84,17 @@ impl ScalarInvocationRuntime<ScalarInvocationFailure> for dyn InvocationScalarKe
     }
 }
 
+pub type CheckedInvocationScalarPreparation<O> = for<'a, 'b> fn(
+    &O,
+    CallEffectInput<'a>,
+    &crate::CheckedCallEffectInput<'b>,
+    Arc<ScalarCallContract>,
+    &dyn novarocks_type_contract::PureCompileControl,
+) -> Result<
+    Arc<dyn PreparedInvocationScalarKernel>,
+    crate::CheckedOwnerFailure<KernelFailure>,
+>;
+
 /// ONE actual owner supplies full binding, original parameter facts, effect
 /// refinement and pure preparation. A whole Data result is never a row error.
 pub trait PureInvocationScalarImplementation:
@@ -95,6 +106,17 @@ pub trait PureInvocationScalarImplementation:
         contract: Arc<ScalarCallContract>,
         control: &dyn novarocks_type_contract::PureCompileControl,
     ) -> Result<Arc<dyn PreparedInvocationScalarKernel>, KernelFailure>;
+    /// Registered production entry point for this exact overload.
+    fn checked_invocation_scalar_preparation(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::CheckedPureRoute<CheckedInvocationScalarPreparation<Self>>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     fn prepare_invocation_scalar_checked(
         &self,
         _input: CallEffectInput<'_>,

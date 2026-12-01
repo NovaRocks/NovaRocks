@@ -69,8 +69,8 @@ fn json_constants_validate_only_reachable_nominal_cells() {
     // The second JSON item has a valid root extent but an invalid boolean
     // value. Ordinary binary contents have no JSON meaning.
     let source = Arc::new(LargeBinaryArray::from(vec![
-        b"\x01\x20".as_slice(),
-        b"\x01\x42\x02".as_slice(),
+        b"\x02\x20".as_slice(),
+        b"\x02\x42\x02".as_slice(),
     ]));
     let binary = Arc::new(LargeBinaryArray::from(vec![b"text".as_slice(); 2]));
     let pure = ValueTypeStorageLifetime::pure();
@@ -141,20 +141,23 @@ fn package_wire_validates_reachable_json_in_nullable_row_array_map() {
     };
     use std::sync::Arc;
 
-    let json_null = b"\x01\x20".as_slice();
+    let json_null = b"\x02\x20".as_slice();
     // The item has the full boolean extent, but value 2 is outside its domain.
-    let damaged = b"\x01\x42\x02".as_slice();
-    let docs = Arc::new(LargeBinaryArray::from(vec![json_null, damaged, json_null]));
-    let keys = Arc::new(StringArray::from(vec!["k"; docs.len()]));
-    let entries = StructArray::new(
-        vec![
-            Arc::new(Field::new("key", DataType::Utf8, false)),
-            Arc::new(Field::new("value", DataType::LargeBinary, true)),
-        ]
-        .into(),
-        vec![keys, docs],
-        None,
-    );
+    let damaged = b"\x02\x42\x02".as_slice();
+    let source = |second| {
+        let docs = Arc::new(LargeBinaryArray::from(vec![json_null, second, json_null]));
+        let keys = Arc::new(StringArray::from(vec!["k"; docs.len()]));
+        StructArray::new(
+            vec![
+                Arc::new(Field::new("key", DataType::Utf8, false)),
+                Arc::new(Field::new("value", DataType::LargeBinary, true)),
+            ]
+            .into(),
+            vec![keys, docs],
+            None,
+        )
+    };
+    let entries = source(damaged);
     let entries_field = Arc::new(Field::new("entries", entries.data_type().clone(), false));
     let storage = ValueTypeStorageLifetime::pure();
     let value = |kind, nullable| ValueTypeRef::try_new(kind, nullable, storage.clone()).unwrap();
@@ -217,17 +220,66 @@ fn package_wire_validates_reachable_json_in_nullable_row_array_map() {
         )
         .unwrap();
         let package = values_package_with_pool(rows.len(), 1, pool);
-        let bytes = encode(&package).unwrap();
-        let result = decode_fragment_package(&bytes, &model, &decode_limits(), &control);
         if row_valid && list_valid && map_valid {
             assert!(matches!(
-                result,
+                encode(&package),
+                Err(PackageEncodeError::Constant(
+                    PhysicalConstantCodecError::JsonValue(JsonValueError::Scalar)
+                ))
+            ));
+            // Build valid IPC through the normal writer, then introduce the
+            // contradictory boolean byte at the transport boundary.
+            let valid = b"\x02\x42\x01".as_slice();
+            let maps = MapArray::new(
+                entries_field.clone(),
+                OffsetBuffer::from_lengths([1, 1, 1]),
+                source(valid),
+                validity(true),
+                false,
+            );
+            let lists = ListArray::new(
+                Arc::new(Field::new("item", maps.data_type().clone(), true)),
+                OffsetBuffer::from_lengths([1, 1, 1]),
+                Arc::new(maps),
+                validity(true),
+            );
+            let rows = StructArray::new(
+                vec![Arc::new(Field::new(
+                    "docs",
+                    lists.data_type().clone(),
+                    true,
+                ))]
+                .into(),
+                vec![Arc::new(lists)],
+                validity(true),
+            );
+            let root = Arc::new(Field::new("cells", rows.data_type().clone(), true));
+            let pool = p::ConstantPool::try_new(
+                root,
+                ty.clone(),
+                rows.to_data(),
+                crate::physical_package_v2::CONSTANT_POLICY_FIXTURE,
+                CompilePhase::Validate,
+                &control,
+            )
+            .unwrap();
+            let mut bytes = encode(&values_package_with_pool(rows.len(), 1, pool)).unwrap();
+            let needle = [json_null, valid, json_null].concat();
+            let at = bytes
+                .windows(needle.len())
+                .position(|slice| slice == needle)
+                .unwrap();
+            bytes[at + json_null.len() + 2] = 2;
+            assert!(matches!(
+                decode_fragment_package(&bytes, &model, &decode_limits(), &control),
                 Err(PackageDecodeError::Constant(
                     PhysicalConstantCodecError::JsonValue(JsonValueError::Scalar)
                 ))
             ));
         } else {
-            let decoded = result.unwrap();
+            let bytes = encode(&package).unwrap();
+            let decoded =
+                decode_fragment_package(&bytes, &model, &decode_limits(), &control).unwrap();
             let pool = &decoded.constants().entries()[&p::ConstantPoolId::new(0)];
             assert_eq!(pool.value_type(), &ty);
             let rows = pool.array().as_any().downcast_ref::<StructArray>().unwrap();
@@ -722,7 +774,7 @@ fn change_stream_receiver_preserves_each_interrupted_control_prefix() {
 #[test]
 fn prior_plan_contract_revision_is_refused_before_constant_frames() {
     let package = cv_package();
-    for prior_revision in [47, 48, 49, 50, p::PLAN_CONTRACT_REVISION - 1] {
+    for prior_revision in [47, 48, 49, 50, 51, p::PLAN_CONTRACT_REVISION - 1] {
         let bytes = mutated(&package, |dto| {
             dto.required.as_mut().unwrap().plan_contract_revision = prior_revision;
             dto.constants[0].arrow_ipc = vec![0xff];
@@ -1208,4 +1260,192 @@ fn whole_package_type_host_refusal_is_nominal_without_completion_callback() {
         Err(ProjectionFailure::Codec(_))
     ));
     assert_eq!((host.calls, host.ran), (0, 0));
+}
+
+#[test]
+fn json_path_package_preserves_definition_recipe_custody_and_all_guards() {
+    use novarocks_function_contract::json_path::JsonPathStep;
+    use novarocks_type_contract::GuardKind;
+
+    let package = super::super::definition_sources::tests::json_path_package();
+    let bytes = encode(&package).unwrap();
+    let decoded =
+        decode_fragment_package(&bytes, &model(), &decode_limits(), &Control::default()).unwrap();
+    assert_eq!(encode(&decoded).unwrap(), bytes);
+    assert_eq!(decoded.fragment(), package.fragment());
+    let unit = decoded.fragment().nodes()[&p::NodeId::new(0)]
+        .expressions
+        .as_ref()
+        .unwrap();
+    let request = &unit.requests()[&p::ExprId::new(0)];
+    let path = request.json_path.as_ref().unwrap();
+    let JsonPathStep::Literal { value, value_type } = &path.parts().nodes[1].step else {
+        panic!("original literal type and address were lost");
+    };
+    assert_eq!(value.pool, p::ConstantPoolId::new(u32::MAX));
+    assert_eq!(value.ordinal, 1);
+    let control = Control::default();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    assert!(
+        decoded
+            .constants()
+            .resolve_observed(*value, value_type, &mut work)
+            .is_ok()
+    );
+    work.finish().unwrap();
+    let guards = unit
+        .control_flow()
+        .regions()
+        .values()
+        .filter_map(|region| region.guard.as_ref())
+        .map(|guard| guard.kind)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        guards,
+        [
+            GuardKind::JsonPathAfterInput { ordinal: 0 },
+            GuardKind::JsonPathEmptyDefault,
+            GuardKind::JsonPathErrorDefault,
+        ]
+    );
+}
+
+#[test]
+fn json_path_package_refuses_missing_payload_and_foreign_references() {
+    use novarocks_function_contract::json_path::JsonPathContractError;
+    use novarocks_proto_models::call_request as call;
+
+    let package = super::super::definition_sources::tests::json_path_package();
+    type MutateUnit = fn(&mut wire::ExpressionUnit);
+    let mutations: [MutateUnit; 6] = [
+        |unit| unit.requests[0].json_path = None,
+        |unit| {
+            let path = unit.requests[0].json_path.as_mut().unwrap();
+            path.nodes[0].kind = Some(call::json_path_node::Kind::Parameter(0));
+        },
+        |unit| {
+            let path = unit.requests[0].json_path.as_mut().unwrap();
+            path.result_value_type_id = path.inputs[0].value_type_id;
+        },
+        |unit| {
+            let path = unit.requests[0].json_path.as_mut().unwrap();
+            path.result_value_type_id = Some(u32::MAX);
+        },
+        |unit| {
+            let path = unit.requests[0].json_path.as_mut().unwrap();
+            let Some(call::json_path_node::Kind::Literal(literal)) = &mut path.nodes[1].kind else {
+                panic!("literal fixture missing");
+            };
+            literal.constant.as_mut().unwrap().row_ordinal = 9;
+        },
+        |unit| {
+            let path = unit.requests[0].json_path.as_mut().unwrap();
+            let Some(call::json_path_node::Kind::Binary(binary)) = &mut path.nodes[2].kind else {
+                panic!("arithmetic fixture missing");
+            };
+            binary.operands.as_mut().unwrap().left = Some(1);
+        },
+    ];
+    for (i, change) in mutations.into_iter().enumerate() {
+        let bytes = mutated(&package, |dto| {
+            change(
+                dto.fragment.as_mut().unwrap().nodes[0]
+                    .expressions
+                    .as_mut()
+                    .unwrap(),
+            )
+        });
+        let error = refused(&bytes);
+        let matched = match i {
+            0 | 2 => matches!(error, PackageDecodeError::Expression(_)),
+            1 => matches!(
+                error,
+                PackageDecodeError::CallRequests(CallRequestCodecError::JsonPath(
+                    JsonPathContractError::ParameterReference
+                ))
+            ),
+            3 => matches!(
+                error,
+                PackageDecodeError::CallRequests(CallRequestCodecError::InvalidShape(_))
+            ),
+            4 => matches!(
+                error,
+                PackageDecodeError::CallRequests(CallRequestCodecError::Constant(_))
+            ),
+            5 => matches!(
+                error,
+                PackageDecodeError::CallRequests(CallRequestCodecError::JsonPath(
+                    JsonPathContractError::NodeReference
+                ))
+            ),
+            _ => unreachable!(),
+        };
+        assert!(matched, "{i}: {error:?}");
+    }
+}
+
+#[test]
+fn json_path_package_requires_its_function_guard_and_environment_owners() {
+    use novarocks_proto_models::{call_request as call, physical_control_v2 as control};
+
+    let package = super::super::definition_sources::tests::json_path_package();
+    let ordinary = mutated(&package, |dto| {
+        dto.function_bindings[0].function_id = "fixture/ordinary-scalar".into();
+    });
+    assert!(matches!(
+        refused(&ordinary),
+        PackageDecodeError::Expression(_)
+    ));
+
+    let wrong_guard = mutated(&package, |dto| {
+        let flow = dto.fragment.as_mut().unwrap().nodes[0]
+            .expressions
+            .as_mut()
+            .unwrap()
+            .control
+            .as_mut()
+            .unwrap();
+        let default = flow
+            .regions
+            .iter_mut()
+            .filter_map(|region| region.guard.as_mut())
+            .find(|guard| {
+                guard.kind
+                    == Some(control::region_guard::Kind::Simple(
+                        control::SimpleGuard::JsonPathEmptyDefault as i32,
+                    ))
+            })
+            .unwrap();
+        default.kind = Some(control::region_guard::Kind::Simple(
+            control::SimpleGuard::JsonPathErrorDefault as i32,
+        ));
+    });
+    assert!(matches!(
+        refused(&wrong_guard),
+        PackageDecodeError::Expression(_) | PackageDecodeError::ExpressionControl(_),
+    ));
+
+    let missing_environment = mutated(&package, |dto| {
+        let path = dto.fragment.as_mut().unwrap().nodes[0]
+            .expressions
+            .as_mut()
+            .unwrap()
+            .requests[0]
+            .json_path
+            .as_mut()
+            .unwrap();
+        let Some(call::json_path_call::Policy::Value(policy)) = &mut path.policy else {
+            panic!("value fixture missing");
+        };
+        let Some(call::json_path_dispatch::Kind::StaticRecipe(recipe)) =
+            &mut policy.conversion.as_mut().unwrap().kind
+        else {
+            panic!("static conversion fixture missing");
+        };
+        recipe.environment[0].id = Some(u32::MAX);
+    });
+    assert!(matches!(
+        refused(&missing_environment),
+        PackageDecodeError::Package(p::FragmentPackageError::Parameter(_)),
+    ));
 }

@@ -48,7 +48,6 @@ mod catalog_manager;
 mod catalog_manager_config;
 mod clock;
 pub mod connector_batch_transform;
-pub mod connector_variant_transform;
 pub mod connector_write_runtime;
 mod control_admission;
 mod control_runtime;
@@ -158,8 +157,8 @@ pub use control_runtime::participation_host::observation::{
 #[cfg(any(test, novarocks_dev_controls))]
 pub use control_runtime::participation_host::work_issuer::ParticipationWorkTestOwner;
 pub use control_runtime::participation_host::work_issuer::{
-    InstanceWorkIssuer, ParticipationInstanceGrant, ParticipationWorkError, ParticipationWorkWake,
-    RuntimeFilterSenderWork,
+    InstanceMemoryDelivery, InstanceWorkIssuer, ParticipationInstanceGrant, ParticipationWorkError,
+    ParticipationWorkWake, RuntimeFilterSenderWork,
 };
 /// Fixed Work labels used only for low-cardinality diagnostics.
 pub use control_runtime::work_labels::WORK_DIAGNOSTIC_LABELS;

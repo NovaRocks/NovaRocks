@@ -203,7 +203,31 @@ const INTERNAL: ErrorCodeDescriptor = ErrorCodeDescriptor {
 
 /// All SQL analyze-domain descriptors. The independent manifest tool is their
 /// only permitted aggregate owner.
+const JSON_PATH_SYNTAX: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.json_path_syntax"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_JSON_PATH: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_json_path"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const DUPLICATE_PARAMETER_NAME: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.duplicate_parameter_name"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const UNSUPPORTED_SUBQUERY: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.unsupported_subquery"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
+    JSON_PATH_SYNTAX,
+    INVALID_JSON_PATH,
+    DUPLICATE_PARAMETER_NAME,
+    UNSUPPORTED_SUBQUERY,
     UNKNOWN_TABLE,
     UNKNOWN_CATALOG,
     UNKNOWN_SCHEMA,
@@ -260,6 +284,9 @@ pub enum AnalyzeErrorKind {
     MissingOrderBy,
     InvalidWindowFrame,
     InvalidLiteral,
+    JsonPathSyntax,
+    InvalidJsonPath,
+    DuplicateParameterName,
     NumericOutOfRange,
     InvalidArgument,
     MissingArgument,
@@ -270,6 +297,7 @@ pub enum AnalyzeErrorKind {
     TooManyArguments,
     InvalidQueryShape,
     UnsupportedExpression,
+    UnsupportedSubquery,
     /// The exact bound definition depends on refresh-varying effects.
     MvDefinitionEffect,
     /// A bound overload has no installed pure implementation.
@@ -304,6 +332,9 @@ impl AnalyzeErrorKind {
             Self::MissingOrderBy => MISSING_ORDER_BY,
             Self::InvalidWindowFrame => INVALID_WINDOW_FRAME,
             Self::InvalidLiteral => INVALID_LITERAL,
+            Self::JsonPathSyntax => JSON_PATH_SYNTAX,
+            Self::InvalidJsonPath => INVALID_JSON_PATH,
+            Self::DuplicateParameterName => DUPLICATE_PARAMETER_NAME,
             Self::NumericOutOfRange => NUMERIC_OUT_OF_RANGE,
             Self::InvalidArgument => INVALID_ARGUMENT,
             Self::MissingArgument => MISSING_ARGUMENT,
@@ -314,6 +345,7 @@ impl AnalyzeErrorKind {
             Self::TooManyArguments => TOO_MANY_ARGUMENTS,
             Self::InvalidQueryShape => INVALID_QUERY_SHAPE,
             Self::UnsupportedExpression | Self::MvDefinitionEffect => UNSUPPORTED_EXPRESSION,
+            Self::UnsupportedSubquery => UNSUPPORTED_SUBQUERY,
             Self::UnavailableImplementation => UNAVAILABLE_IMPLEMENTATION,
             Self::UnsupportedQueryShape => UNSUPPORTED_QUERY_SHAPE,
             Self::MissingColumnName => MISSING_COLUMN_NAME,
@@ -820,11 +852,6 @@ impl AnalyzeError {
                 error.kind = AnalyzeErrorKind::UnknownType;
                 error
             }
-            novarocks_functions::FunctionBindingError::VariantTargetType(source) => {
-                let mut error = Self::domain_source(source);
-                error.kind = AnalyzeErrorKind::InvalidLiteral;
-                error
-            }
             error @ novarocks_functions::FunctionBindingError::InvalidArguments(_) => Self {
                 kind: AnalyzeErrorKind::InvalidArgument,
                 ..Self::internal(error.to_string())
@@ -1081,6 +1108,10 @@ mod tests {
         assert_eq!(
             codes,
             vec![
+                "sql.analyze.json_path_syntax",
+                "sql.analyze.invalid_json_path",
+                "sql.analyze.duplicate_parameter_name",
+                "sql.analyze.unsupported_subquery",
                 "sql.analyze.unknown_table",
                 "sql.analyze.unknown_catalog",
                 "sql.analyze.unknown_schema",

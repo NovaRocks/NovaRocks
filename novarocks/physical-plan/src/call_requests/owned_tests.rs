@@ -110,6 +110,7 @@ fn caller_owned_publication_retains_dead_type_only_none_and_original_typed_null(
         vec![(0, vec![ty.clone(), ty.clone()]), (u32::MAX, vec![])],
     );
     let original = PhysicalCallRequest {
+        json_path: None,
         expected_result_type: Some(integer(true)),
         ..request(vec![
             value(ty.clone()),

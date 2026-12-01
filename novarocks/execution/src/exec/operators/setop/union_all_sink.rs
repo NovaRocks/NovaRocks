@@ -91,28 +91,24 @@ struct QueueInputMemory {
 }
 
 impl UnionAllSinkOperator {
-    fn finish_producer(&mut self, normal: bool) {
+    fn abandon_producer(&mut self) {
         if !self.producer_finished {
             self.producer_finished = true;
-            if normal {
-                self.state.producer_finished();
-            } else {
-                self.state.producer_abandoned();
-            }
+            self.state.producer_abandoned();
         }
     }
 }
 impl OperatorLifecycle for UnionAllSinkOperator {
     fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.finish_producer(false);
+        self.abandon_producer();
         Ok(())
     }
     fn close(&mut self) -> ExecutionResult<()> {
-        self.finish_producer(false);
+        self.abandon_producer();
         Ok(())
     }
     fn cancel(&mut self) {
-        self.finish_producer(false);
+        self.abandon_producer();
     }
 
     fn name(&self) -> &str {
@@ -130,7 +126,7 @@ impl InputEncodingPolicy for UnionAllSinkOperator {}
 impl SinkKernel for UnionAllSinkOperator {
     fn poll_control(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<ControlStep> {
         if self.state.consumer_closed() {
-            self.finish_producer(false);
+            self.abandon_producer();
             Ok(ControlStep::Withdrawn)
         } else {
             Ok(ControlStep::Active)
@@ -162,7 +158,7 @@ impl SinkKernel for UnionAllSinkOperator {
 
     fn consume(
         &mut self,
-        _: &mut DriverStep<'_>,
+        ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
         let memory = self.memory.as_ref().ok_or_else(|| {
@@ -175,12 +171,17 @@ impl SinkKernel for UnionAllSinkOperator {
         let chunk = input.into_uncovered_chunk()?;
         let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
         if !chunk.is_empty() {
-            self.state.push_chunk(memory.tracker.as_ref(), chunk)?;
+            self.state
+                .publish_chunk(memory.tracker.as_ref(), chunk, ctx.delivery_account())?;
         }
         Ok(SinkStep::new(NextStep::NeedInput, rows))
     }
-    fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
-        self.finish_producer(true);
+    fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
+        if !self.producer_finished {
+            self.state
+                .producer_finished_with_work(ctx.delivery_account())?;
+            self.producer_finished = true;
+        }
         Ok(SinkStep::new(NextStep::Finished, 0))
     }
 }

@@ -35,5 +35,3 @@ pub mod row_position;
 pub mod runtime_filter;
 pub(crate) mod shared_stage;
 pub mod sketch_hash;
-pub(crate) mod variant_failure;
-pub mod variant_read;

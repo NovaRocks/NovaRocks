@@ -26,8 +26,15 @@ pub struct ExplicitGrant {
 }
 impl Account {
     pub fn request_explicit(&self, bytes: u64) -> Result<ExplicitGrant, CapacityError> {
-        let lane = self.create_domain(bytes)?;
-        let scope = lane.activate(bytes, 0)?;
+        let lane = self.create_explicit_scope_domain(bytes)?;
+        let scope = match lane.activate(bytes, 0) {
+            Ok(scope) => scope,
+            Err(error) => {
+                lane.stop_producing()
+                    .expect("the unentered explicit lane has no escaped scope or external bound");
+                return Err(error);
+            }
+        };
         Ok(ExplicitGrant {
             lane,
             scope: Some(scope),

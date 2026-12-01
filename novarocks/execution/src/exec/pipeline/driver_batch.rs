@@ -480,7 +480,7 @@ impl DriverBatch {
         shared: &Arc<ExecutorShared>,
     ) {
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        queue.reserve(self.inner.count);
+        shared.reserve_queue(queue, self.inner.count);
         state.metadata_complete = true;
         for entry in &mut state.slots {
             let Some(slot) = entry.as_mut() else {
@@ -872,7 +872,11 @@ impl Retirement {
             match self.phases[2].run(
                 control,
                 ExecutionReason::DriverRetirementPendingFinish.code().get(),
-                || run_with_memory_observation(observation, || driver.has_pending_finish()),
+                || {
+                    run_with_memory_observation(observation, || {
+                        driver.has_pending_finish_on_worker()
+                    })
+                },
             ) {
                 Some(true) => {
                     self.phases[2].reset_observation();

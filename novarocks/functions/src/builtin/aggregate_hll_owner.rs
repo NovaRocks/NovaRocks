@@ -58,6 +58,7 @@ pub(super) fn definition(
     )
 }
 struct NdvOwner {
+    state_format: crate::AggregateStateFormatIdentity,
     resolver: Arc<BuiltinAggregateResolver>,
     declaration: FunctionBindingDeclaration,
     implementations: Box<[PureImplementationDeclaration]>,
@@ -68,6 +69,13 @@ impl NdvOwner {
         declaration: FunctionBindingDeclaration,
         resolver: Arc<BuiltinAggregateResolver>,
     ) -> Result<Self, FunctionCatalogError> {
+        let state_format = crate::AggregateStateFormatIdentity::try_from_boxed(
+            format!("novarocks/{name}/state-v1").into_boxed_str(),
+        )
+        .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+            subject: "installed aggregate state format",
+            value: error.to_string().into(),
+        })?;
         let expected = effects();
         let valid = matches!(name, "ndv" | "approx_count_distinct")
             && declaration.function_id().as_str() == format!("builtin.aggregate/{name}/v1")
@@ -76,9 +84,10 @@ impl NdvOwner {
             && declaration.overloads().iter().all(|overload| {
                 overload.identity.as_str() == format!("builtin.aggregate/{name}/derived-v1")
                     && overload.effects.as_ref() == Some(&expected)
-                    && overload.aggregate.as_ref().is_some_and(|state| {
-                        state.state_format.as_str() == format!("novarocks/{name}/state-v1")
-                    })
+                    && overload
+                        .aggregate
+                        .as_ref()
+                        .is_some_and(|state| state.state_format.as_str() == state_format.as_str())
             });
         if !valid {
             return Err(FunctionCatalogError::InvalidStableIdentity {
@@ -98,6 +107,7 @@ impl NdvOwner {
             })
             .collect();
         Ok(Self {
+            state_format,
             resolver,
             declaration,
             implementations,
@@ -194,6 +204,8 @@ impl PureFunctionMetadataOwner for NdvOwner {
     }
 }
 impl FunctionEffectOwner for NdvOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -228,6 +240,15 @@ impl FunctionEffectOwner for NdvOwner {
     }
 }
 impl PureAggregateImplementation for NdvOwner {
+    crate::register_checked_pure_preparation!(aggregate, "hll-aggregate-profile-v1");
+
+    fn installed_state_format(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::AggregateStateFormatIdentity> {
+        Some(self.state_format.clone())
+    }
+
     type Kernel = NdvKernel;
     fn prepare_aggregate(
         &self,

@@ -49,6 +49,8 @@ mod binding_control_tests;
 mod abs;
 pub mod abs_core;
 mod abs_owner;
+#[cfg(any(test, novarocks_dev_controls))]
+pub(crate) use abs_owner::definition_with_restricted_i32;
 mod aggregate_any_value;
 pub mod aggregate_any_value_core;
 mod aggregate_any_value_owner;
@@ -113,6 +115,7 @@ mod control_owner;
 pub(crate) mod in_list_owner;
 mod json_canonical_owner;
 mod json_canonical_selected;
+mod json_path_owner;
 pub mod json_sql;
 pub(crate) mod json_sql_selected;
 mod like_escape_owner;

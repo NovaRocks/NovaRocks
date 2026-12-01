@@ -627,9 +627,15 @@ impl TransformKernel for ContentOperator {
                         .ok_or(ConstructionFailure::MissingOwner)?
                         .seal(&capture_work(&work))?;
                     let weights = weights.take().ok_or(ConstructionFailure::MissingOwner)?;
-                    frame.inputs.normal_input(slot, (run, weights))?;
+                    frame.inputs.normal_input_with_work(
+                        slot,
+                        (run, weights),
+                        ctx.delivery_account(),
+                    )?;
                 }
-                State::Probe(None) => frame.completion.normal_after_output(slot)?,
+                State::Probe(None) => frame
+                    .completion
+                    .normal_after_output_with_work(slot, ctx.delivery_account())?,
                 _ => return Err(contract("content input EOS left pending work")),
             }
             self.normal = true;

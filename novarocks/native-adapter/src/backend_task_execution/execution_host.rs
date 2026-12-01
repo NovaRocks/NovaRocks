@@ -354,6 +354,13 @@ struct TaskRuntime {
     dynamic_filters: novarocks_worker::TaskDynamicFilterProducer,
 }
 
+struct PreparedNativeReceiver<'a> {
+    runtime: Arc<TaskRuntime>,
+    splits: SplitQueueRegistration<'a>,
+    stop: PreparationStopGuard,
+    installation: novarocks_worker::PreparedTaskInstallation,
+}
+
 /// The same original receiver captures, moved under the inbound writer fence.
 /// This is not Work admission or an exit receipt. The caller must retain it in
 /// the original, already admitted host cleanup Work and invoke its independent
@@ -764,7 +771,7 @@ impl NativeTaskExecutionHost {
         statistics_source_is_unpivot: bool,
         preparation: &novarocks_worker::TaskPreparationContext,
         preparation_child: &Arc<NativePreparationChild>,
-        observation: &novarocks_memory::lane::LaneShards,
+        memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
     ) -> Result<Option<Arc<NativeRootResultSession>>, HostRejection> {
         let root_session = match sink {
             Some(novarocks_local_program::StaticSinkProgram::RootResult(contract)) => {
@@ -795,7 +802,7 @@ impl NativeTaskExecutionHost {
                 )
                 .map_err(host_failure)?;
                 preparation_child.begin_root_birth().map_err(host_failure)?;
-                let channel = match novarocks_worker::root_result_channel::RootResultChannel::try_open_with_owner_metadata(
+                let channel = match novarocks_worker::root_result_channel::RootResultChannel::try_open_with_work(
                     novarocks_execution::runtime::task::io::RootResultWriteSpec {
                         task: identity,
                         contract: Arc::clone(contract),
@@ -804,6 +811,8 @@ impl NativeTaskExecutionHost {
                     bounded_limits,
                     self.execution_runtime.execution_health(),
                     NativePreparationChild::root_birth_metadata_bytes(),
+                    crate::root_result_reader::precredited_root_send_metadata_bytes(),
+                    Some(memory),
                 ) {
                     Ok(channel) => channel,
                     Err(error) => {
@@ -828,7 +837,7 @@ impl NativeTaskExecutionHost {
                     &self.root_producer_pool,
                     preparation,
                     preparation_child,
-                    observation,
+                    memory.observation(),
                 ) {
                     Ok(session) => Some(session),
                     Err(error) => {
@@ -849,7 +858,7 @@ impl NativeTaskExecutionHost {
     /// LocalProgram, then prepares its dormant handle and task runtime.
     /// The original Participation supplies query resources. The Task guard
     /// follows local/kernel resources through rollback and actual completion.
-    fn install_compiled_receiver(
+    fn prepare_compiled_receiver(
         &self,
         descriptor: &TaskDescriptor,
         input: TaskCreationInput,
@@ -857,7 +866,7 @@ impl NativeTaskExecutionHost {
         query_context: &Arc<novarocks_execution::runtime::query_context::QueryContext>,
         mut preparation_scope: novarocks_worker::TaskPreparationContext<'_>,
         preparation_child: Arc<NativePreparationChild>,
-    ) -> Result<novarocks_worker::PreparedTaskInstallation, HostRejection> {
+    ) -> Result<PreparedNativeReceiver<'_>, HostRejection> {
         let preparation_stop = preparation_scope.view();
         let identity = descriptor.identity();
         let execution = identity.query_execution_id();
@@ -892,9 +901,9 @@ impl NativeTaskExecutionHost {
         );
         // The queue set is opened before the scans bind so a scan can start
         // and block before its first split arrives; the lease rolls it back.
-        let mut lease = SplitQueueRegistration::held(&self.split_queues, attempt);
+        let lease = SplitQueueRegistration::held(&self.split_queues, attempt);
         let task_stop = ConnectorStopOwner::new();
-        let mut stop_guard = PreparationStopGuard::new(task_stop.clone());
+        let stop_guard = PreparationStopGuard::new(task_stop.clone());
         let read_context = Arc::new(TaskReadBindingRegistry::new());
         let typed_runtime = self.typed_scan_runtime(
             execution,
@@ -1095,7 +1104,7 @@ impl NativeTaskExecutionHost {
             ),
             &preparation_scope,
             &preparation_child,
-            memory.binding().observation(),
+            memory.binding(),
         )?;
         let root_channel = root_session
             .as_ref()
@@ -1225,6 +1234,9 @@ impl NativeTaskExecutionHost {
                     ))
                 })?
         {
+            if let Some(root) = &root_session {
+                root.bind_task_protocol_observer(Arc::clone(&observer));
+            }
             context = context.with_task_protocol_test_observer(observer);
         }
         if let Some(session) = root_session {
@@ -1271,7 +1283,7 @@ impl NativeTaskExecutionHost {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             self.exchange_receiver_port
-                .bind_unit_receiver(
+                .bind_unit_receiver_with_work(
                     novarocks_execution::runtime::task::io::ExchangeReceiverKey {
                         task_key: descriptor.task_key(),
                         node_id: input.node_id().get(),
@@ -1286,6 +1298,7 @@ impl NativeTaskExecutionHost {
                         .exchange_flow_limits()
                         .max_unit_payload_bytes() as u64,
                     Some(project_binding.observation().clone()),
+                    project_binding.delivery_account().cloned(),
                 )
                 .map_err(host_failure)?;
         }
@@ -1320,8 +1333,6 @@ impl NativeTaskExecutionHost {
         }
 
         tracing::debug!(resource_scope = "project-prepare-metadata", receipt = ?project_journal, "Project preparation resource receipt");
-        let exchange_retirement = preparation_child.take_exchange_retirement();
-
         #[cfg(novarocks_dev_controls)]
         crate::task_execution_observation::emit_prepared_task_dop(
             self.queries.observation_controls().as_deref(),
@@ -1341,9 +1352,8 @@ impl NativeTaskExecutionHost {
                 &channel.spec().contract,
             );
         }
-        self.tasks.lock().expect(TASK_LOCK).insert(
-            identity,
-            Arc::new(TaskRuntime {
+        Ok(PreparedNativeReceiver {
+            runtime: Arc::new(TaskRuntime {
                 attempt,
                 stop: task_stop,
                 sink_kind,
@@ -1352,7 +1362,7 @@ impl NativeTaskExecutionHost {
                 terminal: Mutex::new(Some(terminal)),
                 final_statistics: Mutex::new(Some(final_statistics)),
                 completion_exit: Mutex::new(Some(completion_exit)),
-                exchange_retirement: Mutex::new(exchange_retirement),
+                exchange_retirement: Mutex::new(None),
                 normal_close_facts: Mutex::new(None),
                 inbound_close_facts,
                 edges,
@@ -1366,10 +1376,10 @@ impl NativeTaskExecutionHost {
                 #[cfg(test)]
                 root_session_observation,
             }),
-        );
-        lease.retain();
-        stop_guard.transfer_to_task();
-        Ok(installation)
+            splits: lease,
+            stop: stop_guard,
+            installation,
+        })
     }
 
     fn task_runtime(&self, identity: TaskIdentity) -> Option<Arc<TaskRuntime>> {
@@ -1797,22 +1807,41 @@ impl TaskExecutionHost for NativeTaskExecutionHost {
             .validate_task(identity, self.execution_runtime.memory_authority())
             .map_err(host_failure)?;
         let observation = binding.observation();
-        observation.run(|| {
-            let preparation_child = NativePreparationChild::register_observed(
-                &preparation_scope,
-                self.execution_runtime.execution_health(),
-                Some(observation.clone()),
-            )
-            .map_err(|cause| HostRejection::from_failure(failure_category(&cause), cause))?;
-            self.install_compiled_receiver(
-                descriptor,
-                input,
-                self.compiler.as_ref(),
-                &query_context,
-                preparation_scope,
-                preparation_child,
-            )
-        })
+        fn failure(source: novarocks_memory::WorkPublicationError) -> HostRejection {
+            host_failure(novarocks_memory_failure::WorkPublicationFailure(source))
+        }
+        let mut prepared = binding
+            .run_attributed(|| {
+                let preparation_child = NativePreparationChild::register_observed(
+                    &preparation_scope,
+                    self.execution_runtime.execution_health(),
+                    Some(observation.clone()),
+                )
+                .map_err(|cause| HostRejection::from_failure(failure_category(&cause), cause))?;
+                self.prepare_compiled_receiver(
+                    descriptor,
+                    input,
+                    self.compiler.as_ref(),
+                    &query_context,
+                    preparation_scope,
+                    preparation_child,
+                )
+            })
+            .map_err(failure)??;
+        binding.check_publication().map_err(failure)?;
+        *prepared
+            .runtime
+            .exchange_retirement
+            .lock()
+            .expect("native exchange retirement lock") =
+            prepared.runtime.preparation.take_exchange_retirement();
+        self.tasks
+            .lock()
+            .expect(TASK_LOCK)
+            .insert(identity, prepared.runtime);
+        prepared.splits.retain();
+        prepared.stop.transfer_to_task();
+        Ok(prepared.installation)
     }
 
     /// Retires the installed ingress synchronously. The original preparation

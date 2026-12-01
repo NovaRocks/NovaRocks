@@ -9,8 +9,10 @@ use novarocks_execution::runtime::task::io::{
     ResultAbort, ResultWriteAdmission, ResultWriteCredit, ResultWriteFailure, ResultWriteSpec,
     TaskIoError, TaskIoErrorKind, TaskIoOperation, TaskResultSession, TaskResultWriter,
 };
+use novarocks_memory_failure::WorkPublicationFailure;
 use novarocks_worker::result_buffer::{
-    ResultBufferKey, ResultBufferWriteObligation, ResultPublication, ResultRetainedBudget,
+    ResultBufferKey, ResultBufferWriteError, ResultBufferWriteObligation, ResultPublication,
+    ResultRetainedBudget,
 };
 
 pub fn native_result_writer(
@@ -54,12 +56,24 @@ impl TaskResultWriter for NativeTaskResultWriter {
                 "native result stream requires a complete task identity",
             )
         })?;
-        let handle = ResultBufferWriteObligation::open(
+        let work = match spec.governed_work() {
+            Some((execution, _)) if execution != identity.query_execution_id() => {
+                return Err(TaskIoError::new(
+                    TaskIoOperation::ResultOpen,
+                    TaskIoErrorKind::InvalidResponse,
+                    "native result stream Work belongs to another query attempt",
+                ));
+            }
+            Some((_, account)) => Some(account.clone()),
+            None => None,
+        };
+        let handle = ResultBufferWriteObligation::open_with_work(
             ResultBufferKey::Task(identity),
             spec.is_typed(),
             self.root_retained_byte_cap,
             Arc::clone(&self.retained_budget),
             None,
+            work,
         )
         .map_err(|error| {
             TaskIoError::new(
@@ -126,6 +140,46 @@ impl TaskResultSession for NativeTaskResultSession {
         if chunk.is_empty() {
             return Ok(());
         }
+        let publish = || self.encode_and_publish(chunk, credit, factory, control);
+        if let Some(work) = self.handle.work_account() {
+            work.run_work_scope(publish).map_err(|cause| {
+                TaskIoError::from_domain(
+                    TaskIoOperation::ResultWrite,
+                    TaskIoErrorKind::Unavailable,
+                    WorkPublicationFailure(cause),
+                )
+            })?
+        } else {
+            publish()
+        }
+    }
+
+    fn finish(&self) -> Result<(), TaskIoError> {
+        self.handle
+            .finish()
+            .map(|publication| {
+                if publishes_terminal(publication) {
+                    crate::backend_metrics::record_task_result_terminal("finished");
+                }
+            })
+            .map_err(|error| publication_error(TaskIoOperation::ResultFinish, error))
+    }
+
+    fn abort(&self, reason: ResultAbort) {
+        if publishes_terminal(self.handle.abort(reason)) {
+            crate::backend_metrics::record_task_result_terminal("aborted");
+        }
+    }
+}
+
+impl NativeTaskResultSession {
+    fn encode_and_publish(
+        &self,
+        chunk: novarocks_execution::exec::chunk::Chunk,
+        credit: ResultWriteCredit,
+        factory: &dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory,
+        control: &dyn novarocks_functions::KernelEvaluationControl,
+    ) -> Result<(), ResultWriteFailure> {
         let arrow_retained_bytes = chunk.logical_bytes();
         let encoded_byte_cap = credit
             .bytes()
@@ -151,36 +205,27 @@ impl TaskResultSession for NativeTaskResultSession {
         self.handle
             .write_typed_with_credit(encoded, credit)
             .map(|_| ())
-            .map_err(|error| {
-                TaskIoError::new(
-                    TaskIoOperation::ResultWrite,
-                    TaskIoErrorKind::Internal,
-                    error,
-                )
-                .into()
-            })
+            .map_err(|error| publication_error(TaskIoOperation::ResultWrite, error).into())
     }
+}
 
-    fn finish(&self) -> Result<(), TaskIoError> {
-        self.handle
-            .finish()
-            .map(|publication| {
-                if publishes_terminal(publication) {
-                    crate::backend_metrics::record_task_result_terminal("finished");
-                }
-            })
-            .map_err(|error| {
-                TaskIoError::new(
-                    TaskIoOperation::ResultFinish,
-                    TaskIoErrorKind::Internal,
-                    error,
-                )
-            })
-    }
-
-    fn abort(&self, reason: ResultAbort) {
-        if publishes_terminal(self.handle.abort(reason)) {
-            crate::backend_metrics::record_task_result_terminal("aborted");
+fn publication_error(operation: TaskIoOperation, error: ResultBufferWriteError) -> TaskIoError {
+    match error {
+        ResultBufferWriteError::Work(cause) => TaskIoError::from_domain(
+            operation,
+            TaskIoErrorKind::Unavailable,
+            WorkPublicationFailure(cause.into()),
+        ),
+        ResultBufferWriteError::QueueAllocation(source) => TaskIoError::from_domain(
+            operation,
+            TaskIoErrorKind::Unavailable,
+            novarocks_functions::allocation_failure::AllocationRefusal::new(
+                "reserve typed result queue",
+                source,
+            ),
+        ),
+        ResultBufferWriteError::Buffer(message) => {
+            TaskIoError::new(operation, TaskIoErrorKind::Internal, message)
         }
     }
 }

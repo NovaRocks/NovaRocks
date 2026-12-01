@@ -17,6 +17,7 @@
 //! Owned, checked window partitions for variable-width aggregate results.
 
 use crate::aggregate_host_allocator::HostAggregateAllocator;
+use crate::aggregate_scalar::ScalarStateAllocator;
 use crate::aggregate_scalar::{ExtremaDirection, ScalarWork};
 use crate::builtin::aggregate_array::ArrayKernel;
 use crate::builtin::aggregate_concat::ListaggKernel;
@@ -25,6 +26,9 @@ use crate::builtin::aggregate_extrema_dispatch::PreparedExtrema;
 use crate::builtin::array_order::{is_orderable_type, stable_positions};
 use crate::builtin::array_scalar_output::scratch;
 use crate::builtin::array_structure::append_segment;
+use crate::builtin::{
+    aggregate_array::is_scalar_json, aggregate_array_core::PreparedAggregateJsonKey,
+};
 use crate::comparison::ExtremaOrder;
 use crate::control_values::{
     assemble_indexed_values_in, indexed_value_offset_count, normalize_indexed_value_in,
@@ -37,10 +41,10 @@ use crate::scalar_output_operation::with_scalar_output_peak;
 use crate::selected_copy::{checked_utf8_output_offset, list_from_segments_in};
 use crate::*;
 use allocator_api2::vec::Vec as HostVec;
-use arrow_array::{Array, ArrayRef, StringArray};
+use arrow_array::{Array, ArrayRef, LargeBinaryArray, StringArray};
 use arrow_buffer::{Buffer, NullBufferBuilder, OffsetBuffer};
 use arrow_schema::DataType;
-use hashbrown::raw::RawTable;
+use hashbrown::{HashMap, hash_map::DefaultHashBuilder, raw::RawTable};
 use novarocks_type_contract::{
     CompileCheckpoints, CompilePhase, KeyComparison, KeyRelation, PureCompileControl,
     WindowFrameExclusion,
@@ -106,7 +110,14 @@ impl TrackedWindowOwner {
                     "tracked OVER requires its exact Single aggregate and full frame",
                 ));
             }
-            let keys = if aggregate.distinct() {
+            let json_distinct = aggregate.distinct()
+                && matches!(&self, Self::Array(_))
+                && aggregate.logical_argument_types().len() == 1
+                && aggregate
+                    .logical_argument_types()
+                    .next()
+                    .is_some_and(is_scalar_json);
+            let keys = if aggregate.distinct() && !json_distinct {
                 aggregate
                     .logical_argument_types()
                     .map(|argument| {
@@ -142,6 +153,7 @@ impl TrackedWindowOwner {
                 owner: self,
                 contract,
                 keys,
+                json_distinct,
                 ordering,
                 offsets,
             }) as Arc<dyn PreparedWindowKernel>)
@@ -164,6 +176,26 @@ pub(in crate::builtin) fn admit_frame_modifiers(
     ordered: bool,
     control: &dyn PureCompileControl,
 ) -> Result<(), FunctionBindingError> {
+    admit_known_frame_modifiers(
+        selected,
+        logical_count,
+        distinct,
+        ordered,
+        false,
+        &|_| false,
+        control,
+    )
+}
+
+pub(in crate::builtin) fn admit_known_frame_modifiers(
+    selected: &FunctionBindingSelection,
+    logical_count: usize,
+    distinct: bool,
+    ordered: bool,
+    allow_scalar_json: bool,
+    is_unresolved: &dyn Fn(usize) -> bool,
+    control: &dyn PureCompileControl,
+) -> Result<(), FunctionBindingError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
     if selected.argument_types.len() < logical_count
         || ordered != (selected.argument_types.len() > logical_count)
@@ -180,6 +212,9 @@ pub(in crate::builtin) fn admit_frame_modifiers(
                 "aggregate window requires exact Value channels".into(),
             ));
         };
+        if is_unresolved(ordinal) {
+            continue;
+        }
         if ordinal >= logical_count {
             if !is_orderable_type(argument.value_type(), &mut || work.step())? {
                 return Err(FunctionBindingError::InvalidBinding(
@@ -191,6 +226,7 @@ pub(in crate::builtin) fn admit_frame_modifiers(
                 return Err(unavailable());
             }
         } else if distinct
+            && !(allow_scalar_json && logical_count == 1 && !ordered && is_scalar_json(argument))
             && KeyRelation::Identical
                 .validate_type_observed(argument.value_type(), &mut |units| {
                     for _ in 0..units {
@@ -212,6 +248,7 @@ struct PreparedTrackedWindow {
     owner: TrackedWindowOwner,
     contract: Arc<WindowCallContract>,
     keys: Box<[PreparedKeyOperations]>,
+    json_distinct: bool,
     ordering: Box<[(ExtremaOrder, AggregateOrderKey)]>,
     offsets: usize,
 }
@@ -245,6 +282,7 @@ struct TrackedWindowPartition {
     geometry: WindowVec<usize>,
     checked: WindowVec<Option<usize>>,
     emission: FrameScratch,
+    json_keys: Option<WindowJsonKeys>,
     host: Arc<dyn AggregateStateAllocator>,
     allocator: HostAggregateAllocator,
     body: OpaqueReservation,
@@ -358,6 +396,7 @@ impl PreparedTrackedWindow {
                 &allocator,
             )?;
             let emission = FrameScratch::new(&allocator)?;
+            let json_keys = self.json_distinct.then(|| WindowJsonKeys::new(&allocator));
             let mut result = TrackedWindowPartition {
                 prepared: self,
                 frames,
@@ -366,6 +405,7 @@ impl PreparedTrackedWindow {
                 geometry: scratch(count, &allocator)?,
                 checked,
                 emission,
+                json_keys,
                 host,
                 allocator,
                 body,
@@ -390,6 +430,86 @@ struct FrameScratch {
     index: RawTable<KeyEntry, HostAggregateAllocator>,
     last: Option<WindowRowRange>,
 }
+
+/// One installed JSON channel uses actual source coordinates so broadcast
+/// inputs and candidates shared by overlapping frames reuse their key.
+struct WindowJsonKeys {
+    keys: HashMap<usize, PreparedAggregateJsonKey, DefaultHashBuilder, HostAggregateAllocator>,
+    backing_bytes: usize,
+}
+
+impl WindowJsonKeys {
+    fn new(allocator: &HostAggregateAllocator) -> Self {
+        Self {
+            keys: HashMap::with_hasher_in(DefaultHashBuilder::default(), allocator.clone()),
+            backing_bytes: 0,
+        }
+    }
+
+    fn array(source: &WindowChannel) -> Result<&LargeBinaryArray, KernelFailure> {
+        source
+            .array
+            .as_any()
+            .downcast_ref::<LargeBinaryArray>()
+            .ok_or_else(|| internal("ARRAY_AGG DISTINCT window JSON channel is not LargeBinary"))
+    }
+
+    fn prepare(
+        &mut self,
+        source: &WindowChannel,
+        row: usize,
+        allocator: &HostAggregateAllocator,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<u64, KernelFailure> {
+        let array = Self::array(source)?;
+        if array.is_null(row) {
+            // A collision with the SQL NULL bucket still checks nullness.
+            return Ok(0);
+        }
+        if let Some(key) = self.keys.get(&row) {
+            return Ok(key.hash);
+        }
+        work.flush()?;
+        let key = PreparedAggregateJsonKey::prepare(array.value(row), allocator, work.control())?;
+        let hash = key.hash;
+        allocator.try_reserve_operation("reserve ARRAY_AGG DISTINCT window JSON key", || {
+            self.keys.try_reserve(1)
+        })?;
+        self.backing_bytes = self
+            .backing_bytes
+            .checked_add(key.retained_bytes())
+            .ok_or(KernelFailure::ResourceExhausted)?;
+        self.keys.insert(row, key);
+        Ok(hash)
+    }
+
+    fn same(
+        &self,
+        source: &WindowChannel,
+        left: usize,
+        right: usize,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<bool, KernelFailure> {
+        let array = Self::array(source)?;
+        let left_null = array.is_null(left);
+        let right_null = array.is_null(right);
+        if left_null || right_null {
+            return Ok(left_null && right_null);
+        }
+        let (Some(left), Some(right)) = (self.keys.get(&left), self.keys.get(&right)) else {
+            return Err(internal(
+                "ARRAY_AGG DISTINCT window JSON key was not prepared",
+            ));
+        };
+        work.flush()?;
+        left.equals(right, work.control())
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.keys.raw_table().allocation_info().1.size() + self.backing_bytes
+    }
+}
+
 impl FrameScratch {
     fn new(allocator: &HostAggregateAllocator) -> Result<Self, KernelFailure> {
         Ok(Self {
@@ -412,6 +532,7 @@ struct FrameRows<'a> {
     ordering: &'a [(ExtremaOrder, AggregateOrderKey)],
     state: &'a mut FrameScratch,
     allocator: &'a HostAggregateAllocator,
+    json_keys: Option<&'a mut WindowJsonKeys>,
 }
 
 impl<'a> FrameRows<'a> {
@@ -421,6 +542,7 @@ impl<'a> FrameRows<'a> {
         order: &'a [WindowChannel],
         allocator: &'a HostAggregateAllocator,
         state: &'a mut FrameScratch,
+        json_keys: Option<&'a mut WindowJsonKeys>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Self, KernelFailure> {
         let keys = &prepared.keys;
@@ -441,6 +563,7 @@ impl<'a> FrameRows<'a> {
             ordering: &prepared.ordering,
             state,
             allocator,
+            json_keys,
         })
     }
 
@@ -466,7 +589,7 @@ impl<'a> FrameRows<'a> {
         let prefix = self.state.rows.len();
         for row in start..frame.end {
             work.step()?;
-            if !self.keys.is_empty() && !self.insert_key(row, work)? {
+            if (!self.keys.is_empty() || self.json_keys.is_some()) && !self.insert_key(row, work)? {
                 continue;
             }
             if self.state.rows.len() == self.state.rows.capacity() {
@@ -505,17 +628,24 @@ impl<'a> FrameRows<'a> {
         row: usize,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<bool, KernelFailure> {
-        let mut hash = std::hash::DefaultHasher::new();
-        for ((recipe, values), source) in self.keys.iter().zip(&self.bound_keys).zip(self.logical) {
-            hash.write_u64(
-                recipe
-                    .hash_observed(values, source.row(row), &mut |units| {
-                        observe_eval(units, work)
-                    })
-                    .map_err(key_failure)?,
-            );
-        }
-        let hash = hash.finish();
+        let hash = if let Some(keys) = self.json_keys.as_deref_mut() {
+            let source = &self.logical[0];
+            keys.prepare(source, source.row(row), self.allocator, work)?
+        } else {
+            let mut hash = std::hash::DefaultHasher::new();
+            for ((recipe, values), source) in
+                self.keys.iter().zip(&self.bound_keys).zip(self.logical)
+            {
+                hash.write_u64(
+                    recipe
+                        .hash_observed(values, source.row(row), &mut |units| {
+                            observe_eval(units, work)
+                        })
+                        .map_err(key_failure)?,
+                );
+            }
+            hash.finish()
+        };
         let mut failure = None;
         let existing = self
             .state
@@ -558,6 +688,10 @@ impl<'a> FrameRows<'a> {
         right: usize,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<bool, KernelFailure> {
+        if let Some(keys) = self.json_keys.as_deref() {
+            let source = &self.logical[0];
+            return keys.same(source, source.row(left), source.row(right), work);
+        }
         for ((recipe, values), source) in self.keys.iter().zip(&self.bound_keys).zip(self.logical) {
             let comparison = recipe
                 .compare_in_observed(
@@ -648,6 +782,7 @@ impl TrackedWindowPartition {
             &self.order,
             &self.allocator,
             &mut state,
+            self.json_keys.as_mut(),
             work,
         )?;
         let mut extents = scratch(self.prepared.offsets, &self.allocator)?;
@@ -751,6 +886,7 @@ impl TrackedWindowPartition {
             &self.order,
             &self.allocator,
             &mut self.emission,
+            self.json_keys.as_mut(),
             work,
         )?;
         let mut lengths = scratch(selection.len(), &self.allocator)?;
@@ -805,6 +941,7 @@ impl TrackedWindowPartition {
                     &self.order,
                     &self.allocator,
                     &mut self.emission,
+                    None,
                     work,
                 )?;
                 let mut payload = Vec::new();
@@ -880,6 +1017,7 @@ impl TrackedWindowPartition {
             &self.order,
             &self.allocator,
             &mut self.emission,
+            None,
             work,
         )?;
         let mut output = ValueBuilder::new(ByteLayout::Utf8View);
@@ -1016,5 +1154,9 @@ impl WindowKernelPartition for TrackedWindowPartition {
             + self.geometry.capacity() * size_of::<usize>()
             + self.checked.capacity() * size_of::<Option<usize>>()
             + self.emission.retained_bytes()
+            + self
+                .json_keys
+                .as_ref()
+                .map_or(0, WindowJsonKeys::retained_bytes)
     }
 }

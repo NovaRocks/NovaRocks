@@ -526,6 +526,9 @@ fn prepare_compiled_task_in(
         if let Some(identity) = context.result_identity {
             result_spec = result_spec.with_task_identity(identity);
         }
+        if let Some(binding) = &context.query_memory {
+            result_spec = result_spec.with_query_memory(binding);
+        }
         resources.acquire_root_result_for_static(
             program.graph().sink(),
             context.root_result_session.clone(),
@@ -570,9 +573,6 @@ fn prepare_compiled_task_in(
             Arc::get_mut(&mut state)
                 .expect("newly constructed runtime state has no aliases")
                 .install_content_apply_insert_control(context.content_apply_insert_control.clone());
-            Arc::get_mut(&mut state)
-                .expect("newly constructed runtime state has no aliases")
-                .install_query_tracker_witness(context.query_tracker_witness.clone());
             if let Some((task, observer)) = context
                 .result_identity
                 .zip(context.task_protocol_test_observer.clone())
@@ -650,17 +650,16 @@ fn prepare_compiled_task_in(
                         .into(),
                     )
                 })?;
-                Some(Box::new(
-                    crate::exec::operators::RootResultSinkFactory::try_new(session, dop).map_err(
-                        |error| {
+                Some(
+                    crate::exec::operators::RootResultSinkFactory::try_new_boxed(session, dop)
+                        .map_err(|error| {
                             LocalTaskLaunchError::from_failure(
                                 LocalTaskLaunchStage::Materialize,
                                 LocalTaskLaunchErrorKind::Materialization,
                                 error.into(),
                             )
-                        },
-                    )?,
-                ) as Box<dyn OperatorFactory>)
+                        })? as Box<dyn OperatorFactory>,
+                )
             }
             Some(StaticSinkProgram::Result) => {
                 let session = resources.result_session().ok_or_else(|| {
@@ -695,6 +694,7 @@ fn prepare_compiled_task_in(
                     context.edge_gates.clone(),
                     actual_root_dop,
                     runtime_state.mem_tracker(),
+                    runtime_state.query_delivery_account(),
                     authors,
                 )
             },

@@ -230,7 +230,10 @@ impl ExecutionRuntime {
         config.validate()?;
         let services =
             ExecutionServices::new(&config).map_err(ExecutionRuntimeConfigError::runtime)?;
-        let driver_executor = Arc::new(GlobalDriverExecutor::new(config.driver_threads));
+        let driver_executor = Arc::new(GlobalDriverExecutor::with_queue_observation(
+            config.driver_threads,
+            Some(memory_authority.root().create_lane_shards()),
+        ));
         let peer_calls = usize::try_from(
             novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1
                 .transport_exchange_inflight_per_peer,
@@ -247,6 +250,7 @@ impl ExecutionRuntime {
                 )
             })
             .map_err(|error| ExecutionRuntimeConfigError::runtime(error.to_string()))?;
+        let exchange_directory_observation = memory_authority.root().create_lane_shards();
         Ok(Self {
             execution_health: Arc::new(crate::runtime::execution_health::ExecutionHealth::default()),
             config,
@@ -258,8 +262,9 @@ impl ExecutionRuntime {
             // hierarchy, never a second root: a disconnected root makes every
             // charge under it invisible to the process memory boundary.
             mem_root: MemTracker::new_child("execution", &process_mem_tracker()),
-            exchange_registry: Arc::new(ExecutionExchangeRegistry::with_flow_limits(
+            exchange_registry: Arc::new(ExecutionExchangeRegistry::with_directory_observation(
                 exchange_flow_limits,
+                Some(exchange_directory_observation),
             )),
             driver_executor,
             exchange_unit_scheduler,

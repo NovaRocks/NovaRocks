@@ -543,12 +543,13 @@ mod tests {
         ))
         .unwrap();
         for (bytes, valid) in [
-            (b"\x01\x20".as_slice(), true),
+            (b"\x02\x20".as_slice(), true),
+            (b"\x01\x20".as_slice(), false), // Expired document version.
             (b"null".as_slice(), false),
-            (b"\x01\x42".as_slice(), false),
-            (b"\x01\x80\x02\x00".as_slice(), false),
-            (b"\x01\x20\x20".as_slice(), false),
-            (b"\x01\xff".as_slice(), false),
+            (b"\x02\x42".as_slice(), false),
+            (b"\x02\x80\x02\x00".as_slice(), false),
+            (b"\x02\x20\x20".as_slice(), false),
+            (b"\x02\xff".as_slice(), false),
         ] {
             let mut record = buffer();
             let mut writer = ScalarRecordWriter::new(&schema, &mut record).unwrap();
@@ -937,7 +938,7 @@ mod tests {
             .unwrap();
             for extra in [0, 1] {
                 let text = "x".repeat(exact_bytes + extra);
-                let mut json = vec![1, 0x44, u8::try_from(text.len() - 3).unwrap()];
+                let mut json = vec![2, 0x44, u8::try_from(text.len() - 3).unwrap()];
                 assert!(json[2] < 128);
                 json.resize(text.len(), b'x');
                 let leaf = match value_type {

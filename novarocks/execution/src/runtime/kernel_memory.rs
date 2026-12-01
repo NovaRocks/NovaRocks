@@ -57,13 +57,14 @@ pub fn request(
             detail: "kernel stock exceeds its explicit source workset",
         });
     }
-    match binding.authority().request_domain(
+    match binding.authority().request_domain_for_scope(
         binding.account(),
         request.workset_bytes,
         request.maintenance_budget,
     ) {
         RequestOutcome::Granted(domain) => KernelMemoryAdmission::Granted(ReadyKernelMemory {
             domain,
+            governed: binding.delivery_account().is_some(),
             stock_bytes: request.stock_bytes,
             threshold_bytes: request.threshold_bytes,
             stopped: Cell::new(false),
@@ -126,6 +127,7 @@ pub struct KernelMemoryJournal {
 #[derive(Debug)]
 pub struct ReadyKernelMemory {
     domain: FundingDomain,
+    governed: bool,
     stock_bytes: u64,
     threshold_bytes: u64,
     stopped: Cell<bool>,
@@ -186,10 +188,12 @@ impl ReadyKernelMemory {
             journal,
             stopped: &self.stopped,
         };
-        let value = self
-            .domain
-            .lane()
-            .run_observed(&mut guard.journal.observation, body);
+        let lane = self.domain.lane();
+        let value = if self.governed {
+            lane.try_run_funded(&mut guard.journal.observation, body)?
+        } else {
+            lane.run_observed(&mut guard.journal.observation, body)
+        };
         drop(guard);
         Ok(value)
     }
