@@ -58,6 +58,8 @@ pub(crate) use summary::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+
 use crate::resource::{
     MAX_PLAN_DERIVED_CUT_BYTES, MAX_PLAN_DERIVED_CUT_ITEMS, validate_fragment_cut_resources,
     validate_fragment_resources, validate_plan_resources,
@@ -174,12 +176,10 @@ pub(crate) fn validate_plan_with_limits_in(
 
 trait PlanValidationObservation {
     type Error: From<ValidationErrors>;
-    fn observe(
+    fn observe<T>(
         &mut self,
-        validate: impl FnOnce(
-            &mut novarocks_type_contract::CompileCheckpoints<'_>,
-        ) -> Result<(), novarocks_type_contract::CompileControlError>,
-    ) -> Result<(), Self::Error>;
+        validate: impl FnOnce(&mut CompileCheckpoints<'_>) -> Result<T, CompileControlError>,
+    ) -> Result<T, Self::Error>;
 }
 
 // The public plain validator has no caller control. This closed adapter is
@@ -197,12 +197,10 @@ impl novarocks_type_contract::PureCompileControl for PlainValidationControl {
 struct PlainPlanValidation;
 impl PlanValidationObservation for PlainPlanValidation {
     type Error = ValidationErrors;
-    fn observe(
+    fn observe<T>(
         &mut self,
-        validate: impl FnOnce(
-            &mut novarocks_type_contract::CompileCheckpoints<'_>,
-        ) -> Result<(), novarocks_type_contract::CompileControlError>,
-    ) -> Result<(), Self::Error> {
+        validate: impl FnOnce(&mut CompileCheckpoints<'_>) -> Result<T, CompileControlError>,
+    ) -> Result<T, Self::Error> {
         let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
             &PlainValidationControl,
             novarocks_type_contract::CompilePhase::Validate,
@@ -226,14 +224,27 @@ struct CallerPlanValidation<'work, 'control> {
 }
 impl PlanValidationObservation for CallerPlanValidation<'_, '_> {
     type Error = crate::PlanConstructionError;
-    fn observe(
+    fn observe<T>(
         &mut self,
-        validate: impl FnOnce(
-            &mut novarocks_type_contract::CompileCheckpoints<'_>,
-        ) -> Result<(), novarocks_type_contract::CompileControlError>,
-    ) -> Result<(), Self::Error> {
+        validate: impl FnOnce(&mut CompileCheckpoints<'_>) -> Result<T, CompileControlError>,
+    ) -> Result<T, Self::Error> {
         validate(self.work).map_err(|cause| crate::ConstantReferenceError::from(cause).into())
     }
+}
+
+fn observe_cut<T, V: PlanValidationObservation>(
+    observation: &mut V,
+    derive: impl FnOnce(&mut CompileCheckpoints<'_>) -> Result<T, CutDerivationError>,
+) -> Result<Option<T>, V::Error> {
+    observation.observe(|work| {
+        let value = match derive(work) {
+            Ok(value) => Some(value),
+            Err(CutDerivationError::Invalid) => None,
+            Err(CutDerivationError::Control(cause)) => return Err(cause),
+        };
+        work.flush()?;
+        Ok(value)
+    })
 }
 
 fn validate_plan_with_limits_core<V: PlanValidationObservation>(
@@ -382,7 +393,10 @@ fn validate_plan_with_limits_core<V: PlanValidationObservation>(
     }
 
     if errors.is_empty() {
-        let Some(derivation) = FragmentCutDerivation::new(plan, errors.limits()) else {
+        let Some(derivation) = observe_cut(observation, |work| {
+            FragmentCutDerivation::new_in(plan, work)
+        })?
+        else {
             errors.push(ValidationError::new(
                 "fragments.cuts",
                 "cannot index the complete fragment cut graph",
@@ -392,8 +406,15 @@ fn validate_plan_with_limits_core<V: PlanValidationObservation>(
         let mut total_cut_items = 0usize;
         let mut total_cut_bytes = 0usize;
         for fragment in plan.fragments().values() {
-            let Some(usage) =
-                preflight_fragment_cut_resources(plan, fragment.id(), &derivation, &mut errors)
+            let Some(usage) = observe_cut(observation, |work| {
+                cuts::preflight_fragment_cut_resources_in(
+                    plan,
+                    fragment.id(),
+                    &derivation,
+                    &mut errors,
+                    work,
+                )
+            })?
             else {
                 errors.push(ValidationError::new(
                     format!("fragments[{}].cuts", fragment.id().get()),
@@ -414,7 +435,10 @@ fn validate_plan_with_limits_core<V: PlanValidationObservation>(
             if !errors.is_empty() {
                 return Err(ValidationErrors::from_collector(errors).into());
             }
-            let Some(cuts) = derivation.derive_preflighted(plan, fragment.id()) else {
+            let Some(cuts) = observe_cut(observation, |work| {
+                derivation.derive_preflighted_in(plan, fragment.id(), work)
+            })?
+            else {
                 errors.push(ValidationError::new(
                     format!("fragments[{}].cuts", fragment.id().get()),
                     "cannot derive complete fragment cuts",

@@ -181,7 +181,7 @@ impl FragmentCutDerivation {
         work.finish_result(result, CutDerivationError::Control).ok()
     }
 
-    fn new_in(
+    pub(super) fn new_in(
         plan: &PhysicalPlan,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, CutDerivationError> {
@@ -264,7 +264,7 @@ impl FragmentCutDerivation {
         work.finish_result(result, CutDerivationError::Control).ok()
     }
 
-    fn derive_preflighted_in(
+    pub(crate) fn derive_preflighted_in(
         &self,
         plan: &PhysicalPlan,
         fragment_id: FragmentId,
@@ -301,7 +301,7 @@ impl FragmentCutDerivation {
     }
 }
 
-pub(crate) fn preflight_fragment_cut_resources(
+fn preflight_fragment_cut_resources(
     plan: &PhysicalPlan,
     fragment_id: FragmentId,
     derivation: &FragmentCutDerivation,
@@ -314,7 +314,7 @@ pub(crate) fn preflight_fragment_cut_resources(
     work.finish_result(result, CutDerivationError::Control).ok()
 }
 
-fn preflight_fragment_cut_resources_in(
+pub(super) fn preflight_fragment_cut_resources_in(
     plan: &PhysicalPlan,
     fragment_id: FragmentId,
     derivation: &FragmentCutDerivation,

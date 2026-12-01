@@ -488,6 +488,7 @@ fn package_and_extraction_keep_typed_control_failures_before_and_during_validati
 
 #[test]
 fn package_extraction_preserves_cancellation_after_the_first_cut_is_derived() {
+    use novarocks_type_contract::CompileCheckpoints;
     use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
 
     #[derive(Default)]
@@ -630,6 +631,61 @@ fn package_extraction_preserves_cancellation_after_the_first_cut_is_derived() {
         );
         assert_eq!(*refused.calls.lock().unwrap(), full_calls[..=refuse_at]);
     }
+
+    // The initial complete-plan proof borrows the same original control
+    // while deriving one cut at a time, before extraction can publish any.
+    let deriver = crate::validation::FragmentCutDerivation::new(&plan, &PlanLimits::FROZEN)
+        .expect("the original plan has valid cut indexes");
+    let standalone = Trace::default();
+    let mut cut_work = CompileCheckpoints::try_new(&standalone, CompilePhase::Validate).unwrap();
+    let derived = deriver
+        .derive_preflighted_in(&plan, destination_id, &mut cut_work)
+        .ok()
+        .expect("the original receiver has a valid cut");
+    cut_work.flush().unwrap();
+    assert_eq!(derived.inbound[0].edge, edge_id);
+    let standalone = standalone.calls.into_inner().unwrap();
+    let receiver_cut = &standalone[1..];
+    assert!(receiver_cut.last().is_some_and(|(_, units)| *units > 0));
+
+    let validate = |control: &Trace| {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)
+            .map_err(ConstantReferenceError::from)?;
+        let result =
+            crate::validation::validate_plan_with_limits_in(&plan, PlanLimits::FROZEN, &mut work);
+        work.finish_result(result, |cause| ConstantReferenceError::from(cause).into())
+    };
+    let valid = Trace::default();
+    validate(&valid).unwrap();
+    let validation_calls = valid.calls.into_inner().unwrap();
+    let receiver_tail = validation_calls
+        .windows(receiver_cut.len())
+        .rposition(|window| window == receiver_cut)
+        .expect("plan proof observes the original receiver cut")
+        + receiver_cut.len()
+        - 1;
+    for cause in [
+        CompileControlError::Cancelled,
+        CompileControlError::DeadlineExceeded,
+        CompileControlError::from_domain(LayoutResourceError::Arithmetic),
+    ] {
+        let refused = Trace {
+            refusal: Some((receiver_tail, cause.clone())),
+            ..Trace::default()
+        };
+        assert!(matches!(
+            validate(&refused),
+            Err(PlanConstructionError::Constants(ConstantReferenceError::Control(actual)))
+                if actual == cause
+        ));
+        assert_eq!(
+            *refused.calls.lock().unwrap(),
+            validation_calls[..=receiver_tail]
+        );
+    }
+    let fresh = Trace::default();
+    validate(&fresh).unwrap();
+    assert_eq!(fresh.calls.into_inner().unwrap(), validation_calls);
 
     let packages = extract(&Control).unwrap();
     assert_eq!(
