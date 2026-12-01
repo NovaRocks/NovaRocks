@@ -533,6 +533,21 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
         Some(new_binding.clone())
     );
     assert_accelerator_keeps_layout(cold);
+
+    let mut dangling = view.clone();
+    let root = dangling.roots.get_mut(MV_DOCUMENT_OWNER).unwrap();
+    root.identity = DocumentIdentity::from_bytes([42; 32]);
+    root.dangling = true;
+    let observed = resolve_current_keyed_documents(dangling, catalog.clone()).unwrap();
+    assert_eq!(
+        observed.servable_publication().unwrap().state_snapshot,
+        Some(26)
+    );
+    assert!(matches!(
+        observed.root_aggregate_state_binding(),
+        Err(MvDocumentError::Contract(_))
+    ));
+
     assert_eq!(
         named_drop_identity(&view, catalog).unwrap().aggregate_state,
         Some(new_binding.clone())

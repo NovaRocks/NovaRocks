@@ -481,18 +481,24 @@ impl MvKeyedObservedCurrentDocuments {
 
     /// Resolve the current root separately from an applicable P. The root
     /// identifies T even before the first refresh; P only authorizes its own
-    /// historical T snapshot and layout.
+    /// historical T snapshot and layout. An applicable nonaggregate P can
+    /// still repair a dangling root after a rollback.
     pub fn root_aggregate_state_binding(
         &self,
     ) -> Result<Option<AggregateStateBinding>, MvDocumentError> {
-        let root = self
-            .view
-            .roots
-            .get(MV_DOCUMENT_OWNER)
-            .filter(|root| !root.dangling)
-            .ok_or_else(|| {
-                MvDocumentError::Contract("MV binding root is absent or dangling".into())
-            })?;
+        let root = match self.view.roots.get(MV_DOCUMENT_OWNER) {
+            Some(root) if !root.dangling => root,
+            Some(_)
+                if matches!(
+                    self.applicable_publication(),
+                    ApplicablePublication::Bound(_)
+                ) && self.versions.binding_document.aggregate_state.is_none()
+                    && !self.interpretation.is_aggregate() =>
+            {
+                return Ok(None);
+            }
+            _ => return contract("MV binding root is absent or dangling"),
+        };
         if root.identity == self.versions.binding.identity() {
             return Ok(self.versions.binding_document.aggregate_state.clone());
         }
@@ -1949,6 +1955,35 @@ pub(crate) mod tests {
         assert_eq!(second.publication_snapshot, Some(18));
         assert_eq!(first.publication, second.publication);
     }
+    #[test]
+    fn current_nonaggregate_publication_allows_dangling_root_repair() {
+        use crate::persistence::test_support::{
+            observed_current_keyed, union_all_keyed_projection_fixture,
+        };
+
+        let published = union_all_keyed_projection_fixture(
+            crate::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
+            Some(17),
+            2,
+            2,
+            0,
+        )
+        .build()
+        .unwrap();
+        let catalog = CatalogHandle::new(
+            published.source_revision().target.instance_id.clone(),
+            CatalogVersion::from_bytes([1; 32]),
+        );
+        let mut view = observed_current_keyed(&published, catalog.clone()).view;
+        let root = view.roots.get_mut(MV_DOCUMENT_OWNER).unwrap();
+        root.identity = DocumentIdentity::from_bytes([42; 32]);
+        root.dangling = true;
+
+        let current = decode_current_keyed_documents(view, catalog).unwrap();
+        assert!(current.servable_publication().is_some());
+        assert_eq!(current.root_aggregate_state_binding().unwrap(), None);
+    }
+
     #[test]
     fn same_value_management_change_is_not_elided_and_slot_is_strict() {
         let owner = DeploymentOwner::parse("deployment").unwrap();
