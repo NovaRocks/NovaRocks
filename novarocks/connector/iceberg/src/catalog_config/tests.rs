@@ -472,6 +472,143 @@ fn rejects_unsupported_hive_authentication() {
     assert!(error.contains("plaintext thrift"));
 }
 
+fn hms_text(value: &str) -> Option<IcebergDeploymentText<'_>> {
+    Some(IcebergDeploymentText {
+        value,
+        sensitive: false,
+    })
+}
+
+#[test]
+fn hms_deployment_prepares_plaintext_without_resolving_the_endpoint() {
+    for (uri, sdk_address) in [
+        (
+            "thrift://hms.example.invalid:9083",
+            "hms.example.invalid:9083",
+        ),
+        ("thrift://127.0.0.1:9083", "127.0.0.1:9083"),
+        ("thrift://hms.example.:9083", "hms.example.:9083"),
+        ("thrift://[::1]:9083", "[::1]:9083"),
+    ] {
+        let config = prepare_hms_deployment_configuration(
+            hms_text(uri),
+            hms_text("file:///warehouse"),
+            Some("None"),
+        )
+        .unwrap();
+        assert_eq!(config.kind, IcebergCatalogKind::Hive);
+        assert_eq!(config.hms_uris.as_deref(), Some(sdk_address));
+        assert_eq!(config.warehouse_uri, "file:///warehouse");
+        assert_eq!(
+            config
+                .properties
+                .iter()
+                .find(|(key, _)| key == "hive.metastore.uris")
+                .map(|(_, value)| value.as_str()),
+            Some(uri)
+        );
+    }
+}
+
+#[test]
+fn hms_deployment_requires_one_explicit_thrift_address() {
+    let invalid = [
+        "",
+        "hms:9083",
+        "http://hms:9083",
+        "thrift://hms",
+        "thrift://hms:",
+        "thrift://:9083",
+        "thrift://hms:0",
+        "thrift://hms:65536",
+        "thrift://hms_example:9083",
+        "thrift://hms..example:9083",
+        "thrift://hms.123:9083",
+        "thrift://127.0.0.256:9083",
+        "thrift://user@hms:9083",
+        "thrift://hms:9083/path",
+        "thrift://hms:9083?q=1",
+        "thrift://hms:9083#marker",
+        "thrift://hm%73:9083",
+        "thrift://hms:9083,thrift://other:9083",
+    ];
+    for uri in invalid {
+        let error = prepare_hms_deployment_configuration(
+            hms_text(uri),
+            hms_text("file:///warehouse"),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error, IcebergHmsDeploymentError::InvalidUri, "{uri}");
+        assert_eq!(error.property_key(), "hive.metastore.uri");
+    }
+    assert_eq!(
+        prepare_hms_deployment_configuration(None, hms_text("file:///warehouse"), None)
+            .unwrap_err(),
+        IcebergHmsDeploymentError::MissingUri
+    );
+}
+
+#[test]
+fn hms_deployment_rejects_authentication_and_missing_warehouse_before_network() {
+    let uri = "thrift://hms.example.invalid:9083";
+    let auth = prepare_hms_deployment_configuration(
+        hms_text(uri),
+        hms_text("file:///warehouse"),
+        Some("KERBEROS"),
+    )
+    .unwrap_err();
+    assert_eq!(auth, IcebergHmsDeploymentError::UnsupportedAuthentication);
+    assert_eq!(auth.property_key(), "hive.metastore.authentication.type");
+    assert!(!auth.to_string().contains("KERBEROS"));
+
+    for (warehouse, expected) in [
+        (None, IcebergHmsDeploymentError::MissingWarehouse),
+        (hms_text(" \t"), IcebergHmsDeploymentError::EmptyWarehouse),
+    ] {
+        let error =
+            prepare_hms_deployment_configuration(hms_text(uri), warehouse, None).unwrap_err();
+        assert_eq!(error, expected);
+        assert_eq!(error.property_key(), "hms.warehouse");
+    }
+}
+
+#[test]
+fn hms_deployment_diagnostics_redact_expanded_inputs() {
+    let config = prepare_hms_deployment_configuration(
+        Some(IcebergDeploymentText {
+            value: "thrift://hms-private.example:9083",
+            sensitive: true,
+        }),
+        Some(IcebergDeploymentText {
+            value: "file:///private-warehouse",
+            sensitive: true,
+        }),
+        None,
+    )
+    .unwrap();
+    let rendered = format!("{config:?}");
+    assert!(!rendered.contains("hms-private"));
+    assert!(!rendered.contains("private-warehouse"));
+    assert_eq!(rendered.matches("<redacted>").count(), 2);
+}
+
+#[test]
+fn hms_deployment_does_not_change_legacy_sql_address_selection() {
+    let config = parse_catalog_configuration(
+        "ice",
+        &[
+            ("iceberg.catalog.type".into(), "hive".into()),
+            (
+                "hive.metastore.uris".into(),
+                "thrift://first:9083,thrift://second:9083".into(),
+            ),
+        ],
+    )
+    .unwrap();
+    assert_eq!(config.hms_uris.as_deref(), Some("first:9083"));
+}
+
 #[test]
 fn registration_switch_is_strict_and_defaults_off_in_each_catalog_parser() {
     for (kind, endpoint) in [

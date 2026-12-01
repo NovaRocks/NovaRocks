@@ -31,7 +31,7 @@ use novarocks_fs::{
     object_store_config_from_aws_s3_catalog_properties,
 };
 
-use novarocks_spi::connector::ConnectorMaintenanceDuration;
+use novarocks_spi::connector::{ConnectorMaintenanceDuration, SelectedThriftServiceOrigin};
 pub use novarocks_spi::connector::{
     EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
     REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
@@ -319,7 +319,7 @@ pub struct IcebergCatalogConfiguration {
     pub read: IcebergCatalogReadConfig,
     pub add_files_enabled: bool,
     pub maintenance: IcebergCatalogMaintenanceConfig,
-    pub(crate) deployment_sensitivity: RestDeploymentSensitivity,
+    pub(crate) deployment_sensitivity: DeploymentSensitivity,
 }
 
 impl IcebergCatalogConfiguration {
@@ -522,9 +522,15 @@ impl std::fmt::Display for IcebergRestDeploymentError {
 impl std::error::Error for IcebergRestDeploymentError {}
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct RestDeploymentSensitivity {
+pub(crate) struct DeploymentSensitivity {
     uri: bool,
     warehouse: bool,
+}
+
+impl DeploymentSensitivity {
+    fn endpoint(self, endpoint: Option<&str>) -> Option<&str> {
+        endpoint.map(|value| if self.uri { "<redacted>" } else { value })
+    }
 }
 
 /// Construct the REST configuration without opening the catalog or binding
@@ -543,11 +549,129 @@ pub fn prepare_rest_deployment_configuration(
     }
     let mut config = parse_rest_configuration(properties, None, None)
         .map_err(|_| IcebergRestDeploymentError::InvalidConfiguration)?;
-    config.deployment_sensitivity = RestDeploymentSensitivity {
+    config.deployment_sensitivity = DeploymentSensitivity {
         uri: uri.sensitive,
         warehouse: warehouse_sensitive,
     };
     Ok(config)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IcebergHmsDeploymentError {
+    MissingUri,
+    InvalidUri,
+    MissingWarehouse,
+    EmptyWarehouse,
+    UnsupportedAuthentication,
+    InvalidConfiguration,
+}
+
+impl IcebergHmsDeploymentError {
+    /// The property to which the role's preparation diagnostics are attached.
+    pub const fn property_key(self) -> &'static str {
+        match self {
+            Self::MissingUri | Self::InvalidUri | Self::InvalidConfiguration => {
+                "hive.metastore.uri"
+            }
+            Self::MissingWarehouse | Self::EmptyWarehouse => "hms.warehouse",
+            Self::UnsupportedAuthentication => "hive.metastore.authentication.type",
+        }
+    }
+}
+
+impl std::fmt::Display for IcebergHmsDeploymentError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::MissingUri => "Iceberg HMS catalog requires hive.metastore.uri",
+            Self::InvalidUri => "hive.metastore.uri requires one thrift://host:port endpoint",
+            Self::MissingWarehouse => "Iceberg HMS catalog requires hms.warehouse",
+            Self::EmptyWarehouse => "hms.warehouse requires a nonempty location",
+            Self::UnsupportedAuthentication => {
+                "hive.metastore.authentication.type only supports NONE"
+            }
+            Self::InvalidConfiguration => "Invalid Iceberg HMS catalog configuration",
+        })
+    }
+}
+
+impl std::error::Error for IcebergHmsDeploymentError {}
+
+/// Preflight the role-local HMS definition without opening the catalog or
+/// resolving its host. The legacy catalog property path retains its behavior.
+pub fn prepare_hms_deployment_configuration(
+    uri: Option<IcebergDeploymentText<'_>>,
+    warehouse: Option<IcebergDeploymentText<'_>>,
+    authentication_type: Option<&str>,
+) -> Result<IcebergCatalogConfiguration, IcebergHmsDeploymentError> {
+    use IcebergHmsDeploymentError as Error;
+
+    if authentication_type.is_some_and(|value| !value.trim().eq_ignore_ascii_case("NONE")) {
+        return Err(Error::UnsupportedAuthentication);
+    }
+    let uri = uri.ok_or(Error::MissingUri)?;
+    let endpoint = uri.value.trim();
+    if !valid_hms_endpoint(endpoint) {
+        return Err(Error::InvalidUri);
+    }
+    let warehouse = warehouse.ok_or(Error::MissingWarehouse)?;
+    if warehouse.value.trim().is_empty() {
+        return Err(Error::EmptyWarehouse);
+    }
+    let properties = HashMap::from([
+        ("hive.metastore.uris".to_owned(), endpoint.to_owned()),
+        (
+            "iceberg.catalog.warehouse".to_owned(),
+            warehouse.value.to_owned(),
+        ),
+    ]);
+    let mut config = parse_hive_configuration(properties, None, None)
+        .map_err(|_| Error::InvalidConfiguration)?;
+    config.deployment_sensitivity = DeploymentSensitivity {
+        uri: uri.sensitive,
+        warehouse: warehouse.sensitive,
+    };
+    Ok(config)
+}
+
+fn valid_hms_endpoint(value: &str) -> bool {
+    let Some(authority) = value.strip_prefix("thrift://") else {
+        return false;
+    };
+    // Reuse the address admission used by HMS dependency selection before
+    // handing the unresolved address to the SDK.
+    if SelectedThriftServiceOrigin::from_selected_address(authority).is_err() {
+        return false;
+    }
+    url::Url::parse(value).is_ok_and(|uri| {
+        uri.port().is_some()
+            && match uri.host() {
+                Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => true,
+                Some(url::Host::Domain(host)) => valid_hms_domain(host),
+                None => false,
+            }
+    })
+}
+
+fn valid_hms_domain(host: &str) -> bool {
+    // Trino 484 requires a server-based host (java.net.URI.getHost).
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if let Some((_, suffix)) = host.rsplit_once('.')
+        && !suffix
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+    {
+        let mut labels = host.split('.');
+        return labels.clone().count() == 4 && labels.all(|label| label.parse::<u8>().is_ok());
+    }
+    host.split('.').all(|label| {
+        let bytes = label.as_bytes();
+        bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+            && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+            && bytes
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+    })
 }
 
 impl Debug for IcebergCatalogConfiguration {
@@ -557,19 +681,22 @@ impl Debug for IcebergCatalogConfiguration {
         } else {
             self.warehouse_uri.as_str()
         };
-        let rest_uri = self.rest_uri.as_deref().map(|uri| {
-            if self.deployment_sensitivity.uri {
-                "<redacted>"
-            } else {
-                uri
-            }
-        });
         formatter
             .debug_struct("IcebergCatalogConfiguration")
             .field("kind", &self.kind)
             .field("warehouse_uri", &warehouse)
-            .field("rest_uri", &rest_uri)
-            .field("hms_uris", &self.hms_uris)
+            .field(
+                "rest_uri",
+                &self
+                    .deployment_sensitivity
+                    .endpoint(self.rest_uri.as_deref()),
+            )
+            .field(
+                "hms_uris",
+                &self
+                    .deployment_sensitivity
+                    .endpoint(self.hms_uris.as_deref()),
+            )
             .field("property_count", &self.properties.len())
             .field("object_store_config", &self.object_store_config)
             .field("warehouse_path", &self.warehouse_path)
