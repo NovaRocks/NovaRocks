@@ -327,18 +327,6 @@ impl FrozenFragmentCalls {
                 .map_err(resource_error)?;
             admit_resources(&resources, &mut admit)?;
         }
-        let mut references = 0usize;
-        for node in fragment.nodes().values() {
-            if let Some(unit) = &node.expressions {
-                references = references
-                    .checked_add(unit.control_flow().use_reference_count())
-                    .ok_or(FrozenCallError::TooManyItems)?;
-            }
-            work.step()?;
-        }
-        if references > MAX_CONTROL_USE_REFERENCES {
-            return Err(FrozenCallError::TooManyItems);
-        }
         let mut identities = BTreeSet::new();
         let mut visited = 0usize;
         visit_relational_calls_observed(fragment, work, |site, binding, work| {
@@ -353,10 +341,7 @@ impl FrozenFragmentCalls {
                     EffectContractError::KindMismatch,
                 ));
             }
-            references = references
-                .checked_add(1)
-                .ok_or(FrozenCallError::TooManyItems)?;
-            if references > MAX_CONTROL_USE_REFERENCES {
+            if visited == MAX_CONTROL_USE_REFERENCES {
                 return Err(FrozenCallError::TooManyItems);
             }
             if call.context.demand != EvaluationDemand::Value || !call.context.is_call() {

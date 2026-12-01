@@ -1143,25 +1143,98 @@ fn relational_occurrences_require_fresh_ids_value_demand_actual_domain_and_kind(
 }
 
 #[test]
-fn combined_expression_and_relational_occurrences_share_one_near_over_budget() {
+fn scalar_unit_and_relational_occurrences_keep_independent_boundaries() {
     let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
-    for (rows, accepted) in [
-        (MAX_CONTROL_USE_REFERENCES - 4, true),
-        (MAX_CONTROL_USE_REFERENCES - 3, false),
+    for rows in [
+        MAX_CONTROL_USE_REFERENCES - 4,
+        MAX_CONTROL_USE_REFERENCES - 3,
     ] {
-        let result = special_fixture_with_rows(rows, &mut constants);
-        assert_eq!(
-            rows + 4,
-            MAX_CONTROL_USE_REFERENCES + usize::from(!accepted)
-        );
-        if accepted {
-            let fixture = result.expect("exact original mixed boundary");
-            assert_eq!(fixture.unit().control_flow().use_reference_count(), rows);
-            assert_eq!(fixture.checked().unwrap().entries().len(), 4);
-        } else {
-            assert!(matches!(result, Err(FrozenCallError::TooManyItems)));
-        }
+        let fixture = special_fixture_with_rows(rows, &mut constants).unwrap();
+        assert_eq!(fixture.unit().control_flow().use_reference_count(), rows);
+        assert_eq!(fixture.checked().unwrap().entries().len(), 4);
     }
+}
+
+#[test]
+fn multiunit_scalar_roots_pass_fragment_properties_and_publication() {
+    use crate::tests::unit_fixture::DefinitionFixture;
+
+    let mut builder = FragmentBuilder::new(FragmentId::new(97));
+    let values = builder.reserve_node_id().unwrap();
+    let value_type = ValueType::new(DataType::Boolean, true);
+    let value = builder
+        .add_value(
+            value_type.clone(),
+            ValueOrigin::NodeOutput {
+                node: values,
+                output_ordinal: 0,
+            },
+        )
+        .unwrap();
+    builder
+        .add_values(values, Box::default(), Box::from([value]))
+        .unwrap();
+    let mut input = values;
+    let first = MAX_CONTROL_USE_REFERENCES / 2;
+    for width in [first, MAX_CONTROL_USE_REFERENCES + 1 - first] {
+        let node = builder.reserve_node_id().unwrap();
+        let definition = builder
+            .define(node, value_type.clone(), ExprKind::input(value))
+            .unwrap();
+        let predicates = (0..width)
+            .map(|_| {
+                builder.root_definition(
+                    node,
+                    definition,
+                    EvaluationDemand::TruthOnly,
+                    RootScope::Port(0),
+                )
+            })
+            .collect();
+        builder.add_filter(node, input, predicates).unwrap();
+        input = node;
+    }
+    let fragment = builder
+        .finish_fixture_definition(
+            input,
+            FragmentSink::Noop,
+            dop(),
+            StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    let references = fragment
+        .nodes()
+        .values()
+        .filter_map(|node| node.expressions.as_ref())
+        .map(|unit| {
+            let references = unit.control_flow().use_reference_count();
+            assert_eq!(references, unit.roots().len());
+            assert!(references <= MAX_CONTROL_USE_REFERENCES);
+            references
+        })
+        .sum::<usize>();
+    assert_eq!(references, MAX_CONTROL_USE_REFERENCES + 1);
+
+    let control = Control::default();
+    let mut plan = PlanBuilder::new(PlanVersionId::try_new([97; 16]).unwrap());
+    plan.add_fragment(fragment).unwrap();
+    let plan = plan.finish_observed(&control).unwrap();
+    let fragment = &plan.fragments()[&FragmentId::new(97)];
+    let validate = |control| {
+        validate_fragment_output_properties_observed(
+            fragment,
+            PlanLimits::FROZEN,
+            32 << 20,
+            PropertyProofProjectionLimits {
+                max_request_bytes: 1 << 20,
+                max_coexisting_bytes: 64 << 20,
+                max_projection_work: 1 << 20,
+            },
+            control,
+        )
+    };
+    validate(&Control::default()).unwrap();
+    validate_plan_observed(&plan, &Control::default()).unwrap();
 }
 
 #[test]
