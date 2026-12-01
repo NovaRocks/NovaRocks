@@ -234,12 +234,12 @@ impl CompiledTaskProgram {
             CompiledProgramOutput::Native(source) => PreparedCompiledProgram {
                 program: Arc::new(source.program),
                 source: PreparedCompiledSource::Native,
-                _runtime_filters: self.runtime_filters,
+                runtime_filters: self.runtime_filters,
             },
             CompiledProgramOutput::Direct(program) => PreparedCompiledProgram {
                 program: Arc::new(program),
                 source: PreparedCompiledSource::Direct,
-                _runtime_filters: self.runtime_filters,
+                runtime_filters: self.runtime_filters,
             },
         }
     }
@@ -251,11 +251,14 @@ enum PreparedCompiledSource {
 pub(crate) struct PreparedCompiledProgram {
     program: Arc<LocalProgram>,
     source: PreparedCompiledSource,
-    _runtime_filters: CompiledRuntimeFilterEndpoints,
+    runtime_filters: CompiledRuntimeFilterEndpoints,
 }
 impl PreparedCompiledProgram {
     pub(crate) fn program(&self) -> &Arc<LocalProgram> {
         &self.program
+    }
+    pub(crate) fn runtime_filters(&self) -> &CompiledRuntimeFilterEndpoints {
+        &self.runtime_filters
     }
     pub(crate) fn native_metadata_loan(&self) -> Option<NativeCompiledMetadataLoan<'_>> {
         match self.source {

@@ -22,7 +22,7 @@
 //! the installed channel sessions; no Core runtime-filter service is retained
 //! by this participant.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 #[cfg(novarocks_dev_controls)]
 use std::sync::Condvar;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -328,21 +328,32 @@ impl RuntimeFilterParticipant {
     /// The bindings this participant installed for one fragment instance:
     /// every producer and consumer binding whose expected fragment instances
     /// name it.
-    pub fn task_bindings(&self, task_key: UniqueId) -> BTreeSet<u32> {
-        let mut bindings = BTreeSet::new();
-        for channel in self.outbound.install.channels().values() {
-            for (binding_id, producer) in channel.producers() {
-                if producer.expected_tasks().contains(&task_key) {
-                    bindings.insert(binding_id.get());
-                }
-            }
-            for (binding_id, consumer) in channel.consumers() {
-                if consumer.expected_tasks().contains(&task_key) {
-                    bindings.insert(binding_id.get());
-                }
-            }
-        }
-        bindings
+    fn task_bindings(&self, task_key: UniqueId) -> impl Iterator<Item = u32> + '_ {
+        self.outbound
+            .install
+            .channels()
+            .values()
+            .flat_map(move |channel| {
+                let producers = channel
+                    .producers()
+                    .iter()
+                    .filter_map(move |(id, producer)| {
+                        producer
+                            .expected_tasks()
+                            .contains(&task_key)
+                            .then_some(id.get())
+                    });
+                let consumers = channel
+                    .consumers()
+                    .iter()
+                    .filter_map(move |(id, consumer)| {
+                        consumer
+                            .expected_tasks()
+                            .contains(&task_key)
+                            .then_some(id.get())
+                    });
+                producers.chain(consumers)
+            })
     }
 
     /// The session of a fragment whose program binds exactly `bindings`.
@@ -358,7 +369,7 @@ impl RuntimeFilterParticipant {
         &self,
         execution_id: QueryExecutionId,
         task_key: UniqueId,
-        bindings: &BTreeSet<u32>,
+        bindings: &crate::compiled_runtime_filter::CompiledRuntimeFilterEndpoints,
     ) -> Result<Option<RuntimeFilterSessionRef>, RuntimeFilterContractError> {
         if execution_id != self.execution_id {
             return Err(RuntimeFilterContractError::new(
@@ -366,10 +377,23 @@ impl RuntimeFilterParticipant {
                 "runtime filter participant does not belong to this execution attempt",
             ));
         }
-        let hosted = self.task_bindings(task_key);
-        if hosted != *bindings {
+        // The Native install decoder validates each binding ID across all
+        // channels and both roles. A subset of the same size is the exact set.
+        let mut hosted_count = 0;
+        let exact = self.task_bindings(task_key).all(|binding| {
+            hosted_count += 1;
+            bindings.get(binding).is_some()
+        });
+        if !exact || hosted_count != bindings.binding_ids().len() {
+            let required = bindings.debug_binding_ids();
+            let hosted = std::fmt::from_fn(|formatter| {
+                formatter
+                    .debug_set()
+                    .entries(self.task_bindings(task_key))
+                    .finish()
+            });
             return Err(RuntimeFilterContractError::invalid_contract(format!(
-                "fragment instance {task_key} binds runtime filters {bindings:?}, but \
+                "fragment instance {task_key} binds runtime filters {required:?}, but \
                  this backend's participant installed {hosted:?} for it"
             )));
         }
@@ -1355,33 +1379,49 @@ mod tests {
     // instance (709, 711) and nothing for any other instance.
     #[test]
     fn a_fragment_session_requires_exactly_the_bindings_installed_for_its_instance() {
+        use crate::compiled_runtime_filter::{
+            CompiledRuntimeFilterEndpoint, CompiledRuntimeFilterEndpoints,
+            CompiledRuntimeFilterRole,
+        };
+
         let (participant, producer, task_key) = final_domain_participant(1024);
         let binding = producer.binding_id().get();
+        let package = |ids: &[u32]| {
+            CompiledRuntimeFilterEndpoints::try_from_endpoints(ids.iter().copied().map(|id| {
+                (
+                    id,
+                    CompiledRuntimeFilterEndpoint::new(1, 1, CompiledRuntimeFilterRole::Producer),
+                )
+            }))
+            .expect("one endpoint per binding")
+        };
         assert_eq!(
-            participant.task_bindings(task_key),
-            BTreeSet::from([binding])
+            participant.task_bindings(task_key).collect::<Vec<_>>(),
+            [binding]
         );
 
         let session = participant
-            .session_for_task_bindings(execution_id(), task_key, &BTreeSet::from([binding]))
+            .session_for_task_bindings(execution_id(), task_key, &package(&[binding]))
             .expect("the program binds exactly the installed binding");
         assert!(session.is_some(), "a binding program receives its session");
 
         let other = UniqueId::new(709, 712);
         assert!(
             participant
-                .session_for_task_bindings(execution_id(), other, &BTreeSet::new())
+                .session_for_task_bindings(execution_id(), other, &package(&[]))
                 .expect("an instance with no installed binding binds none")
                 .is_none()
         );
 
         for (instance, bindings) in [
             // The program drops the installed producer.
-            (task_key, BTreeSet::new()),
+            (task_key, package(&[])),
             // The program binds one the participant never installed.
-            (task_key, BTreeSet::from([binding, binding + 1])),
+            (task_key, package(&[binding, binding + 1])),
+            // Equal counts do not make distinct binding IDs equivalent.
+            (task_key, package(&[binding + 1])),
             // Another instance claims this instance's binding.
-            (other, BTreeSet::from([binding])),
+            (other, package(&[binding])),
         ] {
             let error =
                 match participant.session_for_task_bindings(execution_id(), instance, &bindings) {
@@ -1405,7 +1445,7 @@ mod tests {
             AttemptId::new(24).expect("nonzero attempt"),
         )
         .expect("valid execution id");
-        match participant.session_for_task_bindings(foreign, task_key, &BTreeSet::from([binding])) {
+        match participant.session_for_task_bindings(foreign, task_key, &package(&[binding])) {
             Ok(_) => panic!("another attempt's fragment binds nothing here"),
             Err(error) => {
                 assert_eq!(

@@ -102,7 +102,9 @@ use tracing::debug;
 use super::compiled_package::{
     CompiledPackageCompiler, CompiledPackageError, CompiledTaskOptions, TaskPreparationControl,
 };
-use crate::compiled_runtime_filter::program_runtime_filter_bindings;
+use crate::compiled_runtime_filter::{
+    CompiledRuntimeFilterEndpoints, validate_program_runtime_filter_bindings,
+};
 use crate::compiled_scan_binding::{CompiledScanTaskFacts, bind_compiled_scans};
 use crate::compiled_writer_binding::{CompiledWriteTaskFacts, bind_compiled_writers};
 use crate::native_query_context::NativeQueryContextRuntime;
@@ -176,7 +178,7 @@ pub trait TaskParticipationFacts: Send + Sync {
         &self,
         execution: QueryExecutionId,
         task_key: UniqueId,
-        bindings: &BTreeSet<u32>,
+        bindings: &CompiledRuntimeFilterEndpoints,
     ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError>;
 
     /// Where a running fragment's runtime-filter evidence goes.
@@ -1006,9 +1008,8 @@ impl NativeTaskExecutionHost {
         // The bindings this program's runtime-filter sites bind. They decide
         // whether the task needs the participation's filter session. The
         // session must host exactly these bindings for this instance.
-        let runtime_filter_bindings =
-            program_runtime_filter_bindings(program.graph().requirements(), runtime_filters)
-                .map_err(protocol_failure)?;
+        validate_program_runtime_filter_bindings(program.graph().requirements(), runtime_filters)
+            .map_err(protocol_failure)?;
         let sink = program.graph().sink().ok_or_else(|| {
             internal_failure(NativePreparationContractFailure::new(
                 NativePreparationReason::MissingSink,
@@ -1152,7 +1153,7 @@ impl NativeTaskExecutionHost {
             .runtime_filter_session_for_bindings(
                 execution,
                 descriptor_task_key,
-                &runtime_filter_bindings,
+                compiled.runtime_filters(),
             )
             .map_err(|cause| HostRejection::from_domain(TaskFailureCategory::Protocol, cause))?;
         let admission =
@@ -3324,6 +3325,7 @@ pub(crate) mod tests {
         validate_native_strict_inputs,
     };
     use crate::backend_task_execution::CompiledPackageError;
+    use crate::compiled_runtime_filter::CompiledRuntimeFilterEndpoints;
     use crate::established_query_options::query_options_fingerprint;
 
     use std::collections::{BTreeMap, BTreeSet};
@@ -3958,18 +3960,19 @@ pub(crate) mod tests {
             &self,
             _execution: QueryExecutionId,
             _task_key: UniqueId,
-            bindings: &BTreeSet<u32>,
+            bindings: &CompiledRuntimeFilterEndpoints,
         ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError>
         {
             self.compiled_filter_bindings
                 .lock()
                 .expect("stub compiled filter bindings")
-                .push(bindings.clone());
+                .push(bindings.binding_ids().collect());
             // No participant is installed in this stub, so it answers exactly
             // as the real host answers a participation that installed none.
             if bindings.is_empty() {
                 Ok(None)
             } else {
+                let bindings = bindings.debug_binding_ids();
                 Err(
                     novarocks_worker::RuntimeFilterContractError::invalid_contract(format!(
                         "stub participation installed no participant for {bindings:?}"
@@ -10976,7 +10979,7 @@ pub(crate) mod tests {
                 &self,
                 execution: QueryExecutionId,
                 task_key: UniqueId,
-                bindings: &BTreeSet<u32>,
+                bindings: &CompiledRuntimeFilterEndpoints,
             ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError>
             {
                 self.0
@@ -11522,7 +11525,7 @@ pub(crate) mod tests {
                 &self,
                 execution: QueryExecutionId,
                 task_key: UniqueId,
-                bindings: &BTreeSet<u32>,
+                bindings: &CompiledRuntimeFilterEndpoints,
             ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError>
             {
                 self.stub

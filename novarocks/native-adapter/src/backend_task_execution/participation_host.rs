@@ -48,7 +48,7 @@
 use novarocks_control_runtime::exit_custody::ExitObligation;
 use novarocks_execution::runtime::query_context::QueryContext;
 use novarocks_worker::{InstanceWorkIssuer, ParticipationInstanceGrant, RuntimeFilterSenderWork};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::mem::ManuallyDrop;
 use std::sync::{
@@ -1757,7 +1757,7 @@ impl TaskParticipationFacts for NativeParticipationHost {
         &self,
         execution: QueryExecutionId,
         task_key: UniqueId,
-        bindings: &BTreeSet<u32>,
+        bindings: &crate::compiled_runtime_filter::CompiledRuntimeFilterEndpoints,
     ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError> {
         let Some(participant) = self.participant_for_execution(execution) else {
             // As for a plan-tree task: no participant hosts nothing, which is
@@ -1765,6 +1765,7 @@ impl TaskParticipationFacts for NativeParticipationHost {
             return if bindings.is_empty() {
                 Ok(None)
             } else {
+                let bindings = bindings.debug_binding_ids();
                 Err(
                     novarocks_worker::RuntimeFilterContractError::invalid_contract(format!(
                         "task of {execution:?} binds runtime filters {bindings:?} but its query \
@@ -3254,9 +3255,18 @@ mod tests {
     #[test]
     fn a_compiled_task_binds_exactly_the_filters_its_participation_installed_for_it() {
         use super::super::execution_host::TaskParticipationFacts;
-        use std::collections::BTreeSet;
+        use crate::compiled_runtime_filter::{
+            CompiledRuntimeFilterEndpoint, CompiledRuntimeFilterEndpoints,
+            CompiledRuntimeFilterRole,
+        };
 
         let task_key = novarocks_types::UniqueId::new(4, 5);
+        let empty = CompiledRuntimeFilterEndpoints::default();
+        let required = CompiledRuntimeFilterEndpoints::try_from_endpoints([(
+            3,
+            CompiledRuntimeFilterEndpoint::new(1, 1, CompiledRuntimeFilterRole::Producer),
+        )])
+        .unwrap();
         for contribution in [no_contribution(), participant_contribution(1)] {
             let fixture = Fixture::new();
             let participation = participation(1);
@@ -3272,15 +3282,14 @@ mod tests {
             assert!(
                 fixture
                     .host
-                    .runtime_filter_session_for_bindings(execution, task_key, &BTreeSet::new())
+                    .runtime_filter_session_for_bindings(execution, task_key, &empty)
                     .expect("a program that binds none is answered")
                     .is_none()
             );
-            match fixture.host.runtime_filter_session_for_bindings(
-                execution,
-                task_key,
-                &BTreeSet::from([3]),
-            ) {
+            match fixture
+                .host
+                .runtime_filter_session_for_bindings(execution, task_key, &required)
+            {
                 Err(refusal) => {
                     assert_eq!(
                         refusal.code(),

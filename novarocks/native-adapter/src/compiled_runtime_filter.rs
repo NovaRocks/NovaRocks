@@ -141,6 +141,8 @@ pub enum CompiledRuntimeFilterBindingError {
     NegativeRequirement {
         binding: i32,
     },
+    /// Preserve the Native failure vocabulary. Checked LocalProgram bindings
+    /// already reject duplicate keys before reaching the Native comparison.
     DuplicateRequirement {
         binding: u32,
     },
@@ -428,8 +430,12 @@ impl CompiledRuntimeFilterEndpoints {
             .map(|position| &self.by_binding[position].1)
     }
 
-    pub fn binding_ids(&self) -> BTreeSet<u32> {
-        self.by_binding.iter().map(|(id, _)| *id).collect()
+    pub fn binding_ids(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
+        self.by_binding.iter().map(|(id, _)| *id)
+    }
+
+    pub(crate) fn debug_binding_ids(&self) -> impl std::fmt::Debug + '_ {
+        std::fmt::from_fn(|formatter| formatter.debug_set().entries(self.binding_ids()).finish())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -445,36 +451,57 @@ impl CompiledRuntimeFilterEndpoints {
 /// site. A program that requires a binding its package never numbered, or
 /// that drops one its package numbers, would bind a session that disagrees
 /// with what the frontend deployed for this fragment, so both are refused.
-/// An empty answer is the ordinary case: the task binds no runtime filter.
-pub fn program_runtime_filter_bindings(
+pub fn validate_program_runtime_filter_bindings(
     requirements: &BindingRequirements,
     endpoints: &CompiledRuntimeFilterEndpoints,
-) -> Result<BTreeSet<u32>, CompiledRuntimeFilterBindingError> {
-    let mut bindings = BTreeSet::new();
-    for requirement in requirements.entries() {
-        let BindingRequirement::RuntimeFilter { binding_id } = requirement else {
-            continue;
-        };
-        let binding = u32::try_from(*binding_id).map_err(|_| {
-            CompiledRuntimeFilterBindingError::NegativeRequirement {
-                binding: *binding_id,
-            }
-        })?;
-        if !bindings.insert(binding) {
-            return Err(CompiledRuntimeFilterBindingError::DuplicateRequirement { binding });
+) -> Result<(), CompiledRuntimeFilterBindingError> {
+    // BindingRequirements has already rejected duplicate keys, including RF
+    // keys. Preserve source order for negatives and binding order for unknowns.
+    let bindings = || {
+        requirements
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                BindingRequirement::RuntimeFilter { binding_id } => Some(*binding_id),
+                _ => None,
+            })
+    };
+    let mut count = 0;
+    let mut first_unknown = None;
+    for id in bindings() {
+        let binding = u32::try_from(id)
+            .map_err(|_| CompiledRuntimeFilterBindingError::NegativeRequirement { binding: id })?;
+        if endpoints.get(binding).is_none() {
+            first_unknown = Some(first_unknown.map_or(binding, |prior: u32| prior.min(binding)));
+        }
+        count += 1;
+    }
+    if let Some(binding) = first_unknown {
+        return Err(CompiledRuntimeFilterBindingError::UnknownRequirement { binding });
+    }
+    if count == endpoints.by_binding.len() {
+        return Ok(());
+    }
+
+    // All requirements are unique members of the sorted endpoint table now.
+    // Once a prefix is deficient, every longer prefix is also deficient.
+    // Search only on failure to preserve the smallest missing binding without
+    // building another index or taking a quadratic scan of the requirements.
+    let mut low = 0;
+    let mut high = endpoints.by_binding.len();
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let last = endpoints.by_binding[mid].0;
+        let present = bindings().filter(|id| *id as u32 <= last).count();
+        if present == mid + 1 {
+            low = mid + 1;
+        } else {
+            high = mid;
         }
     }
-    if let Some(binding) = bindings.iter().find(|id| endpoints.get(**id).is_none()) {
-        return Err(CompiledRuntimeFilterBindingError::UnknownRequirement { binding: *binding });
-    }
-    if let Some((binding, _)) = endpoints
-        .by_binding
-        .iter()
-        .find(|(id, _)| !bindings.contains(id))
-    {
-        return Err(CompiledRuntimeFilterBindingError::MissingRequirement { binding: *binding });
-    }
-    Ok(bindings)
+    Err(CompiledRuntimeFilterBindingError::MissingRequirement {
+        binding: endpoints.by_binding[low].0,
+    })
 }
 
 /// One compiled scan's frozen dynamic filters against its consumer sites.
@@ -692,39 +719,51 @@ mod tests {
             (4, 7, SCAN + 1, CompiledRuntimeFilterRole::Producer),
         ]);
         assert_eq!(
-            program_runtime_filter_bindings(&requirements(&[3, 4]), &table),
-            Ok(BTreeSet::from([3, 4]))
+            validate_program_runtime_filter_bindings(&requirements(&[4, 3]), &table),
+            Ok(())
         );
         // The ordinary case: no site, nothing numbered, nothing to bind.
         assert_eq!(
-            program_runtime_filter_bindings(
+            validate_program_runtime_filter_bindings(
                 &requirements(&[]),
                 &CompiledRuntimeFilterEndpoints::default()
             ),
-            Ok(BTreeSet::new())
+            Ok(())
         );
 
-        let invented = program_runtime_filter_bindings(&requirements(&[3, 4, 5]), &table)
-            .expect_err("binding 5 is not the package's");
+        let invented = validate_program_runtime_filter_bindings(&requirements(&[9, 3, 5]), &table)
+            .expect_err("the lowest unknown binding precedes any missing binding");
         assert_eq!(
             invented,
             super::CompiledRuntimeFilterBindingError::UnknownRequirement { binding: 5 }
         );
-        let dropped = program_runtime_filter_bindings(&requirements(&[3]), &table)
+        let dropped = validate_program_runtime_filter_bindings(&requirements(&[3]), &table)
             .expect_err("binding 4 has no site");
         assert_eq!(
             dropped,
             super::CompiledRuntimeFilterBindingError::MissingRequirement { binding: 4 }
         );
-        let negative = program_runtime_filter_bindings(
-            &requirements(&[-1]),
-            &CompiledRuntimeFilterEndpoints::default(),
-        )
-        .expect_err("a negative binding identity");
+        let dropped = validate_program_runtime_filter_bindings(&requirements(&[]), &table)
+            .expect_err("the first missing binding is selected if there is more than one");
+        assert_eq!(
+            dropped,
+            super::CompiledRuntimeFilterBindingError::MissingRequirement { binding: 3 }
+        );
+        let negative =
+            validate_program_runtime_filter_bindings(&requirements(&[8, -2, -1]), &table)
+                .expect_err("the first negative in requirement order precedes unknown or missing");
         assert_eq!(
             negative,
-            super::CompiledRuntimeFilterBindingError::NegativeRequirement { binding: -1 }
+            super::CompiledRuntimeFilterBindingError::NegativeRequirement { binding: -2 }
         );
+        assert!(matches!(
+            BindingRequirements::try_new(vec![
+                BindingRequirement::RuntimeFilter { binding_id: 4 },
+                BindingRequirement::RuntimeFilter { binding_id: 4 },
+                BindingRequirement::RuntimeFilter { binding_id: -1 },
+            ]),
+            Err(novarocks_local_program::BindingRequirementsError::Duplicate)
+        ));
     }
 
     #[test]
