@@ -22,8 +22,8 @@
 //! listener-wide admission layer before routing, while public SQL proves the
 //! normal FE-to-BE production path continues through the same 1FE+3BE launch.
 
-use super::connector::preconfigured_vended_catalog;
-use super::mv_uea7::{install_static_catalogs, require_preconfigured_catalog};
+use super::connector::{configure_vended_callers, role_local_vended_catalog};
+use super::mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog};
 use crate::actors::sql;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use crate::scenarios::native_sql_controls::SqlIntentOwner;
@@ -40,8 +40,7 @@ use novarocks_cluster_harness::vended_rest_catalog::{
     VendedRefreshBehavior, VendedRestCatalogConfig, VendedRestCatalogFixture, VendedS3Credential,
 };
 use novarocks_cluster_harness::{
-    CrossProcessChildEnvironment, CrossProcessConfigOverlay, NativeTrustFixture,
-    NativeTrustFixtureMode, QueryLifecycleStructuredSnapshot, TestClusterOwner,
+    NativeTrustFixture, NativeTrustFixtureMode, QueryLifecycleStructuredSnapshot, TestClusterOwner,
 };
 use novarocks_native_trust::{NativeEndpointConnector, NativeTrust};
 use novarocks_proto_models::novarocks as proto;
@@ -60,16 +59,10 @@ const GRPC_UNIMPLEMENTED: u16 = 12;
 const UNKNOWN_NATIVE_PATH: &str = "/novarocks.NovaRocksGrpc/Nwt3Unknown";
 const HEARTBEAT_PATH: &str = "/novarocks.NovaRocksGrpc/Heartbeat";
 const APPLY_TASK_OPERATIONS_PATH: &str = "/novarocks.NovaRocksGrpc/ApplyTaskOperations";
+const VENDED_PARITY_BEARER_ENV: &str = "NOVAROCKS_NATIVE_TRUST_REST_BEARER";
 const VENDED_PARITY_CATALOG: &str = "vended_parity";
-const VENDED_METADATA_CREDENTIAL_NAME: &str = "native-trust-vended-metadata";
-const VENDED_METADATA_CREDENTIAL_GENERATION: &str = "v1";
-const VENDED_METADATA_ACCESS_KEY_ENV: &str = "NOVAROCKS_NATIVE_TRUST_METADATA_ACCESS_KEY_ID";
-const VENDED_METADATA_SECRET_KEY_ENV: &str = "NOVAROCKS_NATIVE_TRUST_METADATA_SECRET_ACCESS_KEY";
 /// Each execution node's own catalog identity: a vended read is admitted only
 /// when execution nodes can acquire storage credentials themselves (L25).
-const VENDED_EXECUTION_CREDENTIAL_NAME: &str = "native-trust-vended-execution";
-const VENDED_EXECUTION_CREDENTIAL_GENERATION: &str = "v1";
-const VENDED_EXECUTION_BEARER_ENV_PREFIX: &str = "NOVAROCKS_NATIVE_TRUST_EXECUTION_BEARER_BE_";
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -397,7 +390,6 @@ impl Scenario for VendedCredentialTransportParity {
         rest.provision_empty_table("vended_parity_db", "vended_parity_data")
             .context("provision isolated vended transport parity source table")?;
         let endpoints = rest.endpoints().clone();
-        let metadata_identity = rest.static_s3_identity();
         let identities = rest
             .provision_vended_s3_identities()
             .context("provision isolated vended transport parity S3 identities")?;
@@ -437,75 +429,25 @@ impl Scenario for VendedCredentialTransportParity {
             fixture.is_none(),
             "vended transport parity fixture was initialized more than once"
         );
-        let catalog = preconfigured_vended_catalog(
+        let catalog = role_local_vended_catalog(
             VENDED_PARITY_CATALOG,
             proxy.uri(),
             &endpoints,
-            (
-                VENDED_METADATA_CREDENTIAL_NAME,
-                VENDED_METADATA_CREDENTIAL_GENERATION,
-            ),
-            (
-                VENDED_EXECUTION_CREDENTIAL_NAME,
-                VENDED_EXECUTION_CREDENTIAL_GENERATION,
-            ),
+            VENDED_PARITY_BEARER_ENV,
+            None,
         )?;
         *fixture = Some(VendedCredentialParityFixture { rest, proxy });
-        let mut child_environment = CrossProcessChildEnvironment::default();
-        child_environment.fe.insert(
-            VENDED_METADATA_ACCESS_KEY_ENV.to_string(),
-            metadata_identity.access_key_id,
-        );
-        child_environment.fe.insert(
-            VENDED_METADATA_SECRET_KEY_ENV.to_string(),
-            metadata_identity.secret_access_key,
-        );
-        let metadata_registry = format!(
-            r#"
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "{VENDED_METADATA_CREDENTIAL_NAME}"
-generation = "{VENDED_METADATA_CREDENTIAL_GENERATION}"
-kind = "s3"
-access_key_id = "${{ENV:{VENDED_METADATA_ACCESS_KEY_ENV}}}"
-access_key_secret = "${{ENV:{VENDED_METADATA_SECRET_KEY_ENV}}}"
-"#
-        );
-        let mut config_overlay = CrossProcessConfigOverlay {
-            fe: Some(metadata_registry),
-            ..Default::default()
-        };
-        for backend_index in 0..REQUIRED_BACKENDS {
-            let environment_name = format!("{VENDED_EXECUTION_BEARER_ENV_PREFIX}{backend_index}");
-            child_environment
-                .be_by_index
-                .entry(backend_index)
-                .or_default()
-                .insert(
-                    environment_name.clone(),
-                    format!("native-trust-execution-node-be-{backend_index}"),
-                );
-            config_overlay.be_by_index.insert(
-                backend_index,
-                format!(
-                    r#"
-[[connector.credentials]]
-purpose = "data-credential-vending"
-name = "{VENDED_EXECUTION_CREDENTIAL_NAME}"
-generation = "{VENDED_EXECUTION_CREDENTIAL_GENERATION}"
-kind = "iceberg-rest-bearer"
-token = "${{ENV:{environment_name}}}"
-"#
-                ),
-            );
-        }
         let mut launch = ScenarioLaunchConfig {
             native_trust_fixture: self.fixture.clone(),
-            child_environment,
-            config_overlay,
             ..Default::default()
         };
-        install_static_catalogs(scenario_root, &mut launch, &[catalog])?;
+        configure_vended_callers(
+            &mut launch,
+            VENDED_PARITY_BEARER_ENV,
+            "native-trust-vending-coordinator",
+            (0..REQUIRED_BACKENDS).map(|index| format!("native-trust-execution-node-be-{index}")),
+        );
+        install_role_local_catalogs(scenario_root, &mut launch, &[catalog])?;
         Ok(launch)
     }
 

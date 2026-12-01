@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use super::connector::{configure_vended_callers, role_local_vended_catalog};
+use super::mv_uea7::install_role_local_catalogs;
 use crate::actors::sql::{self, SqlSession};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
@@ -8,14 +10,10 @@ use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::{
     IsolatedIcebergRestFixture, IsolatedStsS3Identity,
 };
-use novarocks_cluster_harness::preconfigured_catalog::{
-    PreparedRoleCatalogDirectory, RoleCatalogFixture,
-};
 use novarocks_cluster_harness::vended_rest_catalog::{
     VendedRestCatalogConfig, VendedRestCatalogFixture, VendedS3Credential,
 };
 use novarocks_secret::SecretValue;
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -46,8 +44,9 @@ impl Scenario for RoleLocalRestIdentity {
             "tests/cluster-harness/src/vended_rest_catalog.rs".into(),
             "tests/system-test-runner/src/scenarios/role_local_rest_identity.rs".into(),
         ]);
-        declaration.initial_state =
-            Some("Private REST endpoint, private namespace and real scoped MinIO STS sessions");
+        declaration.initial_state = Some(
+            "Private REST and MinIO project with real STS sessions and scoped delegated table access",
+        );
         declaration
     }
 
@@ -56,7 +55,8 @@ impl Scenario for RoleLocalRestIdentity {
         root: &Path,
         budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
-        let mut rest = IsolatedIcebergRestFixture::start_with_shared_minio(root, budget)?;
+        let (mut rest, _) =
+            IsolatedIcebergRestFixture::start_private_with_budget(root, budget, false)?;
         rest.provision_empty_table("role_identity", "data")?;
         let endpoints = rest.endpoints().clone();
         let sessions = rest.provision_vended_s3_identities()?;
@@ -73,62 +73,24 @@ impl Scenario for RoleLocalRestIdentity {
         })?;
         proxy.observe_callers(ROLE_TOKENS.into_iter().map(SecretValue::new).collect())?;
 
-        let fixture = RoleCatalogFixture {
-            name: "role_authority".into(),
-            properties: BTreeMap::from([
-                ("connector.name".into(), "iceberg".into()),
-                ("iceberg.catalog.type".into(), "rest".into()),
-                ("iceberg.rest-catalog.uri".into(), proxy.uri().into()),
-                (
-                    "iceberg.rest-catalog.warehouse".into(),
-                    endpoints.rest_warehouse,
-                ),
-                ("iceberg.rest-catalog.security".into(), "OAUTH2".into()),
-                (
-                    "iceberg.rest-catalog.oauth2.token".into(),
-                    format!("${{ENV:{REST_TOKEN_ENV}}}"),
-                ),
-                (
-                    "iceberg.rest-catalog.oauth2.token-refresh-enabled".into(),
-                    "false".into(),
-                ),
-                (
-                    "iceberg.rest-catalog.oauth2.token-exchange-enabled".into(),
-                    "false".into(),
-                ),
-                (
-                    "iceberg.rest-catalog.vended-credentials-enabled".into(),
-                    "true".into(),
-                ),
-                ("fs.s3.enabled".into(), "true".into()),
-                ("s3.endpoint".into(), endpoints.minio_endpoint),
-                ("s3.region".into(), "us-east-1".into()),
-                ("s3.path-style-access".into(), "true".into()),
-            ]),
-            extension: None,
-            trino_compatible: true,
+        let catalog = role_local_vended_catalog(
+            "role_authority",
+            proxy.uri(),
+            &endpoints,
+            REST_TOKEN_ENV,
+            None,
+        )?;
+        let mut launch = ScenarioLaunchConfig {
+            native_trust_fixture: novarocks_cluster_harness::NativeTrustFixture::pem_ip(),
+            ..Default::default()
         };
-        let mut launch = ScenarioLaunchConfig::default();
-        launch.native_trust_fixture = novarocks_cluster_harness::NativeTrustFixture::pem_ip();
-        let catalogs = [fixture];
-        let fe = PreparedRoleCatalogDirectory::prepare(&root.join("rest-auth-fe"), &catalogs)?;
-        let be = PreparedRoleCatalogDirectory::prepare(&root.join("rest-auth-be"), &catalogs)?;
-        launch.config_overlay.fe = Some(fe.overlay()?);
-        launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
-        launch.config_overlay.be = Some(be.overlay()?);
-        launch.config_overlay.be_catalog_root = Some(be.root().to_owned());
-        launch
-            .child_environment
-            .fe
-            .insert(REST_TOKEN_ENV.into(), ROLE_TOKENS[0].into());
-        for (index, token) in ROLE_TOKENS[1..].iter().enumerate() {
-            launch
-                .child_environment
-                .be_by_index
-                .entry(index)
-                .or_default()
-                .insert(REST_TOKEN_ENV.into(), (*token).into());
-        }
+        install_role_local_catalogs(root, &mut launch, &[catalog])?;
+        configure_vended_callers(
+            &mut launch,
+            REST_TOKEN_ENV,
+            ROLE_TOKENS[0],
+            ROLE_TOKENS[1..].iter().copied().map(str::to_owned),
+        );
         let mut slot = self
             .fixture
             .lock()

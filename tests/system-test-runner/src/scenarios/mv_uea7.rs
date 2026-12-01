@@ -20,15 +20,10 @@ use crate::scenario::{ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail};
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::{
-    PreconfiguredCatalog, PreconfiguredCatalogSnapshot, PreparedRoleCatalogDirectory,
-    RoleCatalogFixture,
+    PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
 use novarocks_cluster_harness::{
     CrossProcessChildEnvironment, CrossProcessConfigOverlay, TestClusterOwner,
-};
-use novarocks_spi::connector::{
-    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
-    CredentialConsumerRole, StaticCredentialReference,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -283,64 +278,6 @@ pub(super) fn install_role_local_catalogs(
     overlay.be = Some(be.apply_to_config(overlay.be.as_deref().unwrap_or_default())?);
     overlay.fe_catalog_root = Some(fe.root().to_owned());
     overlay.be_catalog_root = Some(be.root().to_owned());
-    Ok(())
-}
-
-pub(super) fn preconfigured_rest_catalog(
-    catalog: &str,
-    rest_uri: &str,
-    warehouse: &str,
-    endpoint: &str,
-    credential: (&str, &str),
-    mut properties: BTreeMap<String, String>,
-) -> Result<PreconfiguredCatalog> {
-    properties.extend([
-        ("iceberg.catalog.type".into(), "rest".into()),
-        ("uri".into(), rest_uri.into()),
-        ("warehouse".into(), warehouse.into()),
-        ("aws.s3.endpoint".into(), endpoint.into()),
-        ("aws.s3.region".into(), "us-east-1".into()),
-        ("aws.s3.enable_path_style_access".into(), "true".into()),
-    ]);
-    let reference = StaticCredentialReference::try_new(credential.0, credential.1)?;
-    let bindings = [
-        (
-            CatalogCredentialPurpose::ObjectStoreMetadata,
-            CredentialConsumerRole::Frontend,
-        ),
-        (
-            CatalogCredentialPurpose::ObjectStoreData,
-            CredentialConsumerRole::Backend,
-        ),
-    ]
-    .into_iter()
-    .map(|(purpose, role)| {
-        CatalogCredentialBinding::try_new(
-            purpose,
-            role,
-            CatalogCredentialMode::Static(reference.clone()),
-        )
-    })
-    .collect::<Result<Vec<_>, _>>()?;
-    PreconfiguredCatalog::new(catalog, "iceberg", properties, bindings)
-}
-
-pub(super) fn install_static_catalogs(
-    scenario_root: &Path,
-    launch: &mut ScenarioLaunchConfig,
-    catalogs: &[PreconfiguredCatalog],
-) -> Result<()> {
-    install_static_catalogs_at(&scenario_root.join("catalogs.toml"), launch, catalogs)
-}
-
-fn install_static_catalogs_at(
-    snapshot_path: &Path,
-    launch: &mut ScenarioLaunchConfig,
-    catalogs: &[PreconfiguredCatalog],
-) -> Result<()> {
-    let snapshot = PreconfiguredCatalogSnapshot::prepare(snapshot_path, catalogs)?;
-    launch.config_overlay.fe =
-        Some(snapshot.apply_to_fe_config(launch.config_overlay.fe.as_deref().unwrap_or_default())?);
     Ok(())
 }
 

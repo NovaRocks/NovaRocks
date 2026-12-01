@@ -6,18 +6,18 @@ pub(super) mod connector_control_plan;
 
 pub(super) use connector_control_plan::with_cleanup;
 
-use super::mv_uea7::{install_static_catalogs, require_preconfigured_catalog};
+use super::mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog};
 
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::isolated_iceberg_rest::{
-    IsolatedIcebergRestEndpoints, IsolatedIcebergRestFixture, IsolatedS3Identity,
+    IsolatedIcebergRestEndpoints, IsolatedIcebergRestFixture,
 };
 use novarocks_cluster_harness::loopback_s3::{
     LoopbackS3Config, LoopbackS3Fixture, LoopbackS3Object, LoopbackS3Request,
 };
-use novarocks_cluster_harness::preconfigured_catalog::PreconfiguredCatalog;
+use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
 use novarocks_cluster_harness::vended_rest_catalog::{
     VendedMutationRequest, VendedRefreshBehavior, VendedRefreshTarget, VendedReplacementAnswer,
     VendedResponseReplacement, VendedRestCatalogConfig, VendedRestCatalogFixture,
@@ -28,10 +28,6 @@ use novarocks_cluster_harness::{
     QueryExecutionResourceSnapshot, TestClusterOwner,
 };
 use novarocks_secret::SecretValue;
-use novarocks_spi::connector::{
-    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
-    CredentialConsumerRole, StaticCredentialReference,
-};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -48,23 +44,17 @@ const CONNECTOR_READER_OPEN: &str =
 /// retired chain emits and which a production query no longer reaches.
 const PARTICIPATION_ABORT_APPLIED: &str =
     novarocks_failpoint::observation_marker::PARTICIPATION_ABORT_APPLIED;
+const VENDED_BEARER_ENV: &str = "NOVAROCKS_VENDED_REST_BEARER";
 const VENDED_READ_WRITE_CATALOG: &str = "vended_rest_catalog";
 const VENDED_WRITE_OUTCOME_CATALOG: &str = "vended_write_outcome_catalog";
 const VENDED_REFRESH_CATALOG: &str = "vended_refresh_catalog";
 const VENDED_FAULT_CATALOG: &str = "cad2_vended_catalog";
 const VENDED_FAULT_SETUP_CATALOG: &str = "cad2_setup_catalog";
-const VENDED_METADATA_CREDENTIAL_NAME: &str = "vended-rest-metadata";
-const VENDED_METADATA_CREDENTIAL_GENERATION: &str = "v1";
-const VENDED_METADATA_ACCESS_KEY_ENV: &str = "NOVAROCKS_VENDED_METADATA_ACCESS_KEY_ID";
 /// The execution node's own catalog identity (CAD-1 D1).
 ///
 /// It is a different reference from the coordinator's, which is the point: the
 /// two roles must never share a principal, and the configuration layer refuses
 /// a deployment where they do.
-const VENDED_EXECUTION_CREDENTIAL_NAME: &str = "vended-rest-execution";
-const VENDED_EXECUTION_CREDENTIAL_GENERATION: &str = "v1";
-const VENDED_EXECUTION_BEARER_ENV_PREFIX: &str = "NOVAROCKS_VENDED_EXECUTION_BEARER_BE_";
-const VENDED_METADATA_SECRET_KEY_ENV: &str = "NOVAROCKS_VENDED_METADATA_SECRET_ACCESS_KEY";
 /// A Backend is about to build at least one catalog runtime for one attempt.
 ///
 /// The task protocol's successor of `NOVAROCKS_CATALOG_LOADING`, and the only
@@ -1428,7 +1418,6 @@ impl Scenario for VendedRestReadWritePem {
         rest.provision_empty_table("vended_rest_db", "vended_rest_data")
             .context("provision isolated vended REST source table")?;
         let endpoints = rest.endpoints().clone();
-        let metadata_identity = rest.static_s3_identity();
         let identities = rest
             .provision_vended_s3_identities()
             .context("provision isolated initial and rotated vended S3 identities")?;
@@ -1473,12 +1462,10 @@ impl Scenario for VendedRestReadWritePem {
         *fixture = Some(VendedRestSystemFixture { rest, proxy });
 
         let mut config = connector_control_plan::launch_config();
-        configure_vended_metadata_access(&mut config, metadata_identity);
-        // Vended lease envelopes are confidential lifecycle payloads. The
-        // scenario must therefore exercise the native TLS branch, never the
-        // default authenticated h2c fixture.
+        configure_connector_vended_callers(&mut config);
+        // Keep this scenario on its independent PEM transport profile.
         config.native_trust_fixture = NativeTrustFixture::pem_ip();
-        install_static_catalogs(scenario_root, &mut config, &[catalog])?;
+        install_role_local_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
 
@@ -1661,7 +1648,6 @@ impl Scenario for VendedRestWriteOutcomePem {
         rest.provision_empty_table("vended_write_outcome_db", "vended_write_outcome_data")
             .context("provision isolated vended write-outcome table")?;
         let endpoints = rest.endpoints().clone();
-        let metadata_identity = rest.static_s3_identity();
         let identities = rest
             .provision_vended_s3_identities()
             .context("provision isolated vended write-outcome identities")?;
@@ -1700,9 +1686,9 @@ impl Scenario for VendedRestWriteOutcomePem {
         *fixture = Some(VendedRestSystemFixture { rest, proxy });
 
         let mut config = connector_control_plan::launch_config();
-        configure_vended_metadata_access(&mut config, metadata_identity);
+        configure_connector_vended_callers(&mut config);
         config.native_trust_fixture = NativeTrustFixture::pem_ip();
-        install_static_catalogs(scenario_root, &mut config, &[catalog])?;
+        install_role_local_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
 
@@ -1960,7 +1946,6 @@ impl Scenario for VendedRestPostPublishAnswerPem {
         rest.provision_empty_table(POST_PUBLISH_DATABASE, POST_PUBLISH_TABLE)
             .context("provision isolated post-publish answer table")?;
         let endpoints = rest.endpoints().clone();
-        let metadata_identity = rest.static_s3_identity();
         let identities = rest
             .provision_vended_s3_identities()
             .context("provision isolated post-publish answer identities")?;
@@ -1998,9 +1983,9 @@ impl Scenario for VendedRestPostPublishAnswerPem {
         *fixture = Some(VendedRestSystemFixture { rest, proxy });
 
         let mut config = connector_launch_config();
-        configure_vended_metadata_access(&mut config, metadata_identity);
+        configure_connector_vended_callers(&mut config);
         config.native_trust_fixture = NativeTrustFixture::pem_ip();
-        install_static_catalogs(scenario_root, &mut config, &[catalog])?;
+        install_role_local_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
 
@@ -2289,7 +2274,6 @@ impl Scenario for VendedRestRefreshPem {
         rest.provision_empty_table("vended_refresh_db", "vended_refresh_target")
             .context("provision one-file target consumer table")?;
         let endpoints = rest.endpoints().clone();
-        let metadata_identity = rest.static_s3_identity();
         let identities = rest
             .provision_vended_s3_identities()
             .context("provision isolated vended refresh S3 identities")?;
@@ -2335,9 +2319,9 @@ impl Scenario for VendedRestRefreshPem {
         let mut config = connector_launch_config();
         // Preserve normal credentials/config while removing inherited marker activation.
         config.child_environment = CrossProcessChildEnvironment::default();
-        configure_vended_metadata_access(&mut config, metadata_identity);
+        configure_connector_vended_callers(&mut config);
         config.native_trust_fixture = NativeTrustFixture::pem_ip();
-        install_static_catalogs(scenario_root, &mut config, &[catalog])?;
+        install_role_local_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
 
@@ -2781,7 +2765,6 @@ impl Scenario for VendedCredentialFaultPem {
         rest.provision_empty_table(DATABASE, TABLE)
             .context("provision isolated credential fault table")?;
         let endpoints = rest.endpoints().clone();
-        let metadata_identity = rest.static_s3_identity();
         let identities = rest
             .provision_vended_s3_identities()
             .context("provision credential fault S3 identities")?;
@@ -2814,10 +2797,16 @@ impl Scenario for VendedCredentialFaultPem {
         } else {
             (None, None)
         };
-        let catalogs = if let Some(target) = &target_proxy {
+        let catalogs = if let (Some(target), Some(reservation)) = (&target_proxy, &reservation) {
             vec![
                 connector_vended_catalog(VENDED_FAULT_SETUP_CATALOG, proxy.uri(), &endpoints)?,
-                connector_vended_catalog(VENDED_FAULT_CATALOG, target.uri(), &endpoints)?,
+                role_local_vended_catalog(
+                    VENDED_FAULT_CATALOG,
+                    target.uri(),
+                    &endpoints,
+                    VENDED_BEARER_ENV,
+                    Some(&reservation.endpoint),
+                )?,
             ]
         } else {
             vec![connector_vended_catalog(
@@ -2852,9 +2841,9 @@ impl Scenario for VendedCredentialFaultPem {
         let mut config = connector_launch_config();
         // Preserve normal credentials/config while removing inherited marker activation.
         config.child_environment = CrossProcessChildEnvironment::default();
-        configure_vended_metadata_access(&mut config, metadata_identity);
+        configure_connector_vended_callers(&mut config);
         config.native_trust_fixture = NativeTrustFixture::pem_ip();
-        install_static_catalogs(scenario_root, &mut config, &catalogs)?;
+        install_role_local_catalogs(scenario_root, &mut config, &catalogs)?;
         Ok(config)
     }
 
@@ -3481,7 +3470,7 @@ impl Scenario for CatalogFeRestartCache {
     }
 }
 
-/// A static-file catalog source with two simultaneously active, role-local
+/// Two role-local catalog files with simultaneously active
 /// object-store credential generations. The two fixtures deliberately accept
 /// different key IDs, so a successful read plus their request logs proves that
 /// each catalog stayed on its exact declared credential generation.
@@ -3506,10 +3495,6 @@ struct StaticCredentialFixtures {
 
 const STATIC_BLUE_CATALOG: &str = "cca_static_blue";
 const STATIC_GREEN_CATALOG: &str = "cca_static_green";
-const STATIC_BLUE_CREDENTIAL_NAME: &str = "cca-static-blue";
-const STATIC_GREEN_CREDENTIAL_NAME: &str = "cca-static-green";
-const STATIC_BLUE_CREDENTIAL_GENERATION: &str = "v1";
-const STATIC_GREEN_CREDENTIAL_GENERATION: &str = "v2";
 const STATIC_BLUE_KEY_ID: &str = "cca-static-blue-key";
 const STATIC_GREEN_KEY_ID: &str = "cca-static-green-key";
 const STATIC_BLUE_KEY_SECRET: &str = "cca-static-blue-secret";
@@ -3662,8 +3647,14 @@ fn static_credential_launch_config(
         .context("start blue loopback S3 fixture")?;
     let green = LoopbackS3Fixture::start(LoopbackS3Config::for_access_key(STATIC_GREEN_KEY_ID))
         .context("start green loopback S3 fixture")?;
-    let snapshot = scenario_root.join("static-credential-catalogs.toml");
-    write_static_credential_snapshot(&snapshot, blue.endpoint(), green.endpoint())?;
+    let launch = static_credential_role_config(
+        scenario_root,
+        [
+            (STATIC_BLUE_CATALOG, "s3://cca-static-blue/warehouse"),
+            (STATIC_GREEN_CATALOG, "s3://cca-static-green/warehouse"),
+        ],
+        [blue.endpoint(), green.endpoint()],
+    )?;
     let mut fixtures = fixtures
         .lock()
         .map_err(|_| anyhow::anyhow!("static credential fixture lock poisoned"))?;
@@ -3672,11 +3663,7 @@ fn static_credential_launch_config(
     }
     *fixtures = Some(StaticCredentialFixtures { blue, green });
 
-    Ok(ScenarioLaunchConfig {
-        child_environment: CrossProcessChildEnvironment::default(),
-        config_overlay: static_credential_launch_overlay(&snapshot),
-        ..Default::default()
-    })
+    Ok(launch)
 }
 
 fn access_domain_collision_launch_config(
@@ -3687,8 +3674,14 @@ fn access_domain_collision_launch_config(
         .context("start blue collision loopback S3 fixture")?;
     let green = LoopbackS3Fixture::start(collision_loopback_s3_config(STATIC_GREEN_KEY_ID))
         .context("start green collision loopback S3 fixture")?;
-    let snapshot = scenario_root.join("access-domain-collision-catalogs.toml");
-    write_access_domain_collision_snapshot(&snapshot, blue.endpoint(), green.endpoint())?;
+    let launch = static_credential_role_config(
+        scenario_root,
+        [
+            (COLLISION_BLUE_CATALOG, COLLISION_WAREHOUSE),
+            (COLLISION_GREEN_CATALOG, COLLISION_WAREHOUSE),
+        ],
+        [blue.endpoint(), green.endpoint()],
+    )?;
     let mut fixtures = fixtures
         .lock()
         .map_err(|_| anyhow::anyhow!("access-domain collision fixture lock poisoned"))?;
@@ -3697,11 +3690,7 @@ fn access_domain_collision_launch_config(
     }
     *fixtures = Some(StaticCredentialFixtures { blue, green });
 
-    Ok(ScenarioLaunchConfig {
-        child_environment: CrossProcessChildEnvironment::default(),
-        config_overlay: static_credential_launch_overlay(&snapshot),
-        ..Default::default()
-    })
+    Ok(launch)
 }
 
 fn collision_loopback_s3_config(access_key_id: &str) -> LoopbackS3Config {
@@ -4505,294 +4494,165 @@ operator_buffer_chunks = 1
     }
 }
 
-pub(super) fn preconfigured_vended_catalog(
+pub(super) fn role_local_vended_catalog(
     name: &str,
-    proxy_uri: &str,
+    uri: &str,
     endpoints: &IsolatedIcebergRestEndpoints,
-    metadata: (&str, &str),
-    execution: (&str, &str),
-) -> Result<PreconfiguredCatalog> {
-    let metadata = StaticCredentialReference::try_new(metadata.0, metadata.1)?;
-    let execution = StaticCredentialReference::try_new(execution.0, execution.1)?;
-    let bindings = vec![
-        CatalogCredentialBinding::try_new(
-            CatalogCredentialPurpose::ObjectStoreMetadata,
-            CredentialConsumerRole::Frontend,
-            CatalogCredentialMode::Static(metadata),
-        )?,
-        CatalogCredentialBinding::try_new(
-            CatalogCredentialPurpose::ObjectStoreData,
-            CredentialConsumerRole::Backend,
-            CatalogCredentialMode::Vended,
-        )?,
-        CatalogCredentialBinding::try_new(
-            CatalogCredentialPurpose::DataCredentialVending,
-            CredentialConsumerRole::Backend,
-            CatalogCredentialMode::Static(execution),
-        )?,
-    ];
-    PreconfiguredCatalog::new(
-        name,
-        "iceberg",
-        BTreeMap::from([
+    bearer_environment: &str,
+    credential_endpoint: Option<&str>,
+) -> Result<RoleCatalogFixture> {
+    let extension = credential_endpoint
+        .map(|endpoint| {
+            reqwest::Url::parse(endpoint)
+                .context("parse the fixture's exact extra credential origin")
+                .map(|url| {
+                    BTreeMap::from([(
+                        "iceberg.rest.allowed-credential-origins".into(),
+                        url.origin().ascii_serialization(),
+                    )])
+                })
+        })
+        .transpose()?;
+    Ok(RoleCatalogFixture {
+        name: name.into(),
+        properties: BTreeMap::from([
+            ("connector.name".into(), "iceberg".into()),
             ("iceberg.catalog.type".into(), "rest".into()),
-            ("uri".into(), proxy_uri.into()),
+            ("iceberg.rest-catalog.uri".into(), uri.into()),
             (
-                "iceberg.catalog.warehouse".into(),
+                "iceberg.rest-catalog.warehouse".into(),
                 endpoints.rest_warehouse.clone(),
             ),
-            ("aws.s3.endpoint".into(), endpoints.minio_endpoint.clone()),
-            ("aws.s3.region".into(), "us-east-1".into()),
-            ("aws.s3.enable_path_style_access".into(), "true".into()),
+            ("iceberg.rest-catalog.security".into(), "OAUTH2".into()),
+            (
+                "iceberg.rest-catalog.oauth2.token".into(),
+                format!("${{ENV:{bearer_environment}}}"),
+            ),
+            (
+                "iceberg.rest-catalog.oauth2.token-refresh-enabled".into(),
+                "false".into(),
+            ),
+            (
+                "iceberg.rest-catalog.oauth2.token-exchange-enabled".into(),
+                "false".into(),
+            ),
+            (
+                "iceberg.rest-catalog.vended-credentials-enabled".into(),
+                "true".into(),
+            ),
+            ("fs.s3.enabled".into(), "true".into()),
+            ("s3.endpoint".into(), endpoints.minio_endpoint.clone()),
+            ("s3.region".into(), "us-east-1".into()),
+            ("s3.path-style-access".into(), "true".into()),
         ]),
-        bindings,
-    )
+        extension,
+        trino_compatible: true,
+    })
 }
 
 fn connector_vended_catalog(
     name: &str,
     proxy_uri: &str,
     endpoints: &IsolatedIcebergRestEndpoints,
-) -> Result<PreconfiguredCatalog> {
-    preconfigured_vended_catalog(
-        name,
-        proxy_uri,
-        endpoints,
-        (
-            VENDED_METADATA_CREDENTIAL_NAME,
-            VENDED_METADATA_CREDENTIAL_GENERATION,
-        ),
-        (
-            VENDED_EXECUTION_CREDENTIAL_NAME,
-            VENDED_EXECUTION_CREDENTIAL_GENERATION,
-        ),
-    )
+) -> Result<RoleCatalogFixture> {
+    role_local_vended_catalog(name, proxy_uri, endpoints, VENDED_BEARER_ENV, None)
 }
 
-fn configure_vended_metadata_access(
+pub(super) fn configure_vended_callers(
     config: &mut ScenarioLaunchConfig,
-    identity: IsolatedS3Identity,
+    bearer_environment: &str,
+    frontend: &str,
+    backends: impl IntoIterator<Item = String>,
 ) {
-    config.child_environment.fe.insert(
-        VENDED_METADATA_ACCESS_KEY_ENV.to_string(),
-        identity.access_key_id,
-    );
-    config.child_environment.fe.insert(
-        VENDED_METADATA_SECRET_KEY_ENV.to_string(),
-        identity.secret_access_key,
-    );
-    let existing = config.config_overlay.fe.take().unwrap_or_default();
-    config.config_overlay.fe = Some(format!(
-        r#"{existing}
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "{VENDED_METADATA_CREDENTIAL_NAME}"
-generation = "{VENDED_METADATA_CREDENTIAL_GENERATION}"
-kind = "s3"
-access_key_id = "${{ENV:{VENDED_METADATA_ACCESS_KEY_ENV}}}"
-access_key_secret = "${{ENV:{VENDED_METADATA_SECRET_KEY_ENV}}}"
-"#
-    ));
-    // Each BE gets a distinct catalog principal so the fixture can attribute
-    // an acquisition to the process that signs with its vended material.
-    // The bearer is supplied through that BE's environment and is absent from
-    // the retained launch-config evidence.
-    for backend_index in 0..3 {
-        let environment_name = format!("{VENDED_EXECUTION_BEARER_ENV_PREFIX}{backend_index}");
+    config
+        .child_environment
+        .fe
+        .insert(bearer_environment.into(), frontend.into());
+    for (index, bearer) in backends.into_iter().enumerate() {
         config
             .child_environment
             .be_by_index
-            .entry(backend_index)
+            .entry(index)
             .or_default()
-            .insert(
-                environment_name.clone(),
-                vended_execution_bearer(backend_index),
-            );
-        let existing = config
-            .config_overlay
-            .be_by_index
-            .remove(&backend_index)
-            .unwrap_or_default();
-        config.config_overlay.be_by_index.insert(
-            backend_index,
-            format!(
-                r#"{existing}
-[[connector.credentials]]
-purpose = "data-credential-vending"
-name = "{VENDED_EXECUTION_CREDENTIAL_NAME}"
-generation = "{VENDED_EXECUTION_CREDENTIAL_GENERATION}"
-kind = "iceberg-rest-bearer"
-token = "${{ENV:{environment_name}}}"
-"#
-            ),
-        );
+            .insert(bearer_environment.into(), bearer);
     }
+}
+
+fn configure_connector_vended_callers(config: &mut ScenarioLaunchConfig) {
+    configure_vended_callers(
+        config,
+        VENDED_BEARER_ENV,
+        "novarocks-vending-coordinator",
+        (0..3).map(vended_execution_bearer),
+    );
 }
 
 fn vended_execution_bearer(backend_index: usize) -> String {
     format!("novarocks-execution-node-be-{backend_index}")
 }
 
-fn static_credential_launch_overlay(snapshot: &Path) -> CrossProcessConfigOverlay {
-    CrossProcessConfigOverlay {
-        fe: Some(format!(
-            "[catalog_source]\nmode = \"static-file\"\nstatic_file_path = \"{}\"\n{}\n{READER_CACHE_OVERLAY}",
-            snapshot.display(),
-            static_credential_registry_overlay("object-store-metadata"),
-        )),
-        be: Some(format!(
-            "{}\n{READER_CACHE_OVERLAY}",
-            static_credential_registry_overlay("object-store-data"),
-        )),
+fn static_credential_role_config(
+    root: &Path,
+    definitions: [(&str, &str); 2],
+    endpoints: [&str; 2],
+) -> Result<ScenarioLaunchConfig> {
+    let mut launch = ScenarioLaunchConfig {
+        config_overlay: CrossProcessConfigOverlay {
+            fe: Some(READER_CACHE_OVERLAY.to_owned()),
+            be: Some(READER_CACHE_OVERLAY.to_owned()),
+            ..Default::default()
+        },
         ..Default::default()
+    };
+    let credentials = [
+        (
+            "NOVAROCKS_STATIC_BLUE_KEY",
+            "NOVAROCKS_STATIC_BLUE_SECRET",
+            STATIC_BLUE_KEY_ID,
+            STATIC_BLUE_KEY_SECRET,
+        ),
+        (
+            "NOVAROCKS_STATIC_GREEN_KEY",
+            "NOVAROCKS_STATIC_GREEN_SECRET",
+            STATIC_GREEN_KEY_ID,
+            STATIC_GREEN_KEY_SECRET,
+        ),
+    ];
+    let mut catalogs = Vec::with_capacity(definitions.len());
+    for (((name, warehouse), endpoint), (key_environment, secret_environment, key, secret)) in
+        definitions.into_iter().zip(endpoints).zip(credentials)
+    {
+        for role in [
+            &mut launch.child_environment.fe,
+            &mut launch.child_environment.be,
+        ] {
+            role.insert(key_environment.into(), key.into());
+            role.insert(secret_environment.into(), secret.into());
+        }
+        catalogs.push(RoleCatalogFixture {
+            name: name.into(),
+            properties: BTreeMap::from([
+                ("connector.name".into(), "iceberg".into()),
+                ("iceberg.catalog.type".into(), "hadoop".into()),
+                ("iceberg.catalog.warehouse".into(), warehouse.into()),
+                ("fs.s3.enabled".into(), "true".into()),
+                ("s3.endpoint".into(), endpoint.into()),
+                ("s3.path-style-access".into(), "true".into()),
+                (
+                    "s3.aws-access-key".into(),
+                    format!("${{ENV:{key_environment}}}"),
+                ),
+                (
+                    "s3.aws-secret-key".into(),
+                    format!("${{ENV:{secret_environment}}}"),
+                ),
+            ]),
+            extension: None,
+            trino_compatible: false,
+        });
     }
-}
-
-fn static_credential_registry_overlay(purpose: &str) -> String {
-    format!(
-        r#"
-[[connector.credentials]]
-purpose = "{purpose}"
-name = "{STATIC_BLUE_CREDENTIAL_NAME}"
-generation = "{STATIC_BLUE_CREDENTIAL_GENERATION}"
-kind = "s3"
-access_key_id = "{STATIC_BLUE_KEY_ID}"
-access_key_secret = "{STATIC_BLUE_KEY_SECRET}"
-
-[[connector.credentials]]
-purpose = "{purpose}"
-name = "{STATIC_GREEN_CREDENTIAL_NAME}"
-generation = "{STATIC_GREEN_CREDENTIAL_GENERATION}"
-kind = "s3"
-access_key_id = "{STATIC_GREEN_KEY_ID}"
-access_key_secret = "{STATIC_GREEN_KEY_SECRET}"
-"#
-    )
-}
-
-fn write_static_credential_snapshot(
-    snapshot: &Path,
-    blue_endpoint: &str,
-    green_endpoint: &str,
-) -> Result<()> {
-    std::fs::write(
-        snapshot,
-        format!(
-            "format_version = 3\n\
-             [[catalogs]]\n\
-             instance_id = \"{STATIC_BLUE_CATALOG}\"\n\
-             provider_id = \"iceberg\"\n\
-             display_name = \"{STATIC_BLUE_CATALOG}\"\n\
-             config_format_version = 3\n\
-             [[catalogs.credential_bindings]]\n\
-             purpose = \"object-store-metadata\"\n\
-             consumer_role = \"frontend\"\n\
-             mode = \"static\"\n\
-             name = \"{STATIC_BLUE_CREDENTIAL_NAME}\"\n\
-             generation = \"{STATIC_BLUE_CREDENTIAL_GENERATION}\"\n\
-             [[catalogs.credential_bindings]]\n\
-             purpose = \"object-store-data\"\n\
-             consumer_role = \"backend\"\n\
-             mode = \"static\"\n\
-             name = \"{STATIC_BLUE_CREDENTIAL_NAME}\"\n\
-             generation = \"{STATIC_BLUE_CREDENTIAL_GENERATION}\"\n\
-             [catalogs.properties]\n\
-             type = \"iceberg\"\n\
-             \"iceberg.catalog.type\" = \"hadoop\"\n\
-             \"iceberg.catalog.warehouse\" = \"s3://cca-static-blue/warehouse\"\n\
-             \"aws.s3.endpoint\" = \"{blue_endpoint}\"\n\
-             \"aws.s3.enable_path_style_access\" = \"true\"\n\
-             [[catalogs]]\n\
-             instance_id = \"{STATIC_GREEN_CATALOG}\"\n\
-             provider_id = \"iceberg\"\n\
-             display_name = \"{STATIC_GREEN_CATALOG}\"\n\
-             config_format_version = 3\n\
-             [[catalogs.credential_bindings]]\n\
-             purpose = \"object-store-metadata\"\n\
-             consumer_role = \"frontend\"\n\
-             mode = \"static\"\n\
-             name = \"{STATIC_GREEN_CREDENTIAL_NAME}\"\n\
-             generation = \"{STATIC_GREEN_CREDENTIAL_GENERATION}\"\n\
-             [[catalogs.credential_bindings]]\n\
-             purpose = \"object-store-data\"\n\
-             consumer_role = \"backend\"\n\
-             mode = \"static\"\n\
-             name = \"{STATIC_GREEN_CREDENTIAL_NAME}\"\n\
-             generation = \"{STATIC_GREEN_CREDENTIAL_GENERATION}\"\n\
-             [catalogs.properties]\n\
-             type = \"iceberg\"\n\
-             \"iceberg.catalog.type\" = \"hadoop\"\n\
-             \"iceberg.catalog.warehouse\" = \"s3://cca-static-green/warehouse\"\n\
-             \"aws.s3.endpoint\" = \"{green_endpoint}\"\n\
-             \"aws.s3.enable_path_style_access\" = \"true\"\n"
-        ),
-    )
-    .with_context(|| format!("write static credential snapshot {}", snapshot.display()))
-}
-
-fn write_access_domain_collision_snapshot(
-    snapshot: &Path,
-    blue_endpoint: &str,
-    green_endpoint: &str,
-) -> Result<()> {
-    std::fs::write(
-        snapshot,
-        format!(
-            "format_version = 3\n\
-             [[catalogs]]\n\
-             instance_id = \"{COLLISION_BLUE_CATALOG}\"\n\
-             provider_id = \"iceberg\"\n\
-             display_name = \"{COLLISION_BLUE_CATALOG}\"\n\
-             config_format_version = 3\n\
-             [[catalogs.credential_bindings]]\n\
-             purpose = \"object-store-metadata\"\n\
-             consumer_role = \"frontend\"\n\
-             mode = \"static\"\n\
-             name = \"{STATIC_BLUE_CREDENTIAL_NAME}\"\n\
-             generation = \"{STATIC_BLUE_CREDENTIAL_GENERATION}\"\n\
-             [[catalogs.credential_bindings]]\n\
-             purpose = \"object-store-data\"\n\
-             consumer_role = \"backend\"\n\
-             mode = \"static\"\n\
-             name = \"{STATIC_BLUE_CREDENTIAL_NAME}\"\n\
-             generation = \"{STATIC_BLUE_CREDENTIAL_GENERATION}\"\n\
-             [catalogs.properties]\n\
-             type = \"iceberg\"\n\
-             \"iceberg.catalog.type\" = \"hadoop\"\n\
-             \"iceberg.catalog.warehouse\" = \"{COLLISION_WAREHOUSE}\"\n\
-             \"aws.s3.endpoint\" = \"{blue_endpoint}\"\n\
-             \"aws.s3.enable_path_style_access\" = \"true\"\n\
-             [[catalogs]]\n\
-             instance_id = \"{COLLISION_GREEN_CATALOG}\"\n\
-             provider_id = \"iceberg\"\n\
-             display_name = \"{COLLISION_GREEN_CATALOG}\"\n\
-             config_format_version = 3\n\
-             [[catalogs.credential_bindings]]\n\
-             purpose = \"object-store-metadata\"\n\
-             consumer_role = \"frontend\"\n\
-             mode = \"static\"\n\
-             name = \"{STATIC_GREEN_CREDENTIAL_NAME}\"\n\
-             generation = \"{STATIC_GREEN_CREDENTIAL_GENERATION}\"\n\
-             [[catalogs.credential_bindings]]\n\
-             purpose = \"object-store-data\"\n\
-             consumer_role = \"backend\"\n\
-             mode = \"static\"\n\
-             name = \"{STATIC_GREEN_CREDENTIAL_NAME}\"\n\
-             generation = \"{STATIC_GREEN_CREDENTIAL_GENERATION}\"\n\
-             [catalogs.properties]\n\
-             type = \"iceberg\"\n\
-             \"iceberg.catalog.type\" = \"hadoop\"\n\
-             \"iceberg.catalog.warehouse\" = \"{COLLISION_WAREHOUSE}\"\n\
-             \"aws.s3.endpoint\" = \"{green_endpoint}\"\n\
-             \"aws.s3.enable_path_style_access\" = \"true\"\n"
-        ),
-    )
-    .with_context(|| {
-        format!(
-            "write access-domain collision snapshot {}",
-            snapshot.display()
-        )
-    })
+    install_role_local_catalogs(root, &mut launch, &catalogs)?;
+    Ok(launch)
 }
 
 pub(super) fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
