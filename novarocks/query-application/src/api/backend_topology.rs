@@ -23,8 +23,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use novarocks_execution_contract::{
-    AdmissionEpochCapability, BackendProcessDescriptor, BackendReportedState, RuntimeEndpoint,
-    VerifiedCatalogManifest,
+    AdmissionEpochCapability, BackendProcessDescriptor, BackendReportedState,
+    CatalogManagementMode, RuntimeEndpoint, VerifiedCatalogManifest,
 };
 use novarocks_types::BackendProcessId;
 
@@ -266,6 +266,12 @@ impl LiveBackendTarget {
                 message: "verified catalog manifest differs from the backend target".into(),
             });
         }
+        if commitment.mode() == CatalogManagementMode::DevMemory && !manifest.handles().is_empty() {
+            return Err(BackendTopologyError::Unavailable {
+                message: "a development backend cannot advertise startup catalog definitions"
+                    .into(),
+            });
+        }
         if self.catalog_manifest.is_none() {
             self.catalog_manifest = Some(manifest);
         }
@@ -460,10 +466,11 @@ mod tests {
     use std::sync::Arc;
 
     use super::{BackendTopologyError, BackendTopologySnapshot, LiveBackendTarget};
+    use novarocks_connector_contract::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
     use novarocks_execution_contract::{
         AdmissionEpochCapability, BackendProcessDescriptor, CatalogManagementMode, CatalogManifest,
         CatalogManifestCommitment, CatalogManifestProgress, CatalogManifestReader,
-        CatalogManifestRoot, RuntimeEndpoint,
+        CatalogManifestRoot, RuntimeEndpoint, VerifiedCatalogManifest,
     };
     use novarocks_types::BackendProcessId;
 
@@ -485,6 +492,20 @@ mod tests {
             4096,
         )
         .expect("valid descriptor")
+    }
+
+    fn verify(
+        process: BackendProcessId,
+        manifest: &CatalogManifest,
+    ) -> Arc<VerifiedCatalogManifest> {
+        let CatalogManifestProgress::Verified(verified) =
+            CatalogManifestReader::new(process, manifest.root())
+                .accept_page(manifest.page(process, 0, usize::MAX).unwrap())
+                .unwrap()
+        else {
+            panic!("a complete stream must produce a verified catalog manifest");
+        };
+        Arc::new(verified)
     }
 
     #[test]
@@ -532,13 +553,7 @@ mod tests {
         let process = uncommitted.process_id();
         let manifest = CatalogManifest::try_from_handles([]).unwrap();
         let root = manifest.root();
-        let CatalogManifestProgress::Verified(verified) = CatalogManifestReader::new(process, root)
-            .accept_page(manifest.page(process, 0, 0).unwrap())
-            .unwrap()
-        else {
-            panic!("the empty manifest must verify after its final page");
-        };
-        let verified = Arc::new(verified);
+        let verified = verify(process, &manifest);
         let commitment = CatalogManifestCommitment::new(CatalogManagementMode::Static, root);
         assert!(
             LiveBackendTarget::new(0, uncommitted.clone(), admission_epoch())
@@ -580,5 +595,32 @@ mod tests {
         let pending = BackendTopologySnapshot::try_new(7, vec![target]).unwrap();
         let ready = BackendTopologySnapshot::try_new(7, vec![projected]).unwrap();
         assert!(!ready.places_the_same_work_as(&pending));
+    }
+
+    #[test]
+    fn development_targets_advertise_empty_startup_manifests() {
+        let endpoint = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9030);
+        let descriptor = descriptor(endpoint);
+        let empty = CatalogManifest::try_from_handles([]).unwrap();
+        let installed = CatalogManifest::try_from_handles([CatalogHandle::new(
+            ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+            CatalogVersion::from_bytes([7; 32]),
+        )])
+        .unwrap();
+        for (manifest, accepted) in [(&empty, true), (&installed, false)] {
+            let verified = verify(descriptor.process_id(), manifest);
+            let commitment =
+                CatalogManifestCommitment::new(CatalogManagementMode::DevMemory, manifest.root());
+            let exact = descriptor
+                .clone()
+                .with_catalog_manifest(commitment)
+                .unwrap();
+            assert_eq!(
+                LiveBackendTarget::new(0, exact, admission_epoch())
+                    .with_catalog_manifest(verified)
+                    .is_ok(),
+                accepted,
+            );
+        }
     }
 }
