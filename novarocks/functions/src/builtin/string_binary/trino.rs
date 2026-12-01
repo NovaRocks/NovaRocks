@@ -35,6 +35,7 @@ use super::{
     crc32::crc32_zlib_observed,
     digest::{Observation, digest_bytes, hmac_bytes},
     encoding::{Format, visit_utf8},
+    hashes::{murmur3_bytes, spooky_hash64, xxhash64_bytes},
 };
 use crate::{
     EvaluatedArgument, KernelEvaluationControl, KernelFailure, RowDataError, ScalarCallInput,
@@ -63,6 +64,10 @@ pub(in crate::builtin) enum TrinoByteOp {
     Sha1,
     Sha256,
     Sha512,
+    Murmur3,
+    SpookyHash32,
+    SpookyHash64,
+    XxHash64,
     Crc32,
 }
 
@@ -84,6 +89,10 @@ impl TrinoByteOp {
             "sha1" => Self::Sha1,
             "sha256" => Self::Sha256,
             "sha512" => Self::Sha512,
+            "murmur3" => Self::Murmur3,
+            "spooky_hash_v2_32" => Self::SpookyHash32,
+            "spooky_hash_v2_64" => Self::SpookyHash64,
+            "xxhash64" => Self::XxHash64,
             "crc32" => Self::Crc32,
             _ => return None,
         })
@@ -565,7 +574,9 @@ fn measure(
     use TrinoByteOp as Op;
     let result = match (operation, row) {
         (Op::ToBigEndian64, ByteRow::Integer(_)) => 8,
-        (Op::Md5 | Op::HmacMd5, _) => 16,
+        (Op::SpookyHash32, _) => 4,
+        (Op::SpookyHash64 | Op::XxHash64, _) => 8,
+        (Op::Md5 | Op::HmacMd5 | Op::Murmur3, _) => 16,
         (Op::Sha1 | Op::HmacSha1, _) => 20,
         (Op::Sha256 | Op::HmacSha256, _) => 32,
         (Op::Sha512 | Op::HmacSha512, _) => 64,
@@ -679,13 +690,26 @@ fn visit(
                 return Ok(Err("Invalid Base64 input"));
             }
         }
-        Op::Md5 | Op::Sha1 | Op::Sha256 | Op::Sha512 => {
+        Op::Md5
+        | Op::Sha1
+        | Op::Sha256
+        | Op::Sha512
+        | Op::Murmur3
+        | Op::SpookyHash32
+        | Op::SpookyHash64
+        | Op::XxHash64 => {
             let mut observe = |event| observe_digest_work(work, event);
             match operation {
                 Op::Md5 => emit(&digest_bytes::<Md5, _>(bytes, &mut observe)?)?,
                 Op::Sha1 => emit(&digest_bytes::<Sha1, _>(bytes, &mut observe)?)?,
                 Op::Sha256 => emit(&digest_bytes::<Sha256, _>(bytes, &mut observe)?)?,
                 Op::Sha512 => emit(&digest_bytes::<Sha512, _>(bytes, &mut observe)?)?,
+                Op::Murmur3 => emit(&murmur3_bytes(bytes, &mut observe)?)?,
+                Op::SpookyHash32 => {
+                    emit(&(spooky_hash64(bytes, &mut observe)? as u32).to_be_bytes())?
+                }
+                Op::SpookyHash64 => emit(&spooky_hash64(bytes, &mut observe)?.to_be_bytes())?,
+                Op::XxHash64 => emit(&xxhash64_bytes(bytes, &mut observe)?)?,
                 _ => unreachable!("checked byte digest operation"),
             }
         }
@@ -884,6 +908,30 @@ mod tests {
             assert_eq!(
                 hex::encode(apply(operation, bytes(b"\xff\x00"), None).unwrap()),
                 expected
+            );
+        }
+    }
+
+    #[test]
+    fn trino_noncryptographic_hashes_observe_stop_inside_one_selected_value() {
+        let input = [0x80u8; 4096];
+        for operation in [
+            TrinoByteOp::Murmur3,
+            TrinoByteOp::SpookyHash32,
+            TrinoByteOp::SpookyHash64,
+            TrinoByteOp::XxHash64,
+        ] {
+            let control = Control {
+                polls: AtomicUsize::new(0),
+                stop_at: Some(6),
+            };
+            let mut work = EvaluationCheckpoints::new(&control);
+            let result = visit(operation, bytes(&input), None, &mut work, |_| {
+                panic!("cancelled hash must not publish output")
+            });
+            assert!(
+                matches!(result, Err(KernelFailure::Cancelled)),
+                "{operation:?}"
             );
         }
     }

@@ -62,6 +62,7 @@ chrono.workspace = true
 chrono-tz.workspace = true
 hmac.workspace = true
 md-5.workspace = true
+mur3.workspace = true
 novarocks-type-contract.workspace = true
 novarocks-value-arrays.workspace = true
 novarocks-function-contract.workspace = true

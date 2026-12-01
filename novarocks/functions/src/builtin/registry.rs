@@ -176,6 +176,18 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
         ("sha1", vec![TypeSpec::Binary], TypeSpec::Binary),
         ("sha256", vec![TypeSpec::Binary], TypeSpec::Binary),
         ("sha512", vec![TypeSpec::Binary], TypeSpec::Binary),
+        ("murmur3", vec![TypeSpec::Binary], TypeSpec::Binary),
+        (
+            "spooky_hash_v2_32",
+            vec![TypeSpec::Binary],
+            TypeSpec::Binary,
+        ),
+        (
+            "spooky_hash_v2_64",
+            vec![TypeSpec::Binary],
+            TypeSpec::Binary,
+        ),
+        ("xxhash64", vec![TypeSpec::Binary], TypeSpec::Binary),
         ("crc32", vec![TypeSpec::Binary], TypeSpec::Int64),
     ] {
         add(

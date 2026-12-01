@@ -3688,6 +3688,7 @@ dependencies = [
  "icu_normalizer",
  "icu_properties",
  "md-5 0.10.6",
+ "mur3",
  "novarocks-arrow-batch-codec",
  "novarocks-constant-contract",
  "novarocks-failure-contract",

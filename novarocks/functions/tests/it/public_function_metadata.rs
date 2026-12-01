@@ -153,7 +153,11 @@ fn trino_hash_functions_publish_exact_varbinary_signatures() {
         ("hmac_sha1", "varbinary, varbinary"),
         ("hmac_sha256", "varbinary, varbinary"),
         ("hmac_sha512", "varbinary, varbinary"),
+        ("murmur3", "varbinary"),
         ("sha1", "varbinary"),
+        ("spooky_hash_v2_32", "varbinary"),
+        ("spooky_hash_v2_64", "varbinary"),
+        ("xxhash64", "varbinary"),
     ] {
         let rows = catalog
             .public_function_overloads()

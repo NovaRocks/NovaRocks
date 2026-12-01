@@ -28,6 +28,7 @@ use base64::{
 mod crc32;
 mod digest;
 mod encoding;
+mod hashes;
 mod trino;
 mod trino_owner;
 pub(super) use trino::TrinoByteOp;

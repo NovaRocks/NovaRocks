@@ -35,14 +35,22 @@ pub(super) fn update_observed<E>(
     observe: &mut impl FnMut(Observation) -> Result<(), E>,
     mut update: impl FnMut(&[u8]),
 ) -> Result<(), E> {
-    // Observe progress between bounded calls to the algorithm implementation.
     for chunk in bytes.chunks(256) {
-        observe(Observation::OpaqueBoundary)?;
-        update(chunk);
-        observe(Observation::OpaqueBoundary)?;
-        for _ in chunk {
-            observe(Observation::Step)?;
-        }
+        observe_block(chunk.len(), observe, || update(chunk))?;
+    }
+    Ok(())
+}
+
+pub(super) fn observe_block<E>(
+    size: usize,
+    observe: &mut impl FnMut(Observation) -> Result<(), E>,
+    update: impl FnOnce(),
+) -> Result<(), E> {
+    observe(Observation::OpaqueBoundary)?;
+    update();
+    observe(Observation::OpaqueBoundary)?;
+    for _ in 0..size {
+        observe(Observation::Step)?;
     }
     Ok(())
 }

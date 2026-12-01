@@ -374,6 +374,193 @@ fn trino_hmac_observes_work_while_prehashing_a_long_key() {
 }
 
 #[test]
+fn trino_noncryptographic_hashes_match_binary_vectors_and_selection() {
+    // Trino 484 with Airlift Slice 2.9. Each row includes Murmur3, Spooky32,
+    // Spooky64 and xxHash64 for the same original bytes.
+    let vectors = [
+        (
+            0,
+            [
+                "00000000000000000000000000000000",
+                "6BF50919",
+                "232706FC6BF50919",
+                "EF46DB3751D8E999",
+            ],
+        ),
+        (
+            15,
+            [
+                "A414FD3C778DBFFF7516DB2A2D3F886F",
+                "1B24D0BD",
+                "20B7117B1B24D0BD",
+                "59F95BAD12D14C9D",
+            ],
+        ),
+        (
+            16,
+            [
+                "2AEC68238A535C02E747611F7F7FB619",
+                "2217D963",
+                "3230BB182217D963",
+                "3A5B1165D151AA50",
+            ],
+        ),
+        (
+            17,
+            [
+                "1E45A7417EDBD4FAA6F6E4866F9DD682",
+                "0F24ABED",
+                "0CE85FAF0F24ABED",
+                "C0BBB6AC5DBEFE29",
+            ],
+        ),
+        (
+            31,
+            [
+                "136F76DE367083F1F85121CCD87B603C",
+                "5DA36361",
+                "3D1A7AB25DA36361",
+                "44CC9EFE5D2D0233",
+            ],
+        ),
+        (
+            32,
+            [
+                "FBB9B47C18F61A89EC1B6A68E20F4797",
+                "ED0FBE43",
+                "56009C3BED0FBE43",
+                "0E1AAB1D173CF196",
+            ],
+        ),
+        (
+            33,
+            [
+                "E3A71437C0D667CED72E264C657E0361",
+                "3544D087",
+                "A2433B733544D087",
+                "5C820B4B4FE28FDC",
+            ],
+        ),
+        (
+            95,
+            [
+                "1E3B072055C81FBE42B0F506AFC2C553",
+                "682138AF",
+                "57D9CB3C682138AF",
+                "D8137F7D8598EB90",
+            ],
+        ),
+        (
+            96,
+            [
+                "CCD1610CC6E4D4B966146DC0D0753568",
+                "4DF41431",
+                "350363B64DF41431",
+                "C0331DAE6E064E2C",
+            ],
+        ),
+        (
+            97,
+            [
+                "375207D2D9B6181CE92895613396AD57",
+                "A1B1A69B",
+                "F67F6674A1B1A69B",
+                "BC3294E0954E656F",
+            ],
+        ),
+        (
+            191,
+            [
+                "4EDF8DDD0E2372F3CD52CD4AF1F375D4",
+                "90FF804F",
+                "BB42431690FF804F",
+                "3DE75BA3B70809F6",
+            ],
+        ),
+        (
+            192,
+            [
+                "691FABE05E9352A85BBE9197282138B6",
+                "7BC0E66C",
+                "DFDBBE377BC0E66C",
+                "4FF6EA8E1D21DD1B",
+            ],
+        ),
+        (
+            193,
+            [
+                "9926318CFF7CCCE6A1EADA17C3720B1F",
+                "23F8F6D9",
+                "9237809C23F8F6D9",
+                "9D1A4FC7215CBA6D",
+            ],
+        ),
+        (
+            257,
+            [
+                "123F2B71370CF0D6FB5144AC836628F2",
+                "6964E48F",
+                "C2FABD886964E48F",
+                "750F529A50862B96",
+            ],
+        ),
+        (
+            385,
+            [
+                "FEF6D89E08E8DD16B801E0DF6C3292B5",
+                "4CA6D853",
+                "40E1FDF64CA6D853",
+                "EEE88B30D8E7A504",
+            ],
+        ),
+    ];
+    let inputs: Vec<_> = vectors
+        .iter()
+        .map(|(length, _)| digest_vector_input(*length))
+        .collect();
+    let mut rows = vec![Some(&b"p"[..]), None];
+    rows.extend(inputs.iter().map(|bytes| Some(bytes.as_slice())));
+    let sources: [ArrayRef; 2] = [
+        Arc::new(BinaryArray::from(rows.clone())),
+        Arc::new(BinaryViewArray::from(rows)),
+    ];
+    let selected: Vec<_> = (1..sources[0].len()).collect();
+    for (index, name) in [
+        "murmur3",
+        "spooky_hash_v2_32",
+        "spooky_hash_v2_64",
+        "xxhash64",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let expected: Vec<_> = std::iter::once(None)
+            .chain(vectors.iter().map(|(_, digests)| Some(digests[index])))
+            .collect();
+        for source in &sources {
+            let selection = Selection::try_sparse(source.len(), &selected).unwrap();
+            let (values, errors) = evaluate_selected_call(
+                name,
+                selection,
+                &[EvaluatedArgument::Column(source)],
+                &Control,
+            )
+            .unwrap();
+            assert!(errors.is_empty(), "{name}");
+            assert_eq!(
+                digest_hex(&values)
+                    .iter()
+                    .map(Option::as_deref)
+                    .collect::<Vec<_>>(),
+                expected,
+                "{name} on {}",
+                source.data_type(),
+            );
+        }
+    }
+}
+
+#[test]
 fn trino_uri_overloads_decode_values_after_matching_raw_parameter_names() {
     let sources = Arc::new(StringArray::from(vec![
         Some("/a?%71=first+name&q=second%26name"),
