@@ -293,7 +293,7 @@ if trino_exec no-rows "CREATE TABLE $catalog.$namespace.$spark_table (id BIGINT,
 fi
 python3 "$script_dir/hadoop-catalog-trino-query.py" already-exists "$tmp_dir/novarocks-strict.error.json" || {
     cat "$tmp_dir/novarocks-strict.error.json" | tee -a "$artifact"
-    fail "NovaRocks strict CREATE did not return typed ALREADY_EXISTS/12/USER_ERROR with joined cleanup"
+    fail "NovaRocks strict CREATE did not return typed TABLE_ALREADY_EXISTS/50/USER_ERROR with joined cleanup"
 }
 
 spark_metadata_after_novarocks=$(mc_cat "$spark_v1_object")
