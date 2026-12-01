@@ -19,6 +19,7 @@ use super::*;
 #[cfg(test)]
 use crate::tests::unit_fixture::DefinitionFixture;
 
+use novarocks_type_contract::owned_resources::copy::reserve_exit;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
@@ -39,34 +40,32 @@ pub(crate) fn validate_fragment_graph_in(
     errors: &mut ValidationContext,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), CompileControlError> {
-    let mut indegree = BTreeMap::<FragmentId, usize>::new();
+    let mut indegree = fragment_graph_scratch(plan.fragments().len(), work)?;
     for fragment in plan.fragments().keys().copied() {
         work.step()?;
-        indegree.insert(fragment, 0);
+        indegree.push((fragment, 0_usize));
     }
-    let mut successors: BTreeMap<FragmentId, BTreeMap<FragmentId, usize>> = BTreeMap::new();
+    let mut successors = fragment_graph_scratch(plan.edges().len(), work)?;
     for edge in plan.edges().values() {
         work.step()?;
-        if indegree.contains_key(&edge.source.fragment)
-            && let Some(degree) = indegree.get_mut(&edge.destination.fragment)
+        let source = edge.source.fragment;
+        let destination = edge.destination.fragment;
+        if indegree
+            .binary_search_by_key(&source, |&(id, _)| id)
+            .is_ok()
+            && let Ok(index) = indegree.binary_search_by_key(&destination, |&(id, _)| id)
         {
-            *degree += 1;
-            *successors
-                .entry(edge.source.fragment)
-                .or_default()
-                .entry(edge.destination.fragment)
-                .or_default() += 1;
+            indegree[index].1 += 1;
+            successors.push((source, destination));
         }
     }
+    sort_fragment_successors(&mut successors, work)?;
     for fragment in plan.fragments().values() {
         work.step()?;
         if let crate::StagePlacementPolicy::FollowSources { sources } = fragment.stage_placement() {
             for source in sources {
                 work.step()?;
-                if !successors
-                    .get(source)
-                    .is_some_and(|targets| targets.contains_key(&fragment.id()))
-                {
+                if successors.binary_search(&(*source, fragment.id())).is_err() {
                     errors.push(ValidationError::new(
                         format!("fragments[{}].stage_placement", fragment.id().get()),
                         "placement source is not an actual predecessor",
@@ -113,7 +112,7 @@ pub(crate) fn validate_fragment_graph_in(
         }
     }
     let mut ready = Vec::new();
-    for (&fragment, &degree) in &indegree {
+    for &(fragment, degree) in &indegree {
         work.step()?;
         if degree == 0 {
             push_ready_fragment(&mut ready, fragment, work)?;
@@ -123,14 +122,22 @@ pub(crate) fn validate_fragment_graph_in(
     while let Some(fragment) = ready.pop() {
         work.step()?;
         visited += 1;
-        if let Some(next) = successors.get(&fragment) {
-            for (successor, edges) in next {
-                work.step()?;
-                if let Some(degree) = indegree.get_mut(successor) {
-                    *degree -= edges;
-                    if *degree == 0 {
-                        push_ready_fragment(&mut ready, *successor, work)?;
-                    }
+        let first = successors.partition_point(|&(source, _)| source < fragment);
+        let mut next = &successors[first..];
+        while let Some(&(source, successor)) = next.first() {
+            if source != fragment {
+                break;
+            }
+            work.step()?;
+            // Retire all parallel edges to this successor together, in the
+            // same destination order as the original nested map.
+            let edges = next.partition_point(|&edge| edge == (source, successor));
+            next = &next[edges..];
+            if let Ok(index) = indegree.binary_search_by_key(&successor, |&(id, _)| id) {
+                let degree = &mut indegree[index].1;
+                *degree -= edges;
+                if *degree == 0 {
+                    push_ready_fragment(&mut ready, successor, work)?;
                 }
             }
         }
@@ -144,6 +151,75 @@ pub(crate) fn validate_fragment_graph_in(
     work.flush()
 }
 
+fn fragment_graph_scratch<T>(
+    count: usize,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Vec<T>, CompileControlError> {
+    let mut scratch = Vec::new();
+    if count != 0 {
+        work.flush()?;
+        reserve_exit(scratch.try_reserve_exact(count), work)?;
+    }
+    Ok(scratch)
+}
+
+#[cfg(test)]
+#[test]
+fn fragment_graph_scratch_refuses_an_unrepresentable_vec_before_growth() {
+    let mut work = CompileCheckpoints::try_new(
+        &PlainValidationControl,
+        novarocks_type_contract::CompilePhase::Validate,
+    )
+    .unwrap();
+    assert_eq!(
+        fragment_graph_scratch::<(FragmentId, usize)>(usize::MAX, &mut work),
+        Err(CompileControlError::ResourceExhausted)
+    );
+    assert!(
+        fragment_graph_scratch::<(FragmentId, usize)>(2, &mut work)
+            .unwrap()
+            .capacity()
+            >= 2
+    );
+}
+
+// The original successor maps visited keys in lexical order. In-place
+// heapsort reproduces that order without an allocation or unobserved sort.
+fn sort_fragment_successors(
+    successors: &mut [(FragmentId, FragmentId)],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    fn sift(
+        successors: &mut [(FragmentId, FragmentId)],
+        mut root: usize,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), CompileControlError> {
+        while root < successors.len() / 2 {
+            work.step()?;
+            let mut child = 2 * root + 1;
+            if child + 1 < successors.len() && successors[child] < successors[child + 1] {
+                child += 1;
+            }
+            if successors[root] >= successors[child] {
+                break;
+            }
+            successors.swap(root, child);
+            root = child;
+        }
+        Ok(())
+    }
+
+    for root in (0..successors.len() / 2).rev() {
+        sift(successors, root, work)?;
+    }
+    for end in (1..successors.len()).rev() {
+        work.step()?;
+        successors.swap(0, end);
+        sift(&mut successors[..end], 0, work)?;
+    }
+    Ok(())
+}
+
 fn push_ready_fragment(
     ready: &mut Vec<FragmentId>,
     fragment: FragmentId,
@@ -151,10 +227,7 @@ fn push_ready_fragment(
 ) -> Result<(), CompileControlError> {
     if ready.len() == ready.capacity() {
         work.flush()?;
-        ready
-            .try_reserve(1)
-            .map_err(|_| CompileControlError::ResourceExhausted)?;
-        work.flush()?;
+        reserve_exit(ready.try_reserve(1), work)?;
     }
     ready.push(fragment);
     Ok(())

@@ -753,6 +753,76 @@ fn complete_plan_preserves_repeated_result_occurrences_and_exact_cuts() {
     validate_fragment(plan.fragments().get(&FragmentId::new(2)).unwrap(), &cuts).unwrap();
 
     assert_fragment_graph_late_control(&plan);
+    assert_fragment_graph_keeps_parallel_edges_and_diagnostic_order(&plan);
+}
+
+fn assert_fragment_graph_keeps_parallel_edges_and_diagnostic_order(plan: &PhysicalPlan) {
+    use novarocks_type_contract::{
+        CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+    };
+    struct Control;
+    impl PureCompileControl for Control {
+        fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
+            Ok(())
+        }
+    }
+
+    // Exercise the topology stage in isolation. The rest of the edge
+    // contract expects distinct exchange ports for parallel streams.
+    let observe = |fragments, edges| {
+        let plan = PhysicalPlan::from(crate::PhysicalPlanParts {
+            constants: plan.constants().clone(),
+            parameters: plan.parameters().clone(),
+            version: plan.version(),
+            fragments,
+            edges,
+            write_layouts: plan.write_layouts().clone(),
+            runtime_filters: plan.runtime_filters().clone(),
+            result_port: plan.result_port().cloned(),
+            required: plan.required(),
+            annotations: plan.annotations().into(),
+        });
+        let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
+        let mut errors = crate::validation::ValidationContext::new();
+        crate::validation::validate_fragment_graph_in(&plan, &mut errors, &mut work).unwrap();
+        ValidationErrors::from_collector(errors)
+    };
+
+    let mut edges = plan.edges().clone();
+    let mut parallel = edges.values().next().unwrap().clone();
+    parallel.id = EdgeId::new(7);
+    edges.insert(parallel.id, parallel.clone());
+    assert!(
+        observe(plan.fragments().clone(), edges.clone())
+            .errors()
+            .is_empty()
+    );
+
+    let mut fragments = plan.fragments().clone();
+    let source = parallel.source.fragment;
+    let mut parts = fragments[&source].clone().into_parts();
+    parts.stage_placement = StagePlacementPolicy::FollowSources {
+        sources: Box::from([FragmentId::new(9)]),
+    };
+    fragments.insert(source, Fragment::from(parts));
+    let mut reverse = parallel;
+    reverse.id = EdgeId::new(1);
+    std::mem::swap(
+        &mut reverse.source.fragment,
+        &mut reverse.destination.fragment,
+    );
+    reverse.partitioning.destination = Distribution::Singleton;
+    edges.insert(reverse.id, reverse);
+    let errors = observe(fragments, edges);
+    let diagnostics: Vec<_> = errors.errors().iter().map(|e| e.message()).collect();
+    assert_eq!(
+        diagnostics,
+        [
+            "placement source is not an actual predecessor",
+            "gather destination must declare singleton placement",
+            "fragment exchange graph contains a cycle",
+        ]
+    );
 }
 
 fn assert_fragment_graph_late_control(plan: &PhysicalPlan) {
