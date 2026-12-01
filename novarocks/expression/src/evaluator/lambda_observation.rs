@@ -33,6 +33,7 @@ use novarocks_type_contract::{
 use std::cell::RefCell;
 
 pub(super) enum Event {
+    FrameCapacity,
     Body {
         parents: Vec<usize>,
     },
@@ -161,9 +162,15 @@ fn suspended_regexp_in_lambda_preserves_rows_and_first_work_refusal() {
         })
     }
 
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    enum RefusalAt {
+        FirstFrame,
+        PendingBody,
+    }
+
     struct Allocator {
         actual: CountingAllocator,
-        refusal: Option<KernelFailure>,
+        refusal: Option<(RefusalAt, KernelFailure)>,
     }
     impl AggregateStateAllocator for Allocator {
         fn opaque_allocation_host(&self) -> Option<&dyn OpaqueAllocationHost> {
@@ -181,10 +188,19 @@ fn suspended_regexp_in_lambda_preserves_rows_and_first_work_refusal() {
     }
     impl OpaqueAllocationHost for Allocator {
         fn reserve_opaque(&self, bytes: usize) -> Result<(), KernelFailure> {
-            if has_body_request()
-                && let Some(cause) = &self.refusal
-            {
-                return Err(cause.clone());
+            if let Some((at, cause)) = &self.refusal {
+                let should_refuse = match at {
+                    RefusalAt::FirstFrame => EVENTS.with_borrow(|slot| {
+                        matches!(
+                            slot.as_ref().and_then(|events| events.last()),
+                            Some(Event::FrameCapacity)
+                        )
+                    }),
+                    RefusalAt::PendingBody => has_body_request(),
+                };
+                if should_refuse {
+                    return Err(cause.clone());
+                }
             }
             self.actual.reserve_opaque(bytes)
         }
@@ -234,14 +250,15 @@ fn suspended_regexp_in_lambda_preserves_rows_and_first_work_refusal() {
     );
     let refusal = KernelCapacityRefusal::new(reason, 24, 32, 40);
     for (limit, refuse, cancel) in [
-        (0, false, false),
-        (usize::MAX, true, false),
-        (usize::MAX, false, true),
-        (usize::MAX, false, false),
+        (0, None, false),
+        (usize::MAX, Some(RefusalAt::FirstFrame), false),
+        (usize::MAX, Some(RefusalAt::PendingBody), false),
+        (usize::MAX, None, true),
+        (usize::MAX, None, false),
     ] {
         let allocator = Arc::new(Allocator {
             actual: CountingAllocator::with_capacity_reason(limit, reason),
-            refusal: refuse.then_some(KernelFailure::Capacity(refusal)),
+            refusal: refuse.map(|at| (at, KernelFailure::Capacity(refusal))),
         });
         let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
             Arc::clone(&compiled),
@@ -273,11 +290,15 @@ fn suspended_regexp_in_lambda_preserves_rows_and_first_work_refusal() {
                 Err(ExprEvaluationFailure::Kernel(KernelFailure::Capacity(_)))
             ));
             assert_eq!(requests, 0);
-        } else if refuse {
+        } else if let Some(at) = refuse {
             assert!(
                 matches!(result, Err(ExprEvaluationFailure::Kernel(KernelFailure::Capacity(actual))) if actual == refusal)
             );
-            assert_eq!(requests, 1);
+            assert_eq!(requests, usize::from(at == RefusalAt::PendingBody));
+            if at == RefusalAt::FirstFrame {
+                assert_eq!(events.len(), 1);
+                assert!(matches!(events[0], Event::FrameCapacity));
+            }
         } else if cancel {
             assert!(matches!(
                 result,

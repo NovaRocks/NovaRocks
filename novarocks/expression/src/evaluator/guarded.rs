@@ -1715,6 +1715,8 @@ impl<T> FrameStack<T> {
                 .ok_or(KernelFailure::ResourceExhausted)?
                 .max(1);
             work.flush()?;
+            #[cfg(test)]
+            super::lambda_observation::record(|| super::lambda_observation::Event::FrameCapacity);
             let reservation =
                 super::mapped::reserve(allocator, super::mapped::bytes::<T>(capacity)?)?;
             let mut grown = super::mapped::buffer(capacity)?;
