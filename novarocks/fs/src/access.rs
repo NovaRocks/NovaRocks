@@ -29,7 +29,7 @@ use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use novarocks_failure_contract::SharedFailureCause;
 use novarocks_spi::connector::read_stack::ConnectorWorkObservation;
-use novarocks_spi::connector::{StaticCredentialReference, StorageAccessDomainId};
+use novarocks_spi::connector::{CatalogHandle, StaticCredentialReference, StorageAccessDomainId};
 use opendal::layers::{ConcurrentLimitLayer, RetryLayer, TimeoutLayer};
 use opendal::raw::{
     Layer, OpCopier, OpCopy, OpCreateDir, OpDelete, OpList, OpPresign, OpRead, OpRename, OpStat,
@@ -1883,6 +1883,8 @@ impl ObjectStoreBuildReservation {
 enum ObjectStoreCredentialProviderIdentity {
     /// Startup-composed material named by an exact static reference.
     Static(StaticCredentialReference),
+    /// Static material owned by this role's installed catalog generation.
+    DeploymentStatic(CatalogHandle),
     /// Identity derived from the authority that will sign the request.
     Authority(StorageAuthorityId),
 }
@@ -1900,6 +1902,10 @@ enum ObjectStoreCredentialSource {
         reference: StaticCredentialReference,
         material: ObjectStoreSecretMaterial,
     },
+    DeploymentStatic {
+        catalog: CatalogHandle,
+        material: ObjectStoreSecretMaterial,
+    },
     Authority(Arc<StorageAuthority>),
 }
 
@@ -1908,6 +1914,9 @@ impl ObjectStoreCredentialSource {
         match self {
             Self::Static { reference, .. } => {
                 ObjectStoreCredentialProviderIdentity::Static(reference.clone())
+            }
+            Self::DeploymentStatic { catalog, .. } => {
+                ObjectStoreCredentialProviderIdentity::DeploymentStatic(catalog.clone())
             }
             Self::Authority(authority) => {
                 ObjectStoreCredentialProviderIdentity::Authority(authority.id().clone())
@@ -1927,6 +1936,10 @@ impl Debug for ObjectStoreCredentialSource {
                 .field("reference", reference)
                 .field("material", material)
                 .finish(),
+            Self::DeploymentStatic { catalog, .. } => f
+                .debug_struct("DeploymentStatic")
+                .field("catalog", catalog)
+                .finish_non_exhaustive(),
             Self::Authority(authority) => f.debug_tuple("Authority").field(authority).finish(),
         }
     }
@@ -1952,6 +1965,21 @@ impl<'a> ObjectStoreAccessContext<'a> {
                 reference: credential_reference,
                 material: secret_material,
             },
+            provider_pool,
+        }
+    }
+
+    /// Install static material sealed with this role's exact catalog. The
+    /// catalog key carries no credential material and the pool is role local.
+    pub fn for_deployment_static(
+        endpoint_config: ObjectStoreEndpointConfig,
+        catalog: CatalogHandle,
+        material: ObjectStoreSecretMaterial,
+        provider_pool: &'a ObjectStoreProviderPool,
+    ) -> Self {
+        Self {
+            endpoint_config,
+            credentials: ObjectStoreCredentialSource::DeploymentStatic { catalog, material },
             provider_pool,
         }
     }

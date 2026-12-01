@@ -45,6 +45,7 @@ pub struct IcebergS3DeploymentInput<'a> {
 /// remains absent until the admitted provider selects an actual endpoint.
 #[derive(Clone)]
 pub struct IcebergS3Deployment {
+    role: ClusterRole,
     endpoint: Option<String>,
     region: Option<String>,
     path_style_access: bool,
@@ -61,6 +62,10 @@ pub enum IcebergS3DeploymentAuthority {
 }
 
 impl IcebergS3Deployment {
+    pub const fn role(&self) -> ClusterRole {
+        self.role
+    }
+
     pub fn endpoint(&self) -> Option<&str> {
         self.endpoint.as_deref()
     }
@@ -222,6 +227,7 @@ pub fn prepare_s3_deployment(
         })
         .transpose()?;
     Ok(Some(IcebergS3Deployment {
+        role: input.role,
         endpoint,
         region,
         path_style_access: input.path_style_access.unwrap_or(false),
