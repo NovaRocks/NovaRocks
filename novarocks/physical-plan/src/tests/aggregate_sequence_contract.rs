@@ -1007,6 +1007,7 @@ enum GroupedReductionFixture {
     RenamedDroppedGroupingKey,
     RenamedRowBudget,
     StagedRowBudget,
+    OrdinaryBeforeGrouping,
     UnionCompleteRowBudget,
     UnionGroupedStates,
     CompleteRowBudget,
@@ -1389,6 +1390,36 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
         AggregateCallId::new(813),
         topn_input,
     );
+    let final_input = if matches!(fixture, GroupedReductionFixture::OrdinaryBeforeGrouping) {
+        let rows = b.reserve_node_id().unwrap();
+        let order = b
+            .define(rows, key_type.clone(), ExprKind::input(outputs[0]))
+            .unwrap();
+        let order = b.root_definition(
+            rows,
+            order,
+            novarocks_type_contract::EvaluationDemand::Value,
+            crate::RootScope::Port(0),
+        );
+        b.add_top_n(
+            rows,
+            final_agg,
+            Box::from([SortExpr {
+                expr: order,
+                direction: SortDirection::Ascending,
+                null_ordering: NullOrdering::Last,
+            }]),
+            1,
+            0,
+            TopNPhase::Partial {
+                sequence: TopNSequenceId::new(811),
+            },
+        )
+        .unwrap();
+        rows
+    } else {
+        final_agg
+    };
     let final_topn = b.reserve_node_id().unwrap();
     let order = b
         .define(final_topn, key_type.clone(), ExprKind::input(outputs[0]))
@@ -1401,7 +1432,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
     );
     b.add_top_n(
         final_topn,
-        final_agg,
+        final_input,
         Box::from([SortExpr {
             expr: order,
             direction: SortDirection::Ascending,
@@ -1433,6 +1464,7 @@ fn grouped_topn_merges_new_exact_intermediate_states_in_both_sequences() {
     grouped_reduction_plan(GroupedReductionFixture::LargeIntKey).unwrap();
     grouped_reduction_plan(GroupedReductionFixture::CompleteRowBudget).unwrap();
     grouped_reduction_plan(GroupedReductionFixture::UnionGroupedStates).unwrap();
+    grouped_reduction_plan(GroupedReductionFixture::OrdinaryBeforeGrouping).unwrap();
     let plan = grouped_reduction_plan(GroupedReductionFixture::Valid).unwrap();
     let fragment = plan.fragments().values().next().unwrap();
     let grouped = fragment

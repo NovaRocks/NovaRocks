@@ -1028,6 +1028,24 @@ type TopNNodeRef = (FragmentId, NodeId);
 struct TopNTraceParent {
     node: TopNNodeRef,
     sequence: Option<crate::TopNSequenceId>,
+    row_data: bool,
+    legacy: bool,
+    grouped: bool,
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum TopNProofRegion {
+    Rows,
+    Grouped,
+    Legacy,
+}
+
+#[derive(Default)]
+struct TopNMemberRegions {
+    // A relevant Aggregate or GroupedStates keeps the complete segment on
+    // the legacy proof. Rows reconvergence cannot hide grouped obligations.
+    data: BTreeMap<TopNNodeRef, bool>,
+    legacy: BTreeSet<TopNNodeRef>,
 }
 
 fn topn_trace_parents(
@@ -1040,49 +1058,47 @@ fn topn_trace_parents(
         for node in fragment.nodes().values() {
             trace.visit()?;
             let parent = (fragment.id(), node.id);
-            let mut add_parent = |child, sequence| {
+            let grouped = matches!(&node.kind, NodeKind::Aggregate { .. });
+            let mut add_parent = |child, sequence, row_data, legacy| {
                 trace.visit()?;
                 push_trace(
                     parents.entry(child).or_default(),
                     TopNTraceParent {
                         node: parent,
                         sequence,
+                        row_data,
+                        legacy,
+                        grouped,
                     },
                 )
             };
-            match &node.kind {
-                NodeKind::Project { .. } | NodeKind::Aggregate { .. } => {
-                    if let Some(input) = node.inputs.first() {
-                        add_parent((fragment.id(), *input), None)?;
-                    }
-                }
-                NodeKind::TopN {
-                    phase: crate::TopNPhase::Partial { sequence },
-                    ..
-                } => {
-                    if let Some(input) = node.inputs.first() {
-                        add_parent((fragment.id(), *input), Some(*sequence))?;
-                    }
-                }
-                NodeKind::SetOp {
-                    kind: crate::SetOperationKind::UnionAll,
-                    ..
-                } => {
-                    for input in &node.inputs {
-                        add_parent((fragment.id(), *input), None)?;
-                    }
-                }
-                NodeKind::ExchangeSource { edge, .. } => {
-                    if let Some(edge) = plan.edges().get(edge)
-                        && edge.kind == crate::EdgeKind::Stream
-                        && edge.destination.fragment == fragment.id()
-                        && edge.destination.node == node.id
-                        && let Some(source) = plan.fragments().get(&edge.source.fragment)
-                    {
-                        add_parent((source.id(), source.root()), None)?;
-                    }
-                }
-                _ => {}
+            for (ordinal, input) in node.inputs.iter().enumerate() {
+                let (legacy, sequence) = match &node.kind {
+                    NodeKind::Project { .. } | NodeKind::Aggregate { .. } => (ordinal == 0, None),
+                    NodeKind::TopN {
+                        phase: crate::TopNPhase::Partial { sequence },
+                        ..
+                    } => (ordinal == 0, Some(*sequence)),
+                    NodeKind::SetOp {
+                        kind: crate::SetOperationKind::UnionAll,
+                        ..
+                    } => (true, None),
+                    _ => (false, None),
+                };
+                add_parent((fragment.id(), *input), sequence, true, legacy)?;
+            }
+            if let NodeKind::ExchangeSource { edge, .. } = &node.kind
+                && let Some(edge) = plan.edges().get(edge)
+                && edge.destination.fragment == fragment.id()
+                && edge.destination.node == node.id
+                && let Some(source) = plan.fragments().get(&edge.source.fragment)
+            {
+                add_parent(
+                    (source.id(), source.root()),
+                    None,
+                    edge.source.port == crate::FragmentOutputPort::Root,
+                    edge.kind == crate::EdgeKind::Stream,
+                )?;
             }
         }
     }
@@ -1090,30 +1106,70 @@ fn topn_trace_parents(
     Ok(parents)
 }
 
-fn topn_member_ancestors(
+fn topn_member_regions(
     sequence: crate::TopNSequenceId,
     partials: &BTreeSet<TopNNodeRef>,
+    plan: &PhysicalPlan,
     parents: &BTreeMap<TopNNodeRef, Vec<TopNTraceParent>>,
     trace: &mut SemanticTraceWorkBudget<'_, '_>,
-) -> Result<BTreeSet<TopNNodeRef>, CompileControlError> {
-    let mut pending = trace_collect(partials.iter().copied(), trace, |node| node)?;
-    let mut ancestors = BTreeSet::new();
-    while let Some(node) = pending.pop() {
+) -> Result<TopNMemberRegions, CompileControlError> {
+    let mut pending = Vec::new();
+    for &node in partials {
         trace.visit()?;
-        if !ancestors.insert(node) {
-            continue;
+        let partial = &plan.fragments()[&node.0].nodes()[&node.1];
+        let region = if matches!(
+            &partial.kind,
+            NodeKind::TopN {
+                reduction: crate::TopNReduction::GroupedStates { .. },
+                ..
+            }
+        ) {
+            TopNProofRegion::Grouped
+        } else {
+            TopNProofRegion::Rows
+        };
+        push_trace(&mut pending, (node, region))?;
+        push_trace(&mut pending, (node, TopNProofRegion::Legacy))?;
+    }
+    let mut regions = TopNMemberRegions::default();
+    while let Some((node, region)) = pending.pop() {
+        trace.visit()?;
+        if region == TopNProofRegion::Legacy {
+            if !regions.legacy.insert(node) {
+                continue;
+            }
+        } else {
+            let grouped = region == TopNProofRegion::Grouped;
+            if regions.data.get(&node).is_some_and(|old| *old || !grouped) {
+                continue;
+            }
+            regions.data.insert(node, grouped);
         }
         if let Some(parents) = parents.get(&node) {
             for parent in parents {
                 trace.visit()?;
-                if parent.sequence.is_none_or(|other| other == sequence) {
-                    push_trace(&mut pending, parent.node)?;
-                }
+                let parent_region = match region {
+                    TopNProofRegion::Legacy
+                        if parent.legacy
+                            && parent.sequence.is_none_or(|other| other == sequence) =>
+                    {
+                        TopNProofRegion::Legacy
+                    }
+                    TopNProofRegion::Rows | TopNProofRegion::Grouped if parent.row_data => {
+                        if parent.grouped {
+                            TopNProofRegion::Grouped
+                        } else {
+                            region
+                        }
+                    }
+                    _ => continue,
+                };
+                push_trace(&mut pending, (parent.node, parent_region))?;
             }
         }
     }
     trace.flush()?;
-    Ok(ancestors)
+    Ok(regions)
 }
 
 pub(crate) fn validate_topn_reductions_in(
@@ -1205,15 +1261,16 @@ pub(crate) fn validate_topn_reductions_in(
         // One member cannot reach itself in the checked DAG. Otherwise use
         // structural reachability only to decide where proof is still needed.
         // The forward trace still checks each candidate's exact path and keys.
-        let member_ancestors = if expected_partials.len() == 1 {
-            BTreeSet::new()
+        let member_regions = if expected_partials.len() == 1 {
+            TopNMemberRegions::default()
         } else {
             if trace_parents.is_none() {
                 trace_parents = Some(topn_trace_parents(plan, &mut trace_budget)?);
             }
-            topn_member_ancestors(
+            topn_member_regions(
                 sequence,
                 expected_partials,
+                plan,
                 trace_parents.as_ref().expect("parent index checked above"),
                 &mut trace_budget,
             )?
@@ -1225,7 +1282,7 @@ pub(crate) fn validate_topn_reductions_in(
             (final_fragment_id, input),
             expected_ordering,
             required_partial_limit,
-            &member_ancestors,
+            &member_regions,
             &mut matched,
             &mut trace_budget,
             &mut trace_indexes,
@@ -1276,13 +1333,28 @@ fn trace_orderings_match(
     Ok(true)
 }
 
+enum TopNTraceStep {
+    Visit(
+        TopNNodeRef,
+        Vec<crate::OrderingKey>,
+        Traced,
+        Option<TopNNodeRef>,
+    ),
+    CompleteRows(TopNNodeRef, TopNNodeRef),
+}
+
+struct RowProof {
+    ordering: Vec<crate::OrderingKey>,
+    complete: bool,
+}
+
 fn trace_topn_reduction_inputs(
     plan: &PhysicalPlan,
     sequence: crate::TopNSequenceId,
     start: (FragmentId, NodeId),
     initial_ordering: Vec<crate::OrderingKey>,
     required_partial_limit: u64,
-    member_ancestors: &BTreeSet<TopNNodeRef>,
+    member_regions: &TopNMemberRegions,
     matched: &mut BTreeSet<(FragmentId, NodeId)>,
     trace_budget: &mut SemanticTraceWorkBudget<'_, '_>,
     trace_indexes: &mut SemanticTraceIndexes,
@@ -1292,20 +1364,60 @@ fn trace_topn_reduction_inputs(
     // in a grouping sequence require Complete before encountering another
     // grouped reduction. Exact aliases and cuts preserve these obligations.
     // Only a fully discharged ordinary raw-row path may stop below a partial.
-    let mut pending = vec![(start, initial_ordering, Traced::default())];
+    let mut pending = vec![TopNTraceStep::Visit(
+        start,
+        initial_ordering,
+        Traced::default(),
+        None,
+    )];
     let mut visited = BTreeSet::new();
-    while let Some((node_ref, expected_ordering, traced)) = pending.pop() {
+    let mut row_proofs = BTreeMap::<(TopNNodeRef, TopNNodeRef), RowProof>::new();
+    while let Some(step) = pending.pop() {
         trace_budget.visit()?;
+        let (node_ref, expected_ordering, traced, row_segment) = match step {
+            TopNTraceStep::Visit(node_ref, ordering, traced, row_segment) => {
+                (node_ref, ordering, traced, row_segment)
+            }
+            TopNTraceStep::CompleteRows(segment, node_ref) => {
+                trace_budget.flush()?;
+                row_proofs
+                    .get_mut(&(segment, node_ref))
+                    .expect("entered row proof")
+                    .complete = true;
+                continue;
+            }
+        };
         if !trace_budget.charge(expected_ordering.len().saturating_add(1)) {
             return Ok(false);
         }
-        let proof_key = trace_collect(expected_ordering.iter(), trace_budget, |key| *key)?;
-        if !visited.insert((node_ref.0, node_ref.1, proof_key, traced)) {
-            return Ok(false);
+        if let Some(segment) = row_segment {
+            if let Some(proof) = row_proofs.get(&(segment, node_ref)) {
+                if !proof.complete
+                    || !trace_orderings_match(&proof.ordering, &expected_ordering, trace_budget)?
+                {
+                    return Ok(false);
+                }
+                continue;
+            }
+            row_proofs.insert(
+                (segment, node_ref),
+                RowProof {
+                    ordering: trace_collect(expected_ordering.iter(), trace_budget, |key| *key)?,
+                    complete: false,
+                },
+            );
+            // Finish after the input proofs. A second route compares its own
+            // mapped key and reuses only a completed proof at this position.
+            push_trace(&mut pending, TopNTraceStep::CompleteRows(segment, node_ref))?;
+        } else {
+            let proof_key = trace_collect(expected_ordering.iter(), trace_budget, |key| *key)?;
+            if !visited.insert((node_ref.0, node_ref.1, proof_key, traced)) {
+                return Ok(false);
+            }
         }
         macro_rules! dead_end {
             () => {{
-                if traced.key_contract_pending {
+                if row_segment.is_some() || traced.key_contract_pending {
                     return Ok(false);
                 }
                 if traced.reduced {
@@ -1359,7 +1471,7 @@ fn trace_topn_reduction_inputs(
                 {
                     dead_end!();
                 }
-                if !matched.insert(node_ref) {
+                if !matched.insert(node_ref) && row_segment.is_none() {
                     dead_end!();
                 }
                 if let Some(input) = node.inputs.first().copied() {
@@ -1372,19 +1484,27 @@ fn trace_topn_reduction_inputs(
                         key_contract_pending: traced.by_grouping || grouped_comparator.is_some(),
                         ..traced
                     };
-                    // An exact ordinary Rows budget is terminal once its
-                    // input obligations are discharged and no lower member
-                    // of this sequence can require another exact proof.
-                    if grouped_comparator.is_none()
+                    // Only a settled ordinary Partial starts a Rows segment.
+                    // Grouped regions keep the original path obligations.
+                    let segment = if grouped_comparator.is_none()
                         && !traced.key_contract_pending
                         && !traced.row_unique_pending
                         && !next.key_contract_pending
                         && !next.row_unique_pending
-                        && !member_ancestors.contains(&input)
                     {
-                        continue;
-                    }
-                    push_trace(&mut pending, (input, expected_ordering, next))?;
+                        match member_regions.data.get(&input) {
+                            None => continue,
+                            Some(false) => Some(node_ref),
+                            Some(true) if member_regions.legacy.contains(&input) => None,
+                            Some(true) => continue,
+                        }
+                    } else {
+                        None
+                    };
+                    push_trace(
+                        &mut pending,
+                        TopNTraceStep::Visit(input, expected_ordering, next, segment),
+                    )?;
                 }
             }
             NodeKind::ExchangeSource { edge, .. } => {
@@ -1403,6 +1523,7 @@ fn trace_topn_reduction_inputs(
                 if edge.kind != crate::EdgeKind::Stream
                     || edge.destination.fragment != node_ref.0
                     || edge.destination.node != node_ref.1
+                    || row_segment.is_some() && edge.source.port != crate::FragmentOutputPort::Root
                     || !(gathered || traced.by_grouping)
                 {
                     dead_end!();
@@ -1429,7 +1550,10 @@ fn trace_topn_reduction_inputs(
                 let Some(source) = plan.fragments().get(&edge.source.fragment) else {
                     dead_end!();
                 };
-                push_trace(&mut pending, ((source.id(), source.root()), mapped, traced))?;
+                push_trace(
+                    &mut pending,
+                    TopNTraceStep::Visit((source.id(), source.root()), mapped, traced, row_segment),
+                )?;
             }
             NodeKind::Project { expressions } => {
                 let Some(input) = node.inputs.first().copied() else {
@@ -1460,7 +1584,10 @@ fn trace_topn_reduction_inputs(
                         null_ordering: key.null_ordering,
                     },
                 )?;
-                push_trace(&mut pending, ((fragment.id(), input), ordering, traced))?;
+                push_trace(
+                    &mut pending,
+                    TopNTraceStep::Visit((fragment.id(), input), ordering, traced, row_segment),
+                )?;
             }
             // A Partial may repeat a group at any local DOP. Only a key
             // budget consumer can retain/merge all such contributions. A
@@ -1525,7 +1652,7 @@ fn trace_topn_reduction_inputs(
                 }
                 push_trace(
                     &mut pending,
-                    (
+                    TopNTraceStep::Visit(
                         (fragment.id(), input),
                         mapped,
                         Traced {
@@ -1536,6 +1663,7 @@ fn trace_topn_reduction_inputs(
                             row_unique_pending: false,
                             ..traced
                         },
+                        None,
                     ),
                 )?;
             }
@@ -1556,6 +1684,10 @@ fn trace_topn_reduction_inputs(
                     node.inputs.iter().zip(input_mappings).enumerate()
                 {
                     trace_budget.visit()?;
+                    let input = (fragment.id(), *input);
+                    if row_segment.is_some() && !member_regions.data.contains_key(&input) {
+                        continue;
+                    }
                     let mapped_values = trace_indexes.map_union_values(
                         fragment.id(),
                         node.id,
@@ -1578,7 +1710,10 @@ fn trace_topn_reduction_inputs(
                             null_ordering: key.null_ordering,
                         },
                     )?;
-                    push_trace(&mut pending, ((fragment.id(), *input), mapped, traced))?;
+                    push_trace(
+                        &mut pending,
+                        TopNTraceStep::Visit(input, mapped, traced, row_segment),
+                    )?;
                 }
             }
             _ => dead_end!(),

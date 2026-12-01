@@ -531,9 +531,16 @@ fn add_fixture_rows_topn(
     node
 }
 
+#[derive(Clone, Copy)]
+enum TopNFixtureMappings {
+    Identical,
+    IndependentSwaps,
+    IndependentSwapsAfterFirst,
+}
+
 fn topn_reconverging_orderings(
     layers: usize,
-    repeats_first_mapping: bool,
+    mappings: TopNFixtureMappings,
     lower_limit: Option<u64>,
 ) -> Result<PhysicalPlan, ValidationErrors> {
     let singleton = singleton();
@@ -581,7 +588,9 @@ fn topn_reconverging_orderings(
             })
             .collect::<Box<[_]>>();
         let mut permuted = values.clone();
-        if layer > 0 || !repeats_first_mapping {
+        if matches!(mappings, TopNFixtureMappings::IndependentSwaps)
+            || layer > 0 && matches!(mappings, TopNFixtureMappings::IndependentSwapsAfterFirst)
+        {
             permuted.swap(2 * layer, 2 * layer + 1);
         }
         builder
@@ -597,7 +606,7 @@ fn topn_reconverging_orderings(
                 },
                 kind: NodeKind::SetOp {
                     kind: SetOperationKind::UnionAll,
-                    input_mappings: Box::from([values, permuted]),
+                    input_mappings: Box::from([permuted, values]),
                 },
             })
             .unwrap();
@@ -627,26 +636,266 @@ fn topn_reduction_stops_at_a_discharged_ordinary_partial() {
         // At 16 layers the input DAG describes 65,536 distinct keys of width
         // 32. The trace below the terminal partial is irrelevant in both the
         // independent permutation and repeated mapping cases.
-        topn_reconverging_orderings(layers, false, None).unwrap();
-        topn_reconverging_orderings(layers, true, None).unwrap();
+        topn_reconverging_orderings(layers, TopNFixtureMappings::IndependentSwaps, None).unwrap();
+        topn_reconverging_orderings(
+            layers,
+            TopNFixtureMappings::IndependentSwapsAfterFirst,
+            None,
+        )
+        .unwrap();
     }
 }
 
 #[test]
 fn topn_reduction_keeps_proving_a_lower_declared_partial() {
-    topn_reconverging_orderings(2, false, Some(10)).unwrap();
+    topn_reconverging_orderings(16, TopNFixtureMappings::Identical, Some(10)).unwrap();
 
-    // A wrong limit leaves a declared member unproven. Repeating its path
-    // still fails while the lower proof is pending. With every path distinct,
-    // the same unresolved trace can still exceed the retained work limit.
-    for (layers, repeated, limit) in [(2, false, 9), (2, true, 10), (16, false, 10)] {
-        let error = topn_reconverging_orderings(layers, repeated, Some(limit)).unwrap_err();
+    // A correct route cannot hide a conflicting relevant input. Identical
+    // reconvergence cannot cover a member with the wrong row budget.
+    for (layers, mappings, limit) in [
+        (2, TopNFixtureMappings::IndependentSwaps, 10),
+        (2, TopNFixtureMappings::IndependentSwapsAfterFirst, 10),
+        (16, TopNFixtureMappings::IndependentSwaps, 10),
+        (2, TopNFixtureMappings::Identical, 9),
+    ] {
+        let error = topn_reconverging_orderings(layers, mappings, Some(limit)).unwrap_err();
         assert!(
             error
                 .to_string()
                 .contains("TopN partial paths do not reduce exactly"),
             "{error}"
         );
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TopNFixtureBranch {
+    UnrelatedLimitDiamond,
+    RelevantUnmappedLimit,
+    SplitKey,
+    OmittedMember,
+}
+
+fn topn_with_side_branch(branch: TopNFixtureBranch) -> Result<PhysicalPlan, ValidationErrors> {
+    let sequence = TopNSequenceId::new(913);
+    let phase = TopNPhase::Partial { sequence };
+    let mut builder = FragmentBuilder::new(FragmentId::new(913));
+    let add_output = |builder: &mut FragmentBuilder, node, width| -> Box<[ValueId]> {
+        (0..width)
+            .map(|output_ordinal| {
+                builder
+                    .add_value(
+                        ty(DataType::Int64, false),
+                        ValueOrigin::NodeOutput {
+                            node,
+                            output_ordinal,
+                        },
+                    )
+                    .unwrap()
+            })
+            .collect()
+    };
+    let add_values = |builder: &mut FragmentBuilder, width| {
+        let node = builder.reserve_node_id().unwrap();
+        let values = add_output(builder, node, width);
+        builder
+            .add_values(node, Box::default(), values.clone())
+            .unwrap();
+        (node, values)
+    };
+    let add_union =
+        |builder: &mut FragmentBuilder, inputs: [NodeId; 2], mappings: [Box<[ValueId]>; 2]| {
+            let node = builder.reserve_node_id().unwrap();
+            let outputs = add_output(builder, node, 2);
+            builder
+                .insert_node_unchecked(PhysicalNode {
+                    expressions: None,
+                    id: node,
+                    inputs: Box::new(inputs),
+                    required_inputs: Box::from([singleton(), singleton()]),
+                    output_properties: singleton(),
+                    output: OutputPort {
+                        node,
+                        columns: outputs.clone(),
+                    },
+                    kind: NodeKind::SetOp {
+                        kind: SetOperationKind::UnionAll,
+                        input_mappings: Box::new(mappings),
+                    },
+                })
+                .unwrap();
+            (node, outputs)
+        };
+    let add_limit = |builder: &mut FragmentBuilder, source| {
+        let limit = builder.reserve_node_id().unwrap();
+        builder.add_limit(limit, source, Some(7), 0).unwrap();
+        limit
+    };
+    let (values_node, values) = add_values(&mut builder, 4);
+    let key = [values[0], values[3]];
+    let lower_input = if matches!(branch, TopNFixtureBranch::UnrelatedLimitDiamond) {
+        add_fixture_rows_topn(&mut builder, values_node, &key, 10, phase)
+    } else {
+        values_node
+    };
+    let lower = add_fixture_rows_topn(&mut builder, lower_input, &key, 10, phase);
+    let (side, side_key, main, main_key) = match branch {
+        TopNFixtureBranch::UnrelatedLimitDiamond => {
+            let (side, side_values) = add_values(&mut builder, 2);
+            let limit = add_limit(&mut builder, side);
+            let (diamond, outputs) = add_union(
+                &mut builder,
+                [limit, limit],
+                [side_values.clone(), side_values],
+            );
+            (diamond, outputs, lower, Box::from(key))
+        }
+        TopNFixtureBranch::RelevantUnmappedLimit => {
+            let limit = add_limit(&mut builder, lower);
+            let (diamond, outputs) = add_union(
+                &mut builder,
+                [limit, limit],
+                [Box::from(key), Box::from(key)],
+            );
+            (diamond, outputs, lower, Box::from(key))
+        }
+        TopNFixtureBranch::SplitKey => (
+            lower,
+            Box::from([values[0], values[2]]),
+            lower,
+            Box::from([values[1], values[3]]),
+        ),
+        TopNFixtureBranch::OmittedMember => {
+            // Another branch is consumed by the root below, without passing
+            // through the Final that claims coverage of this sequence.
+            (values_node, Box::from(key), values_node, Box::from(key))
+        }
+    };
+    let (union, outputs) = add_union(&mut builder, [side, main], [side_key, main_key]);
+    let upper = add_fixture_rows_topn(&mut builder, union, &outputs, 10, phase);
+    let final_node = add_fixture_rows_topn(
+        &mut builder,
+        upper,
+        &outputs,
+        10,
+        TopNPhase::Final { sequence },
+    );
+    let root = if matches!(branch, TopNFixtureBranch::OmittedMember) {
+        add_union(&mut builder, [final_node, lower], [outputs, Box::from(key)]).0
+    } else {
+        final_node
+    };
+    let fragment = builder.finish_fixture_definition(
+        root,
+        FragmentSink::Noop,
+        dop(),
+        crate::StagePlacementPolicy::Singleton,
+    )?;
+    let mut plan = PlanBuilder::new(version());
+    plan.add_fragment(fragment).unwrap();
+    plan.finish()
+}
+
+#[test]
+fn topn_reduction_requires_each_related_input_to_map_the_complete_key() {
+    topn_with_side_branch(TopNFixtureBranch::UnrelatedLimitDiamond).unwrap();
+    for branch in [
+        TopNFixtureBranch::RelevantUnmappedLimit,
+        TopNFixtureBranch::SplitKey,
+        TopNFixtureBranch::OmittedMember,
+    ] {
+        let error = topn_with_side_branch(branch).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("TopN partial paths do not reduce exactly"),
+            "{error}",
+        );
+    }
+}
+
+#[test]
+fn topn_reduction_keeps_the_shared_semantic_work_gate() {
+    let plan = topn_reconverging_orderings(4, TopNFixtureMappings::Identical, Some(10)).unwrap();
+    let limits = PlanLimits {
+        plan_semantic_trace_work: 1,
+        ..PlanLimits::FROZEN
+    };
+    let error = validate_plan_with_limits(&plan, limits).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("TopN partial paths do not reduce exactly"),
+        "{error}",
+    );
+    validate_plan(&plan).unwrap();
+}
+
+#[test]
+fn topn_reduction_keeps_original_control_at_the_last_proof_items() {
+    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use novarocks_type_contract::{
+        CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+    };
+    use std::sync::Mutex;
+
+    struct Control {
+        calls: Mutex<Vec<u32>>,
+        refusal: Option<(usize, CompileControlError)>,
+    }
+
+    impl PureCompileControl for Control {
+        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            assert_eq!(phase, CompilePhase::Validate);
+            let mut calls = self.calls.lock().unwrap();
+            let ordinal = calls.len();
+            calls.push(units);
+            if let Some((at, cause)) = &self.refusal
+                && *at == ordinal
+            {
+                return Err(cause.clone());
+            }
+            Ok(())
+        }
+    }
+
+    let plan = topn_reconverging_orderings(4, TopNFixtureMappings::Identical, Some(10)).unwrap();
+    let run = |control: &Control| {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
+        let mut errors = crate::validation::ValidationContext::new();
+        crate::validation::validate_topn_reductions_in(&plan, &mut errors, &mut work)?;
+        assert!(errors.is_empty());
+        Ok::<_, CompileControlError>(())
+    };
+    let witness = Control {
+        calls: Mutex::default(),
+        refusal: None,
+    };
+    run(&witness).unwrap();
+    let last_nonempty = witness
+        .calls
+        .into_inner()
+        .unwrap()
+        .iter()
+        .rposition(|units| *units != 0)
+        .unwrap();
+    assert!(last_nonempty > 3);
+    for cause in [
+        CompileControlError::Cancelled,
+        CompileControlError::DeadlineExceeded,
+        CompileControlError::from_domain(LayoutResourceError::SourceModel),
+    ] {
+        let control = Control {
+            calls: Mutex::default(),
+            refusal: Some((last_nonempty, cause.clone())),
+        };
+        assert_eq!(run(&control).unwrap_err(), cause);
+        assert_eq!(control.calls.into_inner().unwrap().len(), last_nonempty + 1);
+        run(&Control {
+            calls: Mutex::default(),
+            refusal: None,
+        })
+        .unwrap();
     }
 }
 

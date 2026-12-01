@@ -2803,6 +2803,7 @@ pub mod native_like;
 pub mod approx_percentile_failure;
 
 mod arrow_result_custody;
+mod custody_release;
 mod scalar_output_operation;
 mod scalar_output_resources;
 pub mod window_format;

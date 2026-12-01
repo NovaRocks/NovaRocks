@@ -205,6 +205,7 @@ pub(crate) struct RequestSourceNode<'a> {
 pub(crate) struct SourceRequestPricing {
     pub(crate) group: Layout,
     pub(crate) custodian: Layout,
+    pub(crate) release: Layout,
     pub(crate) bufferless: Layout,
 }
 
@@ -404,6 +405,7 @@ pub(crate) fn summarize_source_node<W: crate::array_backing_geometry::MetadataWo
         shared(Layout::from_size_align(48, 8).map_err(|_| KernelFailure::ResourceExhausted)?)?;
     let customs = shared(pricing.custodian)?
         .plus(bytes)?
+        .plus(SourceCustodyAllocationFacts::layout(pricing.release))?
         .times(add(node.data_buffers, usize::from(node.nulls.is_some()))?)?;
     let wrap = buffers
         .plus(child_table)?

@@ -577,22 +577,26 @@ fn source_custody_resources_primitive_requests_have_a_source_independent_closed_
     let facts = PreparedSourceCustody::<()>::prepare(&array, &mut work)
         .unwrap()
         .request_facts();
-    // Three Vec<Buffer> tables (T, W, D), two validation tables, one
-    // custodian Arc (the actual Buffer plus one shared-owner pointer), Bytes
-    // upper Arc, and primitive rebox Arc. Derive the closed payload layout
-    // from those source fields, independently of the production pricing API.
-    let custodian = Layout::new::<Buffer>()
+    // Three Buffer tables, two validation tables, the custodian Arc (one
+    // pointer), its detached release record, the Bytes upper Arc and the
+    // primitive rebox Arc. Derive the release layout from its link, source
+    // and owner, independently of the production pricing API.
+    let release = Layout::new::<[usize; 2]>()
+        .extend(Layout::new::<Option<Buffer>>())
+        .unwrap()
+        .0
         .extend(Layout::new::<usize>())
         .unwrap()
         .0
         .pad_to_align();
     let expected = 3 * size_of::<Buffer>()
         + 2 * size_of::<BufferSpec>()
-        + arc_layout(custodian).unwrap().size()
+        + arc_layout(Layout::new::<usize>()).unwrap().size()
+        + release.size()
         + 64
         + arc_layout(Layout::new::<Int64Array>()).unwrap().size();
     assert_eq!(facts.global().bytes(), expected);
-    assert_eq!(facts.global().requests(), 8);
+    assert_eq!(facts.global().requests(), 9);
     assert_eq!(facts.global_peak_upper(), expected);
     assert_eq!(facts.global_retained_upper(), expected);
 }
@@ -621,6 +625,7 @@ fn source_custody_resources_metadata_recursion_observes_the_borrowed_work_quantu
     let pricing = SourceRequestPricing {
         group: Layout::new::<u64>(),
         custodian: Layout::new::<u64>(),
+        release: Layout::new::<u64>(),
         bufferless: Layout::new::<u64>(),
     };
     let result = summarize_source_node(

@@ -20,7 +20,8 @@
 
 use crate::ScalarResourceError;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
-use crate::aggregate_invocation_backing::HostShared;
+use crate::aggregate_invocation_backing::CustodyShared;
+use crate::custody_release::{self, CustodyRelease, DropValue, ReleaseLink};
 use crate::kernel_control::invalid;
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::opaque_memory::{OpaqueReservation, OpaqueRetainedCharge};
@@ -31,7 +32,7 @@ use arrow_data::ArrayData;
 use arrow_schema::DataType;
 #[cfg(test)]
 use novarocks_type_contract::owned_resources::layout::arc_layout;
-use std::{alloc::Layout, marker::PhantomData};
+use std::{alloc::Layout, marker::PhantomData, ptr::NonNull};
 use std::{any::Any, panic::RefUnwindSafe, sync::Arc};
 
 use crate::source_custody_resources::{
@@ -47,25 +48,93 @@ struct OriginalArray {
 }
 struct OriginalBacking<C> {
     loan: Option<OriginalArray>,
-    _custody: C,
+    custody: C,
 }
 impl<C> OriginalBacking<C> {
     fn new(original: ArrayRef, data: ArrayData, custody: C) -> Self {
         Self {
             loan: Some(OriginalArray { original, data }),
-            _custody: custody,
+            custody,
         }
     }
 }
-/// Each custom buffer pins only its own immutable backing. Declaration order
-/// releases that backing before the last shared custody/grant is released.
-struct BufferCustodian<C> {
-    _source: Buffer,
-    _owner: HostShared<OriginalBacking<C>>,
+impl<C: CustodyRelease> CustodyRelease for OriginalBacking<C> {
+    fn is_released(&self) -> bool {
+        self.loan.is_none() && self.custody.is_released()
+    }
+
+    fn release_one(&mut self) {
+        match self.loan.take() {
+            Some(loan) => drop(loan),
+            None => self.custody.release_one(),
+        }
+    }
 }
+
+/// The Arrow allocation can be freed as soon as its destructor returns. The
+/// separately admitted release node outlives it and pins exactly this Buffer.
+struct BufferCustodian<C: CustodyRelease> {
+    release: Option<Box<BufferRelease<C>>>,
+}
+
+#[repr(C)]
+struct BufferRelease<C: CustodyRelease> {
+    link: ReleaseLink,
+    source: Option<Buffer>,
+    _owner: CustodyShared<OriginalBacking<C>>,
+}
+
+impl<C: CustodyRelease> BufferRelease<C> {
+    fn try_new(
+        source: &Buffer,
+        owner: &CustodyShared<OriginalBacking<C>>,
+    ) -> Result<Box<Self>, KernelFailure> {
+        // Metadata for this exact allocation is part of the custody operation
+        // reservation. Retain the allocator's real refusal before publishing.
+        // SAFETY: this nonzero layout is precisely the layout used by Box.
+        let pointer = unsafe { std::alloc::alloc(Layout::new::<Self>()) }.cast::<Self>();
+        let pointer = NonNull::new(pointer).ok_or(KernelFailure::ResourceExhausted)?;
+        // SAFETY: the allocation is fresh. Initialize before making a Box.
+        unsafe {
+            pointer.as_ptr().write(Self {
+                link: ReleaseLink::new(Self::release),
+                source: Some(source.clone()),
+                _owner: owner.clone(),
+            });
+            Ok(Box::from_raw(pointer.as_ptr()))
+        }
+    }
+
+    unsafe fn release(link: NonNull<ReleaseLink>) {
+        let pointer = link.cast::<Self>().as_ptr();
+        // SAFETY: the link is the first field of the unique boxed release node.
+        if let Some(source) = unsafe { (*pointer).source.take() } {
+            // SAFETY: resume queues the same node once. Children released by
+            // source drop run before the next stage gives up its shared owner.
+            unsafe { custody_release::resume(link) };
+            drop(source);
+        } else {
+            // SAFETY: the empty source marks the last stage of this one Box.
+            let Self { _owner: owner, .. } = *unsafe { Box::from_raw(pointer) };
+            drop(owner);
+        }
+    }
+}
+
+impl<C: CustodyRelease> Drop for BufferCustodian<C> {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            let pointer = Box::into_raw(release);
+            // SAFETY: the detached node is exclusively owned by the release
+            // queue. Its callback frees the original Box on its last stage.
+            unsafe { custody_release::submit(NonNull::new_unchecked(pointer.cast())) };
+        }
+    }
+}
+
 // The shared block is immutable. Neither observation nor unwinding changes its
 // custody; its last-reference Drop destroys backing before releasing admission.
-impl<C> RefUnwindSafe for BufferCustodian<C> {}
+impl<C: CustodyRelease> RefUnwindSafe for BufferCustodian<C> {}
 
 fn checked_add(a: usize, b: usize) -> Result<usize, KernelFailure> {
     a.checked_add(b).ok_or(KernelFailure::ResourceExhausted)
@@ -112,9 +181,13 @@ fn custom_buffer_metadata() -> Result<usize, KernelFailure> {
 }
 fn custom_buffer_metadata_facts() -> Result<usize, ScalarResourceError> {
     let word = size_of::<usize>();
-    // Arc<BufferCustodian> plus Arc<Bytes>, including both reference headers.
+    // The two reference-counted shells, their private headers, and the
+    // independently allocated node that holds the original release stages.
     extent_add(
-        size_of::<BufferCustodian<OpaqueRetainedCharge>>(),
+        extent_add(
+            size_of::<BufferCustodian<DropValue<OpaqueRetainedCharge>>>(),
+            size_of::<BufferRelease<DropValue<OpaqueRetainedCharge>>>(),
+        )?,
         extent_mul(word, 11)?,
     )
 }
@@ -129,7 +202,7 @@ pub(crate) fn custody_type_metadata_upper_bound(nodes: usize) -> Result<usize, K
         size_of::<arrow_array::LargeListArray>(),
         size_of::<arrow_array::StringArray>(),
         size_of::<arrow_array::Decimal256Array>(),
-        size_of::<BufferlessResult<OpaqueRetainedCharge>>(),
+        size_of::<BufferlessResult<DropValue<OpaqueRetainedCharge>>>(),
     ]
     .into_iter()
     .max()
@@ -330,8 +403,15 @@ pub(crate) fn direct_flat_byte_facts(
         FlatByteKind::Binary => Layout::new::<arrow_array::BinaryArray>(),
         FlatByteKind::Utf8 => Layout::new::<arrow_array::StringArray>(),
     })?;
-    let holder = HostShared::<OriginalBacking<OpaqueRetainedCharge>>::allocation_layout().size();
-    let custodian = shared(Layout::new::<BufferCustodian<OpaqueRetainedCharge>>())?;
+    let holder =
+        CustodyShared::<OriginalBacking<DropValue<OpaqueRetainedCharge>>>::allocation_layout()
+            .size();
+    let custodian = extent_add(
+        shared(Layout::new::<
+            BufferCustodian<DropValue<OpaqueRetainedCharge>>,
+        >())?,
+        Layout::new::<BufferRelease<DropValue<OpaqueRetainedCharge>>>().size(),
+    )?;
     let buffers = extent_add(2, usize::from(validity_upper))?;
     let b = size_of::<Buffer>();
     let original = extent_add(extent_mul(buffers, bytes_arc)?, array_arc)?;
@@ -358,7 +438,7 @@ pub(crate) fn direct_flat_byte_facts(
         },
         custody_global: RequestUpper {
             bytes: extent_add(custody, extent_mul(2, validation)?)?,
-            requests: extent_add(6, extent_mul(2, buffers)?)?,
+            requests: extent_add(6, extent_mul(3, buffers)?)?,
         },
         custody_typed: RequestUpper {
             bytes: holder,
@@ -398,11 +478,11 @@ mod flat_byte_pricing_tests {
             let facts = direct_flat_byte_facts(kind, false).unwrap();
             // Three original validation sites are conservative extra requests.
             assert_eq!(facts.finish_global.requests, 6);
-            assert_eq!(facts.custody_global.requests, 10);
+            assert_eq!(facts.custody_global.requests, 12);
             assert_eq!(facts.custody_typed.requests, 1);
             assert_eq!(
                 facts.custody_typed.bytes,
-                HostShared::<OriginalBacking<OpaqueRetainedCharge>>::allocation_layout().size()
+                CustodyShared::<OriginalBacking<DropValue<OpaqueRetainedCharge>>>::allocation_layout().size()
             );
             assert_eq!(
                 facts.typed_retained_metadata_upper,
@@ -452,7 +532,7 @@ mod flat_byte_pricing_tests {
             );
             assert_eq!(
                 nullable.custody_global.requests,
-                base.custody_global.requests + 2
+                base.custody_global.requests + 3
             );
             assert_eq!(nullable.custody_typed, base.custody_typed);
             assert!(nullable.global_retained_metadata_upper > base.global_retained_metadata_upper);
@@ -478,17 +558,16 @@ mod flat_byte_pricing_tests {
     }
 }
 
-fn wrap_buffer<C: Send + Sync + 'static>(
+fn wrap_buffer<C: CustodyRelease + Send + Sync + 'static>(
     source: &Buffer,
-    owner: &HostShared<OriginalBacking<C>>,
+    owner: &CustodyShared<OriginalBacking<C>>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Buffer, KernelFailure> {
     work.flush()?;
     let offset = source.ptr_offset();
     let length = checked_add(offset, source.len())?;
     let allocation: Arc<dyn arrow_buffer::alloc::Allocation> = Arc::new(BufferCustodian {
-        _source: source.clone(),
-        _owner: owner.clone(),
+        release: Some(BufferRelease::try_new(source, owner)?),
     });
     // SAFETY: this custodian pins the SAME original immutable Buffer. Its
     // initialized prefix includes offset + len (the exact original Buffer
@@ -534,9 +613,9 @@ fn custody_original_metadata(
     Ok(bytes)
 }
 
-fn wrap_nulls<C: Send + Sync + 'static>(
+fn wrap_nulls<C: CustodyRelease + Send + Sync + 'static>(
     nulls: Option<&NullBuffer>,
-    owner: &HostShared<OriginalBacking<C>>,
+    owner: &CustodyShared<OriginalBacking<C>>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Option<NullBuffer>, KernelFailure> {
     match nulls {
@@ -556,9 +635,9 @@ fn wrap_nulls<C: Send + Sync + 'static>(
 /// Rebuild the actual primitive through its public typed constructor, which
 /// retains Some(all-valid) instead of normalizing it through ArrayDataBuilder.
 /// Both original allocations still use the SAME Buffer custody transform.
-fn wrap_primitive<T: arrow_array::ArrowPrimitiveType, C: Send + Sync + 'static>(
+fn wrap_primitive<T: arrow_array::ArrowPrimitiveType, C: CustodyRelease + Send + Sync + 'static>(
     original: &arrow_array::PrimitiveArray<T>,
-    owner: &HostShared<OriginalBacking<C>>,
+    owner: &CustodyShared<OriginalBacking<C>>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<ArrayRef, KernelFailure> {
     work.flush()?;
@@ -577,9 +656,9 @@ fn wrap_primitive<T: arrow_array::ArrowPrimitiveType, C: Send + Sync + 'static>(
     Ok(result)
 }
 
-fn wrap_data<C: Send + Sync + 'static>(
+fn wrap_data<C: CustodyRelease + Send + Sync + 'static>(
     original: &ArrayData,
-    owner: &HostShared<OriginalBacking<C>>,
+    owner: &CustodyShared<OriginalBacking<C>>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<(ArrayData, bool), KernelFailure> {
     work.flush()?;
@@ -642,7 +721,7 @@ pub(crate) fn retain_result_backing(
         reservation,
         allocator,
         work,
-        HostShared::try_new,
+        CustodyShared::try_new,
     )
 }
 
@@ -660,7 +739,7 @@ pub(crate) fn retain_result_backing_direct(
         reservation,
         allocator,
         work,
-        HostShared::try_new_direct,
+        CustodyShared::try_new_direct,
     )
 }
 
@@ -670,11 +749,13 @@ fn retain_result_backing_with(
     allocator: HostAggregateAllocator,
     work: &mut EvaluationCheckpoints<'_>,
     make_owner: impl FnOnce(
-        OriginalBacking<OpaqueRetainedCharge>,
+        OriginalBacking<DropValue<OpaqueRetainedCharge>>,
         HostAggregateAllocator,
         &mut EvaluationCheckpoints<'_>,
-    )
-        -> Result<HostShared<OriginalBacking<OpaqueRetainedCharge>>, KernelFailure>,
+    ) -> Result<
+        CustodyShared<OriginalBacking<DropValue<OpaqueRetainedCharge>>>,
+        KernelFailure,
+    >,
 ) -> Result<RetainedArrowResult, KernelFailure> {
     let (original, mut charge) = input;
     work.flush()?;
@@ -696,7 +777,7 @@ fn retain_result_backing_with(
     work.flush()?;
     charge.reconcile_under_reservation(retained, reservation)?;
     let owner = make_owner(
-        OriginalBacking::new(original, data, charge),
+        OriginalBacking::new(original, data, DropValue::new(charge)),
         allocator,
         work,
     )?;
@@ -712,14 +793,14 @@ fn retain_result_backing_with(
 /// Allocate the shared owner through the same real host, without selecting
 /// value math or inferring any admission from stock. The caller has already
 /// granted the opaque metadata/payload envelope before constructing `data`.
-fn granted_original_group<C: Send + Sync + 'static>(
+fn granted_original_group<C: CustodyRelease>(
     original: ArrayRef,
     data: ArrayData,
     custody: C,
     allocator: HostAggregateAllocator,
     work: &mut EvaluationCheckpoints<'_>,
-) -> Result<HostShared<OriginalBacking<C>>, KernelFailure> {
-    HostShared::try_new(
+) -> Result<CustodyShared<OriginalBacking<C>>, KernelFailure> {
+    CustodyShared::try_new(
         OriginalBacking::new(original, data, custody),
         allocator,
         work,
@@ -729,8 +810,20 @@ fn granted_original_group<C: Send + Sync + 'static>(
 /// New copy backing and already-owned source have distinct owners. Retaining
 /// the source preserves its original lease; it never authorizes fresh payload.
 struct CopiedBacking<C: Send + Sync + 'static> {
-    _source: C,
-    _charge: OpaqueRetainedCharge,
+    source: Option<C>,
+    charge: Option<OpaqueRetainedCharge>,
+}
+impl<C: Send + Sync + 'static> CustodyRelease for CopiedBacking<C> {
+    fn is_released(&self) -> bool {
+        self.source.is_none() && self.charge.is_none()
+    }
+
+    fn release_one(&mut self) {
+        match self.source.take() {
+            Some(source) => drop(source),
+            None => drop(self.charge.take()),
+        }
+    }
 }
 
 pub(crate) struct RetainedCopiedArrowResult {
@@ -962,8 +1055,8 @@ where
         packet.original,
         data,
         CopiedBacking {
-            _source: transfer(packet.source),
-            _charge: charge,
+            source: Some(transfer(packet.source)),
+            charge: Some(charge),
         },
         allocator,
         work,
@@ -979,8 +1072,8 @@ where
 
 /// ONE original immutable Buffer/ArrayData custody author for output charges
 /// and already-owned source leases. Generic custody never selects value math.
-fn wrap_original_group<C: Send + Sync + 'static>(
-    mut owner: HostShared<OriginalBacking<C>>,
+fn wrap_original_group<C: CustodyRelease + Send + Sync + 'static>(
+    mut owner: CustodyShared<OriginalBacking<C>>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<ArrayRef, KernelFailure> {
     // Extract the private one-time loan before publishing any owner clones.
@@ -1017,11 +1110,11 @@ fn wrap_original_group<C: Send + Sync + 'static>(
     Ok(result)
 }
 
-struct BufferlessResult<C> {
+struct BufferlessResult<C: CustodyRelease> {
     values: ArrayRef,
-    owner: HostShared<OriginalBacking<C>>,
+    owner: CustodyShared<OriginalBacking<C>>,
 }
-impl<C> std::fmt::Debug for BufferlessResult<C> {
+impl<C: CustodyRelease> std::fmt::Debug for BufferlessResult<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.values.fmt(f)
     }
@@ -1033,7 +1126,7 @@ impl<C> std::fmt::Debug for BufferlessResult<C> {
 // no length, type, offset, bitmap, alignment, or pointer is authored here.
 // slice delegates bounds/type construction to the original array and retains
 // the same custody owner. The extra owner does not affect Arrow data facts.
-unsafe impl<C: Send + Sync + 'static> Array for BufferlessResult<C> {
+unsafe impl<C: CustodyRelease + Send + Sync + 'static> Array for BufferlessResult<C> {
     fn as_any(&self) -> &dyn Any {
         self.values.as_any()
     }
@@ -1079,7 +1172,7 @@ unsafe impl<C: Send + Sync + 'static> Array for BufferlessResult<C> {
 /// original authority and teardown; this type creates no payload grant. Only
 /// its immutable shared block is allocated through the actual supplied host.
 pub struct SourceBackingOwner<C: Send + Sync + 'static> {
-    backing: HostShared<C>,
+    backing: CustodyShared<DropValue<C>>,
     allocator: HostAggregateAllocator,
     host: Arc<dyn crate::AggregateStateAllocator>,
 }
@@ -1097,7 +1190,7 @@ impl<C: Send + Sync + 'static> SourceBackingOwner<C> {
     pub fn owned_request_facts() -> Result<SourceCustodyRequestFacts, crate::ScalarResourceError> {
         crate::scalar_resources::require_arrow_model()?;
         SourceCustodyRequestFacts::owned(
-            HostShared::<C>::allocation_layout(),
+            CustodyShared::<DropValue<C>>::allocation_layout(),
             HostAggregateAllocator::metadata_allocation_bytes(),
         )
     }
@@ -1117,7 +1210,8 @@ impl<C: Send + Sync + 'static> SourceBackingOwner<C> {
         work.flush()?;
         let allocator = HostAggregateAllocator::try_new(Arc::clone(&host))?;
         work.flush()?;
-        let backing = HostShared::try_new_direct(backing, allocator.clone(), work)?;
+        let backing =
+            CustodyShared::try_new_direct(DropValue::new(backing), allocator.clone(), work)?;
         Ok(Self {
             backing,
             allocator,
@@ -1141,7 +1235,8 @@ impl<C: Send + Sync + 'static> SourceBackingOwner<C> {
             work.flush()?;
             let allocator = HostAggregateAllocator::try_new(Arc::clone(&host))?;
             work.flush()?;
-            let backing = HostShared::try_new(backing, allocator.clone(), &mut work)?;
+            let backing =
+                CustodyShared::try_new(DropValue::new(backing), allocator.clone(), &mut work)?;
             Ok(Self {
                 backing,
                 allocator,
@@ -1157,7 +1252,7 @@ impl<C: Send + Sync + 'static> SourceBackingOwner<C> {
         }
     }
     pub fn borrowed(&self) -> &C {
-        &self.backing
+        self.backing.get()
     }
 }
 
@@ -1166,14 +1261,27 @@ impl<C: Send + Sync + 'static> SourceBackingOwner<C> {
 /// charge. Each buffer custodian destroys its own payload alias before the
 /// last shared source/metadata custody exits.
 struct SourceCustody<C: Send + Sync + 'static> {
-    _source: SourceBackingOwner<C>,
-    _metadata: OpaqueRetainedCharge,
+    source: Option<SourceBackingOwner<C>>,
+    metadata: Option<OpaqueRetainedCharge>,
+}
+impl<C: Send + Sync + 'static> CustodyRelease for SourceCustody<C> {
+    fn is_released(&self) -> bool {
+        self.source.is_none() && self.metadata.is_none()
+    }
+
+    fn release_one(&mut self) {
+        match self.source.take() {
+            Some(source) => drop(source),
+            None => drop(self.metadata.take()),
+        }
+    }
 }
 
 fn source_request_pricing<C: Send + Sync + 'static>() -> SourceRequestPricing {
     SourceRequestPricing {
-        group: HostShared::<OriginalBacking<SourceCustody<C>>>::allocation_layout(),
+        group: CustodyShared::<OriginalBacking<SourceCustody<C>>>::allocation_layout(),
         custodian: Layout::new::<BufferCustodian<SourceCustody<C>>>(),
+        release: Layout::new::<BufferRelease<SourceCustody<C>>>(),
         bufferless: Layout::new::<BufferlessResult<SourceCustody<C>>>(),
     }
 }
@@ -1237,13 +1345,13 @@ impl<'source, C: Send + Sync + 'static> PreparedSourceCustody<'source, C> {
         work.flush()?;
         let data = self.original.to_data();
         work.flush()?;
-        let owner = HostShared::try_new_direct(
+        let owner = CustodyShared::try_new_direct(
             OriginalBacking::new(
                 Arc::clone(self.original),
                 data,
                 SourceCustody {
-                    _source: source.clone(),
-                    _metadata: metadata,
+                    source: Some(source.clone()),
+                    metadata: Some(metadata),
                 },
             ),
             source.allocator.clone(),
@@ -1284,13 +1392,13 @@ pub fn retain_source_backing<C: Send + Sync + 'static>(
             ));
         }
         metadata.reconcile_under_reservation(actual_metadata, &mut reservation)?;
-        let owner = HostShared::try_new(
+        let owner = CustodyShared::try_new(
             OriginalBacking::new(
                 original,
                 data,
                 SourceCustody {
-                    _source: source.clone(),
-                    _metadata: metadata,
+                    source: Some(source.clone()),
+                    metadata: Some(metadata),
                 },
             ),
             source.allocator.clone(),
