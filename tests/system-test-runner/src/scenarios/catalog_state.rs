@@ -1,4 +1,5 @@
 use super::connector::{observed_reader_catalog_versions, wait_for_backend_logs};
+use super::connector_control_plan::{self, Owner, READER, Spec};
 use super::mv_uea7::{assert_rows, mv_public_error};
 use crate::actors::sql::{self, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioHeavyReason, ScenarioLaunchConfig};
@@ -13,16 +14,20 @@ use std::time::Duration;
 
 const REQUIRED_BACKENDS: usize = 3;
 const RESTART_CATALOG: &str = "tst3_attachment";
+const ATTACHMENT_READ: &str = "SELECT id, amount FROM tst3_attachment.ns.orders ORDER BY id";
 const W6_CATALOG: &str = "system_w6_guard";
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
-        Box::new(CatalogAttachmentRestart),
+        Box::<CatalogAttachmentRestart>::default(),
         Box::<CatalogDropBlockedByMv>::default(),
     ]
 }
 
-struct CatalogAttachmentRestart;
+#[derive(Default)]
+struct CatalogAttachmentRestart {
+    controls: Owner,
+}
 
 impl Scenario for CatalogAttachmentRestart {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
@@ -40,6 +45,23 @@ impl Scenario for CatalogAttachmentRestart {
 
     fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
         Ok(development_catalog_launch())
+    }
+
+    fn test_session_plan(
+        &self,
+        _: &ScenarioLaunchConfig,
+        _: &Path,
+        cluster_size: usize,
+        binary: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        let reads = vec![
+            Spec::observed(ATTACHMENT_READ.into(), &[READER]),
+            Spec::observed(ATTACHMENT_READ.into(), &[READER]).after_fe_restart(),
+        ];
+        self.controls
+            .freeze(reads, true, &[], cluster_size, binary, deadline)
+            .map(Some)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -74,9 +96,13 @@ impl Scenario for CatalogAttachmentRestart {
             .execute("INSERT INTO tst3_attachment.ns.orders VALUES (1, 10), (2, 20), (3, 30)")
             .context("write catalog attachment rows")?;
         let before = attachment_rows(
-            &connection
-                .execute("SELECT id, amount FROM tst3_attachment.ns.orders ORDER BY id")
-                .context("query catalog attachment before FE restart")?,
+            &connector_control_plan::query(
+                context,
+                &self.controls.take(0)?,
+                &mut connection,
+                ATTACHMENT_READ,
+            )
+            .context("query catalog attachment before FE restart")?,
         )?;
         ensure!(
             before == vec![(1, 10), (2, 20), (3, 30)],
@@ -108,9 +134,13 @@ impl Scenario for CatalogAttachmentRestart {
             .execute(&create_catalog)
             .context("recreate development catalog with the same definition")?;
         let restored = attachment_rows(
-            &connection
-                .execute("SELECT id, amount FROM tst3_attachment.ns.orders ORDER BY id")
-                .context("query the same lake through the recreated catalog")?,
+            &connector_control_plan::query(
+                context,
+                &self.controls.take(1)?,
+                &mut connection,
+                ATTACHMENT_READ,
+            )
+            .context("query the same lake through the recreated catalog")?,
         )?;
         ensure!(
             restored == before,
