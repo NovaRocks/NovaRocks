@@ -37,14 +37,17 @@ pub use novarocks_spi::connector::{
     REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
 };
 use novarocks_types::ClusterRole;
+use sha2::{Digest, Sha256};
 
 use crate::rest_protocol::binding::{is_authentication_header, is_protocol_header};
 
 mod credential_origins;
 mod definition;
 mod deployment_settings;
+mod hadoop_deployment;
 mod oauth2;
 mod rest_deployment;
+mod storage_deployment;
 pub use credential_origins::{
     IcebergRestCredentialOrigins, InvalidIcebergRestCredentialOrigin,
     REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY,
@@ -56,12 +59,19 @@ pub use definition::{
 pub use deployment_settings::{
     IcebergCatalogDeploymentSettings, IcebergCatalogDeploymentSettingsError,
 };
+pub use hadoop_deployment::{
+    IcebergHadoopDeploymentError, prepare_hadoop_deployment_configuration,
+};
 pub use oauth2::{IcebergOAuth2Credential, IcebergOAuth2Identity, IcebergOAuth2IdentityError};
 pub use rest_deployment::{
     IcebergOAuth2Deployment, IcebergOAuth2DeploymentInput, IcebergRestDeploymentAccess,
     IcebergRestDeploymentAuthentication, IcebergRestDeploymentHeaders, IcebergRestDeploymentInput,
     IcebergRestDeploymentPreflightError, PreparedIcebergRestDeployment,
     prepare_role_rest_deployment_configuration,
+};
+pub use storage_deployment::{
+    IcebergS3Deployment, IcebergS3DeploymentAuthority, IcebergS3DeploymentError,
+    IcebergS3DeploymentInput, prepare_s3_deployment,
 };
 
 /// The canonical scopes covered by the declaration for each consumer.
@@ -698,6 +708,11 @@ impl Debug for IcebergCatalogConfiguration {
         } else {
             self.warehouse_uri.as_str()
         };
+        let warehouse_path: &dyn Debug = if self.deployment_sensitivity.warehouse {
+            &"<redacted>"
+        } else {
+            &self.warehouse_path
+        };
         formatter
             .debug_struct("IcebergCatalogConfiguration")
             .field("kind", &self.kind)
@@ -716,7 +731,7 @@ impl Debug for IcebergCatalogConfiguration {
             )
             .field("property_count", &self.properties.len())
             .field("object_store_config", &self.object_store_config)
-            .field("warehouse_path", &self.warehouse_path)
+            .field("warehouse_path", warehouse_path)
             .field("write", &self.write)
             .field("add_files_enabled", &self.add_files_enabled)
             .finish()
@@ -860,9 +875,7 @@ fn parse_hadoop_configuration(
         // Authorization belongs to the role-local Iceberg access capability.
         // Configuration parsing must not construct an unscoped filesystem
         // operator from catalog properties.
-        let cache_dir = std::env::temp_dir()
-            .join("novarocks_iceberg_cache")
-            .join(catalog_name);
+        let cache_dir = object_store_cache_directory(catalog_name);
         std::fs::create_dir_all(&cache_dir)
             .map_err(|error| format!("create iceberg cache dir failed: {error}"))?;
         (raw_warehouse, cache_dir, object_store_config)
@@ -895,6 +908,14 @@ fn parse_hadoop_configuration(
         warehouse_path,
         deployment_sensitivity: Default::default(),
     })
+}
+
+fn object_store_cache_directory(catalog_name: &str) -> PathBuf {
+    // Decoded SQL names are identities and can contain path separators.
+    let name_digest = format!("{:x}", Sha256::digest(catalog_name.as_bytes()));
+    std::env::temp_dir()
+        .join("novarocks_iceberg_cache")
+        .join(name_digest)
 }
 
 fn parse_rest_configuration(

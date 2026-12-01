@@ -2802,7 +2802,8 @@ impl<D: oio::Delete> oio::Delete for CredentialDenialStream<D> {
     }
 }
 
-fn normalize_s3_endpoint(raw_endpoint: &str) -> FileResult<String> {
+/// Normalize a deployment endpoint without creating a client or sending a request.
+pub fn normalize_s3_endpoint(raw_endpoint: &str) -> FileResult<String> {
     let endpoint = raw_endpoint.trim();
     if endpoint.is_empty() {
         return Err(FileError::invalid("empty object-store endpoint"));
