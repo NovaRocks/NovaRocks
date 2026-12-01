@@ -899,9 +899,7 @@ mod tests {
     use novarocks_expression::{
         EvaluationEnvironment, ScopeColumn, ScopeLayout, ScopeLayouts, compile_expr_set_pure,
     };
-    use novarocks_expression_contract::{
-        BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits,
-    };
+    use novarocks_expression_contract::{BoundExprSetBuilder, ExprKind, ExprPort, RootScope};
     use novarocks_local_program::{
         BindingRequirement, BindingRequirements, CompiledProgramFacts, FilterConsumerActivation,
         FilterConsumerAtExpr, FilterNullSemantics, FilterReduction, LocalOperatorId,
@@ -1031,10 +1029,7 @@ mod tests {
                 .unwrap();
         let control = NoControl;
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::LowerProgram).unwrap();
-        let mut draft = BoundExprSetBuilder::new(UnitLimits {
-            expression_semantic_depth: novarocks_physical_plan::PlanLimits::FROZEN
-                .expression_semantic_depth,
-        });
+        let mut draft = BoundExprSetBuilder::new();
         let definition = draft
             .add(None, value_type.clone(), ExprKind::input(rf_value))
             .unwrap();

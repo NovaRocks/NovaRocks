@@ -436,9 +436,9 @@ impl ScanMembershipKey {
             EvaluationEnvironment, ScopeColumn, ScopeLayout, ScopeLayouts, compile_expr_set_pure,
         };
         use novarocks_expression_contract::{
-            BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
+            BoundExprSetBuilder, ExprKind, ExprPort, RootScope, ValueId,
         };
-        use novarocks_physical_plan::{ConstantPools, PlanLimits};
+        use novarocks_physical_plan::ConstantPools;
         use novarocks_type_contract::{
             EvaluationDemand, FunctionValueType, SemanticParameters, ValueTypeStorageLifetime,
         };
@@ -457,9 +457,7 @@ impl ScanMembershipKey {
             })
             .collect::<Vec<_>>();
         let key = &columns[0];
-        let mut draft = BoundExprSetBuilder::new(UnitLimits {
-            expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
-        });
+        let mut draft = BoundExprSetBuilder::new();
         let definition = draft
             .add(None, key.ty.clone(), ExprKind::input(key.value))
             .unwrap();

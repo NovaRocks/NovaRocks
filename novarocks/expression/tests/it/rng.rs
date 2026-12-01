@@ -29,7 +29,7 @@ use novarocks_expression::{
     testkit::{
         CallbackControl, HarnessControl, PassThroughCallHost, callback_causes,
         compile_fixture_unit, fixture_scope,
-        rng_fixture::{BoundMode, POLICY, RuntimeControl, UNIT_LIMITS, bool_source, rng_unit},
+        rng_fixture::{BoundMode, POLICY, RuntimeControl, bool_source, rng_unit},
     },
 };
 use novarocks_expression_contract::{BoundExprSetBuilder, ExprPort, RootOrdinal, RootScope};
@@ -648,7 +648,7 @@ fn declared_empty_port_keeps_its_batch_domain_while_zero_port_keeps_one_row() {
     let parameters = SemanticParameters::try_new([]).unwrap();
     let catalog = rng_subset();
     let compile = |ports: Vec<ExprPort>, scope, layouts: ScopeLayouts<'_>| {
-        let mut draft = BoundExprSetBuilder::new(UNIT_LIMITS);
+        let mut draft = BoundExprSetBuilder::new();
         let definition = draft.add(None, ty.clone(), literal.clone()).unwrap();
         let value = draft
             .root(definition, EvaluationDemand::Value, scope)

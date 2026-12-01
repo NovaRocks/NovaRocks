@@ -31,7 +31,7 @@ use arrow::{
 };
 use novarocks_constant_contract::ConstantPools;
 use novarocks_expression_contract::{
-    BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_functions::{
     ConstantValidation, ConstantValue, EngineFunctionCatalogBuilder, FunctionArgument, FunctionId,
@@ -40,7 +40,7 @@ use novarocks_functions::{
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
-    MAX_CONTROL_DEPTH, PureCompileControl, SemanticParameters, ValueTypeStorageLifetime,
+    PureCompileControl, SemanticParameters, ValueTypeStorageLifetime,
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -182,9 +182,7 @@ pub fn program(shape: Shape) -> Program {
     let decimal = FunctionValueType::new(DataType::Decimal128(38, 0), true);
     let integer = FunctionValueType::new(DataType::Int32, true);
     let port_values = vec![(value, decimal.clone()), (digits_value, integer.clone())];
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let mut authors = BTreeMap::new();
     let decimal_input = builder
         .add(None, decimal.clone(), ExprKind::input(value))

@@ -23,7 +23,7 @@ use std::sync::Arc;
 #[test]
 fn zero_port_checked_constant_keeps_dense_definition_and_root_demand() {
     let (pools, reference) = i64_source(42);
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let id = builder
         .add(None, integer(false), ExprKind::Constant(reference))
         .unwrap();
@@ -52,7 +52,7 @@ fn zero_port_checked_constant_keeps_dense_definition_and_root_demand() {
 #[test]
 fn two_ports_and_synthetic_scope_preserve_exact_values_and_root_ordinals() {
     let ty = boolean(true);
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let a = builder
         .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -99,7 +99,7 @@ fn two_ports_and_synthetic_scope_preserve_exact_values_and_root_ordinals() {
 #[test]
 fn lambda_reservation_precedes_body_and_is_not_required_to_be_topological() {
     let ty = integer(false);
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let lambda = builder.reserve().unwrap();
     let body = builder
         .add(
@@ -177,7 +177,7 @@ fn original_storage_survives_seal_finish_and_parts_roundtrip_until_actual_drop()
     let hold = Arc::new(Hold);
     let weak = Arc::downgrade(&hold);
     let (pools, reference) = i64_source(1);
-    let mut builder = BoundExprSetBuilder::new(limits())
+    let mut builder = BoundExprSetBuilder::new()
         .with_storage_lifetime(ValueTypeStorageLifetime::held(hold.clone()))
         .unwrap();
     let id = builder
@@ -193,7 +193,7 @@ fn original_storage_survives_seal_finish_and_parts_roundtrip_until_actual_drop()
     assert!(weak.upgrade().is_some());
     let c = Control::good();
     let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Decode).unwrap();
-    let unit = BoundExprSet::try_from_parts_in(parts, limits(), &mut work).unwrap();
+    let unit = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     assert!(weak.upgrade().is_some());
     drop(unit);
@@ -217,7 +217,7 @@ fn dense_definitions_keep_complete_typed_source_and_repeated_ordered_children() 
         unreachable!()
     };
     let child = Arc::clone(child);
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let value = b
         .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -278,7 +278,7 @@ fn dense_definitions_keep_complete_typed_source_and_repeated_ordered_children() 
 #[test]
 fn seal_and_finish_borrow_the_original_phase_and_leave_its_footer_to_the_caller() {
     let make = |wrong_scope| {
-        let mut b = BoundExprSetBuilder::new(limits());
+        let mut b = BoundExprSetBuilder::new();
         let id = b
             .add(None, boolean(true), ExprKind::input(ValueId::new(9)))
             .unwrap();
@@ -340,7 +340,7 @@ fn seal_and_finish_borrow_the_original_phase_and_leave_its_footer_to_the_caller(
 
 #[test]
 fn constrained_scalar_type_edit_is_atomic_and_preserves_the_call_identity() {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let original = function("fixture/unit/rebind", vec![], integer(false));
     let mut revised = original.clone();
     revised.result_type = integer(true);

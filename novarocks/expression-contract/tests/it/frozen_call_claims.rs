@@ -45,7 +45,7 @@ fn original_signature(
 
 fn repeated(count: usize) -> BoundExprSet {
     let control = Control::good();
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let signature = original_signature("fixture/frozen-calls/exact-id", vec![], boolean(true));
     let request = original_request(&signature);
     let definition = builder
@@ -99,7 +99,7 @@ fn copy_fixture_parts(unit: &BoundExprSet) -> UnitParts {
 fn reconstruct(parts: UnitParts) -> Result<BoundExprSet, UnitError> {
     let control = Control::good();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate)?;
-    let result = BoundExprSet::try_from_parts_in(parts, limits(), &mut work);
+    let result = BoundExprSet::try_from_parts_in(parts, &mut work);
     if matches!(&result, Err(UnitError::Control(_))) {
         return result;
     }
@@ -147,7 +147,7 @@ fn missing_extra_duplicate_foreign_fragment_context_scope_and_control_fail_close
     let mut duplicate_use = copy_fixture_parts(&unit);
     duplicate_use.root_uses[1] = duplicate_use.root_uses[0];
     invalid_message(reconstruct(duplicate_use), "exact independent invocation");
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let signature = original_signature("fixture/frozen-calls/exact-id", vec![], boolean(true));
     let original = original_request(&signature);
     let definition = builder
@@ -206,7 +206,7 @@ fn malformed_full_effect_shape_and_duplicate_environment_are_rejected() {
 #[test]
 fn type_only_parent_retains_static_child_binding_without_runtime_child_claim() {
     let control = Control::good();
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let child_signature =
         original_signature("fixture/frozen-calls/exact-id", vec![], boolean(true));
     let child_request = original_request(&child_signature);
@@ -287,7 +287,7 @@ fn type_only_parent_retains_static_child_binding_without_runtime_child_claim() {
 #[test]
 fn scalar_claim_cannot_borrow_another_guarded_occurrences_proof() {
     let control = Control::good();
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let signature = original_signature("fixture/frozen-calls/exact-id", vec![], boolean(true));
     let original = original_request(&signature);
     let call = builder
@@ -374,7 +374,7 @@ fn scalar_claim_cannot_borrow_another_guarded_occurrences_proof() {
 }
 
 fn repeated_under(count: usize, control: &Control) -> Result<BoundExprSet, UnitError> {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let signature = original_signature("fixture/frozen-calls/exact-id", vec![], boolean(true));
     let original = original_request(&signature);
     let definition = builder.add(

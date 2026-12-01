@@ -39,7 +39,7 @@ fn physical_nested_decimal_cast_preserves_its_frozen_mode() {
         novarocks_type_contract::TrinoCastMode::Try,
         novarocks_type_contract::TrinoCastMode::Implicit,
     ] {
-        let mut builder = BoundExprSetBuilder::new(limits());
+        let mut builder = BoundExprSetBuilder::new();
         let input_type = ValueType::new(source.clone(), true);
         let (pools, reference) = null_source(&input_type);
         let operand = builder
@@ -65,7 +65,7 @@ fn physical_nested_decimal_cast_preserves_its_frozen_mode() {
 }
 #[test]
 fn lambda_parameter_type_is_part_of_its_declaration() {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let lambda = builder.reserve().unwrap();
     let utf8 = ValueType::new(DataType::Utf8, false);
     let parameter = builder
@@ -121,7 +121,7 @@ fn lambda_parameter_type_is_part_of_its_declaration() {
 fn wide_connective_is_width_while_below_arity_two_has_no_meaning() {
     for disjunction in [false, true] {
         for count in [0, 1, 512] {
-            let mut builder = BoundExprSetBuilder::new(limits());
+            let mut builder = BoundExprSetBuilder::new();
             let value = novarocks_constant_contract::ConstantValue::from_boolean(
                 Arc::new(Field::new("source", DataType::Boolean, false)),
                 boolean(false),
@@ -183,9 +183,7 @@ fn type_only_call_validates_a_deep_static_definition_chain_without_expanding_it(
     use novarocks_type_contract::{
         ArgumentControl, CompileCheckpoints, CompilePhase, ControlShape,
     };
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let (pools, reference) = i64_source(1);
     let mut definition = builder
         .add(None, integer(false), ExprKind::Constant(reference))

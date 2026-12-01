@@ -1117,7 +1117,7 @@ fn append_late_scalar(fixture: &mut Fixture) -> NodeId {
             .collect(),
     }];
     let required = input_node.output_properties.clone();
-    let mut draft = BoundExprSetBuilder::new(unit_limits());
+    let mut draft = BoundExprSetBuilder::new();
     let definition = draft
         .add(
             None,
@@ -1215,7 +1215,7 @@ fn floor_source(nodes: usize, ports: usize) -> Fixture {
             .unwrap();
         let control = Control::default();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-        let draft = novarocks_expression_contract::BoundExprSetBuilder::new(unit_limits());
+        let draft = novarocks_expression_contract::BoundExprSetBuilder::new();
         let unit = draft
             .seal(builder.node_ports(root).unwrap(), &mut work)
             .unwrap()

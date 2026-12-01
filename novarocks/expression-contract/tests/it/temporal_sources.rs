@@ -267,16 +267,14 @@ fn physical_source_author_preserves_three_typed_compile_causes_at_every_callback
 #[test]
 fn original_unsealed_unit_loans_temporal_sources_before_control_construction() {
     use novarocks_expression_contract::{
-        BoundExprSetBuilder, UnitLimits, temporal_source_definitions_from_lookup_observed,
+        BoundExprSetBuilder, temporal_source_definitions_from_lookup_observed,
     };
     let source = definitions(vec![
         leaf(1, DataType::Int64),
         call(2, "builtin.scalar/sec_to_time/v1", 1, DataType::Utf8),
         cast(3, 2, ts()),
     ]);
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     for node in &source {
         let id = draft
             .add(node.lambda_scope, node.ty.clone(), node.kind.clone())
@@ -331,7 +329,7 @@ fn original_unsealed_unit_loans_temporal_sources_before_control_construction() {
 #[test]
 fn deep_cast_sources_preserve_conversion_order_and_detect_bad_unsealed_edges() {
     use novarocks_expression_contract::{
-        BoundExprSetBuilder, UnitLimits, temporal_source_definitions_from_lookup_observed,
+        BoundExprSetBuilder, temporal_source_definitions_from_lookup_observed,
     };
     let count = 4094;
     let mut arena = vec![leaf(1, DataType::Int64)];
@@ -362,9 +360,7 @@ fn deep_cast_sources_preserve_conversion_order_and_detect_bad_unsealed_edges() {
     );
 
     for dangling in [false, true] {
-        let mut draft = BoundExprSetBuilder::new(UnitLimits {
-            expression_semantic_depth: 96,
-        });
+        let mut draft = BoundExprSetBuilder::new();
         let missing = draft.reserve().unwrap();
         let ty = ValueType::new(DataType::Int64, false);
         let cast_to = |expr| ExprKind::Cast {

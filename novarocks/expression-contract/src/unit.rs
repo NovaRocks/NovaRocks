@@ -49,12 +49,6 @@ pub struct ExprRoot {
     pub demand: EvaluationDemand,
     pub scope: RootScope,
 }
-/// Process-level callers still supply their legacy semantic depth field.
-/// Unit topology is checked over the full actual definitions and references.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct UnitLimits {
-    pub expression_semantic_depth: usize,
-}
 /// Authenticated construction material, never a retained second authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DefinitionControl {
@@ -128,7 +122,6 @@ impl BoundExprSet {
     /// The caller owns source/header admission, entry and completion.
     pub fn try_from_parts_in(
         parts: UnitParts,
-        _limits: UnitLimits,
         work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitError> {
         crate::validation::validate(
@@ -165,7 +158,6 @@ impl BoundExprSet {
     /// payloads and an already checked control flow are never reconstructed.
     pub fn try_from_parts_with_creator_in<H>(
         parts: UnitParts,
-        _limits: UnitLimits,
         temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
         retained: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
         work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
@@ -178,7 +170,6 @@ impl BoundExprSet {
     /// the original host retains its own conservative lifetime/refund policy.
     pub fn try_from_parts_with_single_creator_in<H>(
         parts: UnitParts,
-        _limits: UnitLimits,
         creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
         work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
@@ -190,7 +181,6 @@ impl BoundExprSet {
     /// separate failure provenance, using the caller's enclosing error type.
     pub fn try_from_parts_with_creator_observed_in<H>(
         parts: UnitParts,
-        _limits: UnitLimits,
         temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
         retained: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
         observer: &mut dyn FnMut(crate::UnitConstructionRequest) -> Result<(), H>,
@@ -204,7 +194,6 @@ impl BoundExprSet {
     /// construction operation. Neither opens a scope or traverses a second DAG.
     pub fn try_from_parts_with_single_creator_observed_in<H>(
         parts: UnitParts,
-        _limits: UnitLimits,
         creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
         observer: &mut dyn FnMut(crate::UnitConstructionRequest) -> Result<(), H>,
         work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
@@ -218,7 +207,6 @@ impl BoundExprSet {
     /// never fabricates a successful creation port.
     pub fn try_from_parts_observed_in<H>(
         parts: UnitParts,
-        _limits: UnitLimits,
         observer: &mut dyn FnMut(crate::UnitConstructionRequest) -> Result<(), H>,
         work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
@@ -335,7 +323,6 @@ impl BoundExprSet {
     /// implementation and creates no new work entry, footer or resource grant.
     pub fn validate_structure_in(
         &self,
-        _limits: crate::UnitLimits,
         work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
     ) -> Result<(), crate::UnitError> {
         crate::validation::validate(
@@ -354,7 +341,6 @@ impl BoundExprSet {
     /// This creates no success storage, control flow, or expression payload.
     pub fn validate_structure_with_creator_in<H>(
         &self,
-        _limits: crate::UnitLimits,
         temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
         retained: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
         work: &mut novarocks_type_contract::CompileCheckpoints<'_>,

@@ -28,9 +28,8 @@ use crate::{
     BoundExprSet, BoundExprSetBuilder, Edge, EdgeId, ExprKind, ExprNode, ExprPort, Fragment,
     FragmentId, FragmentParts, FragmentSink, NodeId, NodeKind, OutputPort, PhysicalNode,
     PhysicalPlan, PhysicalPlanParts, PipelineDopDomain, PlanAnnotation, PlanVersionId,
-    RequiredContracts, ResultPort, RootOrdinal, RuntimeFilter, RuntimeFilterId, UnitLimits,
-    ValidationErrors, ValueDef, ValueId, ValueOrigin, ValueType, validate_fragment_definition,
-    validate_plan,
+    RequiredContracts, ResultPort, RootOrdinal, RuntimeFilter, RuntimeFilterId, ValidationErrors,
+    ValueDef, ValueId, ValueOrigin, ValueType, validate_fragment_definition, validate_plan,
 };
 
 #[cfg(test)]
@@ -108,11 +107,7 @@ impl FragmentBuilder {
                 "node already has an installed unit",
             ));
         }
-        Ok(self.unit_builders.entry(node).or_insert_with(|| {
-            BoundExprSetBuilder::new(UnitLimits {
-                expression_semantic_depth: crate::PlanLimits::FROZEN.expression_semantic_depth,
-            })
-        }))
+        Ok(self.unit_builders.entry(node).or_default())
     }
 
     /// Transfer the original draft to its caller for sealing after final rebind.

@@ -28,7 +28,7 @@ use novarocks_expression::{
     },
 };
 use novarocks_expression_contract::{
-    BoundExprSetBuilder, ExprId, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprId, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_type_contract::{
@@ -76,9 +76,7 @@ pub(super) fn string_fixture(
         &mut BTreeMap<ExprId, ClaimAuthor>,
     ) -> ExprId,
 ) -> StringFixture {
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let mut constants = ConstantPools::empty();
     let mut authors = BTreeMap::new();
     let expression = build(&mut draft, &mut constants, &mut authors);

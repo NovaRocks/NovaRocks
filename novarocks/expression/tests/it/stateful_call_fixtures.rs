@@ -31,7 +31,7 @@ use novarocks_expression::{
     },
 };
 use novarocks_expression_contract::{
-    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_functions::{
     EngineFunctionCatalog, EngineFunctionCatalogBuilder, FunctionArgument, FunctionKind,
@@ -110,9 +110,7 @@ fn functions(
 }
 
 fn input_unit(types: &[FunctionValueType]) -> (BoundExprSetBuilder, ExprPort, Vec<ExprId>) {
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let values = types
         .iter()
         .enumerate()

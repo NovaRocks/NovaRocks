@@ -144,18 +144,12 @@ fn read(
 ) -> Result<BoundExprSet, UnitConstructionFailure<HostRefusal>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Decode)
         .map_err(UnitConstructionFailure::Control)?;
-    let unit = BoundExprSet::try_from_parts_with_creator_in(
-        parts,
-        limits(),
-        temporary,
-        retained,
-        &mut work,
-    )?;
+    let unit = BoundExprSet::try_from_parts_with_creator_in(parts, temporary, retained, &mut work)?;
     work.finish().map_err(UnitConstructionFailure::Control)?;
     Ok(unit)
 }
 fn graph_input() -> (BoundExprSetBuilder, Vec<ExprPort>) {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let mut ports = Vec::new();
     let mut leaves = Vec::new();
     for side in 0..2 {
@@ -193,7 +187,7 @@ fn graph() -> BoundExprSet {
     no_calls(builder, ports, &Control::good()).unwrap()
 }
 fn call_unit(environment: bool) -> BoundExprSet {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let input = b
         .add(None, integer(false), ExprKind::input(ValueId::new(4)))
         .unwrap();
@@ -256,7 +250,7 @@ fn call_unit(environment: bool) -> BoundExprSet {
     unit
 }
 fn temporal_input() -> (BoundExprSetBuilder, Vec<ExprPort>) {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let leaf = b
         .add(None, integer(false), ExprKind::input(ValueId::new(4)))
         .unwrap();
@@ -337,7 +331,7 @@ fn temporal_unit() -> BoundExprSet {
     unit
 }
 fn lexical_unit() -> BoundExprSet {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let outer = b.reserve().unwrap();
     let outer_parameter = b
         .add(
@@ -770,12 +764,8 @@ fn single_original_scope_serves_scratch_and_diagnostic_without_a_second_identity
         }
         let control = Control::good();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
-        let result = BoundExprSet::try_from_parts_with_single_creator_in(
-            input,
-            limits(),
-            &mut scope,
-            &mut work,
-        );
+        let result =
+            BoundExprSet::try_from_parts_with_single_creator_in(input, &mut scope, &mut work);
         work.finish().unwrap();
         assert_eq!(result.is_err(), invalid);
         assert!(
@@ -800,7 +790,7 @@ fn structural_recheck_and_sealed_finish_reborrow_the_original_scopes() {
     let (mut retained, retained_weak) = Scope::new(ScopeKind::Retained, events.clone(), None);
     let control = Control::good();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
-    unit.validate_structure_with_creator_in(limits(), &mut temporary, &mut retained, &mut work)
+    unit.validate_structure_with_creator_in(&mut temporary, &mut retained, &mut work)
         .unwrap();
     work.finish().unwrap();
     assert!(!events.lock().unwrap().is_empty());
@@ -817,7 +807,7 @@ fn structural_recheck_and_sealed_finish_reborrow_the_original_scopes() {
     assert!(retained_weak.upgrade().is_none());
 
     for refuse in [None, Some(0)] {
-        let mut b = BoundExprSetBuilder::new(limits());
+        let mut b = BoundExprSetBuilder::new();
         let signature = function("fixture/unit/creator-finish", vec![], integer(false));
         let request = request(&signature);
         let call = b
@@ -900,7 +890,6 @@ fn original_numeric_observer_precedes_each_creator_and_preserves_its_own_refusal
         let mut requests = Vec::new();
         let result = BoundExprSet::try_from_parts_with_creator_observed_in(
             input(),
-            limits(),
             &mut temporary,
             &mut retained,
             &mut |request| {
@@ -952,7 +941,6 @@ fn original_numeric_observer_precedes_each_creator_and_preserves_its_own_refusal
         let mut pure_requests = Vec::new();
         let pure = BoundExprSet::try_from_parts_observed_in(
             input(),
-            limits(),
             &mut |request| {
                 pure_requests.push(request);
                 Ok::<_, HostRefusal>(())
@@ -975,7 +963,6 @@ fn original_numeric_observer_precedes_each_creator_and_preserves_its_own_refusal
             let mut observed = Vec::new();
             let error = BoundExprSet::try_from_parts_with_creator_observed_in(
                 input(),
-                limits(),
                 &mut temporary,
                 &mut retained,
                 &mut |request| {
@@ -1011,7 +998,6 @@ fn original_numeric_observer_precedes_each_creator_and_preserves_its_own_refusal
     let mut observed = 0;
     BoundExprSet::try_from_parts_with_single_creator_observed_in(
         parts(&unit),
-        limits(),
         &mut scope,
         &mut |_| {
             observed += 1;
@@ -1208,7 +1194,7 @@ fn producer_rejection_retains_its_actual_diagnostic_and_not_scratch() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let (mut temporary, scratch) = Scope::new(ScopeKind::Temporary, events.clone(), None);
     let (mut retained, diagnostic) = Scope::new(ScopeKind::Retained, events, None);
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     builder.reserve().unwrap();
     let error = produce(
         builder,
@@ -1234,7 +1220,7 @@ fn authored_source(
     scope: &mut Scope,
     control: &Control,
 ) -> Result<BoundExprSetBuilder, UnitConstructionFailure<HostRefusal>> {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     for ordinal in 0..12 {
         let kind = ExprKind::input(ValueId::new(ordinal * 19));
@@ -1334,7 +1320,7 @@ fn original_source_buffers_borrow_actual_growth_and_keep_each_creator_and_contro
 #[test]
 fn wide_conjunction_requests_cover_actual_ordered_arrays_and_amortized_fan_in() {
     for width in [1024, 2048] {
-        let mut builder = BoundExprSetBuilder::new(limits());
+        let mut builder = BoundExprSetBuilder::new();
         let value = ValueId::new(9);
         let nullable_boolean = boolean(true);
         let leaf = builder
@@ -1369,7 +1355,6 @@ fn wide_conjunction_requests_cover_actual_ordered_arrays_and_amortized_fan_in() 
         let mut observed = Vec::new();
         let received = BoundExprSet::try_from_parts_with_creator_observed_in(
             parts(&unit),
-            limits(),
             &mut temporary,
             &mut retained,
             &mut |request| {

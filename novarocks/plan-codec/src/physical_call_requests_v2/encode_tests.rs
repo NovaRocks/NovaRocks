@@ -21,7 +21,7 @@ use arrow::array::{Array, Int64Array};
 use arrow::datatypes::{DataType, Field};
 use novarocks_expression_contract::{
     BoundExprSet, BoundExprSetBuilder, DefinitionControl, ExprId, ExprKind, ExpressionCallClaim,
-    RootScope, UnitLimits, UnitParts,
+    RootScope, UnitParts,
 };
 use novarocks_physical_plan as p;
 use novarocks_type_contract::{
@@ -152,11 +152,6 @@ pub(crate) struct Fixture {
     pub(crate) roots: Vec<(u32, FunctionValueType)>,
     pub(crate) pools: ConstantPools,
 }
-fn unit_limits() -> UnitLimits {
-    UnitLimits {
-        expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
-    }
-}
 impl Fixture {
     fn receiving_parts(&self) -> UnitParts {
         UnitParts::new(
@@ -174,7 +169,7 @@ impl Fixture {
         parts.requests.insert(ExprId::new(0), request);
         let c = Control::default();
         let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Validate).unwrap();
-        self.unit = BoundExprSet::try_from_parts_in(parts, unit_limits(), &mut work).unwrap();
+        self.unit = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
         work.finish().unwrap();
         self
     }
@@ -250,7 +245,7 @@ fn fixture_with_parameters(reference: p::ConstantReference, parameter_count: usi
     pools
         .insert(p::ConstantPoolId::new(u32::MAX), pool)
         .unwrap();
-    let mut builder = BoundExprSetBuilder::new(unit_limits());
+    let mut builder = BoundExprSetBuilder::new();
     let call = builder.reserve().unwrap();
     let input = builder
         .add(
@@ -753,7 +748,7 @@ fn ordered_type_source_shape_and_constraint_presence_cannot_be_guessed() {
 #[test]
 fn empty_explicit_table_emits_empty_and_wide_actual_value_channels_observe_real_quantum() {
     let c = Control::default();
-    let builder = BoundExprSetBuilder::new(unit_limits());
+    let builder = BoundExprSetBuilder::new();
     let mut setup = CompileCheckpoints::try_new(&c, CompilePhase::Validate).unwrap();
     let empty = builder
         .seal(vec![], &mut setup)
@@ -900,7 +895,7 @@ fn two_way_request_component_returns_to_original_fragment_coverage_and_pool_name
         let mut parts = f.receiving_parts();
         parts.requests = entries;
         let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Validate).unwrap();
-        let checked = BoundExprSet::try_from_parts_in(parts, unit_limits(), &mut work).unwrap();
+        let checked = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
         work.finish().unwrap();
         assert_eq!(checked.requests(), f.unit.requests());
         let mut foreign = wire.clone();
@@ -908,7 +903,7 @@ fn two_way_request_component_returns_to_original_fragment_coverage_and_pool_name
         let mut parts = f.receiving_parts();
         parts.requests = decode(&foreign);
         let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Validate).unwrap();
-        let error = BoundExprSet::try_from_parts_in(parts, unit_limits(), &mut work).unwrap_err();
+        let error = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap_err();
         assert!(
             matches!(error,novarocks_expression_contract::UnitError::Invalid{definition:Some(id),message,..} if id==ExprId::new(0)&&message=="function definition lacks its original request")
         );

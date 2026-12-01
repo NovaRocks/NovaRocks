@@ -31,7 +31,7 @@ use novarocks_expression::{
     },
 };
 use novarocks_expression_contract::{
-    BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
 use novarocks_type_contract::{
@@ -76,9 +76,7 @@ fn release_deep_finite_if_alias_on_driver_stack() {
         let policy = constant_policy();
         let boolean = FunctionValueType::new(DataType::Boolean, false);
         let integer = FunctionValueType::new(DataType::Int64, false);
-        let mut draft = BoundExprSetBuilder::new(UnitLimits {
-            expression_semantic_depth: 256,
-        });
+        let mut draft = BoundExprSetBuilder::new();
         let b = ValueId::new(1);
         let x = ValueId::new(2);
         let condition = draft

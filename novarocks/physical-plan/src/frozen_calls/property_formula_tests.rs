@@ -272,7 +272,7 @@ fn table_source(
         )
         .unwrap();
     let selected = function(FunctionKind::Table, integer());
-    let mut unit_builder = BoundExprSetBuilder::new(unit_limits());
+    let mut unit_builder = BoundExprSetBuilder::new();
     let arguments = if scalar_input {
         let def = unit_builder
             .add(None, input_type.clone(), ExprKind::input(input_value))
@@ -481,7 +481,7 @@ fn broadcast_input_read_fixture(
     let input = add_values(&mut builder, 1, false, constants);
     let value = ValueId::new(0);
     let node = builder.reserve_node_id().unwrap();
-    let mut draft = BoundExprSetBuilder::new(unit_limits());
+    let mut draft = BoundExprSetBuilder::new();
     let def = draft.add(None, integer(), ExprKind::input(value)).unwrap();
     // Value leaves use their intrinsic Eager flow; no function control record.
     let root = draft

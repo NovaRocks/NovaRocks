@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::{ExprKind, Fragment, NodeKind, PhysicalNode, RootScope, UnitLimits};
+use crate::{ExprKind, Fragment, NodeKind, PhysicalNode, RootScope};
 use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
 use std::collections::BTreeSet;
 
@@ -168,10 +168,7 @@ pub(super) fn validate_node_unit_in(
             ));
         }
     }
-    let limits = UnitLimits {
-        expression_semantic_depth: errors.limits().expression_semantic_depth,
-    };
-    if let Err(error) = unit.validate_structure_in(limits, work) {
+    if let Err(error) = unit.validate_structure_in(work) {
         match error {
             novarocks_expression_contract::UnitError::Control(cause) => return Err(cause),
             error @ novarocks_expression_contract::UnitError::Resource(_) => {

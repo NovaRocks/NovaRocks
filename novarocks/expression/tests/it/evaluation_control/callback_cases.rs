@@ -30,7 +30,7 @@ use novarocks_expression::{
     },
 };
 use novarocks_expression_contract::{
-    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_functions::{
     AggregateStateAllocator, FunctionArgument, KernelEvaluationControl, KernelFailure,
@@ -104,9 +104,7 @@ fn compile_unit<const N: usize>(
     ) -> [ExprId; N],
 ) -> (Arc<CompiledExprSet>, [RootOrdinal; N], SchemaRef) {
     let functions = installed_builtin_owner_catalogue();
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let mut constants = ConstantPools::empty();
     let mut authors = BTreeMap::new();
     let column = ValueId::new(0);

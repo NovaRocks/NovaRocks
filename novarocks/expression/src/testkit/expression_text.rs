@@ -26,7 +26,7 @@ use crate::{
 use arrow::{datatypes::Schema, error::ArrowError};
 use novarocks_constant_contract::{ConstantError, ConstantPools, ConstantValidation};
 use novarocks_expression_contract::{
-    BoundExprSet, BoundExprSetBuilder, ExprId, ExprPort, RootScope, UnitError, UnitLimits, ValueId,
+    BoundExprSet, BoundExprSetBuilder, ExprId, ExprPort, RootScope, UnitError, ValueId,
 };
 use novarocks_functions::{KernelFailure, PureEngineFunctionCatalog};
 use novarocks_parser::{ParserError, Span, UnsupportedCallSyntax, parser::parse_expression};
@@ -250,7 +250,7 @@ fn type_parsed<'a>(
         )?;
         (vec![ExprPort { values }], Some(layout), RootScope::Port(0))
     };
-    let mut draft = BoundExprSetBuilder::new(unit_limits());
+    let mut draft = BoundExprSetBuilder::new();
     let mut constants = ConstantPools::empty();
     let root = root.emit(&mut draft, &mut constants, context, work)?;
     draft.root(root, EvaluationDemand::Value, scope)?;
@@ -299,12 +299,6 @@ fn type_parsed<'a>(
         constant_policy: context.constant_policy,
         decimal_overflow_policy: context.decimal_overflow_policy,
     })
-}
-
-fn unit_limits() -> UnitLimits {
-    UnitLimits {
-        expression_semantic_depth: crate::MAX_STATIC_EXPRESSION_DEPTH,
-    }
 }
 
 fn freeze(

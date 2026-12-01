@@ -23,7 +23,7 @@ use novarocks_expression::{
     compile_expr_set_pure,
 };
 use novarocks_expression_contract::{
-    BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_local_program::*;
 use novarocks_type_contract::{
@@ -39,9 +39,7 @@ fn predicate_unit(layout: &StaticLayout, ty: &FunctionValueType) -> Arc<Compiled
     let control = HarnessControl;
     let value = ValueId::new(17);
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let definition = draft.add(None, ty.clone(), ExprKind::input(value)).unwrap();
     let root = draft
         .root(definition, EvaluationDemand::TruthOnly, RootScope::Port(0))

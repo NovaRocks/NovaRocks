@@ -166,7 +166,7 @@ fn install_scalar_roots(
         requests,
     );
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let unit = BoundExprSet::try_from_parts_in(parts, unit_limits(), &mut work).unwrap();
+    let unit = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     builder.install_unit(node, Arc::new(unit)).unwrap();
 }

@@ -91,7 +91,7 @@ fn checked(
     demand: EvaluationDemand,
     control: &Control,
 ) -> Result<(BoundExprSet, ExprId), UnitError> {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let definitions: Vec<_> = inputs
         .iter()
         .enumerate()
@@ -450,7 +450,7 @@ fn checked_array_cast(
     unused: bool,
 ) -> Result<(BoundExprSet, ExprId), UnitError> {
     let input = ValueId::new(0);
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let child = builder.add(None, source.clone(), source_kind).unwrap();
     let cast = builder
         .add(

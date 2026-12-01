@@ -565,6 +565,7 @@ fn complete_pure_plan(builder: FragmentBuilder, node: NodeId) -> PhysicalPlan {
 }
 #[test]
 fn fragment_keeps_actual_use_depth_for_an_already_sealed_unit() {
+    const USE_DEPTH: usize = 257;
     let mut builder = FragmentBuilder::new(FragmentId::new(0));
     let input = builder.reserve_node_id().unwrap();
     let value = source(&mut builder, input, &[boolean(false)])[0];
@@ -573,7 +574,7 @@ fn fragment_keeps_actual_use_depth_for_an_already_sealed_unit() {
     let mut definition = draft
         .add(None, boolean(false), ExprKind::input(value))
         .unwrap();
-    for _ in 0..2 {
+    for _ in 1..USE_DEPTH {
         definition = draft
             .add(
                 None,
@@ -592,19 +593,12 @@ fn fragment_keeps_actual_use_depth_for_an_already_sealed_unit() {
     let ports = builder.node_ports(node).unwrap();
     install(&mut builder, node, ports);
     let plan = complete_pure_plan(builder, node);
-    validate_plan_with_limits(
-        &plan,
-        PlanLimits {
-            expression_semantic_depth: 2,
-            ..PlanLimits::FROZEN
-        },
-    )
-    .unwrap();
+    validate_plan_with_limits(&plan, PlanLimits::FROZEN).unwrap();
     let unit = plan.fragments()[&FragmentId::new(0)].nodes()[&node]
         .expressions
         .as_ref()
         .unwrap();
-    assert_eq!(unit.control_flow().physical_use_depth(), 3);
+    assert_eq!(unit.control_flow().physical_use_depth(), USE_DEPTH);
 }
 #[test]
 fn fragment_definition_limit_is_the_sum_of_its_node_units() {

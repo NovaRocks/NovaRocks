@@ -1453,9 +1453,6 @@ fn decode_fragment_package_factory_core<
                 work.flush()?;
                 let (unit, construction_facts) = super::unit_creation::construct(
                     parts,
-                    novarocks_expression_contract::UnitLimits {
-                        expression_semantic_depth: plan_limits.expression_semantic_depth,
-                    },
                     invoice,
                     creation.as_deref_mut(),
                     factory,

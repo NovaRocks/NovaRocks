@@ -153,11 +153,6 @@ impl From<novarocks_expression_contract::UnitError> for ClaimError {
         }
     }
 }
-fn unit_limits() -> novarocks_expression_contract::UnitLimits {
-    novarocks_expression_contract::UnitLimits {
-        expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
-    }
-}
 fn projection_limits() -> NodeProjectionLimits {
     NodeProjectionLimits {
         max_input_nodes: usize::MAX,
@@ -208,18 +203,15 @@ impl Fixture {
             .collect();
         let control = TestControl::default();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-        let result = novarocks_expression_contract::BoundExprSet::try_from_parts_in(
-            parts,
-            unit_limits(),
-            &mut work,
-        )?;
+        let result =
+            novarocks_expression_contract::BoundExprSet::try_from_parts_in(parts, &mut work)?;
         work.finish().unwrap();
         Ok(result)
     }
 }
 fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
     use novarocks_expression_contract::{BoundExprSetBuilder, DefinitionControl, RootScope};
-    let mut builder = BoundExprSetBuilder::new(unit_limits());
+    let mut builder = BoundExprSetBuilder::new();
     let definition = builder
         .add(
             None,
@@ -345,12 +337,8 @@ fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
         })
         .collect();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let unit = novarocks_expression_contract::BoundExprSet::try_from_parts_in(
-        parts,
-        unit_limits(),
-        &mut work,
-    )
-    .unwrap();
+    let unit =
+        novarocks_expression_contract::BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     let calls = unit.claims().values().cloned().collect();
     Fixture { unit, calls }
@@ -392,13 +380,7 @@ fn decode_checked(
         )
         .map_err(crate::host_projection_v2::ProjectionFailure::without_host)?;
         parts.claims = claims;
-        Ok(
-            novarocks_expression_contract::BoundExprSet::try_from_parts_in(
-                parts,
-                unit_limits(),
-                &mut work,
-            )?,
-        )
+        Ok(novarocks_expression_contract::BoundExprSet::try_from_parts_in(parts, &mut work)?)
     })();
     if matches!(&result, Err(ClaimError::Codec(E::Control(_)))) {
         return result;

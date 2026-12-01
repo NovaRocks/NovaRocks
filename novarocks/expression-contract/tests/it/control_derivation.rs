@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 #[test]
 fn try_body_has_its_own_region_and_value_demand() {
     let ty = boolean(true);
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let leaf = builder
         .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -85,7 +85,7 @@ fn try_body_has_its_own_region_and_value_demand() {
 #[test]
 fn shared_if_retains_independent_value_truth_uses_and_hand_checked_guards() {
     let ty = boolean(true);
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let leaf = builder
         .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -163,7 +163,7 @@ fn shared_if_retains_independent_value_truth_uses_and_hand_checked_guards() {
 #[test]
 fn type_only_retains_hidden_function_request_without_inventing_its_control_or_use() {
     let ty = boolean(true);
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let inner = function("fixture/unit/hidden", vec![], ty.clone());
     let inner_request = request(&inner);
     let inner_id = b
@@ -330,7 +330,7 @@ fn neutral_parts_preserve_sparse_non_dfs_use_ids_and_root_specific_port_bindings
         BTreeMap::new(),
         BTreeMap::new(),
     );
-    let unit = BoundExprSet::try_from_parts_in(parts, limits(), &mut work).unwrap();
+    let unit = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     assert_eq!(
         unit.root_use_ids(),
@@ -339,7 +339,7 @@ fn neutral_parts_preserve_sparse_non_dfs_use_ids_and_root_specific_port_bindings
     assert_eq!(unit.roots()[0].scope, RootScope::Port(1));
 }
 fn repeated_roots() -> BoundExprSetBuilder {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let id = b
         .add(None, boolean(false), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -379,7 +379,7 @@ fn actual_320_shared_roots_observe_real_quantums_and_each_control_cause_keeps_it
     }
 }
 fn dag(levels: usize) -> BoundExprSetBuilder {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let mut id = b
         .add(None, boolean(false), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -420,7 +420,7 @@ fn expanded_dag_charges_each_use_and_edge_against_the_original_reference_bound()
 #[test]
 fn deep_unary_uses_keep_the_original_definitions_and_return_on_a_small_stack() {
     let run = |control: &Control| {
-        let mut builder = BoundExprSetBuilder::new(limits());
+        let mut builder = BoundExprSetBuilder::new();
         let input = ValueId::new(9);
         let mut root = builder
             .add(None, boolean(true), ExprKind::input(input))
@@ -490,7 +490,7 @@ fn deep_unary_uses_keep_the_original_definitions_and_return_on_a_small_stack() {
 
 #[test]
 fn authenticated_expansions_keep_source_and_physical_occurrences_beyond_old_depths() {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let bool_type = boolean(false);
     let input = ValueId::new(9);
     let leaf = builder
@@ -583,7 +583,7 @@ fn authenticated_expansions_keep_source_and_physical_occurrences_beyond_old_dept
     assert_eq!(source_depth, 1 + groups);
     let control = Control::good();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
-    let received = BoundExprSet::try_from_parts_in(unit.into_parts(), limits(), &mut work).unwrap();
+    let received = BoundExprSet::try_from_parts_in(unit.into_parts(), &mut work).unwrap();
     work.finish().unwrap();
     assert_eq!(received.control_flow().physical_use_depth(), 387);
 }
@@ -604,7 +604,7 @@ fn assert_guard(
 }
 #[test]
 fn intrinsic_boolean_and_both_case_shapes_keep_ordered_hand_checked_guards() {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let ty = boolean(false);
     let a = b
         .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
@@ -732,7 +732,7 @@ fn intrinsic_boolean_and_both_case_shapes_keep_ordered_hand_checked_guards() {
 #[test]
 fn coalesce_keeps_its_guard_and_nested_eager_calls_keep_the_guarded_region() {
     let ty = integer(true);
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let leaf = b
         .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -847,7 +847,7 @@ fn coalesce_keeps_its_guard_and_nested_eager_calls_keep_the_guarded_region() {
 #[test]
 fn no_arguments_keeps_static_children_but_does_not_invent_runtime_uses() {
     let ty = integer(false);
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let leaf = b
         .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -895,7 +895,7 @@ fn no_arguments_keeps_static_children_but_does_not_invent_runtime_uses() {
 }
 #[test]
 fn neutral_parts_cannot_bind_an_independent_root_inside_another_roots_guard() {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let leaf = b
         .add(None, boolean(true), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -958,13 +958,13 @@ fn neutral_parts_cannot_bind_an_independent_root_inside_another_roots_guard() {
     )
     .unwrap();
     assert!(
-        matches!(BoundExprSet::try_from_parts_in(parts,limits(),&mut work),Err(UnitError::Invalid {root:Some(ordinal),message,..}) if ordinal.get()==1 && message.contains("guarded"))
+        matches!(BoundExprSet::try_from_parts_in(parts, &mut work),Err(UnitError::Invalid {root:Some(ordinal),message,..}) if ordinal.get()==1 && message.contains("guarded"))
     );
 }
 #[test]
 fn neutral_parts_cannot_relabel_the_exact_temporal_source_shape() {
     let ty = integer(false);
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let leaf = b
         .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -1042,6 +1042,6 @@ fn neutral_parts_cannot_relabel_the_exact_temporal_source_shape() {
     )
     .unwrap();
     assert!(
-        matches!(BoundExprSet::try_from_parts_in(parts,limits(),&mut work),Err(UnitError::Invalid {definition:Some(actual),message,..}) if actual==root && message.contains("temporal invocation shape"))
+        matches!(BoundExprSet::try_from_parts_in(parts, &mut work),Err(UnitError::Invalid {definition:Some(actual),message,..}) if actual==root && message.contains("temporal invocation shape"))
     );
 }

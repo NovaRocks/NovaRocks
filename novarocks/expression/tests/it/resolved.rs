@@ -1223,7 +1223,7 @@ fn original_expected_constraint_stays_some_and_is_not_inferred_from_selected_res
     );
     let c = Control::good();
     let mut w = CompileCheckpoints::try_new(&c, CompilePhase::Validate).unwrap();
-    let missing = BoundExprSet::try_from_parts_in(parts, limits(), &mut w).unwrap();
+    let missing = BoundExprSet::try_from_parts_in(parts, &mut w).unwrap();
     w.finish().unwrap();
     assert_eq!(missing.definitions(), unit.definitions());
     assert!(

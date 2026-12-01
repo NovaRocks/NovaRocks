@@ -856,9 +856,6 @@ fn uses(fixture: &Fixture, claim: FlowClaim) -> Result<BoundExprSet, FlowError> 
             unit.claims().clone(),
             unit.requests().clone(),
         ),
-        UnitLimits {
-            expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
-        },
         &mut work,
     )
     .map_err(FlowError::Unit)

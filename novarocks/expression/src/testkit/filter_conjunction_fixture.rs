@@ -31,7 +31,7 @@ use arrow::{
 };
 use novarocks_constant_contract::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression_contract::{
-    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_functions::{
     FunctionArgument, KernelEvaluationControl, KernelFailure, PureEngineFunctionCatalog,
@@ -243,9 +243,7 @@ fn rand_lt_half(
 
 pub fn fixture(shape: FilterShape) -> Fixture {
     let catalog = installed_builtin_owner_catalogue();
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let mut constants = ConstantPools::empty();
     let mut authors = BTreeMap::new();
 

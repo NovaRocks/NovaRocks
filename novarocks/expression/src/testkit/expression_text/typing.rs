@@ -1367,7 +1367,7 @@ mod tests {
                 CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
             let mut text = TextTyping::new(&[], &context, &mut work).unwrap();
             let node = text.lower(&ast, &mut work, 1).unwrap();
-            let mut draft = BoundExprSetBuilder::new(super::super::unit_limits());
+            let mut draft = BoundExprSetBuilder::new();
             let mut constants = ConstantPools::empty();
             let root = node
                 .emit(&mut draft, &mut constants, &context, &mut work)

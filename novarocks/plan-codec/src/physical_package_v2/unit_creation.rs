@@ -25,7 +25,7 @@ use crate::{
 };
 use novarocks_expression_contract::{
     BoundExprSet, UnitConstructionFailure, UnitConstructionRequest, UnitConstructionStorage,
-    UnitLimits, UnitParts,
+    UnitParts,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, ValueSchemaCreation, ValueSchemaCreationFactory, ValueSchemaCreationScope,
@@ -65,7 +65,6 @@ fn failure<H>(error: UnitConstructionFailure<ReceivingFailure<H>>) -> ReceivingF
 
 pub(super) fn construct<H, F: ValueSchemaCreationFactory<H>>(
     parts: UnitParts,
-    unit_limits: UnitLimits,
     source: usize,
     creation: Option<&mut ValueSchemaCreation<'_, H>>,
     factory: Option<&F>,
@@ -111,7 +110,6 @@ pub(super) fn construct<H, F: ValueSchemaCreationFactory<H>>(
             })?;
         BoundExprSet::try_from_parts_with_creator_observed_in(
             parts,
-            unit_limits,
             &mut BorrowedScope(&mut temporary),
             &mut BorrowedScope(&mut diagnostic),
             &mut observe,
@@ -121,15 +119,13 @@ pub(super) fn construct<H, F: ValueSchemaCreationFactory<H>>(
     } else if let Some(creation) = creation {
         BoundExprSet::try_from_parts_with_single_creator_observed_in(
             parts,
-            unit_limits,
             &mut BorrowedScope(creation),
             &mut observe,
             work,
         )
         .map_err(failure)?
     } else {
-        BoundExprSet::try_from_parts_observed_in(parts, unit_limits, &mut observe, work)
-            .map_err(failure)?
+        BoundExprSet::try_from_parts_observed_in(parts, &mut observe, work).map_err(failure)?
     };
     let facts = model.numerical_input_derived_facts(source, 0)?;
     Ok((unit, facts))

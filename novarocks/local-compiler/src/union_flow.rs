@@ -17,9 +17,7 @@
 
 //! Compiler-authored reads use the same checked unit and pure compiler as node roots.
 use crate::{FragmentCompileError, FragmentCreationError, expressions::LoweredExpressions};
-use novarocks_expression_contract::{
-    BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
-};
+use novarocks_expression_contract::{BoundExprSetBuilder, ExprKind, ExprPort, RootScope, ValueId};
 use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
 use novarocks_local_program::{ProgramRootRef, ProgramUnitId, StaticLayout};
 use novarocks_type_contract::{
@@ -77,9 +75,7 @@ pub(crate) fn compile_reads<H, F: ValueSchemaCreationFactory<H>>(
         crate::creation::borrow_scope(&mut temporary),
         work,
     )?;
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let mut roots = Vec::new();
     crate::creation::reserve_vec(
         &mut roots,

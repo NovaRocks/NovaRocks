@@ -60,11 +60,7 @@ fn input(
     let ids = (0..count)
         .map(|i| if i + 1 == count { u32::MAX } else { i as u32 })
         .collect::<Vec<_>>();
-    let mut unit = novarocks_expression_contract::BoundExprSetBuilder::new(
-        novarocks_expression_contract::UnitLimits {
-            expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
-        },
-    );
+    let mut unit = novarocks_expression_contract::BoundExprSetBuilder::new();
     let mut roots = Vec::new();
     for id in &ids {
         let definition = unit

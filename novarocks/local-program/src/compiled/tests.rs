@@ -1089,11 +1089,9 @@ fn final_owner_rechecks_actual_unit_input_scope_against_its_real_project_input()
         EvaluationEnvironment, ScopeLayout, ScopeLayouts, compile_expr_set_pure,
     };
     use novarocks_expression_contract::{
-        BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
+        BoundExprSetBuilder, ExprKind, ExprPort, RootScope, ValueId,
     };
-    use novarocks_type_contract::{
-        EvaluationDemand, MAX_CONTROL_DEPTH, SemanticParameters, ValueTypeStorageLifetime,
-    };
+    use novarocks_type_contract::{EvaluationDemand, SemanticParameters, ValueTypeStorageLifetime};
     let source = checked(false, true, false);
     let narrow = source.graph.nodes()[0].output_layout().clone();
     let ty = FunctionValueType::new(DataType::Int64, false);
@@ -1202,9 +1200,7 @@ fn final_owner_rechecks_actual_unit_input_scope_against_its_real_project_input()
     let pool = ConstantPoolId::new(0);
     let mut constants = ConstantPools::empty();
     constants.insert(pool, value.pool().clone()).unwrap();
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let definition = draft
         .add(
             None,

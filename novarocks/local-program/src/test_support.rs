@@ -124,9 +124,7 @@ pub(crate) fn read_unit(
     use novarocks_expression_contract::*;
     use novarocks_type_contract::*;
     let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::LowerProgram).unwrap();
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let mut definitions = std::collections::BTreeMap::new();
     for (definition, demand) in roots {
         let id = *definitions.entry(*definition).or_insert_with(|| {
@@ -191,9 +189,7 @@ pub(crate) fn constant_unit(
     use novarocks_expression_contract::*;
     use novarocks_type_contract::*;
     let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::LowerProgram).unwrap();
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let mut pools = ConstantPools::empty();
     let mut definitions = Vec::new();
     for (index, value) in values.iter().enumerate() {
@@ -419,9 +415,7 @@ pub(crate) fn large_static_unit(count: usize) -> Arc<novarocks_expression::Compi
     let FunctionResultType::Scalar(result) = &selected.result_type else {
         panic!("scalar")
     };
-    let mut b = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    });
+    let mut b = BoundExprSetBuilder::new();
     let deciding = crate::test_support::boolean(true);
     pools
         .insert(ConstantPoolId::new(13), deciding.pool().clone())

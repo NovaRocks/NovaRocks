@@ -96,12 +96,7 @@ impl StandaloneDraft {
     ) -> Self {
         Self {
             brand: StandaloneSourceBrand::new(),
-            draft: novarocks_expression_contract::BoundExprSetBuilder::new(
-                novarocks_expression_contract::UnitLimits {
-                    expression_semantic_depth: novarocks_physical_plan::PlanLimits::FROZEN
-                        .expression_semantic_depth,
-                },
-            ),
+            draft: novarocks_expression_contract::BoundExprSetBuilder::new(),
             events: Vec::new(),
             value_types: BTreeMap::new(),
             constants: constant_emission::SqlConstantEmission::new(),

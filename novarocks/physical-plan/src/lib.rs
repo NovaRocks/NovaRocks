@@ -191,7 +191,7 @@ mod tests;
 // ExprId/ValueId remain re-exported by the plan's identity vocabulary.
 use novarocks_expression_contract::{
     BoundExprSet, BoundExprSetBuilder, BoundFunction, ExprKind, ExprNode, ExprPort, ExprRoot,
-    MissingLegacyBindingMetadata, PhysicalCallRequest, RootOrdinal, RootScope, UnitLimits,
+    MissingLegacyBindingMetadata, PhysicalCallRequest, RootOrdinal, RootScope,
 };
 
 // Internal fixtures name the same neutral expression vocabulary directly.

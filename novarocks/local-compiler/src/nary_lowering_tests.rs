@@ -348,9 +348,6 @@ fn uses(fixture: &Fixture, style: Flow) -> Result<BoundExprSet, UnitError> {
             unit.claims().clone(),
             unit.requests().clone(),
         ),
-        UnitLimits {
-            expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
-        },
         &mut work,
     )
 }
@@ -657,9 +654,6 @@ fn a_frozen_function_call_cannot_be_attached_to_a_physical_nary_intrinsic() {
             claims,
             unit.requests().clone(),
         ),
-        UnitLimits {
-            expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
-        },
         &mut work,
     )
     .unwrap_err();

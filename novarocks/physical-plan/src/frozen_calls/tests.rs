@@ -219,11 +219,8 @@ impl Fixture {
         edit(&mut parts);
         let control = Control::default();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate)?;
-        let result = novarocks_expression_contract::BoundExprSet::try_from_parts_in(
-            parts,
-            unit_limits(),
-            &mut work,
-        );
+        let result =
+            novarocks_expression_contract::BoundExprSet::try_from_parts_in(parts, &mut work);
         if matches!(
             result,
             Err(novarocks_expression_contract::UnitError::Control(_))
@@ -250,11 +247,6 @@ impl Fixture {
         self.fragment
             .clone()
             .with_calls_observed(calls, &Control::default())
-    }
-}
-fn unit_limits() -> novarocks_expression_contract::UnitLimits {
-    novarocks_expression_contract::UnitLimits {
-        expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
     }
 }
 // A borrowed membership view for already-authored dense local definitions.
@@ -308,12 +300,8 @@ fn make_unit(
         requests,
     );
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let unit = novarocks_expression_contract::BoundExprSet::try_from_parts_in(
-        parts,
-        unit_limits(),
-        &mut work,
-    )
-    .unwrap();
+    let unit =
+        novarocks_expression_contract::BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     unit
 }

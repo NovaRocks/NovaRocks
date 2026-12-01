@@ -186,13 +186,9 @@ fn source_function() -> BoundFunction {
 fn function_unit(
     function: BoundFunction,
 ) -> Result<novarocks_expression_contract::BoundExprSet, novarocks_expression_contract::UnitError> {
-    use novarocks_expression_contract::{
-        BoundExprSetBuilder, DefinitionControl, RootScope, UnitLimits,
-    };
+    use novarocks_expression_contract::{BoundExprSetBuilder, DefinitionControl, RootScope};
     use novarocks_type_contract::*;
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let call = draft.add(
         None,
         ValueType::new(DataType::Int64, false),

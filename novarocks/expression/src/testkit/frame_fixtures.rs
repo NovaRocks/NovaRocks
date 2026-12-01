@@ -23,7 +23,7 @@ use crate::{CompiledExprSet, EvaluationEnvironment, ScopeLayouts};
 use arrow::datatypes::{Field, Schema, SchemaRef};
 use novarocks_constant_contract::{ConstantPools, ConstantValidation};
 use novarocks_expression_contract::{
-    BoundExprSetBuilder, ExprId, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprId, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_functions::{KernelEvaluationControl, KernelFailure, PureEngineFunctionCatalog};
 use novarocks_type_contract::{
@@ -69,9 +69,7 @@ pub struct FrameFixture {
 }
 
 pub(super) fn draft() -> BoundExprSetBuilder {
-    BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    })
+    BoundExprSetBuilder::new()
 }
 
 pub(super) fn finish_frame(

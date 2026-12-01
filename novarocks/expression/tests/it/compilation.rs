@@ -88,11 +88,6 @@ fn policy_fixture() -> novarocks_constant_contract::ConstantPolicy {
         max_library_validation_bytes: 67_108_864,
     }
 }
-fn limits() -> UnitLimits {
-    UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    }
-}
 fn int(nullable: bool) -> ValueType {
     ValueType::new(DataType::Int64, nullable)
 }
@@ -100,7 +95,7 @@ fn boolean(nullable: bool) -> ValueType {
     ValueType::new(DataType::Boolean, nullable)
 }
 fn builder() -> BoundExprSetBuilder {
-    BoundExprSetBuilder::new(limits())
+    BoundExprSetBuilder::new()
 }
 fn finish(b: BoundExprSetBuilder, ports: Vec<ExprPort>) -> BoundExprSet {
     let c = Control::good();
@@ -1530,7 +1525,7 @@ fn neutral_parts_preserve_sparse_non_dfs_use_ids_and_root_specific_port_bindings
         BTreeMap::new(),
         BTreeMap::new(),
     );
-    let unit = BoundExprSet::try_from_parts_in(parts, limits(), &mut work).unwrap();
+    let unit = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     assert_eq!(
         unit.root_use_ids(),
@@ -3321,7 +3316,6 @@ fn sparse_non_dfs_nested_shared_calls_keep_actual_edges_claims_and_compile_prefi
             claims,
             sealed.requests().clone(),
         ),
-        limits(),
         &mut work,
     )
     .unwrap();
@@ -3357,7 +3351,6 @@ fn sparse_non_dfs_nested_shared_calls_keep_actual_edges_claims_and_compile_prefi
                 unit.claims().clone(),
                 unit.requests().clone(),
             ),
-            limits(),
             &mut work,
         );
         if matches!(&out, Err(UnitError::Control(_))) {

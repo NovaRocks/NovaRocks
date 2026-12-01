@@ -62,11 +62,6 @@ impl PureCompileControl for Control {
         Ok(())
     }
 }
-pub fn limits() -> UnitLimits {
-    UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    }
-}
 pub fn boolean(nullable: bool) -> ValueType {
     ValueType::new(DataType::Boolean, nullable)
 }

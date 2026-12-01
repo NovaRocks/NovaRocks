@@ -186,11 +186,9 @@ pub(in crate::physical_package_v2) fn checked_fixture_unit(
     shape: ControlShape,
 ) -> Arc<novarocks_expression_contract::BoundExprSet> {
     use novarocks_expression_contract::{
-        BoundExprSetBuilder, DefinitionControl, ExpressionCallClaim, RootScope, UnitLimits,
+        BoundExprSetBuilder, DefinitionControl, ExpressionCallClaim, RootScope,
     };
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     for _ in &definitions {
         builder.reserve().unwrap();
     }

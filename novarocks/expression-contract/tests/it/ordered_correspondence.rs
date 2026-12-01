@@ -48,12 +48,12 @@ fn rewrite_flow(parts: &mut UnitParts, edit: impl FnOnce(&mut Vec<ExpressionInvo
 fn invalid(parts: UnitParts, message: &str) {
     let c = Control::good();
     let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Decode).unwrap();
-    let error = BoundExprSet::try_from_parts_in(parts, limits(), &mut work).unwrap_err();
+    let error = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap_err();
     assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
     assert!(error.to_string().contains(message), "{error}");
 }
 fn ordered_pair(repeated: bool) -> BoundExprSet {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let left = b
         .add(None, integer(true), ExprKind::input(ValueId::new(0)))
         .unwrap();
@@ -122,7 +122,7 @@ fn ordered_pair(repeated: bool) -> BoundExprSet {
 #[test]
 fn checked_constant_cannot_invent_a_child_from_an_existing_definition() {
     let (_pools, reference) = i64_source(1);
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let constant = b
         .add(None, integer(false), ExprKind::Constant(reference))
         .unwrap();
@@ -192,7 +192,7 @@ fn repeated_definition_keeps_two_uses_and_shared_use_is_refused_by_flow_owner() 
     );
 }
 fn case_unit() -> BoundExprSet {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let ids = (0..5)
         .map(|id| {
             b.add(None, boolean(true), ExprKind::input(ValueId::new(id)))
@@ -289,7 +289,7 @@ fn case_metadata_and_ordered_when_then_occurrences_match_the_real_definition() {
 }
 #[test]
 fn structure_recheck_accounts_for_every_root_and_keeps_each_refused_prefix() {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let leaf = b
         .add(None, boolean(true), ExprKind::input(ValueId::new(0)))
         .unwrap();
@@ -327,7 +327,7 @@ fn structure_recheck_accounts_for_every_root_and_keeps_each_refused_prefix() {
     .unwrap();
     let run = |control: &Control| -> Result<(), UnitError> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Decode)?;
-        let result = unit.validate_structure_in(limits(), &mut work);
+        let result = unit.validate_structure_in(&mut work);
         if matches!(result, Err(UnitError::Control(_))) {
             return result;
         }
@@ -366,7 +366,7 @@ fn structure_recheck_accounts_for_every_root_and_keeps_each_refused_prefix() {
 }
 
 fn higher_unit(body_ordinal: u32) -> Result<BoundExprSet, UnitError> {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let lambda = b.reserve()?;
     let body = b.add(
         Some(lambda),
@@ -488,7 +488,7 @@ fn relational_window_binding_cannot_enter_a_scalar_expression_unit() {
     // This malformed construction input proves the neutral kind gate only.
     // It is neither a Window expression nor an installed relation capability.
     let build = || {
-        let mut b = BoundExprSetBuilder::new(limits());
+        let mut b = BoundExprSetBuilder::new();
         let mut binding = function("fixture/unit/non-scalar", vec![], integer(false));
         binding.kind = FunctionKind::Window;
         let definition = b

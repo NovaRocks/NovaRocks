@@ -187,7 +187,7 @@ fn checked_scalar_unit() -> (
 ) {
     use novarocks_expression_contract::{
         BoundExprSet, BoundExprSetBuilder, DefinitionControl, ExpressionCallClaim,
-        PhysicalCallRequest, RootScope, UnitLimits,
+        PhysicalCallRequest, RootScope,
     };
     use novarocks_type_contract::{
         ArgumentControl, CallEffects, CallProofScope, ControlShape, EvaluationDemand,
@@ -210,9 +210,7 @@ fn checked_scalar_unit() -> (
     };
     let mut pools = ConstantPools::empty();
     pools.insert(reference.pool, value.pool().clone()).unwrap();
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let lambda = builder.reserve().unwrap();
     let body = builder
         .add(
@@ -376,14 +374,7 @@ fn checked_scalar_unit() -> (
         novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<BoundExprSet>())
             .unwrap()
             .size();
-    let unit = BoundExprSet::try_from_parts_in(
-        parts,
-        UnitLimits {
-            expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
-        },
-        &mut work,
-    )
-    .unwrap();
+    let unit = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     (std::sync::Arc::new(unit), pools, source)
 }

@@ -25,7 +25,7 @@ use crate::{
 };
 use arrow::datatypes::DataType;
 use novarocks_constant_contract::{ConstantPools, ConstantValue};
-use novarocks_expression_contract::{BoundExprSetBuilder, RootScope, UnitLimits};
+use novarocks_expression_contract::{BoundExprSetBuilder, RootScope};
 use novarocks_functions::FunctionArgument;
 use novarocks_type_contract::{DecimalOverflowPolicy, EvaluationDemand, FunctionValueType};
 
@@ -46,9 +46,7 @@ fn missing_or_foreign_guarded_child_summary_is_refused() {
     )
     .unwrap();
     let reference = register_constant(&mut constants, &value);
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 64,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let leaf = draft
         .add(None, ty.clone(), ExprKind::Constant(reference))
         .unwrap();

@@ -20,7 +20,7 @@ use arrow_array::{Array, ArrayRef, Int64Array, StructArray};
 use arrow_schema::{DataType, Field};
 use novarocks_expression::{EvaluationEnvironment, ScopeLayouts, StaticExprKind};
 use novarocks_expression_contract::{
-    BoundExprSetBuilder, ExprId, ExprKind, RootOrdinal, RootScope, UnitLimits,
+    BoundExprSetBuilder, ExprId, ExprKind, RootOrdinal, RootScope,
 };
 use novarocks_functions::{ConstantPool, EngineFunctionCatalogBuilder, InstalledPureKernel};
 use novarocks_functions::{
@@ -30,7 +30,7 @@ use novarocks_local_program::ProgramRootRef;
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, Fragment, FragmentBuilder, FragmentCuts,
     FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
-    PipelineDopDomain, PlanLimits, PlanVersionId, RequiredContracts, ResultField, ResultPort,
+    PipelineDopDomain, PlanVersionId, RequiredContracts, ResultField, ResultPort,
     StagePlacementPolicy, ValidationErrors, ValueOrigin,
 };
 use novarocks_type_contract::{
@@ -299,9 +299,7 @@ fn replace_constant(
 ) {
     let original = lowered.units[reference.unit.index()].as_ref().unwrap();
     let mut pools = ConstantPools::empty();
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     for (ordinal, root) in original.roots().iter().enumerate() {
         let actual = if ordinal == reference.root.get() as usize {
             value.clone()

@@ -555,9 +555,6 @@ fn uses(fixture: &Fixture, claim: Flow) -> Result<BoundExprSet, UnitError> {
             unit.claims().clone(),
             unit.requests().clone(),
         ),
-        UnitLimits {
-            expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
-        },
         &mut work,
     )
 }

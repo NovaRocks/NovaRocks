@@ -198,11 +198,9 @@ pub(crate) fn unit_from_sources(
     values: &[p::ValueDef],
     control: &dyn PureCompileControl,
 ) -> novarocks_expression_contract::BoundExprSet {
-    use novarocks_expression_contract::{BoundExprSetBuilder, ExprPort, RootScope, UnitLimits};
+    use novarocks_expression_contract::{BoundExprSetBuilder, ExprPort, RootScope};
     use novarocks_type_contract::{CompileCheckpoints, EvaluationDemand};
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     for node in nodes {
         let demand = if *node.ty.data_type() == DataType::Boolean {
             EvaluationDemand::TruthOnly

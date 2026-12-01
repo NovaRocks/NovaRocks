@@ -25,9 +25,7 @@ use novarocks_expression::{
     CallAuthorInputs, EvaluationEnvironment, author_call_controls, author_unit_calls,
     testkit::{ClaimAuthor, HarnessControl, add_call, register_call_requests},
 };
-use novarocks_expression_contract::{
-    BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
-};
+use novarocks_expression_contract::{BoundExprSetBuilder, ExprKind, ExprPort, RootScope, ValueId};
 use novarocks_functions::FunctionArgument;
 use novarocks_type_contract::{
     CompileCheckpoints, CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
@@ -58,9 +56,7 @@ fn upper_call_is_eager_and_carries_no_source_fact() {
     let functions = novarocks_functions::testkit::installed_builtin_owner_catalogue();
     let parameters = SemanticParameters::try_new([]).unwrap();
     let mut constants = ConstantPools::empty();
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 64,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let input = ValueId::new(1);
     let ty = utf8();
     let argument = draft.add(None, ty.clone(), ExprKind::input(input)).unwrap();
@@ -122,9 +118,7 @@ fn missing_overflow_policy_is_an_invariant() {
     let functions = novarocks_functions::testkit::installed_builtin_owner_catalogue();
     let parameters = SemanticParameters::try_new([]).unwrap();
     let mut constants = ConstantPools::empty();
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 64,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let ty = utf8();
     let argument = draft
         .add(None, ty.clone(), ExprKind::input(ValueId::new(1)))
@@ -188,9 +182,7 @@ struct AuthorFixture {
 impl AuthorFixture {
     fn new() -> Self {
         Self {
-            draft: BoundExprSetBuilder::new(UnitLimits {
-                expression_semantic_depth: 64,
-            }),
+            draft: BoundExprSetBuilder::new(),
             constants: ConstantPools::empty(),
             functions: novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
             authors: BTreeMap::new(),
@@ -280,12 +272,7 @@ impl AuthorFixture {
         for (definition, shape) in author_call_controls(&self.draft, &inputs, &mut work).unwrap() {
             self.draft.definition_control(definition, shape).unwrap();
         }
-        let draft = std::mem::replace(
-            &mut self.draft,
-            BoundExprSetBuilder::new(UnitLimits {
-                expression_semantic_depth: 64,
-            }),
-        );
+        let draft = std::mem::replace(&mut self.draft, BoundExprSetBuilder::new());
         let sealed = draft.seal(ports, &mut work).unwrap();
         work.finish().unwrap();
         sealed

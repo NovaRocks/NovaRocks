@@ -29,7 +29,7 @@ use novarocks_expression::{
     ScopeLayouts, compile_expr_set_pure,
 };
 use novarocks_expression_contract::{
-    BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
@@ -371,9 +371,7 @@ fn compile_membership_columns(
             .collect::<Vec<_>>(),
     ));
     let scope = fixture_scope(&port, schema);
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 8,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let columns = values
         .iter()
         .map(|&value| {

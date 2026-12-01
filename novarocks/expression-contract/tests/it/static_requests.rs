@@ -17,7 +17,7 @@
 
 // Proposed tests/it/static_requests.rs; add `mod static_requests;` in main.rs.
 // Full scalar properties move from physical-plan's retired fragment arena.
-use super::support::{Control as SetupControl, claim, function, limits};
+use super::support::{Control as SetupControl, claim, function};
 use arrow_array::{Array, Int64Array};
 use arrow_schema::{DataType, Field};
 use novarocks_constant_contract::{
@@ -139,7 +139,7 @@ fn original_request(types: &[FunctionArgumentType]) -> PhysicalCallRequest {
 // TypeOnly parent retains every Lambda definition but has no invented runtime
 // child use/control/claim. Real NULL backing stays with the caller through seal.
 fn scalar_unit(types: Vec<FunctionArgumentType>) -> (BoundExprSet, ConstantPools) {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let mut arguments = Vec::new();
     let mut ports = Vec::new();
     let mut pools = ConstantPools::empty();
@@ -261,7 +261,7 @@ fn parts_with_request(
 }
 fn validate_parts(parts: UnitParts, control: &ScopeControl) -> Result<BoundExprSet, UnitError> {
     let mut work = CompileCheckpoints::try_new(control, control.phase)?;
-    let result = BoundExprSet::try_from_parts_in(parts, limits(), &mut work);
+    let result = BoundExprSet::try_from_parts_in(parts, &mut work);
     if matches!(&result, Err(UnitError::Control(_))) {
         return result;
     }
@@ -300,7 +300,7 @@ fn prefixes(
 }
 
 fn type_only_source() -> BoundExprSet {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let child_function = function("fixture/static-request/hidden", vec![], integer(false));
     let child = builder
         .add(

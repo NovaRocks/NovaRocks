@@ -21,7 +21,7 @@ use novarocks_expression_contract::*;
 use novarocks_failure_contract::{FailureClass, FailureProjection};
 use novarocks_type_contract::*;
 fn roots(count: usize) -> BoundExprSetBuilder {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let definition = builder
         .add(None, boolean(false), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -67,7 +67,7 @@ fn root_only_occurrences_keep_original_shared_near_exact_and_over_bound() {
     assert_eq!(error.failure_fact().class(), FailureClass::Resource);
 }
 fn repeated() -> BoundExprSet {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let leaf = builder
         .add(None, boolean(false), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -90,7 +90,7 @@ fn repeated() -> BoundExprSet {
 fn reject(parts: UnitParts, message: &str) {
     let control = Control::good();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
-    let error = BoundExprSet::try_from_parts_in(parts, limits(), &mut work).unwrap_err();
+    let error = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap_err();
     assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
     assert!(error.to_string().contains(message), "{error}");
     work.finish().unwrap();

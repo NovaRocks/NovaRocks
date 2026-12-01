@@ -20,7 +20,7 @@
 use crate::{
     BoundExprSet, ControlExpansion, ControlExpansions, DefinitionControl, ExprId, ExprKind,
     ExprNode, ExprPort, ExprRoot, ExpressionCallClaim, PhysicalCallRequest, RootOrdinal, RootScope,
-    UnitError, UnitLimits, UnitParts,
+    UnitError, UnitParts,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, EvaluationDemand, ExpressionUseId,
@@ -66,8 +66,13 @@ pub struct BoundExprSetBuilder {
     requests: BTreeMap<ExprId, PhysicalCallRequest>,
     storage: ValueTypeStorageLifetime,
 }
+impl Default for BoundExprSetBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl BoundExprSetBuilder {
-    pub fn new(_limits: UnitLimits) -> Self {
+    pub fn new() -> Self {
         Self {
             definitions: Vec::new(),
             roots: Vec::new(),

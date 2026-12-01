@@ -33,8 +33,7 @@ use novarocks_expression::{
     },
 };
 use novarocks_expression_contract::{
-    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits,
-    ValueAddress, ValueId,
+    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, ValueAddress, ValueId,
 };
 use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
@@ -87,9 +86,7 @@ where
         novarocks_expression_contract::ExprId,
     ) -> ExprId,
 {
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let mut constants = ConstantPools::empty();
     let ty = FunctionValueType::new(source_type.clone(), true);
     let value = ValueId::new(0);
@@ -239,9 +236,7 @@ fn like_callback_root() -> (Arc<CompiledExprSet>, RootOrdinal) {
 // both root sites and their combined layout while exercising only the probe.
 fn join_probe_callback_root() -> (Arc<CompiledExprSet>, RootOrdinal) {
     let ty = FunctionValueType::new(DataType::Int64, true);
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let left_key = draft
         .add(None, ty.clone(), ExprKind::input(ValueId::new(0)))
         .unwrap();
@@ -785,9 +780,7 @@ fn evaluate_sparse_composite_guard(
         &[FunctionValueType],
     ) -> ExprId,
 ) -> (ArrayRef, Box<[novarocks_functions::RowDataError]>) {
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let types = inputs
         .iter()
         .map(|(_, array)| FunctionValueType::new(array.data_type().clone(), false))
@@ -883,9 +876,7 @@ fn let_body_receives_successful_null_and_original_sparse_initializer_rows() {
     use novarocks_failure_contract::kernel_reason::INVALID_CAST_ARGUMENT;
     use novarocks_functions::DataFailureReason;
 
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 16,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let source_id = ValueId::new(0);
     let source_type = FunctionValueType::new(DataType::Utf8, true);
     let initializer_type = FunctionValueType::new(DataType::Int64, true);

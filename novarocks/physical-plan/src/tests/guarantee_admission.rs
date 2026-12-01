@@ -32,7 +32,6 @@ use novarocks_type_contract::{
 use super::*;
 use novarocks_expression_contract::{
     BoundExprSet, DefinitionControl, ExpressionCallClaim, PhysicalCallRequest, RootScope,
-    UnitLimits,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -303,14 +302,7 @@ fn sparsify_unit(fragment: Fragment, node: NodeId) -> Fragment {
         &mut work,
     )
     .unwrap();
-    let unit = BoundExprSet::try_from_parts_in(
-        parts,
-        UnitLimits {
-            expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
-        },
-        &mut work,
-    )
-    .unwrap();
+    let unit = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     fragment_parts.nodes.get_mut(&node).unwrap().expressions = Some(Arc::new(unit));
     Fragment::from(fragment_parts)

@@ -109,9 +109,9 @@ fn final_program_borrows_actual_rng_kernel_and_isolates_fresh_instance_state() {
     use novarocks_expression::{EvaluationEnvironment, ScopeLayouts, compile_expr_set_pure};
     use novarocks_expression_contract::{
         BoundExprSetBuilder, BoundFunction, DefinitionControl, ExprKind, ExpressionCallClaim,
-        PhysicalCallRequest, RootOrdinal, RootScope, UnitLimits,
+        PhysicalCallRequest, RootOrdinal, RootScope,
     };
-    use novarocks_type_contract::{CompileCheckpoints, ControlShape, MAX_CONTROL_DEPTH};
+    use novarocks_type_contract::{CompileCheckpoints, ControlShape};
     let parameters = SemanticParameters::try_new([]).unwrap();
     let source_layout = StaticLayout::try_new_typed_for_compile(
         Arc::new(Schema::new(vec![Field::new(
@@ -140,9 +140,7 @@ fn final_program_borrows_actual_rng_kernel_and_isolates_fresh_instance_state() {
     };
     let mut pools = ConstantPools::empty();
     pools.insert(reference.pool, value.pool().clone()).unwrap();
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let bound_expression = builder
         .add(None, bound_type.clone(), ExprKind::Constant(reference))
         .unwrap();

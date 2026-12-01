@@ -1013,14 +1013,8 @@ fn owned_expression_unit_enters_actual_sparse_fragment_construction() {
         BTreeMap::new(),
     );
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let unit = novarocks_expression_contract::BoundExprSet::try_from_parts_in(
-        parts,
-        novarocks_expression_contract::UnitLimits {
-            expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
-        },
-        &mut work,
-    )
-    .unwrap();
+    let unit =
+        novarocks_expression_contract::BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     let node = p::NodeId::new(u32::MAX);
     let value = p::ValueId::new(u32::MAX);

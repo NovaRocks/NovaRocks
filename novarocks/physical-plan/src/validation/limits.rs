@@ -53,13 +53,6 @@ pub struct PlanLimits {
     pub fragment_values: usize,
     /// Expression-arena nodes in one fragment.
     pub fragment_expressions: usize,
-    /// Nesting depth of one expression, counted in contract terms.
-    ///
-    /// This is not protobuf nesting, and it is not the number of conditions a
-    /// query states: boolean connectives are n-ary precisely so that a wide
-    /// predicate stays shallow here.
-    pub expression_semantic_depth: usize,
-
     /// Endpoints one runtime filter may name.
     pub runtime_filter_endpoints: usize,
 }
@@ -76,8 +69,6 @@ impl PlanLimits {
 
         fragment_values: 65_536,
         fragment_expressions: 262_144,
-        expression_semantic_depth: 256,
-
         runtime_filter_endpoints: 4_096,
     };
 }

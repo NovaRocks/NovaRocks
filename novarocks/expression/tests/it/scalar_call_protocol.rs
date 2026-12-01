@@ -31,7 +31,7 @@ use novarocks_expression::{
     },
 };
 use novarocks_expression_contract::{
-    BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_functions::{
     AggregateStateAllocator, DataFailureReason, EvaluatedArgument, FunctionArgument, KernelFailure,
@@ -100,9 +100,7 @@ fn fixture(name: &str, values: Vec<ArrayRef>) -> (Arc<CompiledExprSet>, RootOrdi
             .map(|(index, ty)| ty.try_to_field(format!("input_{index}")).unwrap())
             .collect::<Vec<_>>(),
     ));
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let arguments = port
         .values
         .iter()
