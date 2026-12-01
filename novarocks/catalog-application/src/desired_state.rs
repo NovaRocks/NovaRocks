@@ -55,6 +55,7 @@ use novarocks_spi::connector::{
     MAX_CATALOG_NON_SECRET_PROPERTIES, canonical_catalog_credential_binding_bytes,
     canonicalize_catalog_credential_bindings,
 };
+use novarocks_types::FrontendProcessId;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -98,6 +99,8 @@ pub enum CatalogDesiredStateSourceMode {
     /// StateStore attachment records are the desired-state authority, and SQL
     /// `CREATE`/`DROP CATALOG` write them.
     DynamicStateStore,
+    /// Development SQL writes a process-local source bound to this FE identity.
+    DevMemory,
     /// Pre-deployment configuration files are the authority.
     StaticFile,
     /// An external controller delivers desired state.  Port position only; the
@@ -110,6 +113,7 @@ impl CatalogDesiredStateSourceMode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::DynamicStateStore => "dynamic-state-store",
+            Self::DevMemory => "dev-memory",
             Self::StaticFile => "static-file",
             Self::ManagedController => "managed-controller",
         }
@@ -125,7 +129,7 @@ impl CatalogDesiredStateSourceMode {
     /// worse than a refusal.
     pub const fn sql_mutation_admission(self) -> CatalogSqlMutationAdmission {
         match self {
-            Self::DynamicStateStore => CatalogSqlMutationAdmission::Accepted,
+            Self::DynamicStateStore | Self::DevMemory => CatalogSqlMutationAdmission::Accepted,
             Self::StaticFile | Self::ManagedController => CatalogSqlMutationAdmission::Rejected,
         }
     }
@@ -140,7 +144,11 @@ impl CatalogDesiredStateSourceMode {
     /// implementation.
     pub fn require_implemented(self) -> Result<(), CatalogApplicationError> {
         match self {
-            Self::DynamicStateStore | Self::StaticFile => Ok(()),
+            Self::DevMemory if !cfg!(novarocks_dev_controls) => Err(unsupported_mode(
+                self,
+                "serve development catalog desired state",
+            )),
+            Self::DynamicStateStore | Self::DevMemory | Self::StaticFile => Ok(()),
             Self::ManagedController => Err(unsupported_mode(self, "serve catalog desired state")),
         }
     }
@@ -312,11 +320,16 @@ impl CatalogSourceEntryIdentity {
 pub struct CatalogDesiredStateEntry {
     identity: CatalogSourceEntryIdentity,
     config: CatalogLogicalConfig,
+    development_version: Option<CatalogVersion>,
 }
 
 impl CatalogDesiredStateEntry {
     pub const fn new(identity: CatalogSourceEntryIdentity, config: CatalogLogicalConfig) -> Self {
-        Self { identity, config }
+        Self {
+            identity,
+            config,
+            development_version: None,
+        }
     }
 
     /// Project an already prepared role-local definition into public desired state.
@@ -335,10 +348,20 @@ impl CatalogDesiredStateEntry {
             STATIC_DEPLOYMENT_PUBLIC_FORMAT_VERSION,
         )?;
         config.deployment_version = Some(handle.version());
-        Ok(Self {
-            identity: CatalogSourceEntryIdentity::new(Uuid::now_v7()),
+        Ok(Self::new(
+            CatalogSourceEntryIdentity::new(Uuid::now_v7()),
             config,
-        })
+        ))
+    }
+
+    fn prepared_version(&self) -> Option<(CatalogDesiredStateSourceMode, CatalogVersion)> {
+        self.development_version
+            .map(|version| (CatalogDesiredStateSourceMode::DevMemory, version))
+            .or_else(|| {
+                self.config
+                    .deployment_version
+                    .map(|version| (CatalogDesiredStateSourceMode::StaticFile, version))
+            })
     }
 
     pub const fn identity(&self) -> CatalogSourceEntryIdentity {
@@ -367,6 +390,7 @@ impl CatalogDesiredStateEntry {
                 attachment.credential_bindings.clone(),
                 DYNAMIC_STATE_STORE_CONFIG_FORMAT_VERSION,
             )?,
+            development_version: None,
         })
     }
 
@@ -392,21 +416,6 @@ impl CatalogDesiredStateEntry {
 
         let config = self.config();
         let provider_id = config.provider_id().clone();
-        if let Some(version) = config.deployment_version {
-            if mode != CatalogDesiredStateSourceMode::StaticFile {
-                return Err(invalid_logical_config(
-                    "deployed catalog requires a static source",
-                ));
-            }
-            return CatalogProperties::new(
-                CatalogHandle::new(config.instance_id().clone(), version),
-                provider_id,
-                u32::from(STATIC_DEPLOYMENT_PUBLIC_FORMAT_VERSION),
-                Vec::new(),
-                Vec::new(),
-            )
-            .map_err(|error| projection_error(config, error));
-        }
         let mut execution_properties = config
             .durable_properties()
             .iter()
@@ -419,12 +428,25 @@ impl CatalogDesiredStateEntry {
             canonical_catalog_credential_binding_bytes(config.credential_bindings())
                 .map_err(|error| projection_error(config, error))?;
 
-        let version = CatalogVersion::from_bytes(self.execution_definition_digest(
-            mode,
-            &provider_id,
-            &execution_properties,
-            &binding_bytes,
-        ));
+        let version = match self.prepared_version() {
+            Some((prepared_mode, version)) if prepared_mode == mode => version,
+            Some(_) => {
+                return Err(invalid_logical_config(
+                    "prepared catalog version belongs to a different source",
+                ));
+            }
+            None if mode == CatalogDesiredStateSourceMode::DevMemory => {
+                return Err(invalid_logical_config(
+                    "development catalog requires a prepared process-local version",
+                ));
+            }
+            None => CatalogVersion::from_bytes(self.execution_definition_digest(
+                mode,
+                &provider_id,
+                &execution_properties,
+                &binding_bytes,
+            )),
+        };
         let handle = CatalogHandle::new(config.instance_id().clone(), version);
         CatalogProperties::new(
             handle,
@@ -462,8 +484,9 @@ impl CatalogDesiredStateEntry {
                 hasher.update(self.identity().as_uuid().as_bytes());
             }
             CatalogDesiredStateSourceMode::StaticFile => hasher.update(b"static-file-config"),
-            CatalogDesiredStateSourceMode::ManagedController => {
-                unreachable!("ManagedController is rejected before version derivation")
+            CatalogDesiredStateSourceMode::DevMemory
+            | CatalogDesiredStateSourceMode::ManagedController => {
+                unreachable!("only legacy catalog sources derive versions during projection")
             }
         }
         hasher.finalize().into()
@@ -532,12 +555,13 @@ impl CatalogDesiredStateSnapshot {
     ) -> Result<Self, CatalogApplicationError> {
         let mut located = BTreeMap::new();
         for entry in entries {
-            if entry.config.deployment_version.is_some()
-                && mode != CatalogDesiredStateSourceMode::StaticFile
+            let prepared = entry.prepared_version();
+            if prepared.is_some_and(|(prepared_mode, _)| prepared_mode != mode)
+                || (mode == CatalogDesiredStateSourceMode::DevMemory && prepared.is_none())
             {
                 return Err(untrustworthy_enumeration(
                     mode,
-                    "a deployed catalog entry requires a static source",
+                    "a prepared catalog version must belong to the selected source",
                 ));
             }
             if entry
@@ -580,6 +604,10 @@ impl CatalogDesiredStateSnapshot {
         hasher.update((located.len() as u64).to_be_bytes());
         for entry in located.values() {
             entry.config().update_digest(&mut hasher)?;
+            if let Some(version) = &entry.development_version {
+                hasher.update(b"development-catalog-version");
+                hasher.update(version.as_bytes());
+            }
         }
         Ok(Self {
             identity: CatalogDesiredStateSnapshotIdentity {
@@ -651,6 +679,7 @@ impl CatalogDesiredStateSnapshot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CatalogDesiredStateSourceInput {
     DynamicStateStore,
+    DevMemory,
     StaticFile(CatalogDesiredStateSnapshot),
     ManagedControllerUnsupported,
 }
@@ -659,6 +688,7 @@ impl CatalogDesiredStateSourceInput {
     pub const fn mode(&self) -> CatalogDesiredStateSourceMode {
         match self {
             Self::DynamicStateStore => CatalogDesiredStateSourceMode::DynamicStateStore,
+            Self::DevMemory => CatalogDesiredStateSourceMode::DevMemory,
             Self::StaticFile(_) => CatalogDesiredStateSourceMode::StaticFile,
             Self::ManagedControllerUnsupported => CatalogDesiredStateSourceMode::ManagedController,
         }
@@ -686,6 +716,7 @@ pub struct CatalogDesiredStateSource {
 enum CatalogDesiredStateAuthority {
     /// StateStore attachment records are the desired-state authority.
     DynamicStateStore(CatalogAttachmentRepository),
+    DevMemory(DevMemoryCatalogSource),
     /// One startup-validated StaticFile snapshot. It is immutable for this
     /// process and therefore cannot accidentally turn a partial reread into a
     /// smaller desired state.
@@ -700,12 +731,17 @@ impl CatalogDesiredStateSource {
     pub fn from_input(
         input: CatalogDesiredStateSourceInput,
         attachments: Option<CatalogAttachmentRepository>,
+        frontend: FrontendProcessId,
     ) -> Result<Self, CatalogApplicationError> {
         match input {
             CatalogDesiredStateSourceInput::DynamicStateStore => Self::select(
                 CatalogDesiredStateSourceMode::DynamicStateStore,
                 attachments,
             ),
+            CatalogDesiredStateSourceInput::DevMemory => {
+                CatalogDesiredStateSourceMode::DevMemory.require_implemented()?;
+                Ok(Self::development_memory(frontend))
+            }
             CatalogDesiredStateSourceInput::StaticFile(snapshot) => Self::static_file(snapshot),
             CatalogDesiredStateSourceInput::ManagedControllerUnsupported => Err(unsupported_mode(
                 CatalogDesiredStateSourceMode::ManagedController,
@@ -735,6 +771,10 @@ impl CatalogDesiredStateSource {
                     )
                 })?))
             }
+            CatalogDesiredStateSourceMode::DevMemory => Err(CatalogApplicationError::new(
+                CatalogApplicationErrorKind::Unavailable,
+                "the development memory catalog source requires the running FE process identity",
+            )),
             CatalogDesiredStateSourceMode::StaticFile => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Unavailable,
                 "the static-file catalog source requires a startup-validated snapshot",
@@ -751,6 +791,15 @@ impl CatalogDesiredStateSource {
         Self {
             mode: CatalogDesiredStateSourceMode::DynamicStateStore,
             authority: CatalogDesiredStateAuthority::DynamicStateStore(attachments),
+        }
+    }
+
+    fn development_memory(frontend: FrontendProcessId) -> Self {
+        Self {
+            mode: CatalogDesiredStateSourceMode::DevMemory,
+            authority: CatalogDesiredStateAuthority::DevMemory(DevMemoryCatalogSource::new(
+                frontend,
+            )),
         }
     }
 
@@ -779,6 +828,13 @@ impl CatalogDesiredStateSource {
         self.mode.sql_mutation_admission()
     }
 
+    pub(crate) fn development_authority(&self) -> Option<&DevMemoryCatalogSource> {
+        match &self.authority {
+            CatalogDesiredStateAuthority::DevMemory(source) => Some(source),
+            _ => None,
+        }
+    }
+
     /// A signal that fires when this process writes desired state, when the
     /// source is one this process can write at all.
     ///
@@ -793,6 +849,7 @@ impl CatalogDesiredStateSource {
                 Some(attachments.wakeup_signal())
             }
             CatalogDesiredStateAuthority::StaticFile(_)
+            | CatalogDesiredStateAuthority::DevMemory(_)
             | CatalogDesiredStateAuthority::Unimplemented => None,
         }
     }
@@ -851,6 +908,15 @@ impl CatalogDesiredStateSource {
                 )
             }
             CatalogDesiredStateAuthority::StaticFile(snapshot) => Ok(snapshot.clone()),
+            CatalogDesiredStateAuthority::DevMemory(source) => {
+                CatalogDesiredStateSnapshot::try_new(
+                    self.mode,
+                    source
+                        .snapshot()?
+                        .into_iter()
+                        .map(|entry| entry.desired().clone()),
+                )
+            }
             CatalogDesiredStateAuthority::Unimplemented => {
                 Err(unsupported_mode(self.mode, "enumerate desired state"))
             }
@@ -884,6 +950,9 @@ impl CatalogDesiredStateSource {
             .map(|versioned| CatalogDesiredStateEntry::from_attachment(&versioned.attachment))
             .transpose(),
             CatalogDesiredStateAuthority::StaticFile(snapshot) => Ok(snapshot.locate(instance_id)),
+            CatalogDesiredStateAuthority::DevMemory(source) => Ok(source
+                .locate(instance_id)?
+                .map(|entry| entry.desired().clone())),
             CatalogDesiredStateAuthority::Unimplemented => {
                 Err(unsupported_mode(self.mode, "locate a catalog"))
             }
@@ -901,6 +970,10 @@ impl CatalogDesiredStateSource {
         match self.sql_mutation_admission() {
             CatalogSqlMutationAdmission::Accepted => match &self.authority {
                 CatalogDesiredStateAuthority::DynamicStateStore(attachments) => Ok(attachments),
+                CatalogDesiredStateAuthority::DevMemory(_) => Err(unsupported_mode(
+                    self.mode,
+                    "use a catalog attachment repository",
+                )),
                 CatalogDesiredStateAuthority::StaticFile(_) => Err(CatalogApplicationError::new(
                     CatalogApplicationErrorKind::UnsupportedSourceMode,
                     "the static-file catalog source does not admit SQL catalog mutation",
@@ -1011,6 +1084,55 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn development_desired_state_projects_its_own_versions_and_restarts_empty() {
+        let frontend = FrontendProcessId::new_v7();
+        let source = CatalogDesiredStateSource::from_input(
+            CatalogDesiredStateSourceInput::DevMemory,
+            None,
+            frontend,
+        )
+        .unwrap();
+        let desired = source.development_authority().unwrap();
+        let name = ConnectorInstanceId::parse("warehouse").unwrap();
+        let config = CatalogLogicalConfig::try_new(
+            name.clone(),
+            ConnectorProviderId::parse("iceberg").unwrap(),
+            name.as_str(),
+            vec![
+                ("iceberg.catalog.type".into(), "rest".into()),
+                ("uri".into(), "https://catalog.example".into()),
+            ],
+            Vec::new(),
+            1,
+        )
+        .unwrap();
+        let prepared = desired.prepare_create(config).unwrap();
+        assert!(source.enumerate(16).await.unwrap().is_empty());
+        let entry = desired.publish(prepared).unwrap();
+        let enumerated = source
+            .enumerate(16)
+            .await
+            .unwrap()
+            .catalog_properties()
+            .unwrap();
+        assert_eq!(enumerated.as_slice(), &[entry.properties().clone()]);
+        let located = source
+            .locate_with_execution(&name, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(located.identity(), entry.desired().identity());
+
+        let restarted = CatalogDesiredStateSource::from_input(
+            CatalogDesiredStateSourceInput::DevMemory,
+            None,
+            FrontendProcessId::new_v7(),
+        )
+        .unwrap();
+        assert!(restarted.enumerate(16).await.unwrap().is_empty());
     }
 
     fn config(name: &str, display: &str) -> CatalogLogicalConfig {

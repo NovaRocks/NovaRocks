@@ -136,7 +136,10 @@ impl DevMemoryCatalogSource {
         Ok(PreparedDevMemoryCatalog {
             frontend: self.frontend,
             entry: DevMemoryCatalogEntry {
-                desired: CatalogDesiredStateEntry::new(creation, config),
+                desired: CatalogDesiredStateEntry {
+                    development_version: Some(version),
+                    ..CatalogDesiredStateEntry::new(creation, config)
+                },
                 definition,
             },
         })
@@ -183,18 +186,45 @@ impl DevMemoryCatalogSource {
     /// Remove only the version observed before the MV reference check.
     /// The reference check runs outside this authority's lock.
     pub fn remove_exact(&self, expected: &CatalogHandle) -> Result<(), CatalogApplicationError> {
+        self.remove_exact_with(expected, || ())
+    }
+
+    pub(crate) fn with_current<T>(
+        &self,
+        expected: &CatalogHandle,
+        action: impl FnOnce() -> T,
+    ) -> Result<T, CatalogApplicationError> {
+        let entries = self.entries.lock().map_err(|_| poisoned())?;
+        if entries
+            .get(expected.catalog_name())
+            .is_some_and(|entry| entry.properties().handle() == expected)
+        {
+            return Ok(action());
+        }
+        Err(changed())
+    }
+
+    pub(crate) fn remove_exact_with<T>(
+        &self,
+        expected: &CatalogHandle,
+        retire: impl FnOnce() -> T,
+    ) -> Result<T, CatalogApplicationError> {
         let mut entries = self.entries.lock().map_err(|_| poisoned())?;
         if let Entry::Occupied(slot) = entries.entry(expected.catalog_name().clone())
             && slot.get().properties().handle() == expected
         {
             slot.remove();
-            return Ok(());
+            return Ok(retire());
         }
-        Err(CatalogApplicationError::new(
-            CatalogApplicationErrorKind::Conflict,
-            "development dynamic catalog changed before drop",
-        ))
+        Err(changed())
     }
+}
+
+fn changed() -> CatalogApplicationError {
+    CatalogApplicationError::new(
+        CatalogApplicationErrorKind::Conflict,
+        "development dynamic catalog is no longer the observed version",
+    )
 }
 
 fn definition_error(error: DevMemoryCatalogDefinitionError) -> CatalogApplicationError {

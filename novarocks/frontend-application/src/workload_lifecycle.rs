@@ -37,6 +37,7 @@ use serde::Serialize;
 pub enum FrontendCatalogSourceMode {
     StaticFile,
     DynamicStateStore,
+    DevMemory,
     ManagedController,
 }
 
@@ -45,6 +46,7 @@ impl FrontendCatalogSourceMode {
         match self {
             Self::StaticFile => "static_file",
             Self::DynamicStateStore => "dynamic_state_store",
+            Self::DevMemory => "dev_memory",
             Self::ManagedController => "managed_controller",
         }
     }

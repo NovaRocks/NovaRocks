@@ -60,6 +60,9 @@ impl CatalogSourceConfig {
             CatalogDesiredStateSourceMode::DynamicStateStore => {
                 Ok(CatalogDesiredStateSourceInput::DynamicStateStore)
             }
+            CatalogDesiredStateSourceMode::DevMemory => {
+                bail!("CatalogSourceConfig: development memory requires [catalog]")
+            }
             CatalogDesiredStateSourceMode::ManagedController => {
                 Ok(CatalogDesiredStateSourceInput::ManagedControllerUnsupported)
             }
@@ -162,6 +165,9 @@ pub fn preflight_catalog_source(config: &mut NovaRocksConfig, config_path: &Path
                     }
                     Ok(())
                 }
+                CatalogDesiredStateSourceMode::DevMemory => {
+                    bail!("CatalogSourceConfig: development memory requires [catalog]")
+                }
                 CatalogDesiredStateSourceMode::ManagedController => {
                     if source.static_file_path.is_some() {
                         bail!("CatalogSourceConfig: managed-controller forbids static_file_path");
@@ -173,7 +179,10 @@ pub fn preflight_catalog_source(config: &mut NovaRocksConfig, config_path: &Path
     }
 }
 
-fn validate_frontend_timeouts(config: &NovaRocksConfig, is_frontend: bool) -> Result<()> {
+pub(crate) fn validate_frontend_timeouts(
+    config: &NovaRocksConfig,
+    is_frontend: bool,
+) -> Result<()> {
     let drain = config.server.frontend_drain_timeout_ms;
     let cleanup = config.server.frontend_cleanup_timeout_ms;
     if !is_frontend

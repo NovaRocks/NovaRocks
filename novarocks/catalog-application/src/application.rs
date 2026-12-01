@@ -262,6 +262,7 @@ struct CatalogMutationState {
     confirmed: Option<CatalogMutationCommitted>,
     observation: Option<novarocks_state_store_api::CommitObservation>,
     commit_failure: Option<novarocks_failure_contract::SharedFailureCause>,
+    memory_committed: bool,
 }
 #[derive(Eq, PartialEq)]
 enum CatalogMutationInput {
@@ -286,7 +287,14 @@ impl CatalogMutationReceipt {
     }
     pub fn has_committed_effect(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.durable.is_some() || state.confirmed.is_some()
+        state.memory_committed || state.durable.is_some() || state.confirmed.is_some()
+    }
+
+    pub(crate) fn record_memory_commit(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .memory_committed = true;
     }
     /// The same issued attempt may remain retained after its effect is known.
     /// Presence is not, by itself, an Unknown business verdict or actual exit.
@@ -512,6 +520,13 @@ fn receiving_conflict(message: &'static str) -> CatalogApplicationError {
     CatalogApplicationError::new(CatalogApplicationErrorKind::Conflict, message)
 }
 
+pub(crate) fn memory_mutation_unsupported() -> CatalogApplicationError {
+    CatalogApplicationError::new(
+        CatalogApplicationErrorKind::UnsupportedSourceMode,
+        "catalog mutation requires the development memory source",
+    )
+}
+
 /// The Catalog application's command and admission dependency.
 pub trait CatalogApplicationPort: Send + Sync {
     /// Pure source-mode admission. Presence of a Store is not mutation policy.
@@ -520,6 +535,10 @@ pub trait CatalogApplicationPort: Send + Sync {
             CatalogApplicationErrorKind::Unavailable,
             "catalog mutation admission is unavailable",
         ))
+    }
+
+    fn uses_development_catalog_source(&self) -> bool {
+        false
     }
 
     /// Observation only. Implementations without this capability must report
@@ -539,6 +558,23 @@ pub trait CatalogApplicationPort: Send + Sync {
     ) -> Result<CatalogRuntimeObservation, CatalogApplicationError>;
 
     fn drop_catalog(&self, command: CatalogDropCommand) -> Result<(), CatalogApplicationError>;
+
+    fn create_catalog_in_memory<'a>(
+        &'a self,
+        _command: CatalogCreateCommand,
+        _receipt: &'a CatalogMutationReceipt,
+    ) -> futures::future::BoxFuture<'a, Result<CatalogRuntimeObservation, CatalogApplicationError>>
+    {
+        Box::pin(async { Err(memory_mutation_unsupported()) })
+    }
+
+    fn drop_catalog_in_memory<'a>(
+        &'a self,
+        _command: CatalogDropCommand,
+        _receipt: &'a CatalogMutationReceipt,
+    ) -> futures::future::BoxFuture<'a, Result<(), CatalogApplicationError>> {
+        Box::pin(async { Err(memory_mutation_unsupported()) })
+    }
 
     /// Execute through the caller's installed original StateStore receiver.
     /// Missing support is an explicit refusal, never legacy blocking I/O.

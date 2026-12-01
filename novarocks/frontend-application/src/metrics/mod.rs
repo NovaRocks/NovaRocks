@@ -447,6 +447,7 @@ pub(crate) fn publish_frontend_serving_metrics(snapshot: FrontendServingSnapshot
     for mode in [
         FrontendCatalogSourceMode::StaticFile,
         FrontendCatalogSourceMode::DynamicStateStore,
+        FrontendCatalogSourceMode::DevMemory,
         FrontendCatalogSourceMode::ManagedController,
     ] {
         FRONTEND_CATALOG_SOURCE_MODE

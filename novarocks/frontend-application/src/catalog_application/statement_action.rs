@@ -48,7 +48,7 @@ enum Mutation {
 }
 struct State {
     application: Arc<dyn novarocks_catalog_application::CatalogApplicationPort>,
-    binding: StateStoreOriginalBinding,
+    binding: Option<StateStoreOriginalBinding>,
     receipt: Arc<novarocks_catalog_application::CatalogMutationReceipt>,
     scope: WorkScope,
     deadline: std::time::Instant,
@@ -148,9 +148,16 @@ pub(crate) fn prepare_for_application(
     application
         .require_catalog_mutation_admission()
         .map_err(SharedFailureCause::new)?;
-    let binding = binding.ok_or_else(|| {
-        novarocks_state_store_api::StateStoreOriginalUnsupported.into_original_failure()
-    })?;
+    let binding = if application.uses_development_catalog_source() {
+        match &input {
+            Mutation::Create(_) => None,
+            Mutation::Drop(_) => binding,
+        }
+    } else {
+        Some(binding.ok_or_else(|| {
+            novarocks_state_store_api::StateStoreOriginalUnsupported.into_original_failure()
+        })?)
+    };
     let delivery = context
         .result_window_alias()
         .ok_or_else(|| invalid("catalog mutation has no original result window"))?;
@@ -288,11 +295,32 @@ impl State {
             .execution_owner_slot()
             .as_ref()
             .ok_or_else(|| work(WorkError::NotReady))?;
+        let Some(binding) = &self.binding else {
+            if !self.started {
+                let application = self.application.clone();
+                let receipt = self.receipt.clone();
+                let input = self.input.take().expect("one local catalog mutation");
+                self.future = Some(Box::pin(async move {
+                    match input {
+                        Mutation::Create(command) => application
+                            .create_catalog_in_memory(command, &receipt)
+                            .await
+                            .map(|_| ()),
+                        Mutation::Drop(command) => {
+                            application.drop_catalog_in_memory(command, &receipt).await
+                        }
+                    }
+                }));
+                self.started = true;
+            }
+            self.poll_business(cx);
+            return self.business_result();
+        };
         if self.io.is_none() {
             self.io = Some(
                 MetadataIoAdmission::for_original_source(
                     work_owner,
-                    self.binding.blocking_dependency_facts().to_vec(),
+                    binding.blocking_dependency_facts().to_vec(),
                 )
                 .map_err(|error| {
                     work_at(error, "catalog original metadata source creation failed")
@@ -309,8 +337,7 @@ impl State {
             {
                 return Poll::Pending;
             }
-            let original = self
-                .binding
+            let original = binding
                 .for_root(self.scope.clone())
                 .map_err(QueryServiceError::from_failure_cause)?;
             let context = original.context(self.deadline);
@@ -370,10 +397,13 @@ impl State {
                 )));
             }
         }
-        let outcome = self
-            .outcome
-            .as_ref()
-            .expect("catalog business result received");
+        self.business_result()
+    }
+
+    fn business_result(&self) -> Poll<Result<StatementActionValue, QueryServiceError>> {
+        let Some(outcome) = &self.outcome else {
+            return Poll::Pending;
+        };
         Poll::Ready(match outcome {
             Ok(()) => Ok(StatementActionValue::Ok(
                 novarocks_query_application::session_control::StatementCommandCompletion::empty(),

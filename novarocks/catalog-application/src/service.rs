@@ -238,6 +238,7 @@ pub struct CatalogApplicationService {
     next_generation: AtomicU64,
     scheduler: ProjectionScheduler,
     reference_reader: Arc<dyn CatalogReferenceReader>,
+    development_reference_store: Option<Arc<dyn novarocks_state_store_api::StateStore>>,
 }
 
 impl CatalogApplicationService {
@@ -258,6 +259,7 @@ impl CatalogApplicationService {
             next_generation: AtomicU64::new(1),
             scheduler: ProjectionScheduler::new(CatalogMaterializationConfig::default()),
             reference_reader,
+            development_reference_store: None,
         }
     }
 
@@ -297,7 +299,16 @@ impl CatalogApplicationService {
             next_generation: AtomicU64::new(1),
             scheduler: ProjectionScheduler::new(materialization_config),
             reference_reader,
+            development_reference_store: None,
         }
+    }
+
+    pub fn with_development_reference_store(
+        mut self,
+        store: Option<Arc<dyn novarocks_state_store_api::StateStore>>,
+    ) -> Self {
+        self.development_reference_store = store;
+        self
     }
 
     fn source(&self) -> Result<&CatalogDesiredStateSource, CatalogApplicationError> {
@@ -1036,7 +1047,7 @@ impl CatalogApplicationService {
             if !self.token_is_current(&key, token) {
                 return;
             }
-            match result {
+            let publish = || match result {
                 Ok(binding) => {
                     if self.token_is_current(&key, token) {
                         let completion = if let Err(error) = self.install_created(&entry, binding) {
@@ -1056,7 +1067,7 @@ impl CatalogApplicationService {
                         }
                         self.clear_attempt(&key, token);
                     }
-                    return;
+                    false
                 }
                 Err(error)
                     if error.disposition()
@@ -1074,7 +1085,7 @@ impl CatalogApplicationService {
                     }
                     // Keep the exact key as the suppression marker. A new
                     // desired definition has a new key and wakes immediately.
-                    return;
+                    false
                 }
                 Err(error) => {
                     self.mark_unavailable(
@@ -1087,20 +1098,31 @@ impl CatalogApplicationService {
                     for waiter in self.take_completion_waiters(&key, token) {
                         let _ = waiter.send(completion.clone());
                     }
-                    attempts = attempts.saturating_add(1);
-                    let jitter = Duration::from_millis((token.wrapping_add(attempts) % 17) + 1);
-                    tokio::time::sleep(backoff.saturating_add(jitter)).await;
-                    if !self.token_is_current(&key, token) {
-                        return;
-                    }
-                    backoff =
-                        (backoff.saturating_mul(2)).min(self.scheduler.config.retry_max_backoff);
-                    let Some(next) = self.replace_attempt_context(&key, token) else {
-                        return;
-                    };
-                    context = next;
+                    true
                 }
+            };
+            let retry = match self
+                .source
+                .as_ref()
+                .and_then(|source| source.development_authority())
+            {
+                Some(source) => source.with_current(&key, publish).unwrap_or(false),
+                None => publish(),
+            };
+            if !retry {
+                return;
             }
+            attempts = attempts.saturating_add(1);
+            let jitter = Duration::from_millis((token.wrapping_add(attempts) % 17) + 1);
+            tokio::time::sleep(backoff.saturating_add(jitter)).await;
+            if !self.token_is_current(&key, token) {
+                return;
+            }
+            backoff = (backoff.saturating_mul(2)).min(self.scheduler.config.retry_max_backoff);
+            let Some(next) = self.replace_attempt_context(&key, token) else {
+                return;
+            };
+            context = next;
         }
     }
 
@@ -1269,7 +1291,16 @@ impl CatalogApplicationService {
 
 impl CatalogApplicationPort for CatalogApplicationService {
     fn require_catalog_mutation_admission(&self) -> Result<(), CatalogApplicationError> {
+        if self.source()?.development_authority().is_some() {
+            return Ok(());
+        }
         self.sql_mutation_authority().map(|_| ())
+    }
+
+    fn uses_development_catalog_source(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.development_authority().is_some())
     }
 
     fn catalog_activity_sources(
@@ -1313,6 +1344,42 @@ impl CatalogApplicationPort for CatalogApplicationService {
 
     fn drop_catalog(&self, command: CatalogDropCommand) -> Result<(), CatalogApplicationError> {
         self.block_on_catalog(self.drop_catalog_with_execution(command, None, None))
+    }
+
+    fn create_catalog_in_memory<'a>(
+        &'a self,
+        command: CatalogCreateCommand,
+        receipt: &'a crate::CatalogMutationReceipt,
+    ) -> futures::future::BoxFuture<'a, Result<CatalogRuntimeObservation, CatalogApplicationError>>
+    {
+        Box::pin(async move {
+            let source = self
+                .source()?
+                .development_authority()
+                .ok_or_else(crate::application::memory_mutation_unsupported)?;
+            self.create_development_catalog(source, command, Some(receipt))
+                .await
+        })
+    }
+
+    fn drop_catalog_in_memory<'a>(
+        &'a self,
+        command: CatalogDropCommand,
+        receipt: &'a crate::CatalogMutationReceipt,
+    ) -> futures::future::BoxFuture<'a, Result<(), CatalogApplicationError>> {
+        Box::pin(async move {
+            if !self.uses_development_catalog_source() {
+                return Err(crate::application::memory_mutation_unsupported());
+            }
+            if self.development_reference_store.is_some() {
+                return Err(CatalogApplicationError::from_domain(
+                    CatalogApplicationErrorKind::Unavailable,
+                    novarocks_state_store_api::StateStoreOriginalUnsupported,
+                ));
+            }
+            self.drop_catalog_with_execution(command, None, Some(receipt))
+                .await
+        })
     }
 
     fn create_catalog_in<'a>(
@@ -1364,6 +1431,11 @@ impl CatalogApplicationService {
         receipt: Option<&crate::CatalogMutationReceipt>,
     ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
         crate::validate_catalog_create_name(&command.instance_id)?;
+        if let Some(source) = self.source()?.development_authority() {
+            return self
+                .create_development_catalog(source, command, receipt)
+                .await;
+        }
         let repository = self.sql_mutation_authority()?;
         let (credential_bindings, provider_properties) =
             extract_catalog_credential_bindings(command.properties)?;
@@ -1422,12 +1494,77 @@ impl CatalogApplicationService {
         // observes that attempt's first completion and does not create a
         // second materialization policy or provider side effect path.
         let entry = CatalogDesiredStateEntry::from_attachment(&created.attachment)?;
-        let (completion, ticket) = tokio::sync::oneshot::channel();
-        let (submitted, work) = self.submit_materialization(
-            entry,
-            CatalogDesiredStateSourceMode::DynamicStateStore,
-            Some(completion),
+        self.materialize_created(entry, CatalogDesiredStateSourceMode::DynamicStateStore)
+            .await
+    }
+
+    async fn create_development_catalog(
+        &self,
+        source: &crate::DevMemoryCatalogSource,
+        command: CatalogCreateCommand,
+        receipt: Option<&crate::CatalogMutationReceipt>,
+    ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
+        crate::validate_catalog_create_name(&command.instance_id)?;
+        let instance = &command.instance_id;
+        if source.locate(instance)?.is_some() {
+            if command.if_not_exists {
+                return self.admit_catalog(instance).require_ready(instance);
+            }
+            return Err(CatalogApplicationError::new(
+                CatalogApplicationErrorKind::AlreadyExists,
+                "development dynamic catalog already exists",
+            ));
+        }
+        let provider = catalog_provider_id(command.connector_name.as_deref(), &command.properties)?;
+        let logical = crate::CatalogLogicalConfig::try_new(
+            instance.clone(),
+            provider.clone(),
+            command.display_name,
+            command.properties,
+            Vec::new(),
+            1,
         )?;
+        let prepared = source.prepare_create(logical)?;
+        self.control
+            .role_factory(&provider)
+            .map_err(connector_error)?
+            .normalize_and_validate(prepared.entry().properties().clone())
+            .map_err(|error| materialization_error(&error))?;
+        let entry = match source.publish(prepared) {
+            Ok(entry) => entry,
+            Err(error)
+                if command.if_not_exists
+                    && error.kind() == CatalogApplicationErrorKind::AlreadyExists =>
+            {
+                return self.admit_catalog(instance).require_ready(instance);
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(receipt) = receipt {
+            receipt.record_memory_commit();
+        }
+        self.materialize_created(
+            entry.desired().clone(),
+            CatalogDesiredStateSourceMode::DevMemory,
+        )
+        .await
+    }
+
+    async fn materialize_created(
+        &self,
+        entry: CatalogDesiredStateEntry,
+        mode: CatalogDesiredStateSourceMode,
+    ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
+        let (completion, ticket) = tokio::sync::oneshot::channel();
+        let (submitted, work) = match self.source()?.development_authority() {
+            Some(source) => {
+                let properties = entry.catalog_properties(mode)?;
+                source.with_current(properties.handle(), || {
+                    self.submit_materialization(entry, mode, Some(completion))
+                })??
+            }
+            None => self.submit_materialization(entry, mode, Some(completion))?,
+        };
         if !submitted {
             return Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Unavailable,
@@ -1455,6 +1592,35 @@ impl CatalogApplicationService {
         receipt: Option<&crate::CatalogMutationReceipt>,
     ) -> Result<(), CatalogApplicationError> {
         crate::validate_catalog_drop_name(&command.instance_id)?;
+        if let Some(source) = self.source()?.development_authority() {
+            let Some(observed) = source.locate(&command.instance_id)? else {
+                return if command.if_exists {
+                    Ok(())
+                } else {
+                    Err(CatalogApplicationError::new(
+                        CatalogApplicationErrorKind::NotFound,
+                        "development dynamic catalog was not found",
+                    ))
+                };
+            };
+            if let Some(store) = &self.development_reference_store {
+                CatalogAttachmentRepository::observe_references_from(
+                    store.as_ref(),
+                    self.reference_reader.as_ref(),
+                    &command.instance_id,
+                    256,
+                    execution,
+                )
+                .await
+                .map_err(repository_error)?;
+            }
+            return source.remove_exact_with(observed.properties().handle(), || {
+                if let Some(receipt) = receipt {
+                    receipt.record_memory_commit();
+                }
+                self.retire_projection(&command.instance_id);
+            });
+        }
         let repository = self.sql_mutation_authority()?;
         let Some(existing) = match execution {
             Some(execution) => repository.get_in(&command.instance_id, execution).await,

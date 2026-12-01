@@ -1703,27 +1703,36 @@ impl FrontendApplicationHost {
         } else {
             None
         };
-        let catalog_source =
-            match CatalogDesiredStateSource::from_input(catalog_source_input, attachments) {
-                Ok(source) => source,
-                Err(error) => {
-                    return Err(host
-                        .cleanup_open_error(FrontendApplicationError::new(
-                            FrontendApplicationErrorKind::CatalogApplicationServiceOpen,
-                            error,
-                        ))
-                        .await);
-                }
-            };
-        let catalog_application =
-            Arc::new(CatalogApplicationService::new_with_materialization_config(
+        let catalog_source = match CatalogDesiredStateSource::from_input(
+            catalog_source_input,
+            attachments,
+            frontend_process_id,
+        ) {
+            Ok(source) => source,
+            Err(error) => {
+                return Err(host
+                    .cleanup_open_error(FrontendApplicationError::new(
+                        FrontendApplicationErrorKind::CatalogApplicationServiceOpen,
+                        error,
+                    ))
+                    .await);
+            }
+        };
+        let catalog_application = Arc::new(
+            CatalogApplicationService::new_with_materialization_config(
                 catalog_source,
                 Arc::clone(&connector_control),
                 host.catalog_runtime_projection.publisher(),
                 tokio::runtime::Handle::current(),
                 catalog_materialization,
                 Arc::new(MvCatalogReferenceReader),
-            ));
+            )
+            .with_development_reference_store(
+                (catalog_source_mode == CatalogDesiredStateSourceMode::DevMemory)
+                    .then(|| host.state_store())
+                    .flatten(),
+            ),
+        );
         host.catalog_role_runtime = Some(FrontendCatalogRoleRuntime::new(
             connector_control,
             catalog_application,
@@ -1783,7 +1792,12 @@ impl FrontendApplicationHost {
             if let Err(error) = host.close_catalog_bootstrap().await {
                 return Err(host.cleanup_open_error(error).await);
             }
-        } else if catalog_source_mode == CatalogDesiredStateSourceMode::StaticFile {
+        } else {
+            let source_mode = match catalog_source_mode {
+                CatalogDesiredStateSourceMode::StaticFile => FrontendCatalogSourceMode::StaticFile,
+                CatalogDesiredStateSourceMode::DevMemory => FrontendCatalogSourceMode::DevMemory,
+                _ => unreachable!("startup validated the catalog desired-state source"),
+            };
             let projection = Arc::clone(&host.catalog_role_runtime().application);
             match projection
                 .reconcile_snapshot_with_page_size(
@@ -1794,7 +1808,7 @@ impl FrontendApplicationHost {
             {
                 Ok((snapshot, counts)) => {
                     host.serving_lifecycle.publish_catalog_bootstrap(
-                        FrontendCatalogSourceMode::StaticFile,
+                        source_mode,
                         true,
                         Some(
                             FrontendCatalogSnapshotIdentity::try_new(
