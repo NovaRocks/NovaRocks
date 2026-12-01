@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 use novarocks_failure_contract::BoundedDetail;
+use novarocks_type_contract::owned_resources::copy::reserve_exit;
 use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
 
 use crate::{
@@ -1005,13 +1006,18 @@ fn components(
         }
     }
     let mut visited = BTreeSet::new();
-    let mut finish_order = Vec::with_capacity(reverse.len());
+    let mut finish_order = Vec::new();
+    if !reverse.is_empty() {
+        work.flush()?;
+        reserve_exit::<WaitGraphError>(finish_order.try_reserve_exact(reverse.len()), work)?;
+    }
+    let mut stack = Vec::new();
     for start in dependencies.keys() {
         work.step()?;
         if visited.contains(start) {
             continue;
         }
-        let mut stack = vec![(*start, false)];
+        push_component_item(&mut stack, (*start, false), work)?;
         while let Some((node, exiting)) = stack.pop() {
             work.step()?;
             if exiting {
@@ -1021,22 +1027,24 @@ fn components(
             if !visited.insert(node) {
                 continue;
             }
-            stack.push((node, true));
+            push_component_item(&mut stack, (node, true), work)?;
             for dependency in dependencies[&node].keys().rev() {
                 work.step()?;
-                stack.push((*dependency, false));
+                push_component_item(&mut stack, (*dependency, false), work)?;
             }
         }
     }
+    drop(stack);
     let mut assigned = BTreeSet::new();
     let mut components = Vec::new();
+    let mut stack = Vec::new();
     while let Some(start) = finish_order.pop() {
         work.step()?;
         if assigned.contains(&start) {
             continue;
         }
         let mut component = BTreeSet::new();
-        let mut stack = vec![start];
+        push_component_item(&mut stack, start, work)?;
         while let Some(node) = stack.pop() {
             work.step()?;
             if !assigned.insert(node) {
@@ -1045,12 +1053,25 @@ fn components(
             component.insert(node);
             for dependency in reverse[&node].iter().rev() {
                 work.step()?;
-                stack.push(*dependency);
+                push_component_item(&mut stack, *dependency, work)?;
             }
         }
-        components.push(component);
+        push_component_item(&mut components, component, work)?;
     }
     Ok(components)
+}
+
+fn push_component_item<T>(
+    items: &mut Vec<T>,
+    item: T,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), WaitGraphError> {
+    if items.len() == items.capacity() {
+        work.flush()?;
+        reserve_exit::<WaitGraphError>(items.try_reserve(1), work)?;
+    }
+    items.push(item);
+    Ok(())
 }
 
 fn cycle_witness(

@@ -877,6 +877,76 @@ fn graph_resolution_observes_the_original_control_and_latches_its_first_refusal(
 }
 
 #[test]
+fn wait_components_observe_original_control_before_finish_order_backing() {
+    use novarocks_type_contract::{
+        CompilePhase, PureCompileControl, owned_resources::layout::LayoutResourceError,
+    };
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Trace {
+        units: Mutex<Vec<u32>>,
+        refuse: Option<CompileControlError>,
+    }
+    impl PureCompileControl for Trace {
+        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            assert_eq!(phase, CompilePhase::Validate);
+            let mut trace = self.units.lock().unwrap();
+            trace.push(units);
+            if trace.len() == 3
+                && let Some(cause) = &self.refuse
+            {
+                return Err(cause.clone());
+            }
+            Ok(())
+        }
+    }
+
+    let mut fixture = Fixture::default();
+    fixture.values(0, 0);
+    fixture.project(0, 1, 0);
+    let graph = fixture.finish(&[]);
+    let reverse_work = graph.dependencies.len()
+        + graph
+            .dependencies
+            .values()
+            .map(BTreeMap::len)
+            .sum::<usize>();
+    let inspect = |control: &Trace| {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate).unwrap();
+        let result = graph.active_cycles_observed(&mut work);
+        work.finish_result(result, WaitGraphError::Control)
+    };
+
+    let control = Trace::default();
+    let result = inspect(&control).unwrap();
+    assert!(!result.filter && !result.data);
+    let trace = control.units.into_inner().unwrap();
+    // Start and inspect the graph, observe the reverse-index tail before
+    // reserving finish order, then observe its actual successful allocation.
+    assert_eq!(trace[..4], [0, 0, u32::try_from(reverse_work).unwrap(), 0]);
+    for cause in [
+        CompileControlError::Cancelled,
+        CompileControlError::DeadlineExceeded,
+        CompileControlError::from_domain(LayoutResourceError::Arithmetic),
+    ] {
+        let control = Trace {
+            refuse: Some(cause.clone()),
+            ..Trace::default()
+        };
+        assert!(matches!(
+            inspect(&control),
+            Err(WaitGraphError::Control(actual)) if actual == cause
+        ));
+        assert_eq!(control.units.into_inner().unwrap(), trace[..3]);
+    }
+    let control = Trace::default();
+    let result = inspect(&control).unwrap();
+    assert!(!result.filter && !result.data);
+    assert_eq!(control.units.into_inner().unwrap(), trace);
+}
+
+#[test]
 fn frozen_wait_inspection_keeps_every_optional_rf_edge_until_planning_resolves_it() {
     let mut fixture = Fixture::default();
     fixture.values(0, 0);
