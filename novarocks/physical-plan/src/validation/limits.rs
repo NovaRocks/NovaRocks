@@ -61,7 +61,6 @@ pub struct PlanLimits {
     pub expression_semantic_depth: usize,
 
     /// Steps one runtime-filter lineage walk may take.
-    pub runtime_filter_lineage_steps: usize,
     /// Endpoints one runtime filter may name.
     pub runtime_filter_endpoints: usize,
 }
@@ -80,7 +79,6 @@ impl PlanLimits {
         fragment_expressions: 262_144,
         expression_semantic_depth: 256,
 
-        runtime_filter_lineage_steps: 4_096,
         runtime_filter_endpoints: 4_096,
     };
 }

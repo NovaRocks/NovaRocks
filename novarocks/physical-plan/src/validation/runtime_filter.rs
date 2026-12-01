@@ -304,23 +304,6 @@ pub(crate) fn validate_runtime_filter_shape(
         ));
         return Ok(false);
     }
-    let lineage_steps = filter.consumers.iter().fold(0_usize, |total, consumer| {
-        total.saturating_add(match &consumer.target {
-            crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => 0,
-            crate::RuntimeFilterConsumerTarget::ScanField { lineage, .. }
-            | crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { lineage, .. }
-            | crate::RuntimeFilterConsumerTarget::ContentDemandScanField { lineage, .. } => {
-                lineage.len()
-            }
-        })
-    });
-    if lineage_steps > errors.limits().runtime_filter_lineage_steps {
-        errors.push(ValidationError::resource_limit(
-            path,
-            "runtime filter lineage exceeds the contract maximum",
-        ));
-        return Ok(false);
-    }
     if !matches!(
         (filter.kind, &filter.domain),
         (
@@ -1505,19 +1488,18 @@ pub(crate) fn validate_runtime_filter_consumer_lineage(
         ),
         crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => return Ok(()),
     };
-    if lineage.len() > errors.limits().runtime_filter_lineage_steps
-        || runtime_filter_scan_lineage_is_valid(
-            |id| plan.fragments().get(&id),
-            |id| plan.edges().get(&id),
-            witnesses,
-            producers,
-            consumer,
-            origin,
-            lineage,
-            indexes,
-            trace,
-        )?
-        .is_none()
+    if runtime_filter_scan_lineage_is_valid(
+        |id| plan.fragments().get(&id),
+        |id| plan.edges().get(&id),
+        witnesses,
+        producers,
+        consumer,
+        origin,
+        lineage,
+        indexes,
+        trace,
+    )?
+    .is_none()
     {
         errors.push(ValidationError::new(
             path,
@@ -1575,13 +1557,6 @@ pub(crate) fn validate_local_runtime_filter_consumer_lineage(
         }
         crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => return Ok(()),
     };
-    if lineage.len() > errors.limits().runtime_filter_lineage_steps {
-        errors.push(ValidationError::resource_limit(
-            path,
-            "runtime-filter lineage exceeds its local work bound",
-        ));
-        return Ok(());
-    }
     let valid = validate_runtime_filter_local_segments(
         fragment,
         inbound,

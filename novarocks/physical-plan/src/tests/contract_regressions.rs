@@ -416,6 +416,22 @@ pub(super) fn scan_lineage_filter(
     second_provider_field: bool,
     fixture_constants: &mut crate::tests::constant_fixture::ConstantFixture,
 ) -> (Fragment, RuntimeFilter, Option<ValueId>) {
+    scan_lineage_filter_with_steps(
+        usize::from(through_filter),
+        through_project,
+        through_inner_join,
+        second_provider_field,
+        fixture_constants,
+    )
+}
+
+fn scan_lineage_filter_with_steps(
+    filter_steps: usize,
+    through_project: bool,
+    through_inner_join: bool,
+    second_provider_field: bool,
+    fixture_constants: &mut crate::tests::constant_fixture::ConstantFixture,
+) -> (Fragment, RuntimeFilter, Option<ValueId>) {
     let fragment_id = FragmentId::new(101);
     let binding = connector_binding();
     let first_column = ProviderColumnReference {
@@ -484,7 +500,9 @@ pub(super) fn scan_lineage_filter(
         })
         .unwrap();
 
-    let (lineage_input, lineage_value, mut lineage) = if through_filter {
+    let mut lineage_input = scan;
+    let mut lineage = Vec::with_capacity(filter_steps);
+    for _ in 0..filter_steps {
         let filter = builder.reserve_node_id().unwrap();
         let predicate = builder
             .define(
@@ -503,7 +521,7 @@ pub(super) fn scan_lineage_filter(
             .insert_node_unchecked(PhysicalNode {
                 expressions: None,
                 id: filter,
-                inputs: Box::from([scan]),
+                inputs: Box::from([lineage_input]),
                 required_inputs: Box::from([unconstrained()]),
                 output_properties: unconstrained(),
                 output: OutputPort {
@@ -515,18 +533,15 @@ pub(super) fn scan_lineage_filter(
                 },
             })
             .unwrap();
-        (
-            filter,
-            scan_values[0],
-            vec![RuntimeFilterLineageStep::FilterPassThrough {
-                fragment: fragment_id,
-                node: filter,
-                input_ordinal: 0,
-            }],
-        )
-    } else {
-        (scan, scan_values[0], Vec::new())
-    };
+        lineage.push(RuntimeFilterLineageStep::FilterPassThrough {
+            fragment: fragment_id,
+            node: filter,
+            input_ordinal: 0,
+        });
+        lineage_input = filter;
+    }
+    lineage.reverse();
+    let lineage_value = scan_values[0];
 
     let (mut probe_node, probe_value, mut lineage) = if through_project {
         let project = builder.reserve_node_id().unwrap();
@@ -1156,6 +1171,176 @@ fn runtime_filter_scan_field_accepts_direct_and_identity_project_lineage() {
         );
         assert_runtime_filter_plan_accepted(fragment, filter, &mut fixture_constants);
     }
+}
+
+#[test]
+fn runtime_filter_long_lineage_checks_each_original_step_at_both_boundaries() {
+    use crate::validation::{
+        RuntimeFilterLineageIndexes, SemanticTraceWorkBudget, ValidationContext,
+        runtime_filter_witness_index, validate_local_runtime_filter_consumer_lineage,
+        validate_runtime_filter_consumer_lineage,
+    };
+    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use novarocks_type_contract::{
+        CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+    };
+    use std::{collections::BTreeMap, sync::Mutex};
+
+    #[derive(Default)]
+    struct Control {
+        units: Mutex<Vec<u32>>,
+        reject_tail: Option<CompileControlError>,
+    }
+    impl PureCompileControl for Control {
+        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            assert_eq!(phase, CompilePhase::Validate);
+            self.units.lock().unwrap().push(units);
+            if units == 1
+                && let Some(cause) = &self.reject_tail
+            {
+                return Err(cause.clone());
+            }
+            Ok(())
+        }
+    }
+
+    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let (fragment, filter, _) =
+        scan_lineage_filter_with_steps(4097, false, false, false, &mut constants);
+    let mut builder = PlanBuilder::new(version());
+    builder.add_fragment(fragment.clone()).unwrap();
+    builder.add_runtime_filter(filter.clone()).unwrap();
+    let plan = crate::tests::constant_fixture::publish_plan(builder, &constants).unwrap();
+    let cuts = fragment_cuts(&plan, fragment.id()).unwrap();
+    validate_fragment(&fragment, &cuts).unwrap();
+    let endpoint_limits = PlanLimits {
+        runtime_filter_endpoints: 1,
+        ..PlanLimits::FROZEN
+    };
+    let error = validate_plan_with_limits(&plan, endpoint_limits).unwrap_err();
+    assert!(error.errors().iter().any(|error| {
+        error.category() == ValidationErrorCategory::ResourceLimit
+            && error.message() == "runtime filter endpoint count exceeds the contract maximum"
+    }));
+
+    let RuntimeFilterConsumerTarget::ScanField { lineage, .. } = &filter.consumers[0].target else {
+        unreachable!();
+    };
+    assert_eq!(lineage.len(), 4097);
+    let count_cut_items = |cuts| {
+        let mut errors = ValidationContext::new();
+        let mut usage = crate::resource::CutResourcePreflight::new();
+        usage.add_cuts(&fragment, cuts, &mut errors);
+        let facts = usage.validate("fragment.cuts.resources", &mut errors);
+        assert!(errors.is_empty());
+        facts.items
+    };
+    let mut without_lineage = cuts.clone();
+    let RuntimeFilterConsumerTarget::ScanField { lineage, .. } =
+        &mut without_lineage.runtime_filters[0].consumers[0].target
+    else {
+        unreachable!();
+    };
+    *lineage = Box::default();
+    assert_eq!(
+        count_cut_items(&cuts) - count_cut_items(&without_lineage),
+        4097
+    );
+
+    let witnesses = runtime_filter_witness_index(&filter.equality_witnesses);
+    let run = |local, control: &Control| {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
+        let mut trace = SemanticTraceWorkBudget::observed(&PlanLimits::FROZEN, &mut work);
+        let mut errors = ValidationContext::new();
+        let mut indexes = RuntimeFilterLineageIndexes::default();
+        if local {
+            validate_local_runtime_filter_consumer_lineage(
+                &fragment,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &witnesses,
+                &filter.producers,
+                &filter.consumers[0],
+                "runtime_filters",
+                &mut indexes,
+                &mut errors,
+                &mut trace,
+            )?;
+        } else {
+            validate_runtime_filter_consumer_lineage(
+                &plan,
+                &witnesses,
+                &filter.producers,
+                &filter.consumers[0],
+                "runtime_filters",
+                &mut indexes,
+                &mut errors,
+                &mut trace,
+            )?;
+        }
+        assert!(errors.is_empty());
+        Ok::<_, CompileControlError>(())
+    };
+    let expected = [0]
+        .into_iter()
+        .chain([256; 16])
+        .chain([1])
+        .collect::<Vec<_>>();
+    for local in [false, true] {
+        for cause in [
+            CompileControlError::Cancelled,
+            CompileControlError::DeadlineExceeded,
+            CompileControlError::from_domain(LayoutResourceError::Arithmetic),
+        ] {
+            let control = Control {
+                reject_tail: Some(cause.clone()),
+                ..Control::default()
+            };
+            assert_eq!(run(local, &control), Err(cause));
+            assert_eq!(*control.units.lock().unwrap(), expected);
+            let control = Control::default();
+            run(local, &control).unwrap();
+            assert_eq!(*control.units.lock().unwrap(), expected);
+        }
+    }
+
+    let mut invalid = filter;
+    let RuntimeFilterConsumerTarget::ScanField { lineage, .. } = &mut invalid.consumers[0].target
+    else {
+        unreachable!();
+    };
+    let RuntimeFilterLineageStep::FilterPassThrough { input_ordinal, .. } =
+        lineage.last_mut().unwrap()
+    else {
+        unreachable!();
+    };
+    *input_ordinal = 1;
+    assert_local_runtime_filter_rejected_at_both_boundaries(
+        fragment,
+        invalid,
+        "runtime filter scan consumer is not connected to its exact probe key by a safe lineage",
+        &mut constants,
+    );
+}
+
+#[test]
+fn runtime_filter_combined_lineage_uses_both_original_output_occurrences() {
+    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let (fragment, mut filter, _) =
+        scan_lineage_filter_with_steps(2048, true, false, false, &mut constants);
+    let mut second = filter.consumers[0].clone();
+    let RuntimeFilterConsumerTarget::ScanField { lineage, .. } = &mut second.target else {
+        unreachable!();
+    };
+    assert_eq!(lineage.len(), 2049);
+    let RuntimeFilterLineageStep::ProjectIdentity { output_ordinal, .. } = &mut lineage[0] else {
+        unreachable!();
+    };
+    assert_eq!(*output_ordinal, 0);
+    *output_ordinal = 1;
+    // Both declared consumers prove their own exact output occurrence.
+    filter.consumers = Box::from([filter.consumers[0].clone(), second]);
+    assert_runtime_filter_plan_accepted(fragment, filter, &mut constants);
 }
 
 #[test]
