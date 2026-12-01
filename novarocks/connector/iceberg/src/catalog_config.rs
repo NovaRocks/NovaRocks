@@ -39,6 +39,7 @@ pub use novarocks_spi::connector::{
 use novarocks_types::ClusterRole;
 use sha2::{Digest, Sha256};
 
+pub use crate::catalog::publication::EVIDENCE_TIMEOUT as PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY;
 use crate::rest_protocol::binding::{is_authentication_header, is_protocol_header};
 
 mod credential_origins;

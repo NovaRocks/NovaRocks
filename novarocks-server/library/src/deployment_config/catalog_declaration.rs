@@ -25,8 +25,8 @@ use novarocks_connector_contract::{CatalogHandle, ConnectorInstanceId};
 use novarocks_connector_iceberg::catalog_config::{
     IcebergCatalogDefinitionValue, IcebergCatalogReference, IcebergCatalogTemplateSegment,
     IcebergEcsStorageScopes, IcebergRestCredentialOrigins, IcebergSensitiveTemplateSegment,
-    REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY, REST_SERVER_ROUTING_HEADERS_PROPERTY,
-    static_iceberg_catalog_version,
+    PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY,
+    REST_SERVER_ROUTING_HEADERS_PROPERTY, static_iceberg_catalog_version,
 };
 
 use super::catalog_files::CatalogFiles;
@@ -252,7 +252,8 @@ fn extension_key(key: &str) -> Option<bool> {
         | ICEBERG_METADATA_SCOPE_FILE
         | ICEBERG_DATA_SCOPE_FILE
         | REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY
-        | REST_SERVER_ROUTING_HEADERS_PROPERTY => Some(false),
+        | REST_SERVER_ROUTING_HEADERS_PROPERTY
+        | PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY => Some(false),
         _ => None,
     }
 }
@@ -660,6 +661,65 @@ mod tests {
             .unwrap();
         assert_eq!(uri.value, "https://rest.example");
         assert!(uri.sensitive);
+    }
+
+    #[test]
+    fn publication_evidence_budget_is_an_exact_fe_only_rest_extension() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let public = "connector.name=iceberg\niceberg.catalog.type=REST\niceberg.rest-catalog.uri=https://rest.example\n";
+        let key = PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY;
+        let first = prepare(root.path(), "first", public, Some(&format!("{key}=500\n"))).unwrap();
+        let second = prepare(
+            root.path(),
+            "second",
+            public,
+            Some(&format!("{key}=30000\n")),
+        )
+        .unwrap();
+        assert_ne!(first.handle(), second.handle());
+        assert!(
+            prepare(
+                root.path(),
+                "wrong-file",
+                &format!("{public}{key}=500\n"),
+                None
+            )
+            .is_err()
+        );
+
+        let templated = format!("{key}=${{ENV:PUBLICATION_MS}}\n");
+        let declaration = prepare(root.path(), "local-limit", public, Some(&templated)).unwrap();
+        let fe = |value: &str| {
+            declaration
+                .resolve_role_inputs(&registry, ClusterRole::Fe, None, |lookup| {
+                    assert_eq!(lookup, "PUBLICATION_MS");
+                    Some(value.into())
+                })
+                .unwrap()
+        };
+        let settings = fe("500").prepare_rest().unwrap().unwrap();
+        assert!(
+            settings
+                .catalog
+                .properties
+                .iter()
+                .any(|(name, value)| name == key && value == "500")
+        );
+        assert!(
+            fe("0")
+                .prepare_rest()
+                .err()
+                .unwrap()
+                .to_string()
+                .contains(key)
+        );
+        let worker = declaration
+            .resolve_role_inputs(&registry, ClusterRole::Be, None, |_| {
+                panic!("worker consumed FE budget")
+            })
+            .unwrap();
+        assert_eq!(worker.not_applied()[key], RuntimeState::OtherRole);
     }
 
     #[test]

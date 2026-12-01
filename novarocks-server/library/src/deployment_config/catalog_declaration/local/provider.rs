@@ -26,7 +26,10 @@ use novarocks_connector_iceberg::catalog_config::{
 };
 use novarocks_types::ClusterRole;
 
-use super::{IcebergRoleInputs, OAUTH_EXCHANGE, OAUTH_REFRESH, REST_URI};
+use super::{
+    IcebergRoleInputs, OAUTH_EXCHANGE, OAUTH_REFRESH, PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY,
+    REST_URI,
+};
 
 const REST_HTTP_HEADERS: &str = "iceberg.rest-catalog.http-headers";
 
@@ -97,6 +100,7 @@ impl IcebergRoleInputs {
                     .value("iceberg.remove-orphan-files.min-retention"),
                 parquet_max_read_block_row_count: self.value("parquet.max-read-block-row-count"),
                 parquet_max_read_block_size: self.value("parquet.max-read-block-size"),
+                publication_evidence_timeout: self.value(PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY),
             })
             .map_err(|error| self.provider_error(error.property_key(), error))
     }

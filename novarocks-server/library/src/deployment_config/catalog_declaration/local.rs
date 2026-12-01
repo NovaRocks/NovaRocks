@@ -246,7 +246,8 @@ impl PreparedIcebergDeclaration {
                 | "iceberg.expire-snapshots.min-retention"
                 | "iceberg.remove-orphan-files.min-retention"
                 | "parquet.max-read-block-row-count"
-                | "parquet.max-read-block-size" => frontend,
+                | "parquet.max-read-block-size"
+                | PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY => frontend,
                 "fs.hadoop.enabled" | "fs.azure.enabled" | "fs.gcs.enabled"
                 | "fs.local.enabled" | "fs.cache.enabled" | S3_MAPPING => {
                     if resolver.boolean(key, false)? {
@@ -360,7 +361,9 @@ fn inactive_extension(
 ) -> Option<&'static str> {
     match key {
         "hms.warehouse" if kind != IcebergCatalogKind::Hive => Some(CATALOG_TYPE),
-        REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY | REST_SERVER_ROUTING_HEADERS_PROPERTY
+        REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY
+        | REST_SERVER_ROUTING_HEADERS_PROPERTY
+        | PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY
             if kind != IcebergCatalogKind::Rest =>
         {
             Some(CATALOG_TYPE)

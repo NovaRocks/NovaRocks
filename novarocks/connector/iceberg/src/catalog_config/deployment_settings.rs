@@ -17,6 +17,8 @@
 
 use std::fmt;
 
+use crate::catalog::publication::{EVIDENCE_TIMEOUT, parse_publication_budget};
+
 use super::{
     ADD_FILES_ENABLED, ConnectorMaintenanceDuration, EXPIRE_SNAPSHOTS_MIN_RETENTION,
     IcebergCatalogConfiguration, IcebergCatalogMaintenanceConfig, IcebergCatalogReadConfig,
@@ -36,6 +38,7 @@ pub struct IcebergCatalogDeploymentSettings<'a> {
     pub remove_orphan_files_min_retention: Option<&'a str>,
     pub parquet_max_read_block_row_count: Option<&'a str>,
     pub parquet_max_read_block_size: Option<&'a str>,
+    pub publication_evidence_timeout: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -120,7 +123,15 @@ impl IcebergCatalogConfiguration {
             self.add_files_enabled,
             |value| value.parse::<bool>().ok(),
         )?;
+        if let Some(value) = settings.publication_evidence_timeout {
+            parse_publication_budget(EVIDENCE_TIMEOUT, value).map_err(|_| {
+                IcebergCatalogDeploymentSettingsError {
+                    property_key: EVIDENCE_TIMEOUT,
+                }
+            })?;
+        }
         for (key, value) in [
+            (EVIDENCE_TIMEOUT, settings.publication_evidence_timeout),
             (
                 MAX_PARTITIONS_PER_WRITER,
                 settings.max_partitions_per_writer,
@@ -199,8 +210,15 @@ mod tests {
                 remove_orphan_files_min_retention: Some("3h"),
                 parquet_max_read_block_row_count: Some("128"),
                 parquet_max_read_block_size: Some("0B"),
+                publication_evidence_timeout: Some("500"),
             })
             .unwrap();
+        assert_eq!(
+            crate::catalog::publication::CatalogEvidencePolicy::from_properties(&config.properties)
+                .unwrap()
+                .evidence,
+            std::time::Duration::from_millis(500),
+        );
         assert_eq!(config.write.max_partitions_per_writer(), 16_385);
         assert_eq!(config.write.target_file_size_bytes, 64 << 20);
         assert!(config.add_files_enabled);
