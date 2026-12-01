@@ -20,7 +20,8 @@ use crate::scenario::{ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail};
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::{
-    PreconfiguredCatalog, PreconfiguredCatalogSnapshot,
+    PreconfiguredCatalog, PreconfiguredCatalogSnapshot, PreparedRoleCatalogDirectory,
+    RoleCatalogFixture,
 };
 use novarocks_cluster_harness::{
     CrossProcessChildEnvironment, CrossProcessConfigOverlay, TestClusterOwner,
@@ -140,46 +141,18 @@ impl ManagedMvRestFixture {
         catalog: &str,
         rest_uri: &str,
     ) -> Result<ScenarioLaunchConfig> {
-        use novarocks_cluster_harness::preconfigured_catalog::{
-            PreparedRoleCatalogDirectory, RoleCatalogFixture,
-        };
-
         let endpoints = self.rest.endpoints();
-        let properties = BTreeMap::from([
-            ("connector.name".into(), "iceberg".into()),
-            ("iceberg.catalog.type".into(), "rest".into()),
-            ("iceberg.rest-catalog.uri".into(), rest_uri.to_owned()),
-            (
-                "iceberg.rest-catalog.warehouse".into(),
-                endpoints.rest_warehouse.clone(),
-            ),
-            ("fs.s3.enabled".into(), "true".into()),
-            ("s3.endpoint".into(), endpoints.minio_endpoint.clone()),
-            ("s3.region".into(), "us-east-1".into()),
-            ("s3.path-style-access".into(), "true".into()),
-            (
-                "s3.aws-access-key".into(),
-                format!("${{ENV:{ACCESS_KEY_ENV}}}"),
-            ),
-            (
-                "s3.aws-secret-key".into(),
-                format!("${{ENV:{SECRET_KEY_ENV}}}"),
-            ),
-        ]);
-        let definitions = [RoleCatalogFixture {
-            name: catalog.to_owned(),
-            properties,
-            extension: None,
-            trino_compatible: true,
-        }];
+        let definitions = [role_local_rest_catalog(
+            catalog,
+            rest_uri,
+            &endpoints.rest_warehouse,
+            &endpoints.minio_endpoint,
+            (ACCESS_KEY_ENV, SECRET_KEY_ENV),
+            BTreeMap::new(),
+        )];
         let mut launch = self.role_config();
         std::fs::create_dir(declaration_root).context("create managed REST role input root")?;
-        let fe = PreparedRoleCatalogDirectory::prepare(&declaration_root.join("fe"), &definitions)?;
-        let be = PreparedRoleCatalogDirectory::prepare(&declaration_root.join("be"), &definitions)?;
-        launch.config_overlay.fe = Some(fe.overlay()?);
-        launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
-        launch.config_overlay.be = Some(be.overlay()?);
-        launch.config_overlay.be_catalog_root = Some(be.root().to_owned());
+        install_role_local_catalogs(declaration_root, &mut launch, &definitions)?;
         Ok(launch)
     }
 
@@ -267,6 +240,50 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
             .shutdown()
             .context("shutdown private managed MV REST fixture")
     }
+}
+
+pub(super) fn role_local_rest_catalog(
+    name: &str,
+    rest_uri: &str,
+    warehouse: &str,
+    s3_endpoint: &str,
+    credential_environment: (&str, &str),
+    mut properties: BTreeMap<String, String>,
+) -> RoleCatalogFixture {
+    let (access_key, secret_key) = credential_environment;
+    properties.extend([
+        ("connector.name".into(), "iceberg".into()),
+        ("iceberg.catalog.type".into(), "rest".into()),
+        ("iceberg.rest-catalog.uri".into(), rest_uri.into()),
+        ("iceberg.rest-catalog.warehouse".into(), warehouse.into()),
+        ("fs.s3.enabled".into(), "true".into()),
+        ("s3.endpoint".into(), s3_endpoint.into()),
+        ("s3.region".into(), "us-east-1".into()),
+        ("s3.path-style-access".into(), "true".into()),
+        ("s3.aws-access-key".into(), format!("${{ENV:{access_key}}}")),
+        ("s3.aws-secret-key".into(), format!("${{ENV:{secret_key}}}")),
+    ]);
+    RoleCatalogFixture {
+        name: name.into(),
+        properties,
+        extension: None,
+        trino_compatible: true,
+    }
+}
+
+pub(super) fn install_role_local_catalogs(
+    root: &Path,
+    launch: &mut ScenarioLaunchConfig,
+    catalogs: &[RoleCatalogFixture],
+) -> Result<()> {
+    let fe = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-fe"), catalogs)?;
+    let be = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-be"), catalogs)?;
+    let overlay = &mut launch.config_overlay;
+    overlay.fe = Some(fe.apply_to_config(overlay.fe.as_deref().unwrap_or_default())?);
+    overlay.be = Some(be.apply_to_config(overlay.be.as_deref().unwrap_or_default())?);
+    overlay.fe_catalog_root = Some(fe.root().to_owned());
+    overlay.be_catalog_root = Some(be.root().to_owned());
+    Ok(())
 }
 
 pub(super) fn preconfigured_rest_catalog(

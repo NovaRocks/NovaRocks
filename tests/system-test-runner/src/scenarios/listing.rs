@@ -17,15 +17,15 @@
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
 use super::mv_uea7::{
-    install_static_catalogs, preconfigured_rest_catalog, require_preconfigured_catalog,
+    install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::CrossProcessConfigOverlay;
 use novarocks_cluster_harness::listing_rest::{
     ListingMode, ListingRestFixture, MEMBERS, NAMESPACES, OBJECT_STORE_LIST_BODY_BYTES,
 };
+use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -52,11 +52,11 @@ impl ListingFixtureOwner {
         alias: &str,
         fixture: ListingRestFixture,
     ) -> Result<ScenarioLaunchConfig> {
-        let catalog = listing_catalog(&fixture, alias)?;
+        let catalog = listing_catalog(&fixture, alias);
         let mut slot = self.lock()?;
         ensure!(slot.is_none(), "controlled listing fixture launched twice");
         *slot = Some(fixture);
-        install_static_catalogs(root, &mut launch, &[catalog])?;
+        install_role_local_catalogs(root, &mut launch, &[catalog])?;
         Ok(launch)
     }
 
@@ -137,32 +137,27 @@ fn require_listing_snapshot_capacity(context: &ScenarioContext) -> Result<()> {
     Ok(())
 }
 
+const LISTING_ACCESS_ENV: &str = "NOVA_TEST_LISTING_ACCESS_KEY";
+const LISTING_SECRET_ENV: &str = "NOVA_TEST_LISTING_SECRET_KEY";
+
 fn listing_fixture_launch_config() -> ScenarioLaunchConfig {
-    let credential = |purpose: &str| {
-        format!(
-            "[[connector.credentials]]\npurpose = '{purpose}'\nname = 'cl-fixture'\ngeneration = 'v1'\nkind = 's3'\naccess_key_id = 'cl-fixture'\naccess_key_secret = 'cl-fixture-test-only'\n"
-        )
-    };
-    ScenarioLaunchConfig {
-        config_overlay: CrossProcessConfigOverlay {
-            fe: Some(credential("object-store-metadata")),
-            be: Some(credential("object-store-data")),
-            ..Default::default()
-        },
-        ..Default::default()
+    let mut launch = ScenarioLaunchConfig::default();
+    for role in [
+        &mut launch.child_environment.fe,
+        &mut launch.child_environment.be,
+    ] {
+        role.insert(LISTING_ACCESS_ENV.into(), "cl-fixture".into());
+        role.insert(LISTING_SECRET_ENV.into(), "cl-fixture-test-only".into());
     }
+    launch
 }
 
 fn listing_snapshot_launch_config() -> ScenarioLaunchConfig {
     let mut config = listing_fixture_launch_config();
-    config
-        .config_overlay
-        .fe
-        .as_mut()
-        .unwrap()
-        .push_str("\n[runtime.frontend_workload]\nclient_result_all_objects_bytes = 201326592\n");
-    config.config_overlay.be.as_mut().unwrap().push_str(
-        "\n[runtime]\nresult_retained_bytes_per_root = 268435456\nresult_retained_bytes_per_process = 4294967296\n",
+    config.config_overlay.fe =
+        Some("[runtime.frontend_workload]\nclient_result_all_objects_bytes = 201326592\n".into());
+    config.config_overlay.be = Some(
+        "[runtime]\nresult_retained_bytes_per_root = 268435456\nresult_retained_bytes_per_process = 4294967296\n".into(),
     );
     config
 }
@@ -563,16 +558,13 @@ impl std::fmt::Display for ListingClientPanic {
 }
 impl std::error::Error for ListingClientPanic {}
 
-fn listing_catalog(
-    fixture: &ListingRestFixture,
-    name: &str,
-) -> Result<novarocks_cluster_harness::preconfigured_catalog::PreconfiguredCatalog> {
-    preconfigured_rest_catalog(
+fn listing_catalog(fixture: &ListingRestFixture, name: &str) -> RoleCatalogFixture {
+    role_local_rest_catalog(
         name,
         fixture.endpoint(),
         "s3://cl-fixture/warehouse",
         fixture.endpoint(),
-        ("cl-fixture", "v1"),
+        (LISTING_ACCESS_ENV, LISTING_SECRET_ENV),
         BTreeMap::from([("iceberg.add-files-procedure.enabled".into(), "true".into())]),
     )
 }
