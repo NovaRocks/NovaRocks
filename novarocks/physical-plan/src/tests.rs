@@ -81,6 +81,31 @@ fn cte_dependencies_keep_original_occurrences_and_first_partition_input() {
     work.finish().unwrap();
 }
 
+#[test]
+fn cte_multicast_admits_both_variant_hash_contracts() {
+    use novarocks_type_contract::PartitionHashAlgorithm;
+
+    for algorithm in [
+        PartitionHashAlgorithm::NativeVariantV1,
+        PartitionHashAlgorithm::NativeVariantGroupingV1,
+    ] {
+        let mut scheme = hash_scheme(1);
+        scheme.definition.algorithm = algorithm;
+        let distribution = Distribution::Hash {
+            keys: Box::from([ValueId::new(1)]),
+            scheme,
+        };
+        let partitioning = EdgePartitioning {
+            source: distribution.clone(),
+            source_multiplicity: RowMultiplicity::SingleCopy,
+            destination: distribution,
+            destination_multiplicity: RowMultiplicity::SingleCopy,
+            routing_only: Box::default(),
+        };
+        assert!(partitioning.supports_cte_multicast(), "{algorithm:?}");
+    }
+}
+
 fn version() -> PlanVersionId {
     PlanVersionId::try_new([7; 16]).unwrap()
 }
@@ -333,7 +358,6 @@ fn finish_scan_relation_at(
                 relation: Box::new(relation),
                 provider_outputs: Box::from([(column, value)]),
                 residuals: Box::default(),
-                derived_values: Box::default(),
             },
         })
         .unwrap();
@@ -462,7 +486,6 @@ fn finish_scan_predicate_contract(
                 residuals: std::iter::repeat_n(predicate, residual_count)
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
-                derived_values: Box::default(),
             },
         })
         .unwrap();
@@ -1145,7 +1168,6 @@ fn metadata_relation_retains_its_closed_source_contract() {
                     relation: Box::new(relation),
                     provider_outputs: Box::from([(column.clone(), value)]),
                     residuals: Box::default(),
-                    derived_values: Box::default(),
                 },
             })
             .unwrap();

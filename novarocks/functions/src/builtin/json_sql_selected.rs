@@ -17,7 +17,7 @@
 
 //! Selected SQL JSON operations with original host custody.
 
-use std::sync::Arc;
+use std::{fmt::Write, sync::Arc};
 
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BinaryViewArray, GenericBinaryArray, GenericStringArray,
@@ -345,13 +345,25 @@ fn evaluate_rows<T>(
             None
         };
         let mut own_error = None;
+        let mut dynamic_message = crate::json_value::FixedText::<128>::new();
         let result = if inherited_error.is_some() {
             None
         } else {
             match evaluate(ordinal, batch_row, &mut row) {
                 Ok(value) => value,
                 Err(RowFailure::Outer(cause)) => return Err(cause),
-                Err(RowFailure::Data { .. }) if suppress_own_data => None,
+                Err(RowFailure::Data { .. } | RowFailure::VariantSubscript(_))
+                    if suppress_own_data =>
+                {
+                    None
+                }
+                Err(RowFailure::VariantSubscript(cause)) => {
+                    write!(&mut dynamic_message, "{cause}").map_err(|_| {
+                        internal("Variant index diagnostic exceeds its fixed extent")
+                    })?;
+                    own_error = Some((INVALID_FUNCTION_ARGUMENT, dynamic_message.as_str()));
+                    None
+                }
                 Err(RowFailure::Data { reason, message }) => {
                     own_error = Some((reason, message));
                     None
@@ -412,6 +424,7 @@ fn evaluate_rows<T>(
 }
 
 pub(crate) enum RowFailure {
+    VariantSubscript(crate::variant_value::access::SubscriptError),
     Data {
         reason: FailureReason,
         message: &'static str,

@@ -2406,6 +2406,7 @@ impl IcebergParquetPageSource {
             positions.as_ref(),
             &facts,
             self.prefix_len,
+            &mut || self.context.check_active().map_err(map_file_error),
         )?;
 
         // Deletes and the remaining predicate both judge the complete page,

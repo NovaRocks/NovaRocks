@@ -24,9 +24,7 @@ use crate::dml::error::DmlError;
 use crate::query_execution::dml::insert::InsertTargetName;
 use novarocks_query_application::sql::dml_admission::DmlAdmissionError;
 
-pub(crate) use shaping::{
-    capture_typed_write_constants, omitted_insert_expr, shape_typed_write_source,
-};
+pub(crate) use shaping::{omitted_insert_expr, shape_typed_write_source};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum InsertTargetRef {
@@ -78,9 +76,6 @@ pub(crate) fn prepare_trino_insert_shape(
 fn insert_admit_error(source: &str, span: novarocks_parser::Span, message: String) -> DmlError {
     DmlError::admit(DmlAdmissionError::InsertUnsupportedForm.to_user_error(source, span, message))
 }
-
-#[cfg(test)]
-mod variant_constants_tests;
 
 #[cfg(test)]
 mod trino_tests {

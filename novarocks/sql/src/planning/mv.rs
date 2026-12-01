@@ -952,7 +952,7 @@ mod refresh_property_facade_tests {
         let pool = novarocks_functions::ConstantPool::try_new(
             std::sync::Arc::new(field),
             ty.clone(),
-            LargeBinaryArray::from(vec![b"\x01\x44\x04same".as_slice()]).to_data(),
+            LargeBinaryArray::from(vec![b"\x02\x44\x04same".as_slice()]).to_data(),
             crate::constant::test_constant_policy(),
             CompilePhase::LowerProgram,
             crate::optimizer::test_optimizer_control(),

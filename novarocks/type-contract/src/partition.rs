@@ -69,6 +69,11 @@ pub enum PartitionHashAlgorithm {
     NativeHierarchicalV1,
     /// Native bucket-shuffle CRC32 combination followed by bucket modulo.
     NativeBucketCrc32V1,
+    /// Ordinary exchange over declared Variant values and complete typed keys.
+    NativeVariantV1,
+    /// Complete aggregate key placement. Matchable rows use the ordinary
+    /// Variant hash; independent occurrences may use any single destination.
+    NativeVariantGroupingV1,
 }
 
 impl PartitionHashAlgorithm {
@@ -78,6 +83,8 @@ impl PartitionHashAlgorithm {
             Self::NativeExchangeV2 => "novarocks.native-exchange.v2",
             Self::NativeHierarchicalV1 => "novarocks.native-hierarchical.v1",
             Self::NativeBucketCrc32V1 => "novarocks.native-bucket-crc32.v1",
+            Self::NativeVariantV1 => "novarocks.native-variant.v1",
+            Self::NativeVariantGroupingV1 => "novarocks.native-variant-grouping.v1",
         }
     }
 
@@ -86,7 +93,34 @@ impl PartitionHashAlgorithm {
             Self::NativeExchangeV1
             | Self::NativeExchangeV2
             | Self::NativeHierarchicalV1
-            | Self::NativeBucketCrc32V1 => true,
+            | Self::NativeBucketCrc32V1
+            | Self::NativeVariantV1
+            | Self::NativeVariantGroupingV1 => true,
+        }
+    }
+
+    pub const fn is_variant(self) -> bool {
+        matches!(self, Self::NativeVariantV1 | Self::NativeVariantGroupingV1)
+    }
+
+    pub const fn is_ordinary_exchange(self) -> bool {
+        matches!(self, Self::NativeExchangeV1 | Self::NativeExchangeV2) || self.is_variant()
+    }
+
+    pub fn for_grouping_value_types<'a>(
+        types: impl IntoIterator<Item = &'a crate::FunctionValueType>,
+    ) -> Self {
+        let mut contains_map_key = false;
+        for ty in types {
+            if contains_variant(ty.value_type()) {
+                return Self::NativeVariantGroupingV1;
+            }
+            contains_map_key |= contains_map(ty.data_type());
+        }
+        if contains_map_key {
+            Self::NativeExchangeV2
+        } else {
+            Self::NativeExchangeV1
         }
     }
 
@@ -122,6 +156,13 @@ impl PartitionHashAlgorithm {
         semantic: &crate::ValueTypeRef,
         data_type: &DataType,
     ) -> bool {
+        if self.is_variant() {
+            return crate::KeyRelation::Equal
+                .validate_with_variant_leaves_observed(semantic, true, |_| {
+                    Ok::<_, std::convert::Infallible>(())
+                })
+                .is_ok_and(|result| result.is_ok());
+        }
         self.supports_partition_key(data_type)
             || matches!(
                 self,
@@ -131,6 +172,9 @@ impl PartitionHashAlgorithm {
 
     pub fn supports_partition_key(self, data_type: &DataType) -> bool {
         match self {
+            // These identities require a complete semantic binding, including
+            // its nominal leaves and any other components of the typed key.
+            Self::NativeVariantV1 | Self::NativeVariantGroupingV1 => false,
             Self::NativeExchangeV1 | Self::NativeExchangeV2 | Self::NativeHierarchicalV1 => {
                 canonical_key_leaf(data_type)
                     || matches!(
@@ -150,6 +194,14 @@ impl PartitionHashAlgorithm {
             }
         }
     }
+}
+
+pub fn contains_variant(ty: &crate::ValueTypeRef) -> bool {
+    matches!(
+        ty.kind(),
+        crate::ValueKind::Nominal(crate::ValueLogicalType::Variant)
+    ) || (0..ty.child_count())
+        .any(|ordinal| ty.child_type_at(ordinal).is_some_and(contains_variant))
 }
 
 fn contains_map(ty: &DataType) -> bool {
@@ -339,6 +391,42 @@ mod tests {
         BucketLayoutAlgorithm, PartitionCountParameterId, PartitionCountParameterIdentityError,
         PartitionHashAlgorithm, PartitionSpaceId, PartitionSpaceIdentityError,
     };
+
+    #[test]
+    fn variant_partition_identity_uses_the_exact_logical_declaration() {
+        use crate::{FunctionValueType, ValueLogicalType};
+
+        let physical = FunctionValueType::new(DataType::LargeBinary, true);
+        let variant = FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            ValueLogicalType::Variant,
+        )
+        .unwrap();
+        let json = FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            ValueLogicalType::Json,
+        )
+        .unwrap();
+        assert_eq!(physical.data_type(), variant.data_type());
+        assert_eq!(
+            PartitionHashAlgorithm::for_grouping_value_types([&physical]),
+            PartitionHashAlgorithm::NativeExchangeV1,
+        );
+        assert_eq!(
+            PartitionHashAlgorithm::for_grouping_value_types([&physical, &variant]),
+            PartitionHashAlgorithm::NativeVariantGroupingV1,
+        );
+        assert!(PartitionHashAlgorithm::NativeVariantV1.supports_partition_value_type(&variant));
+        assert!(
+            PartitionHashAlgorithm::NativeVariantGroupingV1
+                .supports_partition_value_type(&physical)
+        );
+        assert!(
+            !PartitionHashAlgorithm::NativeVariantGroupingV1.supports_partition_value_type(&json)
+        );
+    }
 
     #[test]
     fn grouping_hash_only_switches_for_a_map_reachable_in_the_key_type() {

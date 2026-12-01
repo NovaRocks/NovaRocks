@@ -377,7 +377,7 @@ pub fn selection_has_streaming_equality(selected: &crate::FunctionBindingSelecti
     };
     selected.overload.as_str() == OperatorFunction::IN_LIST_OVERLOAD
         && !is_json(probe)
-        && !PreparedCompositeComparisonRecipe::is_composite(probe)
+        && !PreparedCompositeComparisonRecipe::uses_key_reader(probe)
 }
 
 fn is_json(source: &novarocks_type_contract::FunctionValueType) -> bool {
@@ -408,7 +408,7 @@ impl MembershipEquality {
         if is_json(source) {
             return Ok(Self::Json);
         }
-        if PreparedCompositeComparisonRecipe::is_composite(source) {
+        if PreparedCompositeComparisonRecipe::uses_key_reader(source) {
             return PreparedCompositeComparisonRecipe::try_new(
                 KeyRelation::Equal,
                 source,

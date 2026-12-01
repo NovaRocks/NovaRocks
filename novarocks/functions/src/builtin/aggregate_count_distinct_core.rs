@@ -27,6 +27,9 @@ use hashbrown::{Equivalent, HashSet, hash_map::DefaultHashBuilder};
 use std::hash::{Hash, Hasher};
 #[path = "aggregate_count_distinct_source_failure.rs"]
 mod source_failure;
+#[path = "aggregate_count_distinct_variant.rs"]
+mod variant;
+pub(super) use variant::VariantDistinctState;
 
 // allocator-api2 Vec hashes its complete slice but does not implement
 // Borrow<[u8]>. This query uses that same hash without allocating a stored key.

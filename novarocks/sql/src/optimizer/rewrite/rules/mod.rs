@@ -29,7 +29,6 @@ pub(crate) mod subquery;
 pub(crate) mod ukfk;
 pub(crate) mod union_distinct_to_aggregate;
 pub(crate) mod utils;
-pub(crate) mod variant_path_pushdown;
 
 pub(crate) fn column_pruning_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
     let mut rules = column_pruning::all_rules();
@@ -51,10 +50,6 @@ pub(crate) fn predicate_pushdown_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
 
 pub(crate) fn predicate_move_around_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
     predicate_pushdown::predicate_move_around_rules()
-}
-
-pub(crate) fn variant_path_pushdown_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
-    vec![Box::new(variant_path_pushdown::VariantPathPushdownRule)]
 }
 
 /// Constant folding. Runs in `LogicalNormalize` before any structural
@@ -80,7 +75,6 @@ pub(crate) fn all_query_rewrite_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
     all.extend(predicate_pushdown_rules());
     all.extend(predicate_move_around_rules());
     all.extend(column_pruning_rules());
-    all.extend(variant_path_pushdown_rules());
     all.extend(aggregate_pushdown::aggregate_pushdown_rules());
     all.push(Box::new(derive_join_not_null::DeriveJoinNotNullPredicate));
     all
@@ -128,7 +122,6 @@ mod tests {
                 "PushDownPredicateScan",
                 "PushSemiAntiRightOnlyCondition",
                 "UnionDistinctToAggregate",
-                "VariantPathPushdown",
             ]
         );
     }

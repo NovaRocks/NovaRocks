@@ -24,15 +24,14 @@ INSERT INTO ${case_db}.window_result_domains VALUES ROW(1),ROW(2);
 
 -- query 3
 -- @order_sensitive=true
--- Construct nominal Variant with the selected accessor before exercising its
--- identity CAST and window handoff. Observe values through the typed accessor.
+-- Pass nominal VARIANT through the window and cast the selected output.
 SELECT id,
-       variant_get(first_variant, '$', 'bigint') AS first_variant,
-       variant_get(next_variant, '$', 'bigint') AS next_variant
+       CAST(first_variant AS BIGINT) AS first_variant,
+       CAST(next_variant AS BIGINT) AS next_variant
 FROM (
   SELECT id,
-         first_value(CAST(variant_get(json_parse(CAST(id AS VARCHAR)), '$') AS VARIANT)) OVER (ORDER BY id) AS first_variant,
-         lead(CAST(variant_get(json_parse(CAST(id AS VARCHAR)), '$') AS VARIANT), 1, CAST(NULL AS VARIANT)) OVER (ORDER BY id) AS next_variant
+         first_value(CAST(id AS VARIANT)) OVER (ORDER BY id) AS first_variant,
+         lead(CAST(id AS VARIANT), 1, CAST(NULL AS VARIANT)) OVER (ORDER BY id) AS next_variant
   FROM ${case_db}.window_result_domains
 ) window_values ORDER BY id;
 

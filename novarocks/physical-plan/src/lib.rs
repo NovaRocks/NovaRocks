@@ -176,9 +176,11 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
 /// candidate groups, and reserves the six retired expression kinds.
 /// Revision 52 publishes ordinary strings and binary values as views in the
 /// native plan, with exact public scan layouts and matching Root contracts.
-/// Revision 53 freezes the delivery mode of CTE multicast fragment cuts.
-/// Revision 54 freezes definition-owned SQL/JSON paths and guarded defaults.
-pub const PLAN_CONTRACT_REVISION: u32 = 54;
+/// Revision 53 freezes retained CTE multicast delivery on main.
+/// Revision 54 combines retained CTE multicast with native JSON v2, Variant
+/// join, partition and DISTINCT keys, and the retirement of derived Scan values.
+/// Revision 55 adds definition-owned SQL/JSON paths and guarded defaults.
+pub const PLAN_CONTRACT_REVISION: u32 = 55;
 
 #[cfg(test)]
 mod tests;

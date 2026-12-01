@@ -1666,7 +1666,7 @@ fn full_types_and_shared_float_bits_keep_original_backing_and_reject_retagging()
     let json = ConstantPool::try_new(
         Arc::new(json_type.try_to_field("json").unwrap()),
         json_type.clone(),
-        Arc::new(LargeBinaryArray::from(vec![None, Some(&[0x01, 0x20][..])])).to_data(),
+        Arc::new(LargeBinaryArray::from(vec![None, Some(&[0x02, 0x20][..])])).to_data(),
         policy(),
         CompilePhase::Validate,
         &Control::good(),
@@ -1976,11 +1976,11 @@ fn nested_nominal_types_keep_original_fields_and_ignore_only_nonsemantic_source_
             ("provider".to_owned(), "source".to_owned()),
         ])),
     );
-    let empty_object = &[0x01, 0x80, 0x01, 0x00][..];
+    let empty_object = &[0x02, 0x80, 0x01, 0x00][..];
     let array = Arc::new(StructArray::new(
         vec![field.clone()].into(),
         vec![Arc::new(LargeBinaryArray::from(vec![
-            &[0x01, 0x20][..],
+            &[0x02, 0x20][..],
             empty_object,
         ]))],
         None,

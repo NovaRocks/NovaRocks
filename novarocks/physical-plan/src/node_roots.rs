@@ -17,7 +17,7 @@
 
 //! The node owner supplies root purpose and input scope; units supply actual
 //! expression occurrences. No fragment-wide expression identity is introduced.
-use crate::{AggregateCall, Fragment, NodeKind, PhysicalNode, RootOrdinal, RootScope, ValueOrigin};
+use crate::{AggregateCall, NodeKind, PhysicalNode, RootOrdinal, RootScope};
 use novarocks_type_contract::{CompileCheckpoints, CompileControlError, EvaluationDemand};
 
 #[derive(Clone, Copy, Debug)]
@@ -27,25 +27,14 @@ pub(crate) struct NodeRootRequirement {
     pub scope: RootScope,
     pub constant_only: bool,
 }
-#[derive(Debug)]
-pub(crate) enum NodeRootError {
-    Control(CompileControlError),
-    InvalidScanDerived(crate::ValueId),
-}
-impl From<CompileControlError> for NodeRootError {
-    fn from(error: CompileControlError) -> Self {
-        Self::Control(error)
-    }
-}
 pub(crate) fn visit_node_roots(
-    fragment: &Fragment,
     node: &PhysicalNode,
     work: &mut CompileCheckpoints<'_>,
     mut visit: impl FnMut(
         NodeRootRequirement,
         &mut CompileCheckpoints<'_>,
     ) -> Result<(), CompileControlError>,
-) -> Result<(), NodeRootError> {
+) -> Result<(), CompileControlError> {
     use EvaluationDemand::{TruthOnly, Value};
     use RootScope::{AllPorts, Port};
     let mut add = |root, demand, scope, constant_only, work: &mut CompileCheckpoints<'_>| {
@@ -86,27 +75,9 @@ pub(crate) fn visit_node_roots(
         Ok(())
     }
     match &node.kind {
-        NodeKind::Scan {
-            residuals,
-            derived_values,
-            ..
-        } => {
+        NodeKind::Scan { residuals, .. } => {
             for root in residuals {
                 add(*root, TruthOnly, Port(0), false, work)?;
-            }
-            for value in derived_values {
-                work.step()?;
-                let Some(crate::ValueDef {
-                    origin: ValueOrigin::Expr { node: owner, root },
-                    ..
-                }) = fragment.values().get(value)
-                else {
-                    return Err(NodeRootError::InvalidScanDerived(*value));
-                };
-                if *owner != node.id {
-                    return Err(NodeRootError::InvalidScanDerived(*value));
-                }
-                add(*root, Value, Port(0), false, work)?;
             }
         }
         NodeKind::Filter { predicates } => {

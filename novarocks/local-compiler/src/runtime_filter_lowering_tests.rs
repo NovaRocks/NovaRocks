@@ -285,7 +285,6 @@ fn add_scan_typed_at(
                 })),
                 provider_outputs: columns.iter().cloned().zip(provider.clone()).collect(),
                 residuals: Box::default(),
-                derived_values: Box::default(),
             },
             provider.clone().into_boxed_slice(),
         )

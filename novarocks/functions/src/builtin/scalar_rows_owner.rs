@@ -29,6 +29,7 @@ use novarocks_type_contract::{
 
 use super::catalogue::BuiltinScalarResolver;
 use crate::kernel_control::{compile_failure, invalid};
+use crate::variant_value::access;
 use crate::{
     CallEffectInput, FunctionBindingDeclaration, FunctionBindingError, FunctionBindingRequest,
     FunctionBindingResolver, FunctionBindingSelection, FunctionCatalogError, FunctionDefinition,
@@ -48,6 +49,7 @@ pub(super) enum Operation {
     Bucket,
     SplitToMap,
     Vector(super::vector_distance_owner::Operation),
+    VariantAccess(access::Operation),
 }
 
 pub(super) fn operation(name: &str) -> Option<Operation> {
@@ -58,6 +60,8 @@ pub(super) fn operation(name: &str) -> Option<Operation> {
         "bar" => Operation::Bar,
         "width_bucket" => Operation::Bucket,
         "split_to_map" => Operation::SplitToMap,
+        access::SUBSCRIPT => Operation::VariantAccess(access::Operation::Subscript),
+        access::IS_NULL => Operation::VariantAccess(access::Operation::IsNull),
         name => Operation::Vector(super::vector_distance_owner::operation(name)?),
     })
 }
@@ -74,14 +78,19 @@ pub(super) fn effects(operation: Operation) -> FunctionEffectDeclaration {
             Operation::AssertTrue
             | Operation::Bucket
             | Operation::SplitToMap
-            | Operation::Vector(_) => FunctionIntrinsicRowError::MayRaise,
+            | Operation::Vector(_)
+            | Operation::VariantAccess(access::Operation::Subscript) => {
+                FunctionIntrinsicRowError::MayRaise
+            }
             _ => FunctionIntrinsicRowError::NoRowError,
         },
         failure_behavior: FunctionFailureBehavior::Propagate,
         null_behavior: match operation {
-            Operation::Bar | Operation::Bucket | Operation::SplitToMap | Operation::Vector(_) => {
-                FunctionNullBehavior::Strict
-            }
+            Operation::Bar
+            | Operation::Bucket
+            | Operation::SplitToMap
+            | Operation::Vector(_)
+            | Operation::VariantAccess(_) => FunctionNullBehavior::Strict,
             _ => FunctionNullBehavior::CalledOnNull,
         },
         argument_control: ArgumentControl::OrderedNull,
@@ -104,7 +113,10 @@ pub(super) fn definition(
     resolver: BuiltinScalarResolver,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
     let owner = Arc::new(ScalarRowsOwner::new(name, declaration, resolver)?);
-    let visibility = if owner.operation == Operation::AssertTrue {
+    let visibility = if matches!(
+        owner.operation,
+        Operation::AssertTrue | Operation::VariantAccess(access::Operation::Subscript)
+    ) {
         FunctionVisibility::Hidden
     } else {
         FunctionVisibility::Public
@@ -306,6 +318,7 @@ impl PreparedScalarKernel for PreparedScalarRows {
     fn instance_retained_upper_bound(&self) -> usize {
         match self.operation {
             Operation::Uuid => std::mem::size_of::<super::uuid_owner::Instance>(),
+            Operation::VariantAccess(operation) => operation.instance_retained_upper_bound(),
             Operation::SplitToMap => std::mem::size_of::<super::split_to_map::Instance>(),
             Operation::TypeOf | Operation::Bar
                 if self.contract.result_type().data_type() == &DataType::Utf8View =>
@@ -326,6 +339,7 @@ impl PreparedScalarKernel for PreparedScalarRows {
     ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         Ok(match self.operation {
             Operation::Uuid => Box::new(super::uuid_owner::Instance::default()),
+            Operation::VariantAccess(operation) => return operation.create_instance(allocator),
             Operation::SplitToMap => Box::new(super::split_to_map::Instance(allocator)),
             Operation::TypeOf | Operation::Bar
                 if self.contract.result_type().data_type() == &DataType::Utf8View =>
@@ -358,7 +372,7 @@ impl ScalarKernelInstance for ScalarRowsInstance {
             }
             Operation::Bar => TrinoSynopse::Bar.evaluate(input, control, None),
             Operation::Bucket => TrinoSynopse::WidthBucket.evaluate(input, control, None),
-            Operation::SplitToMap | Operation::Uuid => {
+            Operation::SplitToMap | Operation::Uuid | Operation::VariantAccess(_) => {
                 Err(invalid("scalar row operation does not match its instance"))
             }
         }
@@ -487,11 +501,14 @@ impl ScalarRowsOwner {
                     contract.result_type().data_type().clone()
                 }
                 Operation::Vector(_) => DataType::Float64,
+                Operation::VariantAccess(operation) => operation.result_carrier(),
             };
-            let result_domain = if self.operation == Operation::Uuid {
-                novarocks_type_contract::ValueLogicalType::Uuid
-            } else {
-                novarocks_type_contract::ValueLogicalType::Physical
+            let result_domain = match self.operation {
+                Operation::Uuid => novarocks_type_contract::ValueLogicalType::Uuid,
+                Operation::VariantAccess(access::Operation::Subscript) => {
+                    novarocks_type_contract::ValueLogicalType::Variant
+                }
+                _ => novarocks_type_contract::ValueLogicalType::Physical,
             };
             if contract.result_type().logical_type() != result_domain
                 || contract.result_type().data_type() != &result_type

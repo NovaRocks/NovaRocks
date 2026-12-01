@@ -222,6 +222,9 @@ impl Scenario for TrinoInterop {
                     "novarocks/trino-adapter/**",
                     "novarocks/result-render/**",
                     "novarocks/result-contract/**",
+                    "novarocks/value-arrays/src/variant/**",
+                    "novarocks/functions/src/variant_value/**",
+                    "tests/sql/fixtures/iceberg-variant/**",
                     "novarocks/query-application/**",
                     "novarocks/frontend-application/**",
                     "novarocks/sql/**",
@@ -379,6 +382,37 @@ impl Scenario for TrinoInterop {
                         result["status"] == "PASS",
                         "released-client probe did not record PASS: {result}"
                     );
+                    if matches!(self.mode, Mode::Encoding) {
+                        let negotiation: Value = serde_json::from_slice(
+                            &fs::read(root.join("variant-sql-negotiation.json"))
+                                .context("read SQL Variant negotiation receipt")?,
+                        )?;
+                        ensure!(
+                            negotiation["status"] == "PASS"
+                                && negotiation["comparisons"]
+                                    .as_object()
+                                    .is_some_and(|modes| modes.len() == 4),
+                            "incomplete SQL Variant negotiation: {negotiation}",
+                        );
+                        for (subcase, rows) in [("unshredded", 24), ("shredded", 3)] {
+                            let path = root.join(format!("java-variant-{subcase}/result.json"));
+                            let receipt: Value =
+                                serde_json::from_slice(&fs::read(&path).with_context(|| {
+                                    format!(
+                                        "missing Java Variant subcase receipt at {}",
+                                        path.display()
+                                    )
+                                })?)?;
+                            ensure!(
+                                receipt["status"] == "PASS"
+                                    && receipt["rows"].as_u64() == Some(rows)
+                                    && receipt["binary_pages"]
+                                        .as_u64()
+                                        .is_some_and(|pages| pages > 1),
+                                "incomplete Java Variant subcase {subcase}: {receipt}",
+                            );
+                        }
+                    }
                     Ok(())
                 })()
             };

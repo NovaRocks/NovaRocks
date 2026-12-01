@@ -200,9 +200,9 @@ fn canonical_selected_sparse_and_last_buffer_alias_keep_original_host() {
     let mut kernel = instance(host.clone());
     let source: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
         Some(b"unselected invalid".as_slice()),
-        Some(b"\x01\x20".as_slice()),
+        Some(b"\x02\x20".as_slice()),
         None,
-        Some(b"\x01\x4A\x01\x00\x00\x00".as_slice()),
+        Some(b"\x02\x4A\x01\x00\x00\x00".as_slice()),
     ]));
     let rows = [1, 2, 3];
     let selection = Selection::try_sparse(4, &rows).unwrap();
@@ -271,7 +271,7 @@ fn canonical_invalid_native_json_preserves_invariant_and_failed_instance_lifecyc
 fn direct_helper_uses_original_opaque_journal_and_releases_it_with_the_key() {
     let host = Arc::new(Host::default());
     let key =
-        crate::json_canonical::normalize_json_key(b"\x01\x20", host.clone(), &Control).unwrap();
+        crate::json_canonical::normalize_json_key(b"\x02\x20", host.clone(), &Control).unwrap();
     let journal = crate::aggregate_helper_memory::private_mutex_backing_bytes().unwrap();
     assert_eq!(host.opaque.load(Ordering::SeqCst), journal);
     drop(key);
@@ -302,7 +302,7 @@ fn opaque_journal_refusal_precedes_first_owned_allocation_and_preserves_cause() 
     }
     let host: Arc<dyn crate::AggregateStateAllocator> = Arc::new(Refuse);
     assert!(matches!(
-        crate::json_canonical::normalize_json_key(b"\x01\x20", host.clone(), &Control),
+        crate::json_canonical::normalize_json_key(b"\x02\x20", host.clone(), &Control),
         Err(KernelFailure::DeadlineExceeded)
     ));
 }

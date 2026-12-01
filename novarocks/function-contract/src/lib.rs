@@ -286,7 +286,6 @@ pub enum FunctionBindingError {
     /// The declared special argument form was violated at the call site.
     InvalidArguments(Box<str>),
     InvalidBinding(Box<str>),
-    VariantTargetType(novarocks_type_contract::VariantTargetTypeError),
     ValueType(novarocks_type_contract::ValueTypeError),
     Constant(novarocks_constant_contract::ConstantError),
 }
@@ -328,7 +327,6 @@ impl fmt::Display for FunctionBindingError {
                 formatter.write_str("multiple declared overloads match ambiguously")
             }
             Self::InvalidArguments(message) => formatter.write_str(message),
-            Self::VariantTargetType(source) => source.fmt(formatter),
             Self::ValueType(source) => write!(formatter, "invalid function binding: {source}"),
             Self::Constant(source) => write!(formatter, "invalid function binding: {source}"),
             Self::InvalidBinding(message) => {
@@ -341,7 +339,6 @@ impl fmt::Display for FunctionBindingError {
 impl std::error::Error for FunctionBindingError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::VariantTargetType(source) => Some(source),
             Self::ValueType(source) => Some(source),
             Self::Constant(source) => Some(source),
             Self::Control(source) => Some(source),
@@ -401,7 +398,6 @@ impl novarocks_failure_contract::FailureProjection for FunctionBindingError {
         use novarocks_failure_contract::*;
         let (class, code) = match self {
             Self::Control(cause) => return cause.failure_fact(),
-            Self::VariantTargetType(cause) => return cause.failure_fact(),
             Self::ValueType(cause) => return cause.failure_fact(),
             Self::Constant(cause) => return cause.failure_fact(),
             Self::MissingEffectDeclaration(_) => (FailureClass::Invariant, 1),

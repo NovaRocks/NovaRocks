@@ -313,7 +313,6 @@ mod tests {
                     .collect(),
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             vec![],
@@ -405,7 +404,6 @@ mod tests {
             columns: vec![],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         };
         let plan = LogicalPlanNode::new(LogicalPlanKind::scan(scan_node), vec![], None);

@@ -250,6 +250,7 @@ pub enum NodeShape<'a> {
     },
     RowField,
     MapSubscript,
+    ArrayOrVariantSubscript,
     Operator(OperatorFunction),
     InList,
     Coalesce,
@@ -789,7 +790,18 @@ pub fn type_node(
                 conversions: (0..children.len()).map(|_| Conversion::Keep).collect(),
             }
         }
-        NodeShape::Operator(operator) => {
+        NodeShape::ArrayOrVariantSubscript | NodeShape::Operator(_) => {
+            let operator = match shape {
+                NodeShape::Operator(operator) => operator,
+                _ if children.first().is_some_and(|base| {
+                    base.value_type.logical_type()
+                        == novarocks_type_contract::ValueLogicalType::Variant
+                }) =>
+                {
+                    OperatorFunction::VariantSubscript
+                }
+                _ => OperatorFunction::ArraySubscript,
+            };
             let unary = matches!(
                 operator,
                 OperatorFunction::Negation
@@ -865,7 +877,10 @@ pub fn type_node(
                             operator
                         )));
                     }
-                    if operator == OperatorFunction::ArraySubscript {
+                    if matches!(
+                        operator,
+                        OperatorFunction::ArraySubscript | OperatorFunction::VariantSubscript
+                    ) {
                         return Err(TypingError::TypeMismatch(format!(
                             "cannot subscript {:?} with {:?}",
                             children[0].value_type.data_type(),

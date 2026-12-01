@@ -116,12 +116,10 @@ fn frozen_reads_with_declared_fields(
                 relation,
                 provider_outputs,
                 residuals,
-                derived_values,
             } = &node.kind
             {
-                // Local residuals and derived values stay in the same original
-                // physical fragment. They are not provider recipe fields and
-                // this fixture must not clear them before package extraction.
+                // Local residuals stay in the original Scan, outside the
+                // provider recipe used by this fixture.
                 for residual in residuals {
                     let unit = fragment.unit(node.id).expect("original Scan unit exists");
                     let root = unit
@@ -132,18 +130,11 @@ fn frozen_reads_with_declared_fields(
                         .expect("original scan residual definition exists");
                     assert_eq!(expression.ty.data_type().clone(), DataType::Boolean);
                 }
-                for derived in derived_values {
-                    assert!(
-                        fragment.values().contains_key(derived),
-                        "original derived scan value exists"
-                    );
-                }
                 eprintln!(
-                    "actual frozen read source fragment={:?} scan={:?} residuals={:?} derived_values={:?}",
+                    "actual frozen read source fragment={:?} scan={:?} residuals={:?}",
                     fragment.id(),
                     node.id,
-                    residuals,
-                    derived_values
+                    residuals
                 );
                 // The source fixture's provider negotiates exact predicate
                 // coverage. Package extraction preserves those physical facts;

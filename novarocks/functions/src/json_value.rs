@@ -22,6 +22,7 @@ pub(crate) mod build;
 mod codec;
 pub(crate) use codec::validate_utf8;
 mod number;
+mod presented_number;
 mod render;
 
 pub use build::{Input, encode, parse};

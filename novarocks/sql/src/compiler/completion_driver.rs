@@ -22,7 +22,7 @@
 //! need batch. The optimizer is run only after the corresponding immutable
 //! catalog, MV and statistics facts have been installed.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -1274,11 +1274,6 @@ pub(super) fn provider_columns(
     scan: &crate::planner::payload::PlanScanNode,
     work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
 ) -> Result<ProviderColumnProjection, SqlCompileError> {
-    let mut synthetic = BTreeSet::new();
-    for column in &scan.variant_columns {
-        work.step()?;
-        synthetic.insert(column.synthetic_column_id());
-    }
     let source_columns = scan
         .table
         .columns
@@ -1287,12 +1282,10 @@ pub(super) fn provider_columns(
     let mut source_scan_columns = BTreeMap::<_, Vec<_>>::new();
     for column in &scan.columns {
         work.step()?;
-        if !synthetic.contains(&column.column_id) {
-            source_scan_columns
-                .entry(column.column_id)
-                .or_default()
-                .push(column);
-        }
+        source_scan_columns
+            .entry(column.column_id)
+            .or_default()
+            .push(column);
     }
     // A scan names the provider fields it reads, which need not be all of
     // them: a statement rewritten onto a materialized view reads the columns
@@ -1315,9 +1308,6 @@ pub(super) fn provider_columns(
     let mut predicate_columns = BTreeMap::new();
     for output in output_columns {
         work.step()?;
-        if synthetic.contains(&output.column_id) {
-            continue;
-        }
         let matches = source_scan_columns.get(&output.column_id).ok_or_else(|| {
             SqlCompileError::Compilation(format!(
                 "scan output column id {} has no exact source-column binding",
@@ -1645,7 +1635,6 @@ mod tests {
             columns: columns.clone(),
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         };
         PhysicalPlanNode {

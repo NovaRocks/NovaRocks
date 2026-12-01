@@ -168,7 +168,6 @@ fn fixture() -> (
                 relation: Box::new(relation),
                 provider_outputs: Box::from([(column.clone(), value)]),
                 residuals: Box::default(),
-                derived_values: Box::default(),
             },
             Box::from([value]),
         )

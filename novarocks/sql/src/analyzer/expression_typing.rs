@@ -790,7 +790,6 @@ fn scalar_selection_error(
             if !matches!(
                 error,
                 FunctionBindingError::UnavailableImplementation(_)
-                    | FunctionBindingError::VariantTargetType(_)
                     | FunctionBindingError::InvalidArguments(_)
                     | FunctionBindingError::ValueType(
                         novarocks_type_contract::ValueTypeError::InvalidCharacterWidth { .. }

@@ -24,7 +24,7 @@ use novarocks_failure_contract::kernel_reason::MAP_KEY_INDETERMINATE;
 use novarocks_type_contract::{
     CompileCheckpoints, CompilePhase, ExpressionEffectContext, ExpressionEffects,
     FunctionValueType, KeyComparison, KeyRelation, OperatorFunction, PureCompileControl, ValueKind,
-    ValueTypeRef, key_domains_match_observed,
+    ValueLogicalType, ValueTypeRef, key_domains_match_observed,
 };
 use novarocks_value_arrays::{
     ValueFailure,
@@ -122,6 +122,10 @@ impl PreparedCompositeComparisonRecipe {
         )
     }
 
+    pub(crate) fn uses_key_reader(ty: &FunctionValueType) -> bool {
+        Self::is_composite(ty) || ty.logical_type() == ValueLogicalType::Variant
+    }
+
     pub(crate) fn uses_integer_array_equality(
         operator: OperatorFunction,
         operands: [&FunctionValueType; 2],
@@ -142,7 +146,7 @@ impl PreparedCompositeComparisonRecipe {
         control: &dyn PureCompileControl,
     ) -> Result<Option<Self>, ComparisonPrepareError> {
         if Self::uses_integer_array_equality(operator, operands)
-            || !operands.into_iter().any(Self::is_composite)
+            || !operands.into_iter().any(Self::uses_key_reader)
         {
             return Ok(None);
         }
@@ -164,7 +168,7 @@ impl PreparedCompositeComparisonRecipe {
         let result = (|| {
             validate_type_observed(left, &mut work).map_err(ComparisonPrepareError::Kernel)?;
             validate_type_observed(right, &mut work).map_err(ComparisonPrepareError::Kernel)?;
-            if !Self::is_composite(left) && !Self::is_composite(right) {
+            if !Self::uses_key_reader(left) && !Self::uses_key_reader(right) {
                 return Err(ComparisonPrepareError::Unsupported);
             }
             if !key_domains_match_observed::<ComparisonPrepareError>(
@@ -182,9 +186,12 @@ impl PreparedCompositeComparisonRecipe {
                 facts.may_raise_row_error = false;
             }
             let mut prepare = |ty| {
-                PreparedKeyOperations::prepare_observed(ty, relation, &mut |units| {
-                    observe_compile(&mut work, units)
-                })
+                PreparedKeyOperations::prepare_with_variant_leaves_observed(
+                    ty,
+                    relation,
+                    true,
+                    &mut |units| observe_compile(&mut work, units),
+                )
                 .map_err(|failure| match failure {
                     KeyPreparationFailure::Caller(error) => error.into(),
                     KeyPreparationFailure::Unsupported(_) => ComparisonPrepareError::Unsupported,
@@ -255,7 +262,7 @@ impl PreparedCompositeComparisonRecipe {
     }
 
     /// The caller supplies one demanded pair and excludes inherited row errors.
-    /// An allocator is needed only when this pair actually constructs MAP scratch.
+    /// MAP and Variant use the caller's allocator for relation scratch.
     #[allow(clippy::too_many_arguments)]
     pub fn compare_rows(
         &self,
@@ -279,7 +286,21 @@ impl PreparedCompositeComparisonRecipe {
             let mut observe = |units| observe_evaluation(&mut work, units);
             let comparison = if let Some(allocator) = allocator {
                 self.left_keys
-                    .compare_in_observed(&left, &right, (l, r), &allocator.0, &mut observe)
+                    .compare_in_with_variant(
+                        &left,
+                        &right,
+                        (l, r),
+                        &allocator.0,
+                        &mut observe,
+                        &mut |left, right, work| {
+                            crate::variant_value::relation::equal_in(
+                                left,
+                                right,
+                                &allocator.0,
+                                work,
+                            )
+                        },
+                    )
                     .map_err(|cause| {
                         allocator
                             .0
@@ -351,6 +372,10 @@ fn comparison_facts<E>(
                 requires_allocator: true,
             }
         }
+        ValueKind::Nominal(ValueLogicalType::Variant) => ComparisonFacts {
+            requires_allocator: true,
+            ..root
+        },
         _ => root,
     })
 }

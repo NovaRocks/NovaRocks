@@ -319,10 +319,10 @@ fn values_materialize_real_rows_columns_selected_ordinals_float_bits_and_json() 
         ValueLogicalType::Physical,
     );
     let documents = [
-        b"\x01\x80\x01\x00".as_slice(),
-        b"\x01\x80\x08\x01\x01x\x4a\x01\x00\x00\x00".as_slice(),
-        b"\x01\x20".as_slice(),
-        b"\x01\x60\x06\x01\x4a\x02\x00\x00\x00".as_slice(),
+        b"\x02\x80\x01\x00".as_slice(),
+        b"\x02\x80\x08\x01\x01x\x4a\x01\x00\x00\x00".as_slice(),
+        b"\x02\x20".as_slice(),
+        b"\x02\x60\x06\x01\x4a\x02\x00\x00\x00".as_slice(),
     ];
     let json = checked_pool(
         Arc::new(LargeBinaryArray::from(documents.to_vec())),

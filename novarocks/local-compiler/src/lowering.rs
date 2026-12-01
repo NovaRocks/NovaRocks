@@ -47,7 +47,8 @@ use novarocks_physical_plan::{
     Distribution, EdgeKind, FragmentSink, JoinSide, NodeId, NodeKind, RowMultiplicity,
 };
 use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
+    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType,
+    PartitionHashAlgorithm, PureCompileControl,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -831,6 +832,27 @@ fn lower_with_creation<
                 ..
             }
         );
+        // Occurrence routing completes groups on the checked input instances.
+        // The aggregate cannot publish that hash as a reusable key property.
+        let variant_groups_placed = matches!(
+            node.kind,
+            NodeKind::Aggregate {
+                grouping: novarocks_physical_plan::AggregateGrouping::Complete,
+                ..
+            }
+        ) && node
+            .inputs
+            .first()
+            .and_then(|input| physical.nodes().get(input))
+            .is_some_and(|input| {
+                input.output_properties.row_multiplicity == RowMultiplicity::SingleCopy
+                    && matches!(
+                        &input.output_properties.distribution,
+                        Distribution::Hash { scheme, .. }
+                            if scheme.definition.algorithm
+                                == PartitionHashAlgorithm::NativeVariantGroupingV1
+                    )
+            });
         // A join's rows are placed where its probe rows are: every instance
         // holds the whole build it needs, so a join probing a runtime-split
         // scan inherits that scan's placement.
@@ -919,6 +941,7 @@ fn lower_with_creation<
             || join_placed
             || content_placed
             || partial_groups
+            || variant_groups_placed
             || union_placed
             || ((transparent || partial_rows)
                 && node.inputs.len() == 1

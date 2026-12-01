@@ -179,7 +179,6 @@ fn add_provider_scan(
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
                 residuals: Box::default(),
-                derived_values: Box::default(),
             },
         })
         .unwrap();

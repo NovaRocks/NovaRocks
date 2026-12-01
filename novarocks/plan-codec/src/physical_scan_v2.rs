@@ -59,7 +59,6 @@ struct Physical<'a> {
     relation: &'a p::Relation,
     columns: &'a [(p::ProviderColumnReference, p::ValueId)],
     residuals: &'a [novarocks_expression_contract::RootOrdinal],
-    derived: &'a [p::ValueId],
 }
 fn physical(input: &p::PhysicalNode) -> Result<Physical<'_>, Error> {
     match &input.kind {
@@ -68,13 +67,11 @@ fn physical(input: &p::PhysicalNode) -> Result<Physical<'_>, Error> {
             relation,
             provider_outputs,
             residuals,
-            derived_values,
         } => Ok(Physical {
             occurrence: *occurrence,
             relation,
             columns: provider_outputs,
             residuals,
-            derived: derived_values,
         }),
         _ => Err(invalid("physical node is not Scan")),
     }
@@ -144,25 +141,16 @@ fn physical_model(
         inputs: input.inputs.len(),
         items: add(
             add(input.required_inputs.len(), input.output.columns.len())?,
-            add(
-                body.columns.len(),
-                add(body.residuals.len(), body.derived.len())?,
-            )?,
+            add(body.columns.len(), body.residuals.len())?,
         )?,
-        refs: add(
-            input.output.columns.len(),
-            add(body.columns.len(), body.derived.len())?,
-        )?,
+        refs: add(input.output.columns.len(), body.columns.len())?,
         ..Model::default()
     };
     let backing = add(
         bytes::<p::Relation>(1)?,
         add(
             bytes::<(p::ProviderColumnReference, p::ValueId)>(body.columns.len())?,
-            add(
-                bytes::<novarocks_expression_contract::RootOrdinal>(body.residuals.len())?,
-                bytes::<p::ValueId>(body.derived.len())?,
-            )?,
+            bytes::<novarocks_expression_contract::RootOrdinal>(body.residuals.len())?,
         )?,
     )?;
     if admit.is_none() {
@@ -178,7 +166,6 @@ fn physical_model(
     encode_header_requests(input, &mut model)?;
     model.request::<wire::ProviderOutput>(body.columns.len(), 1)?;
     model.request::<u32>(body.residuals.len(), 1)?;
-    model.request::<u32>(body.derived.len(), 1)?;
     // The retained relation floor visits at most two fixed-size headers per
     // definition. This conservative source-count term gates it before walking.
     // Pointer associations are full scans in both validation and emission;
@@ -337,7 +324,7 @@ fn prepare_encode_core(
     for expression in body.residuals {
         expression_encode(*expression, expressions, work)?;
     }
-    for id in body.derived.iter().chain(input.output.columns.iter()) {
+    for id in &input.output.columns {
         reference(id.get(), values, work)?;
     }
     for property in input
@@ -382,23 +369,14 @@ fn prepare_decode_core<'namespace, 'loan, 'wire, 'control>(
                 inputs: input.input_node_ids.len(),
                 items: add(
                     add(input.required_inputs.len(), port.value_ids.len())?,
-                    add(
-                        body.provider_outputs.len(),
-                        add(body.residual_roots.len(), body.derived_value_ids.len())?,
-                    )?,
+                    add(body.provider_outputs.len(), body.residual_roots.len())?,
                 )?,
-                refs: add(
-                    port.value_ids.len(),
-                    add(body.provider_outputs.len(), body.derived_value_ids.len())?,
-                )?,
+                refs: add(port.value_ids.len(), body.provider_outputs.len())?,
                 ..Model::default()
             };
             let backing = add(
                 bytes::<wire::ProviderOutput>(body.provider_outputs.capacity())?,
-                add(
-                    bytes::<u32>(body.residual_roots.capacity())?,
-                    bytes::<u32>(body.derived_value_ids.capacity())?,
-                )?,
+                bytes::<u32>(body.residual_roots.capacity())?,
             )?;
 
             Ok((model, backing))
@@ -429,7 +407,6 @@ fn prepare_decode_core<'namespace, 'loan, 'wire, 'control>(
             .request::<(p::ProviderColumnReference, p::ValueId)>(body.provider_outputs.len(), 2)?;
         model
             .request::<novarocks_expression_contract::RootOrdinal>(body.residual_roots.len(), 2)?;
-        model.request::<p::ValueId>(body.derived_value_ids.len(), 2)?;
         model.delegated_work = add(
             mul(relations.source_count(), 8)?,
             add(
@@ -515,7 +492,6 @@ fn prepare_decode_core<'namespace, 'loan, 'wire, 'control>(
             .request::<(p::ProviderColumnReference, p::ValueId)>(body.provider_outputs.len(), 2)?;
         model
             .request::<novarocks_expression_contract::RootOrdinal>(body.residual_roots.len(), 2)?;
-        model.request::<p::ValueId>(body.derived_value_ids.len(), 2)?;
     }
     for property in input
         .required_inputs
@@ -579,7 +555,7 @@ fn prepare_decode_core<'namespace, 'loan, 'wire, 'control>(
         }
         reference(required(column.value_id, work)?, values, work)?;
     }
-    for id in body.derived_value_ids.iter().chain(port.value_ids.iter()) {
+    for id in &port.value_ids {
         reference(*id, values, work)?;
     }
     for expression in &body.residual_roots {
@@ -702,7 +678,6 @@ fn emit_encode(
             relation_id: Some(relation_id),
             provider_outputs: columns,
             residual_roots: residuals,
-            derived_value_ids: encode_ids(body.derived, work)?,
         })),
     };
     work.step()?;
@@ -784,7 +759,6 @@ fn emit_decode_core(
             relation,
             provider_outputs: boxed(columns, work)?,
             residuals: boxed(residuals, work)?,
-            derived_values: decode_ids(&body.derived_value_ids, work)?,
         },
     };
     work.step()?;

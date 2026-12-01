@@ -2330,7 +2330,7 @@ mod typed_receiver_header_tests {
             )
             .unwrap(),
         );
-        let json: ArrayRef = Arc::new(LargeBinaryArray::from(vec![&[1, 0x80, 1, 0][..]; rows]));
+        let json: ArrayRef = Arc::new(LargeBinaryArray::from(vec![&[2, 0x80, 1, 0][..]; rows]));
         #[allow(deprecated)]
         let field = Field::new_dict("wire_payload", text.data_type().clone(), false, 271, false);
         let schema = Schema::new(vec![
@@ -2465,7 +2465,7 @@ mod typed_receiver_header_tests {
                 .downcast_ref::<LargeBinaryArray>()
                 .unwrap()
                 .value(0),
-            &[1, 0x80, 1, 0]
+            &[2, 0x80, 1, 0]
         );
         registry.remove_exchange_key(key());
         drop(registry);
@@ -2571,8 +2571,8 @@ mod bounded_root_header_tests {
             2,
         );
         let json = Arc::new(LargeBinaryArray::from(vec![
-            &[1, 0x80, 1, 0][..],
-            &[1, 0x60, 1, 0][..],
+            &[2, 0x80, 1, 0][..],
+            &[2, 0x60, 1, 0][..],
         ]));
         let json = source(
             Arc::new(

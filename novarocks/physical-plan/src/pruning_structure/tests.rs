@@ -154,7 +154,6 @@ fn append_scan(
                 relation: Box::new(relation),
                 provider_outputs: Box::from([(column, value)]),
                 residuals: predicate.into_iter().collect(),
-                derived_values: Box::default(),
             },
         })
         .unwrap();

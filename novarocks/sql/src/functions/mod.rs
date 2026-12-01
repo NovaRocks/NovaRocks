@@ -1306,45 +1306,6 @@ mod tests {
     }
 
     #[test]
-    fn m07_variant_output_domain_respects_literal_selected_result() {
-        use novarocks_types::schema::SqlType;
-
-        let catalog = build_builtin_engine_function_catalog().unwrap();
-        for name in ["variant_get", "try_variant_get"] {
-            let mut arguments = vec![
-                FunctionArgument::Value {
-                    value_type: FunctionValueType::try_with_logical_type(
-                        DataType::LargeBinary,
-                        true,
-                        novarocks_type_contract::ValueLogicalType::Variant,
-                    )
-                    .unwrap(),
-                    constant: None,
-                },
-                value_argument(DataType::Utf8, false, Some(test_utf8_constant("$.value"))),
-            ];
-            let binding = resolve_exact_scalar(&catalog, name, &arguments);
-            assert_eq!(
-                scalar_result(&binding).data_type().clone(),
-                DataType::LargeBinary
-            );
-            assert_eq!(scalar_output_logical_type(&binding), Some(SqlType::Variant));
-            let mut changed = binding.clone();
-            changed.selected.result_type =
-                FunctionResultType::Scalar(FunctionValueType::new(DataType::Binary, true));
-            assert_eq!(scalar_output_logical_type(&changed), None);
-            arguments.push(value_argument(
-                DataType::Utf8,
-                false,
-                Some(test_utf8_constant("BIGINT")),
-            ));
-            let binding = resolve_exact_scalar(&catalog, name, &arguments);
-            assert_eq!(scalar_result(&binding).data_type().clone(), DataType::Int64);
-            assert_eq!(scalar_output_logical_type(&binding), None);
-        }
-    }
-
-    #[test]
     fn json_output_domain_uses_bound_identity_not_shadowed_function_spelling() {
         let builtin = build_builtin_engine_function_catalog().unwrap();
         let args = [value_argument(DataType::Utf8, false, None)];
@@ -1504,25 +1465,6 @@ mod tests {
             scalar_result(&rounded).data_type().clone(),
             DataType::Decimal128(19, 6)
         );
-
-        let variant = resolve_exact_scalar(
-            &catalog,
-            "variant_get",
-            &[
-                FunctionArgument::Value {
-                    value_type: FunctionValueType::try_with_logical_type(
-                        DataType::LargeBinary,
-                        false,
-                        novarocks_type_contract::ValueLogicalType::Variant,
-                    )
-                    .unwrap(),
-                    constant: None,
-                },
-                value_argument(DataType::Utf8, false, Some(test_utf8_constant("$.x"))),
-                value_argument(DataType::Utf8, false, Some(test_utf8_constant("BIGINT"))),
-            ],
-        );
-        assert_eq!(scalar_result(&variant).data_type().clone(), DataType::Int64);
     }
 
     #[test]

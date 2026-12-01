@@ -94,6 +94,6 @@ d
 1.00
 
 -- query 23
--- legacy
+-- types	varchar	varchar	varchar
 variant_kind	cast_text	varchar_text
-Object	values-cast	varchar-cast
+variant	values-cast	varchar-cast

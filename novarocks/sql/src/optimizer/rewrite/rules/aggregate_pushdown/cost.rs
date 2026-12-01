@@ -181,7 +181,6 @@ mod tests {
             }],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }));
         let _ = arena; // arena not needed for scan construction but kept for consistency

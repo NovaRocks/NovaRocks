@@ -323,16 +323,14 @@ fn fixture(
     predicate: Predicate,
     guarantee: Option<PredicateGuaranteeKind>,
     residual: bool,
-    derived: bool,
 ) -> FragmentPackageInput {
-    fixture_with_guarantee_count(predicate, guarantee, residual, derived, 1, false)
+    fixture_with_guarantee_count(predicate, guarantee, residual, 1, false)
 }
 
 fn fixture_with_guarantee_count(
     predicate: Predicate,
     guarantee: Option<PredicateGuaranteeKind>,
     residual: bool,
-    derived: bool,
     guarantee_count: usize,
     sparse_last: bool,
 ) -> FragmentPackageInput {
@@ -532,28 +530,6 @@ fn fixture_with_guarantee_count(
             RootScope::Port(0),
         ));
     }
-    let mut columns = vec![source];
-    let derived_values = if derived {
-        let derived_root = builder.root_definition(
-            scan,
-            predicate_definition,
-            EvaluationDemand::Value,
-            RootScope::Port(0),
-        );
-        let value = builder
-            .add_value(
-                ty(DataType::Boolean, false),
-                ValueOrigin::Expr {
-                    node: scan,
-                    root: derived_root,
-                },
-            )
-            .unwrap();
-        columns.push(value);
-        Box::from([value])
-    } else {
-        Box::default()
-    };
     builder
         .insert_node_unchecked(PhysicalNode {
             expressions: None,
@@ -563,14 +539,13 @@ fn fixture_with_guarantee_count(
             output_properties: unconstrained(),
             output: OutputPort {
                 node: scan,
-                columns: columns.into_boxed_slice(),
+                columns: Box::from([source]),
             },
             kind: NodeKind::Scan {
                 occurrence: ProviderReadOccurrenceId::new(0),
                 relation: Box::new(relation),
                 provider_outputs: Box::from([(column, source)]),
                 residuals: residuals.into_boxed_slice(),
-                derived_values,
             },
         })
         .unwrap();
@@ -616,7 +591,6 @@ fn guarantee_shared_sparse_dag_preserves_exact_combined_projection_ceilings() {
     let input = fixture_with_guarantee_count(
         Predicate::Primitive,
         Some(PredicateGuaranteeKind::Exact),
-        false,
         false,
         320,
         true,
@@ -720,7 +694,6 @@ fn guarantee_only_function_refuses_missing_proof_independent_of_legacy_stability
             Predicate::Function(volatility),
             Some(PredicateGuaranteeKind::Exact),
             false,
-            false,
         );
         assert_eq!(unit(&input).claims().len(), 1);
         assert!(input.fragment.calls().entries().is_empty());
@@ -729,51 +702,16 @@ fn guarantee_only_function_refuses_missing_proof_independent_of_legacy_stability
 }
 
 #[test]
-fn guarantee_intrinsic_descendants_and_actual_row_calls_cannot_supply_own_proof() {
+fn guarantee_intrinsic_descendants_and_pruning_residuals_require_own_proof() {
     assert_missing_proof(fixture(
         Predicate::IntrinsicDescendant(FunctionVolatility::Immutable),
         Some(PredicateGuaranteeKind::Exact),
         false,
-        false,
     ));
-    let derived = fixture(
-        Predicate::Function(FunctionVolatility::Immutable),
-        Some(PredicateGuaranteeKind::Exact),
-        false,
-        true,
-    );
-    let source = unit(&derived);
-    assert_eq!(source.claims().len(), 2);
-    let NodeKind::Scan {
-        derived_values,
-        relation,
-        ..
-    } = &derived.fragment.nodes()[&derived.fragment.root()].kind
-    else {
-        unreachable!()
-    };
-    let ValueOrigin::Expr { node, root } = &derived.fragment.values()[&derived_values[0]].origin
-    else {
-        unreachable!()
-    };
-    assert_eq!(*node, derived.fragment.root());
-    assert_eq!(source.root(*root).unwrap().demand, EvaluationDemand::Value);
-    let guaranteed = relation.predicate_guarantees()[0].predicate;
-    assert_eq!(
-        source.root(guaranteed).unwrap().demand,
-        EvaluationDemand::TruthOnly
-    );
-    assert_eq!(
-        source.root(*root).unwrap().definition,
-        source.root(guaranteed).unwrap().definition
-    );
-    assert_ne!(source.root_use(*root), source.root_use(guaranteed));
-    assert_missing_proof(derived);
     let pruning = fixture(
         Predicate::Function(FunctionVolatility::Immutable),
         Some(PredicateGuaranteeKind::PruningOnly),
         true,
-        false,
     );
     assert_eq!(unit(&pruning).claims().len(), 1);
     assert_missing_proof(pruning);
@@ -793,7 +731,6 @@ fn accepts_only_the_exact_basic_provider_call_with_its_original_column_and_const
                 },
                 Some(kind),
                 residual,
-                false,
             ),
             admission(),
             &Control,
@@ -811,7 +748,6 @@ fn accepts_only_the_exact_basic_provider_call_with_its_original_column_and_const
                 },
                 Some(kind),
                 residual,
-                false,
             ));
         }
     }
@@ -835,7 +771,6 @@ fn provider_comparison_widening_accepts_only_the_original_nonnull_literal() {
                 },
                 Some(kind),
                 residual,
-                false,
             )
         };
         FragmentPackage::try_new(
@@ -861,12 +796,12 @@ fn primitive_guarantees_and_ordinary_function_residuals_keep_actual_package_capa
         (PredicateGuaranteeKind::Exact, true),
         (PredicateGuaranteeKind::PruningOnly, true),
     ] {
-        let input = fixture(Predicate::Primitive, Some(kind), residual, false);
+        let input = fixture(Predicate::Primitive, Some(kind), residual);
         assert!(unit(&input).claims().is_empty());
         FragmentPackage::try_new(input, admission(), &Control).unwrap();
     }
     for volatility in [FunctionVolatility::Immutable, FunctionVolatility::Volatile] {
-        let input = fixture(Predicate::Function(volatility), None, true, false);
+        let input = fixture(Predicate::Function(volatility), None, true);
         assert_eq!(unit(&input).claims().len(), 1);
         let package = FragmentPackage::try_new(input, admission(), &Control).unwrap();
         assert!(matches!(
@@ -883,7 +818,6 @@ fn scan_guarantee_checks_its_own_root_with_independent_volatile_residual() {
         Predicate::PrimitiveWithIndependentVolatileResidual,
         Some(PredicateGuaranteeKind::PruningOnly),
         true,
-        false,
     );
     let scan = accepted.fragment.root();
     let NodeKind::Scan {
@@ -912,7 +846,6 @@ fn scan_guarantee_checks_its_own_root_with_independent_volatile_residual() {
     let rejected = fixture(
         Predicate::IntrinsicDescendant(FunctionVolatility::Volatile),
         Some(PredicateGuaranteeKind::Exact),
-        false,
         false,
     );
     let errors = crate::validate_fragment(&rejected.fragment, &rejected.cuts).unwrap_err();
@@ -967,37 +900,26 @@ fn guarantee_admission_original_control_prefix_includes_success_and_ordinary_fai
             Predicate::Primitive,
             Some(PredicateGuaranteeKind::Exact),
             false,
-            false,
         ),
         fixture(
             Predicate::Function(FunctionVolatility::Immutable),
             None,
             true,
-            false,
         ),
         fixture(
             Predicate::Function(FunctionVolatility::Immutable),
             Some(PredicateGuaranteeKind::Exact),
-            false,
             false,
         ),
         fixture(
             Predicate::IntrinsicDescendant(FunctionVolatility::Immutable),
             Some(PredicateGuaranteeKind::Exact),
             false,
-            false,
-        ),
-        fixture(
-            Predicate::Function(FunctionVolatility::Immutable),
-            Some(PredicateGuaranteeKind::Exact),
-            false,
-            true,
         ),
         fixture(
             Predicate::Function(FunctionVolatility::Immutable),
             Some(PredicateGuaranteeKind::PruningOnly),
             true,
-            false,
         ),
     ] {
         let trace = Trace::new(None, CompileControlError::Cancelled);

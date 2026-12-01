@@ -82,21 +82,16 @@ fn source(kind: NodeKind, inputs: usize, values: BTreeMap<ValueId, ValueDef>) ->
     })
 }
 type Projection = (RootOrdinal, EvaluationDemand, RootScope, bool);
-fn projected(fragment: &Fragment) -> Result<Vec<Projection>, NodeRootError> {
+fn projected(fragment: &Fragment) -> Result<Vec<Projection>, CompileControlError> {
     let mut actual = Vec::new();
     let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
         &Control,
         novarocks_type_contract::CompilePhase::Validate,
     )?;
-    visit_node_roots(
-        fragment,
-        &fragment.nodes()[&id()],
-        &mut work,
-        |root, _work| {
-            actual.push((root.root, root.demand, root.scope, root.constant_only));
-            Ok(())
-        },
-    )?;
+    visit_node_roots(&fragment.nodes()[&id()], &mut work, |root, _work| {
+        actual.push((root.root, root.demand, root.scope, root.constant_only));
+        Ok(())
+    })?;
     work.finish()?;
     Ok(actual)
 }
@@ -653,61 +648,25 @@ fn scan_relation() -> (Relation, ProviderColumnReference) {
     });
     (relation, column)
 }
-fn scan(origin: Option<ValueOrigin>) -> Fragment {
+fn scan() -> Fragment {
     let (relation, column) = scan_relation();
-    let values = origin
-        .map(|origin| {
-            (
-                v(5),
-                ValueDef {
-                    id: v(5),
-                    ty: ty(),
-                    origin,
-                },
-            )
-        })
-        .into_iter()
-        .collect();
     source(
         NodeKind::Scan {
             occurrence: ProviderReadOccurrenceId::new(1),
             relation: Box::new(relation),
             provider_outputs: Box::new([(column, v(0))]),
             residuals: Box::new([r(9)]),
-            derived_values: Box::new([v(5)]),
         },
         0,
-        values,
+        BTreeMap::new(),
     )
 }
 #[test]
-fn scan_derived_fields_use_the_actual_value_origin_and_do_not_enumerate_provider_guarantees() {
-    let source = scan(Some(ValueOrigin::Expr {
-        node: id(),
-        root: r(3),
-    }));
+fn scan_residual_fields_do_not_enumerate_provider_guarantees() {
     assert_eq!(
-        projected(&source).unwrap(),
-        vec![
-            (r(9), EvaluationDemand::TruthOnly, RootScope::Port(0), false),
-            (r(3), EvaluationDemand::Value, RootScope::Port(0), false)
-        ]
+        projected(&scan()).unwrap(),
+        vec![(r(9), EvaluationDemand::TruthOnly, RootScope::Port(0), false)]
     );
-    for origin in [
-        None,
-        Some(ValueOrigin::NodeOutput {
-            node: id(),
-            output_ordinal: 0,
-        }),
-        Some(ValueOrigin::Expr {
-            node: NodeId::new(92),
-            root: r(3),
-        }),
-    ] {
-        assert!(
-            matches!(projected(&scan(origin)),Err(NodeRootError::InvalidScanDerived(value)) if value==v(5))
-        );
-    }
 }
 
 struct Control;
@@ -721,14 +680,10 @@ impl novarocks_type_contract::PureCompileControl for Control {
     }
 }
 #[test]
-fn actual_scan_unit_root_is_rechecked_after_the_value_origin_changes() {
+fn actual_scan_unit_checks_residual_occurrence_and_ordinal() {
     use novarocks_expression_contract::{BoundExprSetBuilder, ExprKind, ExprPort, UnitLimits};
     use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
-    let mut parts = scan(Some(ValueOrigin::Expr {
-        node: id(),
-        root: r(1),
-    }))
-    .into_parts();
+    let mut parts = scan().into_parts();
     let node = parts.nodes.get_mut(&id()).unwrap();
     let NodeKind::Scan {
         relation,
@@ -755,7 +710,7 @@ fn actual_scan_unit_root_is_rechecked_after_the_value_origin_changes() {
             },
         },
     );
-    node.output.columns = Box::new([v(0), v(5)]);
+    node.output.columns = Box::new([v(0)]);
     let mut builder = BoundExprSetBuilder::new(UnitLimits {
         expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
     });
@@ -765,12 +720,6 @@ fn actual_scan_unit_root_is_rechecked_after_the_value_origin_changes() {
             .root(definition, EvaluationDemand::TruthOnly, RootScope::Port(0))
             .unwrap(),
         r(0)
-    );
-    assert_eq!(
-        builder
-            .root(definition, EvaluationDemand::Value, RootScope::Port(0))
-            .unwrap(),
-        r(1)
     );
     let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
     let unit = builder
@@ -801,10 +750,10 @@ fn actual_scan_unit_root_is_rechecked_after_the_value_origin_changes() {
         && error.message()
             == "two node fields share one root ordinal; preserve each ordered occurrence"));
     let mut parts = fragment.into_parts();
-    parts.values.get_mut(&v(5)).unwrap().origin = ValueOrigin::Expr {
-        node: id(),
-        root: r(99),
+    let NodeKind::Scan { residuals, .. } = &mut parts.nodes.get_mut(&id()).unwrap().kind else {
+        unreachable!()
     };
+    *residuals = Box::new([r(99)]);
     let error =
         crate::validation::validate_fragment_definition(&Fragment::from(parts)).unwrap_err();
     assert!(error.errors().iter().any(|error| error.category()

@@ -1883,6 +1883,34 @@ mod tests {
     }
 
     #[test]
+    fn stored_view_resolves_retired_variant_calls_through_public_analysis() {
+        let saved = "SELECT variant_typeof(CAST(1 AS VARIANT)) AS x";
+        let catalog = catalog(declaration(
+            saved,
+            "x",
+            FunctionValueType::new(D::Utf8View, false),
+        ));
+        let caller = "SELECT x FROM v";
+        let error = analyze(caller, &catalog).unwrap_err();
+        assert_eq!(error.kind(), AnalyzeErrorKind::InvalidView);
+        assert_eq!(error.stored_view_definition_source(), Some(saved));
+        let cause = std::error::Error::source(&error)
+            .and_then(|cause| cause.downcast_ref::<AnalyzeError>())
+            .unwrap();
+        assert_eq!(cause.kind(), AnalyzeErrorKind::UnknownFunction);
+        assert_eq!(
+            cause.to_user_error(Some(saved)).code().as_str(),
+            "sql.analyze.unknown_function"
+        );
+        assert!(
+            error
+                .to_user_error(Some(caller))
+                .message()
+                .contains("variant_typeof")
+        );
+    }
+
+    #[test]
     fn stored_non_query_source_preserves_definition_identity_and_exact_query_parser_failure() {
         use crate::analyze_error::StoredDefinitionKind;
 

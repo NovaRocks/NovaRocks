@@ -109,56 +109,6 @@ fn sealed_map_key_profile_retains_the_original_comparable_domain() {
     ));
 }
 
-#[test]
-fn variant_typeof_keeps_exact_json_and_variant_domains_for_fresh_and_frozen_binding() {
-    for nullable in [false, true] {
-        for (carrier, domain) in [
-            (DataType::LargeBinary, ValueLogicalType::Json),
-            (DataType::LargeBinary, ValueLogicalType::Variant),
-        ] {
-            let ty = FunctionValueType::try_with_logical_type(carrier, nullable, domain).unwrap();
-            let arguments = [value(ty.clone())];
-            let binding = resolve("variant_typeof", FunctionKind::Scalar, &arguments);
-            assert_eq!(
-                binding.selected.argument_types.as_ref(),
-                &[FunctionArgumentType::Value(ty)]
-            );
-            assert_eq!(output(&binding), &physical(DataType::Utf8View));
-        }
-    }
-}
-
-#[test]
-fn variant_typeof_rejects_plain_carriers_and_cannot_thaw_json_as_text() {
-    let catalog = builtin_engine_function_catalog();
-    let original = [value(json())];
-    let binding = resolve("variant_typeof", FunctionKind::Scalar, &original);
-    for carrier in [
-        DataType::Utf8,
-        DataType::LargeUtf8,
-        DataType::Binary,
-        DataType::LargeBinary,
-        DataType::Null,
-        DataType::Int64,
-    ] {
-        let arguments = [value(physical(carrier))];
-        assert!(
-            catalog
-                .resolve_bound_user(
-                    "variant_typeof",
-                    FunctionKind::Scalar,
-                    request(&arguments),
-                    crate::binding_test_control()
-                )
-                .is_err()
-        );
-        assert!(
-            catalog
-                .validate_bound(&binding, request(&arguments), crate::binding_test_control())
-                .is_err()
-        );
-    }
-}
 fn json_item(nullable: bool) -> Arc<Field> {
     Arc::new(
         Field::new("item", DataType::LargeBinary, nullable).with_metadata(
@@ -483,13 +433,9 @@ fn legacy_json_text_bindings_keep_their_original_overloads_and_unavailable_imple
     let control = crate::binding_test_control();
     for (name, arity) in [
         ("get_json_bool", 2),
-        ("get_variant_bool", 2),
         ("get_json_int", 2),
-        ("get_variant_int", 2),
         ("get_json_double", 2),
-        ("get_variant_double", 2),
         ("get_json_string", 2),
-        ("get_variant_string", 2),
         ("get_json_object", 2),
         ("json_query", 2),
         ("json_exists", 2),
@@ -618,13 +564,9 @@ fn json_producer_domains_follow_exact_registered_owners() {
 }
 
 #[test]
-fn one_accessor_overload_preserves_document_text_json_and_variant_domains() {
+fn json_accessor_overload_preserves_document_text_and_json_domains() {
     let mut overload = None;
-    for source in [
-        physical(DataType::Utf8),
-        json(),
-        logical(DataType::LargeBinary, ValueLogicalType::Variant),
-    ] {
+    for source in [physical(DataType::Utf8), json()] {
         let arguments = [value(source.clone()), value(physical(DataType::Utf8))];
         let binding = resolve("get_json_int", FunctionKind::Scalar, &arguments);
         assert_eq!(
@@ -638,20 +580,21 @@ fn one_accessor_overload_preserves_document_text_json_and_variant_domains() {
             overload = Some(binding.selected.overload);
         }
     }
-    let arguments = [
-        value(physical(DataType::LargeBinary)),
-        value(physical(DataType::Utf8)),
-    ];
-    assert!(
-        builtin_engine_function_catalog()
-            .resolve_bound_user(
+    for source in [
+        physical(DataType::LargeBinary),
+        logical(DataType::LargeBinary, ValueLogicalType::Variant),
+    ] {
+        let arguments = [value(source), value(physical(DataType::Utf8))];
+        assert!(matches!(
+            builtin_engine_function_catalog().resolve_bound_user(
                 "get_json_int",
                 FunctionKind::Scalar,
                 request(&arguments),
-                crate::binding_test_control()
-            )
-            .is_err()
-    );
+                crate::binding_test_control(),
+            ),
+            Err(FunctionBindingError::NoMatchingOverload)
+        ));
+    }
 }
 
 #[test]
@@ -970,111 +913,51 @@ fn transform_keeps_the_installed_lambda_and_arity_refusals_distinct() {
     ));
 }
 
-fn variant_get_arguments(source: FunctionValueType, typed: bool) -> Vec<FunctionArgument> {
-    let text = |raw| {
-        let constant = super::constant_binding_tests::utf8(raw, false);
-        FunctionArgument::Value {
-            value_type: constant.value_type().clone(),
-            constant: Some(constant),
-        }
-    };
-    let mut args = vec![value(source), text("$.a")];
-    if typed {
-        args.push(text("bigint"));
-    }
-    args
-}
-
 #[test]
-fn variant_get_json_text_and_nominal_inputs_keep_complete_fresh_and_frozen_domains() {
+fn retired_variant_function_names_are_absent_in_the_catalogue() {
     let catalog = builtin_engine_function_catalog();
-    for name in ["variant_get", "try_variant_get"] {
-        for source in [
-            physical(DataType::Utf8),
-            physical(DataType::Utf8View),
-            json(),
-            logical(DataType::LargeBinary, ValueLogicalType::Variant),
-        ] {
-            for typed in [false, true] {
-                let args = variant_get_arguments(source.clone(), typed);
-                let binding = resolve(name, FunctionKind::Scalar, &args);
-                assert_eq!(
-                    binding.selected.argument_types[0],
-                    FunctionArgumentType::Value(source.clone())
-                );
-                catalog
-                    .validate_frozen_selection(
-                        &binding.function_id,
-                        binding.kind,
-                        &binding.selected,
-                        request(&args),
-                        crate::binding_test_control(),
-                    )
-                    .unwrap();
-                let expected = if typed {
-                    physical(DataType::Int64)
-                } else {
-                    logical(DataType::LargeBinary, ValueLogicalType::Variant)
-                };
-                assert_eq!(output(&binding), &expected);
-                // A binding for validated Json and a binding for ordinary text
-                // must never be replayed against one another's original fact.
-                if matches!(
-                    source.logical_type(),
-                    ValueLogicalType::Physical | ValueLogicalType::Json
-                ) {
-                    let other = if source.logical_type() == ValueLogicalType::Physical {
-                        json()
-                    } else {
-                        physical(DataType::Utf8)
-                    };
-                    let foreign = variant_get_arguments(other, typed);
-                    assert!(
-                        catalog
-                            .validate_frozen_selection(
-                                &binding.function_id,
-                                binding.kind,
-                                &binding.selected,
-                                request(&foreign),
-                                crate::binding_test_control()
-                            )
-                            .is_err()
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn variant_get_text_mode_does_not_admit_raw_bytes_wide_text_or_foreign_nominal_domains() {
-    let catalog = builtin_engine_function_catalog();
-    let rejected = [
-        physical(DataType::Binary),
-        physical(DataType::LargeBinary),
-        physical(DataType::LargeUtf8),
-        logical(DataType::Binary, ValueLogicalType::Hll),
-        logical(DataType::Binary, ValueLogicalType::Bitmap),
-        logical(DataType::Binary, ValueLogicalType::Percentile),
-        logical(DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
-    ];
-    for name in ["variant_get", "try_variant_get"] {
-        for source in &rejected {
-            for typed in [false, true] {
-                let args = variant_get_arguments(source.clone(), typed);
-                assert!(
-                    catalog
-                        .resolve_bound_user(
-                            name,
-                            FunctionKind::Scalar,
-                            request(&args),
-                            crate::binding_test_control()
-                        )
-                        .is_err(),
-                    "{name}: {source:?}"
-                );
-            }
-        }
+    let variant = logical(DataType::LargeBinary, ValueLogicalType::Variant);
+    let path = physical(DataType::Utf8View);
+    for (name, args) in [
+        (
+            "variant_get",
+            vec![value(variant.clone()), value(path.clone())],
+        ),
+        (
+            "try_variant_get",
+            vec![value(variant.clone()), value(path.clone())],
+        ),
+        ("variant_typeof", vec![value(variant.clone())]),
+        ("variant_typeof", vec![value(json())]),
+        (
+            "get_variant_bool",
+            vec![value(variant.clone()), value(path.clone())],
+        ),
+        (
+            "get_variant_int",
+            vec![value(variant.clone()), value(path.clone())],
+        ),
+        (
+            "get_variant_double",
+            vec![value(variant.clone()), value(path.clone())],
+        ),
+        (
+            "get_variant_string",
+            vec![value(variant.clone()), value(path.clone())],
+        ),
+    ] {
+        assert!(
+            matches!(
+                catalog.resolve_bound_user(
+                    name,
+                    FunctionKind::Scalar,
+                    request(&args),
+                    crate::binding_test_control()
+                ),
+                Err(FunctionBindingError::UnknownFunction)
+            ),
+            "{name}"
+        );
     }
 }
 

@@ -296,7 +296,7 @@ fn optimize_with_root_property(
 
     // 1. Query logical rewrite pipeline. The ordered stages preserve the
     //    legacy-safe sequence: pushdown → join reorder → pushdown →
-    //    variant path pushdown → aggregate pushdown → column pruning.
+    //    aggregate pushdown → column pruning.
     let options = options::OptimizerOptions::from_session(session_settings);
     let mut rewrite_ctx = rewrite::context::RewriteContext::for_query_with_settings(
         session_settings.clone(),
@@ -494,7 +494,6 @@ fn optimizer_rejects_unbound_scan_stats() {
         }],
         predicates: vec![],
         required_columns: None,
-        variant_columns: vec![],
         mv_rewritten_from: None,
     }));
 
@@ -1482,7 +1481,6 @@ mod is_known_rule_name_tests {
             columns: vec![base_a.clone(), base_b.clone(), base_v.clone()],
             predicates: vec![query_predicate],
             required_columns: Some(vec![base_a.column_id, base_b.column_id]),
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }));
         let project_items = [base_a.clone(), base_b.clone()]
@@ -1523,7 +1521,6 @@ mod is_known_rule_name_tests {
             columns: vec![mv_a.clone(), mv_b.clone(), mv_v.clone()],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }));
         let mv_expr = OptExpr::new(

@@ -942,7 +942,6 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
                 relation: Box::new(relation),
                 provider_outputs: Box::default(),
                 residuals: Box::default(),
-                derived_values: Box::default(),
             },
         ),
     );

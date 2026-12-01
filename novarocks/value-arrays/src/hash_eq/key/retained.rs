@@ -59,7 +59,7 @@ pub(super) fn read<'a, E>(
     work: &mut Work<'_, E>,
 ) -> Result<Value<'a>, ValueFailure<E>> {
     use RetainedKeyContents as Contents;
-    let leaf = key_leaf(position.ty).map_err(|_| invalid(ValueViolation::Carrier))?;
+    let leaf = readable_leaf(position.ty)?;
     Ok(match (leaf, value.contents(leaf)?) {
         (Some(KeyLeaf::Boolean), Contents::Boolean(value)) => Value::fixed([u8::from(value)]),
         (Some(KeyLeaf::Signed), Contents::Signed(value)) => Value::fixed(value.to_le_bytes()),
@@ -70,6 +70,9 @@ pub(super) fn read<'a, E>(
         }
         (Some(KeyLeaf::Decimal256), Contents::Decimal256(bytes)) => Value::fixed(bytes),
         (Some(KeyLeaf::Bytes | KeyLeaf::FixedBytes), Contents::Bytes(bytes)) => Value::Bytes(bytes),
+        (Some(KeyLeaf::Variant), Contents::Bytes(bytes)) => {
+            Value::Variant(VariantRef::from_serialized(bytes).map_err(ValueError::Variant)?)
+        }
         (Some(KeyLeaf::Character(character)), Contents::Bytes(bytes)) => Value::Bytes(
             key_character_bytes_observed(character, bytes, &mut *work)
                 .map_err(ValueFailure::Caller)?,
