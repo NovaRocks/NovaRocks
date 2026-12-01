@@ -40,6 +40,7 @@ pub(crate) fn inbound_cut_matches_exchange_source(
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, ControlOwnedResourceFacts,
     ControlResourceCounter, ControlResourceError, PureCompileControl,
+    owned_resources::copy::reserve_exit,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -165,9 +166,34 @@ fn copy_cut_items<T: Copy>(
     collect_cut_items(items.iter(), work, |value, _| Ok(*value))
 }
 
+struct CutEdgeIndex {
+    entries: Vec<(FragmentId, EdgeId)>,
+}
+
+impl CutEdgeIndex {
+    fn reserve(
+        count: usize,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, CutDerivationError> {
+        let mut entries = Vec::new();
+        if count != 0 {
+            work.flush()?;
+            reserve_exit::<CutDerivationError>(entries.try_reserve_exact(count), work)?;
+        }
+        Ok(Self { entries })
+    }
+
+    fn edges_of(&self, fragment: FragmentId) -> impl ExactSizeIterator<Item = EdgeId> + '_ {
+        let first = self.entries.partition_point(|&(id, _)| id < fragment);
+        let remaining = &self.entries[first..];
+        let count = remaining.partition_point(|&(id, _)| id == fragment);
+        remaining[..count].iter().map(|&(_, edge)| edge)
+    }
+}
+
 pub(crate) struct FragmentCutDerivation {
-    pub(crate) inbound: BTreeMap<FragmentId, Vec<EdgeId>>,
-    pub(crate) outbound: BTreeMap<FragmentId, Vec<EdgeId>>,
+    inbound: CutEdgeIndex,
+    outbound: CutEdgeIndex,
     pub(crate) change_stream_writers: BTreeMap<EdgeId, crate::ChangeStreamWriterCut>,
     /// Each fragment's slice of the plan-global binding numbering.
     pub(crate) runtime_filter_bindings: BTreeMap<FragmentId, Vec<RuntimeFilterBindingCut>>,
@@ -185,17 +211,17 @@ impl FragmentCutDerivation {
         plan: &PhysicalPlan,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, CutDerivationError> {
-        let mut inbound = BTreeMap::<FragmentId, Vec<EdgeId>>::new();
-        let mut outbound = BTreeMap::<FragmentId, Vec<EdgeId>>::new();
+        let mut inbound = CutEdgeIndex::reserve(plan.edges().len(), work)?;
+        let mut outbound = CutEdgeIndex::reserve(plan.edges().len(), work)?;
         for edge in plan.edges().values() {
             work.step()?;
-            let imports = inbound.entry(edge.destination.fragment).or_default();
-            reserve_cut_items(imports, 1)?;
-            imports.push(edge.id);
-            let exports = outbound.entry(edge.source.fragment).or_default();
-            reserve_cut_items(exports, 1)?;
-            exports.push(edge.id);
+            inbound.entries.push((edge.destination.fragment, edge.id));
+            outbound.entries.push((edge.source.fragment, edge.id));
         }
+        // The original BTreeMap traversal yielded edges by EdgeId for every
+        // owner. Keep that order while grouping by the opposite endpoints.
+        super::graph::sort_graph_pairs(&mut inbound.entries, work)?;
+        super::graph::sort_graph_pairs(&mut outbound.entries, work)?;
         let mut change_stream_writers = BTreeMap::new();
         for fragment in plan.fragments().values() {
             work.step()?;
@@ -273,14 +299,8 @@ impl FragmentCutDerivation {
         fragment_cuts_from_edges(
             plan,
             fragment_id,
-            self.inbound
-                .get(&fragment_id)
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
-            self.outbound
-                .get(&fragment_id)
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
+            self.inbound.edges_of(fragment_id),
+            self.outbound.edges_of(fragment_id),
             self,
             work,
         )
@@ -325,16 +345,8 @@ pub(super) fn preflight_fragment_cut_resources_in(
         .fragments()
         .get(&fragment_id)
         .ok_or(CutDerivationError::Invalid)?;
-    let inbound = derivation
-        .inbound
-        .get(&fragment_id)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let outbound = derivation
-        .outbound
-        .get(&fragment_id)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let inbound = derivation.inbound.edges_of(fragment_id);
+    let outbound = derivation.outbound.edges_of(fragment_id);
     let path = format!("fragments[{}].cuts.preflight", fragment_id.get());
     let mut usage = CutResourcePreflight::new();
     let mut resources = ControlResourceCounter::default();
@@ -342,14 +354,13 @@ pub(super) fn preflight_fragment_cut_resources_in(
     usage.add_items(inbound.len());
     usage.add_items(outbound.len());
     for (edge_id, is_outbound) in inbound
-        .iter()
         .map(|edge| (edge, false))
-        .chain(outbound.iter().map(|edge| (edge, true)))
+        .chain(outbound.map(|edge| (edge, true)))
     {
         work.step()?;
         let edge = plan
             .edges()
-            .get(edge_id)
+            .get(&edge_id)
             .ok_or(CutDerivationError::Invalid)?;
         let source = plan
             .fragments()
@@ -419,8 +430,8 @@ pub(super) fn preflight_fragment_cut_resources_in(
 fn fragment_cuts_from_edges(
     plan: &PhysicalPlan,
     fragment_id: FragmentId,
-    inbound_edges: &[EdgeId],
-    outbound_edges: &[EdgeId],
+    inbound_edges: impl ExactSizeIterator<Item = EdgeId>,
+    outbound_edges: impl ExactSizeIterator<Item = EdgeId>,
     derivation: &FragmentCutDerivation,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<FragmentCuts, CutDerivationError> {
@@ -428,8 +439,8 @@ fn fragment_cuts_from_edges(
         .fragments()
         .get(&fragment_id)
         .ok_or(CutDerivationError::Invalid)?;
-    let inbound = collect_cut_items(inbound_edges.iter(), work, |edge, work| {
-        let edge = plan.edges().get(edge).ok_or(CutDerivationError::Invalid)?;
+    let inbound = collect_cut_items(inbound_edges, work, |edge, work| {
+        let edge = plan.edges().get(&edge).ok_or(CutDerivationError::Invalid)?;
         let source = plan
             .fragments()
             .get(&edge.source.fragment)
@@ -446,8 +457,8 @@ fn fragment_cuts_from_edges(
             payload: edge_payload(plan, edge, derivation, work)?,
         })
     })?;
-    let outbound = collect_cut_items(outbound_edges.iter(), work, |edge, work| {
-        let edge = plan.edges().get(edge).ok_or(CutDerivationError::Invalid)?;
+    let outbound = collect_cut_items(outbound_edges, work, |edge, work| {
+        let edge = plan.edges().get(&edge).ok_or(CutDerivationError::Invalid)?;
         let projection = collect_cut_items(edge.source.projection.iter(), work, |value, _| {
             cut_value(fragment, *value)
         })?;

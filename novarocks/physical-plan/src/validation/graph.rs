@@ -59,7 +59,7 @@ pub(crate) fn validate_fragment_graph_in(
             successors.push((source, destination));
         }
     }
-    sort_fragment_successors(&mut successors, work)?;
+    sort_graph_pairs(&mut successors, work)?;
     for fragment in plan.fragments().values() {
         work.step()?;
         if let crate::StagePlacementPolicy::FollowSources { sources } = fragment.stage_placement() {
@@ -183,39 +183,39 @@ fn fragment_graph_scratch_refuses_an_unrepresentable_vec_before_growth() {
     );
 }
 
-// The original successor maps visited keys in lexical order. In-place
-// heapsort reproduces that order without an allocation or unobserved sort.
-fn sort_fragment_successors(
-    successors: &mut [(FragmentId, FragmentId)],
+// Both graph indexes use fixed-width ordered identity pairs. In-place
+// heapsort keeps lexical order without an allocation or unobserved sort.
+pub(super) fn sort_graph_pairs<T: Ord>(
+    pairs: &mut [(FragmentId, T)],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), CompileControlError> {
-    fn sift(
-        successors: &mut [(FragmentId, FragmentId)],
+    fn sift<T: Ord>(
+        pairs: &mut [(FragmentId, T)],
         mut root: usize,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), CompileControlError> {
-        while root < successors.len() / 2 {
+        while root < pairs.len() / 2 {
             work.step()?;
             let mut child = 2 * root + 1;
-            if child + 1 < successors.len() && successors[child] < successors[child + 1] {
+            if child + 1 < pairs.len() && pairs[child] < pairs[child + 1] {
                 child += 1;
             }
-            if successors[root] >= successors[child] {
+            if pairs[root] >= pairs[child] {
                 break;
             }
-            successors.swap(root, child);
+            pairs.swap(root, child);
             root = child;
         }
         Ok(())
     }
 
-    for root in (0..successors.len() / 2).rev() {
-        sift(successors, root, work)?;
+    for root in (0..pairs.len() / 2).rev() {
+        sift(pairs, root, work)?;
     }
-    for end in (1..successors.len()).rev() {
+    for end in (1..pairs.len()).rev() {
         work.step()?;
-        successors.swap(0, end);
-        sift(&mut successors[..end], 0, work)?;
+        pairs.swap(0, end);
+        sift(&mut pairs[..end], 0, work)?;
     }
     Ok(())
 }

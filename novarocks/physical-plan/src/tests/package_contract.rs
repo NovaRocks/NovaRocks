@@ -720,6 +720,124 @@ fn package_extraction_preserves_cancellation_after_the_first_cut_is_derived() {
 }
 
 #[test]
+fn fragment_cuts_keep_original_edge_order_in_each_direction() {
+    let [left, right, merger] = [1, 2, 3].map(FragmentId::new);
+    let [high, low, middle] = [8, 3, 5].map(EdgeId::new);
+    let start = NodeId::new(0);
+    let mut builder = PlanBuilder::new(version());
+    for (fragment, edges) in [(left, vec![high, low]), (right, vec![middle])] {
+        let mut producer = FragmentBuilder::new(fragment);
+        producer
+            .add_values(start, Box::default(), Box::default())
+            .unwrap();
+        builder
+            .add_fragment(
+                producer
+                    .finish_definition(
+                        start,
+                        FragmentSink::Multicast {
+                            edges: edges.into_boxed_slice(),
+                        },
+                        dop(),
+                        StagePlacementPolicy::Singleton,
+                    )
+                    .unwrap(),
+            )
+            .unwrap();
+    }
+
+    let inputs = [0, 1, 2].map(NodeId::new);
+    let mut consumer = FragmentBuilder::new(merger);
+    for ((edge, source), node) in [(high, left), (low, left), (middle, right)]
+        .into_iter()
+        .zip(inputs)
+    {
+        consumer
+            .add_exchange_source(
+                node,
+                edge,
+                Box::default(),
+                Box::default(),
+                Distribution::Singleton,
+                RowMultiplicity::SingleCopy,
+            )
+            .unwrap();
+        builder
+            .add_edge(Edge {
+                id: edge,
+                kind: EdgeKind::CteMulticast(CteDeliveryMode::Coupled),
+                role: OutputRole::Relational,
+                delivery: DeliveryRequirement::DemandDriven,
+                source: EdgeSource {
+                    port: FragmentOutputPort::Root,
+                    fragment: source,
+                    projection: Box::default(),
+                },
+                destination: EdgeDestination {
+                    fragment: merger,
+                    node,
+                    receive_mapping: Box::default(),
+                },
+                partitioning: EdgePartitioning {
+                    source: Distribution::Singleton,
+                    source_multiplicity: RowMultiplicity::SingleCopy,
+                    destination: Distribution::Singleton,
+                    destination_multiplicity: RowMultiplicity::SingleCopy,
+                    routing_only: Box::default(),
+                },
+            })
+            .unwrap();
+    }
+    let root = NodeId::new(3);
+    consumer
+        .add_row_consuming(
+            root,
+            Box::new(inputs),
+            RequiredInputs::Singleton,
+            Distribution::Singleton,
+            Box::default(),
+            NodeKind::SetOp {
+                kind: SetOperationKind::UnionAll,
+                input_mappings: Box::new([Box::default(), Box::default(), Box::default()]),
+            },
+        )
+        .unwrap();
+    builder
+        .add_fragment(
+            consumer
+                .finish_definition(
+                    root,
+                    FragmentSink::Noop,
+                    dop(),
+                    StagePlacementPolicy::Singleton,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+    let plan = builder.finish_observed(&Control).unwrap();
+    let cuts = derive_fragment_cuts(&plan).unwrap();
+    let outbound = |fragment| {
+        cuts[&fragment]
+            .outbound
+            .iter()
+            .map(|edge| edge.edge)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(outbound(left), [low, high]);
+    assert_eq!(outbound(right), [middle]);
+    let merged = &cuts[&merger];
+    assert!(merged.outbound.is_empty());
+    assert_eq!(
+        merged
+            .inbound
+            .iter()
+            .map(|cut| (cut.edge, cut.destination_node))
+            .collect::<Vec<_>>(),
+        [(low, inputs[1]), (middle, inputs[2]), (high, inputs[0])],
+    );
+}
+
+#[test]
 fn package_control_checks_correspondence_without_claiming_literal_content_identity() {
     let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
     let (original, _) = literal_fragment(
