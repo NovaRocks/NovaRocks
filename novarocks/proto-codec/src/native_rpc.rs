@@ -64,6 +64,7 @@ pub enum NativeRpcMethod {
     FetchTaskDynamicFilters,
     GetFinalTaskInfo,
     Heartbeat,
+    FetchCatalogManifestPage,
     PruneCatalogs,
     DeliverExchangeUnit,
     RegisterExchangeDemand,
@@ -96,7 +97,7 @@ macro_rules! contract {
 }
 use FrontendNativeLane::{LifecycleControl, Observation, ResultData, Submission};
 use NativeTrafficClass::Frontend;
-pub const NATIVE_METHODS: [NativeMethodContract; 16] = [
+pub const NATIVE_METHODS: [NativeMethodContract; 17] = [
     contract!(
         RetiredFetchTaskResult,
         "FetchTaskResult",
@@ -156,6 +157,14 @@ pub const NATIVE_METHODS: [NativeMethodContract; 16] = [
     contract!(
         Heartbeat,
         "Heartbeat",
+        Frontend(LifecycleControl),
+        BackendControl,
+        FrontendToBackend,
+        Unary
+    ),
+    contract!(
+        FetchCatalogManifestPage,
+        "FetchCatalogManifestPage",
         Frontend(LifecycleControl),
         BackendControl,
         FrontendToBackend,
@@ -326,6 +335,20 @@ mod tests {
             None
         );
     }
+    #[test]
+    fn manifest_pages_use_only_the_authenticated_backend_control_route() {
+        let method = NativeRpcMethod::FetchCatalogManifestPage;
+        assert!(method.is_allowed_at(NativeEndpointDomain::BackendControl));
+        assert!(!method.is_allowed_at(NativeEndpointDomain::BackendData));
+        assert!(!method.is_allowed_at(NativeEndpointDomain::FrontendMembership));
+        assert_eq!(method.contract().traffic, Frontend(LifecycleControl));
+        assert_eq!(
+            method.contract().direction,
+            NativeDirection::FrontendToBackend
+        );
+        assert_eq!(method.contract().body, NativeBodyKind::Unary);
+    }
+
     #[test]
     fn retired_entrypoints_remain_known_and_are_never_admitted() {
         for (name, method) in [

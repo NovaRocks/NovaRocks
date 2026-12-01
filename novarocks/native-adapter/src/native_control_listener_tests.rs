@@ -144,6 +144,15 @@ impl NovaRocksGrpc for ProbeService {
     ) -> Result<tonic::Response<proto::AnnounceBackendResponse>, tonic::Status> {
         panic!("unexpected generated handler: announce_backend")
     }
+    async fn fetch_catalog_manifest_page(
+        &self,
+        _request: tonic::Request<proto::FetchCatalogManifestPageRequest>,
+    ) -> Result<tonic::Response<proto::FetchCatalogManifestPageResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented(
+            "catalog manifest paging is unavailable in this test service",
+        ))
+    }
+
     async fn heartbeat(
         &self,
         request: tonic::Request<proto::HeartbeatRequest>,

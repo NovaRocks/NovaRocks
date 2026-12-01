@@ -601,6 +601,13 @@ impl NovaRocksGrpc for FrontendReportService {
         Err(Self::rejected("PruneCatalogs"))
     }
 
+    async fn fetch_catalog_manifest_page(
+        &self,
+        _request: tonic::Request<proto::FetchCatalogManifestPageRequest>,
+    ) -> Result<tonic::Response<proto::FetchCatalogManifestPageResponse>, tonic::Status> {
+        Err(Self::rejected("FetchCatalogManifestPage"))
+    }
+
     async fn heartbeat(
         &self,
         _request: tonic::Request<proto::HeartbeatRequest>,

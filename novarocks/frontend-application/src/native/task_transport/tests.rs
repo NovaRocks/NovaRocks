@@ -1905,6 +1905,13 @@ impl NovaRocksGrpc for TaskWirePeer {
         Err(Self::rejected("AnnounceBackend"))
     }
 
+    async fn fetch_catalog_manifest_page(
+        &self,
+        _request: Request<proto::FetchCatalogManifestPageRequest>,
+    ) -> Result<Response<proto::FetchCatalogManifestPageResponse>, Status> {
+        Err(Self::rejected("FetchCatalogManifestPage"))
+    }
+
     async fn heartbeat(
         &self,
         request: Request<proto::HeartbeatRequest>,

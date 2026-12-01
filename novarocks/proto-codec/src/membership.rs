@@ -218,19 +218,9 @@ impl BackendProcessDescriptor {
             return Ok(descriptor);
         };
         let mode = decode_catalog_management_mode(manifest.mode, path.clone().field("mode"))?;
-        let root = manifest.root.as_slice().try_into().map_err(|_| {
-            invalid(
-                path.clone().field("root"),
-                format!(
-                    "catalog manifest root must be exactly {CATALOG_MANIFEST_ROOT_BYTES} bytes"
-                ),
-            )
-        })?;
+        let root = decode_catalog_manifest_root(&manifest.root, path.clone().field("root"))?;
         descriptor
-            .with_catalog_manifest(CatalogManifestCommitment::new(
-                mode,
-                CatalogManifestRoot::from_bytes(root),
-            ))
+            .with_catalog_manifest(CatalogManifestCommitment::new(mode, root))
             .map_err(|error| invalid(path, error.to_string()))
     }
 
@@ -558,7 +548,20 @@ fn reported_state_to_proto(state: BackendReportedState) -> i32 {
     }
 }
 
-fn required_process_id(
+pub(crate) fn decode_catalog_manifest_root(
+    raw: &[u8],
+    path: FieldPath,
+) -> Result<CatalogManifestRoot, ProtocolError> {
+    let bytes = raw.try_into().map_err(|_| {
+        invalid(
+            path,
+            format!("catalog manifest root must be exactly {CATALOG_MANIFEST_ROOT_BYTES} bytes"),
+        )
+    })?;
+    Ok(CatalogManifestRoot::from_bytes(bytes))
+}
+
+pub(crate) fn required_process_id(
     raw: &Option<novarocks::BackendProcessId>,
     path: FieldPath,
 ) -> Result<DomainBackendProcessId, ProtocolError> {

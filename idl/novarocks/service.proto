@@ -58,6 +58,9 @@ service NovaRocksGrpc {
   rpc AnnounceBackend(AnnounceBackendRequest) returns (AnnounceBackendResponse);
   // FE-pull cluster heartbeat (unary). Consumer: src/runtime/heartbeat_mgr.rs.
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  // Authenticated FE read from the exact backend control process.
+  rpc FetchCatalogManifestPage(FetchCatalogManifestPageRequest)
+      returns (FetchCatalogManifestPageResponse);
 
   // Native task protocol. One batched mutation entry, two typed observation
   // reads, one status subscription, and the root result data plane.
@@ -218,6 +221,22 @@ message BackendProcessDescriptor {
   QueryControlEndpoint control_endpoint = 8;
   // Required for the local compatibility island. Older other islands may omit it.
   novarocks.catalog.CatalogManifestCommitment catalog_manifest = 9;
+}
+
+message FetchCatalogManifestPageRequest {
+  BackendProcessId expected_process_id = 1;
+  bytes expected_root = 2;   // exactly 32 bytes
+  uint64 offset = 3;         // starting byte in the canonical manifest
+  // Positive upper bound for the complete decoded protobuf response.
+  uint64 maximum_response_bytes = 4;
+}
+
+message FetchCatalogManifestPageResponse {
+  BackendProcessId process_id = 1;
+  bytes root = 2;          // exactly 32 bytes
+  uint64 offset = 3;       // actual starting byte
+  bytes entries = 4;       // consecutive bytes, possibly across entry boundaries
+  bool last = 5;
 }
 
 message AnnounceBackendRequest {

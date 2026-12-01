@@ -10,6 +10,7 @@ pub use error::{FieldPath, FieldPathSegment, ProtocolError, ProtocolErrorKind};
 
 /// Validated catalog identity, materialization, and reachability carriers.
 pub mod catalog;
+pub mod catalog_manifest;
 
 /// Strict public envelope codec for provider-owned connector formats.
 pub mod connector_common;
