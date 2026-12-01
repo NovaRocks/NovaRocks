@@ -423,8 +423,6 @@ pub(crate) fn json_object_invocation_resources<'types>(
             source_sum(source_sum(input.metadata, empty)?, diagnostic)?
         }
         InvocationRequestPath::Activated => {
-            crate::scalar_resources::require_arrow_model()
-                .map_err(InvocationPreparationFailure::Source)?;
             let observed = GeometryControl {
                 original: control,
                 refused: AtomicBool::new(false),
@@ -474,7 +472,6 @@ pub(crate) fn direct_data_slot_geometry(
 /// This is the already-built instance's ValidateOnly constructor, not the
 /// activated empty JSON builder or the earlier Frame bypass's funding.
 pub(crate) fn validate_only_utf8_geometry() -> Result<AllocationGeometry, ScalarResourceError> {
-    crate::scalar_resources::require_arrow_model()?;
     let array = arc_layout(Layout::new::<StringArray>()).map_err(|cause| match cause {
         LayoutResourceError::SourceModel => ScalarResourceError::SourceModel(
             "whole-invocation Arc request compiler source model drift",
