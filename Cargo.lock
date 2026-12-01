@@ -3491,9 +3491,11 @@ name = "novarocks-execution-contract"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "novarocks-connector-contract",
  "novarocks-failure-contract",
  "novarocks-result-contract",
  "novarocks-types",
+ "sha2 0.10.9",
  "uuid",
 ]
 

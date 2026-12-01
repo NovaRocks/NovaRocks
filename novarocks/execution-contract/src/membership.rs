@@ -28,6 +28,13 @@ use novarocks_types::{BackendProcessId, NativeCompatibilityId};
 use crate::RuntimeEndpoint;
 use crate::native_result_support::BoundedRootSupport;
 
+mod catalog_manifest;
+
+pub use catalog_manifest::{
+    CATALOG_MANIFEST_ROOT_BYTES, CatalogManifest, CatalogManifestError, CatalogManifestPage,
+    CatalogManifestProgress, CatalogManifestReader, CatalogManifestRoot, VerifiedCatalogManifest,
+};
+
 const MAX_DEPLOYMENT_ID_BYTES: usize = 256;
 const MAX_BUILD_IDENTITY_BYTES: usize = 256;
 
