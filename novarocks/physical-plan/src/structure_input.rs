@@ -76,12 +76,6 @@ impl Fragment {
         let mut errors = ValidationContext::for_construction(limits);
         crate::builder::admit_structure_counts(
             input.values.len(),
-            input
-                .nodes
-                .values()
-                .filter_map(|n| n.expressions.as_ref())
-                .map(|u| u.definitions().len())
-                .sum(),
             input.runtime_filters.len(),
             limits,
             &mut errors,

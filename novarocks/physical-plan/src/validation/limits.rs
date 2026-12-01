@@ -51,8 +51,6 @@ pub struct PlanLimits {
 
     /// Value definitions in one fragment.
     pub fragment_values: usize,
-    /// Expression-arena nodes in one fragment.
-    pub fragment_expressions: usize,
     /// Endpoints one runtime filter may name.
     pub runtime_filter_endpoints: usize,
 }
@@ -68,7 +66,6 @@ impl PlanLimits {
         plan_semantic_trace_work: 1 << 20,
 
         fragment_values: 65_536,
-        fragment_expressions: 262_144,
         runtime_filter_endpoints: 4_096,
     };
 }

@@ -278,7 +278,6 @@ pub(super) fn visit_occurrence_calls<E: From<FrozenCallError>>(
 }
 #[derive(Default)]
 struct UnitCounts {
-    definitions: usize,
     uses: usize,
     claims: usize,
     ports: usize,
@@ -292,7 +291,6 @@ impl UnitCounts {
         for node in fragment.nodes().values() {
             if let Some(unit) = &node.expressions {
                 for (count, amount) in [
-                    (&mut counts.definitions, unit.definitions().len()),
                     (&mut counts.uses, unit.control_flow().uses().len()),
                     (&mut counts.claims, unit.claims().len()),
                     (&mut counts.ports, unit.ports().len()),
@@ -479,10 +477,9 @@ impl FrozenFragmentCalls {
             }
             let counts = UnitCounts::read(fragment, work)?;
             // Bound source cardinalities before a source validator or the new
-            // canonical node index allocates. Limits count definitions, not IDs.
+            // canonical node index allocates.
             for (count, maximum) in [
                 (fragment.values().len(), limits.fragment_values),
-                (counts.definitions, limits.fragment_expressions),
                 (self.entries.len(), MAX_CONTROL_USE_REFERENCES),
             ] {
                 let admitted = count <= maximum;

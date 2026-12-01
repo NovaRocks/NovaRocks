@@ -82,11 +82,6 @@ impl FragmentBuilder {
             let mut errors = ValidationContext::for_construction(limits);
             admit_structure_counts(
                 self.values.len(),
-                self.nodes
-                    .values()
-                    .filter_map(|n| n.expressions.as_ref())
-                    .map(|u| u.definitions().len())
-                    .sum(),
                 self.runtime_filters.len(),
                 limits,
                 &mut errors,
@@ -153,7 +148,6 @@ impl FragmentBuilder {
 /// The same count gate for mutable construction and owned receiving inputs.
 pub(crate) fn admit_structure_counts(
     values: usize,
-    expressions: usize,
     runtime_filters: usize,
     limits: crate::PlanLimits,
     errors: &mut ValidationContext,
@@ -161,7 +155,6 @@ pub(crate) fn admit_structure_counts(
 ) -> Result<(), FragmentStructureError> {
     for (path, actual, limit) in [
         ("values", values, limits.fragment_values),
-        ("expressions", expressions, limits.fragment_expressions),
         (
             "runtime_filters",
             runtime_filters,

@@ -701,17 +701,6 @@ fn validate_fragment_structure_into_core<S: FragmentStructureScratch>(
         fragment.values().len(),
         errors.limits().fragment_values,
     );
-    bounded_count(
-        errors,
-        &format!("{prefix}.expressions"),
-        fragment
-            .nodes()
-            .values()
-            .filter_map(|n| n.expressions.as_ref())
-            .map(|u| u.definitions().len())
-            .sum(),
-        errors.limits().fragment_expressions,
-    );
     if !fragment.nodes().contains_key(&fragment.root()) {
         errors.push(ValidationError::new(
             format!("{prefix}.root"),

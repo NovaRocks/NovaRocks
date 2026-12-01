@@ -36,19 +36,6 @@ impl<'emission> NodeScalarOrder<'emission> {
             value: None,
         }
     }
-    fn definition_count(&self) -> usize {
-        if let Some(value) = self.value.as_deref() {
-            return value.definitions;
-        }
-        match self
-            .slot
-            .as_ref()
-            .expect("the actual order slot remains borrowed")
-        {
-            std::collections::btree_map::Entry::Occupied(entry) => entry.get().definitions,
-            std::collections::btree_map::Entry::Vacant(_) => 0,
-        }
-    }
     fn get_mut(&mut self) -> &mut NullableConstructionOrder {
         if self.value.is_none() {
             let slot = self
@@ -138,23 +125,12 @@ impl ScalarStorage<'_> {
             Self::Standalone(storage) => Ok(storage.draft),
         }
     }
-    fn fragment_definition_count(&self) -> Option<usize> {
-        match self {
-            Self::Node(storage) => Some(storage.order.definition_count()),
-            Self::Standalone(_) => None,
-        }
-    }
     fn reserve_definition_event(&mut self) -> Result<(), ContractLoweringError> {
         match self {
             Self::Node(storage) => storage.order.get_mut().events.try_reserve(1),
             Self::Standalone(storage) => storage.events.try_reserve(1),
         }
         .map_err(|_| CompileControlError::ResourceExhausted.into())
-    }
-    fn charge_definition(&mut self) {
-        if let Self::Node(storage) = self {
-            storage.order.get_mut().definitions += 1;
-        }
     }
     fn record_definition(&mut self, definition: ExprId) {
         match self {
@@ -1096,33 +1072,18 @@ impl ScalarEmission<'_, '_> {
     }
 
     pub(super) fn reserve_definition(&mut self) -> Result<ExprId, ContractLoweringError> {
-        self.check_fragment_definition_limit()?;
         self.work.flush()?;
         self.storage.reserve_definition_event()?;
         self.work.flush()?;
         let id = self.storage.unit_mut()?.reserve()?;
-        self.storage.charge_definition();
         self.storage.record_definition(id);
         self.work.step()?;
         Ok(id)
     }
 
-    fn check_fragment_definition_limit(&self) -> Result<(), ContractLoweringError> {
-        let count = self.storage.fragment_definition_count();
-        if count == Some(novarocks_physical_plan::PlanLimits::FROZEN.fragment_expressions) {
-            return Err(novarocks_expression_contract::UnitError::Resource(
-                "fragment expression definition limit exceeded",
-            )
-            .into());
-        }
-        Ok(())
-    }
-
     fn reserve_definition_identity(&mut self) -> Result<ExprId, ContractLoweringError> {
-        self.check_fragment_definition_limit()?;
         self.work.flush()?;
         let id = self.storage.unit_mut()?.reserve()?;
-        self.storage.charge_definition();
         self.work.step()?;
         Ok(id)
     }

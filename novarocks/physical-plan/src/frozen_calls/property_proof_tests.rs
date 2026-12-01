@@ -306,41 +306,34 @@ fn occurrence_property_proof_bounds_source_before_index_and_rechecks_call_corres
     let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
     let fixture = scalar_fixture(2, 71, &mut constants);
     let calls = fixture.checked().unwrap();
-    for limits in [
-        PlanLimits {
-            fragment_values: 0,
-            ..PlanLimits::FROZEN
+    let limits = PlanLimits {
+        fragment_values: 0,
+        ..PlanLimits::FROZEN
+    };
+    prefixes(
+        |control| {
+            calls
+                .property_proof(
+                    &fixture.fragment,
+                    &limits,
+                    SOURCE_INVOICE,
+                    PROJECTION_LIMITS,
+                    control,
+                )
+                .map(|_| ())
         },
-        PlanLimits {
-            fragment_expressions: 0,
-            ..PlanLimits::FROZEN
-        },
-    ] {
-        prefixes(
-            |control| {
-                calls
-                    .property_proof(
-                        &fixture.fragment,
-                        &limits,
-                        SOURCE_INVOICE,
-                        PROJECTION_LIMITS,
-                        control,
-                    )
-                    .map(|_| ())
-            },
-            false,
-        );
-        assert!(matches!(
-            calls.property_proof(
-                &fixture.fragment,
-                &limits,
-                SOURCE_INVOICE,
-                PROJECTION_LIMITS,
-                &ProofControl::default()
-            ),
-            Err(FrozenCallError::TooManyItems)
-        ));
-    }
+        false,
+    );
+    assert!(matches!(
+        calls.property_proof(
+            &fixture.fragment,
+            &limits,
+            SOURCE_INVOICE,
+            PROJECTION_LIMITS,
+            &ProofControl::default()
+        ),
+        Err(FrozenCallError::TooManyItems)
+    ));
     // A detached but equal table cannot override the immutable fragment's
     // actual relation source. Correspondence errors below use owned tables.
     let detached = (*calls).clone();
@@ -1349,7 +1342,7 @@ fn source_floor_real_unitless_nodes_finish_before_projection_envelope_refusal() 
             (CompilePhase::Validate, 0),
             (CompilePhase::Validate, 256),
             (CompilePhase::Validate, 256),
-            (CompilePhase::Validate, 133)
+            (CompilePhase::Validate, 132)
         ]
     );
     prefixes(run, false);

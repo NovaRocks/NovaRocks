@@ -601,36 +601,50 @@ fn fragment_keeps_actual_use_depth_for_an_already_sealed_unit() {
     assert_eq!(unit.control_flow().physical_use_depth(), USE_DEPTH);
 }
 #[test]
-fn fragment_definition_limit_is_the_sum_of_its_node_units() {
-    let (mut builder, first, _) = filter(EvaluationDemand::TruthOnly, RootScope::Port(0));
-    let ports = builder.node_ports(first).unwrap();
-    install(&mut builder, first, ports);
-    let value = builder.construction_node(first).unwrap().output.columns[0];
-    let second = builder.reserve_node_id().unwrap();
-    let draft = builder.unit(second).unwrap();
-    let definition = draft
-        .add(None, boolean(false), ExprKind::input(value))
-        .unwrap();
-    let root = draft
-        .root(definition, EvaluationDemand::TruthOnly, RootScope::Port(0))
-        .unwrap();
-    builder.add_filter(second, first, Box::new([root])).unwrap();
-    let ports = builder.node_ports(second).unwrap();
-    install(&mut builder, second, ports);
-    let plan = complete_pure_plan(builder, second);
+fn independent_units_can_exceed_the_old_fragment_definition_count() {
+    let (mut builder, mut input, value) = filter(EvaluationDemand::TruthOnly, RootScope::Port(0));
+    let ports = builder.node_ports(input).unwrap();
+    install(&mut builder, input, ports);
+
+    for width in [60_000, 60_000, 60_000, 60_000, 22_144] {
+        let node = builder.reserve_node_id().unwrap();
+        let draft = builder.unit(node).unwrap();
+        let mut roots = Vec::with_capacity(width);
+        for _ in 0..width {
+            let definition = draft
+                .add(None, boolean(false), ExprKind::input(value))
+                .unwrap();
+            roots.push(
+                draft
+                    .root(definition, EvaluationDemand::TruthOnly, RootScope::Port(0))
+                    .unwrap(),
+            );
+        }
+        builder
+            .add_filter(node, input, roots.into_boxed_slice())
+            .unwrap();
+        let ports = builder.node_ports(node).unwrap();
+        install(&mut builder, node, ports);
+        input = node;
+    }
+
+    let plan = complete_pure_plan(builder, input);
+    validate_plan_with_limits(&plan, PlanLimits::FROZEN).unwrap();
     let fragment = &plan.fragments()[&FragmentId::new(0)];
-    assert_eq!(fragment.unit(first).unwrap().definitions().len(), 1);
-    assert_eq!(fragment.unit(second).unwrap().definitions().len(), 1);
-    let errors = validate_plan_with_limits(
-        &plan,
-        PlanLimits {
-            fragment_expressions: 1,
-            ..PlanLimits::FROZEN
-        },
-    )
-    .unwrap_err();
-    assert!(errors.has(ValidationErrorCategory::ResourceLimit));
-    assert!(!errors.is_producer_defect());
+    let mut definitions = 0;
+    for unit in fragment
+        .nodes()
+        .values()
+        .filter_map(|node| node.expressions.as_ref())
+    {
+        assert_eq!(unit.roots().len(), unit.definitions().len());
+        assert!(
+            unit.control_flow().use_reference_count()
+                <= novarocks_type_contract::MAX_CONTROL_USE_REFERENCES
+        );
+        definitions += unit.definitions().len();
+    }
+    assert_eq!(definitions, 262_145);
 }
 
 #[test]

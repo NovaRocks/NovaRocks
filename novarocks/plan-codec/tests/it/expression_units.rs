@@ -288,12 +288,13 @@ fn node_units_keep_local_zero_distinct_ports_source_pool_and_repeated_outputs() 
     );
 }
 #[test]
-fn two_small_units_still_share_the_original_fragment_expression_limit() {
+fn two_small_units_round_trip_with_the_original_fragment_value_limit() {
     let package = pair();
     let encoded = encode_fragment_package(&package, &Control).unwrap();
     let raw = encoded.encode_to_vec();
     let model = FragmentDecodeResourceModel::try_new(&Control).unwrap();
     let mut receiver = PackageDecodeLimits::FROZEN;
+    receiver.plan_limits.fragment_values = package.fragment().values().len();
     assert!(decode_fragment_package(&raw, &model, &receiver, &Control).is_ok());
 
     assert_eq!(package.fragment().nodes().len(), 2);
@@ -308,13 +309,16 @@ fn two_small_units_still_share_the_original_fragment_expression_limit() {
             1
         );
     }
-    receiver.plan_limits.fragment_expressions = 1;
-    assert!(matches!(
-        decode_fragment_package(&raw, &model, &receiver, &Control),
-        Err(PackageDecodeError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
+    receiver.plan_limits.fragment_values -= 1;
+    let result = decode_fragment_package(&raw, &model, &receiver, &Control);
+    assert!(
+        matches!(
+            &result,
+            Err(PackageDecodeError::Structure(p::FragmentStructureError::Structure(errors)))
+                if errors.has(p::ValidationErrorCategory::ResourceLimit)
+        ),
+        "{result:?}"
+    );
 }
 
 #[test]

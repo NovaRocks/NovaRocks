@@ -204,19 +204,26 @@ fn receiving_structure_rejects_key_drift_and_keeps_original_count_graph_and_dop_
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
     let exact = PlanLimits {
         fragment_values: 2,
-        fragment_expressions: 2,
         plan_runtime_filters: 2,
         ..PlanLimits::FROZEN
     };
     construct(input(2, &mut fixture_constants), exact, &Control::default()).unwrap();
-    for axis in 0..3 {
-        let mut l = exact;
-        match axis {
-            0 => l.fragment_values = 1,
-            1 => l.fragment_expressions = 1,
-            2 => l.plan_runtime_filters = 1,
-            _ => unreachable!(),
-        }
+    for (axis, l) in [
+        (
+            "values",
+            PlanLimits {
+                fragment_values: 1,
+                ..exact
+            },
+        ),
+        (
+            "runtime_filters",
+            PlanLimits {
+                plan_runtime_filters: 1,
+                ..exact
+            },
+        ),
+    ] {
         let Err(FragmentStructureError::Structure(errors)) =
             construct(input(2, &mut fixture_constants), l, &Control::default())
         else {

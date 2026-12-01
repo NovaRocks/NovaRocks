@@ -11458,7 +11458,6 @@ enum NullableEmission {
 }
 #[derive(Default)]
 struct NullableConstructionOrder {
-    definitions: usize,
     events: Vec<NullableEmission>,
 }
 
@@ -16799,6 +16798,233 @@ mod tests {
             fragment.nodes().get(&fragment.root()).unwrap().kind,
             NodeKind::Project { .. }
         ));
+    }
+
+    const CASE_ARMS_AT_DEFINITION_LIMIT: usize = 16_383;
+    const CASE_FILTERS_AT_DEFINITION_LIMIT: usize = 8;
+    const DEFINITIONS_AT_LIMIT: usize = 262_144;
+
+    fn fragment_definition_limit_fixture(include_one_more: bool) -> PhysicalPlanNode {
+        use novarocks_parser::ast::{AstBox, AstVec};
+
+        let input = column(1, "predicate", DataType::Boolean, false);
+        let filter = |child, predicate| PhysicalPlanNode {
+            kind: PhysicalPlanKind::Filter(PlanFilterNode { predicate }),
+            children: vec![child],
+            output_columns: vec![input.clone()],
+            stats: stats(),
+            probe_runtime_filters: Vec::new(),
+        };
+        let mut plan = values(vec![input.clone()], vec![]);
+        for _ in 0..CASE_FILTERS_AT_DEFINITION_LIMIT {
+            let when_then = (0..CASE_ARMS_AT_DEFINITION_LIMIT)
+                .map(|_| (column_ref(&input), column_ref(&input)))
+                .collect::<AstVec<_>>();
+            plan = filter(
+                plan,
+                TypedExpr {
+                    kind: ExprKind::Case {
+                        ieee_float_equality: false,
+                        operand: None,
+                        when_then,
+                        else_expr: Some(AstBox::new(column_ref(&input))),
+                    },
+                    value_type: input.value_type.clone(),
+                },
+            );
+        }
+        if include_one_more {
+            plan = filter(plan, column_ref(&input));
+        }
+        plan
+    }
+
+    type DefinitionObservation = (CompilePhase, u32);
+    #[derive(Default)]
+    struct DefinitionTrace(std::sync::Mutex<Vec<DefinitionObservation>>);
+
+    impl PureCompileControl for DefinitionTrace {
+        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            self.0.lock().unwrap().push((phase, units));
+            Ok(())
+        }
+    }
+
+    struct DefinitionTraceRefusal<'trace> {
+        prefix: &'trace [DefinitionObservation],
+        observed: std::sync::atomic::AtomicUsize,
+    }
+
+    impl PureCompileControl for DefinitionTraceRefusal<'_> {
+        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            use std::sync::atomic::Ordering::Relaxed;
+            let next = self.observed.fetch_add(1, Relaxed);
+            assert_eq!(
+                self.prefix.get(next),
+                Some(&(phase, units)),
+                "observation differs or occurred after the original refusal"
+            );
+            if next + 1 == self.prefix.len() {
+                assert!(units > 0);
+                Err(CompileControlError::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct OriginalDefinitionCensus<'trace> {
+        trace: Option<&'trace DefinitionTrace>,
+        emission_end: Option<usize>,
+        calls: usize,
+        case_filters: usize,
+        definitions: usize,
+    }
+
+    impl original_emission_test_observer::OriginalEmissionObserver for OriginalDefinitionCensus<'_> {
+        fn observe(
+            &mut self,
+            view: original_emission_test_observer::OriginalEmissionView<'_>,
+            _: &mut CompileCheckpoints<'_>,
+        ) -> Result<(), ContractLoweringError> {
+            self.calls += 1;
+            self.emission_end = self.trace.map(|trace| trace.0.lock().unwrap().len());
+            assert_eq!(view.fragments().len(), 1);
+            assert!(view.journal().expression_entries.is_empty());
+            let fragment = &view.fragments()[&ROOT_FRAGMENT_ID];
+            for (&id, node) in fragment.construction_nodes() {
+                match &node.kind {
+                    NodeKind::Values { rows } => {
+                        assert!(rows.is_empty());
+                        assert!(
+                            fragment
+                                .construction_unit(id)
+                                .is_none_or(|unit| unit.is_empty())
+                        );
+                    }
+                    NodeKind::Filter { predicates } => {
+                        assert_eq!(predicates.len(), 1);
+                        let unit = fragment.construction_unit(id).unwrap();
+                        let [root] = unit.roots() else {
+                            panic!("expected one predicate root per Filter");
+                        };
+                        let count = unit.definitions().count();
+                        assert_eq!(unit.len(), count);
+                        match &unit.definition(root.definition).unwrap().kind {
+                            ContractExprKind::Case {
+                                operand,
+                                when_then,
+                                else_expr,
+                                ..
+                            } => {
+                                assert!(operand.is_none());
+                                assert!(else_expr.is_some());
+                                assert_eq!(when_then.len(), CASE_ARMS_AT_DEFINITION_LIMIT);
+                                assert_eq!(count, 32_768);
+                                self.case_filters += 1;
+                            }
+                            ContractExprKind::Value(_) => assert_eq!(count, 1),
+                            kind => panic!("unexpected original Filter root {kind:?}"),
+                        }
+                        self.definitions += count;
+                    }
+                    kind => panic!("unexpected node in definition count fixture: {kind:?}"),
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn observe_fragment_definition_limit(
+        plan: &PhysicalPlanNode,
+        control: &dyn PureCompileControl,
+        census: &mut OriginalDefinitionCensus<'_>,
+    ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
+        original_emission_test_observer::lower_read_with_original_emission_observer(
+            plan,
+            version(),
+            dop(),
+            None,
+            crate::functions::builtin_sql_function_catalog().snapshot(),
+            crate::constant::test_constant_policy(),
+            control,
+            census,
+        )
+    }
+
+    #[test]
+    fn fragment_definition_limit_observes_actual_count_and_preserves_late_cancel() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        {
+            let plan = fragment_definition_limit_fixture(false);
+            let mut census = OriginalDefinitionCensus::default();
+            let final_plan = observe_fragment_definition_limit(&plan, &control, &mut census)
+                .unwrap()
+                .finish_observed(&control)
+                .unwrap();
+            assert_eq!(census.calls, 1);
+            assert_eq!(census.case_filters, CASE_FILTERS_AT_DEFINITION_LIMIT);
+            assert_eq!(census.definitions, DEFINITIONS_AT_LIMIT);
+            let fragment = &final_plan.plan().fragments()[&ROOT_FRAGMENT_ID];
+            let mut sealed_definitions = 0;
+            for node in fragment.nodes().values() {
+                if matches!(node.kind, NodeKind::Filter { .. }) {
+                    let unit = fragment.unit(node.id).unwrap();
+                    sealed_definitions += unit.definitions().len();
+                    assert_eq!(unit.control_flow().uses().len(), 32_768);
+                    assert_eq!(unit.control_flow().use_reference_count(), 65_535);
+                }
+            }
+            assert_eq!(sealed_definitions, DEFINITIONS_AT_LIMIT);
+            assert_eq!(final_plan.plan().result_port().unwrap().fields.len(), 1);
+        }
+
+        let plan = fragment_definition_limit_fixture(true);
+        let recorder = DefinitionTrace::default();
+        let mut census = OriginalDefinitionCensus {
+            trace: Some(&recorder),
+            ..OriginalDefinitionCensus::default()
+        };
+        let prepared = observe_fragment_definition_limit(&plan, &recorder, &mut census)
+            .unwrap()
+            .finish_observed(&recorder)
+            .unwrap();
+        assert_eq!(census.calls, 1);
+        assert_eq!(census.case_filters, CASE_FILTERS_AT_DEFINITION_LIMIT);
+        assert_eq!(census.definitions, DEFINITIONS_AT_LIMIT + 1);
+        let fragment = &prepared.plan().fragments()[&ROOT_FRAGMENT_ID];
+        let count: usize = fragment
+            .nodes()
+            .values()
+            .filter_map(|node| node.expressions.as_ref())
+            .map(|unit| unit.definitions().len())
+            .sum();
+        assert_eq!(count, DEFINITIONS_AT_LIMIT + 1);
+
+        let end = census
+            .emission_end
+            .unwrap_or_else(|| recorder.0.lock().unwrap().len());
+        let trace = recorder.0.into_inner().unwrap();
+        assert!(end > DEFINITIONS_AT_LIMIT);
+        let stop = trace[..end - 64]
+            .iter()
+            .rposition(|&(_, units)| units > 0)
+            .unwrap();
+        assert!(stop > DEFINITIONS_AT_LIMIT);
+        let control = DefinitionTraceRefusal {
+            prefix: &trace[..=stop],
+            observed: Default::default(),
+        };
+        let mut cancelled = OriginalDefinitionCensus::default();
+        let result = observe_fragment_definition_limit(&plan, &control, &mut cancelled);
+        assert_eq!(
+            lowering_control_error(result),
+            CompileControlError::Cancelled
+        );
+        assert_eq!(control.observed.load(Relaxed), control.prefix.len());
+        assert_eq!(cancelled.calls, 0);
     }
 
     #[test]

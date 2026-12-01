@@ -4250,10 +4250,6 @@ mod tests {
                 values <= novarocks_physical_plan::PlanLimits::FROZEN.fragment_values,
                 "{name}: {values} values"
             );
-            assert!(
-                expressions <= novarocks_physical_plan::PlanLimits::FROZEN.fragment_expressions,
-                "{name}: {expressions} expressions"
-            );
         }
     }
 

@@ -527,25 +527,17 @@ fn structure_stage_consumes_sealed_effects_without_legacy_intrinsic_authority() 
 fn structure_stage_honors_explicit_count_limits_without_defaulting_zero() {
     let exact = PlanLimits {
         fragment_values: 1,
-        fragment_expressions: 1,
         ..PlanLimits::FROZEN
     };
     finish(function_builder(), 0, exact, &Control::default()).unwrap();
-    for limits in [
-        PlanLimits {
-            fragment_values: 0,
-            ..exact
-        },
-        PlanLimits {
-            fragment_expressions: 0,
-            ..exact
-        },
-    ] {
-        assert!(matches!(
-            finish(function_builder(), 0, limits, &Control::default()),
-            Err(FragmentStructureError::Structure(_))
-        ));
-    }
+    let below = PlanLimits {
+        fragment_values: 0,
+        ..exact
+    };
+    assert!(matches!(
+        finish(function_builder(), 0, below, &Control::default()),
+        Err(FragmentStructureError::Structure(_))
+    ));
 }
 
 #[test]
