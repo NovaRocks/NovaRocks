@@ -60,7 +60,6 @@ pub struct PlanLimits {
     /// predicate stays shallow here.
     pub expression_semantic_depth: usize,
 
-    /// Steps one runtime-filter lineage walk may take.
     /// Endpoints one runtime filter may name.
     pub runtime_filter_endpoints: usize,
 }

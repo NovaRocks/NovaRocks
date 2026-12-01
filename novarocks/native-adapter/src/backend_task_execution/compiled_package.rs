@@ -53,11 +53,13 @@ use novarocks_type_contract::{
 
 pub use crate::native_type_construction::NativeTypeConstructionError;
 
-use crate::compiled_runtime_filter::CompiledRuntimeFilterEndpoints;
+use crate::compiled_runtime_filter::{CompiledRuntimeFilterEndpoints, EndpointProjectionFailure};
 
 use super::project_materialization::ProjectMetadataHost;
 use super::type_materialization::{TypeMaterializationHost, TypeMaterializationRefusal};
-use novarocks_execution::runtime::preparation_memory::PreparationMemoryRefusal;
+use novarocks_execution::runtime::preparation_memory::{
+    PreparationMemoryRefusal, SynchronousPreparationFailure,
+};
 use novarocks_type_contract::MetadataRequestError;
 
 /// The task facts a compiled program is specialized for.
@@ -76,6 +78,7 @@ pub enum CompiledPackageError {
     /// The original receiver cause, including its source/resource model.
     Decode(PackageDecodeError),
     RuntimeFilter(crate::compiled_runtime_filter::CompiledRuntimeFilterBindingError),
+    RuntimeFilterMemory(PreparationMemoryRefusal),
     Provider(SharedFailureCause),
     Compile(novarocks_local_compiler::FragmentCompileError),
     TypeMaterialization(TypeMaterializationRefusal),
@@ -91,6 +94,7 @@ impl fmt::Display for CompiledPackageError {
             Self::Construction(cause) => cause.fmt(f),
             Self::Decode(cause) => cause.fmt(f),
             Self::RuntimeFilter(source) => source.fmt(f),
+            Self::RuntimeFilterMemory(source) => source.fmt(f),
             Self::Provider(source) => source.fmt(f),
             Self::Compile(source) => source.fmt(f),
             Self::TypeMaterialization(cause) => cause.fmt(f),
@@ -108,6 +112,7 @@ impl Error for CompiledPackageError {
             Self::Construction(cause) => Some(cause),
             Self::Decode(cause) => Some(cause),
             Self::RuntimeFilter(source) => Some(source),
+            Self::RuntimeFilterMemory(source) => Some(source),
             Self::Provider(source) => Some(source),
             Self::Compile(source) => Some(source),
             Self::TypeMaterialization(cause) => Some(cause),
@@ -125,6 +130,7 @@ impl FailureProjection for CompiledPackageError {
             Self::Construction(source) => source.failure_fact(),
             Self::Decode(source) => source.failure_fact(),
             Self::RuntimeFilter(source) => source.failure_fact(),
+            Self::RuntimeFilterMemory(source) => source.failure_fact(),
             Self::Provider(source) => source.failure_fact(),
             Self::Compile(source) => source.failure_fact(),
             Self::TypeMaterialization(source) => source.failure_fact(),
@@ -492,8 +498,23 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
             ),
         }
         .map_err(package_decode_failure)?;
-        let runtime_filters = CompiledRuntimeFilterEndpoints::from_package(&package)
-            .map_err(CompiledPackageError::RuntimeFilter)?;
+        let endpoint_requests = CompiledRuntimeFilterEndpoints::package_request(&package)
+            .map_err(CompiledPackageError::Control)?;
+        let project_endpoints =
+            || CompiledRuntimeFilterEndpoints::from_package_in(&package, control);
+        let runtime_filters = match project_host.as_deref() {
+            Some(host) if endpoint_requests.allocation_requests_upper_bound != 0 => host
+                .materialize_runtime_filter_projection(endpoint_requests, project_endpoints)
+                .map_err(|error| match error {
+                    SynchronousPreparationFailure::Host(cause) => {
+                        CompiledPackageError::RuntimeFilterMemory(cause)
+                    }
+                    SynchronousPreparationFailure::Body(cause) => {
+                        endpoint_projection_failure(cause)
+                    }
+                }),
+            _ => project_endpoints().map_err(endpoint_projection_failure),
+        }?;
         let multicast_edges = match (native, package.fragment().sink()) {
             (true, FragmentSink::Multicast { edges }) => {
                 let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)
@@ -597,6 +618,13 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
         } else {
             CompiledTaskProgram::direct(program, runtime_filters)
         })
+    }
+}
+
+fn endpoint_projection_failure(error: EndpointProjectionFailure) -> CompiledPackageError {
+    match error {
+        EndpointProjectionFailure::Control(cause) => CompiledPackageError::Control(cause),
+        EndpointProjectionFailure::Binding(cause) => CompiledPackageError::RuntimeFilter(cause),
     }
 }
 

@@ -37,7 +37,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use novarocks_connector_contract::StaticScanDynamicFilter;
 use novarocks_local_program::{BindingRequirement, BindingRequirements, FilterConsumerAtExpr};
 use novarocks_physical_plan::{
-    FragmentPackage, RuntimeFilterApplyPoint, RuntimeFilterBindingRole, RuntimeFilterEndpoint,
+    FragmentPackage, RuntimeFilter, RuntimeFilterApplyPoint, RuntimeFilterBindingRole,
+    RuntimeFilterEndpoint, RuntimeFilterId,
+};
+use novarocks_type_contract::{
+    CompileCheckpoints, CompileControlError, CompilePhase, CompleteMetadataRequestFacts,
+    PureCompileControl,
 };
 
 /// What one binding is at its endpoint.
@@ -85,7 +90,25 @@ impl CompiledRuntimeFilterEndpoint {
 /// Every runtime-filter binding one package numbers, by binding identity.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CompiledRuntimeFilterEndpoints {
-    by_binding: BTreeMap<u32, CompiledRuntimeFilterEndpoint>,
+    by_binding: Vec<(u32, CompiledRuntimeFilterEndpoint)>,
+}
+
+#[derive(Debug)]
+pub(crate) enum EndpointProjectionFailure {
+    Control(CompileControlError),
+    Binding(CompiledRuntimeFilterBindingError),
+}
+
+impl From<CompileControlError> for EndpointProjectionFailure {
+    fn from(cause: CompileControlError) -> Self {
+        Self::Control(cause)
+    }
+}
+
+impl From<CompiledRuntimeFilterBindingError> for EndpointProjectionFailure {
+    fn from(cause: CompiledRuntimeFilterBindingError) -> Self {
+        Self::Binding(cause)
+    }
 }
 
 /// Why the package's own numbered binding cannot resolve to its endpoint.
@@ -267,20 +290,55 @@ impl novarocks_execution_contract::failure::FailureProjection
 }
 
 impl CompiledRuntimeFilterEndpoints {
+    pub(crate) fn package_request(
+        package: &FragmentPackage,
+    ) -> Result<CompleteMetadataRequestFacts, CompileControlError> {
+        let cuts = package.cuts();
+        let filter_count = cuts.runtime_filters.len();
+        let binding_count = cuts.runtime_filter_bindings.len();
+        let scratch = std::alloc::Layout::array::<(RuntimeFilterId, &RuntimeFilter)>(filter_count)
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
+        let table =
+            std::alloc::Layout::array::<(u32, CompiledRuntimeFilterEndpoint)>(binding_count)
+                .map_err(|_| CompileControlError::ResourceExhausted)?;
+        Ok(CompleteMetadataRequestFacts {
+            allocation_requests_upper_bound: usize::from(filter_count != 0)
+                + usize::from(binding_count != 0),
+            allocation_request_bytes_upper_bound: scratch
+                .size()
+                .checked_add(table.size())
+                .ok_or(CompileControlError::ResourceExhausted)?,
+        })
+    }
+
     /// Projects the binding table of `package`'s cuts. Every binding must
     /// resolve to an endpoint of one of the package's own filter contracts,
     /// in the package's own fragment; anything else is refused rather than
     /// skipped.
-    pub fn from_package(
+    pub(crate) fn from_package_in(
         package: &FragmentPackage,
-    ) -> Result<Self, CompiledRuntimeFilterBindingError> {
+        control: &dyn PureCompileControl,
+    ) -> Result<Self, EndpointProjectionFailure> {
         let fragment = package.fragment().id();
         let cuts = package.cuts();
-        let filters = cuts
-            .runtime_filters
-            .iter()
-            .map(|filter| (filter.id, filter))
-            .collect::<BTreeMap<_, _>>();
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
+        let mut filters = Vec::new();
+        filters
+            .try_reserve_exact(cuts.runtime_filters.len())
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
+        for filter in &cuts.runtime_filters {
+            work.step()?;
+            filters.push((filter.id, filter));
+        }
+        let mut sort_failure = Ok(());
+        filters.sort_unstable_by(|(left, _), (right, _)| {
+            if sort_failure.is_ok() {
+                sort_failure = work.step();
+            }
+            left.cmp(right)
+        });
+        sort_failure?;
+        work.flush()?;
         let local = |binding: u32, endpoint: &RuntimeFilterEndpoint| {
             if endpoint.fragment == fragment {
                 Ok(endpoint.node.get())
@@ -292,14 +350,19 @@ impl CompiledRuntimeFilterEndpoints {
                 })
             }
         };
-        let mut endpoints = Vec::with_capacity(cuts.runtime_filter_bindings.len());
+        let mut endpoints = Vec::new();
+        endpoints
+            .try_reserve_exact(cuts.runtime_filter_bindings.len())
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
         for cut in cuts.runtime_filter_bindings.iter() {
-            let filter = filters.get(&cut.filter).ok_or(
-                CompiledRuntimeFilterBindingError::UnknownFilter {
+            work.step()?;
+            let filter = filters
+                .binary_search_by_key(&cut.filter, |(id, _)| *id)
+                .map(|index| filters[index].1)
+                .map_err(|_| CompiledRuntimeFilterBindingError::UnknownFilter {
                     binding: cut.binding_id,
                     filter: cut.filter.get(),
-                },
-            )?;
+                })?;
             let endpoint = match cut.role {
                 RuntimeFilterBindingRole::Producer(index) => {
                     let producer = filter.producers.get(index).ok_or(
@@ -335,7 +398,12 @@ impl CompiledRuntimeFilterEndpoints {
             };
             endpoints.push((cut.binding_id, endpoint));
         }
-        Self::try_from_endpoints(endpoints)
+        work.finish()?;
+        // A sealed package already proved that its local numbering is
+        // consecutive. Keep that order so the funded table needs no second map.
+        Ok(Self {
+            by_binding: endpoints,
+        })
     }
 
     /// One endpoint per binding identity; duplicates are a local contract failure.
@@ -348,15 +416,20 @@ impl CompiledRuntimeFilterEndpoints {
                 return Err(CompiledRuntimeFilterBindingError::DuplicateBinding { binding });
             }
         }
-        Ok(Self { by_binding })
+        Ok(Self {
+            by_binding: by_binding.into_iter().collect(),
+        })
     }
 
     pub fn get(&self, binding_id: u32) -> Option<&CompiledRuntimeFilterEndpoint> {
-        self.by_binding.get(&binding_id)
+        self.by_binding
+            .binary_search_by_key(&binding_id, |(id, _)| *id)
+            .ok()
+            .map(|position| &self.by_binding[position].1)
     }
 
     pub fn binding_ids(&self) -> BTreeSet<u32> {
-        self.by_binding.keys().copied().collect()
+        self.by_binding.iter().map(|(id, _)| *id).collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -391,11 +464,14 @@ pub fn program_runtime_filter_bindings(
             return Err(CompiledRuntimeFilterBindingError::DuplicateRequirement { binding });
         }
     }
-    let numbered = endpoints.binding_ids();
-    if let Some(binding) = bindings.difference(&numbered).next() {
+    if let Some(binding) = bindings.iter().find(|id| endpoints.get(**id).is_none()) {
         return Err(CompiledRuntimeFilterBindingError::UnknownRequirement { binding: *binding });
     }
-    if let Some(binding) = numbered.difference(&bindings).next() {
+    if let Some((binding, _)) = endpoints
+        .by_binding
+        .iter()
+        .find(|(id, _)| !bindings.contains(id))
+    {
         return Err(CompiledRuntimeFilterBindingError::MissingRequirement { binding: *binding });
     }
     Ok(bindings)

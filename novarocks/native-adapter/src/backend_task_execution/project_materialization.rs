@@ -94,6 +94,22 @@ impl<'a> ProjectMetadataHost<'a> {
         self.binding
     }
 
+    pub(super) fn materialize_runtime_filter_projection<T, E>(
+        &self,
+        requests: CompleteMetadataRequestFacts,
+        body: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, SynchronousPreparationFailure<E>> {
+        let control = WorkerPreparationMemoryControl {
+            preparation: self.preparation,
+        };
+        let mut journal = ProjectMetadataJournal::default();
+        SynchronousPreparationMemory::new(Some(self.binding), &control, journal.loan()).materialize(
+            requests,
+            "Runtime-filter projection request bound exceeds funding width",
+            body,
+        )
+    }
+
     pub fn new(
         binding: &'a QueryMemoryBinding,
         preparation: &'a PreparationControlLoan<'a>,
