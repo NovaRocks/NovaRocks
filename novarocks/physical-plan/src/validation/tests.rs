@@ -71,7 +71,7 @@ mod validation_error_tests {
         assert_eq!(conflicting.resolve(destination, true), None);
 
         let port = ValuePortIndex::new(&[source, source, other_source]);
-        assert_eq!(port.occurrences.get(&source), Some(&2));
+        assert_eq!(port.tree_occurrences().get(&source), Some(&2));
         assert!(port.contains(&other_source));
     }
 

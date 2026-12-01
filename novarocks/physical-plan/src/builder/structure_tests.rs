@@ -731,6 +731,61 @@ fn structure_stage_original_controls_cover_success_ordinary_tail_and_runtime_fil
 }
 
 #[test]
+fn structure_stage_retains_the_original_late_value_port_sort_failure() {
+    let run = |control: &Control| {
+        let mut builder = FragmentBuilder::new(FragmentId::new(1));
+        let node = builder.reserve_node_id().unwrap();
+        let mut columns = Vec::new();
+        for (ordinal, raw) in (u32::MAX - 384..u32::MAX).rev().enumerate() {
+            let id = ValueId::new(raw);
+            builder
+                .insert_value(ValueDef {
+                    id,
+                    ty: ValueType::new(DataType::Int64, false),
+                    origin: ValueOrigin::NodeOutput {
+                        node,
+                        output_ordinal: u32::try_from(ordinal).unwrap(),
+                    },
+                })
+                .unwrap();
+            columns.push(id);
+        }
+        builder
+            .add_values(node, Box::default(), columns.into_boxed_slice())
+            .unwrap();
+        finish(builder, node.get(), PlanLimits::FROZEN, control)
+    };
+
+    let control = Control::default();
+    let fragment = run(&control).unwrap();
+    let columns = &fragment.nodes()[&fragment.root()].output.columns;
+    assert_eq!(columns.len(), 384);
+    assert_eq!(columns[0], ValueId::new(u32::MAX - 1));
+    assert_eq!(columns[383], ValueId::new(u32::MAX - 384));
+    let trace = control.trace.into_inner().unwrap();
+    // The source has one output port and no RF or scalar units. Its initial
+    // copy can fill one quantum. Every later full quantum is its actual sort.
+    assert!(trace.iter().filter(|(_, units)| *units == 256).count() > 1);
+    let at = trace.iter().rposition(|(_, units)| *units == 256).unwrap();
+    for cause in CAUSES.into_iter().chain([CompileControlError::from_domain(
+        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+    )]) {
+        let control = Control {
+            refusal: Some((at, cause.clone())),
+            ..Control::default()
+        };
+        assert!(
+            matches!(run(&control), Err(FragmentStructureError::Control(actual)) if actual == cause)
+        );
+        assert_eq!(control.trace.into_inner().unwrap(), trace[..=at]);
+    }
+    let control = Control::default();
+    let clean = run(&control).unwrap();
+    assert_eq!(clean.nodes(), fragment.nodes());
+    assert_eq!(control.trace.into_inner().unwrap(), trace);
+}
+
+#[test]
 fn structure_signature_correspondence_ignores_only_legacy_effects_and_keeps_full_types() {
     let original = &source_function();
     let mut legacy_changed = original.clone();

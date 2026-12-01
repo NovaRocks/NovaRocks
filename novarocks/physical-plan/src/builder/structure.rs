@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::validation::{
-    ValidationContext, bounded_count, validate_fragment_construction_after_admission,
+    ValidationContext, bounded_count, validate_fragment_construction_with_observed_ports,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
@@ -63,11 +63,10 @@ impl FragmentBuilder {
     /// publication still runs the complete validator; this entry cannot turn
     /// pending effects, predicate guarantees or properties into proof.
     ///
-    /// Source ownership and the structural validator's internal allocations
-    /// remain the caller's admission responsibility. This port observes their
-    /// opaque boundary, not internal cooperative work or a MEM allocation
-    /// grant. Counts precede the new runtime-filter array request; the request
-    /// is fallible and its actual refusal retains the first control cause.
+    /// Counts precede the new runtime-filter array request. The array and
+    /// observed value-port buffers reserve their own backing fallibly on this
+    /// control. Source ownership and other validator allocations remain with
+    /// their respective authors.
     pub fn finish_structure(
         self,
         root: NodeId,
@@ -135,7 +134,11 @@ impl FragmentBuilder {
             parts.runtime_filters = references.into_boxed_slice();
             work.flush()?;
             let fragment = Fragment::from(parts);
-            let validation = validate_fragment_construction_after_admission(&fragment, limits);
+            let validation =
+                validate_fragment_construction_with_observed_ports(&fragment, limits, &mut work);
+            if let Err(FragmentStructureError::Control(cause)) = validation {
+                return Err(FragmentStructureError::Control(cause));
+            }
             work.step()?;
             validation?;
             Ok(fragment)

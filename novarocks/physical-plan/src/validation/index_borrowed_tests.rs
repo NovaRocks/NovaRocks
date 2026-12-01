@@ -128,19 +128,19 @@ fn assert_same(plain: &FragmentValidationIndexes, borrowed: &FragmentValidationI
         borrowed.output_ports.keys().collect::<Vec<_>>()
     );
     for (id, original) in &plain.output_ports {
-        assert_eq!(original.occurrences, borrowed.output_ports[id].occurrences);
+        assert!(original.same_occurrences(&borrowed.output_ports[id]));
     }
     for (id, original) in &plain.visible_inputs {
         let actual = &borrowed.visible_inputs[id];
         match (original, actual) {
             (VisibleInputIndex::Empty, VisibleInputIndex::Empty) => {}
             (VisibleInputIndex::One(a), VisibleInputIndex::One(b)) => {
-                assert_eq!(a.occurrences, b.occurrences)
+                assert!(a.same_occurrences(b))
             }
             (VisibleInputIndex::Many(a), VisibleInputIndex::Many(b)) => {
                 assert_eq!(a.len(), b.len());
                 for (a, b) in a.iter().zip(b.iter()) {
-                    assert_eq!(a.occurrences, b.occurrences);
+                    assert!(a.same_occurrences(b));
                 }
             }
             _ => panic!("original visible-port variant changed"),
@@ -206,8 +206,8 @@ fn malformed_duplicate_node_identity_preserves_last_original_winner_and_occurren
     assert_same(&FragmentValidationIndexes::new(&fragment), &borrowed);
     assert_eq!(borrowed.output_ports.len(), 2);
     assert_eq!(
-        borrowed.output(NodeId::new(7)).unwrap().occurrences,
-        BTreeMap::from([(ValueId::new(22), 2), (ValueId::new(33), 1)])
+        borrowed.output(NodeId::new(7)).unwrap().tree_occurrences(),
+        &BTreeMap::from([(ValueId::new(22), 2), (ValueId::new(33), 1)])
     );
     assert!(
         !borrowed
@@ -296,8 +296,8 @@ fn scan_provider_occurrences_create_their_own_shared_port_and_real_quantum() {
     };
     assert!(!Arc::ptr_eq(port, &borrowed.output_ports[&NodeId::new(0)]));
     assert_eq!(
-        port.occurrences,
-        BTreeMap::from([(ValueId::new(7), 161), (ValueId::new(9), 160)])
+        port.tree_occurrences(),
+        &BTreeMap::from([(ValueId::new(7), 161), (ValueId::new(9), 160)])
     );
     let trace = control.trace.lock().unwrap().clone();
     let quantum = trace
@@ -314,6 +314,32 @@ fn scan_provider_occurrences_create_their_own_shared_port_and_real_quantum() {
             assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
         }
     }
+}
+
+#[test]
+fn observed_ports_keep_the_same_occurrences_as_the_funded_tree() {
+    let fragment = scan_fixture(320);
+    let control = Control::default();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let observed = FragmentValidationIndexes::new_observed(&fragment, &mut work).unwrap();
+    work.finish().unwrap();
+    let (funded, _) = run(&fragment, &Control::default()).unwrap();
+    assert_same(&funded, &observed);
+    let VisibleInputIndex::One(port) = observed.visible_input(NodeId::new(0)).unwrap() else {
+        panic!("scan must have one own port");
+    };
+    let ValuePortIndex::Sorted(values) = port.as_ref() else {
+        panic!("the observed scan owns sorted occurrence storage");
+    };
+    assert_eq!(values.len(), 321);
+    assert_eq!(
+        values.iter().filter(|id| **id == ValueId::new(7)).count(),
+        161
+    );
+    assert_eq!(
+        values.iter().filter(|id| **id == ValueId::new(9)).count(),
+        160
+    );
 }
 
 #[test]
@@ -451,7 +477,7 @@ fn genuine_wide_project_fanout_keeps_one_source_port_with_full_original_occurren
     let (borrowed, _) = run(&fragment, &Control::default()).unwrap();
     assert_same(&FragmentValidationIndexes::new(&fragment), &borrowed);
     let port = &borrowed.output_ports[&source];
-    assert_eq!(port.occurrences.len(), 4096);
+    assert_eq!(port.tree_occurrences().len(), 4096);
     assert!(projects.iter().all(|id| matches!(borrowed.visible_input(*id),Some(VisibleInputIndex::One(actual)) if Arc::ptr_eq(actual,port))));
     assert_eq!(Arc::strong_count(port), 257);
 }

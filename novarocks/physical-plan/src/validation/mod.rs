@@ -118,6 +118,28 @@ pub(crate) fn validate_fragment_construction_after_admission(
 ) -> Result<(), ValidationErrors> {
     let mut errors = ValidationContext::for_construction(limits);
     validate_fragment_structure_into(fragment, &mut errors);
+    finish_fragment_construction(fragment, errors)
+}
+
+pub(crate) fn validate_fragment_construction_with_observed_ports(
+    fragment: &Fragment,
+    limits: PlanLimits,
+    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+) -> Result<(), crate::FragmentStructureError> {
+    let mut errors = ValidationContext::for_construction(limits);
+    validate_fragment_structure_into_core(
+        fragment,
+        &mut errors,
+        &mut PlainFragmentScratch { work: Some(work) },
+    )?;
+    finish_fragment_construction(fragment, errors)?;
+    Ok(())
+}
+
+fn finish_fragment_construction(
+    fragment: &Fragment,
+    mut errors: ValidationContext,
+) -> Result<(), ValidationErrors> {
     validate_fragment_partition_identities(fragment, &FragmentCuts::default(), &mut errors);
     if errors.is_empty() {
         Ok(())
@@ -533,9 +555,11 @@ trait FragmentStructureScratch {
         errors: &mut ValidationContext,
     ) -> Result<(), Self::Error>;
 }
-struct PlainFragmentScratch;
-impl FragmentStructureScratch for PlainFragmentScratch {
-    type Error = std::convert::Infallible;
+struct PlainFragmentScratch<'work, 'control> {
+    work: Option<&'work mut novarocks_type_contract::CompileCheckpoints<'control>>,
+}
+impl FragmentStructureScratch for PlainFragmentScratch<'_, '_> {
+    type Error = novarocks_type_contract::CompileControlError;
     fn unit(
         &mut self,
         fragment: &Fragment,
@@ -557,7 +581,10 @@ impl FragmentStructureScratch for PlainFragmentScratch {
     }
 
     fn indexes(&mut self, fragment: &Fragment) -> Result<FragmentValidationIndexes, Self::Error> {
-        Ok(FragmentValidationIndexes::new(fragment))
+        match self.work.as_deref_mut() {
+            Some(work) => FragmentValidationIndexes::new_observed(fragment, work),
+            None => Ok(FragmentValidationIndexes::new(fragment)),
+        }
     }
     fn node_graph(
         &mut self,
@@ -611,8 +638,12 @@ pub(crate) fn validate_fragment_structure_into(
     fragment: &Fragment,
     errors: &mut ValidationContext,
 ) {
-    validate_fragment_structure_into_core(fragment, errors, &mut PlainFragmentScratch)
-        .unwrap_or_else(|never| match never {});
+    validate_fragment_structure_into_core(
+        fragment,
+        errors,
+        &mut PlainFragmentScratch { work: None },
+    )
+    .expect("plain fragment structure has no caller control");
 }
 
 pub(crate) fn validate_fragment_structure_into_in(

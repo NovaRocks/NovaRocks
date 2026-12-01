@@ -564,7 +564,7 @@ pub(crate) fn validate_scan_output_coverage(
             .collect::<Vec<_>>(),
     );
     let actual = ValuePortIndex::new(&node.output.columns);
-    if actual.occurrences != expected.occurrences {
+    if !actual.same_occurrences(&expected) {
         errors.push(ValidationError::new(
             path,
             "scan output port does not exactly cover its provider value occurrences",

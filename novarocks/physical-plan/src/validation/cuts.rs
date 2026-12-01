@@ -220,8 +220,8 @@ impl FragmentCutDerivation {
         }
         // The original BTreeMap traversal yielded edges by EdgeId for every
         // owner. Keep that order while grouping by the opposite endpoints.
-        super::graph::sort_graph_pairs(&mut inbound.entries, work)?;
-        super::graph::sort_graph_pairs(&mut outbound.entries, work)?;
+        super::graph::sort_graph_items(&mut inbound.entries, work)?;
+        super::graph::sort_graph_items(&mut outbound.entries, work)?;
         let mut change_stream_writers = BTreeMap::new();
         for fragment in plan.fragments().values() {
             work.step()?;

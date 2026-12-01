@@ -37,9 +37,10 @@ use novarocks_type_contract::{
 };
 use std::alloc::Layout;
 
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ValuePortIndex {
-    pub(crate) occurrences: BTreeMap<ValueId, usize>,
+#[derive(Clone, Debug)]
+pub(crate) enum ValuePortIndex {
+    Tree(BTreeMap<ValueId, usize>),
+    Sorted(Vec<ValueId>),
 }
 
 struct IndexAdmission<'a, 'control> {
@@ -100,11 +101,52 @@ impl ValuePortIndex {
                 owner.work.flush()?;
             }
         }
-        Ok(Self { occurrences })
+        Ok(Self::Tree(occurrences))
+    }
+
+    fn new_observed(
+        values: impl ExactSizeIterator<Item = ValueId>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, CompileControlError> {
+        let mut sorted = Vec::new();
+        if values.len() != 0 {
+            work.flush()?;
+            reserve_exit::<CompileControlError>(sorted.try_reserve_exact(values.len()), work)?;
+        }
+        for value in values {
+            work.step()?;
+            sorted.push(value);
+        }
+        super::graph::sort_graph_items(&mut sorted, work)?;
+        Ok(Self::Sorted(sorted))
     }
 
     pub(crate) fn contains(&self, value: &ValueId) -> bool {
-        self.occurrences.contains_key(value)
+        match self {
+            Self::Tree(occurrences) => occurrences.contains_key(value),
+            Self::Sorted(occurrences) => occurrences.binary_search(value).is_ok(),
+        }
+    }
+
+    pub(crate) fn same_occurrences(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Tree(left), Self::Tree(right)) => left == right,
+            (Self::Sorted(left), Self::Sorted(right)) => left == right,
+            (Self::Tree(tree), Self::Sorted(sorted)) | (Self::Sorted(sorted), Self::Tree(tree)) => {
+                sorted
+                    .chunk_by(|left, right| left == right)
+                    .map(|run| (&run[0], run.len()))
+                    .eq(tree.iter().map(|(id, count)| (id, *count)))
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tree_occurrences(&self) -> &BTreeMap<ValueId, usize> {
+        let Self::Tree(occurrences) = self else {
+            panic!("expected the source's tree index");
+        };
+        occurrences
     }
 }
 
@@ -132,7 +174,17 @@ impl VisibleInputIndex {
 
 impl FragmentValidationIndexes {
     pub(crate) fn new(fragment: &Fragment) -> Self {
-        Self::new_core(fragment, None).expect("plain fragment indexing is infallible")
+        Self::new_core(fragment, None, None).expect("plain fragment indexing is infallible")
+    }
+
+    pub(crate) fn new_observed(
+        fragment: &Fragment,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, CompileControlError> {
+        Self::new_core(fragment, None, Some(work)).map_err(|error| match error {
+            ControlResourceError::Control(cause) => cause,
+            error @ ControlResourceError::SourceModel(_) => CompileControlError::from_domain(error),
+        })
     }
 
     /// Quantity capture on the caller's original scope. This does not prove
@@ -150,12 +202,14 @@ impl FragmentValidationIndexes {
                 admit,
                 work,
             }),
+            None,
         )
     }
 
     fn new_core(
         fragment: &Fragment,
         mut admission: Option<IndexAdmission<'_, '_>>,
+        mut observed: Option<&mut CompileCheckpoints<'_>>,
     ) -> Result<Self, ControlResourceError> {
         let output_ports = if let Some(owner) = admission.as_mut() {
             let count = fragment.nodes().len();
@@ -189,6 +243,16 @@ impl FragmentValidationIndexes {
                 owner.work.flush()?;
             }
             ports
+        } else if let Some(work) = observed.as_deref_mut() {
+            let mut ports = BTreeMap::new();
+            for node in fragment.nodes().values() {
+                work.step()?;
+                let port =
+                    ValuePortIndex::new_observed(node.data_output_columns().iter().copied(), work)?;
+                work.flush()?;
+                ports.insert(node.id, Arc::new(port));
+            }
+            ports
         } else {
             // Preserve the original Plain bulk-build/sort strategy.
             fragment
@@ -204,7 +268,12 @@ impl FragmentValidationIndexes {
         };
         let mut visible_inputs = BTreeMap::new();
         for node in fragment.nodes().values() {
-            let visible = Self::visible_core(node, &output_ports, admission.as_mut())?;
+            let visible = Self::visible_core(
+                node,
+                &output_ports,
+                admission.as_mut(),
+                observed.as_deref_mut(),
+            )?;
             if let Some(owner) = admission.as_mut() {
                 owner.work.flush()?;
             }
@@ -265,12 +334,19 @@ impl FragmentValidationIndexes {
         node: &PhysicalNode,
         output_ports: &BTreeMap<NodeId, Arc<ValuePortIndex>>,
         mut admission: Option<&mut IndexAdmission<'_, '_>>,
+        observed: Option<&mut CompileCheckpoints<'_>>,
     ) -> Result<VisibleInputIndex, ControlResourceError> {
         // A scan reads the provider columns through its own port.
         let visible = if let NodeKind::Scan {
             provider_outputs, ..
         } = &node.kind
         {
+            if let Some(work) = observed {
+                let values = provider_outputs.iter().map(|(_, value)| *value);
+                let port = ValuePortIndex::new_observed(values, work)?;
+                work.flush()?;
+                return Ok(VisibleInputIndex::One(Arc::new(port)));
+            }
             let values = if let Some(owner) = admission.as_deref_mut() {
                 let count = provider_outputs.len();
                 owner.counter.buffer::<ValueId>(count, 1)?;
@@ -685,12 +761,12 @@ impl SemanticTraceIndexes {
             if !budget.charge(values.len()) {
                 return Ok(false);
             }
-            let mut port = ValuePortIndex::default();
+            let mut occurrences = BTreeMap::new();
             for value in values {
                 budget.visit()?;
-                *port.occurrences.entry(*value).or_default() += 1;
+                *occurrences.entry(*value).or_default() += 1;
             }
-            entry.insert(port);
+            entry.insert(ValuePortIndex::Tree(occurrences));
         }
         Ok(true)
     }

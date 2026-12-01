@@ -59,7 +59,7 @@ pub(crate) fn validate_fragment_graph_in(
             successors.push((source, destination));
         }
     }
-    sort_graph_pairs(&mut successors, work)?;
+    sort_graph_items(&mut successors, work)?;
     for fragment in plan.fragments().values() {
         work.step()?;
         if let crate::StagePlacementPolicy::FollowSources { sources } = fragment.stage_placement() {
@@ -183,39 +183,39 @@ fn fragment_graph_scratch_refuses_an_unrepresentable_vec_before_growth() {
     );
 }
 
-// Both graph indexes use fixed-width ordered identity pairs. In-place
-// heapsort keeps lexical order without an allocation or unobserved sort.
-pub(super) fn sort_graph_pairs<T: Ord>(
-    pairs: &mut [(FragmentId, T)],
+// These graph indexes use fixed-width ordered identities. In-place heapsort
+// keeps lexical order without an allocation or unobserved sort.
+pub(super) fn sort_graph_items<T: Ord>(
+    items: &mut [T],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), CompileControlError> {
     fn sift<T: Ord>(
-        pairs: &mut [(FragmentId, T)],
+        items: &mut [T],
         mut root: usize,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), CompileControlError> {
-        while root < pairs.len() / 2 {
+        while root < items.len() / 2 {
             work.step()?;
             let mut child = 2 * root + 1;
-            if child + 1 < pairs.len() && pairs[child] < pairs[child + 1] {
+            if child + 1 < items.len() && items[child] < items[child + 1] {
                 child += 1;
             }
-            if pairs[root] >= pairs[child] {
+            if items[root] >= items[child] {
                 break;
             }
-            pairs.swap(root, child);
+            items.swap(root, child);
             root = child;
         }
         Ok(())
     }
 
-    for root in (0..pairs.len() / 2).rev() {
-        sift(pairs, root, work)?;
+    for root in (0..items.len() / 2).rev() {
+        sift(items, root, work)?;
     }
-    for end in (1..pairs.len()).rev() {
+    for end in (1..items.len()).rev() {
         work.step()?;
-        pairs.swap(0, end);
-        sift(&mut pairs[..end], 0, work)?;
+        items.swap(0, end);
+        sift(&mut items[..end], 0, work)?;
     }
     Ok(())
 }
