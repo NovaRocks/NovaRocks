@@ -85,6 +85,7 @@ const CATALOG_VERSION_DOMAIN: &[u8] = b"novarocks/frontend/catalog/execution-def
 /// re-declared here: the attachment record version is the config format
 /// version that dynamic StateStore mode produces.
 const DYNAMIC_STATE_STORE_CONFIG_FORMAT_VERSION: u8 = CATALOG_DESIRED_STATE_FAMILY.record_version();
+const STATIC_DEPLOYMENT_PUBLIC_FORMAT_VERSION: u8 = 1;
 
 /// The closed set of catalog desired-state source modes.
 ///
@@ -172,6 +173,7 @@ pub struct CatalogLogicalConfig {
     durable_properties: Vec<(String, String)>,
     credential_bindings: Vec<CatalogCredentialBinding>,
     config_format_version: u8,
+    deployment_version: Option<CatalogVersion>,
 }
 
 impl CatalogLogicalConfig {
@@ -221,6 +223,7 @@ impl CatalogLogicalConfig {
             durable_properties,
             credential_bindings,
             config_format_version,
+            deployment_version: None,
         })
     }
 
@@ -270,6 +273,10 @@ impl CatalogLogicalConfig {
         })?;
         update_framed(hasher, &binding_bytes);
         hasher.update([self.config_format_version]);
+        if let Some(version) = &self.deployment_version {
+            hasher.update(b"role-local-deployment-version");
+            hasher.update(version.as_bytes());
+        }
         Ok(())
     }
 }
@@ -310,6 +317,28 @@ pub struct CatalogDesiredStateEntry {
 impl CatalogDesiredStateEntry {
     pub const fn new(identity: CatalogSourceEntryIdentity, config: CatalogLogicalConfig) -> Self {
         Self { identity, config }
+    }
+
+    /// Project an already prepared role-local definition into public desired state.
+    /// The Provider resolves its deployment inputs independently by this exact handle.
+    pub fn from_static_deployment(
+        handle: CatalogHandle,
+        provider: ConnectorProviderId,
+    ) -> Result<Self, CatalogApplicationError> {
+        let name = handle.catalog_name();
+        let mut config = CatalogLogicalConfig::try_new(
+            name.clone(),
+            provider,
+            name.as_str(),
+            Vec::new(),
+            Vec::new(),
+            STATIC_DEPLOYMENT_PUBLIC_FORMAT_VERSION,
+        )?;
+        config.deployment_version = Some(handle.version());
+        Ok(Self {
+            identity: CatalogSourceEntryIdentity::new(Uuid::now_v7()),
+            config,
+        })
     }
 
     pub const fn identity(&self) -> CatalogSourceEntryIdentity {
@@ -363,6 +392,21 @@ impl CatalogDesiredStateEntry {
 
         let config = self.config();
         let provider_id = config.provider_id().clone();
+        if let Some(version) = config.deployment_version {
+            if mode != CatalogDesiredStateSourceMode::StaticFile {
+                return Err(invalid_logical_config(
+                    "deployed catalog requires a static source",
+                ));
+            }
+            return CatalogProperties::new(
+                CatalogHandle::new(config.instance_id().clone(), version),
+                provider_id,
+                u32::from(STATIC_DEPLOYMENT_PUBLIC_FORMAT_VERSION),
+                Vec::new(),
+                Vec::new(),
+            )
+            .map_err(|error| projection_error(config, error));
+        }
         let mut execution_properties = config
             .durable_properties()
             .iter()
@@ -488,6 +532,14 @@ impl CatalogDesiredStateSnapshot {
     ) -> Result<Self, CatalogApplicationError> {
         let mut located = BTreeMap::new();
         for entry in entries {
+            if entry.config.deployment_version.is_some()
+                && mode != CatalogDesiredStateSourceMode::StaticFile
+            {
+                return Err(untrustworthy_enumeration(
+                    mode,
+                    "a deployed catalog entry requires a static source",
+                ));
+            }
             if entry
                 .config()
                 .instance_id()
@@ -930,6 +982,36 @@ fn invalid_logical_config(detail: impl std::fmt::Display) -> CatalogApplicationE
 mod tests {
     use super::*;
     use crate::CatalogAttachment;
+
+    #[test]
+    fn a_deployed_catalog_projects_only_its_exact_handle_and_provider() {
+        let name = ConnectorInstanceId::parse("warehouse").unwrap();
+        let provider = ConnectorProviderId::parse("iceberg").unwrap();
+        let handle =
+            |byte| CatalogHandle::new(name.clone(), CatalogVersion::from_bytes([byte; 32]));
+        let deployed = |byte| {
+            CatalogDesiredStateEntry::from_static_deployment(handle(byte), provider.clone())
+                .unwrap()
+        };
+        let mode = CatalogDesiredStateSourceMode::StaticFile;
+        let first = CatalogDesiredStateSnapshot::try_new(mode, [deployed(1)]).unwrap();
+        let restarted = CatalogDesiredStateSnapshot::try_new(mode, [deployed(1)]).unwrap();
+        let changed = CatalogDesiredStateSnapshot::try_new(mode, [deployed(2)]).unwrap();
+        assert_eq!(first.identity(), restarted.identity());
+        assert_ne!(first.identity(), changed.identity());
+        let properties = first.catalog_properties().unwrap();
+        assert_eq!(properties[0].handle(), &handle(1));
+        assert_eq!(properties[0].provider_id(), &provider);
+        assert!(properties[0].execution_properties().is_empty());
+        assert!(properties[0].credential_bindings().is_empty());
+        assert!(
+            CatalogDesiredStateSnapshot::try_new(
+                CatalogDesiredStateSourceMode::DynamicStateStore,
+                [deployed(1)],
+            )
+            .is_err()
+        );
+    }
 
     fn config(name: &str, display: &str) -> CatalogLogicalConfig {
         CatalogLogicalConfig::try_new(

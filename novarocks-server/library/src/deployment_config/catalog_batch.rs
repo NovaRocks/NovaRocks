@@ -20,8 +20,11 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
+use novarocks_catalog_application::{
+    CatalogDesiredStateEntry, CatalogDesiredStateSnapshot, CatalogDesiredStateSourceMode,
+};
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogManagementMode, CatalogVersion, ConnectorInstanceId,
+    CatalogHandle, CatalogManagementMode, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
 };
 use novarocks_connector_iceberg::catalog_config::{
     IcebergCatalogConfiguration, IcebergCatalogKind, IcebergS3Deployment,
@@ -30,6 +33,7 @@ use novarocks_connector_iceberg::catalog_config::{
 use novarocks_connector_paimon::role_binding::{
     PausedPaimonDeployment, prepare_paused_paimon_deployment,
 };
+use novarocks_execution_contract::membership::CatalogManifest;
 use novarocks_type_contract::CanonicalFactWriter;
 use novarocks_types::ClusterRole;
 use sha2::{Digest, Sha256};
@@ -54,6 +58,38 @@ impl PreparedCatalogDeployment {
             Self::DevMemory => CatalogManagementMode::DevMemory,
         }
     }
+
+    /// The FE's public static enumeration uses the same names and versions
+    /// as its private Provider lookups. No resolved setting enters it.
+    pub fn static_desired_state_snapshot(&self) -> Result<Option<CatalogDesiredStateSnapshot>> {
+        let Self::Static(catalogs) = self else {
+            return Ok(None);
+        };
+        let entries = catalogs
+            .values()
+            .map(|catalog| {
+                CatalogDesiredStateEntry::from_static_deployment(
+                    catalog.handle().clone(),
+                    catalog.provider_id(),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(CatalogDesiredStateSnapshot::try_new(
+            CatalogDesiredStateSourceMode::StaticFile,
+            entries,
+        )?))
+    }
+
+    /// The BE advertises the same exact handles it prepared locally.
+    pub fn manifest(&self) -> Result<CatalogManifest> {
+        match self {
+            Self::Static(catalogs) => CatalogManifest::try_from_handles(
+                catalogs.values().map(|entry| entry.handle().clone()),
+            ),
+            Self::DevMemory => CatalogManifest::try_from_handles([]),
+        }
+        .context("prepare role-local catalog manifest")
+    }
 }
 
 #[derive(Clone)]
@@ -71,6 +107,14 @@ impl PreparedRoleCatalog {
             Self::Iceberg(entry) => &entry.handle,
             Self::PausedPaimon { handle, .. } => handle,
         }
+    }
+
+    fn provider_id(&self) -> ConnectorProviderId {
+        let name = match self {
+            Self::Iceberg(_) => "iceberg",
+            Self::PausedPaimon { .. } => "paimon",
+        };
+        ConnectorProviderId::parse(name).expect("sealed catalog provider ID")
     }
 }
 
@@ -277,6 +321,17 @@ mod tests {
             })
             .unwrap();
         assert_eq!(fe.mode(), CatalogManagementMode::Static);
+        let snapshot = fe.static_desired_state_snapshot().unwrap().unwrap();
+        let public = snapshot.catalog_properties().unwrap();
+        assert_eq!(public.len(), 3);
+        assert!(public.iter().all(|entry| {
+            entry.execution_properties().is_empty() && entry.credential_bindings().is_empty()
+        }));
+        let public_manifest = CatalogManifest::try_from_handles(
+            public.into_iter().map(|entry| entry.handle().clone()),
+        )
+        .unwrap();
+        assert_eq!(public_manifest.root(), be.manifest().unwrap().root());
         let (PreparedCatalogDeployment::Static(fe), PreparedCatalogDeployment::Static(be)) =
             (fe, be)
         else {
