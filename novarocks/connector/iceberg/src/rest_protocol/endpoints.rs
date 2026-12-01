@@ -103,6 +103,7 @@ pub(crate) struct RestEndpoints {
     /// Whether the catalog definition declares the execution nodes'
     /// `DataCredentialVending` identity (L25).
     vending_declared: bool,
+    deployment_access: Option<crate::catalog_config::IcebergRestDeploymentAccess>,
 }
 
 impl fmt::Debug for RestEndpoints {
@@ -176,7 +177,16 @@ impl RestEndpoints {
             storage_factory,
             declared_routing_headers,
             vending_declared,
+            deployment_access: None,
         }
+    }
+
+    pub(crate) fn with_deployment_access(
+        mut self,
+        access: crate::catalog_config::IcebergRestDeploymentAccess,
+    ) -> Self {
+        self.deployment_access = Some(access);
+        self
     }
 
     #[cfg(test)]
@@ -214,7 +224,21 @@ impl RestEndpoints {
         crate::rest_protocol::routing::RouteAdmission {
             vending_declared: self.vending_declared,
             declared_headers: &self.declared_routing_headers,
+            deployment_access: self.deployment_access.as_ref(),
         }
+    }
+
+    fn authorize_credential_destination(&self, raw: &str) -> Result<(), ConnectorError> {
+        if let Some(access) = &self.deployment_access {
+            let url = url::Url::parse(raw).map_err(|_| {
+                ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "Iceberg REST credential destination is not a valid URL",
+                )
+            })?;
+            crate::rest_protocol::routing::require_deployment_credential_origin(access, &url)?;
+        }
+        Ok(())
     }
 
     /// Whether this generation vends storage credentials (it has no
@@ -403,6 +427,9 @@ impl RestEndpoints {
         context: &RequestContext,
     ) -> Result<ConditionalTableLoad, ConnectorError> {
         const OPERATION: &str = "load table";
+        if delegated {
+            self.authorize_credential_destination(&url)?;
+        }
         let mut headers = binding.request_headers(delegated.then_some(VENDED_CREDENTIALS));
         if let Some(etag) = etag {
             headers.insert(reqwest::header::IF_NONE_MATCH, etag.clone());
@@ -720,6 +747,7 @@ impl RestEndpoints {
         context: &RequestContext,
     ) -> Result<RestDelegation, ConnectorError> {
         const OPERATION: &str = "load credentials";
+        self.authorize_credential_destination(endpoint)?;
         let binding = self.binding_in(context).await.map_err(retryable)?;
         match self
             .get_in(
@@ -761,11 +789,13 @@ impl RestEndpoints {
     ) -> Result<(Option<String>, RestDelegation), ConnectorError> {
         const OPERATION: &str = "acquire table credentials";
         let binding = self.binding_in(context).await.map_err(retryable)?;
+        let url = binding.table_url(table);
+        self.authorize_credential_destination(&url)?;
         match self
             .get_in(
                 OPERATION,
                 &binding,
-                binding.table_url(table),
+                url,
                 Some(VENDED_CREDENTIALS),
                 &[200],
                 context,

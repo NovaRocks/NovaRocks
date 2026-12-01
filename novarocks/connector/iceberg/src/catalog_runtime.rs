@@ -25,7 +25,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::access_binding::IcebergReadBinding;
-use crate::catalog_config::{IcebergCatalogConfiguration, IcebergCatalogKind};
+use crate::catalog_config::{
+    IcebergCatalogConfiguration, IcebergCatalogKind, IcebergRestDeploymentAccess,
+};
 
 /// One generation's catalog facts. Hadoop and HMS retain their exact SDK read
 /// client; REST retains only the provider-owned endpoints and their session.
@@ -101,6 +103,11 @@ struct RestGeneration {
     endpoints: Arc<crate::rest_protocol::endpoints::RestEndpoints>,
 }
 
+enum RestGenerationAccess {
+    Legacy(Option<crate::access_binding::IcebergRestAuthMaterial>),
+    Deployed(IcebergRestDeploymentAccess),
+}
+
 /// Build a REST catalog generation for the selected storage-authority mode.
 ///
 /// The generation's FE auth owner, HTTP client and endpoints share one
@@ -117,6 +124,7 @@ async fn build_rest_catalog_with_access_delegation(
     rest_access_delegation: RestAccessDelegationMode,
     runtime: crate::iceberg::Runtime,
     activity: Option<Arc<crate::activity::GenerationActivity>>,
+    deployment_access: Option<IcebergRestDeploymentAccess>,
 ) -> Result<RestGeneration, String> {
     use crate::rest_protocol::wire::{REST_CATALOG_PROP_URI, REST_CATALOG_PROP_WAREHOUSE};
 
@@ -145,22 +153,32 @@ async fn build_rest_catalog_with_access_delegation(
     }
     // Validation runs before any client exists (L5, L15, L26).
     let definition = configuration.rest_persistent_definition()?;
-    let identity = binding
-        .resolve_catalog_control_identity()
-        .map_err(|error| format!("resolve REST catalog-control identity: {error}"))?;
-    let binding_declares_vending = binding.declares_data_credential_vending();
+    let (access, vending_declared) = match deployment_access {
+        Some(access) => {
+            let vending = access.vended_credentials_enabled();
+            (RestGenerationAccess::Deployed(access), vending)
+        }
+        None => {
+            let identity = binding
+                .resolve_catalog_control_identity()
+                .map_err(|error| format!("resolve REST catalog-control identity: {error}"))?;
+            (
+                RestGenerationAccess::Legacy(identity),
+                binding.declares_data_credential_vending(),
+            )
+        }
+    };
     let storage_factory = match rest_access_delegation {
         RestAccessDelegationMode::Static => {
             Some(storage_factory(&configuration.warehouse_uri, binding))
         }
         RestAccessDelegationMode::Vended => None,
     };
-    let vending_declared = binding_declares_vending;
     assemble_rest_generation(
         properties,
         definition.server_routing_headers().clone(),
         vending_declared,
-        identity,
+        access,
         storage_factory,
         runtime,
         activity,
@@ -175,7 +193,7 @@ async fn assemble_rest_generation(
     properties: HashMap<String, String>,
     declared_routing_headers: std::collections::BTreeSet<String>,
     vending_declared: bool,
-    identity: Option<crate::access_binding::IcebergRestAuthMaterial>,
+    access: RestGenerationAccess,
     storage_factory: Option<Arc<dyn crate::iceberg::io::StorageFactory>>,
     runtime: crate::iceberg::Runtime,
     activity: Option<Arc<crate::activity::GenerationActivity>>,
@@ -183,18 +201,38 @@ async fn assemble_rest_generation(
     let persistent =
         crate::rest_protocol::auth::PersistentRestConfig::from_properties(&properties)?;
     let http = crate::rest_protocol::http::RestHttpClient::new()?;
-    let owner = crate::rest_protocol::auth::RestAuthOwner::frontend_observed(
-        identity, persistent, http, activity,
-    )?;
-    let endpoints = Arc::new(crate::rest_protocol::endpoints::RestEndpoints::new(
+    use crate::rest_protocol::auth::RestAuthOwner;
+    let (owner, deployment_access) = match access {
+        RestGenerationAccess::Legacy(identity) => (
+            RestAuthOwner::frontend_observed(identity, persistent, http, activity)?,
+            None,
+        ),
+        RestGenerationAccess::Deployed(access) => (
+            RestAuthOwner::for_deployment(
+                novarocks_types::ClusterRole::Fe,
+                access.oauth2(),
+                persistent,
+                http,
+                activity,
+            )?,
+            Some(access),
+        ),
+    };
+    let endpoints = crate::rest_protocol::endpoints::RestEndpoints::new(
         Arc::new(properties),
         owner,
         runtime,
         storage_factory,
         declared_routing_headers,
         vending_declared,
-    ));
-    Ok(RestGeneration { endpoints })
+    );
+    let endpoints = match deployment_access {
+        Some(access) => endpoints.with_deployment_access(access),
+        None => endpoints,
+    };
+    Ok(RestGeneration {
+        endpoints: Arc::new(endpoints),
+    })
 }
 
 /// A vended REST generation built from raw properties, for tests that drive
@@ -209,7 +247,7 @@ pub(crate) async fn build_vended_rest_generation_for_test(
         properties,
         Default::default(),
         true,
-        identity,
+        RestGenerationAccess::Legacy(identity),
         None,
         runtime,
         None,
@@ -285,6 +323,7 @@ pub async fn build_catalog_client(
         RestAccessDelegationMode::Static,
         runtime,
         None,
+        None,
     )
     .await
 }
@@ -297,6 +336,7 @@ pub(crate) async fn build_catalog_client_with_rest_access_delegation(
     rest_access_delegation: RestAccessDelegationMode,
     runtime: crate::iceberg::Runtime,
     activity: Option<Arc<crate::activity::GenerationActivity>>,
+    deployment_access: Option<IcebergRestDeploymentAccess>,
 ) -> Result<IcebergCatalogClient, String> {
     crate::catalog::publication::CatalogEvidencePolicy::from_properties(&configuration.properties)?;
     match configuration.kind {
@@ -318,6 +358,7 @@ pub(crate) async fn build_catalog_client_with_rest_access_delegation(
                 rest_access_delegation,
                 runtime,
                 activity,
+                deployment_access,
             )
             .await?;
             Ok(IcebergCatalogClient {

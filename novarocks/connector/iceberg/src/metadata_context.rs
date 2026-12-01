@@ -329,6 +329,39 @@ impl IcebergMetadataContext {
         rest_access_delegation: crate::catalog_runtime::RestAccessDelegationMode,
         control: Option<MaterializationContext>,
     ) -> Result<Self, String> {
+        Self::try_new_with_catalog_access(
+            control_state,
+            resources,
+            rest_access_delegation,
+            control,
+            None,
+        )
+    }
+
+    /// Construct the FE generation with its preflighted local REST authority.
+    pub fn try_new_with_deployment_rest_access(
+        control_state: IcebergCatalogControlState,
+        resources: IcebergMetadataResources,
+        access: crate::catalog_config::IcebergRestDeploymentAccess,
+    ) -> Result<Self, String> {
+        if control_state.configuration().kind != crate::catalog_config::IcebergCatalogKind::Rest {
+            return Err("local Iceberg REST authority requires a REST catalog".to_owned());
+        }
+        let mode = if access.vended_credentials_enabled() {
+            crate::catalog_runtime::RestAccessDelegationMode::Vended
+        } else {
+            crate::catalog_runtime::RestAccessDelegationMode::Static
+        };
+        Self::try_new_with_catalog_access(control_state, resources, mode, None, Some(access))
+    }
+
+    fn try_new_with_catalog_access(
+        control_state: IcebergCatalogControlState,
+        resources: IcebergMetadataResources,
+        rest_access_delegation: crate::catalog_runtime::RestAccessDelegationMode,
+        control: Option<MaterializationContext>,
+        deployment_access: Option<crate::catalog_config::IcebergRestDeploymentAccess>,
+    ) -> Result<Self, String> {
         if let Some(control) = &control {
             ConnectorOperationControl::check_active(control).map_err(|error| error.to_string())?;
         }
@@ -351,6 +384,7 @@ impl IcebergMetadataContext {
                         rest_access_delegation,
                         iceberg_runtime,
                         activity,
+                        deployment_access,
                     )
                     .await?;
                 if let Some(control) = &build_control {
