@@ -121,7 +121,7 @@ pub(crate) fn validate_fragment_construction_after_admission(
     finish_fragment_construction(fragment, errors)
 }
 
-pub(crate) fn validate_fragment_construction_with_observed_ports(
+pub(crate) fn validate_fragment_construction_observed(
     fragment: &Fragment,
     limits: PlanLimits,
     work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
@@ -542,6 +542,8 @@ pub(crate) fn validate_fragment_into(fragment: &Fragment, errors: &mut Validatio
 // reference, expression, node and error-order laws remain in that one body.
 trait FragmentStructureScratch {
     type Error;
+    fn step(&mut self) -> Result<(), Self::Error>;
+    fn flush(&mut self) -> Result<(), Self::Error>;
     fn indexes(&mut self, fragment: &Fragment) -> Result<FragmentValidationIndexes, Self::Error>;
     fn unit(
         &mut self,
@@ -560,6 +562,20 @@ struct PlainFragmentScratch<'work, 'control> {
 }
 impl FragmentStructureScratch for PlainFragmentScratch<'_, '_> {
     type Error = novarocks_type_contract::CompileControlError;
+    fn step(&mut self) -> Result<(), Self::Error> {
+        if let Some(work) = self.work.as_deref_mut() {
+            work.step()?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        if let Some(work) = self.work.as_deref_mut() {
+            work.flush()?;
+        }
+        Ok(())
+    }
+
     fn unit(
         &mut self,
         fragment: &Fragment,
@@ -604,6 +620,16 @@ struct CallerFragmentScratch<'a, 'control> {
 }
 impl FragmentStructureScratch for CallerFragmentScratch<'_, '_> {
     type Error = novarocks_type_contract::ControlResourceError;
+    fn step(&mut self) -> Result<(), Self::Error> {
+        self.work.step()?;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        self.work.flush()?;
+        Ok(())
+    }
+
     fn unit(
         &mut self,
         fragment: &Fragment,
@@ -761,14 +787,17 @@ fn validate_fragment_structure_into_core<S: FragmentStructureScratch>(
         }
     }
     for value in fragment.values().values() {
+        scratch.step()?;
         validate_value(fragment, value, &aggregate_calls, errors);
         if errors.is_saturated() {
             errors.mark_truncated();
             return Ok(());
         }
     }
+    scratch.flush()?;
     let indexes = scratch.indexes(fragment)?;
     for value in fragment.values().values() {
+        scratch.step()?;
         if let crate::ValueOrigin::WriterDerived {
             writer_node,
             kind: crate::WriterDerivedKind::ProjectedInput,
@@ -785,6 +814,7 @@ fn validate_fragment_structure_into_core<S: FragmentStructureScratch>(
             }
         }
     }
+    scratch.flush()?;
     for node in fragment.nodes().values() {
         scratch.unit(fragment, node, errors)?;
         validate_node(fragment, node, &indexes, errors);

@@ -99,11 +99,13 @@ pub(crate) fn validate_value(
     aggregate_calls: &BTreeMap<crate::AggregateCallId, AggregatePhase>,
     errors: &mut ValidationContext,
 ) {
-    let path = format!(
-        "fragments[{}].values[{}]",
-        fragment.id().get(),
-        value.id.get()
-    );
+    let path = || {
+        format!(
+            "fragments[{}].values[{}]",
+            fragment.id().get(),
+            value.id.get()
+        )
+    };
     match &value.origin {
         ValueOrigin::JoinMark { node } => {
             if !matches!(
@@ -121,7 +123,7 @@ pub(crate) fn validate_value(
                 || !value.ty.nullable()
             {
                 errors.push(ValidationError::new(
-                    &path,
+                    path(),
                     "join mark must be a nullable Boolean owned by a left mark join",
                 ));
             }
@@ -131,18 +133,23 @@ pub(crate) fn validate_value(
             match fragment.nodes().get(scan_node) {
                 Some(node) if matches!(node.kind, NodeKind::Scan { .. }) => {}
                 Some(_) => errors.push(ValidationError::new(
-                    &path,
+                    path(),
                     "provider field origin does not reference a scan node",
                 )),
                 None => errors.push(ValidationError::new(
-                    &path,
+                    path(),
                     format!("scan node {} is not defined", scan_node.get()),
                 )),
             }
-            validate_column_reference(None, field, &path, errors);
+            validate_column_reference(None, field, &path(), errors);
         }
         ValueOrigin::Expr { node, root } => {
-            require_node(fragment, *node, &path, errors);
+            if !fragment.nodes().contains_key(node) {
+                errors.push(ValidationError::new(
+                    path(),
+                    format!("node {} is not defined", node.get()),
+                ));
+            }
             if let Some(expression) = fragment.root_expression(*node, *root) {
                 // The value names what the expression produces, and may admit
                 // null where the expression does not: an exact value standing
@@ -151,13 +158,13 @@ pub(crate) fn validate_value(
                     || (expression.ty.nullable() && !value.ty.nullable())
                 {
                     errors.push(ValidationError::new(
-                        &path,
+                        path(),
                         "expression origin type differs from value type, or the value stops admitting null the expression admits",
                     ));
                 }
             } else {
                 errors.push(ValidationError::new(
-                    &path,
+                    path(),
                     format!("expression {} is not defined", root.get()),
                 ));
             }
@@ -172,23 +179,23 @@ pub(crate) fn validate_value(
                             | NodeKind::Repeat { .. }
                     ) => {}
                 Some(_) => errors.push(ValidationError::new(
-                    &path,
+                    path(),
                     "NULL-extended value owner cannot produce NULL extensions",
                 )),
-                None => require_node(fragment, *node, &path, errors),
+                None => require_node(fragment, *node, &path(), errors),
             }
             if let Some(source) = fragment.values().get(of) {
                 if !super::value_bindings_match_ignoring_root_nullability(&source.ty, &value.ty)
                     || !value.ty.nullable()
                 {
                     errors.push(ValidationError::new(
-                        &path,
+                        path(),
                         "null-extended value must preserve the data type and be nullable",
                     ));
                 }
             } else {
                 errors.push(ValidationError::new(
-                    &path,
+                    path(),
                     format!("source value {} is not defined", of.get()),
                 ));
             }
@@ -201,22 +208,22 @@ pub(crate) fn validate_value(
                         AggregatePhase::Partial { .. } | AggregatePhase::Intermediate { .. }
                     ) => {}
             Some(_) => errors.push(ValidationError::new(
-                &path,
+                path(),
                 "aggregate state origin differs from the call phase",
             )),
             None => errors.push(ValidationError::new(
-                &path,
+                path(),
                 format!("aggregate call {} is not defined", call.get()),
             )),
         },
         ValueOrigin::AggregateResult { call } => match aggregate_calls.get(call) {
             Some(AggregatePhase::Single | AggregatePhase::Final { .. }) => {}
             Some(_) => errors.push(ValidationError::new(
-                &path,
+                path(),
                 "aggregate result origin references an intermediate-state call",
             )),
             None => errors.push(ValidationError::new(
-                &path,
+                path(),
                 format!("aggregate call {} is not defined", call.get()),
             )),
         },
@@ -230,10 +237,10 @@ pub(crate) fn validate_value(
                     .and_then(|ordinal| owner.output.columns.get(ordinal))
                     == Some(&value.id) => {}
             Some(_) => errors.push(ValidationError::new(
-                &path,
+                path(),
                 "node-output origin does not match the declared output ordinal",
             )),
-            None => require_node(fragment, *node, &path, errors),
+            None => require_node(fragment, *node, &path(), errors),
         },
         ValueOrigin::Summary { field } => {
             validate_summary_value(fragment, value, *field, errors);
@@ -250,7 +257,7 @@ pub(crate) fn validate_value(
                 Some(NodeKind::TableWriter { .. })
             ) {
                 errors.push(ValidationError::new(
-                    &path,
+                    path(),
                     "writer projected value must belong to an exact table writer",
                 ));
             }
@@ -262,11 +269,11 @@ pub(crate) fn validate_value(
                     NodeKind::TableWriter { .. } | NodeKind::TableFinish(_)
                 ) => {}
             Some(_) => errors.push(ValidationError::new(
-                &path,
+                path(),
                 "writer-derived value does not reference a writer node",
             )),
             None => errors.push(ValidationError::new(
-                &path,
+                path(),
                 format!("writer node {} is not defined", writer_node.get()),
             )),
         },

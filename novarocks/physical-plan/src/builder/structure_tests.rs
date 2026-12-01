@@ -731,7 +731,7 @@ fn structure_stage_original_controls_cover_success_ordinary_tail_and_runtime_fil
 }
 
 #[test]
-fn structure_stage_retains_the_original_late_value_port_sort_failure() {
+fn structure_stage_retains_original_failures_in_value_ports_and_origins() {
     let run = |control: &Control| {
         let mut builder = FragmentBuilder::new(FragmentId::new(1));
         let node = builder.reserve_node_id().unwrap();
@@ -763,21 +763,34 @@ fn structure_stage_retains_the_original_late_value_port_sort_failure() {
     assert_eq!(columns[0], ValueId::new(u32::MAX - 1));
     assert_eq!(columns[383], ValueId::new(u32::MAX - 384));
     let trace = control.trace.into_inner().unwrap();
-    // The source has one output port and no RF or scalar units. Its initial
-    // copy can fill one quantum. Every later full quantum is its actual sort.
     assert!(trace.iter().filter(|(_, units)| *units == 256).count() > 1);
-    let at = trace.iter().rposition(|(_, units)| *units == 256).unwrap();
-    for cause in CAUSES.into_iter().chain([CompileControlError::from_domain(
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
-    )]) {
-        let control = Control {
-            refusal: Some((at, cause.clone())),
-            ..Control::default()
-        };
-        assert!(
-            matches!(run(&control), Err(FragmentStructureError::Control(actual)) if actual == cause)
-        );
-        assert_eq!(control.trace.into_inner().unwrap(), trace[..=at]);
+    // Both value walks cover one full quantum and the final 128 values. The
+    // last full quantum between the two walks belongs to the value-port sort.
+    let origin = trace
+        .windows(2)
+        .position(|pair| pair[0].1 == 256 && pair[1].1 == 128)
+        .unwrap()
+        + 1;
+    let projected = trace.iter().rposition(|(_, units)| *units == 256).unwrap();
+    assert_eq!(trace[projected + 1].1, 128);
+    let sort = trace[..projected]
+        .iter()
+        .rposition(|(_, units)| *units == 256)
+        .unwrap();
+    assert!(sort > origin);
+    for at in [origin, sort, projected + 1] {
+        for cause in CAUSES.into_iter().chain([CompileControlError::from_domain(
+            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+        )]) {
+            let control = Control {
+                refusal: Some((at, cause.clone())),
+                ..Control::default()
+            };
+            assert!(
+                matches!(run(&control), Err(FragmentStructureError::Control(actual)) if actual == cause)
+            );
+            assert_eq!(control.trace.into_inner().unwrap(), trace[..=at]);
+        }
     }
     let control = Control::default();
     let clean = run(&control).unwrap();

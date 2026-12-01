@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::validation::{
-    ValidationContext, bounded_count, validate_fragment_construction_with_observed_ports,
+    ValidationContext, bounded_count, validate_fragment_construction_observed,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
@@ -134,8 +134,7 @@ impl FragmentBuilder {
             parts.runtime_filters = references.into_boxed_slice();
             work.flush()?;
             let fragment = Fragment::from(parts);
-            let validation =
-                validate_fragment_construction_with_observed_ports(&fragment, limits, &mut work);
+            let validation = validate_fragment_construction_observed(&fragment, limits, &mut work);
             if let Err(FragmentStructureError::Control(cause)) = validation {
                 return Err(FragmentStructureError::Control(cause));
             }
