@@ -174,7 +174,7 @@ impl SubscriptInstance {
         let array = variant_argument(*argument)?;
         let keys = KeyArray::bind(*key)?;
         let mut work = EvaluationCheckpoints::new(control);
-        let result = json_sql_selected::assemble_bytes::<i64>(
+        let result = json_sql_selected::assemble_bytes::<i64, _>(
             &DataType::LargeBinary,
             input.selection(),
             &[],

@@ -25,8 +25,8 @@
 mod support;
 
 use arrow::{
-    array::{Array, LargeBinaryArray, StringArray},
-    datatypes::DataType,
+    array::{Array, ArrayRef, LargeBinaryArray, StringArray, StringViewArray},
+    datatypes::{DataType, Field},
 };
 use novarocks_execution::runtime::{
     mem_tracker::{process_mem_tracker, query_tracker_label},
@@ -38,6 +38,7 @@ use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, KernelFailure, Selection,
     json_value::{Kind, Node},
 };
+use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use novarocks_memory::{
     AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, PreparedPublication, TopUpPolicy,
 };
@@ -222,6 +223,8 @@ fn query_and_residual_tagged_bytes() -> i128 {
 
 #[test]
 fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
+    use arrow::array::StringViewArray;
+
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -240,7 +243,7 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
             &parse,
             vec![Arc::new(StringArray::from(
                 (0..4096)
-                    .map(|row| (row % 3 != 0).then_some("{\"key\": null}"))
+                    .map(|row| (row % 3 != 0).then_some("{\"funded_payload\": null}"))
                     .collect::<Vec<_>>(),
             ))],
         );
@@ -270,7 +273,8 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
         )
         .unwrap();
         let output = publish_driver_step(&binding, || formatter.evaluate(&format_input).unwrap());
-        let strings = output.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(output.data_type(), &DataType::Utf8View);
+        let strings = output.as_any().downcast_ref::<StringViewArray>().unwrap();
         assert_eq!(strings.len(), 4096);
         for row in 0..strings.len() {
             if row % 3 == 0 {
@@ -278,16 +282,24 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
             } else {
                 assert!(matches!(
                     strings.value(row),
-                    "{\"key\":null}" | "{\"key\": null}"
+                    "{\"funded_payload\":null}" | "{\"funded_payload\": null}"
                 ));
             }
         }
-        let mut aliases = vec![
-            strings.values().clone(),
-            strings.offsets().inner().inner().clone(),
+        assert!(!strings.data_buffers().is_empty());
+        let mut aliases = strings.data_buffers().to_vec();
+        aliases.extend([
+            strings.views().inner().clone(),
             strings.nulls().unwrap().buffer().clone(),
-        ];
+        ]);
         assert!(aliases.iter().all(|buffer| buffer.len() >= 512));
+        for (index, buffer) in aliases.iter().enumerate() {
+            assert!(
+                aliases[..index]
+                    .iter()
+                    .all(|prior| prior.data_ptr() != buffer.data_ptr())
+            );
+        }
         drop(output);
         drop(formatter);
         drop(format_input);
@@ -323,6 +335,162 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
         }
         assert_eq!(binding.account().work_committed_bytes(), Some(0));
     }
+}
+
+fn compile_json_path_root(
+    sql: &str,
+    fields: &[Field],
+    function: &str,
+) -> (Arc<LocalProgram>, ProgramRootRef) {
+    use novarocks_sql_testkit::{
+        installed_builtin_owner_catalogue, sql_source_with_declared_fields,
+    };
+    use novarocks_test_compile_to_execute::{
+        compiler_results::compiler_results, programs::compiled_roots,
+    };
+
+    let source = sql_source_with_declared_fields(sql, fields);
+    compiler_results(&source, &installed_builtin_owner_catalogue())
+        .into_values()
+        .map(Result::unwrap)
+        .find_map(|program| {
+            let site = compiled_roots(&program).find_map(|(site, unit, root)| {
+                let call = unit.calls().get(&root.use_id)?.call_contract();
+                (call.function_id().as_str() == function).then_some(site)
+            })?;
+            Some((Arc::new(program), site))
+        })
+        .expect("real SQL/JSON path program")
+}
+
+fn path_text_input(ty: &DataType, inputs: Vec<Option<&str>>) -> ArrayRef {
+    match ty {
+        DataType::Utf8 => Arc::new(StringArray::from(inputs)),
+        DataType::Utf8View => Arc::new(StringViewArray::from(inputs)),
+        other => panic!("unexpected argument carrier {other:?}"),
+    }
+}
+
+#[test]
+fn selected_json_path_keeps_the_original_work_through_the_last_output_alias() {
+    let _isolated = JSON_TEST_OWNER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let _ = novarocks_server_application::memory_observation::snapshot();
+    let binding = binding_with_work_limit(411, true);
+    let runtime = runtime_for_names(&binding, &["__json_path_query"]);
+    let (program, site) = compile_json_path_root(
+        "SELECT JSON_QUERY(doc, 'lax $.payload' RETURNING JSON WITH UNCONDITIONAL ARRAY WRAPPER) FROM t",
+        &[Field::new("doc", DataType::Utf8, true)],
+        "builtin.scalar/__json_path_query/v1",
+    );
+    let schema = program.unit(site.unit).unwrap().scopes()[0]
+        .schema()
+        .clone();
+    let document = format!(r#"{{"payload":"{}"}}"#, "y".repeat(1024));
+    let inputs = vec![Some(document.as_str()); 24];
+    let values = path_text_input(schema.field(0).data_type(), inputs);
+    let input = arrow::record_batch::RecordBatch::try_new(schema, vec![values]).unwrap();
+    let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
+        program,
+        site,
+        runtime.clone(),
+        task(&binding),
+        Some(binding.clone()),
+    )
+    .unwrap();
+    let output = publish_driver_step(&binding, || frame.evaluate(&input).unwrap());
+    let json = output.as_any().downcast_ref::<LargeBinaryArray>().unwrap();
+    assert_eq!(json.len(), 24);
+    for value in json.iter() {
+        let Kind::Array(items) = Node::from_root(value.unwrap()).unwrap().kind().unwrap() else {
+            panic!("wrapper must preserve the JSON array");
+        };
+        assert_eq!(items.len(), 1);
+    }
+    let alias = json.values().clone();
+    assert!(alias.len() >= 24 * 1024);
+    drop(output);
+    drop(frame);
+    runtime.shutdown_driver_execution().unwrap();
+    drop(runtime);
+    binding.account().retire_after_owner_exit().unwrap();
+    assert!(binding.account().work_committed_bytes().unwrap() >= alias.len() as u64);
+    std::thread::spawn(move || drop(alias)).join().unwrap();
+    assert_eq!(binding.account().work_committed_bytes(), Some(0));
+}
+
+#[test]
+fn selected_json_path_merges_dynamic_defaults_before_original_work_retires() {
+    let _isolated = JSON_TEST_OWNER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let _ = novarocks_server_application::memory_observation::snapshot();
+    let binding = binding_with_work_limit(412, true);
+    let runtime = runtime_for_names(&binding, &["__json_path_value"]);
+    let (program, site) = compile_json_path_root(
+        "SELECT JSON_VALUE(doc, 'lax $.payload' DEFAULT fallback ON EMPTY) FROM t",
+        &[
+            Field::new("doc", DataType::Utf8, true),
+            Field::new("fallback", DataType::Utf8, true),
+        ],
+        "builtin.scalar/__json_path_value/v1",
+    );
+    let schema = program.unit(site.unit).unwrap().scopes()[0]
+        .schema()
+        .clone();
+    let payload = "x".repeat(1024);
+    let fallback = "y".repeat(1024);
+    let document = format!(r#"{{"payload":"{payload}"}}"#);
+    let documents = (0..24)
+        .map(|row| {
+            Some(if row % 2 == 0 {
+                document.as_str()
+            } else {
+                "{}"
+            })
+        })
+        .collect();
+    let input = arrow::record_batch::RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            path_text_input(schema.field(0).data_type(), documents),
+            path_text_input(
+                schema.field(1).data_type(),
+                vec![Some(fallback.as_str()); 24],
+            ),
+        ],
+    )
+    .unwrap();
+    let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
+        program,
+        site,
+        runtime.clone(),
+        task(&binding),
+        Some(binding.clone()),
+    )
+    .unwrap();
+    let output = publish_driver_step(&binding, || frame.evaluate(&input).unwrap());
+    let values = output.as_any().downcast_ref::<StringViewArray>().unwrap();
+    assert_eq!(values.len(), 24);
+    for (row, value) in values.iter().enumerate() {
+        let expected = if row % 2 == 0 {
+            payload.as_str()
+        } else {
+            fallback.as_str()
+        };
+        assert_eq!(value, Some(expected));
+    }
+    let aliases = values.data_buffers().to_vec();
+    assert!(!aliases.is_empty());
+    drop(output);
+    drop(frame);
+    runtime.shutdown_driver_execution().unwrap();
+    drop(runtime);
+    binding.account().retire_after_owner_exit().unwrap();
+    assert!(binding.account().work_committed_bytes().unwrap() >= 1024);
+    std::thread::spawn(move || drop(aliases)).join().unwrap();
+    assert_eq!(binding.account().work_committed_bytes(), Some(0));
 }
 
 #[test]

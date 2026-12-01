@@ -1162,12 +1162,22 @@ pub enum SqlFinalPlanEvent {
 /// Passive observation only. Compilation takes no authority from the observer.
 pub type SqlFinalPlanObserver = dyn Fn(SqlFinalPlanEvent) + Send + Sync;
 
-/// Read-only request control observed by compiler phases.
+/// Creates an optional path fold's opaque allocation host from original statement custody.
+pub type SqlJsonPathFoldAllocator = dyn Fn(
+        &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<
+        Arc<dyn novarocks_functions::AggregateStateAllocator>,
+        novarocks_type_contract::CompileControlError,
+    > + Send
+    + Sync;
+
+/// Request control observed by compiler phases with an optional path-only host.
 #[derive(Clone)]
 pub struct SqlCompileControl {
     deadline: Option<Instant>,
     cancellation: Arc<dyn SqlCancellationObservation>,
     fold_dependency_observer: Option<Arc<dyn SqlFoldDependencyObserver>>,
+    json_path_fold_allocator: Option<Arc<SqlJsonPathFoldAllocator>>,
     final_plan_observer: Option<Arc<SqlFinalPlanObserver>>,
 }
 
@@ -1188,6 +1198,7 @@ impl SqlCompileControl {
             deadline,
             cancellation,
             fold_dependency_observer: None,
+            json_path_fold_allocator: None,
             final_plan_observer: None,
         }
     }
@@ -1200,6 +1211,7 @@ impl SqlCompileControl {
             deadline: None,
             cancellation: Arc::new(SqlNeverCancelled),
             fold_dependency_observer: None,
+            json_path_fold_allocator: None,
             final_plan_observer: None,
         }
     }
@@ -1216,6 +1228,19 @@ impl SqlCompileControl {
     pub fn with_final_plan_observer(mut self, observer: Arc<SqlFinalPlanObserver>) -> Self {
         self.final_plan_observer = Some(observer);
         self
+    }
+
+    /// Attach a lazy allocation author for this statement's SQL/JSON path folds.
+    pub fn with_json_path_fold_allocator(
+        mut self,
+        allocator: Arc<SqlJsonPathFoldAllocator>,
+    ) -> Self {
+        self.json_path_fold_allocator = Some(allocator);
+        self
+    }
+
+    pub(crate) fn json_path_fold_allocator(&self) -> Option<&Arc<SqlJsonPathFoldAllocator>> {
+        self.json_path_fold_allocator.as_ref()
     }
 
     fn observe_final_plan(&self, event: SqlFinalPlanEvent) {
@@ -2351,7 +2376,7 @@ impl SqlCompiler {
                     decimal_overflow_policy,
                     &control,
                 )
-                .with_fold_dependency_observer(control.fold_dependency_observer().cloned()),
+                .with_fold_services(&control),
             ),
             None => crate::optimizer::optimize(
                 optimizer_expr,
@@ -2366,7 +2391,7 @@ impl SqlCompiler {
                     decimal_overflow_policy,
                     &control,
                 )
-                .with_fold_dependency_observer(control.fold_dependency_observer().cloned()),
+                .with_fold_services(&control),
             ),
         }?;
         control.check()?;

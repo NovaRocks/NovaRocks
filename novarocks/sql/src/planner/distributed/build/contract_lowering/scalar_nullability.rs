@@ -40,6 +40,11 @@ pub(super) fn current_constraint(
             }
             Ok(None)
         }
+        SqlResultConstraintOrigin::JsonPathReturning => binding
+            .result_constraint()
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| invalid("SQL/JSON path lost its result declaration")),
         SqlResultConstraintOrigin::RowConstructor => {
             let target = binding
                 .result_constraint()

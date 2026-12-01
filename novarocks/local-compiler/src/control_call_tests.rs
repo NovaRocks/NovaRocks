@@ -279,6 +279,7 @@ fn package(
         draft.request(
             id,
             novarocks_expression_contract::PhysicalCallRequest {
+                json_path: None,
                 arguments,
                 logical_argument_count: request.logical_argument_count,
                 expected_result_type: None,

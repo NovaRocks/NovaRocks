@@ -55,11 +55,39 @@ mod array_mode;
 mod array_text;
 mod json_input;
 mod json_mode;
+
+/// Cast the actual typed scalar reached by a SQL/JSON value operation.
+/// The caller owns ON ERROR, so ordinary cast Data is returned separately.
+pub(crate) fn json_path_fixed_cast(
+    value: crate::json_value::Scalar<'_>,
+    target: &FunctionValueType,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<Option<CastRowResult>, KernelFailure> {
+    use json_mode::Target;
+    let target = match target.value_type().kind() {
+        novarocks_type_contract::ValueKind::Scalar(DataType::Boolean) => Target::Boolean,
+        novarocks_type_contract::ValueKind::Scalar(DataType::Date32) => Target::Date,
+        novarocks_type_contract::ValueKind::Temporal(
+            novarocks_type_contract::TemporalType::Time(precision),
+        ) => Target::Time(*precision),
+        kind => match trino::Numeric::from_kind(kind) {
+            Some(number) => Target::Numeric(number),
+            None => return Err(internal("SQL/JSON VALUE selected a foreign cast target")),
+        },
+    };
+    match json_mode::fixed_value(value, target, work) {
+        Ok(value) => Ok(Some(value)),
+        Err(trino::ConversionFailure::Outer(error)) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 pub(crate) mod map_mode;
 mod row_mode;
 #[path = "cast/selected.rs"]
 mod selected;
 mod trino;
+pub(crate) use trino::json_path_double_text;
 mod trino_array_leaf;
 mod trino_float_text;
 mod trino_temporal;

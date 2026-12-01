@@ -438,6 +438,13 @@ fn scan_core(
                 // Optional/default and repeated temporary message construction
                 // precedes parsing the nested body. Never discard that prefix.
                 accounting.slots(field)?;
+                if field.boxed_message {
+                    // The optional field can construct Box<M>::default before
+                    // merge validates the wire type or nested length. Charge
+                    // one complete allocation per occurrence, including repeats.
+                    accounting.heap(child_object.layout.size)?;
+                    accounting.copied(child_object.layout.size)?;
+                }
                 accounting.message(child_object.layout.size)?;
                 if parent && depth < PROST_RECURSION_LIMIT && depth >= limits.max_wire_depth {
                     return Err(E::Limit("protobuf message depth exceeds caller limit"));

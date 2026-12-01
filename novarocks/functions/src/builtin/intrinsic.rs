@@ -896,6 +896,12 @@ pub fn builtin_dispositions() -> &'static [(&'static str, BuiltinDisposition)] {
                     }),
                 )
             }));
+            declarations.extend(super::json_path_owner::NAMES.iter().map(|name| {
+                (
+                    *name,
+                    BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::MayRaise),
+                )
+            }));
             declarations.sort_unstable_by_key(|(name, _)| *name);
             declarations
         });

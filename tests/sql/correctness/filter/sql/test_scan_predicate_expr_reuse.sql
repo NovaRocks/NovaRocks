@@ -135,11 +135,17 @@ SELECT k, v5.a FROM t0 WHERE array_max(transform(zip(v5.b.a, map_keys(v6), v1), 
 -- query 20
 -- JSON path access in predicate
 USE ${case_db};
-SELECT k FROM t0 WHERE JSON_QUERY(v8, '$.a.b') = JSON_QUERY(v9, '$.a') ORDER BY k;
+SELECT k FROM t0
+WHERE JSON_VALUE(v8, 'lax $.a.b' RETURNING BIGINT)
+    = JSON_VALUE(v9, 'lax $.a' RETURNING BIGINT)
+ORDER BY k;
 
 -- query 21
 USE ${case_db};
-SELECT k, JSON_QUERY(v9, '$.b') FROM t0 WHERE JSON_QUERY(v8, '$.a.b') = JSON_QUERY(v9, '$.a') ORDER BY k;
+SELECT k, JSON_QUERY(v9, 'lax $.b' RETURNING JSON) FROM t0
+WHERE JSON_VALUE(v8, 'lax $.a.b' RETURNING BIGINT)
+    = JSON_VALUE(v9, 'lax $.a' RETURNING BIGINT)
+ORDER BY k;
 
 -- query 22
 -- Cardinality with expression reuse across AND arms

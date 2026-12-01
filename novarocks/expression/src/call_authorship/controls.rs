@@ -104,6 +104,15 @@ pub fn author_call_controls(
                 ControlShape::TemporalSource(temporal.facts.shape()),
                 Some(temporal),
             )
+        } else if selected_control == ArgumentControl::JsonPath {
+            let path = draft
+                .requests()
+                .get(&id)
+                .and_then(|request| request.json_path.as_ref())
+                .ok_or_else(|| {
+                    CallAuthorError::occurrence(format!("MissingJsonPathRequest({id:?})"))
+                })?;
+            (ControlShape::JsonPath(path.control()), None)
         } else {
             (
                 installed_scalar_control_shape(selected_control, args.len()).ok_or_else(|| {
@@ -163,6 +172,7 @@ pub fn installed_scalar_control_shape(
             body_demand,
         },
         ArgumentControl::TemporalSource(_)
+        | ArgumentControl::JsonPath
         | ArgumentControl::Aggregate
         | ArgumentControl::Window
         | ArgumentControl::Table => return None,

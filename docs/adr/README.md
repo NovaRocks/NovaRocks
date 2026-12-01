@@ -350,6 +350,8 @@ code-anchors:
 - ADR-0135 — 分布式工作为何以 task 为单位创建、驱动与终结，而不是 query-wide participant 状态机（superseded → ADR-0146）
 ### sql-compiler
 
+- [ADR-0289](ADR-0289-scalar-sql-json-path-is-a-checked-call-request.md) — 标量 SQL/JSON 路径如何冻结请求并保持参数顺序、默认守卫和实际保管（active）
+
 - [ADR-0288](ADR-0288-json-relations-use-canonical-keys-and-original-representatives.md) — JSON 关系为何共用规范键，GROUP BY 如何在分布式合并后交付实际输入元组（active）
 - [ADR-0286](ADR-0286-retained-cte-output-breaks-structural-waits.md) — FE 如何在初始有环分量内确定准确的 CTE 留存边（active）
 
@@ -422,6 +424,8 @@ code-anchors:
 - ADR-0025 — SQL compiler 为何以显式 request、immutable snapshots 与 post-compile binding context 形成唯一入口（superseded → ADR-0073）
 - ADR-0042 — sealed DistributedPlan 为何以单一只读契约服务跨 owner encoder（superseded → ADR-0050）
 ### sql-language
+
+- [ADR-0289](ADR-0289-scalar-sql-json-path-is-a-checked-call-request.md) — 三个 SQL/JSON 标量入口如何共用路径、行错误及原有求值规则（active）
 
 领域哲学：SQL语言事实由自有parser及其source span定义；持久化定义保存用户有效原文与创建时解析上下文，不保存
 normalizer、AST mutation或printer生成的内部表示。运行期可以按请求派生typed/canonical facts，但派生物不能反向成为

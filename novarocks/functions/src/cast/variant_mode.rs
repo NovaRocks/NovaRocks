@@ -184,10 +184,10 @@ pub(super) fn evaluate_variable<'a>(
         }
         let allocator = HostAggregateAllocator::try_new(Arc::clone(host))?;
         match ty {
-            DataType::LargeBinary => assemble_bytes::<i64>(
+            DataType::LargeBinary => assemble_bytes::<i64, _>(
                 ty, selection, inherited, suppress, &allocator, host, &mut work, evaluate,
             ),
-            DataType::Utf8 | DataType::Binary => assemble_bytes::<i32>(
+            DataType::Utf8 | DataType::Binary => assemble_bytes::<i32, _>(
                 ty, selection, inherited, suppress, &allocator, host, &mut work, evaluate,
             ),
             _ => Err(internal(
@@ -462,6 +462,12 @@ fn timestamp_picos(value: Primitive<'_>) -> Option<i128> {
     })
 }
 
+impl From<crate::temporal_value::LiteralError> for RowFailure {
+    fn from(_: crate::temporal_value::LiteralError) -> Self {
+        conversion::bad_cast()
+    }
+}
+
 fn temporal(
     value: Primitive<'_>,
     ty: TemporalType,
@@ -477,13 +483,18 @@ fn temporal(
                     .ok()
                     .filter(|(_, offset)| offset.is_none())
                     .map(|(picos, _)| TemporalValue::Time(picos))
+                    .ok_or_else(conversion::bad_cast)
             }
-            _ => crate::temporal_value::parse_timestamp_cast(text, ty, Some(TimeZoneKey::UTC))
-                .ok()
-                .map(|parsed| parsed.value),
+            _ => crate::temporal_value::parse_timestamp_cast_observed::<RowFailure>(
+                text,
+                ty,
+                Some(TimeZoneKey::UTC),
+                || Ok(work.step()?),
+            )
+            .map(|parsed| parsed.value),
         };
         work.flush()?;
-        result.ok_or_else(conversion::bad_cast)?
+        result?
     } else {
         let precision = ty.precision();
         match ty {

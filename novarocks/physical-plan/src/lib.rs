@@ -181,7 +181,8 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
 /// join, partition and DISTINCT keys, and the retirement of derived Scan values.
 /// Revision 55 freezes canonical JSON join placement and admits checked
 /// group representatives over independently declared JSON comparison keys.
-pub const PLAN_CONTRACT_REVISION: u32 = 55;
+/// Revision 56 adds definition-owned SQL/JSON paths and guarded defaults.
+pub const PLAN_CONTRACT_REVISION: u32 = 56;
 
 #[cfg(test)]
 mod tests;

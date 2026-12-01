@@ -319,10 +319,10 @@ impl<'a> BindingFinalizer<'a> {
         origin: SqlResultConstraintOrigin,
         target: Option<FunctionValueType>,
     ) -> Result<SqlFunctionBinding, AnalyzeError> {
-        let declaration = self
-            .effects
-            .summary
-            .is_some()
+        let path = novarocks_function_contract::json_path::JsonPathPolicy::is_function_id(
+            resolved.function_id.as_str(),
+        );
+        let declaration = (!path && self.effects.summary.is_some())
             .then(|| {
                 self.catalog.pure_overload_declaration_observed(
                     &resolved.function_id,
@@ -344,7 +344,9 @@ impl<'a> BindingFinalizer<'a> {
                 }
                 other => AnalyzeError::internal(other.to_string()),
             })?;
-        let dependencies = if let Some(declaration) = &declaration {
+        let dependencies = if path {
+            &[][..]
+        } else if let Some(declaration) = &declaration {
             let effects = declaration.effects();
             let missing = self.statement_time.is_none();
             for dependency in effects
@@ -409,6 +411,45 @@ impl<'a> BindingFinalizer<'a> {
                 .with_statement_time(self.statement_time, dependencies)
                 .map_err(|error| AnalyzeError::function_binding(error).at_type_mismatch(span))
         }
+    }
+
+    pub(super) fn bind_path_environment(
+        &self,
+        binding: SqlFunctionBinding,
+        name: &str,
+        span: Span,
+        facts: [Option<novarocks_type_contract::SemanticParameterRef>; 2],
+    ) -> Result<SqlFunctionBinding, AnalyzeError> {
+        let [start, zone] = facts;
+        let keys: &[SemanticParameterKey] = match (start, zone) {
+            (None, None) => return Ok(binding),
+            (None, Some(_)) => &[SemanticParameterKey::TimeZone],
+            (Some(_), None) => &[SemanticParameterKey::StatementStartUtc],
+            (Some(_), Some(_)) => &[
+                SemanticParameterKey::StatementStartUtc,
+                SemanticParameterKey::TimeZone,
+            ],
+        };
+        let missing = self.statement_time.is_none();
+        for dependency in keys.iter().filter_map(Dependency::from_environment_key) {
+            self.effects.record(dependency, name, span, missing);
+        }
+        if missing && let Some(summary) = &self.effects.summary {
+            let mut summary = summary.borrow_mut();
+            if !summary.speculative {
+                return Err(Dependency::from_environment_key(&keys[0])
+                    .unwrap()
+                    .rejection(name, span));
+            }
+            summary.deferred_environment.insert((
+                binding.resolved().function_id.clone(),
+                binding.selected.overload.clone(),
+            ));
+            return Ok(binding);
+        }
+        binding
+            .with_statement_time(self.statement_time, keys)
+            .map_err(|cause| AnalyzeError::function_binding(cause).at_type_mismatch(span))
     }
 }
 

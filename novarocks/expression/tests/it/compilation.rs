@@ -490,6 +490,7 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
     b.request(
         stateful,
         PhysicalCallRequest {
+            json_path: None,
             arguments: Box::new([]),
             logical_argument_count: 0,
             expected_result_type: None,
@@ -990,6 +991,7 @@ fn rand_unit() -> (BoundExprSet, PureEngineFunctionCatalog, SemanticParameters) 
     b.request(
         id,
         PhysicalCallRequest {
+            json_path: None,
             arguments: Box::default(),
             logical_argument_count: 0,
             expected_result_type: None,
@@ -2212,6 +2214,7 @@ fn original_no_arguments_invocation_keeps_full_static_request_without_input_uses
     b.request(
         call,
         PhysicalCallRequest {
+            json_path: None,
             arguments: Box::new([
                 novarocks_function_contract::FunctionArgument::Value {
                     value_type: source_type.clone(),

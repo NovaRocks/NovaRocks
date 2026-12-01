@@ -158,7 +158,7 @@ pub trait JsonWork {
 }
 
 pub(crate) struct Scratch<T, R> {
-    pub(crate) values: Vec<T>,
+    values: Vec<T>,
     grant: Option<R>,
 }
 
@@ -174,7 +174,7 @@ impl<T, R> Scratch<T, R> {
         &mut self,
         value: T,
         work: &mut impl JsonWork<Reservation = R>,
-    ) -> Result<(), JsonError> {
+    ) -> Result<(), KernelFailure> {
         if self.values.len() == self.values.capacity() {
             let capacity = self.values.capacity().saturating_mul(2).max(4);
             let bytes = capacity
@@ -197,6 +197,24 @@ impl<T, R> Scratch<T, R> {
         }
         self.values.push(value);
         Ok(())
+    }
+
+    pub(crate) fn pop(&mut self) -> Option<T> {
+        self.values.pop()
+    }
+}
+
+impl<T, R> std::ops::Deref for Scratch<T, R> {
+    type Target = [T];
+
+    fn deref(&self) -> &Self::Target {
+        &self.values
+    }
+}
+
+impl<T, R> std::ops::DerefMut for Scratch<T, R> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.values
     }
 }
 

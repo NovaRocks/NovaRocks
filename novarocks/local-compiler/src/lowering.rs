@@ -256,6 +256,7 @@ pub fn compile_fragment_with_creation<
         creation,
         Some(temporary),
         Some(factory),
+        None,
         &mut ProjectMetadataMode::<DirectProjectMetadata>::Direct,
     );
     crate::creation::finish_attempt(result, work)
@@ -274,6 +275,7 @@ pub fn compile_fragment_with_creation_and_project_metadata_host<
     factory: &F,
     control: &dyn PureCompileControl,
     host: &mut P,
+    path_allocator: Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>,
 ) -> Result<LocalProgram, crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = lower_with_creation(
@@ -284,6 +286,7 @@ pub fn compile_fragment_with_creation_and_project_metadata_host<
         creation,
         Some(temporary),
         Some(factory),
+        path_allocator,
         &mut ProjectMetadataMode::Funded(host),
     );
     crate::creation::finish_attempt(result, work)
@@ -301,6 +304,7 @@ fn lower_with_creation<
     creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
     mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
+    path_allocator: Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     metadata: &mut ProjectMetadataMode<'_, P>,
 ) -> Result<LocalProgram, crate::FragmentCreationError<H>> {
     // Each validated provider recipe moves into its one lowered owner.
@@ -1014,6 +1018,7 @@ fn lower_with_creation<
     work.flush()?;
     let mut expressions =
         LoweredExpressions::new(package, crate::creation::borrow_scope(&mut temporary), work)?;
+    expressions.path_allocator = path_allocator;
     let mut local_nodes = BTreeMap::new();
     let mut physical_nodes = BTreeMap::new();
     for (source, planned) in &channels_plan.nodes {
@@ -2706,6 +2711,7 @@ pub fn compile_fragment(
             creation,
             None,
             None,
+            None,
             &mut ProjectMetadataMode::<DirectProjectMetadata>::Direct,
         );
         crate::creation::finish_attempt(result, work)
@@ -2731,6 +2737,7 @@ pub fn compile_fragment_with_project_metadata_host<P: ProjectMetadataScope>(
             options,
             &mut work,
             creation,
+            None,
             None,
             None,
             &mut ProjectMetadataMode::Funded(host),

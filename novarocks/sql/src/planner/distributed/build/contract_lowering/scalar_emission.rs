@@ -772,6 +772,19 @@ impl ScalarEmission<'_, '_> {
                 channels,
                 Some(canonical),
             )?;
+            if let ExprKind::FunctionCall { binding, .. } = &expression.kind
+                && let Some(path) = binding.json_path()
+            {
+                let key = ScalarDefinitionAddress::new(self.storage.source_site(), emitted);
+                let source = self
+                    .call_sources
+                    .expression_entries
+                    .get_mut(&key)
+                    .ok_or_else(|| ContractLoweringError::InvalidFunctionBinding {
+                        detail: "SQL/JSON path has no original scalar source".into(),
+                    })?;
+                source.json_path = Some(path.clone());
+            }
         }
         Ok(emitted)
     }
@@ -922,6 +935,7 @@ impl ScalarEmission<'_, '_> {
         self.call_sources.expression_entries.insert(
             key,
             LoweredExpressionSourceEntry {
+                json_path: None,
                 kind,
                 canonical_operational,
                 captured,

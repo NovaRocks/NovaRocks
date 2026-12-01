@@ -167,7 +167,8 @@ fn encode_shape(shape: ControlShape) -> wire::ControlShape {
         ControlShape::NullIf
         | ControlShape::Case { .. }
         | ControlShape::HigherOrder { .. }
-        | ControlShape::TemporalSource(_) => None,
+        | ControlShape::TemporalSource(_)
+        | ControlShape::JsonPath(_) => None,
     };
     let kind = match (simple, shape) {
         (Some(simple), _) => Kind::Simple(simple as i32),
@@ -201,6 +202,11 @@ fn encode_shape(shape: ControlShape) -> wire::ControlShape {
         (None, ControlShape::TemporalSource(shape)) => {
             Kind::TemporalSource(encode_temporal_shape(shape))
         }
+        (None, ControlShape::JsonPath(shape)) => Kind::JsonPath(wire::JsonPathControl {
+            inputs: shape.inputs(),
+            has_empty_default: shape.has_empty_default(),
+            has_error_default: shape.has_error_default(),
+        }),
         (None, _) => unreachable!("all fixed control shapes have simple encoding"),
     };
     wire::ControlShape { kind: Some(kind) }
@@ -243,6 +249,13 @@ fn decode_shape(shape: &wire::ControlShape) -> Result<ControlShape, ControlCodec
         Kind::TemporalSource(value) => {
             decode_temporal_shape(*value).map(ControlShape::TemporalSource)
         }
+        Kind::JsonPath(path) => novarocks_type_contract::JsonPathControl::try_new(
+            path.inputs,
+            path.has_empty_default,
+            path.has_error_default,
+        )
+        .map(ControlShape::JsonPath)
+        .map_err(|_| ControlCodecError::InvalidShape("invalid JSON path control argument count")),
         Kind::CaseControl(case) => Ok(ControlShape::Case {
             simple: case.simple,
             arms: case.arms,
@@ -274,6 +287,13 @@ fn encode_guard(guard: RegionGuard) -> wire::RegionGuard {
         GuardKind::OrderedNullAfterArgument { ordinal } => {
             Kind::OrderedNullAfterArgumentOrdinal(ordinal)
         }
+        GuardKind::JsonPathAfterInput { ordinal } => Kind::JsonPathAfterInputOrdinal(ordinal),
+        GuardKind::JsonPathEmptyDefault => {
+            Kind::Simple(wire::SimpleGuard::JsonPathEmptyDefault as i32)
+        }
+        GuardKind::JsonPathErrorDefault => {
+            Kind::Simple(wire::SimpleGuard::JsonPathErrorDefault as i32)
+        }
         GuardKind::TemporalAfterSource { ordinal } => Kind::TemporalAfterSourceOrdinal(ordinal),
         GuardKind::TemporalInvocationNull => {
             Kind::Simple(wire::SimpleGuard::TemporalInvocationNull as i32)
@@ -298,6 +318,8 @@ fn decode_guard(guard: &wire::RegionGuard) -> Result<RegionGuard, ControlCodecEr
             Ok(wire::SimpleGuard::CaseElse) => GuardKind::CaseElse,
             Ok(wire::SimpleGuard::TryBody) => GuardKind::TryBody,
             Ok(wire::SimpleGuard::LetBody) => GuardKind::LetBody,
+            Ok(wire::SimpleGuard::JsonPathEmptyDefault) => GuardKind::JsonPathEmptyDefault,
+            Ok(wire::SimpleGuard::JsonPathErrorDefault) => GuardKind::JsonPathErrorDefault,
             Ok(wire::SimpleGuard::NullIfAfterLeft) => GuardKind::NullIfAfterLeft,
             Ok(wire::SimpleGuard::LambdaInvocation) => GuardKind::LambdaInvocation,
             Ok(wire::SimpleGuard::TemporalInvocationNull) => GuardKind::TemporalInvocationNull,
@@ -320,6 +342,9 @@ fn decode_guard(guard: &wire::RegionGuard) -> Result<RegionGuard, ControlCodecEr
         }
         Kind::OrderedNullAfterArgumentOrdinal(ordinal) => {
             GuardKind::OrderedNullAfterArgument { ordinal: *ordinal }
+        }
+        Kind::JsonPathAfterInputOrdinal(ordinal) => {
+            GuardKind::JsonPathAfterInput { ordinal: *ordinal }
         }
         Kind::TemporalAfterSourceOrdinal(ordinal) => {
             GuardKind::TemporalAfterSource { ordinal: *ordinal }

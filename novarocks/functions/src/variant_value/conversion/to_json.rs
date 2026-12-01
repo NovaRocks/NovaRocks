@@ -47,7 +47,7 @@ impl<'a, R, W: JsonWork<Reservation = R>> Scan<'a, W> for VariantScan<'a, R> {
                 ValueKind::Primitive(value) => Event::Item(scalar(value, work)?),
                 ValueKind::Array(collection) | ValueKind::Object(collection) => {
                     let object = matches!(value.kind(), ValueKind::Object(_));
-                    if self.stack.values.len() == json_value::MAX_DEPTH {
+                    if self.stack.len() == json_value::MAX_DEPTH {
                         return Err(JsonError::Depth);
                     }
                     self.stack.push(
@@ -62,11 +62,11 @@ impl<'a, R, W: JsonWork<Reservation = R>> Scan<'a, W> for VariantScan<'a, R> {
                 }
             }));
         }
-        let Some(frame) = self.stack.values.last_mut() else {
+        let Some(frame) = self.stack.last_mut() else {
             return Ok(None);
         };
         let Some(index) = frame.remaining.next() else {
-            self.stack.values.pop();
+            self.stack.pop();
             return Ok(Some(Event::End));
         };
         let value = frame

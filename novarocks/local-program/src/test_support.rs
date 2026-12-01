@@ -479,6 +479,7 @@ pub(crate) fn large_static_unit(count: usize) -> Arc<novarocks_expression::Compi
     b.request(
         call,
         PhysicalCallRequest {
+            json_path: None,
             arguments: Box::new([
                 novarocks_function_contract::FunctionArgument::Value {
                     value_type: source_type.clone(),

@@ -49,7 +49,7 @@ SELECT json_format(CAST(CAST(JSON '{"a":1}' AS VARIANT) AS JSON)) AS object_valu
        CAST(NULL AS VARIANT) IS NULL AS sql_is_null;
 
 -- query 5
-SELECT get_json_string(json_parse('{"a":1,"b":"x"}'), '$.b') AS b;
+SELECT JSON_VALUE(json_parse('{"a":1,"b":"x"}'), 'lax $.b') AS b;
 
 -- query 6
 SELECT COUNT(*) AS remaining_rows FROM ice_rest.${case_db}.t_v3_variant;

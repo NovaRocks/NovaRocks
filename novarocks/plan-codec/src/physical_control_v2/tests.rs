@@ -952,3 +952,32 @@ fn region_count_equality_reaches_shape_checks_but_overflow_does_not_project() {
 
 #[path = "failure_tail_tests.rs"]
 mod failure_tail_tests;
+
+#[test]
+fn json_path_control_keeps_input_count_and_both_guarded_defaults() {
+    use novarocks_type_contract::JsonPathControl;
+    let control = JsonPathControl::try_new(7, true, true).unwrap();
+    let wire = encode_shape(ControlShape::JsonPath(control));
+    assert_eq!(
+        decode_shape(&wire).unwrap(),
+        ControlShape::JsonPath(control)
+    );
+    for kind in [
+        GuardKind::JsonPathAfterInput { ordinal: 0 },
+        GuardKind::JsonPathAfterInput { ordinal: 5 },
+        GuardKind::JsonPathEmptyDefault,
+        GuardKind::JsonPathErrorDefault,
+    ] {
+        let guard = RegionGuard {
+            owner: ExpressionUseId::new(0),
+            kind,
+        };
+        assert_eq!(decode_guard(&encode_guard(guard)).unwrap(), guard);
+    }
+    let mut bad = wire;
+    let Some(wire::control_shape::Kind::JsonPath(path)) = bad.kind.as_mut() else {
+        panic!("path control is missing");
+    };
+    path.inputs = 0;
+    assert!(decode_shape(&bad).is_err());
+}

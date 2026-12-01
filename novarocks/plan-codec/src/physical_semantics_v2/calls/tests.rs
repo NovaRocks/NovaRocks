@@ -243,6 +243,7 @@ fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
         .request(
             definition,
             novarocks_expression_contract::PhysicalCallRequest {
+                json_path: None,
                 arguments: Box::default(),
                 logical_argument_count: 0,
                 expected_result_type: None,
@@ -497,6 +498,7 @@ fn relation_fixture(count: usize, id: u32) -> RelationFixture {
                     call: ordinal as u32,
                 },
                 novarocks_expression_contract::PhysicalCallRequest {
+                    json_path: None,
                     arguments: Box::default(),
                     logical_argument_count: 0,
                     expected_result_type: None,
@@ -751,6 +753,7 @@ fn special_fixture_with_rows(input_rows: usize) -> RelationFixture {
             (
                 *site,
                 novarocks_expression_contract::PhysicalCallRequest {
+                    json_path: None,
                     arguments: Box::default(),
                     logical_argument_count: 0,
                     expected_result_type: None,

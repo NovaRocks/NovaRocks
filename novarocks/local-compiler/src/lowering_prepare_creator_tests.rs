@@ -681,6 +681,7 @@ fn nonempty_original_request() -> novarocks_expression_contract::PhysicalCallReq
     )
     .unwrap();
     novarocks_expression_contract::PhysicalCallRequest {
+        json_path: None,
         arguments: vec![
             A::Value {
                 value_type: json.clone(),
@@ -1027,6 +1028,7 @@ fn original_request_header_gates_and_pending_control_precede_lazy_scope_creation
     }
 
     let source = novarocks_expression_contract::PhysicalCallRequest {
+        json_path: None,
         arguments: Box::new([]),
         logical_argument_count: 0,
         expected_result_type: None,

@@ -364,7 +364,9 @@ fn validate_request_binding(
             Some(function.argument_types.len()),
         ),
     };
-    let invalid_count = request.arguments.len() != types.len()
+    // Unit-only payloads cannot be routed through a relation call.
+    let invalid_count = request.json_path.is_some()
+        || request.arguments.len() != types.len()
         || request.logical_argument_count > request.arguments.len()
         || logical.is_some_and(|logical| logical != request.logical_argument_count);
     work.step()?;

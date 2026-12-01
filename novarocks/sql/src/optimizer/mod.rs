@@ -97,6 +97,7 @@ pub(crate) struct OptimizerEnvironment<'a> {
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
     fold_dependency_observer: Option<Arc<dyn crate::compiler::SqlFoldDependencyObserver>>,
+    json_path_fold_allocator: Option<Arc<crate::compiler::SqlJsonPathFoldAllocator>>,
 }
 
 impl<'a> OptimizerEnvironment<'a> {
@@ -116,13 +117,15 @@ impl<'a> OptimizerEnvironment<'a> {
             decimal_overflow_policy,
             control,
             fold_dependency_observer: None,
+            json_path_fold_allocator: None,
         }
     }
-    pub(crate) fn with_fold_dependency_observer(
+    pub(crate) fn with_fold_services(
         mut self,
-        observer: Option<Arc<dyn crate::compiler::SqlFoldDependencyObserver>>,
+        control: &crate::compiler::SqlCompileControl,
     ) -> Self {
-        self.fold_dependency_observer = observer;
+        self.fold_dependency_observer = control.fold_dependency_observer().cloned();
+        self.json_path_fold_allocator = control.json_path_fold_allocator().cloned();
         self
     }
 }
@@ -275,6 +278,7 @@ fn optimize_with_root_property(
         decimal_overflow_policy,
         control,
         fold_dependency_observer,
+        json_path_fold_allocator,
     } = environment;
     let deadline = Instant::now() + OPTIMIZE_TIMEOUT;
     let bounded_control = OptimizerControl {
@@ -304,6 +308,7 @@ fn optimize_with_root_property(
     rewrite_ctx.set_deadline(deadline);
     rewrite_ctx.set_column_ref_factory(Rc::clone(&factory));
     rewrite_ctx.set_fold_dependency_observer(fold_dependency_observer);
+    rewrite_ctx.set_json_path_fold_allocator(json_path_fold_allocator);
     rewrite_ctx.set_function_catalog(Arc::clone(&function_catalog));
     rewrite_ctx.set_sealed_functions(Arc::clone(&sealed_functions));
     scalar_arena.bind_effect_environment(Arc::clone(&function_catalog), control)?;

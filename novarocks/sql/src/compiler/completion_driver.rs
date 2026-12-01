@@ -926,7 +926,7 @@ fn optimize_to_physical(
         decimal_overflow_policy,
         control,
     )
-    .with_fold_dependency_observer(control.fold_dependency_observer().cloned());
+    .with_fold_services(control);
     let optimized = match root_distribution {
         Some(distribution) => crate::optimizer::optimize_with_root_distribution(
             optimizer_expr,

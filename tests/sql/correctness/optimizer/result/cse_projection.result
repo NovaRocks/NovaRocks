@@ -18,3 +18,36 @@ x	y	input_type
 7.0	10.0	double
 11.0	16.0	double
 NULL	NULL	double
+
+-- query 17
+-- types	bigint	bigint
+a	shifted
+10	11
+NULL	NULL
+NULL	NULL
+NULL	NULL
+NULL	NULL
+
+-- query 20
+-- types	bigint	bigint
+a	shifted
+10	11
+NULL	NULL
+NULL	NULL
+NULL	NULL
+NULL	NULL
+
+-- query 22
+-- types	bigint	bigint	bigint	boolean	boolean
+k	a	b	truth_on_error	false_on_error
+1	10	20	true	true
+2	NULL	30	false	false
+3	NULL	NULL	true	false
+4	NULL	NULL	NULL	NULL
+5	NULL	NULL	false	false
+
+-- query 23
+-- types	bigint	bigint
+k	a
+1	10
+2	5

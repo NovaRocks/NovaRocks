@@ -96,6 +96,7 @@ fn policy() -> ConstantPolicy {
 }
 fn request(arguments: Vec<FunctionArgument<ConstantReference>>) -> PhysicalCallRequest {
     PhysicalCallRequest {
+        json_path: None,
         logical_argument_count: arguments.len(),
         arguments: arguments.into_boxed_slice(),
         expected_result_type: None,
@@ -343,6 +344,7 @@ fn static_requests_wrong_channel_kind_arity_and_logical_count_refuse_with_ordina
         request(vec![]),
         request(vec![value(integer(false)), value(integer(false))]),
         PhysicalCallRequest {
+            json_path: None,
             logical_argument_count: 0,
             ..request(vec![value(integer(false))])
         },
@@ -376,12 +378,14 @@ fn static_requests_window_logical_count_excludes_function_order_channels() {
         call: 0,
     };
     let original = PhysicalCallRequest {
+        json_path: None,
         logical_argument_count: 1,
         ..request(vec![value(integer(false)), value(integer(false))])
     };
     prefixes(|c| attach(&source, &[(site, original.clone())], c), None);
     for logical_argument_count in [0, 2] {
         let wrong = PhysicalCallRequest {
+            json_path: None,
             logical_argument_count,
             ..original.clone()
         };

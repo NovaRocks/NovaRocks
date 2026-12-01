@@ -89,50 +89,50 @@ pub(crate) fn encode_sql_row<'a, W: JsonWork>(
     let mut keys = Scratch::<usize, W::Reservation>::new();
     nodes.push(Plan::new(Input::Arrow(array, ty, row), None), work)?;
     for ordinal in 0.. {
-        let Some(plan) = nodes.values.get(ordinal) else {
+        let Some(plan) = nodes.get(ordinal) else {
             break;
         };
         work.step()?;
         let input = plan.input;
-        let first = nodes.values.len();
+        let first = nodes.len();
         let shape = expand(input, work, &mut |name, child, work| {
-            let slot = nodes.values.len();
+            let slot = nodes.len();
             nodes.push(Plan::new(child, name), work)?;
             if name.is_some() {
                 keys.push(slot, work)?;
             }
             Ok(())
         })?;
-        nodes.values[ordinal].layout = match shape {
+        nodes[ordinal].layout = match shape {
             Shape::Leaf(leaf) => Layout::Leaf(leaf),
             Shape::Collection { object } => Layout::Collection {
                 object,
-                members: first..nodes.values.len(),
+                members: first..nodes.len(),
                 ids: 0,
                 offsets: 0,
             },
         };
     }
 
-    sort_observed(&mut keys.values, |left, right| {
-        compare_names(nodes.values[*left].key, nodes.values[*right].key, work)
+    sort_observed(&mut keys, |left, right| {
+        compare_names(nodes[*left].key, nodes[*right].key, work)
     })?;
     let mut dictionary = Scratch::<&str, W::Reservation>::new();
     let mut dictionary_bytes = 0;
-    for member in keys.values {
-        let node = &mut nodes.values[member];
+    for &member in keys.iter() {
+        let node = &mut nodes[member];
         let key = node.key.expect("keyed member");
-        if compare_names(dictionary.values.last().copied(), Some(key), work)? != Ordering::Equal {
+        if compare_names(dictionary.last().copied(), Some(key), work)? != Ordering::Equal {
             dictionary_bytes = add(dictionary_bytes, key.len())?;
             dictionary.push(key, work)?;
         }
-        node.field_id = u32::try_from(dictionary.values.len() - 1)
-            .map_err(|_| extent(dictionary.values.len()))?;
+        node.field_id =
+            u32::try_from(dictionary.len() - 1).map_err(|_| extent(dictionary.len()))?;
     }
 
-    for ordinal in (0..nodes.values.len()).rev() {
+    for ordinal in (0..nodes.len()).rev() {
         work.step()?;
-        let (before, from) = nodes.values.split_at_mut(ordinal + 1);
+        let (before, from) = nodes.split_at_mut(ordinal + 1);
         let node = before.last_mut().expect("measured value");
         node.size = match &mut node.layout {
             Layout::Leaf(leaf) => leaf_size(leaf)?,
@@ -174,15 +174,12 @@ pub(crate) fn encode_sql_row<'a, W: JsonWork>(
         };
     }
 
-    let dictionary_width = width(dictionary.values.len().max(dictionary_bytes))?;
+    let dictionary_width = width(dictionary.len().max(dictionary_bytes))?;
     let metadata_len = add(
-        add(
-            1,
-            multiply(add(dictionary.values.len(), 2)?, dictionary_width)?,
-        )?,
+        add(1, multiply(add(dictionary.len(), 2)?, dictionary_width)?)?,
         dictionary_bytes,
     )?;
-    let size = envelope_size(metadata_len, nodes.values[0].size)?;
+    let size = envelope_size(metadata_len, nodes[0].size)?;
     work.reserve_output(size)?;
     let mut bytes = Vec::new();
     bytes
@@ -195,13 +192,13 @@ pub(crate) fn encode_sql_row<'a, W: JsonWork>(
     write_unsigned(&mut bytes[..4], size - 4);
     write_dictionary(
         &mut bytes[4..4 + metadata_len],
-        &dictionary.values,
+        &dictionary,
         dictionary_width,
         work,
     )?;
-    nodes.values[0].start = 4 + metadata_len;
-    for ordinal in 0..nodes.values.len() {
-        let (before, from) = nodes.values.split_at_mut(ordinal + 1);
+    nodes[0].start = 4 + metadata_len;
+    for ordinal in 0..nodes.len() {
+        let (before, from) = nodes.split_at_mut(ordinal + 1);
         let node = before.last().expect("planned node");
         work.step()?;
         let output = &mut bytes[node.start..node.start + node.size];

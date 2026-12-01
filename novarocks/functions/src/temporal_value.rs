@@ -76,9 +76,14 @@ fn number(groups: &Captures<'_>, name: &str) -> Result<i64, LiteralError> {
 }
 
 fn clock_seconds(groups: &Captures<'_>) -> Result<i64, LiteralError> {
-    let hour = number(groups, "hour")?;
-    let minute = number(groups, "minute")?;
-    let second = number(groups, "second")?;
+    seconds_from_parts(
+        number(groups, "hour")?,
+        number(groups, "minute")?,
+        number(groups, "second")?,
+    )
+}
+
+fn seconds_from_parts(hour: i64, minute: i64, second: i64) -> Result<i64, LiteralError> {
     if hour > 23 || minute > 59 || second > 59 {
         return Err(LiteralError::InvalidTime);
     }
@@ -88,6 +93,11 @@ fn clock_seconds(groups: &Captures<'_>) -> Result<i64, LiteralError> {
 fn clock_parts(groups: &Captures<'_>) -> Result<(i64, TemporalPrecision, i64), LiteralError> {
     let seconds = clock_seconds(groups)?;
     let fraction = groups.name("fraction").map_or("", |m| m.as_str());
+    let (precision, fraction) = literal_fraction(fraction)?;
+    Ok((seconds, precision, fraction))
+}
+
+fn literal_fraction(fraction: &str) -> Result<(TemporalPrecision, i64), LiteralError> {
     let digits = u8::try_from(fraction.len()).map_err(|_| LiteralError::Precision)?;
     let precision = TemporalPrecision::new(digits).map_err(|_| LiteralError::Precision)?;
     let units: i64 = if fraction.is_empty() {
@@ -95,7 +105,7 @@ fn clock_parts(groups: &Captures<'_>) -> Result<(i64, TemporalPrecision, i64), L
     } else {
         fraction.parse().map_err(|_| LiteralError::Syntax)?
     };
-    Ok((seconds, precision, units * precision.picosecond_step()))
+    Ok((precision, units * precision.picosecond_step()))
 }
 
 impl std::fmt::Display for LiteralError {
@@ -245,11 +255,25 @@ pub fn parse_date_literal_observed(
 pub fn parse_time_literal(text: &str) -> Result<ParsedTemporal, LiteralError> {
     let groups = TIME.captures(text).ok_or(LiteralError::Syntax)?;
     let (seconds, precision, fraction) = clock_parts(&groups)?;
+    time_literal_from_parts(
+        seconds,
+        precision,
+        fraction,
+        groups.name("offset").map(|m| m.as_str()),
+    )
+}
+
+fn time_literal_from_parts(
+    seconds: i64,
+    precision: TemporalPrecision,
+    fraction: i64,
+    offset: Option<&str>,
+) -> Result<ParsedTemporal, LiteralError> {
     let picos = seconds * PICOS_PER_SECOND + fraction;
-    let Some(offset) = groups.name("offset") else {
+    let Some(offset) = offset else {
         return checked(TemporalType::Time(precision), TemporalValue::Time(picos));
     };
-    let key = TimeZoneKey::parse(offset.as_str()).ok_or(LiteralError::InvalidZone)?;
+    let key = TimeZoneKey::parse(offset).ok_or(LiteralError::InvalidZone)?;
     let offset_minutes = key
         .fixed_offset_minutes()
         .ok_or(LiteralError::InvalidZone)?;
@@ -269,13 +293,26 @@ pub(crate) fn parse_zoned_time_cast(
     let groups = TIME.captures(text).ok_or(LiteralError::Syntax)?;
     let seconds = clock_seconds(&groups)?;
     let fraction = groups.name("fraction").map_or("", |value| value.as_str());
+    zoned_clock(
+        seconds,
+        fraction,
+        groups.name("offset").map(|m| m.as_str()),
+        precision,
+    )
+}
+
+fn zoned_clock(
+    seconds: i64,
+    fraction: &str,
+    offset: Option<&str>,
+    precision: TemporalPrecision,
+) -> Result<(i64, Option<i16>), LiteralError> {
     let picos = (i128::from(seconds) * i128::from(PICOS_PER_SECOND)
         + rounded_fraction(fraction, precision, false)?)
     .rem_euclid(i128::from(PICOS_PER_DAY)) as i64;
-    let offset = groups
-        .name("offset")
+    let offset = offset
         .map(|offset| {
-            TimeZoneKey::parse(offset.as_str())
+            TimeZoneKey::parse(offset)
                 .and_then(TimeZoneKey::fixed_offset_minutes)
                 .ok_or(LiteralError::InvalidZone)
         })
@@ -283,13 +320,264 @@ pub(crate) fn parse_zoned_time_cast(
     Ok((picos, offset))
 }
 
+struct CastText<'a, S> {
+    rest: &'a str,
+    step: S,
+}
+
+struct CastClock<'a> {
+    seconds: i64,
+    fraction: &'a str,
+}
+
+impl<'a, E: From<LiteralError>, S: FnMut() -> Result<(), E>> CastText<'a, S> {
+    fn digits(&mut self, maximum: usize) -> Result<&'a str, E> {
+        let mut length = 0;
+        for byte in self.rest.bytes().take(maximum) {
+            if !byte.is_ascii_digit() {
+                break;
+            }
+            (self.step)()?;
+            length += 1;
+        }
+        let (digits, tail) = self.rest.split_at(length);
+        self.rest = tail;
+        Ok(digits)
+    }
+
+    fn take(&mut self, separator: char) -> bool {
+        let Some(rest) = self.rest.strip_prefix(separator) else {
+            return false;
+        };
+        self.rest = rest;
+        true
+    }
+
+    fn whitespace(&mut self) -> Result<(), E> {
+        // The pinned lexical grammar uses Java's default ASCII \s class.
+        while matches!(
+            self.rest.as_bytes().first(),
+            Some(b' ' | b'\t' | b'\n' | b'\r' | 11 | 12)
+        ) {
+            (self.step)()?;
+            self.rest = &self.rest[1..];
+        }
+        Ok(())
+    }
+
+    fn clock(&mut self) -> Result<Option<CastClock<'a>>, E> {
+        let original = self.rest;
+        let hour = self.digits(2)?;
+        if hour.is_empty() || !self.take(':') {
+            self.rest = original;
+            return Ok(None);
+        }
+        let minute = self.digits(2)?;
+        if minute.is_empty() {
+            self.rest = original;
+            return Ok(None);
+        }
+        let mut second = "";
+        let mut fraction = "";
+        let after_minute = self.rest;
+        if self.take(':') {
+            second = self.digits(2)?;
+            if second.is_empty() {
+                self.rest = after_minute;
+            } else {
+                let after_second = self.rest;
+                if self.take('.') {
+                    fraction = self.digits(usize::MAX)?;
+                    if fraction.is_empty() {
+                        self.rest = after_second;
+                    }
+                }
+            }
+        }
+        let to_value = |digits: &str| {
+            digits
+                .bytes()
+                .fold(0, |value, byte| value * 10 + i64::from(byte - b'0'))
+        };
+        let seconds = seconds_from_parts(to_value(hour), to_value(minute), to_value(second))?;
+        Ok(Some(CastClock { seconds, fraction }))
+    }
+}
+
+pub(crate) fn parse_time_cast_observed<E: From<LiteralError>>(
+    text: &str,
+    precision: TemporalPrecision,
+    with_zone: bool,
+    step: impl FnMut() -> Result<(), E>,
+) -> Result<(i64, Option<i16>), E> {
+    let (clock, offset) = time_text(text, step)?;
+    if !with_zone {
+        if offset.is_some() {
+            return Err(LiteralError::Syntax.into());
+        }
+        let (_, fraction) = literal_fraction(clock.fraction)?;
+        let picos = clock.seconds * PICOS_PER_SECOND + fraction;
+        return Ok((round_time(picos, precision)?, None));
+    }
+    Ok(zoned_clock(
+        clock.seconds,
+        rounding_prefix(clock.fraction, precision),
+        offset,
+        precision,
+    )?)
+}
+
+pub(crate) fn parse_time_literal_observed<E: From<LiteralError>>(
+    text: &str,
+    step: impl FnMut() -> Result<(), E>,
+) -> Result<ParsedTemporal, E> {
+    let (clock, offset) = time_text(text, step)?;
+    let (precision, fraction) = literal_fraction(clock.fraction)?;
+    Ok(time_literal_from_parts(
+        clock.seconds,
+        precision,
+        fraction,
+        offset,
+    )?)
+}
+
+fn time_text<E: From<LiteralError>>(
+    text: &str,
+    step: impl FnMut() -> Result<(), E>,
+) -> Result<(CastClock<'_>, Option<&str>), E> {
+    let mut input = CastText { rest: text, step };
+    let clock = input.clock()?.ok_or(LiteralError::Syntax)?;
+    input.whitespace()?;
+    let offset = match input.rest.as_bytes() {
+        [] => None,
+        [b'+' | b'-', a, b, b':', c, d] if [a, b, c, d].into_iter().all(u8::is_ascii_digit) => {
+            Some(input.rest)
+        }
+        _ => return Err(LiteralError::Syntax.into()),
+    };
+    Ok((clock, offset))
+}
+
+pub(crate) fn parse_timestamp_cast_observed<E: From<LiteralError>>(
+    text: &str,
+    target: TemporalType,
+    session_zone: Option<TimeZoneKey>,
+    step: impl FnMut() -> Result<(), E>,
+) -> Result<ParsedTemporal, E> {
+    timestamp_text(text, Some((target, session_zone)), step)
+}
+
+pub(crate) fn parse_timestamp_literal_observed<E: From<LiteralError>>(
+    text: &str,
+    step: impl FnMut() -> Result<(), E>,
+) -> Result<ParsedTemporal, E> {
+    timestamp_text(text, None, step)
+}
+
+fn timestamp_text<E: From<LiteralError>>(
+    text: &str,
+    cast: Option<(TemporalType, Option<TimeZoneKey>)>,
+    step: impl FnMut() -> Result<(), E>,
+) -> Result<ParsedTemporal, E> {
+    let mut input = CastText { rest: text, step };
+    let negative = input.take('-');
+    if !negative {
+        input.take('+');
+    }
+    let year = input.digits(usize::MAX)?;
+    if year.len() < 4 || !input.take('-') {
+        return Err(LiteralError::Syntax.into());
+    }
+    let month = input.digits(2)?.parse().map_err(|_| LiteralError::Syntax)?;
+    if !input.take('-') {
+        return Err(LiteralError::Syntax.into());
+    }
+    let day = input.digits(2)?.parse().map_err(|_| LiteralError::Syntax)?;
+    // Retain the signed year while ignoring any number of observed leading
+    // zeroes. Checked arithmetic rejects overflow on the significant prefix.
+    let mut significant = year;
+    while let Some(tail) = significant.strip_prefix('0') {
+        (input.step)()?;
+        significant = tail;
+    }
+    let sign = if negative { -1 } else { 1 };
+    let year = significant
+        .bytes()
+        .try_fold(0i64, |year, byte| {
+            year.checked_mul(10)?
+                .checked_add(sign * i64::from(byte - b'0'))
+        })
+        .ok_or(LiteralError::Syntax)?;
+    let day = gregorian_epoch_day(year, month, day)?;
+    let mut clock = CastClock {
+        seconds: 0,
+        fraction: "",
+    };
+    if input.take(' ') {
+        if let Some(parsed) = input.clock()? {
+            clock = parsed;
+        }
+        input.whitespace()?;
+    } else if !input.rest.is_empty() {
+        return Err(LiteralError::Syntax.into());
+    }
+    let zone = (!input.rest.is_empty()).then_some(input.rest);
+    if let Some(zone) = zone {
+        if zone.len() > MAXIMUM_LITERAL_ZONE_BYTES {
+            return Err(LiteralError::InvalidZone.into());
+        }
+        if zone.contains(['\r', '\n', '\u{0085}', '\u{2028}', '\u{2029}']) {
+            return Err(LiteralError::Syntax.into());
+        }
+    }
+    let (precision, fraction) = if let Some((target, _)) = cast {
+        let precision = target.precision();
+        let fraction =
+            rounded_fraction(rounding_prefix(clock.fraction, precision), precision, false)?;
+        (precision, fraction as i64)
+    } else {
+        literal_fraction(clock.fraction)?
+    };
+    Ok(resolve_timestamp(
+        day,
+        clock.seconds,
+        precision,
+        fraction,
+        zone,
+        cast,
+    )?)
+}
+
+fn rounding_prefix(fraction: &str, precision: TemporalPrecision) -> &str {
+    // The lexer already observed all digits. Both casts round nonnegative
+    // fractions, so only precision plus the first discarded digit matters.
+    &fraction[..fraction.len().min(usize::from(precision.digits()) + 1)]
+}
+
+const MAXIMUM_LITERAL_ZONE_BYTES: usize = {
+    // Non-indexed literal zones must be a listed alias or a Java offset
+    // (possibly prefixed with UTC, GMT or UT). Indexed regions use the frozen
+    // name table. This bounds the lookup, without bounding the input string.
+    let mut maximum = "Etc/Universal".len();
+    let names = TimeZoneKey::index_material();
+    let mut i = 0;
+    while i < names.len() {
+        if names[i].len() > maximum {
+            maximum = names[i].len();
+        }
+        i += 1;
+    }
+    maximum
+};
+
 pub fn parse_timestamp_literal(text: &str) -> Result<ParsedTemporal, LiteralError> {
     parse_timestamp(text, None)
 }
 
 /// String conversions resolve gaps with java.time's forward shift and can
 /// supply a session zone when no zone is present in a zoned target.
-pub(crate) fn parse_timestamp_cast(
+#[cfg(test)]
+fn parse_timestamp_cast(
     text: &str,
     target: TemporalType,
     session_zone: Option<TimeZoneKey>,
@@ -316,9 +604,20 @@ fn parse_timestamp(
     } else {
         clock_parts(&groups)?
     };
+    let raw_zone = groups.name("zone").map(|m| m.as_str());
+    resolve_timestamp(day, seconds, precision, fraction, raw_zone, cast)
+}
+
+fn resolve_timestamp(
+    day: i64,
+    seconds: i64,
+    precision: TemporalPrecision,
+    fraction: i64,
+    raw_zone: Option<&str>,
+    cast: Option<(TemporalType, Option<TimeZoneKey>)>,
+) -> Result<ParsedTemporal, LiteralError> {
     let epoch_seconds = day * SECONDS_PER_DAY + seconds;
     let wall_picos = i128::from(epoch_seconds) * i128::from(PICOS_PER_SECOND);
-    let raw_zone = groups.name("zone").map(|m| m.as_str());
     let session_zone = cast.and_then(|(target, zone)| {
         matches!(target, TemporalType::TimestampWithTimeZone(_))
             .then_some(zone)
@@ -608,6 +907,91 @@ pub fn cast_precision(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observed_literals_keep_source_precision_zones_and_no_trim() {
+        for text in [
+            "2024-01-02 01:02:03.1200",
+            "2024-03-10 02:30:00 America/New_York",
+            "2024-11-03 01:30:00 America/New_York",
+            "2024-01-02 01:02:03.0000000000000",
+            " 2024-01-02 01:02:03",
+            "2024-01-02 01:02:03 \n\tGMT",
+        ] {
+            assert_eq!(
+                parse_timestamp_literal_observed(text, || Ok::<_, LiteralError>(())).ok(),
+                parse_timestamp_literal(text).ok(),
+                "{text:?}"
+            );
+        }
+        for text in [
+            "01:02:03.1200\t",
+            "01:02:03.1200+05:30",
+            "01:02:03.0000000000000",
+            " 01:02:03",
+            "01:02:03\t-14:01",
+        ] {
+            assert_eq!(
+                parse_time_literal_observed(text, || Ok::<_, LiteralError>(())).ok(),
+                parse_time_literal(text).ok(),
+                "{text:?}"
+            );
+        }
+        let gap = "2024-03-10 02:30:00 America/New_York";
+        assert_eq!(
+            parse_timestamp_literal_observed(gap, || Ok::<_, LiteralError>(())),
+            Err(LiteralError::NonexistentLocalTime)
+        );
+    }
+
+    #[test]
+    fn observed_text_cast_preserves_capture_semantics() {
+        let precision = TemporalPrecision::MICROSECONDS;
+        let session = TimeZoneKey::parse("America/New_York");
+        let long_year = format!("+{}2024-1-2", "0".repeat(4096));
+        let long_timestamp = format!("1969-12-31 23:59:59.9999995{} UTC", "0".repeat(4096));
+        let long_time = format!("23:59:59.9999995{} +05:30", "0".repeat(4096));
+        for ty in [
+            TemporalType::Timestamp(precision),
+            TemporalType::TimestampWithTimeZone(precision),
+        ] {
+            for text in [
+                long_year.as_str(),
+                &long_timestamp,
+                "2024-02-29  \n+05:30",
+                "2024-1-2 1:2:3.1234565-04:30",
+                "2024-01-01 00:00:00 +18:00",
+                "2024-03-10 02:30:00 America/New_York",
+                "2024-11-03 01:30:00 America/New_York",
+                "2024-01-01 24:00",
+                "2024-01-01  12:00",
+                "2024-01-01 12:00:00. GMT",
+                "2024-01-01 12:00:00 America/New_York\nUTC",
+                "2024-01-01 12:00:00 UTC+0000000000000000000000:00",
+                "1900-02-29",
+            ] {
+                let reference = parse_timestamp_cast(text, ty, session);
+                let actual =
+                    parse_timestamp_cast_observed(text, ty, session, || Ok::<_, LiteralError>(()));
+                assert_eq!(actual.ok(), reference.ok(), "{ty:?} {text:?}");
+            }
+        }
+        for text in [
+            long_time.as_str(),
+            "12:30:59.9999995",
+            "23:59:59.9999995 +05:30",
+            "8:9\x0b-14:00",
+            "12:34:56.001+01:00",
+            "12:34:+01:00",
+            "12:34 +14:01",
+        ] {
+            assert_eq!(
+                parse_time_cast_observed(text, precision, true, || Ok::<_, LiteralError>(())).ok(),
+                parse_zoned_time_cast(text, precision).ok(),
+                "{text:?}",
+            );
+        }
+    }
 
     #[test]
     fn unzoned_text_cast_preserves_clock_and_projects_dst_gaps() {

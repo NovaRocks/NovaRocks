@@ -1845,6 +1845,7 @@ fn finish_with_requests(
         entries.push((
             site,
             PhysicalCallRequest {
+                json_path: None,
                 arguments: Box::default(),
                 logical_argument_count: 0,
                 expected_result_type: None,

@@ -987,6 +987,30 @@ fn fragment_usage_core<P: TypeValidationPolicy>(
             if usage.exhausted() {
                 return Ok(usage);
             }
+            if let Some(path) = &request.json_path {
+                use novarocks_function_contract::json_path::JsonPathSourceFact;
+                path.visit_source_facts(|fact| {
+                    policy.visit()?;
+                    if usage.exhausted() {
+                        return Ok(());
+                    }
+                    match fact {
+                        JsonPathSourceFact::Storage { layout, items } => {
+                            usage.add_items(items);
+                            usage.add_bytes(layout.map_or(usize::MAX, |layout| layout.size()));
+                        }
+                        JsonPathSourceFact::ValueType(ty) => validate_value_type_core(
+                            ty,
+                            "requests.json_path.type",
+                            &mut usage,
+                            errors,
+                            policy,
+                        )?,
+                        _ => {}
+                    }
+                    Ok::<_, P::Error>(())
+                })?;
+            }
             let result = add_call_request_usage(request, &mut usage, errors, &mut |_| {
                 Ok::<(), std::convert::Infallible>(())
             });

@@ -114,3 +114,8 @@ row("a" integer, "B" varchar(2))	map(varchar(3), array(decimal(5,2)))	timestamp(
 -- types	varchar
 json_type
 json
+
+-- query 30
+-- types	varchar	varchar	varchar	varchar
+exists_type	value_type	text_type	json_type
+boolean	bigint	varchar	json

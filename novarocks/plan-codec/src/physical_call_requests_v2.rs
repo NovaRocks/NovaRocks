@@ -29,6 +29,7 @@ use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
 use std::fmt;
 
 mod encode;
+mod json_path;
 mod read;
 pub(crate) use encode::encode_unit_requests_in;
 pub use encode::{PreparedCallRequestsEncode, encode_call_requests, prepare_call_requests_encode};
@@ -49,6 +50,7 @@ pub struct CallRequestTypeIds<'a, K = PhysicalCallSite> {
     pub definition: K,
     pub arguments: &'a [ArgumentTypeIds<'a>],
     pub expected_result_type: Option<u32>,
+    pub json_path: &'a [u32],
 }
 pub type UnitRequestTypeIds<'a> = CallRequestTypeIds<'a, novarocks_expression_contract::ExprId>;
 
@@ -83,6 +85,7 @@ pub enum CallRequestCodecError {
     Constant(ConstantReferenceError),
     Requests(CallRequestError),
     Semantics(SemanticsCodecError),
+    JsonPath(novarocks_function_contract::json_path::JsonPathContractError),
 }
 impl From<CompileControlError> for CallRequestCodecError {
     fn from(cause: CompileControlError) -> Self {
@@ -121,6 +124,17 @@ impl From<SemanticsCodecError> for CallRequestCodecError {
         match error {
             SemanticsCodecError::Control(cause) => Self::Control(cause),
             other => Self::Semantics(other),
+        }
+    }
+}
+
+impl From<novarocks_function_contract::json_path::JsonPathContractError> for CallRequestCodecError {
+    fn from(error: novarocks_function_contract::json_path::JsonPathContractError) -> Self {
+        match error {
+            novarocks_function_contract::json_path::JsonPathContractError::Control(cause) => {
+                Self::Control(cause)
+            }
+            other => Self::JsonPath(other),
         }
     }
 }
@@ -170,6 +184,7 @@ impl fmt::Display for CallRequestCodecError {
             Self::Constant(error) => error.fmt(f),
             Self::Requests(error) => error.fmt(f),
             Self::Semantics(error) => error.fmt(f),
+            Self::JsonPath(error) => error.fmt(f),
         }
     }
 }
@@ -181,6 +196,7 @@ impl std::error::Error for CallRequestCodecError {
             Self::Constant(source) => Some(source),
             Self::Requests(source) => Some(source),
             Self::Semantics(source) => Some(source),
+            Self::JsonPath(source) => Some(source),
             _ => None,
         }
     }

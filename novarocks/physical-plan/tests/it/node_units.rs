@@ -803,6 +803,7 @@ fn window_request_keeps_logical_arguments_separate_from_function_order_channels(
     let fragment = fragment.with_calls_observed(vec![claim], &Control).unwrap();
     validate_fragment(&fragment, &FragmentCuts::default()).unwrap();
     let original = PhysicalCallRequest {
+        json_path: None,
         arguments: Box::new([
             StaticFunctionArgument::Value {
                 value_type: ty.clone(),
@@ -822,6 +823,7 @@ fn window_request_keeps_logical_arguments_separate_from_function_order_channels(
         .unwrap();
     for logical_argument_count in [0, 2] {
         let wrong = PhysicalCallRequest {
+            json_path: None,
             logical_argument_count,
             ..original.clone()
         };
@@ -930,6 +932,7 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
             vec![(
                 site,
                 novarocks_expression_contract::PhysicalCallRequest {
+                    json_path: None,
                     arguments: Box::default(),
                     logical_argument_count: 0,
                     expected_result_type: None,

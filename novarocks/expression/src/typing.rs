@@ -241,6 +241,10 @@ pub enum NodeShape<'a> {
     TrustedCall {
         function: &'a FunctionId,
     },
+    TrustedCallReturning {
+        function: &'a FunctionId,
+        result: &'a FunctionValueType,
+    },
     Row {
         fields: Option<&'a [novarocks_parser::ast::RowField]>,
     },
@@ -677,6 +681,16 @@ pub fn type_node(
                 work.control(),
             )?;
             type_selected_call(context, binding, None, children, work)?
+        }
+        NodeShape::TrustedCallReturning { function, result } => {
+            let args = arguments(children, work)?;
+            work.flush()?;
+            let binding = context.catalog.select_trusted_scalar(
+                function,
+                request(&args, Some(result)),
+                work.control(),
+            )?;
+            type_selected_call(context, binding, Some(result), children, work)?
         }
         NodeShape::Coalesce => {
             let Some((first, remaining)) = children.split_first() else {

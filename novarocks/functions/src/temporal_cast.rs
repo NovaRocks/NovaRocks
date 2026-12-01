@@ -24,7 +24,7 @@ use novarocks_type_contract::{
 
 use crate::temporal_value::{
     LiteralError, ParsedTemporal, cast_precision, date_to_timestamp, interval_leading_magnitude,
-    parse_interval, parse_time_literal, parse_timestamp_cast, parse_zoned_time_cast, round_time,
+    parse_interval, parse_time_cast_observed, parse_timestamp_cast_observed, round_time,
     round_timestamp,
 };
 use crate::temporal_zone_rules::{
@@ -45,7 +45,7 @@ pub(crate) enum Type {
 }
 
 impl Type {
-    fn project(ty: &FunctionValueType) -> Option<Self> {
+    pub(crate) fn project(ty: &FunctionValueType) -> Option<Self> {
         if let Some(ty) = ty.value_type().temporal() {
             return Some(Self::Temporal(ty));
         }
@@ -106,11 +106,13 @@ pub(crate) struct Pair {
 
 impl Pair {
     pub(crate) fn bind(source: &FunctionValueType, target: &FunctionValueType) -> Option<Self> {
+        Self::bind_types(Type::project(source)?, Type::project(target)?)
+    }
+
+    pub(crate) fn bind_types(source: Type, target: Type) -> Option<Self> {
         use Dependencies as D;
         use TemporalType::*;
         use Type::*;
-        let source = Type::project(source)?;
-        let target = Type::project(target)?;
         if !matches!(source, Temporal(_)) && !matches!(target, Temporal(_)) {
             return None;
         }
@@ -197,6 +199,15 @@ pub(crate) enum Output {
 
 impl Pair {
     pub(crate) fn convert(self, input: Input<'_>, facts: Facts) -> Result<Output, LiteralError> {
+        self.convert_observed(input, facts, || Ok(()))
+    }
+
+    pub(crate) fn convert_observed<E: From<LiteralError>>(
+        self,
+        input: Input<'_>,
+        facts: Facts,
+        step: impl FnMut() -> Result<(), E>,
+    ) -> Result<Output, E> {
         let target = self.target.normalized();
         if target == Type::Date {
             let local = match input {
@@ -205,7 +216,7 @@ impl Pair {
                     utc_to_local(zone, TemporalZoneSource::Joda, instant)
                         .map_err(|_| LiteralError::Range)?
                 }
-                _ => return Err(LiteralError::DifferentTemporalFamilies),
+                _ => return Err(LiteralError::DifferentTemporalFamilies.into()),
             };
             let day = i32::try_from(local.micros().div_euclid(MICROS_PER_DAY))
                 .map_err(|_| LiteralError::Range)?;
@@ -215,26 +226,26 @@ impl Pair {
             let (Input::Temporal(value), Some(TemporalType::Interval(qualifier))) =
                 (input, self.source.temporal())
             else {
-                return Err(LiteralError::DifferentTemporalFamilies);
+                return Err(LiteralError::DifferentTemporalFamilies.into());
             };
             let unit = interval_unit(qualifier.start());
             let signed = match value {
                 TemporalValue::IntervalYearMonth(months) => i128::from(months),
                 TemporalValue::IntervalDayTime(value) => value.as_picos(),
-                _ => return Err(LiteralError::DifferentTemporalFamilies),
+                _ => return Err(LiteralError::DifferentTemporalFamilies.into()),
             };
             return Ok(Output::Bigint(
                 i64::try_from(signed / unit).map_err(|_| LiteralError::IntervalRange)?,
             ));
         }
         let Type::Temporal(target) = target else {
-            return Err(LiteralError::DifferentTemporalFamilies);
+            return Err(LiteralError::DifferentTemporalFamilies.into());
         };
         let value = match input {
             Input::Date(days) => cast_date(days, target, facts)?,
             Input::Integral(value) => {
                 let TemporalType::Interval(qualifier) = target else {
-                    return Err(LiteralError::DifferentTemporalFamilies);
+                    return Err(LiteralError::DifferentTemporalFamilies.into());
                 };
                 let units = i128::from(value) * interval_unit(qualifier.start());
                 let result = if qualifier.is_year_month() {
@@ -249,7 +260,7 @@ impl Pair {
                 check_leading(result, qualifier)?;
                 result
             }
-            Input::Text(text) => cast_text(text, target, facts)?,
+            Input::Text(text) => cast_text(text, target, facts, step)?,
             Input::Temporal(value) => {
                 let source = self
                     .source
@@ -284,32 +295,30 @@ fn cast_date(days: i32, target: TemporalType, facts: Facts) -> Result<TemporalVa
     }
 }
 
-fn cast_text(
+fn cast_text<E: From<LiteralError>>(
     text: &str,
     target: TemporalType,
     facts: Facts,
-) -> Result<TemporalValue, LiteralError> {
+    mut step: impl FnMut() -> Result<(), E>,
+) -> Result<TemporalValue, E> {
     use TemporalType::*;
     Ok(match target {
         Timestamp(_) | TimestampWithTimeZone(_) => {
-            parse_timestamp_cast(
-                text.trim_matches(crate::datetime_value::trino_whitespace),
+            parse_timestamp_cast_observed(
+                trim_cast_text(text, &mut step)?,
                 target,
                 facts.zone,
+                step,
             )?
             .value
         }
         Time(precision) => {
-            let TemporalValue::Time(picos) = parse_time_literal(text)?.value else {
-                return Err(LiteralError::Syntax);
-            };
-            TemporalValue::Time(round_time(picos, precision)?)
+            let (picos, _) = parse_time_cast_observed(text, precision, false, step)?;
+            TemporalValue::Time(picos)
         }
         TimeWithTimeZone(precision) => {
-            let (picos, parsed) = parse_zoned_time_cast(
-                text.trim_matches(crate::datetime_value::trino_whitespace),
-                precision,
-            )?;
+            let (picos, parsed) =
+                parse_time_cast_observed(trim_cast_text(text, &mut step)?, precision, true, step)?;
             let offset_minutes = match parsed {
                 Some(offset) => offset,
                 None => minutes(facts.clock()?.1)?,
@@ -325,6 +334,28 @@ fn cast_text(
             value
         }
     })
+}
+
+fn trim_cast_text<'a, E>(
+    text: &'a str,
+    step: &mut impl FnMut() -> Result<(), E>,
+) -> Result<&'a str, E> {
+    use crate::datetime_value::trino_whitespace;
+    let mut start = 0;
+    for ch in text.chars().take_while(|&ch| trino_whitespace(ch)) {
+        step()?;
+        start += ch.len_utf8();
+    }
+    let mut end = text.len();
+    for ch in text[start..]
+        .chars()
+        .rev()
+        .take_while(|&ch| trino_whitespace(ch))
+    {
+        step()?;
+        end -= ch.len_utf8();
+    }
+    Ok(&text[start..end])
 }
 
 fn cast_temporal(
