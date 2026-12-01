@@ -37,7 +37,11 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 ## 声明与收束材料
 
-认证场景使用原 fixture 的实际 endpoint 和角色凭据引用生成静态 catalog 快照。`frontend-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog/mem-1-m07-real-rest-listing` 沿动态入口验证注册零枚举、零元数据加载、后续 SQL 的精确计数、独立余量核对和清理。CFG-3c 须在目标提交取得等价证据后才退役该动态入口。
+开发 system 基础配置为 FE 选择 `catalog.management=dynamic` 与 `catalog.store=memory`，BE 只接收 management。需要部署预置输入的场景分别为 FE 和 BE 生成 catalog 目录。目录及角色环境覆盖同一集群的重启，直到各角色实际退出。旧凭据快照暂由仍需旧载体的过渡场景使用。
+
+`frontend-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog-state/catalog-attachment-restart` 验证普通 FE 重启后开发目录消失，同名重建使用新 reader version 且读回原数据。`membership/catalog-manifest-pages` 检查实际控制端点的清单分页、旧 BE 身份请求的拒绝及 FE 重启后的清单重建。`connector/static-catalog-placement` 检查按角色目录放置、分区写入及无匹配时零派发。`connector/role-local-rest-identity` 记录公开的角色请求计数，覆盖原生 1FE+3BE 中不同本机身份和真实 STS 写入与读回。
+
+`catalog/mem-1-m07-real-rest-listing` 沿旧动态入口验证注册零枚举、零元数据加载、后续 SQL 的精确计数、独立余量核对和清理。`catalog/static-real-rest-listing` 使用独立 READY 数据，从角色启动前观察同一组断言。两者按原声明在 Linux arm64 运行。在同一候选取得完整对照和 `catalog-state/drop-blocked-by-mv` 的真实退出与清理证据之后才切换正式入口。
 
 UEA-5F 的六个 `exchange/` 场景在真实 1FE+3BE 上覆盖 gather/broadcast/shuffle 的有序背压、多查询 probe/build 进展、接纳后丢 Unit 应答与准确重放、grant 订阅新 generation、超传输期限的真实 Source 停泊、以及压力下短查询和 KILL QUERY。它们使用原受管 runtime 的私有 Hadoop Iceberg warehouse 和普通 SQL 写入种子数据，不调用共享 fixture 维护或 benchmark producer。
 
