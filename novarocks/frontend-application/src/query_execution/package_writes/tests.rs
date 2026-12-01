@@ -618,7 +618,7 @@ pub(crate) fn frozen_write_fragments() -> (
             (id.get(), artifact)
         })
         .collect();
-    let root = crate::query_execution::physical_encoding::completed_plan_topology(&plan)
+    let root = crate::query_execution::physical_encoding::completed_plan_topology(&plan, &control)
         .unwrap()
         .anchor;
     let attachment =

@@ -32,7 +32,7 @@
 
 #[cfg(test)]
 use crate::query_execution::completion_facts::test_support::FinalPlanCompletionDriverTestExt;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use novarocks_execution_contract::ExchangeEdgeId;
 use novarocks_physical_plan::PlanVersionId;
@@ -63,6 +63,10 @@ use crate::query_execution::preparation::attempt_access::{
     ConnectorAttemptAccessPlan, FrozenReadCapability, attempt_access_for_completed_plan,
 };
 use crate::query_execution::provider_read_facts::{FrozenProviderRead, FrozenReadEncoding};
+
+mod topology;
+use topology::CompletedPlanTopology;
+pub(crate) use topology::completed_plan_topology;
 
 /// Production encoding checks the original statement scope before freezing.
 /// Pure semantic fixtures have no statement scope.
@@ -259,7 +263,7 @@ pub(crate) fn encode_empty_values_exchange_program_for_test(
     {
         return Err("empty two-core fixture requires its original zero-expression Values -> CountOnly Exchange program".into());
     }
-    let topology = completed_plan_topology(plan)?;
+    let topology = completed_plan_topology(plan, control)?;
     let (encodings, capabilities) = split_frozen_reads(reads);
     if !encodings.is_empty() || !capabilities.is_empty() {
         return Err("empty two-core fixture retained unexpected Provider access".into());
@@ -632,7 +636,7 @@ fn encode_static_packages(
     author: EncodingAuthor<'_>,
 ) -> Result<EncodedStaticPlan, novarocks_plan_codec::PhysicalEncodeError> {
     let plan = candidate.plan();
-    let topology = completed_plan_topology(plan)?;
+    let topology = completed_plan_topology(plan, control)?;
     // Each written target's frozen recipe comes from the session that sealed
     // it; a plan that writes with no sealing session has no recipe author.
     let written = completed_plan_write_targets(plan);
@@ -690,25 +694,6 @@ fn encode_static_packages(
         topology,
         plan_facts,
     })
-}
-
-/// How one completed plan's fragments relate to each other.
-///
-/// Every field is derived from the fragments and edges alone, so two
-/// structurally identical plans produce identical topology - including the
-/// order, which decides the order fragments are established in.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct CompletedPlanTopology {
-    /// Fragments with producers before consumers. A plan whose fragments
-    /// cannot be ordered this way has a cycle, and no order would let it run.
-    pub(crate) order: Vec<u32>,
-    /// Fragments that feed at least one other fragment.
-    pub(crate) producers: Vec<u32>,
-    /// Where the query's rows are delivered, absent for a plan that only
-    /// writes.
-    pub(crate) result: Option<u32>,
-    /// The one fragment whose completion is the execution's completion.
-    pub(crate) anchor: u32,
 }
 
 /// The per-fragment submission facts of one completed plan and the fragments
@@ -793,72 +778,6 @@ fn completed_fragment_output_columns(
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// Derive the topology of one completed plan.
-pub(crate) fn completed_plan_topology(
-    plan: &PhysicalPlan,
-) -> Result<CompletedPlanTopology, String> {
-    let mut in_degree = plan
-        .fragments()
-        .keys()
-        .map(|id| (id.get(), 0_usize))
-        .collect::<BTreeMap<_, _>>();
-    let mut consumers_of = BTreeMap::<u32, Vec<u32>>::new();
-    let mut producers = BTreeSet::new();
-    for edge in plan.edges().values() {
-        let source = edge.source.fragment.get();
-        let destination = edge.destination.fragment.get();
-        *in_degree.entry(destination).or_insert(0) += 1;
-        consumers_of.entry(source).or_default().push(destination);
-        producers.insert(source);
-    }
-
-    // Producers first, in ascending id order at every step, so the order is a
-    // property of the plan rather than of how it was walked.
-    let mut ready = in_degree
-        .iter()
-        .filter_map(|(id, degree)| (*degree == 0).then_some(*id))
-        .collect::<VecDeque<_>>();
-    let mut order = Vec::with_capacity(in_degree.len());
-    while let Some(fragment) = ready.pop_front() {
-        order.push(fragment);
-        for consumer in consumers_of.get(&fragment).map_or(&[][..], Vec::as_slice) {
-            let degree = in_degree
-                .get_mut(consumer)
-                .ok_or_else(|| format!("plan edge names absent fragment {consumer}"))?;
-            *degree -= 1;
-            if *degree == 0 {
-                ready.push_back(*consumer);
-            }
-        }
-    }
-    if order.len() != in_degree.len() {
-        return Err("completed plan fragments cannot be ordered: a cycle feeds itself".to_string());
-    }
-
-    // The anchor is the one fragment nothing consumes. Two of those would mean
-    // two independent completions with no statement to bind them.
-    let mut terminals = in_degree
-        .keys()
-        .copied()
-        .filter(|id| !producers.contains(id))
-        .collect::<Vec<_>>();
-    let anchor = match terminals.len() {
-        1 => terminals.remove(0),
-        0 => return Err("completed plan has no fragment that ends it".to_string()),
-        _ => {
-            return Err(format!(
-                "completed plan ends in more than one fragment: {terminals:?}"
-            ));
-        }
-    };
-    Ok(CompletedPlanTopology {
-        order,
-        producers: producers.into_iter().collect(),
-        result: plan.result_port().map(|result| result.fragment.get()),
-        anchor,
-    })
 }
 
 /// What scheduling reads about one completed plan.
@@ -1583,7 +1502,7 @@ mod tests {
             );
             assert_eq!(
                 encoded.topology,
-                completed_plan_topology(&plan).expect("topology")
+                completed_plan_topology(&plan, &SqlCompileControl::unbounded()).expect("topology")
             );
             assert!(encoded.native.carries_runtime_filter_bindings());
             assert!(encoded.plan_facts.scans().is_empty());
@@ -2914,8 +2833,56 @@ mod tests {
                     .complete_for_test(request(), &scope),
             )
             .unwrap_or_else(|error| panic!("VALUES completes without facts: {error}"));
-        let topology = completed_plan_topology(completed.candidate().plan())
-            .expect("a completed plan has a topology");
+        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use std::sync::Mutex;
+        #[derive(Default)]
+        struct TopologyControl {
+            seen: Mutex<Vec<u32>>,
+            reject: Option<(usize, CompileControlError)>,
+        }
+        impl PureCompileControl for TopologyControl {
+            fn checkpoint(
+                &self,
+                phase: CompilePhase,
+                work: u32,
+            ) -> Result<(), CompileControlError> {
+                assert_eq!(phase, CompilePhase::Encode);
+                let mut seen = self.seen.lock().unwrap();
+                let position = seen.len();
+                seen.push(work);
+                match &self.reject {
+                    Some((last, cause)) if position == *last => Err(cause.clone()),
+                    _ => Ok(()),
+                }
+            }
+        }
+        let plan = completed.candidate().plan();
+        let original = TopologyControl::default();
+        let topology =
+            completed_plan_topology(plan, &original).expect("a completed plan has a topology");
+        let seen = original.seen.into_inner().unwrap();
+        let last = seen.len() - 1;
+        assert!(last > 1 && seen[last] > 0);
+        for cause in [
+            CompileControlError::Cancelled,
+            CompileControlError::DeadlineExceeded,
+            CompileControlError::from_domain(LayoutResourceError::Arithmetic),
+        ] {
+            let next = TopologyControl {
+                reject: Some((last, cause.clone())),
+                ..TopologyControl::default()
+            };
+            assert_eq!(
+                completed_plan_topology(plan, &next),
+                Err(novarocks_plan_codec::PhysicalEncodeError::Control(cause)),
+            );
+            assert_eq!(next.seen.into_inner().unwrap(), seen);
+        }
+        assert_eq!(
+            completed_plan_topology(plan, &TopologyControl::default()).unwrap(),
+            topology,
+        );
 
         assert_eq!(
             topology.order.len(),
