@@ -924,7 +924,10 @@ mod lifetime_tests {
     fn strong_kill_reports_original_signal_and_actual_group_exit_once() {
         let directory = Directory::new();
         let mut request = ManagedCommand::new("/bin/sh");
-        request.args(["-c", "printf 'READY\n'; exec sleep 30"]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        request
+            .args(["-c", "sleep 30 & printf 'READY\n'; wait"])
+            .observe_group_exit_until(deadline);
         let mut process = ManagedProcess::spawn(
             "strong-kill role".into(),
             request,
@@ -934,7 +937,6 @@ mod lifetime_tests {
         )
         .unwrap();
         let original = process.pid();
-        let deadline = Instant::now() + Duration::from_secs(5);
         let final_record = process.kill_live_until(deadline).unwrap();
         assert_eq!(final_record.pid, original);
         assert_eq!(final_record.signal, Some(9));

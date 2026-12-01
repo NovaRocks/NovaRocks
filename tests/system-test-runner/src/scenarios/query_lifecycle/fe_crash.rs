@@ -304,10 +304,6 @@ impl Scenario for FrontendCrash {
         }
     }
 
-    fn is_explicit_stage(&self) -> bool {
-        true
-    }
-
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         super::super::declarations::for_module(
             "query_lifecycle",
