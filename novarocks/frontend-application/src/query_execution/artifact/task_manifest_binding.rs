@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::sync::Arc;
 
 use super::FragmentId;
 use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
@@ -30,6 +31,7 @@ use novarocks_query_application::api::{NativeScanWork, PlanScanIdentity};
 use novarocks_query_application::coordination::{
     AttemptSchedule, ScheduledFrozenUnits, ScheduledScanAssignment,
 };
+use novarocks_spi::connector::CatalogHandle;
 use novarocks_types::identity::{BackendProcessId, QueryExecutionId, StageId};
 use novarocks_types::{NativeCompatibilityId, UniqueId};
 
@@ -183,6 +185,7 @@ pub(crate) struct BoundManifestTask {
     fragment_id: FragmentId,
     instance_index: usize,
     task_key: UniqueId,
+    catalog_handles: Arc<[CatalogHandle]>,
     scan_work: Box<[BoundManifestScanWork]>,
 }
 
@@ -205,6 +208,10 @@ impl BoundManifestTask {
 
     pub(crate) const fn task_key(&self) -> UniqueId {
         self.task_key
+    }
+
+    pub(crate) const fn catalog_handles(&self) -> &Arc<[CatalogHandle]> {
+        &self.catalog_handles
     }
 
     pub(crate) fn scan_work(&self) -> &[BoundManifestScanWork] {
@@ -664,7 +671,19 @@ impl TaskManifestBinding {
         let mut bound_tasks = Vec::new();
         let mut task_keys = BTreeSet::new();
 
+        let scheduling = bound_template.template.plan_facts().scheduling();
         for fragment in schedule.fragments {
+            let fragment_facts = scheduling.fragment(fragment.fragment_id).ok_or_else(|| {
+                contract_error(format!(
+                    "scheduled fragment {} is absent from the frozen plan",
+                    fragment.fragment_id
+                ))
+            })?;
+            let catalog_handles = fragment_facts
+                .required_catalogs
+                .iter()
+                .cloned()
+                .collect::<Arc<[_]>>();
             if !scheduled_fragments.insert(fragment.fragment_id) {
                 return Err(contract_error(format!(
                     "attempt manifest repeats scheduled fragment {}",
@@ -787,6 +806,7 @@ impl TaskManifestBinding {
                     fragment_id: fragment.fragment_id,
                     instance_index: task.instance_index,
                     task_key,
+                    catalog_handles: Arc::clone(&catalog_handles),
                     scan_work: bound_scan_work.into_boxed_slice(),
                 });
             }
@@ -3053,6 +3073,7 @@ mod tests {
                     fragment_id: fragment.id().get(),
                     instance_index: instance,
                     task_key: UniqueId::new(1, ordinal as i64),
+                    catalog_handles: std::sync::Arc::from([]),
                     scan_work: Box::default(),
                 });
             }
@@ -3165,6 +3186,7 @@ mod tests {
                     fragment_id: fragment.id().get(),
                     instance_index: instance,
                     task_key: UniqueId::new(1, ordinal as i64),
+                    catalog_handles: std::sync::Arc::from([]),
                     scan_work: Box::default(),
                 });
                 for node in fragment.nodes().values() {

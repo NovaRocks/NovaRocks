@@ -1036,6 +1036,21 @@ fn frozen_fragment_and_creation_metadata_keep_their_exact_fact_owners() {
     assert!(descriptor.get_field_by_name("fragment").is_none());
     assert!(descriptor.reserved_ranges().any(|range| range.contains(&6)));
     assert!(descriptor.reserved_names().any(|name| name == "fragment"));
+    let catalogs = descriptor.get_field_by_name("catalog_handles").unwrap();
+    assert_eq!(catalogs.number(), 7);
+    assert!(catalogs.supports_presence());
+    let handles = catalogs
+        .kind()
+        .as_message()
+        .unwrap()
+        .get_field_by_name("handles")
+        .unwrap();
+    assert_eq!(handles.number(), 1);
+    assert!(handles.is_list());
+    assert_eq!(
+        handles.kind().as_message().unwrap().full_name(),
+        "novarocks.catalog.CatalogHandle"
+    );
 }
 
 #[test]

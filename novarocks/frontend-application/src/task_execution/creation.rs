@@ -48,6 +48,7 @@ use novarocks_execution::task_execution::{
 };
 use novarocks_proto_codec::lifecycle::ScanRangeParams;
 use novarocks_proto_models::novarocks as proto;
+use novarocks_spi::connector::CatalogHandle;
 use novarocks_task_codec::creation::{create_task_operation_encoded_len, encode_creation_metadata};
 use novarocks_types::UniqueId;
 use prost::Message;
@@ -396,6 +397,7 @@ pub(crate) struct TaskCreationSeed {
     instance_ordinal: u32,
     initial_scan_ranges: BTreeMap<i32, Vec<ScanRangeParams>>,
     sink_edges: Arc<[ExchangeEdgeId]>,
+    catalog_handles: Option<Arc<[CatalogHandle]>>,
 }
 
 impl std::fmt::Debug for TaskCreationSeed {
@@ -445,7 +447,13 @@ impl TaskCreationSeed {
             instance_ordinal: facts.instance_ordinal,
             initial_scan_ranges: facts.initial_scan_ranges,
             sink_edges,
+            catalog_handles: None,
         }
+    }
+
+    pub(crate) fn with_catalog_handles(mut self, handles: Arc<[CatalogHandle]>) -> Self {
+        self.catalog_handles = Some(handles);
+        self
     }
 
     pub(crate) const fn identity(&self) -> TaskIdentity {
@@ -480,13 +488,17 @@ impl TaskCreationSeed {
             .iter()
             .map(|(node, edge_ids)| self.topology.inbound(*node, edge_ids))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(TaskDescriptor::try_new(
+        let descriptor = TaskDescriptor::try_new(
             self.identity,
             self.task_key,
             self.pipeline_dop,
             self.split_plan_nodes.clone(),
             ExchangeTopology::try_new(outbound, inbound)?,
-        )?)
+        )?;
+        match &self.catalog_handles {
+            Some(handles) => Ok(descriptor.try_with_catalog_handles(Arc::clone(handles))?),
+            None => Ok(descriptor),
+        }
     }
 
     /// Prices this creation without freezing it.
@@ -636,6 +648,21 @@ impl TaskCreationSeed {
                 .checked_mul(16)
                 .ok_or_else(failure)?
         );
+        if let Some(handles) = self.catalog_handles.as_deref() {
+            array!(
+                novarocks_proto_models::catalog::CatalogHandle,
+                handles.len()
+            );
+            for handle in handles {
+                array!(
+                    u8,
+                    add(
+                        handle.catalog_name().as_str().len(),
+                        handle.version().as_bytes().len()
+                    )?
+                );
+            }
+        }
         let split_bytes = self
             .split_plan_nodes
             .iter()
@@ -648,6 +675,7 @@ impl TaskCreationSeed {
             self.pipeline_dop.get(),
             split_bytes,
             topology_bytes,
+            self.catalog_handles.as_deref(),
         )
         .map_err(|_| failure())?;
         let mut assignment = wire_size::uint(1, self.instance_ordinal as u64);

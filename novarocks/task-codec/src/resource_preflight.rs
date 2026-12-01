@@ -29,6 +29,10 @@ pub use paid_reply::OperationReplyDecodePlan;
 mod operation_reply;
 pub use operation_reply::check_operation_reply;
 
+use novarocks_execution_contract::{
+    CatalogHandle, native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+};
+
 use crate::TransportBudget;
 use crate::creation::MAX_INITIAL_SCAN_NODES;
 use crate::descriptor::{
@@ -654,6 +658,7 @@ fn scan_credential_domain(raw: &[u8], count: &mut usize) -> ScanResult {
 struct MetadataCounts {
     initial_domains: usize,
     split_nodes: usize,
+    catalog_decode_bytes: usize,
     outbound_edges: usize,
     inbound_nodes: usize,
     initial_scan_nodes: usize,
@@ -697,7 +702,33 @@ fn scan_descriptor(raw: &[u8], counts: &mut MetadataCounts) -> ScanResult {
                 "task descriptor exceeds 1024 split nodes",
             )?,
             (5, Value::Bytes(topology)) => scan_topology(topology, counts)?,
+            (7, Value::Bytes(catalogs)) => {
+                scan_catalog_handles(catalogs, &mut counts.catalog_decode_bytes)?
+            }
             _ => {}
+        }
+        Ok(())
+    })
+}
+
+fn scan_catalog_handles(raw: &[u8], decoded: &mut usize) -> ScanResult {
+    use novarocks_proto_models::catalog::CatalogHandle as WireHandle;
+
+    for_fields(raw, |field, value| {
+        if field == 1
+            && let Value::Bytes(handle) = value
+        {
+            // Cover the generated vector's growth and both the typed Vec and
+            // immutable slice while the typed codec freezes the latter.
+            let elements =
+                2 * (std::mem::size_of::<WireHandle>() + std::mem::size_of::<CatalogHandle>());
+            let allocation = 2 * handle.len() + elements + 2 * std::mem::size_of::<usize>();
+            *decoded = decoded.saturating_add(allocation);
+            if *decoded > NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES {
+                return Err(limit(
+                    "catalog handle metadata exceeds native decode capacity",
+                ));
+            }
         }
         Ok(())
     })
@@ -1003,6 +1034,31 @@ mod tests {
         assert_eq!(
             check_creation_metadata(&metadata).unwrap_err().to_string(),
             "task descriptor exceeds 1024 split nodes"
+        );
+    }
+
+    #[test]
+    fn catalog_metadata_bounds_decoded_allocations_across_merged_descriptors() {
+        let mut empty_handle = Vec::new();
+        write_bytes_field(&mut empty_handle, 1, &[]);
+        let per_object = 2
+            * (std::mem::size_of::<novarocks_proto_models::catalog::CatalogHandle>()
+                + std::mem::size_of::<CatalogHandle>())
+            + 2 * std::mem::size_of::<usize>();
+        let count = NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES / per_object / 2 + 1;
+        let mut handles = Vec::new();
+        for _ in 0..count {
+            handles.extend_from_slice(&empty_handle);
+        }
+        let mut descriptor = Vec::new();
+        write_bytes_field(&mut descriptor, 7, &handles);
+        let mut metadata = Vec::new();
+        write_bytes_field(&mut metadata, 2, &descriptor);
+        assert!(check_creation_metadata(&metadata).is_ok());
+        write_bytes_field(&mut metadata, 2, &descriptor);
+        assert_eq!(
+            check_creation_metadata(&metadata).unwrap_err().to_string(),
+            "catalog handle metadata exceeds native decode capacity"
         );
     }
 

@@ -210,6 +210,7 @@ fn release_creation_metadata() -> novarocks::CreationMetadata {
                 }],
                 inbound: vec![],
             }),
+            catalog_handles: None,
         }),
         initial_domains: vec![],
         assignment: Some(novarocks::TaskAssignment {

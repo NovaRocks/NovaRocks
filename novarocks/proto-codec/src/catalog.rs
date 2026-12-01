@@ -270,6 +270,34 @@ impl PruneCatalogsResponse {
     }
 }
 
+/// Encode a canonical handle set as a present message even if it is empty.
+pub fn encode_catalog_handles(handles: &[CatalogHandle]) -> wire::CatalogHandles {
+    wire::CatalogHandles {
+        handles: handles.iter().map(encode_catalog_handle).collect(),
+    }
+}
+
+/// Decode exact handles before the typed owner consumes a request.
+pub fn decode_catalog_handles(
+    raw: &wire::CatalogHandles,
+    root: FieldPath,
+) -> Result<Vec<CatalogHandle>, ProtocolError> {
+    let mut handles = Vec::with_capacity(raw.handles.len());
+    let root = root.field("handles");
+    for (index, raw) in raw.handles.iter().enumerate() {
+        let path = root.clone().index(index);
+        let handle = decode_catalog_handle_ref(raw, path.clone())?;
+        if handles.last().is_some_and(|previous| previous >= &handle) {
+            return Err(invalid(
+                path,
+                "catalog handles must be strictly ordered and unique",
+            ));
+        }
+        handles.push(handle);
+    }
+    Ok(handles)
+}
+
 pub fn encode_catalog_handle(handle: &CatalogHandle) -> wire::CatalogHandle {
     wire::CatalogHandle {
         catalog_name: handle.catalog_name().as_str().to_owned(),
@@ -281,9 +309,16 @@ pub fn decode_catalog_handle(
     raw: wire::CatalogHandle,
     root: FieldPath,
 ) -> Result<CatalogHandle, ProtocolError> {
+    decode_catalog_handle_ref(&raw, root)
+}
+
+fn decode_catalog_handle_ref(
+    raw: &wire::CatalogHandle,
+    root: FieldPath,
+) -> Result<CatalogHandle, ProtocolError> {
     let catalog_name = ConnectorInstanceId::try_from_canonical(&raw.catalog_name)
         .map_err(|error| invalid(root.clone().field("catalog_name"), error.to_string()))?;
-    let version: [u8; CATALOG_VERSION_BYTES] = raw.version.try_into().map_err(|_| {
+    let version: [u8; CATALOG_VERSION_BYTES] = raw.version.as_slice().try_into().map_err(|_| {
         invalid(
             root.field("version"),
             "catalog version must contain exactly 32 bytes",

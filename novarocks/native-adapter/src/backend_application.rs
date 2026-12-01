@@ -2262,6 +2262,7 @@ mod tests {
                 pipeline_dop: 1,
                 split_plan_nodes: Vec::new(),
                 topology: Some(protocol::TaskExchangeTopology::default()),
+                catalog_handles: None,
             }),
             initial_domains: Vec::new(),
             assignment: Some(protocol::TaskAssignment::default()),

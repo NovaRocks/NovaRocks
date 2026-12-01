@@ -33,6 +33,9 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::str::FromStr;
+use std::sync::Arc;
+
+pub use novarocks_connector_contract::CatalogHandle;
 
 use novarocks_types::identity::BackendProcessId;
 use novarocks_types::{NativeEndpoint, UniqueId};
@@ -543,6 +546,7 @@ pub enum DescriptorError {
     DuplicateEdgeId,
     DuplicateInboundNode,
     DuplicateSplitPlanNode(PlanNodeId),
+    UnorderedCatalogHandles,
 }
 
 impl fmt::Display for DescriptorError {
@@ -588,6 +592,8 @@ impl fmt::Display for DescriptorError {
             Self::DuplicateSplitPlanNode(node) => {
                 write!(formatter, "descriptor repeats split plan node {node}")
             }
+            Self::UnorderedCatalogHandles => formatter
+                .write_str("descriptor catalog handles must be strictly ordered and unique"),
         }
     }
 }
@@ -609,6 +615,7 @@ impl crate::failure::FailureProjection for DescriptorError {
             Self::DuplicateInboundNode => 1028,
             Self::DuplicateSplitPlanNode(_) => 1029,
             Self::InvalidPositionShardSourceDops(_) => 1030,
+            Self::UnorderedCatalogHandles => 1031,
         };
         FailureFact::new(
             FailureClass::Invariant,
@@ -625,6 +632,7 @@ pub struct TaskDescriptor {
     pipeline_dop: NonZeroUsize,
     split_plan_nodes: Vec<PlanNodeId>,
     topology: ExchangeTopology,
+    catalog_handles: Option<Arc<[CatalogHandle]>>,
 }
 
 impl TaskDescriptor {
@@ -661,7 +669,25 @@ impl TaskDescriptor {
             pipeline_dop,
             split_plan_nodes,
             topology,
+            catalog_handles: None,
         })
+    }
+
+    /// Freeze the exact task catalog subset. Absence is the predecessor
+    /// metadata shape, distinct from a present empty subset.
+    pub fn try_with_catalog_handles(
+        mut self,
+        handles: Arc<[CatalogHandle]>,
+    ) -> Result<Self, DescriptorError> {
+        if handles.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(DescriptorError::UnorderedCatalogHandles);
+        }
+        self.catalog_handles = Some(handles);
+        Ok(self)
+    }
+
+    pub fn catalog_handles(&self) -> Option<&[CatalogHandle]> {
+        self.catalog_handles.as_deref()
     }
 
     pub const fn identity(&self) -> TaskIdentity {

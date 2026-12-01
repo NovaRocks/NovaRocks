@@ -38,6 +38,12 @@ message CatalogHandle {
   bytes version = 2;
 }
 
+// Presence distinguishes an authorized empty set from missing metadata.
+// Handles are strictly ordered by canonical name and version.
+message CatalogHandles {
+  repeated CatalogHandle handles = 1;
+}
+
 message CatalogProperty {
   string key = 1;
   string value = 2;

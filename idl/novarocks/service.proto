@@ -985,6 +985,9 @@ message TaskDescriptor {
   TaskExchangeTopology topology = 5;
   reserved 6;
   reserved "fragment";
+  // Exact catalog generations consumed by this task. Presence is required in
+  // catalog-managed deployments, including for a task with no bindings.
+  novarocks.catalog.CatalogHandles catalog_handles = 7;
 }
 
 // One contiguous split assignment batch for one plan node. The watermark
