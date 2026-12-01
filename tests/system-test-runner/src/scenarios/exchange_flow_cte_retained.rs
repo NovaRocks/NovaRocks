@@ -1,0 +1,1165 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Drive the original SQL self-join and hold a signed probe stream Unit. The
+//! build receiver must exhaust its original input before the probe is released.
+
+use super::*;
+use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
+use novarocks_failpoint::observation_marker::{
+    EXCHANGE_CTE_RETAINED, EXCHANGE_MULTICAST_DRIVER_ENQUEUED, EXCHANGE_SNAPSHOT,
+    ObservationAction, QUERY_WORK_RETIREMENT, TASK_PREPARED_DOP,
+};
+
+const RETAINED_TABLE: &str = "exchange_flow.native_flow.retained_rows";
+const PARTITIONS_PER_INSERT: i64 = 72;
+const PARTITION_ROWS: i64 = 64;
+const PAYLOAD_PREFIX: i64 = 512;
+const PIPELINE_DOP: i32 = 2;
+const TRANSMIT_BATCH_BYTES: u64 = 256;
+const TRANSPORT_TIMEOUT_MS: u64 = 10_000;
+const LIMIT_PROBE_PREFIX: i64 = 4096;
+const LIMIT_INSTANCE_SLOTS: u64 = 192;
+const LIMIT_FLOATING_SLOTS: u64 = 384;
+const UNHELD_LOCAL_BATCH_CEILING: u64 = 12;
+const HIGH_WORK_LIMIT: u64 = 128 * 1024 * 1024;
+const LOW_WORK_LIMIT: u64 = 24 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+enum Case {
+    Progress,
+    Cancel,
+    QueryLimit,
+}
+impl Case {
+    fn partition_count(self) -> i64 {
+        match self {
+            Self::Progress => 48,
+            Self::Cancel | Self::QueryLimit => 2 * PARTITIONS_PER_INSERT,
+        }
+    }
+
+    fn rows(self) -> i64 {
+        self.partition_count() * PARTITION_ROWS
+    }
+
+    fn pause_at_batches(self) -> usize {
+        match self {
+            Self::Progress => 3,
+            Self::QueryLimit => 17,
+            // Cancellation requires a subsequent observed nonterminal cleanup
+            // turn. Reserve several complete split batches for that proof.
+            Self::Cancel => 20,
+        }
+    }
+}
+
+struct RetainedCase {
+    case: Case,
+    intent: SqlIntentOwner,
+}
+
+pub(super) fn scenarios() -> impl Iterator<Item = Box<dyn Scenario>> {
+    [Case::Progress, Case::Cancel, Case::QueryLimit]
+        .into_iter()
+        .map(|case| {
+            Box::new(RetainedCase {
+                case,
+                intent: SqlIntentOwner::default(),
+            }) as Box<dyn Scenario>
+        })
+}
+
+impl Scenario for RetainedCase {
+    fn name(&self) -> &'static str {
+        match self.case {
+            Case::Progress => "task-execution/cte-retained-branch-progress",
+            Case::Cancel => "task-execution/cte-retained-cancel",
+            Case::QueryLimit => "task-execution/cte-retained-query-limit",
+        }
+    }
+
+    fn is_explicit_stage(&self) -> bool {
+        true
+    }
+
+    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
+        super::super::declarations::for_module(
+            "exchange_flow_cte_retained",
+            self.name(),
+            true,
+            false,
+        )
+    }
+
+    fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
+        ensure!(
+            profile == LaunchProfile::FaultScenario,
+            "retained CTE acceptance requires the authenticated fault-scenario profile"
+        );
+        Ok(())
+    }
+
+    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
+        let mut config = exchange_launch_config()?;
+        let backend = config
+            .config_overlay
+            .be
+            .as_mut()
+            .context("Exchange scenario has no backend overlay")?;
+        // Dispatch narrow units before the producer reaches End. The signed
+        // in-flight Unit must survive the actor's shorter five-second hold.
+        *backend = backend
+            .replace(
+                &format!("exchange_transport_timeout_ms = {TRANSPORT_MILLIS}\n"),
+                &format!("exchange_transport_timeout_ms = {TRANSPORT_TIMEOUT_MS}\n"),
+            )
+            .replace(
+                "exchange_max_transmit_batched_bytes = 8192\n",
+                &format!("exchange_max_transmit_batched_bytes = {TRANSMIT_BATCH_BYTES}\n"),
+            );
+        if matches!(self.case, Case::QueryLimit) {
+            // Admit the unheld probe into receiver custody during the build.
+            // The small original per-stream window still bounds offers when
+            // the first Unit is held and its contiguous custody cannot move.
+            *backend = backend
+                .replace(
+                    "exchange_instance_max_slots = 2\n",
+                    &format!("exchange_instance_max_slots = {LIMIT_INSTANCE_SLOTS}\n"),
+                )
+                .replace(
+                    "exchange_floating_slots = 1\n",
+                    &format!("exchange_floating_slots = {LIMIT_FLOATING_SLOTS}\n"),
+                );
+        }
+        config.child_environment.be.insert(
+            "NOVAROCKS_LOG_FILTER".into(),
+            "info,novarocks::query_work=debug".into(),
+        );
+        for index in 0..3 {
+            config
+                .child_environment
+                .be_by_index
+                .entry(index)
+                .or_default()
+                .insert(
+                    "NOVAROCKS_LOG_DIR".into(),
+                    work_log_dir(root, index).to_string_lossy().into_owned(),
+                );
+        }
+        Ok(config)
+    }
+
+    fn test_session_plan(
+        &self,
+        _: &ScenarioLaunchConfig,
+        _: &Path,
+        cluster_size: usize,
+        binary: &Path,
+        deadline: Instant,
+    ) -> Result<Option<ClusterTestSessionPlan>> {
+        ensure!(cluster_size == 3, "retained CTE requires native 1FE+3BE");
+        let observations: Vec<_> = (0..cluster_size)
+            .flat_map(|index| {
+                [
+                    ObservationAction::TaskProtocol,
+                    ObservationAction::ExchangeSnapshot,
+                ]
+                .map(|action| (index, action.as_str(), Some(1)))
+            })
+            .collect();
+        let sqls = match self.case {
+            Case::QueryLimit => vec![
+                governed_sql(HIGH_WORK_LIMIT),
+                governed_sql(LOW_WORK_LIMIT),
+                governed_sql(LOW_WORK_LIMIT),
+            ],
+            _ => vec![target_sql(self.case)],
+        };
+        let specs = sqls
+            .into_iter()
+            .map(|sql| StatementSpec {
+                sql,
+                faults: vec![],
+                observations: observations.clone(),
+            })
+            .collect();
+        Ok(Some(self.intent.freeze(
+            specs,
+            &[],
+            cluster_size,
+            binary,
+            deadline,
+        )?))
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        require_three_backends(context)?;
+        context.recheck_live_process_launch_identities()?;
+        let fault = context.handle().native_exchange_fault(0)?;
+        let baseline = resource_baseline(context)?;
+        seed_retained_table(context, self.case)?;
+        await_resource_convergence(context, &baseline, "retained CTE private seed")?;
+
+        let sql = target_sql(self.case);
+        let plan = explain_retained(context, &sql, None)?;
+        retain(context, "cte-retained-frozen-explain.json", &plan)?;
+        let (build, probe) = retained_join(&plan, self.case)?;
+        retain(
+            context,
+            "cte-retained-plan.json",
+            &json!({"sql":sql,"plan":plan,"build":build,"probe":probe}),
+        )?;
+
+        let mut jobs = Vec::new();
+        let result = (|| -> Result<()> {
+            if matches!(self.case, Case::QueryLimit) {
+                return self.run_limit(context, &fault, &build, &probe, &mut jobs);
+            }
+            capture(
+                context,
+                &fault,
+                ExchangeFaultAction::HoldDataBeforeForward,
+                Some(probe.node),
+            )?;
+            jobs.push(QueryJob::start(
+                context,
+                self.intent.take(0)?,
+                cte_settings(),
+            )?);
+            let job = &mut jobs[0];
+            let candidate = bind_retained_candidate(context, &fault, job, &probe)?;
+            let backlog = await_backlog(context, &fault, &candidate, self.case)?;
+            retain(context, "cte-retained-original-held-backlog.json", &backlog)?;
+
+            match self.case {
+                Case::Progress => {
+                    let ends = await_build_ends(context, &fault, &candidate, &build)?;
+                    retain(context, "cte-build-ends-before-probe-release.json", &ends)?;
+                    short_query(context)?;
+                    assert_held(&fault)?;
+                    retain(
+                        context,
+                        "cte-retained-independent-query-before-release.json",
+                        &json!({"actual": [17], "held_probe": fault.exchange_observation()}),
+                    )?;
+                    fault.release_exchange();
+
+                    let rows = job.finish_with_rows(context, Outcome::Rows, self.case.rows())?;
+                    retain(context, "cte-retained-complete-rows.json", &rows)?;
+                    await_flow_idle(context)?;
+                    let probe_ends = branch_end_receipts(context, &candidate, &probe)?;
+                    ensure!(
+                        probe_ends.is_complete(),
+                        "released probe did not independently deliver all exact Ends: {probe_ends:?}"
+                    );
+                    retain(context, "cte-probe-ends-after-release.json", &probe_ends)?;
+                    coupled_control(context, self.case)?;
+                }
+                Case::Cancel => {
+                    assert_held(&fault)?;
+                    job.cancel()?;
+                    let canceled =
+                        job.finish_with_rows(context, Outcome::Cancelled, self.case.rows())?;
+                    retain(
+                        context,
+                        "cte-retained-original-cancellation.json",
+                        &canceled,
+                    )?;
+                    let original = await_fault_exit(context, &fault)?;
+                    ensure!(
+                        !original.released
+                            && original.attempts.iter().any(|attempt| {
+                                attempt.candidate.target == candidate.target
+                                    && attempt.request_forwarded_at_millis.is_none()
+                                    && attempt.peer_cancelled
+                                    && attempt.stream_future_exited_at_millis.is_some()
+                            }),
+                        "the held probe RPC did not exit while its gate remained closed: {original:?}"
+                    );
+                    retain(context, "cte-retained-canceled-rpc-exit.json", &original)?;
+                    verify_stopped_cleanup(
+                        context,
+                        &candidate,
+                        &backlog,
+                        "cte-retained-canceled-lane-cleanup.json",
+                    )?;
+                    verify_work_retired(
+                        context,
+                        &candidate,
+                        backlog.backend,
+                        "cte-retained-canceled-work.json",
+                    )?;
+                    short_query(context)?;
+                }
+                Case::QueryLimit => unreachable!("handled the three Work limit controls first"),
+            }
+            Ok(())
+        })();
+
+        fault.release_exchange();
+        let mut cleanup = Ok(());
+        for job in &mut jobs {
+            cleanup = combine(cleanup, job.settle(context));
+        }
+        cleanup = combine(
+            cleanup,
+            await_fault_exit(context, &fault).and_then(|receipt| {
+                retain(context, "cte-retained-final-fault-exit.json", &receipt)
+            }),
+        );
+        cleanup = combine(
+            cleanup,
+            await_flow_idle(context)
+                .and_then(|flow| retain(context, "cte-retained-final-exchange-idle.json", &flow)),
+        );
+        cleanup = combine(
+            cleanup,
+            await_resource_convergence(context, &baseline, self.name()),
+        );
+        combine(result, cleanup)
+    }
+}
+
+fn target_sql(case: Case) -> String {
+    // Independent Rust-authored expected payloads include the exact key.
+    let build_prefix = "z".repeat(PAYLOAD_PREFIX as usize);
+    let wide_probe = matches!(case, Case::QueryLimit);
+    let probe_column = if wide_probe { ", probe_payload" } else { "" };
+    let probe_test = if wide_probe {
+        let prefix = "p".repeat(LIMIT_PROBE_PREFIX as usize);
+        format!(" AND p.probe_payload = ('{prefix}' || CAST(p.k AS VARCHAR))")
+    } else {
+        String::new()
+    };
+    format!(
+        "WITH shared AS (SELECT k, payload{probe_column} FROM {RETAINED_TABLE}) \
+         SELECT CASE WHEN b.payload = ('{build_prefix}' || CAST(p.k AS VARCHAR)){probe_test} \
+         THEN p.k ELSE -p.k END FROM shared p LEFT JOIN shared b ON p.k = b.k"
+    )
+}
+
+fn governed_sql(limit: u64) -> String {
+    format!(
+        "WITH SESSION query_mem_limit = {limit} {}",
+        target_sql(Case::QueryLimit)
+    )
+}
+
+fn cte_settings() -> Vec<String> {
+    let mut settings = settings(true, 120);
+    settings.push(format!("SET SESSION pipeline_dop = {PIPELINE_DOP}"));
+    settings
+}
+
+fn seed_retained_table(context: &mut ScenarioContext, case: Case) -> Result<()> {
+    let warehouse = create_warehouse(context, "cte-retained")?;
+    let mut control =
+        SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+    create_catalog(&mut control, CATALOG, &warehouse)?;
+    control.execute(format!("CREATE SCHEMA {CATALOG}.{DATABASE}"))?;
+    control.execute(format!(
+        "CREATE TABLE {RETAINED_TABLE} (k BIGINT NOT NULL, payload VARCHAR NOT NULL, probe_payload VARCHAR NOT NULL, p BIGINT NOT NULL) \
+         WITH (partitioning = ARRAY['p'])"
+    ))?;
+    for partition in (0..case.partition_count()).step_by(PARTITIONS_PER_INSERT as usize) {
+        let first = partition * PARTITION_ROWS + 1;
+        let last =
+            ((partition + PARTITIONS_PER_INSERT).min(case.partition_count())) * PARTITION_ROWS;
+        let probe_width = if matches!(case, Case::QueryLimit) {
+            LIMIT_PROBE_PREFIX
+        } else {
+            1
+        };
+        control.execute(format!(
+            "INSERT INTO {RETAINED_TABLE} \
+             SELECT sequential_number, rpad('z', {PAYLOAD_PREFIX}, 'z') || CAST(sequential_number AS VARCHAR), \
+             rpad('p', {probe_width}, 'p') || CAST(sequential_number AS VARCHAR), \
+             (sequential_number - 1) / {PARTITION_ROWS} \
+             FROM TABLE(sequence({first}, {last}))"
+        ))?;
+    }
+    let files = file_geometry(&control.execute(format!(
+        "SELECT content,file_path,file_format,record_count,file_size_in_bytes \
+         FROM {CATALOG}.{DATABASE}.\"retained_rows$files\" ORDER BY file_path"
+    ))?)?;
+    retain(context, "cte-retained-original-split-files.json", &files)?;
+    ensure!(
+        files.len() >= case.partition_count() as usize
+            && files.iter().all(|(content, _, format, rows, bytes)| {
+                *content == 0 && format == "PARQUET" && *rows > 0 && *bytes > 0
+            })
+            && files.iter().map(|(_, _, _, rows, _)| *rows).sum::<i64>() == case.rows(),
+        "retained CTE fixture does not contain its declared independent scan splits"
+    );
+    Ok(())
+}
+
+fn explain_retained(
+    context: &mut ScenarioContext,
+    sql: &str,
+    limit: Option<u64>,
+) -> Result<ExplainedPlan> {
+    let mut control =
+        SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+    for setting in cte_settings() {
+        control.execute(setting)?;
+    }
+    let limit = limit
+        .map(|limit| format!(", query_mem_limit = {limit}"))
+        .unwrap_or_default();
+    let tree = plan_text(&control.execute(format!(
+        "EXPLAIN WITH SESSION explain_detail = 'VERBOSE'{limit} {sql}"
+    ))?)?;
+    let contract = plan_text(&control.execute(format!(
+        "EXPLAIN WITH SESSION explain_detail = 'CONTRACT'{limit} {sql}"
+    ))?)?;
+    ExplainedPlan::new(tree, contract)
+}
+
+fn edge_line(plan: &str, edge: u32) -> Result<&str> {
+    plan.lines()
+        .find(|line| line.trim_start().starts_with(&format!("edge{edge} kind=")))
+        .context("missing original physical CTE edge")
+}
+
+fn source_projection_width(line: &str) -> Result<usize> {
+    let (_, projected) = line
+        .split_once(" projection=[")
+        .context("missing edge projection")?;
+    let (values, _) = projected
+        .split_once(']')
+        .context("unclosed edge projection")?;
+    Ok(if values.is_empty() {
+        0
+    } else {
+        values.split(',').count()
+    })
+}
+
+fn retained_join(
+    plan: &ExplainedPlan,
+    case: Case,
+) -> Result<(ExplainedReceiver, ExplainedReceiver)> {
+    let mut retained = plan.contract.lines().filter(|line| {
+        line.contains("kind=cte-multicast delivery=retained ") && line.contains(" destination={")
+    });
+    let selected = retained
+        .next()
+        .context("self-join has no retained probe edge")?;
+    ensure!(
+        retained.next().is_none(),
+        "self-join selected several retained edges"
+    );
+    let (_, destination) = selected
+        .split_once(" destination={")
+        .expect("selected destination");
+    let probe = receiver_contract_at(
+        &plan.contract,
+        number_after(destination, "fragment=f")?,
+        number_after(destination, "node=n")?,
+    )?;
+    let label = "HASH JOIN (PARTITIONED,";
+    ensure!(
+        plan.physical_tree.contains(label) && plan.contract.contains(label),
+        "the retained query needs the original partitioned hash join"
+    );
+    let (build_fragment, build_node) = build_receiver_input(&plan.contract)?;
+    let build = receiver_contract_at(&plan.contract, build_fragment, build_node)?;
+    let build_line = edge_line(&plan.contract, build.edge)?;
+    ensure!(
+        build_line.contains("kind=cte-multicast delivery=coupled ")
+            && build.edge != probe.edge
+            && build.source_fragment == probe.source_fragment
+            && build.destination_fragment == probe.destination_fragment
+            && (matches!(case, Case::QueryLimit)
+                || source_projection_width(build_line)? > source_projection_width(selected)?),
+        "the ordered inputs do not share a producer with a wider, coupled build: {build:?} {probe:?}"
+    );
+    Ok((build, probe))
+}
+
+fn bind_retained_candidate(
+    context: &mut ScenarioContext,
+    fault: &RootReplyFaultControl,
+    job: &QueryJob,
+    probe: &ExplainedReceiver,
+) -> Result<ExchangeFaultCandidate> {
+    let candidate = bind_candidate(context, fault, job, probe)?;
+    let stream = candidate.target.stream();
+    let source = stream.source().task();
+    let destination = stream.destination();
+    let original_execution = execution_marker(&candidate);
+    let edge = novarocks_execution_contract::ExchangeEdgeId::from_physical_ordinal(probe.edge)
+        .context("frozen probe has no native edge identity")?;
+    let original_destination_stage = format!(
+        "destination_task={}/stage-{}/",
+        destination.query_execution_id().query_id(),
+        destination.stage_id()
+    );
+    let mut source_backend = None;
+    for index in 0..context.handle().be_count() {
+        if context.handle().backend_process_id(index)? == candidate.caller {
+            source_backend = Some(index);
+            break;
+        }
+    }
+    let source_backend = source_backend.context("signed producer was absent from the BE roster")?;
+    loop {
+        context.remaining("bind the captured probe to the exact frozen CTE edge")?;
+        capture_healthy(fault)?;
+        let log = context.handle().be_log_contents(source_backend)?;
+        for line in log.lines().filter(|line| {
+            line.contains(EXCHANGE_MULTICAST_DRIVER_ENQUEUED)
+                && line
+                    .split_whitespace()
+                    .any(|field| field == original_execution)
+                && line.contains(&original_destination_stage)
+        }) {
+            if scalar::<u32>(line, "stage")? == source.stage_id().get()
+                && scalar::<u32>(line, "task")? == source.task_id().get()
+                && scalar::<i32>(line, "node_id")? == probe.node
+                && scalar::<u32>(line, "edge_id")? == edge.get()
+            {
+                let digest = format!("{:x}", Sha256::digest(job.selected.token.as_bytes()));
+                retain(
+                    context,
+                    &format!("cte-retained-exact-probe-{digest}.json"),
+                    &line,
+                )?;
+                return Ok(candidate);
+            }
+        }
+        thread::park_timeout(POLL);
+    }
+}
+
+fn assert_held(fault: &RootReplyFaultControl) -> Result<()> {
+    capture_healthy(fault)?;
+    let state = fault.exchange_observation();
+    ensure!(
+        !state.released && state.active_target_streams > 0 && original_still_held(&state),
+        "the exact probe Unit no longer has its requested hold: {state:?}"
+    );
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+struct Backlog {
+    backend: usize,
+    source_stage: u32,
+    source_task: u32,
+    lane: i32,
+    line: String,
+    held: ExchangeFaultObservation,
+    flow: Vec<FlowSnapshot>,
+}
+fn execution_marker(candidate: &ExchangeFaultCandidate) -> String {
+    let execution = candidate
+        .target
+        .stream()
+        .source()
+        .task()
+        .query_execution_id();
+    format!(
+        "execution_id={}:{}:{}",
+        execution.query_id().high(),
+        execution.query_id().low(),
+        execution.attempt_id().get()
+    )
+}
+
+fn await_backlog(
+    context: &mut ScenarioContext,
+    fault: &RootReplyFaultControl,
+    candidate: &ExchangeFaultCandidate,
+    case: Case,
+) -> Result<Backlog> {
+    let source = candidate.target.stream().source().task();
+    let execution = execution_marker(candidate);
+    let stage = source.stage_id().get();
+    let task = source.task_id().get();
+    loop {
+        context.remaining("wait for retained backlog while the exact probe remains paused")?;
+        capture_healthy(fault)?;
+        let held = fault.exchange_observation();
+        if !held.released && held.active_target_streams > 0 && original_still_held(&held) {
+            for backend in 0..context.handle().be_count() {
+                if context.handle().backend_process_id(backend)? != source.backend_process_id() {
+                    continue;
+                }
+                let log = context.handle().be_log_contents(backend)?;
+                for line in log.lines().filter(|line| {
+                    line.contains(EXCHANGE_CTE_RETAINED)
+                        && line.split_whitespace().any(|field| field == execution)
+                        && line.contains("event=append ")
+                }) {
+                    if scalar::<u32>(line, "source_stage")? == stage
+                        && scalar::<u32>(line, "source_task")? == task
+                        && scalar::<usize>(line, "queued_batches")? >= case.pause_at_batches()
+                    {
+                        let Some(flow) = flow_snapshots(context)? else {
+                            continue;
+                        };
+                        if flow[backend].calls == 0 {
+                            continue;
+                        }
+                        assert_held(fault)?;
+                        return Ok(Backlog {
+                            backend,
+                            source_stage: stage,
+                            source_task: task,
+                            lane: scalar(line, "lane")?,
+                            line: line.into(),
+                            held,
+                            flow,
+                        });
+                    }
+                }
+            }
+        }
+        thread::park_timeout(POLL);
+    }
+}
+
+#[derive(Debug, Default, Serialize)]
+struct EndReceipts {
+    sender_count: Option<usize>,
+    source_dop: BTreeMap<String, usize>,
+    destination_dop: BTreeMap<String, usize>,
+    receipts: BTreeMap<String, BTreeMap<usize, String>>,
+}
+impl EndReceipts {
+    fn is_complete(&self) -> bool {
+        self.source_dop.len() >= 2
+            && self.sender_count == Some(self.source_dop.len())
+            && self.source_dop.values().any(|dop| *dop > 1)
+            && self.destination_dop.len() >= 2
+            && self.destination_dop.iter().all(|(task, dop)| {
+                *dop > 0
+                    && self
+                        .receipts
+                        .get(task)
+                        .is_some_and(|drivers| drivers.keys().copied().eq(0..*dop))
+            })
+    }
+}
+
+fn branch_end_receipts(
+    context: &mut ScenarioContext,
+    candidate: &ExchangeFaultCandidate,
+    receiver: &ExplainedReceiver,
+) -> Result<EndReceipts> {
+    let stream = candidate.target.stream();
+    let source_stage = stream.source().task().stage_id().get();
+    let destination_stage = stream.destination().stage_id().get();
+    let marker = execution_marker(candidate);
+    let mut receipts = EndReceipts::default();
+    for backend in 0..context.handle().be_count() {
+        let log = context.handle().be_log_contents(backend)?;
+        for line in log.lines().filter(|line| {
+            line.contains(TASK_PREPARED_DOP) && line.split_whitespace().any(|field| field == marker)
+        }) {
+            let stage: u32 = scalar(line, "stage")?;
+            let tasks = if stage == source_stage {
+                &mut receipts.source_dop
+            } else if stage == destination_stage {
+                &mut receipts.destination_dop
+            } else {
+                continue;
+            };
+            let raw: String = scalar(line, "task_key")?;
+            let (hi, lo) = raw.split_once(':').context("invalid prepared task key")?;
+            let key = novarocks_types::UniqueId::new(
+                u64::from_str_radix(hi, 16)? as i64,
+                u64::from_str_radix(lo, 16)? as i64,
+            );
+            tasks.insert(key.to_string(), scalar(line, "dop")?);
+        }
+        for line in log.lines().filter(|line| {
+            line.contains(EXCHANGE_SNAPSHOT) && line.contains("event=source_finished ")
+        }) {
+            let task: String = scalar(line, "task_key")?;
+            if !receipts.destination_dop.contains_key(&task)
+                || scalar::<i32>(line, "node_id")? != receiver.node
+            {
+                continue;
+            }
+            let count: usize = scalar(line, "expected_senders")?;
+            let finished: usize = number_after(line, "finished_senders: ")?;
+            let queued: usize = number_after(line, "queued_chunks: ")?;
+            ensure!(
+                count > 0 && finished == count && queued == 0 && line.contains("canceled: false"),
+                "the receiver did not exhaust its original sender roster and queue: {line}"
+            );
+            ensure!(
+                receipts.sender_count.is_none_or(|old| old == count),
+                "exhausted receivers disagree on the original sender roster"
+            );
+            receipts.sender_count = Some(count);
+            let driver: usize = scalar(line, "driver_id")?;
+            receipts
+                .receipts
+                .entry(task)
+                .or_default()
+                .insert(driver, line.into());
+        }
+    }
+    Ok(receipts)
+}
+
+fn await_build_ends(
+    context: &mut ScenarioContext,
+    fault: &RootReplyFaultControl,
+    candidate: &ExchangeFaultCandidate,
+    build: &ExplainedReceiver,
+) -> Result<EndReceipts> {
+    loop {
+        context.remaining("observe every exact build End while the probe is held")?;
+        assert_held(fault)?;
+        let receipts = branch_end_receipts(context, candidate, build)?;
+        if receipts.is_complete() {
+            assert_held(fault)?;
+            return Ok(receipts);
+        }
+        thread::park_timeout(POLL);
+    }
+}
+
+fn verify_stopped_cleanup(
+    context: &mut ScenarioContext,
+    candidate: &ExchangeFaultCandidate,
+    backlog: &Backlog,
+    artifact: &str,
+) -> Result<()> {
+    let execution = execution_marker(candidate);
+    let log = context.handle().be_log_contents(backlog.backend)?;
+    let mut cleanup = Vec::new();
+    let mut stopped_rows = None;
+    let mut saw_pending = false;
+    let mut final_rows = None;
+    for line in log.lines().filter(|line| {
+        line.contains(EXCHANGE_CTE_RETAINED)
+            && line.split_whitespace().any(|field| field == execution)
+    }) {
+        if scalar::<u32>(line, "source_stage")? != backlog.source_stage
+            || scalar::<u32>(line, "source_task")? != backlog.source_task
+            || scalar::<i32>(line, "lane")? != backlog.lane
+        {
+            continue;
+        }
+        match scalar::<String>(line, "event")?.as_str() {
+            "stopped" => stopped_rows = Some(scalar::<u128>(line, "published_rows")?),
+            "cleanup" => {
+                let queued: usize = scalar(line, "queued_batches")?;
+                let removed: usize = scalar(line, "removed_batches")?;
+                if queued == 0
+                    && scalar::<usize>(line, "directory_capacity")? == 0
+                    && scalar::<usize>(line, "cursor_capacity")? == 0
+                {
+                    final_rows = Some(scalar::<u128>(line, "published_rows")?);
+                }
+                saw_pending |= queued > 0 && removed > 0;
+            }
+            _ => continue,
+        }
+        cleanup.push(line);
+    }
+    retain(context, artifact, &cleanup)?;
+    // These states refer to the same lane. Different drivers can append log
+    // lines in either order, so chronology is not inferred from file order.
+    ensure!(
+        stopped_rows.is_some() && saw_pending && final_rows.is_some(),
+        "the paused producer lane did not observe stop, bounded cleanup and its actual empty state"
+    );
+    ensure!(
+        stopped_rows == final_rows,
+        "the paused producer published new rows between stop and actual cleanup"
+    );
+    Ok(())
+}
+
+fn coupled_control(context: &mut ScenarioContext, case: Case) -> Result<()> {
+    let rows = case.rows();
+    let sql = format!(
+        "WITH shared AS (SELECT k FROM {RETAINED_TABLE}) \
+         SELECT k FROM shared UNION ALL SELECT k + {rows} FROM shared"
+    );
+    let plan = explain_retained(context, &sql, None)?;
+    retain(context, "cte-coupled-control-plan.json", &plan)?;
+    ensure!(
+        plan.contract
+            .lines()
+            .filter(|line| {
+                line.contains("kind=cte-multicast delivery=coupled ")
+                    && line.contains(" destination={")
+            })
+            .count()
+            == 2
+            && !plan
+                .contract
+                .contains("kind=cte-multicast delivery=retained "),
+        "unblocked control did not stay on the original coupled CTE path"
+    );
+    let mut session =
+        SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+    for setting in cte_settings() {
+        session.execute(setting)?;
+    }
+    let mut actual = sql::integer_column(&session.execute(sql)?)?;
+    actual.sort_unstable();
+    ensure!(
+        actual.iter().copied().eq(1..=2 * rows),
+        "coupled control changed the complete independent row oracle"
+    );
+    retain(
+        context,
+        "cte-coupled-control-rows.json",
+        &json!({"rows":actual.len()}),
+    )
+}
+
+impl RetainedCase {
+    fn run_limit(
+        &self,
+        context: &mut ScenarioContext,
+        fault: &RootReplyFaultControl,
+        build: &ExplainedReceiver,
+        probe: &ExplainedReceiver,
+        jobs: &mut Vec<QueryJob>,
+    ) -> Result<()> {
+        let body = target_sql(self.case);
+        for (name, limit) in [("high", HIGH_WORK_LIMIT), ("low", LOW_WORK_LIMIT)] {
+            let plan = explain_retained(context, &body, Some(limit))?;
+            let (same_build, same_probe) = retained_join(&plan, self.case)?;
+            retain(
+                context,
+                &format!("cte-retained-{name}-limit-plan.json"),
+                &json!({"query_mem_limit":limit,"plan":plan,"build":same_build,"probe":same_probe}),
+            )?;
+            ensure!(
+                same_build.edge == build.edge
+                    && same_build.node == build.node
+                    && same_probe.edge == probe.edge
+                    && same_probe.node == probe.node,
+                "changing Work limit changed the frozen CTE input topology"
+            );
+        }
+
+        capture(
+            context,
+            fault,
+            ExchangeFaultAction::HoldDataBeforeForward,
+            Some(probe.node),
+        )?;
+        jobs.push(QueryJob::start(
+            context,
+            self.intent.take(0)?,
+            cte_settings(),
+        )?);
+        let high = bind_retained_candidate(context, fault, &jobs[0], probe)?;
+        let high_backlog = await_backlog(context, fault, &high, self.case)?;
+        retain(context, "cte-retained-high-limit-held.json", &high_backlog)?;
+        assert_held(fault)?;
+        fault.release_exchange();
+        let rows = jobs[0].finish_with_rows(context, Outcome::Rows, self.case.rows())?;
+        retain(
+            context,
+            "cte-retained-high-limit-complete-result.json",
+            &rows,
+        )?;
+        await_fault_exit(context, fault)?;
+
+        // Success without an external gate does not, by itself, establish a
+        // no-backlog control. Observe all retained lanes of this exact SQL.
+        jobs.push(QueryJob::start(
+            context,
+            self.intent.take(1)?,
+            cte_settings(),
+        )?);
+        let rows = jobs[1].finish_with_rows(context, Outcome::Rows, self.case.rows())?;
+        retain(context, "cte-retained-low-limit-unheld-result.json", &rows)?;
+        let unheld = unheld_commitment(context, &jobs[1])?;
+        let flow = await_flow_idle(context)?;
+        let stream_window = flow
+            .iter()
+            .map(|snapshot| snapshot.stream_window)
+            .max()
+            .context("no native receive window in the unheld control")?;
+        retain(
+            context,
+            "cte-retained-low-limit-unheld-lanes.json",
+            &json!({
+                "max_retained_batches": unheld.max_queued,
+                "receiver_stream_window": stream_window,
+                "transient_local_batch_ceiling": UNHELD_LOCAL_BATCH_CEILING,
+                "maximum_reserved_bytes": LOW_WORK_LIMIT / 16,
+                "retired_work": unheld.work,
+            }),
+        )?;
+        ensure!(
+            unheld.max_queued <= UNHELD_LOCAL_BATCH_CEILING,
+            "unheld low-limit control itself had a retained backlog of {} batches",
+            unheld.max_queued
+        );
+        ensure!(
+            unheld.work.len() == context.handle().be_count()
+                && unheld.work.iter().all(|sample| {
+                    sample.limit == LOW_WORK_LIMIT
+                        && sample.peak <= LOW_WORK_LIMIT - LOW_WORK_LIMIT / 16
+                }),
+            "unheld control did not leave the original Work publication margin"
+        );
+
+        capture(
+            context,
+            fault,
+            ExchangeFaultAction::HoldDataBeforeForward,
+            Some(probe.node),
+        )?;
+        jobs.push(QueryJob::start(
+            context,
+            self.intent.take(2)?,
+            cte_settings(),
+        )?);
+        let low = bind_retained_candidate(context, fault, &jobs[2], probe)?;
+        let low_backlog = await_backlog(context, fault, &low, self.case)?;
+        retain(
+            context,
+            "cte-retained-low-limit-held-backlog.json",
+            &low_backlog,
+        )?;
+        let backend = low.target.stream().source().task().backend_process_id();
+        let failed = jobs[2].finish_with_rows(
+            context,
+            Outcome::WorkLimit(LOW_WORK_LIMIT, backend),
+            self.case.rows(),
+        )?;
+        retain(
+            context,
+            "cte-retained-low-limit-original-trino-error.json",
+            &failed,
+        )?;
+        let original = await_fault_exit(context, fault)?;
+        ensure!(
+            !original.released
+                && original.attempts.iter().any(|attempt| {
+                    attempt.candidate.target == low.target
+                        && attempt.request_forwarded_at_millis.is_none()
+                        && attempt.peer_cancelled
+                        && attempt.stream_future_exited_at_millis.is_some()
+                }),
+            "low Work rejection did not exit its original held native stream"
+        );
+        retain(
+            context,
+            "cte-retained-low-limit-original-rpc-exit.json",
+            &original,
+        )?;
+        verify_stopped_cleanup(
+            context,
+            &low,
+            &low_backlog,
+            "cte-retained-low-limit-lane-cleanup.json",
+        )?;
+        let retirement = verify_work_retired(
+            context,
+            &low,
+            low_backlog.backend,
+            "cte-retained-low-limit-work-retired.json",
+        )?;
+        verify_ingress_publication_refusal(context, &low, &failed["work_limit"], &retirement)?;
+        short_query(context)?;
+        Ok(())
+    }
+}
+
+struct UnheldCommitment {
+    max_queued: u64,
+    work: Vec<WorkRetirement>,
+}
+
+/// The scoped Native statement binding remains available after the query exits.
+fn unheld_commitment(context: &mut ScenarioContext, job: &QueryJob) -> Result<UnheldCommitment> {
+    let mut max_queued = None;
+    let mut work = Vec::new();
+    for index in 0..context.handle().be_count() {
+        let Some(binding) = context.handle().selected_native_observation_binding(
+            index,
+            ObservationAction::ExchangeSnapshot.as_str(),
+            &job.selected.token,
+            Some(1),
+        )?
+        else {
+            continue;
+        };
+        let execution = format!(
+            "execution_id={}:{}:{}",
+            binding.query_id_hi, binding.query_id_lo, binding.attempt_id,
+        );
+        let log = context.handle().be_log_contents(index)?;
+        for line in log.lines().filter(|line| {
+            line.contains(EXCHANGE_CTE_RETAINED)
+                && line.split_whitespace().any(|field| field == execution)
+                && line.contains("event=append ")
+        }) {
+            let queued: u64 = scalar(line, "queued_batches")?;
+            max_queued = Some(max_queued.map_or(queued, |previous: u64| previous.max(queued)));
+        }
+        work.push(read_work_retirement(context, binding.execution()?, index)?);
+    }
+    let max_queued = max_queued
+        .context("no retained composition observation from the unheld low-limit control")?;
+    Ok(UnheldCommitment { max_queued, work })
+}
+
+fn verify_ingress_publication_refusal(
+    context: &mut ScenarioContext,
+    candidate: &ExchangeFaultCandidate,
+    terminal: &Value,
+    retirement: &WorkRetirement,
+) -> Result<()> {
+    let execution = execution_marker(candidate);
+    let log = context.handle().be_log_contents(retirement.backend)?;
+    let stage = terminal["stage"].as_u64().context("Work failure stage")?;
+    let task = terminal["task"].as_u64().context("Work failure Task")?;
+    let limit = terminal["limit_bytes"].as_u64().context("Work limit")?;
+    let committed = terminal["committed_bytes"]
+        .as_u64()
+        .context("Work commitment")?;
+    for line in log.lines().filter(|line| {
+        line.contains(EXCHANGE_SNAPSHOT)
+            && line.contains("event=unit_work_publish_refused ")
+            && line.split_whitespace().any(|field| field == execution)
+    }) {
+        if scalar::<u64>(line, "destination_stage")? == stage
+            && scalar::<u64>(line, "destination_task")? == task
+            && scalar::<u64>(line, "work_account")? == retirement.account
+            && scalar::<u64>(line, "work_limit")? == limit
+            && scalar::<u64>(line, "work_committed")? == committed
+        {
+            return retain(
+                context,
+                "cte-retained-low-limit-publication-boundary.json",
+                &line,
+            );
+        }
+    }
+    bail!("no original ingress Work publication matched the Task failure and retired account")
+}
+
+#[derive(Serialize)]
+struct WorkRetirement {
+    backend: usize,
+    account: u64,
+    committed: u64,
+    peak: u64,
+    limit: u64,
+    line: String,
+}
+
+fn verify_work_retired(
+    context: &mut ScenarioContext,
+    candidate: &ExchangeFaultCandidate,
+    backend: usize,
+    artifact: &str,
+) -> Result<WorkRetirement> {
+    let execution = candidate
+        .target
+        .stream()
+        .source()
+        .task()
+        .query_execution_id();
+    let retirement = read_work_retirement(context, execution, backend)?;
+    retain(context, artifact, &retirement)?;
+    Ok(retirement)
+}
+
+fn read_work_retirement(
+    context: &mut ScenarioContext,
+    execution: novarocks_types::QueryExecutionId,
+    backend: usize,
+) -> Result<WorkRetirement> {
+    let query = format!("query={}", execution.query_id());
+    let attempt = format!("attempt={}", execution.attempt_id().get());
+    let process = format!("backend={}", context.handle().backend_process_id(backend)?);
+    let path = work_log_dir(context.scenario_root(), backend).join("novarocks.INFO");
+    loop {
+        context.remaining("observe original Work retirement on the paused producer's BE")?;
+        let log = std::fs::read_to_string(&path)
+            .with_context(|| format!("read the original BE retirement log {}", path.display()))?;
+        for line in log
+            .lines()
+            .filter(|line| line.contains(QUERY_WORK_RETIREMENT))
+        {
+            let fields = line.split_whitespace();
+            let actual = [&query, &attempt, &process]
+                .iter()
+                .all(|field| fields.clone().any(|actual| actual == field.as_str()));
+            if actual {
+                let committed: u64 = scalar(line, "committed_bytes")?;
+                let peak: u64 = scalar(line, "peak_committed_bytes")?;
+                let limit: u64 = scalar(line, "limit_bytes")?;
+                ensure!(
+                    limit > 0 && committed <= peak,
+                    "original Work retirement has inconsistent commitment: {line}"
+                );
+                return Ok(WorkRetirement {
+                    backend,
+                    account: scalar(line, "account")?,
+                    committed,
+                    peak,
+                    limit,
+                    line: line.into(),
+                });
+            }
+        }
+        thread::park_timeout(POLL);
+    }
+}
+
+fn work_log_dir(root: &Path, backend: usize) -> std::path::PathBuf {
+    root.join(format!("cte-retained-be-{backend}-server-log"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_end_witness_requires_every_original_sender_and_receiver_driver() {
+        let mut receipts = EndReceipts {
+            sender_count: Some(3),
+            source_dop: [("s1".into(), 1), ("s2".into(), 2)].into(),
+            destination_dop: [("r1".into(), 1), ("r2".into(), 2)].into(),
+            receipts: [
+                ("r1".into(), [(0, "end".into())].into()),
+                ("r2".into(), [(0, "end".into())].into()),
+            ]
+            .into(),
+        };
+        assert!(!receipts.is_complete());
+        receipts.source_dop.insert("s3".into(), 1);
+        assert!(!receipts.is_complete());
+        receipts
+            .receipts
+            .get_mut("r2")
+            .unwrap()
+            .insert(1, "end".into());
+        assert!(receipts.is_complete());
+    }
+}

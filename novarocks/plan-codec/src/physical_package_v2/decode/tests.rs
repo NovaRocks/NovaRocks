@@ -722,7 +722,7 @@ fn change_stream_receiver_preserves_each_interrupted_control_prefix() {
 #[test]
 fn prior_plan_contract_revision_is_refused_before_constant_frames() {
     let package = cv_package();
-    for prior_revision in [47, 48, 49, 50, p::PLAN_CONTRACT_REVISION - 1] {
+    for prior_revision in [47, 48, 49, 50, 51, p::PLAN_CONTRACT_REVISION - 1] {
         let bytes = mutated(&package, |dto| {
             dto.required.as_mut().unwrap().plan_contract_revision = prior_revision;
             dto.constants[0].arrow_ipc = vec![0xff];

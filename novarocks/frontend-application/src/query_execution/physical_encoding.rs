@@ -1680,7 +1680,10 @@ mod tests {
         assert_eq!(actual.as_slice(), branch_ids.as_ref());
         for id in branch_ids {
             let edge = &plan.edges()[id];
-            assert_eq!(edge.kind, EdgeKind::CteMulticast);
+            assert_eq!(
+                edge.kind,
+                EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled)
+            );
             let native_id = ExchangeEdgeId::from_physical_ordinal(id.get()).unwrap();
             let scheduled = encoded
                 .plan_facts

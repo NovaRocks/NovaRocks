@@ -967,6 +967,7 @@ fn planner_column_statistic(stat: &ColumnStatistic) -> PlannerColumnStatistic {
         max_value: stat.max_value,
         nulls_fraction: stat.nulls_fraction,
         average_row_size: stat.average_row_size,
+        reported_width_source: stat.reported_width_source,
         ndv: match &stat.ndv {
             DistinctValueCount::Known { value, .. } => Some(*value),
             DistinctValueCount::Unknown { .. } => None,

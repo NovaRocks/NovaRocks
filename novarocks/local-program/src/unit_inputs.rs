@@ -284,6 +284,16 @@ pub(crate) fn validate<E>(
         );
         for branch in sink.branches() {
             (validation.observe)()?;
+            let input = match (sink, branch.multicast().map(|branch| branch.input())) {
+                (
+                    StaticSinkProgram::MultiCastDataStream {
+                        retained: Some(retained),
+                        ..
+                    },
+                    Some(crate::StaticMulticastInput::Retained { .. }),
+                ) => Input::Layout(retained.layout()),
+                _ => input,
+            };
             if let StaticStreamRouting::ConditionalKeyV1 { applies } = branch.contract().routing {
                 validation.root(applies, input)?;
             }
