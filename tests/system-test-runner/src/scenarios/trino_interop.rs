@@ -12,11 +12,12 @@ use crate::scenario::{
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::fixture_run::{RunBudget, RunStorageScope};
 use novarocks_cluster_harness::preconfigured_catalog::{
-    PreparedRoleCatalogDirectory, RoleCatalogFixture,
+    PreparedRoleCatalogDirectory, PublishedRoleCatalogs, RoleCatalogFixture,
 };
 use novarocks_cluster_harness::reference_inputs::{ReferenceInput, ResolvedReference};
 use novarocks_cluster_harness::resource_registration::{Registration, register};
 use novarocks_test_support::ManagedCommand;
+use novarocks_types::ClusterRole;
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -83,99 +84,44 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 
 fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaunchConfig> {
     let mut launch = ScenarioLaunchConfig::default();
-    let mut storage_kind = None;
+    let published = PublishedRoleCatalogs::from_environment(publication)?;
     let mut s3_properties = std::collections::BTreeMap::new();
     let mut extension = std::collections::BTreeMap::new();
     let mut scopes = std::collections::BTreeMap::new();
-    for (config_env, file, purpose, environment) in [
-        (
-            "NOVAROCKS_FE_CONFIG",
-            "fe.toml",
-            "metadata",
-            &mut launch.child_environment.fe,
-        ),
-        (
-            "NOVAROCKS_BE_CONFIG",
-            "be.toml",
-            "data",
-            &mut launch.child_environment.be,
-        ),
-    ] {
-        let config = PathBuf::from(
-            std::env::var_os(config_env)
-                .with_context(|| format!("missing published {config_env} fixture config"))?,
-        )
-        .canonicalize()?;
-        ensure!(
-            config == publication.with_file_name(file),
-            "{config_env} does not belong to the original fixture publication"
-        );
-        let source = fs::read_to_string(config)?;
-        let parsed = source
-            .parse::<toml::Table>()
-            .map_err(|_| anyhow::anyhow!("invalid published {config_env} fixture config"))?;
-        let credentials = parsed
-            .get("connector")
-            .and_then(|value| value.get("credentials"))
-            .and_then(toml::Value::as_array)
-            .with_context(|| format!("published {config_env} is missing fixture credentials"))?;
-        let [credential] = credentials.as_slice() else {
-            anyhow::bail!("published {config_env} must declare one fixture credential");
-        };
-        let field = |key: &str| {
-            credential
-                .get(key)
-                .and_then(toml::Value::as_str)
-                .with_context(|| format!("published {config_env} credential is missing {key}"))
-        };
-        ensure!(
-            field("purpose")? == format!("object-store-{purpose}"),
-            "published {config_env} fixture credential has the wrong role"
-        );
-        let kind = field("kind")?;
-        ensure!(
-            storage_kind.as_deref().is_none_or(|first| first == kind),
-            "published interop roles disagree on fixture storage kind"
-        );
-        storage_kind = Some(kind.to_owned());
-        match kind {
-            "s3" => {
-                for (property, variable) in ["s3.aws-access-key", "s3.aws-secret-key"]
-                    .into_iter()
-                    .zip(S3_CREDENTIAL_ENV)
-                {
-                    let value = std::env::var(variable)
-                        .with_context(|| format!("missing published fixture {variable}"))?;
-                    ensure!(!value.is_empty(), "empty published fixture {variable}");
-                    environment.insert(variable.to_owned(), value);
-                    s3_properties.insert(property.to_owned(), format!("${{ENV:{variable}}}"));
-                }
-            }
-            "aliyun-ecs-ram-role" => {
-                let role = field("role_name")?;
-                environment.insert("NOVA_OSS_ROLE_NAME".into(), role.into());
-                extension.insert("s3.credential-source".into(), kind.into());
-                extension.insert("s3.role-name".into(), "${ENV:NOVA_OSS_ROLE_NAME}".into());
-                let filename = format!("ecs-{purpose}.json");
-                extension.insert(
-                    format!("s3.{purpose}.scope-prefixes-file"),
-                    filename.clone(),
-                );
-                let prefixes = credential
-                    .get("scope_prefixes")
-                    .and_then(toml::Value::as_array)
-                    .context("published interop ECS fixture scope is missing")?
-                    .iter()
-                    .map(|value| {
-                        value
-                            .as_str()
-                            .map(str::to_owned)
-                            .context("invalid interop ECS fixture prefix")
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                scopes.insert(filename, prefixes);
-            }
-            _ => anyhow::bail!("published {config_env} has an unsupported fixture credential kind"),
+    if published.is_node_local() {
+        extension.insert("s3.credential-source".into(), "aliyun-ecs-ram-role".into());
+        extension.insert("s3.role-name".into(), "${ENV:NOVA_OSS_ROLE_NAME}".into());
+        for (role, purpose, environment) in [
+            (
+                ClusterRole::Fe,
+                "metadata",
+                &mut launch.child_environment.fe,
+            ),
+            (ClusterRole::Be, "data", &mut launch.child_environment.be),
+        ] {
+            let (role_name, prefixes) = published.node_local_scope(role)?;
+            environment.insert("NOVA_OSS_ROLE_NAME".into(), role_name.into());
+            let filename = format!("ecs-{purpose}.json");
+            extension.insert(
+                format!("s3.{purpose}.scope-prefixes-file"),
+                filename.clone(),
+            );
+            scopes.insert(filename, prefixes);
+        }
+    } else {
+        for (property, variable) in ["s3.aws-access-key", "s3.aws-secret-key"]
+            .into_iter()
+            .zip(S3_CREDENTIAL_ENV)
+        {
+            let value = std::env::var(variable)
+                .with_context(|| format!("missing published fixture {variable}"))?;
+            ensure!(!value.is_empty(), "empty published fixture {variable}");
+            launch
+                .child_environment
+                .fe
+                .insert(variable.into(), value.clone());
+            launch.child_environment.be.insert(variable.into(), value);
+            s3_properties.insert(property.into(), format!("${{ENV:{variable}}}"));
         }
     }
     let sql_config = fs::read_to_string(publication.with_file_name("sql-test.toml"))?

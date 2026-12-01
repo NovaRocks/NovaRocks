@@ -23,9 +23,112 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use novarocks_spi::connector::ConnectorInstanceId;
+use novarocks_types::ClusterRole;
 use toml::Value;
 
 use crate::effective_launch_config::sha256_bytes;
+
+/// Exact role-local inputs owned by one generated READY fixture publication.
+pub struct PublishedRoleCatalogs {
+    frontend: PathBuf,
+    backend: PathBuf,
+    ecs_role_name: Option<String>,
+}
+
+impl PublishedRoleCatalogs {
+    pub fn from_environment(env_file: &Path) -> Result<Self> {
+        let frontend = std::env::var_os("NOVAROCKS_FE_CONFIG")
+            .context("missing published NOVAROCKS_FE_CONFIG fixture config")?;
+        let backend = std::env::var_os("NOVAROCKS_BE_CONFIG")
+            .context("missing published NOVAROCKS_BE_CONFIG fixture config")?;
+        Self::read(env_file, Path::new(&frontend), Path::new(&backend))
+    }
+
+    fn read(env_file: &Path, frontend: &Path, backend: &Path) -> Result<Self> {
+        let env_file = env_file.canonicalize()?;
+        let root = env_file.parent().context("fixture publication directory")?;
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("manifest.json"))?)?;
+        anyhow::ensure!(
+            manifest["ready"] == true,
+            "role catalogs require a READY publication"
+        );
+        anyhow::ensure!(
+            manifest["runtime"]["publication_dir"]
+                .as_str()
+                .map(Path::new)
+                == Some(root),
+            "fixture manifest identifies a different publication"
+        );
+        let role_config = |role: &str, supplied: &Path| -> Result<PathBuf> {
+            let expected = root.join("roles").join(role).join(format!("{role}.toml"));
+            let declared = manifest["novarocks"][format!("{role}_config")]
+                .as_str()
+                .context("fixture publication omitted a role configuration")?;
+            anyhow::ensure!(
+                Path::new(declared) == expected
+                    && supplied.canonicalize()? == expected
+                    && expected.canonicalize()? == expected,
+                "{role} config does not belong to the original fixture publication"
+            );
+            Ok(expected)
+        };
+        let ecs_role_name = if let Some(object_store) = manifest.get("object_store") {
+            anyhow::ensure!(
+                manifest.get("minio").is_none(),
+                "fixture publication has multiple object-store authorities"
+            );
+            Some(
+                object_store["config"]["role_name"]
+                    .as_str()
+                    .filter(|name| !name.is_empty())
+                    .context("published ECS fixture omitted its role name")?
+                    .to_owned(),
+            )
+        } else {
+            anyhow::ensure!(
+                manifest["minio"].is_object(),
+                "fixture publication omitted its object-store authority"
+            );
+            None
+        };
+        Ok(Self {
+            frontend: role_config("fe", frontend)?,
+            backend: role_config("be", backend)?,
+            ecs_role_name,
+        })
+    }
+
+    pub fn is_node_local(&self) -> bool {
+        self.ecs_role_name.is_some()
+    }
+
+    pub fn node_local_scope(&self, role: ClusterRole) -> Result<(&str, Vec<String>)> {
+        let role_name = self
+            .ecs_role_name
+            .as_deref()
+            .context("publication does not own ECS credentials")?;
+        let role_config = match role {
+            ClusterRole::Fe => &self.frontend,
+            ClusterRole::Be => &self.backend,
+        };
+        // Both files have the same generated basename, under distinct role roots.
+        let scope = role_config
+            .parent()
+            .context("published role configuration directory")?
+            .join("novarocks/catalog-extensions/storage-scope.json");
+        anyhow::ensure!(
+            scope.canonicalize()? == scope,
+            "published ECS scope leaves its role configuration directory"
+        );
+        let prefixes: Vec<String> = serde_json::from_slice(&std::fs::read(scope)?)?;
+        anyhow::ensure!(
+            !prefixes.is_empty() && prefixes.iter().all(|prefix| !prefix.is_empty()),
+            "published ECS fixture scope is empty"
+        );
+        Ok((role_name, prefixes))
+    }
+}
 
 /// The exact declaration files authored for a role by its fixture owner.
 #[derive(Clone)]
@@ -211,5 +314,60 @@ fn push_property_text(destination: &mut String, text: &str) {
             0x22..=0x7e => destination.push(char::from(unit as u8)),
             _ => write!(destination, "\\u{unit:04x}").expect("writing into a String cannot fail"),
         }
+    }
+}
+
+#[cfg(test)]
+mod published_role_catalog_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn publication_binds_each_role_to_its_own_directory_and_scope() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let env_file = root.join("env.sh");
+        std::fs::write(&env_file, "").unwrap();
+        let frontend = root.join("roles/fe/fe.toml");
+        let backend = root.join("roles/be/be.toml");
+        for (role, config) in [("fe", &frontend), ("be", &backend)] {
+            let scopes = config
+                .parent()
+                .unwrap()
+                .join("novarocks/catalog-extensions");
+            std::fs::create_dir_all(&scopes).unwrap();
+            std::fs::write(config, "[catalog]\nmanagement = \"static\"\n").unwrap();
+            std::fs::write(
+                scopes.join("storage-scope.json"),
+                serde_json::to_vec(&[format!("s3://bucket/{role}")]).unwrap(),
+            )
+            .unwrap();
+        }
+        let manifest = root.join("manifest.json");
+        std::fs::write(
+            &manifest,
+            serde_json::to_vec(&json!({
+                "ready": true,
+                "runtime": {"publication_dir": root},
+                "novarocks": {"fe_config": frontend, "be_config": backend},
+                "object_store": {"config": {"role_name": "fixture-role"}},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let catalogs = PublishedRoleCatalogs::read(&env_file, &frontend, &backend).unwrap();
+        assert!(catalogs.is_node_local());
+        for (role, prefix) in [
+            (ClusterRole::Fe, "s3://bucket/fe"),
+            (ClusterRole::Be, "s3://bucket/be"),
+        ] {
+            let (name, prefixes) = catalogs.node_local_scope(role).unwrap();
+            assert_eq!(name, "fixture-role");
+            assert_eq!(prefixes, [prefix]);
+        }
+        assert!(PublishedRoleCatalogs::read(&env_file, &backend, &frontend).is_err());
+        let outside = root.join("fe.toml");
+        std::fs::write(&outside, "").unwrap();
+        assert!(PublishedRoleCatalogs::read(&env_file, &outside, &backend).is_err());
     }
 }
