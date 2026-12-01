@@ -51,6 +51,94 @@
       },
       "value": "ANNOUNCE"
     },
+    "fs.s3.enabled": {
+      "binding": {
+        "anchor": "private boolean s3Enabled;",
+        "path": "lib/trino-filesystem-manager/src/main/java/io/trino/filesystem/manager/FileSystemConfig.java",
+        "project": "trino"
+      },
+      "value": "false"
+    },
+    "hive.metastore.authentication.type": {
+      "binding": {
+        "anchor": "authenticationType = NONE",
+        "path": "plugin/trino-hive/src/main/java/io/trino/plugin/hive/metastore/thrift/ThriftMetastoreAuthenticationConfig.java",
+        "project": "trino"
+      },
+      "value": "NONE"
+    },
+    "iceberg.add-files-procedure.enabled": {
+      "binding": {
+        "anchor": "private boolean addFilesProcedureEnabled;",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergConfig.java",
+        "project": "trino"
+      },
+      "value": "false"
+    },
+    "iceberg.catalog.type": {
+      "binding": {
+        "anchor": "private CatalogType catalogType = HIVE_METASTORE",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergConfig.java",
+        "project": "trino"
+      },
+      "value": "HIVE_METASTORE"
+    },
+    "iceberg.expire-snapshots.min-retention": {
+      "binding": {
+        "anchor": "expireSnapshotsMinRetention = new Duration(7, DAYS)",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergConfig.java",
+        "project": "trino"
+      },
+      "value": "7d"
+    },
+    "iceberg.max-partitions-per-writer": {
+      "binding": {
+        "anchor": "maxPartitionsPerWriter = 100",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergConfig.java",
+        "project": "trino"
+      },
+      "value": "100"
+    },
+    "iceberg.remove-orphan-files.min-retention": {
+      "binding": {
+        "anchor": "removeOrphanFilesMinRetention = new Duration(7, DAYS)",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergConfig.java",
+        "project": "trino"
+      },
+      "value": "7d"
+    },
+    "iceberg.rest-catalog.security": {
+      "binding": {
+        "anchor": "private Security security = Security.NONE",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogConfig.java",
+        "project": "trino"
+      },
+      "value": "NONE"
+    },
+    "iceberg.rest-catalog.session": {
+      "binding": {
+        "anchor": "private SessionType sessionType = SessionType.NONE",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogConfig.java",
+        "project": "trino"
+      },
+      "value": "NONE"
+    },
+    "iceberg.rest-catalog.vended-credentials-enabled": {
+      "binding": {
+        "anchor": "private boolean vendedCredentialsEnabled;",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogConfig.java",
+        "project": "trino"
+      },
+      "value": "false"
+    },
+    "iceberg.target-max-file-size": {
+      "binding": {
+        "anchor": "targetMaxFileSize = DataSize.of(1, GIGABYTE)",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergConfig.java",
+        "project": "trino"
+      },
+      "value": "1GB"
+    },
     "memory.heap-headroom-per-node": {
       "binding": {
         "anchor": "heapHeadroom = HeapSizeParser.DEFAULT.parse(\"30%\")",
@@ -58,6 +146,22 @@
         "project": "trino"
       },
       "value": "30% of JVM max heap"
+    },
+    "parquet.max-read-block-row-count": {
+      "binding": {
+        "anchor": "DEFAULT_MAX_READ_BLOCK_ROW_COUNT = 8 * 1024",
+        "path": "lib/trino-parquet/src/main/java/io/trino/parquet/ParquetReaderOptions.java",
+        "project": "trino"
+      },
+      "value": "8192"
+    },
+    "parquet.max-read-block-size": {
+      "binding": {
+        "anchor": "DEFAULT_MAX_READ_BLOCK_SIZE = DataSize.of(16, MEGABYTE)",
+        "path": "lib/trino-parquet/src/main/java/io/trino/parquet/ParquetReaderOptions.java",
+        "project": "trino"
+      },
+      "value": "16MB"
     },
     "query.max-memory": {
       "binding": {
@@ -82,6 +186,14 @@
         "project": "trino"
       },
       "value": "2 × query.max-memory"
+    },
+    "s3.path-style-access": {
+      "binding": {
+        "anchor": "private boolean pathStyleAccess;",
+        "path": "lib/trino-filesystem-s3/src/main/java/io/trino/filesystem/s3/S3FileSystemConfig.java",
+        "project": "trino"
+      },
+      "value": "false"
     },
     "web-ui.enabled": {
       "binding": {
@@ -1245,7 +1357,7 @@
       },
       "binding_class": "io.trino.plugin.iceberg.catalog.rest.IcebergRestCatalogConfig",
       "domain": "catalog",
-      "scope": "catalog"
+      "scope": "catalog-rest"
     },
     {
       "binding": {
@@ -1273,11 +1385,107 @@
         }
       ],
       "scope": "server-password-authenticator"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(CachingHiveMetastoreConfig.class",
+        "path": "plugin/trino-hive/src/main/java/io/trino/plugin/hive/metastore/CachingHiveMetastoreModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.metastore.cache.CachingHiveMetastoreConfig",
+      "domain": "catalog",
+      "scope": "catalog-hms"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(ImpersonationCachingConfig.class",
+        "path": "plugin/trino-hive/src/main/java/io/trino/plugin/hive/metastore/CachingHiveMetastoreModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.metastore.cache.ImpersonationCachingConfig",
+      "domain": "catalog",
+      "scope": "catalog-hms"
+    },
+    {
+      "binding": {
+        "anchor": "buildConfigObject(StaticMetastoreConfig.class",
+        "path": "plugin/trino-hive/src/main/java/io/trino/plugin/hive/metastore/thrift/ThriftMetastoreModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.hive.metastore.thrift.StaticMetastoreConfig",
+      "domain": "catalog",
+      "scope": "catalog-hms"
+    },
+    {
+      "binding": {
+        "anchor": "buildConfigObject(ThriftMetastoreAuthenticationConfig.class",
+        "path": "plugin/trino-hive/src/main/java/io/trino/plugin/hive/metastore/thrift/ThriftMetastoreAuthenticationModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.hive.metastore.thrift.ThriftMetastoreAuthenticationConfig",
+      "domain": "catalog",
+      "scope": "catalog-hms"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(ThriftMetastoreConfig.class",
+        "path": "plugin/trino-hive/src/main/java/io/trino/plugin/hive/metastore/thrift/ThriftMetastoreModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.hive.metastore.thrift.ThriftMetastoreConfig",
+      "domain": "catalog",
+      "scope": "catalog-hms"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(IcebergHiveCatalogConfig.class",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/hms/IcebergHiveMetastoreCatalogModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.iceberg.catalog.hms.IcebergHiveCatalogConfig",
+      "domain": "catalog",
+      "scope": "catalog-hms"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(OAuth2SecurityConfig.class",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/OAuth2SecurityModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.iceberg.catalog.rest.OAuth2SecurityConfig",
+      "domain": "catalog",
+      "other_bindings": [
+        {
+          "anchor": "case OAUTH2 -> new OAuth2SecurityModule()",
+          "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogModule.java",
+          "project": "trino"
+        }
+      ],
+      "scope": "catalog-rest-oauth2"
     }
   ],
   "scopes": {
     "catalog": {
       "domain": "catalog"
+    },
+    "catalog-hms": {
+      "domain": "catalog",
+      "selectors": {
+        "iceberg.catalog.type": "hive_metastore"
+      }
+    },
+    "catalog-rest": {
+      "domain": "catalog",
+      "selectors": {
+        "iceberg.catalog.type": "rest"
+      }
+    },
+    "catalog-rest-oauth2": {
+      "domain": "catalog",
+      "selectors": {
+        "iceberg.catalog.type": "rest",
+        "iceberg.rest-catalog.security": "OAUTH2"
+      }
     },
     "catalog-s3": {
       "domain": "catalog",
