@@ -23,7 +23,7 @@ use super::TypeCodecError;
 use novarocks_proto_models::{physical_package_v2 as raw, physical_type_v2 as types};
 use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum WriterTypeRootRole {
     Data,
     RowLineageData,

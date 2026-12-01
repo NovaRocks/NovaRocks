@@ -835,26 +835,39 @@ fn finish<T>(
 pub(crate) enum ValueRootSources<'source> {
     Owned(&'source [(u32, FunctionValueType)]),
     Borrowed(&'source [(u32, &'source FunctionValueType)]),
+    DenseBorrowed(&'source [(u32, &'source FunctionValueType)]),
 }
 impl<'source> ValueRootSources<'source> {
     pub(super) fn len(self) -> usize {
         match self {
             Self::Owned(roots) => roots.len(),
-            Self::Borrowed(roots) => roots.len(),
+            Self::Borrowed(roots) | Self::DenseBorrowed(roots) => roots.len(),
+        }
+    }
+    fn at(self, index: usize) -> (u32, &'source FunctionValueType) {
+        match self {
+            Self::Owned(roots) => (roots[index].0, &roots[index].1),
+            Self::Borrowed(roots) | Self::DenseBorrowed(roots) => roots[index],
         }
     }
     pub(super) fn iter(self) -> impl ExactSizeIterator<Item = (u32, &'source FunctionValueType)> {
-        (0..self.len()).map(move |index| match self {
-            Self::Owned(roots) => (roots[index].0, &roots[index].1),
-            Self::Borrowed(roots) => roots[index],
-        })
+        (0..self.len()).map(move |index| self.at(index))
+    }
+    fn positions(self, id: u32) -> std::ops::Range<usize> {
+        if let Self::DenseBorrowed(roots) = self {
+            return match usize::try_from(id) {
+                Ok(position) if position < roots.len() => position..position + 1,
+                _ => 0..0,
+            };
+        }
+        0..self.len()
     }
     pub(super) fn payload_layout(self) -> Result<std::alloc::Layout, CompileControlError> {
         let layout = match self {
             Self::Owned(roots) => {
                 std::alloc::Layout::array::<(u32, FunctionValueType)>(roots.len())
             }
-            Self::Borrowed(roots) => {
+            Self::Borrowed(roots) | Self::DenseBorrowed(roots) => {
                 std::alloc::Layout::array::<(u32, &FunctionValueType)>(roots.len())
             }
         };
@@ -1072,6 +1085,33 @@ impl<'source> EncodedTypeTable<'source> {
         }
         Ok(None)
     }
+    // Whole-package collection assigns a distinct, dense ID to each original
+    // value root. Verify the actual borrowed source order once on the same
+    // scope before later consumers can use that position as an address.
+    pub(crate) fn with_package_value_positions_in(
+        mut self,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, TypeCodecError> {
+        if let ValueRootSources::Borrowed(roots) = self.values {
+            for (position, &(id, _)) in roots.iter().enumerate() {
+                let same = usize::try_from(id) == Ok(position);
+                work.step()?;
+                if !same {
+                    return Err(TypeCodecError::InvalidShape(
+                        "package value roots are not in their original dense order",
+                    ));
+                }
+            }
+            self.values = ValueRootSources::DenseBorrowed(roots);
+        }
+        Ok(self)
+    }
+    pub(crate) fn value_root_lookup_work(&self) -> usize {
+        match self.values {
+            ValueRootSources::DenseBorrowed(roots) => usize::from(!roots.is_empty()),
+            _ => self.values.len(),
+        }
+    }
     /// Counts for caller admission of repeated root lookups. No index, source
     /// copy or maximum-ID-indexed storage is created by this owner.
     pub(crate) fn source_counts(&self) -> (usize, usize) {
@@ -1117,8 +1157,7 @@ impl<'source> EncodedTypeTable<'source> {
     /// Bind an authored value root to the carrier occurrence assigned by the
     /// same emission. This is not a lookup of arbitrary nested carriers, and
     /// the carrier ID does not replace the complete source value type.
-    /// The caller admits repeated linear lookups using `source_counts` and
-    /// owns entry/ordinary/success tails on the original meter.
+    /// The caller admits lookups on the original meter and owns entry and tails.
     pub(crate) fn root_value_binding_observed(
         &self,
         id: u32,
@@ -1138,7 +1177,8 @@ impl<'source> EncodedTypeTable<'source> {
     where
         E: From<TypeCodecError>,
     {
-        for (position, (candidate, value)) in self.values.iter().enumerate() {
+        for position in self.values.positions(id) {
+            let (candidate, value) = self.values.at(position);
             let matches = candidate == id;
             if matches {
                 capture(value, work)?;

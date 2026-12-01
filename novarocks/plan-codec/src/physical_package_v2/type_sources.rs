@@ -32,7 +32,7 @@ use novarocks_physical_plan as p;
 use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum BindingOccurrence {
     Scalar {
         node: p::NodeId,
@@ -63,7 +63,7 @@ pub(crate) enum BindingOccurrence {
 }
 
 /// A static source key keeps unit definitions separate from relation sites.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum RequestAddress {
     Unit {
         node: p::NodeId,
@@ -72,13 +72,13 @@ pub(crate) enum RequestAddress {
     Relation(p::PhysicalCallSite),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum CutDirection {
     Inbound,
     Outbound,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum PackageTypeOwner {
     Value(p::ValueId),
     SystemRelation(p::NodeId),
@@ -118,7 +118,7 @@ pub(crate) enum PackageTypeOwner {
     Recipe(p::NodeId),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum PackageTypeChannel {
     Value,
     Result(usize),
@@ -158,7 +158,7 @@ pub(crate) enum PackageTypeChannel {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct PackageTypeOccurrence {
     pub fragment: p::FragmentId,
     pub owner: PackageTypeOwner,

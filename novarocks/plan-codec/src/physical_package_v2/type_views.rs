@@ -526,6 +526,7 @@ pub(crate) struct PackageTypeViews<'source> {
     control: &'source dyn PureCompileControl,
     collection_floor: TypeViewFacts,
     occurrences: Vec<TypeOccurrenceRow<'source>>,
+    occurrence_index: Vec<usize>,
     values: Vec<(u32, &'source p::ValueType)>,
     fields: Vec<BorrowedFieldTypeRoot<'source>>,
     source_fields: Vec<(u32, &'source Arc<Field>)>,
@@ -585,7 +586,7 @@ impl<'source> PackageTypeViews<'source> {
     /// Find a full root by the exact stored occurrence and original FVT
     /// address. Equal types and repeated pointers cannot choose another ID.
     /// Lookup comparisons acquire their whole numerical contribution before
-    /// the first completed observation, without an index or dense-ID scratch.
+    /// the first completed observation.
     pub(crate) fn value_root_for_in(
         &self,
         occurrence: PackageTypeOccurrence,
@@ -649,25 +650,68 @@ impl<'source> PackageTypeViews<'source> {
         validate: impl Fn(&TypeOccurrenceRow<'source>) -> Result<u32, TypeViewError>,
     ) -> Result<u32, TypeViewError> {
         self.check_package_in(self.package, budget, work)?;
-        budget.before_steps(mul(self.occurrences.len(), 2)?)?;
+        budget.before_steps(occurrence_lookup_work(self.occurrence_index.len())?)?;
+        // Find the first equal coordinate. The original row position breaks
+        // ties in the index, so source validation still sees the first two
+        // original occurrences in the same order as the source visit.
+        let (mut low, mut high) = (0, self.occurrence_index.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let row = &self.occurrences[self.occurrence_index[middle]];
+            work.step()?;
+            if row.occurrence < occurrence {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
         let mut found = None;
-        for row in &self.occurrences {
+        for &position in self.occurrence_index[low..].iter().take(2) {
+            let row = &self.occurrences[position];
             let matches = row.occurrence == occurrence;
             work.step()?;
-            if matches {
-                let id = validate(row)?;
-                if found.replace(id).is_some() {
-                    return Err(TypeViewError::InvalidSource(
-                        "type occurrence root is ambiguous",
-                    ));
-                }
-                work.step()?;
+            if !matches {
+                break;
             }
+            let id = validate(row)?;
+            if found.replace(id).is_some() {
+                return Err(TypeViewError::InvalidSource(
+                    "type occurrence root is ambiguous",
+                ));
+            }
+            work.step()?;
         }
         found.ok_or(TypeViewError::InvalidSource(
             "type occurrence root is absent",
         ))
     }
+
+    fn index_occurrences_in<'control>(
+        &mut self,
+        budget: &mut TypeViewBudget<'source, 'control, '_>,
+        work: &mut CompileCheckpoints<'control>,
+    ) -> Result<(), TypeViewError> {
+        let len = self.occurrences.len();
+        let [request] = SourceInputPrefix::new_with_work_in(
+            [capture_source_input_reserve(&self.occurrence_index, len)?],
+            occurrence_index_work(len)?,
+            budget,
+            work,
+        )?
+        .finish_in(budget, work)?;
+        budget.reserve_input_in(&mut self.occurrence_index, request, work)?;
+        for position in 0..len {
+            self.occurrence_index.push(position);
+            work.step()?;
+        }
+        crate::value_type_table::resources::sort_by_id_work_observed(
+            &mut self.occurrence_index,
+            |&position| (self.occurrences[position].occurrence, position),
+            &mut || work.step(),
+        )?;
+        Ok(())
+    }
+
     /// A separate owned input Vec borrows stable ID slices from these views.
     /// It is a local compose input, never stored back in its borrowed owner.
     pub(crate) fn writer_sources_in<'views>(
@@ -729,6 +773,17 @@ impl<'source> PackageTypeViews<'source> {
         }
         Ok(sources)
     }
+}
+
+fn occurrence_lookup_work(len: usize) -> Result<usize, TypeViewError> {
+    // Binary search plus at most two candidate checks and validations.
+    add(len.bit_width() as usize, 4)
+}
+
+fn occurrence_index_work(len: usize) -> Result<usize, TypeViewError> {
+    // One fill step per row. The existing heapsort does at most two sifts
+    // and one outer swap per row, with at most three steps per sift level.
+    mul(len, add(2, mul(6, len.bit_width() as usize)?)?)
 }
 
 struct Capture<'source, 'budget, 'control, 'parent> {
@@ -963,6 +1018,7 @@ pub(crate) fn collect_package_type_views_in<'source>(
         control: work.control(),
         collection_floor: TypeViewFacts::default(),
         occurrences: Vec::new(),
+        occurrence_index: Vec::new(),
         values: Vec::new(),
         fields: Vec::new(),
         source_fields: Vec::new(),
@@ -977,6 +1033,7 @@ pub(crate) fn collect_package_type_views_in<'source>(
         next_field_id: 0,
     };
     visit_package_type_sources_admitted_in(package, &mut capture, work)?;
+    capture.views.index_occurrences_in(capture.budget, work)?;
     capture.views.collection_floor = capture.budget.facts();
     Ok(capture.views)
 }
@@ -1192,6 +1249,50 @@ mod tests {
         work.finish().unwrap();
     }
     #[test]
+    fn occurrence_lookup_checks_duplicate_sources_in_original_order() {
+        let package = package();
+        let control = Control::default();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode).unwrap();
+        let mut admit = |_: &TypeViewFacts| Ok(());
+        let mut budget =
+            TypeViewBudget::new_in(&package, SOURCE, limits(), &mut admit, &work).unwrap();
+        let mut views = collect_package_type_views_in(&mut budget, &mut work).unwrap();
+        let first = views.occurrences()[0];
+        let PackageTypeSource::Value(original) = first.source else {
+            panic!("original Value");
+        };
+        let duplicate = views.occurrences.len();
+        views.occurrences.push(first);
+        views.occurrence_index.clear();
+        views.index_occurrences_in(&mut budget, &mut work).unwrap();
+
+        assert!(matches!(
+            views.value_root_for_in(first.occurrence, original, &mut budget, &mut work),
+            Err(TypeViewError::InvalidSource(
+                "type occurrence root is ambiguous"
+            ))
+        ));
+        views.occurrences[duplicate].root = TypeRootReference::Field(u32::MAX);
+        assert!(matches!(
+            views.value_root_for_in(first.occurrence, original, &mut budget, &mut work),
+            Err(TypeViewError::InvalidSource(
+                "type occurrence is not a complete Value root"
+            ))
+        ));
+        // A wrong first source must still win over a different invalid tail.
+        let foreign = first.occurrence;
+        views.occurrences[0].root = TypeRootReference::Field(0);
+        let error = views.root_for_in(foreign, &mut budget, &mut work, |row| match row.root {
+            TypeRootReference::Field(0) => Err(TypeViewError::InvalidSource("first source")),
+            _ => Err(TypeViewError::InvalidSource("later source")),
+        });
+        assert!(matches!(
+            error,
+            Err(TypeViewError::InvalidSource("first source"))
+        ));
+        work.finish().unwrap();
+    }
+    #[test]
     fn occurrence_lookup_all_actual_callbacks_keep_primary_causes_and_known_work_precedes_pending_copy()
      {
         let package = package();
@@ -1247,10 +1348,12 @@ mod tests {
             );
             let prefix = control.events.lock().unwrap().clone();
             if reject {
-                // A real lookup contributes a full known linear comparison
-                // upper bound before its first completed observation.
+                // A lookup contributes its bounded binary search and candidate
+                // checks before its first completed observation.
                 budget.admission.as_mut().unwrap().1.max_work =
-                    budget.facts().cumulative_work_upper_bound + views.occurrences().len() * 2 - 1;
+                    budget.facts().cumulative_work_upper_bound
+                        + occurrence_lookup_work(views.occurrences().len()).unwrap()
+                        - 1;
                 let first = &views.occurrences()[0];
                 let PackageTypeSource::Value(original) = first.source else {
                     panic!("original Value");

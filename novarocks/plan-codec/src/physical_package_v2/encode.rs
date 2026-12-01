@@ -382,6 +382,10 @@ fn encode_fragment_package_structural_in<'s>(
         seen!(allocation_request_bytes_upper_bound),
         work,
     )?;
+    // The original package assigned dense value IDs. Account the exact pass
+    // that authenticates their positions before later components use them.
+    budget.before_steps(views.values().len())?;
+    let types = types.with_package_value_positions_in(work)?;
     source = grow(source, &requested, &types)?;
     let functions = encode_function_bindings_in(
         &types,

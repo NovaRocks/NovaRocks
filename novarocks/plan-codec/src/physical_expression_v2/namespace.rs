@@ -1283,9 +1283,8 @@ fn count_work(
     parameters: &SemanticParameters,
     pools: &ConstantPools,
 ) -> Result<usize, Error> {
-    let (value_roots, _) = types.source_counts();
     let lookups = add(
-        mul(facts.type_reference_count, value_roots)?,
+        mul(facts.type_reference_count, types.value_root_lookup_work())?,
         mul(counts.function_lookups, functions.source_counts())?,
     )?;
     let tree_work = add(

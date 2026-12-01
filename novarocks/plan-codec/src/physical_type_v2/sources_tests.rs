@@ -345,6 +345,49 @@ fn root_value_binding_keeps_sparse_value_ids_separate_from_carrier_occurrences()
 }
 
 #[test]
+fn package_value_positions_preserve_original_root_and_sparse_lookup_law() {
+    let first = FunctionValueType::new(DataType::Boolean, false);
+    let last = first.clone();
+    let control = Control::default();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode).unwrap();
+    let dense = [(0, &first), (1, &last)];
+    let encoded = encode_borrowed_type_namespaces_pure_in(&dense, &[], &[], limits(), &mut work)
+        .unwrap()
+        .with_package_value_positions_in(&mut work)
+        .unwrap();
+    assert_eq!(encoded.value_root_lookup_work(), 1);
+    let (carrier, original) = encoded
+        .root_value_binding_observed(1, &mut work)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        encoded.as_wire().value_types[1].carrier_type_id,
+        Some(carrier)
+    );
+    assert!(std::ptr::eq(original, &last));
+    assert!(
+        encoded
+            .root_value_binding_observed(u32::MAX, &mut work)
+            .unwrap()
+            .is_none()
+    );
+
+    let sparse = [(u32::MAX, &last), (0, &first)];
+    let encoded =
+        encode_borrowed_type_namespaces_pure_in(&sparse, &[], &[], limits(), &mut work).unwrap();
+    assert_eq!(encoded.value_root_lookup_work(), 2);
+    let value = encoded.value_type_observed(0, &mut work).unwrap().unwrap();
+    assert!(std::ptr::eq(value, &first));
+    assert!(matches!(
+        encoded.with_package_value_positions_in(&mut work),
+        Err(TypeCodecError::InvalidShape(
+            "package value roots are not in their original dense order"
+        ))
+    ));
+    work.finish().unwrap();
+}
+
+#[test]
 fn root_value_binding_defends_private_emission_presence_and_keeps_ordinary_tail() {
     let values = [(u32::MAX, FunctionValueType::new(DataType::Int32, true))];
     for broken in 0..3 {
