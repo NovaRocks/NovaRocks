@@ -30,15 +30,19 @@ use crate::{
 #[path = "node_graph_tests.rs"]
 mod node_graph_tests;
 
-pub(crate) fn validate_fragment_graph(plan: &PhysicalPlan, errors: &mut ValidationContext) {
-    let mut indegree = plan
-        .fragments()
-        .keys()
-        .copied()
-        .map(|fragment| (fragment, 0_usize))
-        .collect::<BTreeMap<_, _>>();
+pub(crate) fn validate_fragment_graph_in(
+    plan: &PhysicalPlan,
+    errors: &mut ValidationContext,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    let mut indegree = BTreeMap::<FragmentId, usize>::new();
+    for fragment in plan.fragments().keys().copied() {
+        work.step()?;
+        indegree.insert(fragment, 0);
+    }
     let mut successors: BTreeMap<FragmentId, BTreeMap<FragmentId, usize>> = BTreeMap::new();
     for edge in plan.edges().values() {
+        work.step()?;
         if indegree.contains_key(&edge.source.fragment)
             && let Some(degree) = indegree.get_mut(&edge.destination.fragment)
         {
@@ -51,8 +55,10 @@ pub(crate) fn validate_fragment_graph(plan: &PhysicalPlan, errors: &mut Validati
         }
     }
     for fragment in plan.fragments().values() {
+        work.step()?;
         if let crate::StagePlacementPolicy::FollowSources { sources } = fragment.stage_placement() {
             for source in sources {
+                work.step()?;
                 if !successors
                     .get(source)
                     .is_some_and(|targets| targets.contains_key(&fragment.id()))
@@ -66,6 +72,7 @@ pub(crate) fn validate_fragment_graph(plan: &PhysicalPlan, errors: &mut Validati
         }
     }
     for edge in plan.edges().values() {
+        work.step()?;
         if matches!(edge.partitioning.destination, Distribution::Singleton)
             && plan
                 .fragments()
@@ -83,8 +90,9 @@ pub(crate) fn validate_fragment_graph(plan: &PhysicalPlan, errors: &mut Validati
             ));
         }
     }
-    if let Some(result) = plan.result_port()
-        && plan
+    if let Some(result) = plan.result_port() {
+        work.step()?;
+        if plan
             .fragments()
             .get(&result.fragment)
             .is_some_and(|fragment| {
@@ -93,25 +101,31 @@ pub(crate) fn validate_fragment_graph(plan: &PhysicalPlan, errors: &mut Validati
                     crate::StagePlacementPolicy::Singleton
                 )
             })
-    {
-        errors.push(ValidationError::new(
-            "result_port.placement",
-            "execution anchor must declare singleton placement",
-        ));
+        {
+            errors.push(ValidationError::new(
+                "result_port.placement",
+                "execution anchor must declare singleton placement",
+            ));
+        }
     }
-    let mut ready = indegree
-        .iter()
-        .filter_map(|(fragment, degree)| (*degree == 0).then_some(*fragment))
-        .collect::<Vec<_>>();
+    let mut ready = Vec::new();
+    for (&fragment, &degree) in &indegree {
+        work.step()?;
+        if degree == 0 {
+            push_ready_fragment(&mut ready, fragment, work)?;
+        }
+    }
     let mut visited = 0_usize;
     while let Some(fragment) = ready.pop() {
+        work.step()?;
         visited += 1;
         if let Some(next) = successors.get(&fragment) {
             for (successor, edges) in next {
+                work.step()?;
                 if let Some(degree) = indegree.get_mut(successor) {
                     *degree -= edges;
                     if *degree == 0 {
-                        ready.push(*successor);
+                        push_ready_fragment(&mut ready, *successor, work)?;
                     }
                 }
             }
@@ -123,6 +137,23 @@ pub(crate) fn validate_fragment_graph(plan: &PhysicalPlan, errors: &mut Validati
             "fragment exchange graph contains a cycle",
         ));
     }
+    work.flush()
+}
+
+fn push_ready_fragment(
+    ready: &mut Vec<FragmentId>,
+    fragment: FragmentId,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    if ready.len() == ready.capacity() {
+        work.flush()?;
+        ready
+            .try_reserve(1)
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
+        work.flush()?;
+    }
+    ready.push(fragment);
+    Ok(())
 }
 
 /// Verify that every receiver-side signed key really imports the exact output
