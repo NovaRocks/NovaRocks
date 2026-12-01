@@ -731,20 +731,47 @@ impl NativeParticipationHost {
             0,
         )
         .map_err(|_| cancelled_establish())?;
-        // The original query options already installed this policy while the
-        // participation established. This is only an exact-owner lookup.
-        let context = installed
-            .query_context
-            .lock()
-            .expect("original query resources")
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| {
-                participation_facts_rejection(ParticipationFactsFailure::Unavailable(participation))
+        // The original query options installed this policy while the
+        // participation established. Validate against those same options.
+        let (context, limit) = {
+            let facts = installed
+                .facts
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if facts.released {
+                return Err(cancelled_establish());
+            }
+            let options = facts.query_options.as_ref().ok_or_else(|| {
+                participation_facts_rejection(ParticipationFactsFailure::QueryOptionsMissing)
+            })?;
+            let context = installed
+                .query_context
+                .lock()
+                .expect("original query resources")
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| {
+                    participation_facts_rejection(ParticipationFactsFailure::Unavailable(
+                        participation,
+                    ))
+                })?;
+            (context, options.runtime().exec_mem_limit())
+        };
+        let tracker = self
+            .queries
+            .type_construction_tracker(context.as_ref(), limit)
+            .map_err(|error| {
+                if installed.is_released() {
+                    cancelled_establish()
+                } else {
+                    HostRejection::from_domain(
+                        super::execution_host::failure_category(&error),
+                        error,
+                    )
+                }
             })?;
         let creator = crate::native_type_construction::NativeTypeConstruction::try_with_control(
-            context.tracker(),
-            &control,
+            tracker, &control,
         )
         .map_err(|cause| participation_type_construction_rejection(&cause))?;
         decoded_contribution(participation.query_execution_id(), contribution, &creator)
@@ -3045,6 +3072,52 @@ mod tests {
                 .query_options(participation.query_execution_id())
                 .is_err(),
             "released participations cannot supply query options"
+        );
+    }
+
+    #[test]
+    fn an_establish_decodes_runtime_filters_with_the_original_narrow_work_limit() {
+        let mut fixture = Fixture::new();
+        Arc::get_mut(&mut fixture.host)
+            .expect("fixture has not shared its host")
+            .queries = crate::native_query_context::NativeQueryContextRuntime::new(
+            crate::backend_test_support::test_memory_authority(),
+        )
+        .with_query_work_limit(std::num::NonZeroU64::new(64 << 20));
+        let participation = participation(1);
+        let session_limit = 4 << 20;
+        fixture
+            .establish_with_options(
+                participation,
+                Vec::new(),
+                participant_contribution(1),
+                proto::QueryOptions {
+                    query_mem_limit: session_limit,
+                    ..Default::default()
+                },
+                &credential(1, ANNOUNCED_SCOPE, live_until()),
+            )
+            .expect("Runtime Filter decoding uses the established Work limit");
+        let context = fixture
+            .host
+            .query_context(participation.query_execution_id())
+            .unwrap();
+        assert_eq!(
+            context.memory_binding().account().work_limit_bytes(),
+            Some(session_limit as u64),
+        );
+        assert_eq!(
+            fixture
+                .filter_factory
+                .ledger
+                .installs
+                .load(Ordering::SeqCst),
+            1
+        );
+        fixture.release(participation);
+        assert_eq!(
+            fixture.filter_factory.ledger.closes.load(Ordering::SeqCst),
+            1
         );
     }
 

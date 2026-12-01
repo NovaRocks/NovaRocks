@@ -466,6 +466,7 @@ fn finish(
             (
                 PhysicalCallSite::Table { node },
                 PhysicalCallRequest {
+                    json_path: None,
                     arguments: source
                         .arguments
                         .iter()

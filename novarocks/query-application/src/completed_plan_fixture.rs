@@ -200,7 +200,6 @@ pub(crate) fn completed_scan_candidate(version: [u8; 16]) -> CompletedPhysicalPl
                 relation: Box::new(relation),
                 provider_outputs: Box::from([(field, value)]),
                 residuals: Box::default(),
-                derived_values: Box::default(),
             },
             Box::from([value]),
         )

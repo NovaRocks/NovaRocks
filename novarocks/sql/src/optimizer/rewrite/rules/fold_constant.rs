@@ -51,33 +51,6 @@ use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNod
 mod admission;
 mod evaluation;
 
-/// Functions that are classified `Immutable` by the SQL function catalog but
-/// whose execution kernel still reads the *host process* environment — the
-/// session/process timezone or the wall clock.
-///
-/// Folding those on the frontend would silently move the environment read from
-/// BE to FE, so the same query could produce a different answer depending on
-/// which process happened to evaluate it. The list is intentionally
-/// conservative: a name is denied whenever its kernel touches
-/// `chrono::Local`, `chrono_tz`, or "now", even when only one argument shape
-/// actually hits that path.
-///
-/// These functions consult the process clock or timezone for at least one
-/// admitted argument shape.
-///
-const ENVIRONMENT_SENSITIVE_FUNCTIONS: &[&str] = &[
-    "get_variant_date",
-    "get_variant_datetime",
-    "get_variant_time",
-];
-
-fn is_environment_sensitive_function(name: &str) -> bool {
-    let lowered = name.to_ascii_lowercase();
-    ENVIRONMENT_SENSITIVE_FUNCTIONS
-        .iter()
-        .any(|denied| *denied == lowered)
-}
-
 /// Output types a folded literal is allowed to have.
 ///
 /// Temporal constants carry their complete declaration through the original
@@ -775,16 +748,29 @@ fn try_fold_node_current(
         };
     }
 
-    let children = match node {
-        ScalarNode::BooleanConnective { left, right, .. } => &[*left, *right][..],
-        ScalarNode::Cast { child, .. } => std::slice::from_ref(child),
+    let (children, funded_path) = match node {
+        ScalarNode::BooleanConnective { left, right, .. } => (&[*left, *right][..], false),
+        ScalarNode::Cast { child, .. } => (std::slice::from_ref(child), false),
         ScalarNode::FunctionCall {
-            name,
+            binding,
+            args,
+            distinct: false,
+            ..
+        } if binding.json_path().is_some() => {
+            let immutable = binding.static_scalar_effects().is_some_and(|effects| {
+                effects.own_effects.value_stability == FunctionVolatility::Immutable
+            });
+            if !immutable || ctx.json_path_fold_allocator().is_none() {
+                return Ok(None);
+            }
+            (args.as_slice(), true)
+        }
+        ScalarNode::FunctionCall {
             args,
             distinct: false,
             volatility: FunctionVolatility::Immutable,
             ..
-        } if !is_environment_sensitive_function(name) => args,
+        } => (args.as_slice(), false),
         _ => return Ok(None),
     };
     if let Some(outcome) = ctx.cached_fold(id) {
@@ -799,11 +785,11 @@ fn try_fold_node_current(
             return Ok(None);
         }
     }
-    if !admission::fold_value_type_supported(out_type, work)? {
+    if !admission::fold_value_type_supported(out_type, funded_path, work)? {
         return Ok(None);
     }
     for child in children {
-        if !admission::fold_value_type_supported(arena.value_type(*child), work)? {
+        if !admission::fold_value_type_supported(arena.value_type(*child), funded_path, work)? {
             return Ok(None);
         }
     }

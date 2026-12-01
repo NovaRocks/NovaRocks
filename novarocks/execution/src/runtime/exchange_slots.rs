@@ -44,7 +44,7 @@ use novarocks_execution_contract::ordered_retained_stream::exchange::{
     ExchangeUnitCloseDisposition, ExchangeUnitDemand, ExchangeUnitItem, ExchangeUnitSequence,
 };
 use novarocks_execution_contract::{ExchangeStreamIdentity, FragmentNodeId, TaskIdentity};
-use novarocks_memory::{Account, CapacityError, WorkPublicationError, lane::DeliveryError};
+use novarocks_memory::{Account, CapacityError, WorkPublicationError};
 use novarocks_memory_failure::WorkPublicationFailure;
 use novarocks_types::{BackendProcessId, QueryExecutionId, UniqueId};
 
@@ -69,14 +69,14 @@ pub enum ExchangeSlotError {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExchangePublicationRefusal {
     Capacity(CapacityError),
-    Delivery(DeliveryError),
+    BindingUnavailable,
 }
 
 impl From<WorkPublicationError> for ExchangePublicationRefusal {
     fn from(error: WorkPublicationError) -> Self {
         match error {
             WorkPublicationError::Capacity(error) => Self::Capacity(error),
-            WorkPublicationError::Delivery(error) => Self::Delivery(error),
+            WorkPublicationError::BindingUnavailable => Self::BindingUnavailable,
         }
     }
 }
@@ -85,7 +85,7 @@ impl ExchangePublicationRefusal {
     pub(crate) fn into_failure(self) -> WorkPublicationFailure {
         WorkPublicationFailure(match self {
             Self::Capacity(error) => WorkPublicationError::Capacity(error),
-            Self::Delivery(error) => WorkPublicationError::Delivery(error),
+            Self::BindingUnavailable => WorkPublicationError::BindingUnavailable,
         })
     }
 }
@@ -94,7 +94,7 @@ impl fmt::Display for ExchangePublicationRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Capacity(error) => error.fmt(f),
-            Self::Delivery(error) => error.fmt(f),
+            Self::BindingUnavailable => WorkPublicationError::BindingUnavailable.fmt(f),
         }
     }
 }
@@ -366,6 +366,7 @@ impl ProcessPool {
 
 struct RegistryCore {
     limits: ExchangeFlowLimits,
+    directory_observation: Option<novarocks_memory::LaneShards>,
     directory: Mutex<HashMap<ExchangeReceiverKey, Arc<SlotInstance>>>,
     pool: Mutex<ProcessPool>,
     listener: Mutex<Option<Arc<dyn ExchangeUnitStateListener>>>,
@@ -377,6 +378,13 @@ struct RegistryCore {
 }
 
 impl RegistryCore {
+    fn with_directory_owner<T>(&self, step: impl FnOnce() -> T) -> T {
+        match &self.directory_observation {
+            Some(observation) => observation.run_service(step),
+            None => step(),
+        }
+    }
+
     fn clean_observed_instances(&self, observed: &mut HashMap<usize, Weak<SlotInstance>>) {
         if self
             .observation_cleanup_needed
@@ -536,9 +544,17 @@ pub struct ExchangeSlotInstanceSnapshot {
 
 impl ExchangeSlotRegistry {
     pub fn new(limits: ExchangeFlowLimits) -> Self {
+        Self::with_directory_observation(limits, None)
+    }
+
+    pub(super) fn with_directory_observation(
+        limits: ExchangeFlowLimits,
+        observation: Option<novarocks_memory::LaneShards>,
+    ) -> Self {
         Self {
             core: Arc::new(RegistryCore {
                 limits,
+                directory_observation: observation,
                 directory: Mutex::new(HashMap::new()),
                 pool: Mutex::new(ProcessPool::default()),
                 listener: Mutex::new(None),
@@ -589,6 +605,19 @@ impl ExchangeSlotRegistry {
                 return Err(ExchangeSlotError::DuplicateInstance(key));
             }
         }
+        // Reserve process-held indices before creating any Task-owned stream
+        // records. The directory lock serializes registration and its index
+        // reservations. Observers and retired instances only remove entries.
+        self.core.with_directory_owner(|| {
+            directory.reserve(registrations.len());
+            let mut observed = self
+                .core
+                .observed_instances
+                .lock()
+                .expect("exchange observation lock");
+            self.core.clean_observed_instances(&mut observed);
+            observed.reserve(registrations.len());
+        });
         let mut handles = Vec::with_capacity(registrations.len());
         for registration in registrations {
             let identity = InstanceIdentity {
@@ -626,7 +655,6 @@ impl ExchangeSlotRegistry {
                 .observed_instances
                 .lock()
                 .expect("exchange observation lock");
-            self.core.clean_observed_instances(&mut observed);
             observed.insert(Arc::as_ptr(&instance) as usize, Arc::downgrade(&instance));
             drop(observed);
             handles.push(ExchangeSlotInstance {

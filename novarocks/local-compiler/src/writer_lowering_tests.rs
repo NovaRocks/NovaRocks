@@ -1275,6 +1275,7 @@ fn theta_request(binding: &AggregateBinding) -> PhysicalCallRequest {
         panic!("Theta has one value argument")
     };
     PhysicalCallRequest {
+        json_path: None,
         arguments: Box::from([StaticFunctionArgument::Value {
             value_type: input.clone(),
             constant: None,

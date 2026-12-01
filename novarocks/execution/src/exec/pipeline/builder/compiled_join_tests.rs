@@ -1884,7 +1884,7 @@ fn join_nested_fixture_source(id: u32, json: bool) -> crate::exec::chunk::Chunk 
         Arc::new(Field::new("item", DataType::LargeBinary, true)),
         OffsetBuffer::new(ScalarBuffer::from(vec![0_i32, 2])),
         Arc::new(LargeBinaryArray::from(vec![
-            Some(b"\x01\x4a\x01\x00\x00\x00".as_slice()),
+            Some(b"\x02\x4a\x01\x00\x00\x00".as_slice()),
             None,
         ])),
         None,

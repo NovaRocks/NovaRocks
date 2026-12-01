@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use bytes::Bytes;
 use novarocks_execution_contract::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
 use novarocks_failure_contract::{FailureClass, FailureFact, FailureProjection};
-use novarocks_memory::{Account, AccountId, PreparedPublication};
+use novarocks_memory::{Account, AccountId};
 
 use crate::runtime::observable::Observable;
 use crate::runtime::profile::{OperatorProfiles, ProfileUnit, clamp_u128_to_i64};
@@ -349,22 +349,11 @@ impl ExchangeSenderGroup {
     pub(crate) fn backend_number(&self, stream: ExchangeStreamIdentity) -> ExecutionResult<i32> {
         Ok(self.entry(stream)?.config.backend_number)
     }
-    #[cfg(test)]
     pub(crate) fn publish(
         self: &Arc<Self>,
         stream: ExchangeStreamIdentity,
         payload: &Bytes,
         end: bool,
-    ) -> ExecutionResult<GroupPublication> {
-        self.publish_prepared(stream, payload, end, &mut None)
-    }
-
-    pub(crate) fn publish_prepared(
-        self: &Arc<Self>,
-        stream: ExchangeStreamIdentity,
-        payload: &Bytes,
-        end: bool,
-        prepared: &mut Option<PreparedPublication>,
     ) -> ExecutionResult<GroupPublication> {
         if let Some(failure) = self.failure() {
             return Err(failure);
@@ -391,7 +380,7 @@ impl ExchangeSenderGroup {
                 ))
             };
         }
-        let result = entry.sender.publish_prepared(payload, end, prepared);
+        let result = entry.sender.publish(payload, end);
         if end {
             entry.end.store(
                 if matches!(result, Ok(ExchangeUnitPublishOutcome::Published(_))) {

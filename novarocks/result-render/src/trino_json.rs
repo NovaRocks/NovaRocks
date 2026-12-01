@@ -222,7 +222,7 @@ impl CellCursor {
                 let source = Source::array(array, row);
                 let data = source.data()?;
                 let view = VariantView::parse(data)?;
-                let head = data[view.metadata_end];
+                let head = data[view.value(data).start];
                 let basic = match head & 3 {
                     0 => "PRIMITIVE",
                     1 => "SHORT_STRING",
@@ -270,12 +270,12 @@ impl CellCursor {
                 if facts.variant_binary {
                     self.literal(b"\"}")?;
                     self.push(EncodeStep::Stream(Stream::new(
-                        source.slice(view.metadata_end..data.len())?,
+                        source.slice(view.value(data))?,
                         Mode::Base64,
                     )))?;
                     self.literal(b"\",\"value\":\"")?;
                     self.push(EncodeStep::Stream(Stream::new(
-                        source.slice(4..view.metadata_end)?,
+                        source.slice(view.metadata())?,
                         Mode::Base64,
                     )))?;
                     self.literal(b"{\"metadata\":\"")?;
@@ -284,19 +284,13 @@ impl CellCursor {
                         self.literal(b"\"")?;
                         self.push(EncodeStep::JsonEscape(false))?;
                     }
+                    let range = view.value(data);
                     self.push(EncodeStep::Variant(Variant {
-                        source: source.clone(),
-                        view,
-                        range: view.metadata_end..data.len(),
-                        depth: path.depth as usize,
-                    }))?;
-                    self.push(EncodeStep::Metadata {
                         source,
                         view,
-                        next: 0,
-                        at: 0,
-                        utf8: Utf8::default(),
-                    })?;
+                        range,
+                        depth: path.depth as usize,
+                    }))?;
                     if !facts.variant {
                         self.push(EncodeStep::JsonEscape(true))?;
                         self.literal(b"\"")?;
@@ -819,45 +813,6 @@ pub(super) fn validate_schema(schema: &ClientRenderSchema) -> Result<(), RenderE
         })?;
     }
     Ok(())
-}
-
-// Java BigDecimal.toString keeps scale and uses an exponent below 1E-6.
-pub(super) fn variant_decimal(decimal: Atom, scale: u8) -> Result<Atom, RenderError> {
-    let start = usize::from(decimal.data[0] == b'-');
-    let first = (start..decimal.len).find(|&i| decimal.data[i] != b'0' && decimal.data[i] != b'.');
-    let Some(first) = first else {
-        if scale > 6 {
-            return Ok(atom!("0E-{scale}"));
-        }
-        return Ok(decimal);
-    };
-    let dot = decimal.data[start..decimal.len]
-        .iter()
-        .position(|c| *c == b'.')
-        .map_or(decimal.len, |i| start + i);
-    let exponent = if first < dot {
-        dot as i32 - first as i32 - 1
-    } else {
-        dot as i32 - first as i32
-    };
-    if exponent >= -6 {
-        return Ok(decimal);
-    }
-    let mut out = Atom::new();
-    if start != 0 {
-        out.write_str("-").map_err(|_| invalid())?;
-    }
-    write!(&mut out, "{}", decimal.data[first] as char).map_err(|_| invalid())?;
-    if first + 1 < decimal.len {
-        out.write_str(".").map_err(|_| invalid())?;
-    }
-    for &byte in &decimal.data[first + 1..decimal.len] {
-        if byte != b'.' {
-            write!(&mut out, "{}", byte as char).map_err(|_| invalid())?;
-        }
-    }
-    write!(&mut out, "E{exponent}").map_err(|_| invalid())?;
-    Ok(out)
 }
 
 #[cfg(test)]

@@ -61,6 +61,16 @@ fn preserves_left(jk: &crate::common::JoinKind) -> bool {
     )
 }
 
+fn shuffle_source(arena: &ScalarArena, keys: &[PhysicalHashJoinEqCondition]) -> HashSource {
+    if keys.iter().any(|key| {
+        novarocks_type_contract::contains_variant(arena.value_type(key.left).value_type())
+    }) {
+        HashSource::VariantJoin
+    } else {
+        HashSource::ShuffleJoin
+    }
+}
+
 fn shuffle_join_column_ids(
     arena: &ScalarArena,
     eq_conditions: &[PhysicalHashJoinEqCondition],
@@ -108,7 +118,21 @@ fn shuffle_join_eq_condition_is_supported(
 ) -> bool {
     scalar_expr_to_column_id(arena, eq.left).is_some()
         && scalar_expr_to_column_id(arena, eq.right).is_some()
+        && [eq.left, eq.right].into_iter().all(|operand| {
+            eq.match_relation
+                .supports_typed(arena.value_type(operand), eq.null_safe)
+        })
         && hash_partition_types_are_compatible(arena.data_type(eq.left), arena.data_type(eq.right))
+        && {
+            let left = arena.value_type(eq.left);
+            let right = arena.value_type(eq.right);
+            let variant = novarocks_type_contract::contains_variant(left.value_type())
+                || novarocks_type_contract::contains_variant(right.value_type());
+            !variant
+                || (left.value_type().kind() == right.value_type().kind()
+                    && novarocks_type_contract::PartitionHashAlgorithm::NativeVariantV1
+                        .supports_partition_value_type(left))
+        }
 }
 
 fn shuffle_join_keys_are_supported(
@@ -146,11 +170,14 @@ fn aligned_shuffle_keys(
 
     let DistributionSpec::HashPartitioned {
         cols: parent_cols,
-        source: HashSource::ShuffleJoin,
+        source,
     } = &parent_required.distribution
     else {
         return fallback();
     };
+    if *source != shuffle_source(arena, eq_conditions) {
+        return fallback();
+    }
 
     let mut left = Vec::with_capacity(eq_conditions.len());
     let mut right = Vec::with_capacity(eq_conditions.len());
@@ -315,6 +342,14 @@ impl PhysicalHashJoinOp {
         children: &[&PhysicalPropertySet],
     ) -> PhysicalPropertySet {
         use crate::common::JoinKind::*;
+        if self
+            .condition
+            .keys()
+            .iter()
+            .any(|key| key.match_relation == novarocks_type_contract::JoinKeyMatch::JsonCanonical)
+        {
+            return PhysicalPropertySet::any();
+        }
         // Only an inner join publishes equality between both output keys.
         // A preserved side keeps its chosen child's actual partition facts,
         // including the key order aligned for the parent's requirements.
@@ -329,7 +364,10 @@ impl PhysicalHashJoinOp {
                     distribution: if cols.is_empty() {
                         DistributionSpec::Any
                     } else {
-                        DistributionSpec::shuffle_join(cols)
+                        DistributionSpec::hash_partitioned(
+                            cols,
+                            shuffle_source(scalars, self.condition.keys()),
+                        )
                     },
                     ordering: OrderingSpec::Any,
                 };
@@ -406,15 +444,16 @@ impl PhysicalHashJoinOp {
         let (left_keys, right_keys) =
             aligned_shuffle_keys(scalars, self.condition.keys(), parent_required);
         debug_assert!(!left_keys.is_empty() && !right_keys.is_empty());
+        let source = shuffle_source(scalars, self.condition.keys());
         ChildRequirementAlternative {
             kind: PropertyAlternativeKind::ShuffleJoin,
             child_props: vec![
                 PhysicalPropertySet {
-                    distribution: DistributionSpec::shuffle_join(left_keys),
+                    distribution: DistributionSpec::hash_partitioned(left_keys, source),
                     ordering: OrderingSpec::Any,
                 },
                 PhysicalPropertySet {
-                    distribution: DistributionSpec::shuffle_join(right_keys),
+                    distribution: DistributionSpec::hash_partitioned(right_keys, source),
                     ordering: OrderingSpec::Any,
                 },
             ],
@@ -769,6 +808,44 @@ mod tests {
         assert_eq!(
             alternatives[1].child_props,
             vec![PhysicalPropertySet::gather(), PhysicalPropertySet::gather()]
+        );
+    }
+
+    #[test]
+    fn canonical_json_join_projects_private_shuffle_keys_but_keeps_broadcast_available() {
+        let mut op = join_op(
+            JoinKind::Inner,
+            vec![
+                eq(col(10), col(20)),
+                eq(
+                    col_with_type(11, DataType::BinaryView),
+                    col_with_type(21, DataType::BinaryView),
+                ),
+            ],
+            JoinDistribution::Unknown,
+        );
+        op.condition.keys_mut()[1].match_relation =
+            novarocks_type_contract::JoinKeyMatch::JsonCanonical;
+
+        let alternatives = op.derive_required_alternatives(&PhysicalPropertySet::any(), 2);
+        assert_eq!(alternatives[0].kind, PropertyAlternativeKind::BroadcastJoin);
+        let partitioned = &alternatives[1];
+        assert_eq!(partitioned.kind, PropertyAlternativeKind::ShuffleJoin);
+        assert_eq!(
+            partitioned.child_props[0].distribution,
+            DistributionSpec::shuffle_join([ColumnId(10), ColumnId(11)])
+        );
+        assert_eq!(
+            partitioned.child_props[1].distribution,
+            DistributionSpec::shuffle_join([ColumnId(20), ColumnId(21)])
+        );
+        assert_eq!(
+            op.op.derive_output_for_alternative(
+                &op.scalars,
+                &[&partitioned.child_props[0], &partitioned.child_props[1]],
+                &partitioned.kind,
+            ),
+            PhysicalPropertySet::any(),
         );
     }
 

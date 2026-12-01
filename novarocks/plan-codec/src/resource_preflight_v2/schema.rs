@@ -35,6 +35,7 @@ pub(super) struct ModelField {
     pub(super) rust: &'static RustLayout,
     pub(super) repeated: Option<&'static RustLayout>,
     pub(super) message: Option<usize>,
+    pub(super) boxed_message: bool,
 }
 
 pub(super) struct ModelObject {
@@ -236,6 +237,11 @@ impl BuildState {
             }
         };
         work.step()?;
+        let (leaf, boxed_message) = match (wire.kind, wire.cardinality, leaf.storage, oneof_payload)
+        {
+            (WireKind::Message, Cardinality::Optional, Storage::Box(inner), false) => (inner, true),
+            _ => (leaf, false),
+        };
         let message = match (wire.kind, leaf.storage) {
             (WireKind::Message, Storage::Message(id)) => {
                 if wire.target != Some(id) {
@@ -308,6 +314,7 @@ impl BuildState {
                     rust,
                     repeated,
                     message,
+                    boxed_message,
                 },
             )
             .is_some()

@@ -202,7 +202,7 @@ fn cut() -> p::FragmentCuts {
         ]),
         outbound: Box::from([p::OutboundFragmentCut {
             edge: p::EdgeId::new(u32::MAX),
-            kind: p::EdgeKind::CteMulticast,
+            kind: p::EdgeKind::CteMulticast(p::CteDeliveryMode::Coupled),
             destination_fragment: p::FragmentId::new(0),
             destination_node: p::NodeId::new(u32::MAX),
             projection: Box::from([p::CutValue {
@@ -336,9 +336,59 @@ fn full_cut_fields_have_independent_sparse_wire_oracle() {
         wire::WriterRelationFieldRole::Auxiliary as i32
     );
     assert_eq!(raw.outbound[0].kind, wire::EdgeKind::CteMulticast as i32);
+    assert_eq!(
+        raw.outbound[0].cte_delivery_mode,
+        Some(wire::CteDeliveryMode::Coupled as i32)
+    );
     let (owned, _) = decode(&raw, &c, limits()).unwrap();
     assert_eq!(owned, src);
 }
+#[test]
+fn cte_delivery_mode_survives_protobuf_and_preflight_refuses_invalid_presence() {
+    use prost::Message;
+
+    let control = Control::default();
+    let mut input = cut();
+    let outbound = &mut input.outbound[0];
+    outbound.kind = p::EdgeKind::CteMulticast(p::CteDeliveryMode::Retained);
+    input.inbound[0] = p::InboundFragmentCut {
+        edge: outbound.edge,
+        kind: outbound.kind,
+        source_fragment: p::FragmentId::new(1),
+        destination_node: outbound.destination_node,
+        imports: outbound.destination_imports.clone(),
+        partitioning: outbound.partitioning.clone(),
+        source_port: outbound.source_port,
+        payload: outbound.payload.clone(),
+        delivery: outbound.delivery,
+    };
+    let (wire, _) = encode(&input, &control, limits()).unwrap();
+    let wire = wire::FragmentCuts::decode(wire.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(
+        wire.inbound[0].cte_delivery_mode,
+        Some(wire::CteDeliveryMode::Retained as i32)
+    );
+    assert_eq!(
+        wire.outbound[0].cte_delivery_mode,
+        wire.inbound[0].cte_delivery_mode
+    );
+    assert_eq!(wire.inbound[1].cte_delivery_mode, None);
+    assert_eq!(decode(&wire, &control, limits()).unwrap().0, input);
+
+    for invalid in [None, Some(0), Some(i32::MAX)] {
+        let mut bad_inbound = wire.clone();
+        bad_inbound.inbound[0].cte_delivery_mode = invalid;
+        assert!(decode(&bad_inbound, &control, limits()).is_err());
+
+        let mut bad_outbound = wire.clone();
+        bad_outbound.outbound[0].cte_delivery_mode = invalid;
+        assert!(decode(&bad_outbound, &control, limits()).is_err());
+    }
+    let mut wrong_kind = wire;
+    wrong_kind.inbound[0].kind = wire::EdgeKind::Stream as i32;
+    assert!(decode(&wrong_kind, &control, limits()).is_err());
+}
+
 fn coverage() -> p::RuntimeFilterCoverage {
     p::RuntimeFilterCoverage {
         nodes: Box::from([

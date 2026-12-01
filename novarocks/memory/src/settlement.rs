@@ -153,6 +153,16 @@ impl FundingDomain {
     /// Issue new local rights under all ancestor qualifications. The amount
     /// transferred from account slack has exactly one redeeming domain.
     pub fn refill(&self, bytes: u64) -> Result<(), CapacityError> {
+        self.refill_rights(bytes, false)
+    }
+
+    /// Fund an increment and immediately bind it to existing external backing
+    /// under the same domain lock. Idle reclamation cannot separate the two.
+    pub(crate) fn refill_external(&self, bytes: u64) -> Result<(), CapacityError> {
+        self.refill_rights(bytes, true)
+    }
+
+    fn refill_rights(&self, bytes: u64, external: bool) -> Result<(), CapacityError> {
         loop {
             let account = self.affiliation();
             let path = Path::new(&account);
@@ -169,6 +179,11 @@ impl FundingDomain {
                     account: account.id(),
                 });
             }
+            if external && (s.active || s.external_handles == 0) {
+                return Err(CapacityError::Invalid {
+                    detail: "external growth needs its original inactive backing domain",
+                });
+            }
             let debt = s.committed.saturating_sub(s.authorized);
             if debt != 0 {
                 return Err(CapacityError::Invalid {
@@ -177,7 +192,7 @@ impl FundingDomain {
             }
             let mut states = path.requirement_locks(bytes);
             let growth = bytes.saturating_sub(states[0].as_ref().unwrap().slack);
-            crate::account::grow_locked(&account, &path, &mut states, growth, true)
+            crate::account::grow_locked(&account, &path, &mut states, growth, true, false)
                 .map_err(|e| e.with_requested(bytes))?;
             states[0].as_mut().unwrap().slack -= bytes;
             s.authorized = s
@@ -185,6 +200,9 @@ impl FundingDomain {
                 .checked_add(bytes)
                 .expect("validated authorized growth");
             s.committed += bytes;
+            if external {
+                s.external += bytes;
+            }
             if bytes != 0 {
                 self.0
                     .lane

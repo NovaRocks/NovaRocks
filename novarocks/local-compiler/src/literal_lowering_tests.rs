@@ -226,9 +226,9 @@ fn cases(nullable: bool) -> Vec<ScalarCase> {
             ValueLogicalType::Json
         )
         .unwrap(),
-        from_binary(b"\x01\x80\x01\x00"),
+        from_binary(b"\x02\x80\x01\x00"),
         try_binary,
-        b"\x01\x80\x01\x00".as_slice()
+        b"\x02\x80\x01\x00".as_slice()
     );
     case!(
         FunctionValueType::try_with_logical_type(

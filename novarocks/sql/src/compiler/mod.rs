@@ -695,6 +695,22 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
     }
 
+    /// Planner-only normalization for a proven ordinary JSON relation key.
+    fn resolve_json_canonical_key_view_binding(
+        &self,
+        _argument: &novarocks_functions::FunctionArgument,
+        control: &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<
+        novarocks_functions::ResolvedFunctionBinding,
+        novarocks_functions::FunctionBindingError,
+    > {
+        control.checkpoint(
+            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            0,
+        )?;
+        Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
+    }
+
     fn resolve_window_binding(
         &self,
         _name: &str,
@@ -1147,12 +1163,22 @@ pub enum SqlFinalPlanEvent {
 /// Passive observation only. Compilation takes no authority from the observer.
 pub type SqlFinalPlanObserver = dyn Fn(SqlFinalPlanEvent) + Send + Sync;
 
-/// Read-only request control observed by compiler phases.
+/// Creates an optional path fold's opaque allocation host from original statement custody.
+pub type SqlJsonPathFoldAllocator = dyn Fn(
+        &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<
+        Arc<dyn novarocks_functions::AggregateStateAllocator>,
+        novarocks_type_contract::CompileControlError,
+    > + Send
+    + Sync;
+
+/// Request control observed by compiler phases with an optional path-only host.
 #[derive(Clone)]
 pub struct SqlCompileControl {
     deadline: Option<Instant>,
     cancellation: Arc<dyn SqlCancellationObservation>,
     fold_dependency_observer: Option<Arc<dyn SqlFoldDependencyObserver>>,
+    json_path_fold_allocator: Option<Arc<SqlJsonPathFoldAllocator>>,
     final_plan_observer: Option<Arc<SqlFinalPlanObserver>>,
 }
 
@@ -1173,6 +1199,7 @@ impl SqlCompileControl {
             deadline,
             cancellation,
             fold_dependency_observer: None,
+            json_path_fold_allocator: None,
             final_plan_observer: None,
         }
     }
@@ -1185,6 +1212,7 @@ impl SqlCompileControl {
             deadline: None,
             cancellation: Arc::new(SqlNeverCancelled),
             fold_dependency_observer: None,
+            json_path_fold_allocator: None,
             final_plan_observer: None,
         }
     }
@@ -1201,6 +1229,19 @@ impl SqlCompileControl {
     pub fn with_final_plan_observer(mut self, observer: Arc<SqlFinalPlanObserver>) -> Self {
         self.final_plan_observer = Some(observer);
         self
+    }
+
+    /// Attach a lazy allocation author for this statement's SQL/JSON path folds.
+    pub fn with_json_path_fold_allocator(
+        mut self,
+        allocator: Arc<SqlJsonPathFoldAllocator>,
+    ) -> Self {
+        self.json_path_fold_allocator = Some(allocator);
+        self
+    }
+
+    pub(crate) fn json_path_fold_allocator(&self) -> Option<&Arc<SqlJsonPathFoldAllocator>> {
+        self.json_path_fold_allocator.as_ref()
     }
 
     fn observe_final_plan(&self, event: SqlFinalPlanEvent) {
@@ -2043,9 +2084,8 @@ impl SqlCompileOutput {
     }
 }
 
-/// A supported physical shape which requires decoupled retained output before
-/// it can run with bounded receivers. This is a SQL planning capability fact,
-/// not cancellation, malformed input, or an encoder-authored failure.
+/// A bounded data wait cycle that the planner cannot break with eligible
+/// retained CTE branches. This is a SQL planning capability fact.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StructuralWaitCycle {
     detail: Box<str>,
@@ -2095,8 +2135,7 @@ impl From<novarocks_functions::FunctionBindingError> for SqlCompileError {
     fn from(error: novarocks_functions::FunctionBindingError) -> Self {
         match error {
             novarocks_functions::FunctionBindingError::Control(error) => error.into(),
-            error @ (novarocks_functions::FunctionBindingError::VariantTargetType(_)
-            | novarocks_functions::FunctionBindingError::InvalidArguments(_)) => {
+            error @ novarocks_functions::FunctionBindingError::InvalidArguments(_) => {
                 Self::Analyze(AnalyzeError::function_binding(error))
             }
             error @ novarocks_functions::FunctionBindingError::UnavailableImplementation(_) => {
@@ -2577,7 +2616,7 @@ impl SqlCompiler {
                     decimal_overflow_policy,
                     &control,
                 )
-                .with_fold_dependency_observer(control.fold_dependency_observer().cloned()),
+                .with_fold_services(&control),
             ),
             None => crate::optimizer::optimize(
                 optimizer_expr,
@@ -2592,7 +2631,7 @@ impl SqlCompiler {
                     decimal_overflow_policy,
                     &control,
                 )
-                .with_fold_dependency_observer(control.fold_dependency_observer().cloned()),
+                .with_fold_services(&control),
             ),
         }?;
         control.check()?;

@@ -486,6 +486,18 @@ pub(crate) fn validate_fragment_cuts_into(
     );
     let mut inbound_ids = BTreeSet::new();
     for cut in &cuts.inbound {
+        if let Some(mode) = cut.kind.cte_delivery_mode()
+            && (cut.source_port != crate::FragmentOutputPort::Root
+                || cut.delivery != crate::DeliveryRequirement::DemandDriven
+                || !matches!(cut.payload, crate::ExchangePayloadContract::Relational)
+                || mode == crate::CteDeliveryMode::Retained
+                    && !cut.partitioning.supports_cte_multicast())
+        {
+            errors.push(ValidationError::new(
+                &path,
+                "CTE cut requires a demand-driven relational multicast root edge",
+            ));
+        }
         validate_summary_cut(
             fragment,
             cut.source_port,
@@ -657,7 +669,7 @@ pub(crate) fn validate_fragment_cuts_into(
         let found = match value.origin {
             ValueOrigin::ExchangeImport { edge, source_value } => {
                 inbound_indexes.get(&edge).is_some_and(|(cut, imports)| {
-                    cut.kind != crate::EdgeKind::CteMulticast
+                    cut.kind.cte_delivery_mode().is_none()
                         && (imports.contains(source_value, value.id)
                             || cut
                                 .partitioning
@@ -670,7 +682,7 @@ pub(crate) fn validate_fragment_cuts_into(
                 producer_fragment,
                 producer_value,
             } => inbound_indexes.get(&edge).is_some_and(|(cut, imports)| {
-                cut.kind == crate::EdgeKind::CteMulticast
+                cut.kind.cte_delivery_mode().is_some()
                     && cut.source_fragment == producer_fragment
                     && imports.contains(producer_value, value.id)
             }),
@@ -702,6 +714,19 @@ pub(crate) fn validate_fragment_cuts_into(
     let mut layout_edges = 0;
     let mut outbound_ids = BTreeSet::new();
     for cut in &cuts.outbound {
+        if let Some(mode) = cut.kind.cte_delivery_mode()
+            && (cut.source_port != crate::FragmentOutputPort::Root
+                || cut.delivery != crate::DeliveryRequirement::DemandDriven
+                || !matches!(cut.payload, crate::ExchangePayloadContract::Relational)
+                || !matches!(fragment.sink(), FragmentSink::Multicast { .. })
+                || mode == crate::CteDeliveryMode::Retained
+                    && !cut.partitioning.supports_cte_multicast())
+        {
+            errors.push(ValidationError::new(
+                &path,
+                "CTE cut requires a demand-driven relational multicast root edge",
+            ));
+        }
         if let [(source, _)] = cut.partitioning.routing_only.as_ref() {
             layout_edges += 1;
             if layout_key != Some(*source)
@@ -866,6 +891,19 @@ pub(crate) fn validate_fragment_cuts_into(
         .iter()
         .map(|cut| (cut.edge, cut))
         .collect::<BTreeMap<_, _>>();
+    if let FragmentSink::Multicast { edges } = fragment.sink() {
+        for edge in edges {
+            let valid = outbound_by_edge
+                .get(edge)
+                .is_some_and(|cut| cut.kind.cte_delivery_mode().is_some());
+            if !valid {
+                errors.push(ValidationError::new(
+                    &path,
+                    "multicast sink requires an exact CTE cut",
+                ));
+            }
+        }
+    }
     for summary in fragment.summaries() {
         let valid = outbound_by_edge.get(&summary.edge).is_some_and(|cut| {
             cut.source_port == crate::FragmentOutputPort::Summary(summary.kind())

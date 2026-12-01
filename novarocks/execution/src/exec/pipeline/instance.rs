@@ -295,12 +295,11 @@ impl OperatorInstance {
         {
             return Ok(RootStep::Pending(RootPending::Wait(wait.clone())));
         }
-        let mut delivery = ctx.prepare_delivery()?;
-        let result = delivery
-            .run(|| self.inner.drive_with_root_input(&mut ctx, input))
+        let result = self
+            .inner
+            .drive_with_root_input(&mut ctx, input)
             .inspect_err(|error| ctx.report_failure(error.clone()))?;
-        delivery
-            .publish()
+        ctx.check_publication()
             .inspect_err(|error| ctx.report_failure(error.clone()))?;
         self.next = match &result {
             RootStep::Complete(step) => step.next.clone(),
@@ -334,7 +333,16 @@ impl StepOperator for OperatorInstance {
     }
     fn try_push(&mut self, ctx: &mut DriverStep<'_>, input: RawInput) -> InputResult {
         let mut ctx = ctx.operator_step(self.ordinal, PipelineOperation::Admission);
-        let result = self.inner.try_push(&mut ctx, input);
+        let result = match self.inner.try_push(&mut ctx, input) {
+            InputResult::Accepted(Ok(step)) => {
+                InputResult::Accepted(ctx.check_publication().map(|()| step))
+            }
+            InputResult::Deferred { input, next } => match ctx.check_publication() {
+                Ok(()) => InputResult::Deferred { input, next },
+                Err(failure) => InputResult::Rejected { input, failure },
+            },
+            other => other,
+        };
         match &result {
             InputResult::Accepted(Ok(step)) => {
                 self.next = step.next.clone();
@@ -349,12 +357,11 @@ impl StepOperator for OperatorInstance {
         let mut ctx = ctx.operator_step(self.ordinal, PipelineOperation::Pull);
         ctx.checkpoint()?;
         self.admission_next = None;
-        let mut delivery = ctx.prepare_delivery()?;
-        let step = delivery
-            .run(|| self.inner.drive(&mut ctx))
+        let step = self
+            .inner
+            .drive(&mut ctx)
             .inspect_err(|error| ctx.report_failure(error.clone()))?;
-        delivery
-            .publish()
+        ctx.check_publication()
             .inspect_err(|error| ctx.report_failure(error.clone()))?;
         self.next = step.next.clone();
         Ok(step)
@@ -366,6 +373,7 @@ impl StepOperator for OperatorInstance {
         let mut ctx = ctx.operator_step(self.ordinal, PipelineOperation::Finishing);
         ctx.checkpoint()?;
         self.inner.finish(&mut ctx)?;
+        ctx.check_publication()?;
         self.finishing = true;
         if matches!(self.next, NextStep::NeedInput) {
             self.next = NextStep::Runnable;

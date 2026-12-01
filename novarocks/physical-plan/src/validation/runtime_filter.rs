@@ -178,8 +178,8 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
     }
 }
 
-/// Check the actual frozen activations using the same dependency author as
-/// planning. Every active cycle is a rejection here; no planning downgrade runs.
+/// Check the actual frozen activations and CTE delivery modes using the same
+/// dependency author as planning. An active cycle rejects the frozen plan.
 pub(crate) fn validate_runtime_filter_wait_graph_in(
     plan: &PhysicalPlan,
     errors: &mut ValidationContext,

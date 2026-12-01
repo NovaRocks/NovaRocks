@@ -264,7 +264,6 @@ pub(crate) fn assemble_for_target(
             columns: target_columns,
             predicates: Vec::new(),
             required_columns: None,
-            variant_columns: Vec::new(),
             mv_rewritten_from: None,
         }),
         Vec::new(),

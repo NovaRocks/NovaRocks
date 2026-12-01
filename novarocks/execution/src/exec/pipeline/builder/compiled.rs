@@ -1105,10 +1105,16 @@ fn build_recursive_node(
                 }
                 _ => None,
             };
-            let source: Box<dyn OperatorFactory> = Box::new(
-                ExchangeSourceFactory::new_compiled(node_id, binding)
-                    .with_position_shards(position_shards),
-            );
+            let source = ExchangeSourceFactory::new_compiled(node_id, binding)
+                .with_position_shards(position_shards);
+            #[cfg(novarocks_dev_controls)]
+            let source = {
+                // receiver_node_id already checked that this node has a
+                // compiled inbound edge with the original addresses.
+                let edge = &program.exchange_inputs()[&id];
+                source.with_observed_edge(edge.edge, edge.source_fragment)
+            };
+            let source: Box<dyn OperatorFactory> = Box::new(source);
             // Every driver pulls from the one instance-wide receiver.
             let pipeline = new_source_pipeline(ctx, source);
             Ok(PipelineBuildResult {
@@ -1499,6 +1505,21 @@ fn finish_linear_aggregate(
     let node_id = display_id(id)?;
     // Preserve the original Partial -> exchange -> Final driver placement.
     let complete = factory.completes_groups();
+    let variant_grouping = match program.graph().nodes()[id.index()].kind() {
+        ProgramNodeKind::Aggregate { group_by, .. } => group_by.iter().any(|reference| {
+            program
+                .unit(reference.unit)
+                .and_then(|unit| {
+                    let root = unit.root(reference.root)?;
+                    match unit.types().get(root.definition.index())? {
+                        novarocks_type_contract::FunctionArgumentType::Value(ty) => Some(ty),
+                        _ => None,
+                    }
+                })
+                .is_some_and(|ty| novarocks_type_contract::contains_variant(ty.value_type()))
+        }),
+        _ => false,
+    };
     if factory.requires_local_update_stages() && build.pipeline.dop > 1 {
         let partition_slots = factory.local_group_partition_slots();
         let (partial, final_stage) = factory.into_local_update_stages()?;
@@ -1506,7 +1527,10 @@ fn finish_linear_aggregate(
         let layout = program.graph().nodes()[id.index()].output_layout();
         build = place_compiled_aggregate_groups(build, ctx, node_id, layout, partition_slots)?;
         factory = final_stage;
-    } else if complete && factory.requires_raw_group_input() && build.pipeline.dop > 1 {
+    } else if complete
+        && (factory.requires_raw_group_input() || variant_grouping)
+        && build.pipeline.dop > 1
+    {
         let ProgramNodeKind::Aggregate {
             input, group_by, ..
         } = program.graph().nodes()[id.index()].kind()
@@ -1579,17 +1603,21 @@ fn place_compiled_aggregate_groups(
     let partitions = build.pipeline.dop as usize;
     let keys = frozen_routing_keys(layout, &slots)?;
     use novarocks_type_contract::PartitionHashAlgorithm;
-    let algorithm =
-        PartitionHashAlgorithm::for_grouping_keys(keys.iter().map(|(_, ty)| ty.data_type()));
-    if algorithm == PartitionHashAlgorithm::NativeExchangeV2 {
-        Ok(shuffle_compiled_map_group_keys(
-            build, ctx, node_id, keys, partitions,
-        ))
-    } else {
-        Ok(shuffle_compiled_group_input_slots(
-            build, ctx, node_id, slots, partitions,
-        ))
-    }
+    let algorithm = PartitionHashAlgorithm::for_grouping_value_types(keys.iter().map(|(_, ty)| ty));
+    Ok(match algorithm {
+        PartitionHashAlgorithm::NativeVariantGroupingV1 => shuffle_local_partition(
+            build,
+            ctx,
+            node_id,
+            LocalExchangePartitionSpec::VariantGroupingInputSlots(keys),
+            Distribution::Any,
+            partitions,
+        ),
+        PartitionHashAlgorithm::NativeExchangeV2 => {
+            shuffle_compiled_map_group_keys(build, ctx, node_id, keys, partitions)
+        }
+        _ => shuffle_compiled_group_input_slots(build, ctx, node_id, slots, partitions),
+    })
 }
 
 fn profile_created_factories(

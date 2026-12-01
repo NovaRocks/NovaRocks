@@ -1803,7 +1803,6 @@ fn read_fixed_state(
             columns: outputs,
             predicates: Vec::new(),
             required_columns: None,
-            variant_columns: Vec::new(),
             mv_rewritten_from: None,
         }),
         Vec::new(),

@@ -413,6 +413,7 @@ pub(super) fn physical_call_request(
         })
         .collect();
     PhysicalCallRequest {
+        json_path: None,
         arguments,
         logical_argument_count,
         expected_result_type: expected_result_type.cloned(),

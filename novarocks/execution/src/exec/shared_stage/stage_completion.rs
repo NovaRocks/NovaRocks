@@ -23,7 +23,7 @@ use super::{ContractFailure, funded_shared, funded_vec};
 use crate::{
     exec::{
         operators::local_exchanger::LocalExchanger,
-        pipeline::{driver_step::StepDelivery, operator::InputConstructionOwner},
+        pipeline::{driver_step::check_work, operator::InputConstructionOwner},
     },
     runtime::{
         observable::{Observable, ObserverSubscription},
@@ -245,14 +245,27 @@ impl<A> StageCompletion<A> {
     }
     /// Every relaxed bitmap write and every admitted candidate/output precedes
     /// this mutex release. Tail acquires the SAME mutex before reading marks.
+    #[cfg(test)]
     pub(crate) fn normal_after_output(&self, probe: usize) -> ExecutionResult<()> {
-        self.settle(probe, ProbeState::NormalCompleted)
+        self.normal_after_output_with_work(probe, None)
+    }
+    pub(crate) fn normal_after_output_with_work(
+        &self,
+        probe: usize,
+        account: Option<&novarocks_memory::Account>,
+    ) -> ExecutionResult<()> {
+        self.settle(probe, ProbeState::NormalCompleted, account)
     }
     #[cfg(test)]
     pub(crate) fn withdraw(&self, probe: usize) -> ExecutionResult<()> {
-        self.settle(probe, ProbeState::Withdrawn)
+        self.settle(probe, ProbeState::Withdrawn, None)
     }
-    fn settle(&self, probe: usize, verdict: ProbeState) -> ExecutionResult<()> {
+    fn settle(
+        &self,
+        probe: usize,
+        verdict: ProbeState,
+        account: Option<&novarocks_memory::Account>,
+    ) -> ExecutionResult<()> {
         let notify = self.changed.defer_notify();
         let result: ExecutionResult<_> = (|| {
             let mut state = self.state()?;
@@ -264,6 +277,7 @@ impl<A> StageCompletion<A> {
             if *slot != ProbeState::Pending {
                 return Err(self.contract_failure("probe settled more than once"));
             }
+            check_work(account)?;
             *slot = verdict;
             state.retired += 1;
             if verdict == ProbeState::NormalCompleted {
@@ -325,7 +339,7 @@ impl<A> StageCompletion<A> {
         artifact: Arc<A>,
         rows: usize,
     ) -> ExecutionResult<PublishResult<A>> {
-        self.publish_prepared(artifact, rows, StepDelivery::prepare(None)?)
+        self.publish_prepared(artifact, rows, None)
     }
 
     /// The finalizer supplies the real artifact and retains the work frozen
@@ -334,7 +348,7 @@ impl<A> StageCompletion<A> {
         &self,
         artifact: Arc<A>,
         rows: usize,
-        delivery: StepDelivery<'_>,
+        account: Option<&novarocks_memory::Account>,
     ) -> ExecutionResult<PublishResult<A>> {
         let notify = self.changed.defer_notify();
         let mut state = self.state()?;
@@ -352,7 +366,7 @@ impl<A> StageCompletion<A> {
         }
         // The original completion state still guards the first visibility
         // decision. The finalizer owns reporting any returned refusal.
-        delivery.publish()?;
+        check_work(account)?;
         state.published = Some(Published { artifact, rows });
         notify.arm();
         Ok(PublishResult::Installed)

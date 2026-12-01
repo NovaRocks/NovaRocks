@@ -1332,7 +1332,6 @@ mod tests {
             columns,
             predicates: vec![],
             required_columns,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         })
     }
@@ -1353,7 +1352,6 @@ mod tests {
             columns: vec![],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         })
     }
@@ -3411,7 +3409,6 @@ mod tests {
             columns: vec![],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         });
         let cost = compute_cost(&op, &s, &[]);
@@ -3770,7 +3767,6 @@ mod tests {
             columns: vec![],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         });
         assert!((compute_cost(&op, &s, &[]) - 0.0).abs() < f64::EPSILON);

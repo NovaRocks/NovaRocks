@@ -19,7 +19,10 @@
 //! DISTINCT and encoded-source aggregate OVER retain separate obligations.
 
 use super::{
-    aggregate_count_distinct_kernel::{CountDistinctKernel, validate_contract},
+    aggregate_count_distinct_kernel::{
+        CountDistinctKernel, LEGACY_OVERLOAD, LEGACY_STATE_FORMAT, VARIANT_OVERLOAD,
+        VARIANT_STATE_FORMAT, supports_variant_count, validate_contract,
+    },
     catalogue::BuiltinAggregateResolver,
 };
 use crate::kernel_control::{compile_failure, invalid};
@@ -31,8 +34,6 @@ use novarocks_type_contract::{
     PureCompileControl,
 };
 use std::sync::Arc;
-
-const STATE_FORMAT: &str = "novarocks/multi_distinct_count/state-v1";
 
 pub(super) fn effects() -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
@@ -74,14 +75,16 @@ impl CountDistinctOwner {
         let valid = name == "multi_distinct_count"
             && declaration.function_id().as_str() == format!("builtin.aggregate/{name}/v1")
             && declaration.kind() == FunctionKind::Aggregate
-            && declaration.overloads().len() == 1
+            && declaration.overloads().len() == 2
             && declaration.overloads().iter().all(|overload| {
-                overload.identity.as_str() == format!("builtin.aggregate/{name}/derived-v1")
-                    && overload.effects.as_ref() == Some(&expected)
-                    && overload
-                        .aggregate
-                        .as_ref()
-                        .is_some_and(|state| state.state_format.as_str() == STATE_FORMAT)
+                overload.effects.as_ref() == Some(&expected)
+                    && overload.aggregate.as_ref().is_some_and(|state| {
+                        matches!(
+                            (overload.identity.as_str(), state.state_format.as_str()),
+                            (LEGACY_OVERLOAD, LEGACY_STATE_FORMAT)
+                                | (VARIANT_OVERLOAD, VARIANT_STATE_FORMAT)
+                        )
+                    })
             });
         if !valid {
             return Err(FunctionCatalogError::InvalidStableIdentity {
@@ -89,17 +92,24 @@ impl CountDistinctOwner {
                 value: declaration.function_id().as_str().into(),
             });
         }
-        let implementation =
-            PureImplementationId::try_new(format!("builtin.aggregate/{name}/selected-v1"))?;
         let implementations = declaration
             .overloads()
             .iter()
-            .map(|overload| PureImplementationDeclaration {
-                overload: overload.identity.clone(),
-                implementation: implementation.clone(),
-                abi: PureKernelAbi::AggregateV1,
+            .map(|overload| {
+                let profile = if overload.identity.as_str() == VARIANT_OVERLOAD {
+                    "variant-key-selected-v1"
+                } else {
+                    "selected-v1"
+                };
+                Ok(PureImplementationDeclaration {
+                    overload: overload.identity.clone(),
+                    implementation: PureImplementationId::try_new(format!(
+                        "builtin.aggregate/{name}/{profile}"
+                    ))?,
+                    abi: PureKernelAbi::AggregateV1,
+                })
             })
-            .collect();
+            .collect::<Result<_, FunctionCatalogError>>()?;
         Ok(Self {
             resolver,
             declaration,
@@ -154,7 +164,28 @@ impl AggregateSignatureResolver for CountDistinctOwner {
         &self,
         types: &[FunctionValueType],
     ) -> Result<(), FunctionResolutionError> {
-        self.resolver.validate_value_arguments(types)
+        if types
+            .iter()
+            .any(|ty| novarocks_type_contract::contains_variant(ty.value_type()))
+        {
+            for source in types {
+                source
+                    .validate()
+                    .map_err(|error| FunctionResolutionError::BadSignature(error.to_string()))?;
+                if !supports_variant_count(source, types.len() > 1, |_| {
+                    Ok::<_, std::convert::Infallible>(())
+                })
+                .expect("pure Variant distinct domain validation")
+                {
+                    return Err(FunctionResolutionError::BadSignature(
+                        "COUNT DISTINCT source has no installed Variant grouping key".into(),
+                    ));
+                }
+            }
+            Ok(())
+        } else {
+            self.resolver.validate_value_arguments(types)
+        }
     }
     fn resolve_aggregate(
         &self,
@@ -237,9 +268,14 @@ impl PureAggregateImplementation for CountDistinctOwner {
 
     fn installed_state_format(
         &self,
-        _overload: &crate::FunctionOverloadId,
+        overload: &crate::FunctionOverloadId,
     ) -> Option<crate::AggregateStateFormatIdentity> {
-        crate::AggregateStateFormatIdentity::try_new(STATE_FORMAT).ok()
+        let format = match overload.as_str() {
+            LEGACY_OVERLOAD => LEGACY_STATE_FORMAT,
+            VARIANT_OVERLOAD => VARIANT_STATE_FORMAT,
+            _ => return None,
+        };
+        crate::AggregateStateFormatIdentity::try_new(format).ok()
     }
 
     type Kernel = CountDistinctKernel;
@@ -374,9 +410,12 @@ impl CountDistinctOwner {
                     ));
                 }
             }
-            validate_contract(&contract, &mut work)?;
+            let variant_keys = validate_contract(&contract, &mut work)?;
             work.flush().map_err(compile_failure)?;
-            let prepared = Arc::new(CountDistinctKernel { contract });
+            let prepared = Arc::new(CountDistinctKernel {
+                contract,
+                variant_keys,
+            });
             work.flush().map_err(compile_failure)?;
             Ok(prepared)
         })();

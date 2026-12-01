@@ -275,7 +275,6 @@ impl BridgeCtx<'_> {
                     columns: op.columns.clone(),
                     predicates: materialize_exprs(self.scalars, &op.predicates),
                     required_columns: op.required_columns.clone(),
-                    variant_columns: op.variant_columns.clone(),
                     mv_rewritten_from: op.mv_rewritten_from.clone(),
                 }
                 .into(),
@@ -891,6 +890,8 @@ fn map_hash_source(source: crate::optimizer::property::HashSource) -> HashSource
         O::ShuffleJoin => HashSource::ShuffleJoin,
         O::MapGrouping => HashSource::MapGrouping,
         O::MapSet => HashSource::MapSet,
+        O::VariantJoin => HashSource::VariantJoin,
+        O::VariantGrouping => HashSource::VariantGrouping,
     }
 }
 
@@ -973,6 +974,7 @@ fn planner_column_statistic(stat: &ColumnStatistic) -> PlannerColumnStatistic {
         max_value: stat.max_value,
         nulls_fraction: stat.nulls_fraction,
         average_row_size: stat.average_row_size,
+        reported_width_source: stat.reported_width_source,
         ndv: match &stat.ndv {
             DistinctValueCount::Known { value, .. } => Some(*value),
             DistinctValueCount::Unknown { .. } => None,
@@ -1070,8 +1072,7 @@ mod tests {
     use crate::optimizer::operator::{
         AggMode, AggregateOutputLayout, ChangeEventExpandOp, ChangeEventOutputExpr,
         ChangeEventSpec, JoinDistribution, Operator, PhysicalDistributionOp,
-        PhysicalHashAggregateOp, PhysicalHashJoinOp, ProjectOp, ScanOp, ScanVariantColumn, UnionOp,
-        ValuesOp,
+        PhysicalHashAggregateOp, PhysicalHashJoinOp, ProjectOp, ScanOp, UnionOp, ValuesOp,
     };
     use crate::optimizer::optimized_tree::{
         OptimizedOperatorNode, PlanExecutionProps, attach_scalar_arena,
@@ -1344,7 +1345,6 @@ mod tests {
             columns: columns.clone(),
             predicates: vec![],
             required_columns: Some(vec![ColumnId::new_for_test(2)]),
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }));
         node.output_columns = vec![output_column(2, "s")];
@@ -1382,7 +1382,6 @@ mod tests {
             columns: columns.clone(),
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }));
         node.output_columns = columns;
@@ -1562,7 +1561,6 @@ mod tests {
             columns,
             predicates: vec![],
             required_columns: Some(vec![ColumnId::new_for_test(99)]),
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }));
         node.output_columns = vec![];
@@ -1574,18 +1572,8 @@ mod tests {
     }
 
     #[test]
-    fn physical_scan_materialized_outputs_keep_variant_and_extended_columns() {
+    fn physical_scan_materialized_outputs_keep_extended_provider_columns() {
         let payload = output_column(1, "payload");
-        let synthetic = OutputColumn {
-            column_id: ColumnId::new_for_test(101),
-            name: "__variant_payload_0".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(
-                arrow::datatypes::DataType::Utf8,
-                true,
-            ),
-
-            is_internal: true,
-        };
         let extended = OutputColumn {
             column_id: ColumnId::new_for_test(102),
             name: "_row_id".to_string(),
@@ -1597,7 +1585,7 @@ mod tests {
             is_internal: true,
         };
         let table_columns = vec![payload.clone()];
-        let scan_columns = vec![payload.clone(), synthetic.clone(), extended.clone()];
+        let scan_columns = vec![payload.clone(), extended.clone()];
         let mut node = base_node(Operator::PhysicalScan(ScanOp {
             database: "db".to_string(),
             table: table_def(&table_columns),
@@ -1605,22 +1593,7 @@ mod tests {
             stats_ref: None,
             columns: scan_columns.clone(),
             predicates: vec![],
-            required_columns: Some(vec![
-                payload.column_id,
-                synthetic.column_id,
-                extended.column_id,
-            ]),
-            variant_columns: vec![ScanVariantColumn::test_fixture(
-                payload.column_id,
-                payload.name.clone(),
-                synthetic.column_id,
-                synthetic.name.clone(),
-                "$.k".to_string(),
-                arrow::datatypes::DataType::Utf8,
-                "string".to_string(),
-                true,
-                payload.value_type.clone(),
-            )],
+            required_columns: Some(vec![payload.column_id, extended.column_id]),
             mv_rewritten_from: None,
         }));
         node.output_columns = scan_columns;
@@ -1628,7 +1601,7 @@ mod tests {
 
         let physical = materialize_physical_plan(&node).expect("bridge should convert");
 
-        assert_output_columns_eq(&physical.output_columns, &[payload, synthetic, extended]);
+        assert_output_columns_eq(&physical.output_columns, &[payload, extended]);
     }
 
     #[test]
@@ -1711,7 +1684,6 @@ mod tests {
             columns: columns.clone(),
             predicates: vec![],
             required_columns: Some(vec![ColumnId::new_for_test(2)]),
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }));
         child.output_columns = vec![output_column(2, "s")];

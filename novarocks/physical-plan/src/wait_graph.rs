@@ -35,12 +35,14 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
+use novarocks_failure_contract::BoundedDetail;
 use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
 
 use crate::{
-    Edge, EdgeId, Fragment, FragmentId, FragmentOutputPort, NodeId, NodeKind, PhysicalNode,
-    RuntimeFilter, RuntimeFilterApplyPoint, RuntimeFilterConsumerActivation,
-    RuntimeFilterConsumerTarget, RuntimeFilterId, RuntimeFilterProducerTarget, SetOperationKind,
+    CteDeliveryMode, DeliveryRequirement, Edge, EdgeId, EdgeKind, Fragment, FragmentId,
+    FragmentOutputPort, FragmentSink, NodeId, NodeKind, OutputRole, PhysicalNode, RuntimeFilter,
+    RuntimeFilterApplyPoint, RuntimeFilterConsumerActivation, RuntimeFilterConsumerTarget,
+    RuntimeFilterId, RuntimeFilterProducerTarget, SetOperationKind,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -67,6 +69,9 @@ pub enum WaitNode {
     },
     Filter(RuntimeFilterId),
     FilterConsumer(FilterConsumerRef),
+    CteProducerSeal(OperatorRef),
+    CteSenderEnd(EdgeId),
+    CteSenderBackpressure(EdgeId),
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -75,6 +80,9 @@ pub enum WaitEdgeKind {
     DataWait,
     FilterWait(FilterConsumerRef),
     SplitFeedbackWait,
+    ExchangeData(EdgeId),
+    ExchangeBackpressure(EdgeId),
+    CteProducerBackpressure(EdgeId),
 }
 
 /// A closed directed path, including the repeated first vertex at the end.
@@ -89,6 +97,31 @@ pub struct CycleWitness {
 pub struct WaitResolution {
     pub filter_downgrades: Box<[FilterConsumerRef]>,
     pub data_cycles: Box<[CycleWitness]>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum CteWaitPriority {
+    /// Backpressure reaches the gate through additional pipelined inputs.
+    Propagated,
+    /// The receiver is the gated input on this dependence path.
+    GatedInput,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CteWaitCandidate {
+    pub edge: EdgeId,
+    pub producer: OperatorRef,
+    pub receiver: OperatorRef,
+    pub priority: CteWaitPriority,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CteWaitResolution {
+    pub filter_downgrades: Box<[FilterConsumerRef]>,
+    /// For each retained branch, a bounded rendering of the cycle that
+    /// recurs if only it is coupled again.
+    pub retained: BTreeMap<EdgeId, BoundedDetail>,
+    pub remaining_cycle: Option<CycleWitness>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -141,6 +174,7 @@ pub enum WaitGraphError {
     MissingFragment(FragmentId),
     MissingFilter(RuntimeFilterId),
     InvalidSummaryOutput(EdgeId),
+    InvalidCteWaitSelection(EdgeId),
     InvalidInput {
         operator: OperatorRef,
         ordinal: usize,
@@ -168,6 +202,12 @@ impl fmt::Display for WaitGraphError {
                 write!(
                     f,
                     "wait graph edge {edge:?} has no matching logical summary output"
+                )
+            }
+            Self::InvalidCteWaitSelection(edge) => {
+                write!(
+                    f,
+                    "CTE edge {edge:?} is outside the current wait-cycle candidates"
                 )
             }
             Self::InvalidInput { operator, ordinal } => {
@@ -199,10 +239,27 @@ impl From<CompileControlError> for WaitGraphError {
 
 type Dependencies = BTreeMap<WaitNode, BTreeMap<WaitNode, BTreeSet<WaitEdgeKind>>>;
 
+#[derive(Clone, Copy, Debug)]
+struct CteWaitBranch {
+    producer: OperatorRef,
+    receiver: OperatorRef,
+}
+
+impl CteWaitBranch {
+    fn coupling(self, edge: EdgeId) -> (WaitNode, WaitNode, WaitEdgeKind) {
+        (
+            WaitNode::Backpressure(self.producer),
+            WaitNode::CteSenderBackpressure(edge),
+            WaitEdgeKind::CteProducerBackpressure(edge),
+        )
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct WaitGraph {
     dependencies: Dependencies,
     non_downgradable: BTreeSet<FilterConsumerRef>,
+    coupled_cte_branches: BTreeMap<EdgeId, CteWaitBranch>,
 }
 
 impl WaitGraph {
@@ -227,6 +284,16 @@ impl WaitGraph {
     ) -> Result<Self, WaitGraphError> {
         work.flush()?;
         let plan = PlanView { fragments, edges };
+        let mut multicast_outputs = BTreeSet::new();
+        for fragment in fragments.values() {
+            work.step()?;
+            if let FragmentSink::Multicast { edges } = fragment.sink() {
+                for &edge in edges {
+                    work.step()?;
+                    multicast_outputs.insert((fragment.id(), edge));
+                }
+            }
+        }
         let mut graph = Self::default();
         for fragment in fragments.values() {
             work.step()?;
@@ -264,14 +331,17 @@ impl WaitGraph {
                         input_consumption(&node.kind, ordinal) == InputConsumption::Pipelined,
                     );
                 }
-                if let Some((source, port)) = plan.exchange_input(node)? {
+                if let Some((source, edge)) = plan.exchange_input(node)? {
                     plan.node(source)?;
-                    match port {
-                        FragmentOutputPort::Root => {
-                            graph.add_operator_input(operator, source, true)
-                        }
+                    match edge.source.port {
+                        FragmentOutputPort::Root => graph.add_exchange_input(
+                            operator,
+                            source,
+                            edge,
+                            multicast_outputs.contains(&(source.fragment, edge.id)),
+                        ),
                         FragmentOutputPort::Summary(kind) => {
-                            graph.add_summary_input(operator, source.fragment, kind);
+                            graph.add_summary_input(operator, source.fragment, kind, edge.id);
                         }
                     }
                 }
@@ -395,6 +465,61 @@ impl WaitGraph {
         }
     }
 
+    fn add_exchange_input(
+        &mut self,
+        receiver: OperatorRef,
+        producer: OperatorRef,
+        edge: &Edge,
+        multicast_output: bool,
+    ) {
+        let data = WaitEdgeKind::ExchangeData(edge.id);
+        let backpressure = WaitEdgeKind::ExchangeBackpressure(edge.id);
+        if let EdgeKind::CteMulticast(mode) = edge.kind {
+            let branch = CteWaitBranch { producer, receiver };
+            let seal = WaitNode::CteProducerSeal(producer);
+            let end = WaitNode::CteSenderEnd(edge.id);
+            let sender = WaitNode::CteSenderBackpressure(edge.id);
+            // Append and seal are local to the producer. Publication can succeed or
+            // fail without waiting for a reader. The branch End waits for that
+            // seal and for its own sender to drain under the receiver's grants.
+            // C(receiver) -> End -> seal -> C(producer) contracts to the original
+            // completion edge; C(receiver) -> End -> sender -> B(receiver)
+            // contracts to the existing bridge at the receiver. Coupling adds
+            // B(producer) -> sender -> B(receiver), the original reverse edge.
+            // The new vertices form a DAG, and retaining a branch only removes
+            // its exact coupling. No old vertices can gain reachability.
+            self.add_edge(WaitNode::Completion(receiver), end, data);
+            self.add_edge(end, seal, data);
+            self.add_edge(seal, WaitNode::Completion(producer), WaitEdgeKind::DataWait);
+            self.add_edge(end, sender, data);
+            self.add_edge(sender, WaitNode::Backpressure(receiver), backpressure);
+            if mode == CteDeliveryMode::Coupled {
+                let (from, to, kind) = branch.coupling(edge.id);
+                self.add_edge(from, to, kind);
+                if multicast_output
+                    && edge.role == OutputRole::Relational
+                    && edge.delivery == DeliveryRequirement::DemandDriven
+                    && edge.partitioning.supports_cte_multicast()
+                    && edge.destination.fragment == receiver.fragment
+                    && edge.destination.node == receiver.node
+                {
+                    self.coupled_cte_branches.insert(edge.id, branch);
+                }
+            }
+        } else {
+            self.add_edge(
+                WaitNode::Completion(receiver),
+                WaitNode::Completion(producer),
+                data,
+            );
+            self.add_edge(
+                WaitNode::Backpressure(producer),
+                WaitNode::Backpressure(receiver),
+                backpressure,
+            );
+        }
+    }
+
     fn add_summary_output(&mut self, root: OperatorRef, kind: crate::SummaryKind) {
         // Summary is emitted by a separate pipeline after all declared
         // author units finish. Its downstream backpressure never
@@ -416,16 +541,17 @@ impl WaitGraph {
         operator: OperatorRef,
         source: FragmentId,
         kind: crate::SummaryKind,
+        edge: EdgeId,
     ) {
         self.add_edge(
             WaitNode::Completion(operator),
             WaitNode::SummaryCompletion(source, kind),
-            WaitEdgeKind::DataWait,
+            WaitEdgeKind::ExchangeData(edge),
         );
         self.add_edge(
             WaitNode::SummaryBackpressure(source, kind),
             WaitNode::Backpressure(operator),
-            WaitEdgeKind::Backpressure,
+            WaitEdgeKind::ExchangeBackpressure(edge),
         );
     }
 
@@ -453,13 +579,7 @@ impl WaitGraph {
     }
 
     fn add_edge(&mut self, from: WaitNode, to: WaitNode, kind: WaitEdgeKind) {
-        self.dependencies.entry(to).or_default();
-        self.dependencies
-            .entry(from)
-            .or_default()
-            .entry(to)
-            .or_default()
-            .insert(kind);
+        add_dependency(&mut self.dependencies, from, to, kind);
     }
 
     #[cfg(test)]
@@ -471,16 +591,170 @@ impl WaitGraph {
         work.finish_result(result, WaitGraphError::Control)
     }
 
-    /// Remove only optional RF waits occurring inside a cyclic component,
-    /// then recompute the whole graph. Required data waits are never removed.
+    /// Remove optional RF waits without changing any physical delivery mode.
     pub fn resolve_observed(
         &mut self,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<WaitResolution, WaitGraphError> {
+        let (filter_downgrades, components) = self.resolve_filter_waits(work)?;
+        let mut data_cycles = Vec::new();
+        for component in components {
+            if let Some(witness) = cycle_witness(&self.dependencies, &component, work)? {
+                data_cycles.push(witness);
+            }
+        }
         work.flush()?;
-        let components = self.components(work)?;
+        Ok(WaitResolution {
+            filter_downgrades,
+            data_cycles: data_cycles.into_boxed_slice(),
+        })
+    }
+
+    /// Resolve static RF waits first. Select among the highest-priority exact
+    /// CTE couplings on each remaining data cycle with a caller-owned policy.
+    pub fn resolve_cte_waits_observed(
+        &mut self,
+        work: &mut CompileCheckpoints<'_>,
+        mut select: impl FnMut(
+            &CycleWitness,
+            &[CteWaitCandidate],
+            &mut CompileCheckpoints<'_>,
+        ) -> Result<EdgeId, WaitGraphError>,
+    ) -> Result<CteWaitResolution, WaitGraphError> {
+        let (filter_downgrades, initial_components) = self.resolve_filter_waits(work)?;
+        let mut selection = Vec::new();
+        let mut scopes = BTreeMap::new();
+        for (first, component) in cyclic_components(&self.dependencies, initial_components, work)? {
+            let mut witness = cycle_witness(&self.dependencies, &component, work)?;
+            let mut scope = induced_dependencies(&self.dependencies, &component, work)?;
+            while let Some(cycle) = witness {
+                let candidates = self.cte_wait_candidates(&cycle, work)?;
+                if candidates.is_empty() {
+                    work.flush()?;
+                    return Ok(CteWaitResolution {
+                        filter_downgrades,
+                        retained: BTreeMap::new(),
+                        remaining_cycle: Some(cycle),
+                    });
+                }
+                let edge = select(&cycle, &candidates, work)?;
+                if candidates
+                    .binary_search_by_key(&edge, |candidate| candidate.edge)
+                    .is_err()
+                {
+                    return Err(WaitGraphError::InvalidCteWaitSelection(edge));
+                }
+                work.step()?;
+                let (from, to, kind) = self.coupled_cte_branches[&edge].coupling(edge);
+                remove_dependency(&mut scope, from, to, kind);
+                selection.push((edge, first));
+                let components = components(&scope, work)?;
+                witness = match cyclic_components(&scope, components, work)?
+                    .into_values()
+                    .next()
+                {
+                    Some(component) => cycle_witness(&scope, &component, work)?,
+                    None => None,
+                };
+            }
+            scopes.insert(first, scope);
+        }
+
+        // Each scope is now acyclic. A restored coupling creates a cycle
+        // precisely when its target already reaches its source. Searching the
+        // entire original scope also covers paths across newly split SCCs.
+        let mut retained = BTreeMap::new();
+        for (edge, first) in selection.into_iter().rev() {
+            work.step()?;
+            let (from, to, kind) = self.coupled_cte_branches[&edge].coupling(edge);
+            let scope = scopes.get_mut(&first).expect("selected initial component");
+            add_dependency(scope, from, to, kind);
+            if let Some(witness) = cycle_starting_with(scope, None, from, to, work)? {
+                remove_dependency(scope, from, to, kind);
+                retained.insert(
+                    edge,
+                    BoundedDetail::truncating_display(format_args!("{witness:?}")),
+                );
+            }
+        }
+        for &edge in retained.keys() {
+            work.step()?;
+            let branch = self
+                .coupled_cte_branches
+                .remove(&edge)
+                .expect("selected CTE edge");
+            let (from, to, kind) = branch.coupling(edge);
+            remove_dependency(&mut self.dependencies, from, to, kind);
+        }
+        work.flush()?;
+        Ok(CteWaitResolution {
+            filter_downgrades,
+            retained,
+            remaining_cycle: None,
+        })
+    }
+
+    fn cte_wait_candidates(
+        &self,
+        witness: &CycleWitness,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Vec<CteWaitCandidate>, WaitGraphError> {
+        let nodes = &witness.nodes[..witness.edges.len()];
+        let mut best = CteWaitPriority::Propagated;
+        let mut candidates = BTreeMap::new();
+        for (index, kinds) in witness.edges.iter().enumerate() {
+            work.step()?;
+            for kind in kinds {
+                work.step()?;
+                let WaitEdgeKind::CteProducerBackpressure(edge) = kind else {
+                    continue;
+                };
+                let Some(&CteWaitBranch { producer, receiver }) =
+                    self.coupled_cte_branches.get(edge)
+                else {
+                    continue;
+                };
+                let receiver_step = (index + 2) % nodes.len();
+                let priority = if nodes[receiver_step] == WaitNode::Backpressure(receiver)
+                    && witness.edges[(index + 1) % nodes.len()]
+                        .contains(&WaitEdgeKind::ExchangeBackpressure(*edge))
+                    && matches!(nodes[(index + 3) % nodes.len()], WaitNode::Input { .. })
+                    && witness.edges[receiver_step].contains(&WaitEdgeKind::Backpressure)
+                {
+                    CteWaitPriority::GatedInput
+                } else {
+                    CteWaitPriority::Propagated
+                };
+                best = best.max(priority);
+                candidates.insert(
+                    *edge,
+                    CteWaitCandidate {
+                        edge: *edge,
+                        producer,
+                        receiver,
+                        priority,
+                    },
+                );
+            }
+        }
+        let mut highest = Vec::new();
+        for candidate in candidates.into_values() {
+            work.step()?;
+            if candidate.priority == best {
+                highest.push(candidate);
+            }
+        }
+        Ok(highest)
+    }
+
+    fn resolve_filter_waits(
+        &mut self,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(Box<[FilterConsumerRef]>, Components), WaitGraphError> {
+        work.flush()?;
+        let mut remaining = components(&self.dependencies, work)?;
         let mut component_by_node = BTreeMap::new();
-        for (ordinal, component) in components.iter().enumerate() {
+        for (ordinal, component) in remaining.iter().enumerate() {
             for node in component {
                 work.step()?;
                 component_by_node.insert(*node, ordinal);
@@ -492,6 +766,7 @@ impl WaitGraph {
                 work.step()?;
                 if component_by_node[from] == component_by_node[to] {
                     for kind in kinds {
+                        work.step()?;
                         if let WaitEdgeKind::FilterWait(consumer) = kind
                             && !self.non_downgradable.contains(consumer)
                         {
@@ -501,29 +776,29 @@ impl WaitGraph {
                 }
             }
         }
-        for destinations in self.dependencies.values_mut() {
-            for (target, mut kinds) in std::mem::take(destinations) {
-                work.step()?;
-                kinds.retain(|kind| match kind {
-                    WaitEdgeKind::FilterWait(consumer) => !downgrades.contains(consumer),
-                    WaitEdgeKind::Backpressure
-                    | WaitEdgeKind::DataWait
-                    | WaitEdgeKind::SplitFeedbackWait => true,
-                });
-                if !kinds.is_empty() {
-                    destinations.insert(target, kinds);
+        if !downgrades.is_empty() {
+            for destinations in self.dependencies.values_mut() {
+                for (target, mut kinds) in std::mem::take(destinations) {
+                    work.step()?;
+                    kinds.retain(|kind| {
+                        !matches!(kind, WaitEdgeKind::FilterWait(consumer) if downgrades.contains(consumer))
+                    });
+                    if !kinds.is_empty() {
+                        destinations.insert(target, kinds);
+                    }
                 }
             }
+            remaining = components(&self.dependencies, work)?;
         }
-        let remaining = self.components(work)?;
-        // A required RF wait can share a component with an optional wait which
-        // breaks its cycle. Reject only after removing all optional waits.
+        // Required waits can share a component with optional ones. Judge their
+        // cycles only after fixing the optional activation decisions.
         for component in &remaining {
             for node in component {
                 for (target, kinds) in &self.dependencies[node] {
                     work.step()?;
                     if component.contains(target) {
                         for kind in kinds {
+                            work.step()?;
                             if let WaitEdgeKind::FilterWait(consumer) = kind {
                                 return Err(WaitGraphError::UnresolvableFilterConsumer(*consumer));
                             }
@@ -532,20 +807,13 @@ impl WaitGraph {
                 }
             }
         }
-        let mut data_cycles = Vec::new();
-        for component in remaining {
-            if let Some(witness) = self.cycle_witness(&component, work)? {
-                data_cycles.push(witness);
-            }
-        }
-        work.flush()?;
-        Ok(WaitResolution {
-            filter_downgrades: downgrades
+        Ok((
+            downgrades
                 .into_iter()
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
-            data_cycles: data_cycles.into_boxed_slice(),
-        })
+            remaining,
+        ))
     }
 
     /// Add one filter's optional split feedback waits to an already validated
@@ -582,9 +850,9 @@ impl WaitGraph {
         }
 
         let result = (|| {
-            for component in self.components(work)? {
+            for component in components(&self.dependencies, work)? {
                 if component.contains(&target) {
-                    let witness = self.cycle_witness(&component, work)?;
+                    let witness = cycle_witness(&self.dependencies, &component, work)?;
                     work.flush()?;
                     return Ok(witness);
                 }
@@ -594,28 +862,28 @@ impl WaitGraph {
         })();
         if !matches!(&result, Ok(None)) {
             for source in sources {
-                let destinations = self.dependencies.get_mut(&source).expect("checked source");
-                let kinds = destinations.get_mut(&target).expect("inserted dependency");
-                kinds.remove(&WaitEdgeKind::SplitFeedbackWait);
-                if kinds.is_empty() {
-                    destinations.remove(&target);
-                }
+                remove_dependency(
+                    &mut self.dependencies,
+                    source,
+                    target,
+                    WaitEdgeKind::SplitFeedbackWait,
+                );
             }
         }
         result
     }
 
     /// Inspect the actual frozen waits without applying planning policy.
-    /// This uses the same SCC and witness author as optional RF resolution,
-    /// but neither removes an edge nor changes any stored activation.
+    /// This uses the same dependency and SCC author as planning without
+    /// removing edges or changing any stored activation or delivery mode.
     pub(crate) fn active_cycles_observed(
         &self,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<ActiveWaitCycles, WaitGraphError> {
         work.flush()?;
         let mut cycles = ActiveWaitCycles::default();
-        for component in self.components(work)? {
-            if self.cycle_witness(&component, work)?.is_none() {
+        for component in components(&self.dependencies, work)? {
+            if !component_is_cyclic(&self.dependencies, &component) {
                 continue;
             }
             let mut filter_wait = false;
@@ -640,129 +908,214 @@ impl WaitGraph {
         work.flush()?;
         Ok(cycles)
     }
+}
 
-    /// Iterative Kosaraju traversal keeps physical-plan depth off the Rust stack.
-    fn components(
-        &self,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Vec<BTreeSet<WaitNode>>, WaitGraphError> {
-        let mut reverse = BTreeMap::<WaitNode, BTreeSet<WaitNode>>::new();
-        for (node, dependencies) in &self.dependencies {
-            work.step()?;
-            reverse.entry(*node).or_default();
-            for dependency in dependencies.keys() {
-                work.step()?;
-                reverse.entry(*dependency).or_default().insert(*node);
-            }
-        }
-        let mut visited = BTreeSet::new();
-        let mut finish_order = Vec::with_capacity(reverse.len());
-        for start in self.dependencies.keys() {
-            work.step()?;
-            if visited.contains(start) {
-                continue;
-            }
-            let mut stack = vec![(*start, false)];
-            while let Some((node, exiting)) = stack.pop() {
-                work.step()?;
-                if exiting {
-                    finish_order.push(node);
-                    continue;
-                }
-                if !visited.insert(node) {
-                    continue;
-                }
-                stack.push((node, true));
-                if let Some(next) = self.dependencies.get(&node) {
-                    for dependency in next.keys().rev() {
-                        work.step()?;
-                        stack.push((*dependency, false));
-                    }
-                }
-            }
-        }
-        let mut assigned = BTreeSet::new();
-        let mut components = Vec::new();
-        while let Some(start) = finish_order.pop() {
-            work.step()?;
-            if assigned.contains(&start) {
-                continue;
-            }
-            let mut component = BTreeSet::new();
-            let mut stack = vec![start];
-            while let Some(node) = stack.pop() {
-                work.step()?;
-                if !assigned.insert(node) {
-                    continue;
-                }
-                component.insert(node);
-                if let Some(next) = reverse.get(&node) {
-                    for dependency in next.iter().rev() {
-                        work.step()?;
-                        stack.push(*dependency);
-                    }
-                }
-            }
-            components.push(component);
-        }
-        Ok(components)
+fn add_dependency(
+    dependencies: &mut Dependencies,
+    from: WaitNode,
+    to: WaitNode,
+    kind: WaitEdgeKind,
+) {
+    dependencies.entry(to).or_default();
+    dependencies
+        .entry(from)
+        .or_default()
+        .entry(to)
+        .or_default()
+        .insert(kind);
+}
+
+fn remove_dependency(
+    dependencies: &mut Dependencies,
+    from: WaitNode,
+    to: WaitNode,
+    kind: WaitEdgeKind,
+) {
+    let destinations = dependencies
+        .get_mut(&from)
+        .expect("dependency source was installed");
+    let kinds = destinations
+        .get_mut(&to)
+        .expect("dependency target was installed");
+    assert!(kinds.remove(&kind), "exact dependency was installed");
+    if kinds.is_empty() {
+        destinations.remove(&to);
     }
+}
 
-    fn cycle_witness(
-        &self,
-        component: &BTreeSet<WaitNode>,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Option<CycleWitness>, WaitGraphError> {
+type Components = Vec<BTreeSet<WaitNode>>;
+
+fn component_is_cyclic(dependencies: &Dependencies, component: &BTreeSet<WaitNode>) -> bool {
+    component.len() > 1
+        || component
+            .first()
+            .is_some_and(|node| dependencies[node].contains_key(node))
+}
+
+fn cyclic_components(
+    dependencies: &Dependencies,
+    components: Components,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<BTreeMap<WaitNode, BTreeSet<WaitNode>>, WaitGraphError> {
+    let mut ordered = BTreeMap::new();
+    for component in components {
         work.step()?;
-        let Some(start) = component.first().copied() else {
-            return Ok(None);
-        };
-        let mut next = None;
-        for node in self.dependencies[&start].keys() {
-            work.step()?;
-            if component.contains(node) {
-                next = Some(*node);
-                break;
-            }
+        if component_is_cyclic(dependencies, &component) {
+            ordered.insert(
+                *component.first().expect("cyclic component is nonempty"),
+                component,
+            );
         }
-        let Some(next) = next else {
-            return Ok(None);
-        };
-        let mut previous = BTreeMap::new();
-        let mut pending = VecDeque::from([next]);
-        let mut visited = BTreeSet::from([next]);
-        while let Some(node) = pending.pop_front() {
-            work.step()?;
-            if node == start {
-                break;
-            }
-            for destination in self.dependencies[&node].keys() {
-                work.step()?;
-                if component.contains(destination) && visited.insert(*destination) {
-                    previous.insert(*destination, node);
-                    pending.push_back(*destination);
-                }
-            }
-        }
-        let mut path = vec![start];
-        let mut current = start;
-        while current != next {
-            work.step()?;
-            current = previous[&current];
-            path.push(current);
-        }
-        path.reverse();
-        path.insert(0, start);
-        let mut edges = Vec::new();
-        for pair in path.windows(2) {
-            work.step()?;
-            edges.push(self.dependencies[&pair[0]][&pair[1]].clone());
-        }
-        Ok(Some(CycleWitness {
-            nodes: path.into_boxed_slice(),
-            edges: edges.into_boxed_slice(),
-        }))
     }
+    Ok(ordered)
+}
+
+fn induced_dependencies(
+    dependencies: &Dependencies,
+    members: &BTreeSet<WaitNode>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Dependencies, WaitGraphError> {
+    let mut local = Dependencies::new();
+    for from in members {
+        work.step()?;
+        let mut outgoing = BTreeMap::new();
+        for (to, kinds) in &dependencies[from] {
+            work.step()?;
+            if members.contains(to) {
+                outgoing.insert(*to, kinds.clone());
+            }
+        }
+        local.insert(*from, outgoing);
+    }
+    // A path may leave an SCC, but it cannot return. Dropping boundary edges
+    // keeps each intermediate and reverse pass inside this initial SCC.
+    Ok(local)
+}
+
+/// Iterative Kosaraju traversal keeps physical-plan depth off the Rust stack.
+fn components(
+    dependencies: &Dependencies,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Components, WaitGraphError> {
+    let mut reverse = BTreeMap::<WaitNode, BTreeSet<WaitNode>>::new();
+    for (node, outgoing) in dependencies {
+        work.step()?;
+        reverse.entry(*node).or_default();
+        for dependency in outgoing.keys() {
+            work.step()?;
+            reverse.entry(*dependency).or_default().insert(*node);
+        }
+    }
+    let mut visited = BTreeSet::new();
+    let mut finish_order = Vec::with_capacity(reverse.len());
+    for start in dependencies.keys() {
+        work.step()?;
+        if visited.contains(start) {
+            continue;
+        }
+        let mut stack = vec![(*start, false)];
+        while let Some((node, exiting)) = stack.pop() {
+            work.step()?;
+            if exiting {
+                finish_order.push(node);
+                continue;
+            }
+            if !visited.insert(node) {
+                continue;
+            }
+            stack.push((node, true));
+            for dependency in dependencies[&node].keys().rev() {
+                work.step()?;
+                stack.push((*dependency, false));
+            }
+        }
+    }
+    let mut assigned = BTreeSet::new();
+    let mut components = Vec::new();
+    while let Some(start) = finish_order.pop() {
+        work.step()?;
+        if assigned.contains(&start) {
+            continue;
+        }
+        let mut component = BTreeSet::new();
+        let mut stack = vec![start];
+        while let Some(node) = stack.pop() {
+            work.step()?;
+            if !assigned.insert(node) {
+                continue;
+            }
+            component.insert(node);
+            for dependency in reverse[&node].iter().rev() {
+                work.step()?;
+                stack.push(*dependency);
+            }
+        }
+        components.push(component);
+    }
+    Ok(components)
+}
+
+fn cycle_witness(
+    dependencies: &Dependencies,
+    component: &BTreeSet<WaitNode>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<CycleWitness>, WaitGraphError> {
+    work.step()?;
+    let Some(&start) = component.first() else {
+        return Ok(None);
+    };
+    for &next in dependencies[&start].keys() {
+        work.step()?;
+        if component.contains(&next) {
+            return cycle_starting_with(dependencies, Some(component), start, next, work);
+        }
+    }
+    Ok(None)
+}
+
+fn cycle_starting_with(
+    dependencies: &Dependencies,
+    scope: Option<&BTreeSet<WaitNode>>,
+    start: WaitNode,
+    next: WaitNode,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<CycleWitness>, WaitGraphError> {
+    let mut previous = BTreeMap::new();
+    let mut pending = VecDeque::from([next]);
+    let mut visited = BTreeSet::from([next]);
+    while let Some(node) = pending.pop_front() {
+        work.step()?;
+        if node == start {
+            let mut path = vec![start];
+            let mut current = start;
+            while current != next {
+                work.step()?;
+                current = previous[&current];
+                path.push(current);
+            }
+            path.reverse();
+            path.insert(0, start);
+            let mut edges = Vec::new();
+            for pair in path.windows(2) {
+                work.step()?;
+                edges.push(dependencies[&pair[0]][&pair[1]].clone());
+            }
+            return Ok(Some(CycleWitness {
+                nodes: path.into_boxed_slice(),
+                edges: edges.into_boxed_slice(),
+            }));
+        }
+        for destination in dependencies[&node].keys() {
+            work.step()?;
+            if scope.is_none_or(|members| members.contains(destination))
+                && visited.insert(*destination)
+            {
+                previous.insert(*destination, node);
+                pending.push_back(*destination);
+            }
+        }
+    }
+    Ok(None)
 }
 
 struct PlanView<'a> {
@@ -793,7 +1146,7 @@ impl PlanView<'_> {
     fn exchange_input(
         &self,
         node: &PhysicalNode,
-    ) -> Result<Option<(OperatorRef, FragmentOutputPort)>, WaitGraphError> {
+    ) -> Result<Option<(OperatorRef, &Edge)>, WaitGraphError> {
         let NodeKind::ExchangeSource { edge, .. } = &node.kind else {
             return Ok(None);
         };
@@ -818,7 +1171,7 @@ impl PlanView<'_> {
                 fragment: source.id(),
                 node: source.root(),
             },
-            edge.source.port,
+            edge,
         )))
     }
 }

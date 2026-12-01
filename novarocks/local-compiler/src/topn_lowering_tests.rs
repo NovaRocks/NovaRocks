@@ -1001,7 +1001,6 @@ mod scan_split {
                         .zip(provider.iter().copied())
                         .collect(),
                     residuals: Box::default(),
-                    derived_values: Box::default(),
                 },
                 provider.clone().into_boxed_slice(),
             )

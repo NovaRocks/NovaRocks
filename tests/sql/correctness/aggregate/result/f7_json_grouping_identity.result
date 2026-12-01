@@ -1,0 +1,39 @@
+-- query 1
+-- types	bigint	boolean
+n	actual_row
+2	true
+
+-- query 2
+-- types	boolean	boolean
+at_most_one	complete_group
+true	true
+
+-- query 3
+-- types	bigint	bigint
+groups	non_sql_null_groups
+3	2
+
+-- query 4
+-- types	bigint	boolean
+groups	actual_value
+1	true
+
+-- query 5
+-- types	bigint	boolean	bigint
+grouping_mask	is_sql_null	n
+0	false	2
+1	true	2
+
+-- query 6
+-- types	json
+j
+
+-- query 12
+-- types	varchar
+doc
+1
+
+-- query 13
+-- types	bigint	boolean
+counted	empty_items
+0	true

@@ -86,6 +86,9 @@ pub enum ControlShape {
     /// Demand each next argument on successful rows, applying the selected
     /// overload's NULL policy to the preceding position.
     OrderedNull,
+    /// Convert each demanded SQL input at its original position, then enter
+    /// only the DEFAULT continuations selected by the installed path owner.
+    JsonPath(JsonPathControl),
     /// One probe and its ordered candidate group, using the selected owner.
     CandidateGroup,
     TemporalSource(crate::TemporalSourceShape),
@@ -99,6 +102,51 @@ pub enum ControlShape {
         body_demand: crate::EvaluationDemand,
     },
 }
+/// Logical SQL input positions and optional value continuations in source order.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct JsonPathControl {
+    inputs: u32,
+    empty_default: bool,
+    error_default: bool,
+}
+
+/// The existing maximum for original call/effect argument positions.
+pub const MAX_CALL_EFFECT_ARGUMENTS: usize = 4096;
+
+impl JsonPathControl {
+    pub fn try_new(
+        inputs: u32,
+        empty_default: bool,
+        error_default: bool,
+    ) -> Result<Self, ExpressionControlFlowError> {
+        let count = u64::from(inputs) + u64::from(empty_default) + u64::from(error_default);
+        if inputs == 0 || count > MAX_CALL_EFFECT_ARGUMENTS as u64 {
+            return Err(ExpressionControlFlowError::InvalidControlShape);
+        }
+        Ok(Self {
+            inputs,
+            empty_default,
+            error_default,
+        })
+    }
+
+    pub const fn inputs(self) -> u32 {
+        self.inputs
+    }
+
+    pub const fn has_empty_default(self) -> bool {
+        self.empty_default
+    }
+
+    pub const fn has_error_default(self) -> bool {
+        self.error_default
+    }
+
+    pub const fn argument_count(self) -> usize {
+        self.inputs as usize + self.empty_default as usize + self.error_default as usize
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GuardKind {
     IfThen,
@@ -136,6 +184,15 @@ pub enum GuardKind {
     OrderedNullAfterArgument {
         ordinal: u32,
     },
+    /// The preceding input completed without a hard error. The context
+    /// additionally supplied a SQL value. A soft format error still continues.
+    JsonPathAfterInput {
+        ordinal: u32,
+    },
+    /// The path completed with an empty sequence and selected its DEFAULT.
+    JsonPathEmptyDefault,
+    /// The call selected DEFAULT ON ERROR, possibly after the empty default failed.
+    JsonPathErrorDefault,
     /// Whole current invocation predicate, never a per-row NULL branch.
     TemporalInvocationNull,
 }
@@ -856,6 +913,7 @@ fn validate_arity(shape: ControlShape, count: usize) -> Result<(), ExpressionCon
         ControlShape::Try => count == 1,
         ControlShape::OrderedRegexp => (2..=4).contains(&count),
         ControlShape::OrderedNull => true,
+        ControlShape::JsonPath(shape) => count == shape.argument_count(),
         ControlShape::CandidateGroup => count >= 2,
         ControlShape::TemporalSource(shape) => count == shape.source_count(),
         ControlShape::HigherOrder { body_ordinal, .. } => (body_ordinal as usize) < count,
@@ -903,6 +961,18 @@ fn control_argument_guard(shape: ControlShape, ordinal: usize) -> Option<GuardKi
         ControlShape::OrderedNull => (ordinal > 0).then(|| GuardKind::OrderedNullAfterArgument {
             ordinal: (ordinal - 1) as u32,
         }),
+        ControlShape::JsonPath(shape) => match ordinal {
+            0 => None,
+            input if input < shape.inputs() as usize => Some(GuardKind::JsonPathAfterInput {
+                ordinal: (input - 1) as u32,
+            }),
+            first_default
+                if first_default == shape.inputs() as usize && shape.has_empty_default() =>
+            {
+                Some(GuardKind::JsonPathEmptyDefault)
+            }
+            _ => Some(GuardKind::JsonPathErrorDefault),
+        },
         ControlShape::CandidateGroup => (ordinal > 0).then(|| GuardKind::CandidateAfterSource {
             ordinal: (ordinal - 1) as u32,
         }),
@@ -956,6 +1026,7 @@ fn control_argument_demand(
         | ControlShape::Try
         | ControlShape::OrderedRegexp
         | ControlShape::OrderedNull
+        | ControlShape::JsonPath(_)
         | ControlShape::TemporalSource(_)
         | ControlShape::CandidateGroup => Value,
         ControlShape::Conjunction | ControlShape::Disjunction => owner,
@@ -1276,6 +1347,39 @@ mod tests {
                 Err(ExpressionControlFlowError::InvalidControlShape)
             );
         }
+    }
+
+    #[test]
+    fn json_path_control_separates_input_progress_and_default_continuations() {
+        let path = JsonPathControl::try_new(3, true, true).unwrap();
+        let shape = ControlShape::JsonPath(path);
+        for (ordinal, guard) in [
+            None,
+            Some(GuardKind::JsonPathAfterInput { ordinal: 0 }),
+            Some(GuardKind::JsonPathAfterInput { ordinal: 1 }),
+            Some(GuardKind::JsonPathEmptyDefault),
+            Some(GuardKind::JsonPathErrorDefault),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                control_argument_semantics(shape, 5, ordinal, EvaluationDemand::TruthOnly),
+                Ok((EvaluationDemand::Value, guard)),
+            );
+        }
+        assert!(JsonPathControl::try_new(0, false, false).is_err());
+        assert!(JsonPathControl::try_new(MAX_CALL_EFFECT_ARGUMENTS as u32, false, true).is_err());
+        assert!(control_argument_semantics(shape, 4, 0, EvaluationDemand::Value).is_err());
+
+        let path = JsonPathControl::try_new(1, false, true).unwrap();
+        assert_eq!(
+            control_argument_semantics(ControlShape::JsonPath(path), 2, 1, EvaluationDemand::Value),
+            Ok((
+                EvaluationDemand::Value,
+                Some(GuardKind::JsonPathErrorDefault)
+            )),
+        );
     }
 
     #[test]

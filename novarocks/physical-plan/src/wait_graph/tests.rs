@@ -112,7 +112,7 @@ impl Fixture {
                 id: edge,
                 role: OutputRole::Relational,
                 delivery: DeliveryRequirement::DemandDriven,
-                kind: EdgeKind::CteMulticast,
+                kind: EdgeKind::CteMulticast(CteDeliveryMode::Coupled),
                 source: EdgeSource {
                     fragment: FragmentId::new(source),
                     port: FragmentOutputPort::Root,
@@ -256,6 +256,11 @@ impl Fixture {
     }
 
     fn finish(self, filters: &[RuntimeFilter]) -> WaitGraph {
+        let (fragments, edges) = self.into_plan_parts();
+        WaitGraph::build(&fragments, &edges, filters).unwrap()
+    }
+
+    fn into_plan_parts(self) -> (BTreeMap<FragmentId, Fragment>, BTreeMap<EdgeId, Edge>) {
         let mut fragments = BTreeMap::new();
         for (id, builder) in self.builders {
             let outgoing = self
@@ -285,7 +290,7 @@ impl Fixture {
                 .unwrap();
             fragments.insert(id, fragment);
         }
-        WaitGraph::build(&fragments, &self.edges, filters).unwrap()
+        (fragments, self.edges)
     }
 }
 
@@ -410,7 +415,11 @@ fn complete_aggregate_on_low_priority_branch_absorbs_the_shared_output() {
     fixture.exchange(2, 1, 0); // build receives shared output directly
     fixture.hash_join(2, 2, 0, 1, JoinSide::Right);
     let mut graph = fixture.finish(&[]);
-    assert!(graph.resolve().unwrap().is_acyclic());
+    let result = resolve_retained(&mut graph, |_, _| {
+        panic!("complete aggregate separates the gated output from the CTE")
+    });
+    assert!(result.remaining_cycle.is_none());
+    assert!(result.retained.is_empty());
 }
 
 #[test]
@@ -509,6 +518,17 @@ fn set_op_probe_admission_gates_point_to_the_shared_build_completion() {
                 )])
             );
         }
+        let retained = resolve_retained(&mut graph, |_, candidates| {
+            assert_eq!(candidates.len(), 1);
+            assert_ne!(candidates[0].edge, EdgeId::new(0));
+            assert_eq!(candidates[0].priority, CteWaitPriority::GatedInput);
+            candidates[0].edge
+        });
+        assert_eq!(
+            retained.retained.keys().copied().collect::<Vec<_>>(),
+            [EdgeId::new(1), EdgeId::new(2)]
+        );
+        assert!(retained.remaining_cycle.is_none());
     }
 }
 
@@ -729,9 +749,12 @@ fn optional_rf_wait_is_removed_before_judging_required_rf_cycles() {
         WaitEdgeKind::FilterWait(optional),
     );
     graph.add_edge(optional_build, required_gate, WaitEdgeKind::DataWait);
-    let resolved = graph.resolve().unwrap();
+    let resolved = resolve_retained(&mut graph, |_, _| {
+        panic!("optional RF must be fixed before CTE selection")
+    });
     assert_eq!(resolved.filter_downgrades.as_ref(), &[optional]);
-    assert!(resolved.is_acyclic());
+    assert!(resolved.remaining_cycle.is_none());
+    assert!(resolved.retained.is_empty());
     assert!(
         graph.dependencies[&required_gate][&required_build]
             .contains(&WaitEdgeKind::FilterWait(required))
@@ -780,6 +803,7 @@ fn summary_backpressure_does_not_stop_the_computing_root() {
         summary_receiver,
         root.fragment,
         crate::SummaryKind::WriteCounts,
+        EdgeId::new(0),
     );
     graph.add_edge(
         WaitNode::Backpressure(summary_receiver),
@@ -941,4 +965,334 @@ fn a_second_required_scan_can_close_a_cross_scope_wait_cycle() {
             assert!(graph.resolve().unwrap().is_acyclic());
         }
     }
+}
+
+fn resolve_retained(
+    graph: &mut WaitGraph,
+    mut select: impl FnMut(&CycleWitness, &[CteWaitCandidate]) -> EdgeId,
+) -> CteWaitResolution {
+    let mut work = CompileCheckpoints::try_new(
+        &TestCompileControl,
+        novarocks_type_contract::CompilePhase::Validate,
+    )
+    .unwrap();
+    let resolution = graph
+        .resolve_cte_waits_observed(&mut work, |witness, candidates, _| {
+            Ok(select(witness, candidates))
+        })
+        .unwrap();
+    work.finish().unwrap();
+    resolution
+}
+
+fn assert_frozen_cte_wait(
+    fragments: &BTreeMap<FragmentId, Fragment>,
+    edges: &BTreeMap<EdgeId, Edge>,
+    data_cycle: bool,
+) {
+    let graph = WaitGraph::build(fragments, edges, &[]).unwrap();
+    let mut work = CompileCheckpoints::try_new(
+        &TestCompileControl,
+        novarocks_type_contract::CompilePhase::Validate,
+    )
+    .unwrap();
+    let before = graph.dependencies.clone();
+    assert_eq!(
+        graph.active_cycles_observed(&mut work).unwrap(),
+        ActiveWaitCycles {
+            data: data_cycle,
+            filter: false,
+        },
+    );
+    assert_eq!(graph.dependencies, before);
+    work.finish().unwrap();
+}
+
+#[test]
+fn retained_cte_wait_cuts_only_the_actual_hash_join_probe() {
+    for build_side in [JoinSide::Left, JoinSide::Right] {
+        let mut fixture = Fixture::default();
+        fixture.values(0, 0);
+        fixture.exchange(1, 0, 0);
+        fixture.exchange(1, 1, 0);
+        fixture.hash_join(1, 2, 0, 1, build_side);
+        let (fragments, mut edges) = fixture.into_plan_parts();
+        let mut graph = WaitGraph::build(&fragments, &edges, &[]).unwrap();
+        let probe = build_side.opposite().input_ordinal();
+        let probe_edge = EdgeId::new(probe);
+        let build_edge = EdgeId::new(build_side.input_ordinal());
+        let resolved = resolve_retained(&mut graph, |witness, candidates| {
+            assert_eq!(witness.nodes.first(), witness.nodes.last());
+            assert_eq!(
+                candidates,
+                &[CteWaitCandidate {
+                    edge: probe_edge,
+                    producer: operator(0, 0),
+                    receiver: operator(1, probe),
+                    priority: CteWaitPriority::GatedInput,
+                }],
+            );
+            candidates[0].edge
+        });
+        assert!(resolved.remaining_cycle.is_none());
+        assert_eq!(
+            resolved.retained.keys().copied().collect::<Vec<_>>(),
+            [probe_edge]
+        );
+        assert!(graph.resolve().unwrap().is_acyclic());
+
+        let retained = EdgeKind::CteMulticast(CteDeliveryMode::Retained);
+        let coupled = EdgeKind::CteMulticast(CteDeliveryMode::Coupled);
+        edges.get_mut(&build_edge).unwrap().kind = retained;
+        assert_frozen_cte_wait(&fragments, &edges, true);
+        edges.get_mut(&build_edge).unwrap().kind = coupled;
+        edges.get_mut(&probe_edge).unwrap().kind = retained;
+        assert_frozen_cte_wait(&fragments, &edges, false);
+        assert_eq!(
+            WaitGraph::build(&fragments, &edges, &[])
+                .unwrap()
+                .dependencies,
+            graph.dependencies,
+            "applying a cut produces the same dependencies as the frozen graph",
+        );
+    }
+}
+
+#[test]
+fn opposite_cte_wait_priorities_expose_both_exact_gated_candidates() {
+    let make = || {
+        let mut fixture = Fixture::default();
+        fixture.values(0, 0);
+        fixture.values(1, 0);
+        fixture.exchange(2, 0, 1);
+        fixture.exchange(2, 1, 0);
+        fixture.hash_join(2, 2, 0, 1, JoinSide::Right);
+        fixture.exchange(3, 0, 0);
+        fixture.exchange(3, 1, 1);
+        fixture.hash_join(3, 2, 0, 1, JoinSide::Right);
+        fixture.finish(&[])
+    };
+    let either = [EdgeId::new(0), EdgeId::new(2)];
+    for edge in either {
+        let mut graph = make();
+        let resolved = resolve_retained(&mut graph, |_, candidates| {
+            assert_eq!(
+                candidates
+                    .iter()
+                    .map(|candidate| candidate.edge)
+                    .collect::<Vec<_>>(),
+                either,
+            );
+            assert!(
+                candidates
+                    .iter()
+                    .all(|candidate| candidate.priority == CteWaitPriority::GatedInput)
+            );
+            edge
+        });
+        assert!(resolved.remaining_cycle.is_none());
+        assert_eq!(
+            resolved.retained.keys().copied().collect::<Vec<_>>(),
+            [edge]
+        );
+        assert!(graph.resolve().unwrap().is_acyclic());
+    }
+}
+
+#[test]
+fn retained_cte_wait_requires_the_exact_multicast_root_and_routing_contract() {
+    let mut fixture = Fixture::default();
+    fixture.values(0, 0);
+    fixture.exchange(1, 0, 0);
+    fixture.exchange(1, 1, 0);
+    fixture.hash_join(1, 2, 0, 1, JoinSide::Right);
+    let (fragments, mut edges) = fixture.into_plan_parts();
+    let probe = edges.get_mut(&EdgeId::new(0)).unwrap();
+    probe.delivery = DeliveryRequirement::MustDrain;
+    let mut graph = WaitGraph::build(&fragments, &edges, &[]).unwrap();
+    let original = graph.resolve().unwrap().data_cycles[0].clone();
+    let result = resolve_retained(&mut graph, |_, _| panic!("must-drain CTE is not eligible"));
+    assert_eq!(result.remaining_cycle, Some(original));
+    assert!(result.retained.is_empty());
+}
+
+#[test]
+fn retained_cte_wait_prefers_the_branch_directly_feeding_the_gate() {
+    let mut fixture = Fixture::default();
+    fixture.values(0, 0);
+    fixture.exchange(1, 0, 0);
+    fixture.exchange(2, 0, 1);
+    fixture.exchange(2, 1, 0);
+    fixture.hash_join(2, 2, 0, 1, JoinSide::Right);
+    // Give fragment 1 a real second CTE branch so its direct gate feed is
+    // eligible independently of the earlier branch from fragment 0.
+    fixture.exchange(3, 0, 1);
+    let mut graph = fixture.finish(&[]);
+    let result = resolve_retained(&mut graph, |witness, candidates| {
+        assert!(witness.edges.iter().any(|reasons| {
+            reasons.contains(&WaitEdgeKind::CteProducerBackpressure(EdgeId::new(0)))
+        }));
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].edge, EdgeId::new(1));
+        assert_eq!(candidates[0].priority, CteWaitPriority::GatedInput);
+        candidates[0].edge
+    });
+    assert_eq!(
+        result.retained.keys().copied().collect::<Vec<_>>(),
+        [EdgeId::new(1)]
+    );
+    assert!(graph.resolve().unwrap().is_acyclic());
+}
+
+#[test]
+fn retained_cte_wait_removes_only_its_own_dependency_reason() {
+    let mut fixture = Fixture::default();
+    fixture.values(0, 0);
+    fixture.exchange(1, 0, 0);
+    fixture.exchange(1, 1, 0);
+    fixture.hash_join(1, 2, 0, 1, JoinSide::Right);
+    let mut graph = fixture.finish(&[]);
+    let edge = EdgeId::new(0);
+    let (from, to, kind) = graph.coupled_cte_branches[&edge].coupling(edge);
+    graph.add_edge(from, to, WaitEdgeKind::Backpressure);
+    let result = resolve_retained(&mut graph, |_, candidates| candidates[0].edge);
+    let witness = result
+        .remaining_cycle
+        .expect("independent backpressure still cycles");
+    assert!(
+        witness
+            .edges
+            .iter()
+            .any(|kinds| kinds.contains(&WaitEdgeKind::Backpressure))
+    );
+    assert!(witness.edges.iter().all(|kinds| !kinds.contains(&kind)));
+    assert!(result.retained.is_empty());
+}
+
+fn overlapping_waits(unrelated_nodes: u32) -> WaitGraph {
+    let mut graph = WaitGraph::default();
+    for (id, receiver) in [(0, 1), (1, 0), (2, 1), (3, 3), (4, 4)] {
+        let edge = EdgeId::new(id);
+        let branch = CteWaitBranch {
+            producer: operator(id, 0),
+            receiver: operator(receiver, 0),
+        };
+        let (from, to, kind) = branch.coupling(edge);
+        graph.coupled_cte_branches.insert(edge, branch);
+        graph.add_edge(from, to, kind);
+        graph.add_edge(
+            to,
+            WaitNode::Backpressure(branch.receiver),
+            WaitEdgeKind::ExchangeBackpressure(edge),
+        );
+    }
+    graph.add_edge(
+        WaitNode::CteSenderBackpressure(EdgeId::new(1)),
+        WaitNode::Backpressure(operator(2, 0)),
+        WaitEdgeKind::Backpressure,
+    );
+    graph.add_edge(
+        WaitNode::Backpressure(operator(2, 0)),
+        WaitNode::Backpressure(operator(3, 0)),
+        WaitEdgeKind::Backpressure,
+    );
+    for n in 0..unrelated_nodes {
+        graph.add_edge(
+            WaitNode::Backpressure(operator(4 + n, 0)),
+            WaitNode::Backpressure(operator(5 + n, 0)),
+            WaitEdgeKind::Backpressure,
+        );
+    }
+    graph
+}
+
+fn globally_resolve_overlapping_waits(mut graph: WaitGraph) -> BTreeSet<EdgeId> {
+    let mut work = CompileCheckpoints::try_new(
+        &TestCompileControl,
+        novarocks_type_contract::CompilePhase::Validate,
+    )
+    .unwrap();
+    let mut selected = Vec::new();
+    loop {
+        let cycles = graph.resolve().unwrap().data_cycles;
+        let Some(cycle) = cycles.iter().min_by_key(|cycle| cycle.nodes[0]) else {
+            break;
+        };
+        let edge = graph.cte_wait_candidates(cycle, &mut work).unwrap()[0].edge;
+        let (from, to, kind) = graph.coupled_cte_branches[&edge].coupling(edge);
+        remove_dependency(&mut graph.dependencies, from, to, kind);
+        selected.push(edge);
+    }
+    let mut retained = BTreeSet::new();
+    for edge in selected.into_iter().rev() {
+        let (from, to, kind) = graph.coupled_cte_branches[&edge].coupling(edge);
+        graph.add_edge(from, to, kind);
+        if !graph.resolve().unwrap().is_acyclic() {
+            remove_dependency(&mut graph.dependencies, from, to, kind);
+            retained.insert(edge);
+        }
+    }
+    work.finish().unwrap();
+    retained
+}
+
+#[test]
+fn retained_cte_wait_reconsiders_the_initial_component_after_it_splits() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    #[derive(Default)]
+    struct CountWork(AtomicU64);
+    impl novarocks_type_contract::PureCompileControl for CountWork {
+        fn checkpoint(
+            &self,
+            _: novarocks_type_contract::CompilePhase,
+            units: u32,
+        ) -> Result<(), CompileControlError> {
+            self.0.fetch_add(u64::from(units), Ordering::Relaxed);
+            Ok(())
+        }
+    }
+    let run = |unrelated_nodes| {
+        let original = overlapping_waits(unrelated_nodes);
+        let mut graph = original.clone();
+        let control = CountWork::default();
+        let mut work =
+            CompileCheckpoints::try_new(&control, novarocks_type_contract::CompilePhase::Validate)
+                .unwrap();
+        let mut examined = Vec::new();
+        let mut samples = Vec::new();
+        let resolution = graph
+            .resolve_cte_waits_observed(&mut work, |_, candidates, work| {
+                work.flush()?;
+                samples.push(control.0.load(Ordering::Relaxed));
+                let edge = candidates[0].edge;
+                examined.push(edge.get());
+                Ok(edge)
+            })
+            .unwrap();
+        work.finish().unwrap();
+        samples.push(control.0.load(Ordering::Relaxed));
+        assert_eq!(examined, [0, 1, 3, 4]);
+        let retained = resolution.retained.keys().copied().collect::<BTreeSet<_>>();
+        assert_eq!(retained, BTreeSet::from([1, 3, 4].map(EdgeId::new)));
+        assert_eq!(
+            retained,
+            globally_resolve_overlapping_waits(original.clone())
+        );
+        assert!(graph.resolve().unwrap().is_acyclic());
+        for edge in retained {
+            let mut restored = graph.clone();
+            let (from, to, kind) = original.coupled_cte_branches[&edge].coupling(edge);
+            restored.add_edge(from, to, kind);
+            assert!(!restored.resolve().unwrap().is_acyclic());
+        }
+        let scoped_work = samples
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .collect::<Vec<_>>();
+        (samples[0], scoped_work)
+    };
+    let (small_init, small_scoped) = run(1);
+    let (large_init, large_scoped) = run(256);
+    assert!(large_init > small_init);
+    assert_eq!(small_scoped, large_scoped);
 }

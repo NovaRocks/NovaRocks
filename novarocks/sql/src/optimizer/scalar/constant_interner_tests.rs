@@ -208,7 +208,7 @@ fn root_source_metadata_is_independent_and_authored_logical_domains_remain_ident
             std::collections::HashMap::from([("provider.fact".into(), metadata.into())]),
         ));
         cv(
-            Arc::new(LargeBinaryArray::from(vec![b"\x01\x44\x01x".as_slice()])),
+            Arc::new(LargeBinaryArray::from(vec![b"\x02\x44\x01x".as_slice()])),
             ty,
             field,
             0,
@@ -263,7 +263,7 @@ fn forged_carrier_logical_and_nullable_sources_refuse_before_publication() {
     .expect("valid temporary legacy value projection");
     let value = cv(
         Arc::new(arrow::array::LargeBinaryArray::from(vec![
-            b"\x01\x44\x01x".as_slice(),
+            b"\x02\x44\x01x".as_slice(),
         ])),
         ty.clone(),
         Arc::new(ty.try_to_field("literal").unwrap()),

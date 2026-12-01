@@ -218,7 +218,7 @@ fn projected_input_does_not_promote_equal_arrow_fields_to_a_logical_binding() {
         RecordBatch::try_new(
             schema,
             vec![Arc::new(LargeBinaryArray::from(vec![
-                b"\x01\x20".as_slice(),
+                b"\x02\x20".as_slice(),
             ]))],
         )
         .unwrap(),

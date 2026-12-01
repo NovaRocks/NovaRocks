@@ -559,6 +559,7 @@ pub(crate) fn finish(
             entries.push((
                 site,
                 PhysicalCallRequest {
+                    json_path: None,
                     arguments,
                     logical_argument_count: binding.logical_argument_count as usize,
                     expected_result_type: None,

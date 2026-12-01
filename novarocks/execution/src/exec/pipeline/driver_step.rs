@@ -90,81 +90,54 @@ impl novarocks_functions::KernelEvaluationControl for StepKernelControl<'_> {
     }
 }
 
-/// Prepares the sole group before the original step enters its critical
-/// section. The author settles after preparing the real payload and before
-/// handing it to another owner.
-pub(crate) struct StepDelivery<'a> {
-    account: Option<&'a novarocks_memory::Account>,
-    group: Option<novarocks_memory::lane::DeliveryGroup>,
+/// Bind the original Work when a producer runs outside the driver turn.
+pub(crate) fn run_work<T>(
+    account: Option<&novarocks_memory::Account>,
+    step: impl FnOnce() -> ExecutionResult<T>,
+) -> ExecutionResult<T> {
+    match account {
+        Some(account) => account.run_work_scope(step).map_err(work_failure)?,
+        None => step(),
+    }
 }
-impl<'a> StepDelivery<'a> {
-    pub(crate) fn prepare(account: Option<&'a novarocks_memory::Account>) -> ExecutionResult<Self> {
-        let group = account
-            .map(novarocks_memory::Account::prepare_delivery_group)
-            .transpose()
-            .map_err(work_failure)?;
-        Ok(Self { account, group })
-    }
 
-    pub(crate) fn run<T>(
-        &mut self,
-        step: impl FnOnce() -> ExecutionResult<T>,
-    ) -> ExecutionResult<T> {
-        match self.group.as_mut() {
-            Some(group) => group.scope(step).map_err(|error| {
-                let cause = self
-                    .account
-                    .and_then(novarocks_memory::Account::work_terminal_failure)
-                    .map(novarocks_memory::WorkPublicationError::Capacity)
-                    .unwrap_or_else(|| error.into());
-                work_failure(cause)
-            })?,
-            None => step(),
-        }
+pub(crate) fn check_work(account: Option<&novarocks_memory::Account>) -> ExecutionResult<()> {
+    if let Some(account) = account {
+        account
+            .check_work_publication()
+            .map_err(|cause| work_failure(cause.into()))?;
     }
+    Ok(())
+}
 
-    pub(crate) fn publish(self) -> ExecutionResult<()> {
-        let account = self.account;
-        if let (Some(account), Some(prepared)) = (account, self.seal()) {
-            account.publish_delivery(prepared).map_err(work_failure)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn seal(self) -> Option<novarocks_memory::PreparedPublication> {
-        self.group
-            .map(|group| novarocks_memory::PreparedPublication::new([group.seal()]))
-    }
-
-    /// The caller guards the original queue and has checked closure. Prepare
-    /// any replacement storage without modifying that queue on refusal.
-    pub(crate) fn publish_to_queue<T>(
-        mut self,
-        queue: &mut std::collections::VecDeque<T>,
-        value: T,
-    ) -> ExecutionResult<()> {
-        let mut replacement = None;
-        if queue.len() == queue.capacity() {
-            let mut next = std::collections::VecDeque::new();
-            let capacity = queue.len().saturating_mul(2).max(4);
-            self.run(|| {
-                next.try_reserve_exact(capacity).map_err(|source| {
-                    ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
-                        requested: capacity.saturating_mul(size_of::<T>()),
-                        source,
-                    })
+/// The caller holds the original queue lock and has checked closure. Any
+/// replacement storage must be ready before deciding first visibility.
+pub(crate) fn publish_to_queue<T>(
+    account: Option<&novarocks_memory::Account>,
+    queue: &mut std::collections::VecDeque<T>,
+    value: T,
+) -> ExecutionResult<()> {
+    let mut replacement = None;
+    if queue.len() == queue.capacity() {
+        let mut next = std::collections::VecDeque::new();
+        let capacity = queue.len().saturating_mul(2).max(4);
+        run_work(account, || {
+            next.try_reserve_exact(capacity).map_err(|source| {
+                ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
+                    requested: capacity.saturating_mul(size_of::<T>()),
+                    source,
                 })
-            })?;
-            replacement = Some(next);
-        }
-        self.publish()?;
-        if let Some(mut next) = replacement {
-            next.append(queue);
-            *queue = next;
-        }
-        queue.push_back(value);
-        Ok(())
+            })
+        })?;
+        replacement = Some(next);
     }
+    check_work(account)?;
+    if let Some(mut next) = replacement {
+        next.append(queue);
+        *queue = next;
+    }
+    queue.push_back(value);
+    Ok(())
 }
 
 pub(crate) fn work_failure(failure: novarocks_memory::WorkPublicationError) -> ExecutionFailure {
@@ -204,8 +177,8 @@ impl<'a> DriverStep<'a> {
         self.delivery_account
     }
 
-    pub(crate) fn prepare_delivery(&self) -> ExecutionResult<StepDelivery<'a>> {
-        StepDelivery::prepare(self.delivery_account).map_err(|error| self.locate(error))
+    pub(crate) fn check_publication(&self) -> ExecutionResult<()> {
+        check_work(self.delivery_account).map_err(|error| self.locate(error))
     }
 
     /// Current-call metadata is a short reborrow, never an indexed capability

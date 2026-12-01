@@ -39,6 +39,28 @@ use crate::runtime_filter::artifact::{
 
 const MAGIC: &[u8; 4] = b"NRFL";
 const FLAG_CONTAINS_NULL: u8 = 1;
+const LEAF_FIXED_HEADER_LEN: usize = MAGIC.len() + 2 + 1 + 32 + 2 + 8 + 2 + 8;
+
+fn physical_leaf_encoded_len(
+    schema_len: u16,
+    hash_contract: Option<HashContractDigest>,
+    payload_len: usize,
+) -> Result<usize, ArtifactCodecError> {
+    (LEAF_FIXED_HEADER_LEN + usize::from(schema_len) + hash_contract.map_or(0, |_| 32))
+        .checked_add(payload_len)
+        .ok_or(ArtifactCodecError::LengthOverflow)
+}
+
+pub(in crate::runtime_filter) fn membership_leaf_encoded_len(
+    schema: &RuntimeFilterMembershipSchema,
+    membership_values_bytes: usize,
+    empty: bool,
+) -> Result<usize, ArtifactCodecError> {
+    let schema_len = u16::try_from(schema.canonical_bytes().len())
+        .map_err(|_| ArtifactCodecError::LengthOverflow)?;
+    let payload_len = if empty { 0 } else { membership_values_bytes };
+    physical_leaf_encoded_len(schema_len, None, payload_len)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ArtifactCodecError {
@@ -128,18 +150,11 @@ pub fn encode_physical_leaf(
         .map_err(|_| ArtifactCodecError::LengthOverflow)?;
     let payload_len =
         u64::try_from(payload.len()).map_err(|_| ArtifactCodecError::LengthOverflow)?;
-    let mut encoded = Vec::with_capacity(
-        4 + 2
-            + 1
-            + 32
-            + 2
-            + usize::from(schema_len)
-            + 8
-            + 2
-            + hash_contract.map_or(0, |_| 32)
-            + 8
-            + payload.len(),
-    );
+    let mut encoded = Vec::with_capacity(physical_leaf_encoded_len(
+        schema_len,
+        hash_contract,
+        payload.len(),
+    )?);
     encoded.extend_from_slice(MAGIC);
     encoded.extend_from_slice(&LEAF_CODEC_VERSION.to_be_bytes());
     encoded.push(kind.tag());

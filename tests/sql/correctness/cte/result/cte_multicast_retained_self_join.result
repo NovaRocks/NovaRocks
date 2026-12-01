@@ -1,0 +1,8 @@
+-- query 7
+-- types	bigint	varchar	varchar	varchar	varchar	bigint
+k	probe_label	build_label	repeated_probe_label	payload_sample	copies
+1	a	a	a	a	12
+1	a	b	a	b	12
+1	b	a	b	a	12
+1	b	b	b	b	12
+2	c	c	c	x	12

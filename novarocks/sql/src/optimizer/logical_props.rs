@@ -222,7 +222,7 @@ fn collect_strict_column_equalities_inner(
         crate::common::binary_operator::scalar_comparison(scalars, expr)
         && [left, right].iter().all(|&operand| {
             crate::common::binary_operator::permits_equality_substitution(
-                scalars.data_type(operand),
+                scalars.value_type(operand),
             )
         })
         && let (Some(left_id), Some(right_id)) = (
@@ -272,7 +272,7 @@ fn collect_literal_equalities_inner(
         crate::common::binary_operator::scalar_comparison(scalars, expr)
         && [left, right].iter().all(|&operand| {
             crate::common::binary_operator::permits_equality_substitution(
-                scalars.data_type(operand),
+                scalars.value_type(operand),
             )
         })
     {
@@ -559,7 +559,6 @@ mod tests {
                 columns: vec![output(id, name)],
                 predicates: Vec::new(),
                 required_columns: None,
-                variant_columns: Vec::new(),
                 mv_rewritten_from: None,
             }),
             children: Vec::new(),
@@ -958,7 +957,7 @@ mod tests {
                 expected_equal
             );
         }
-        let bytes = Arc::new(LargeBinaryArray::from(vec![b"\x01\x44\x04same".as_slice()]));
+        let bytes = Arc::new(LargeBinaryArray::from(vec![b"\x02\x44\x04same".as_slice()]));
         let (binary, binary_id, _) =
             cv_node(bytes.clone(), 0, ValueLogicalType::Physical, false, "same");
         let (json, json_id, _) = cv_node(bytes, 0, ValueLogicalType::Json, false, "same");

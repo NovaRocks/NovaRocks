@@ -502,6 +502,7 @@ fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
     entries.push((
         PhysicalCallSite::Table { node: TABLE },
         PhysicalCallRequest {
+            json_path: None,
             arguments: function
                 .argument_types
                 .iter()

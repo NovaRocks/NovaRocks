@@ -267,7 +267,7 @@ fn literal_project_outputs_keep_declared_carrier_nullability_and_nominal_type() 
     // v1 object with one `value` member carrying INTEGER 42.
     values.push(checked_value!(
         json,
-        from_binary(b"\x01\x80\x0c\x01\x05value\x4a\x2a\x00\x00\x00")
+        from_binary(b"\x02\x80\x0c\x01\x05value\x4a\x2a\x00\x00\x00")
     ));
     values.push(checked_value!(variant, from_binary(&[0, 0xff, 0x32, 0x80])));
     literal_results(with_typed_nulls(values));

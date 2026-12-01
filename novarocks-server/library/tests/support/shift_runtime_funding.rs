@@ -229,6 +229,7 @@ fn source_for_arguments(
                 .collect(),
             logical_argument_count: types.len(),
             expected_result_type: None,
+            json_path: None,
         },
     )
     .unwrap();

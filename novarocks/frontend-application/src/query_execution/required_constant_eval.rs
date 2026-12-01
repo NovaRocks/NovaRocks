@@ -27,7 +27,7 @@ use arrow::{
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::{
     EvaluationEnvironment, EvaluationInput, ExprCompileFailure, ExprCreation,
-    RequiredExpressionRowError, ScopeLayouts, compile_expr_set,
+    RequiredExpressionRowError, ScopeLayouts, compile_expr_set_with_path_allocator,
 };
 use novarocks_expression_contract::RootScope;
 use novarocks_failure_contract::{FailureClass, FailureFact, FailureProjection};
@@ -56,6 +56,7 @@ pub(super) fn work_error_to_compile(
     ))
 }
 use resources::RootResources;
+pub(super) use resources::original_path_fold_allocator;
 pub(crate) use resources::with_root_value_creation;
 
 /// The server supplies the same sealed function catalogue as the BE.
@@ -144,7 +145,8 @@ impl RequiredConstantInterpreter {
         let mut retained = resources.factory.begin_scope()?;
         let mut temporary = resources.factory.begin_scope()?;
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
-        let compiled = compile_expr_set(
+        let allocator: Arc<dyn AggregateStateAllocator> = resources.allocator.clone();
+        let compiled = compile_expr_set_with_path_allocator(
             unit,
             EvaluationEnvironment {
                 constants: source.constants(),
@@ -161,6 +163,7 @@ impl RequiredConstantInterpreter {
                 retained: &mut retained,
                 factory: &resources.factory,
             },
+            Some(&allocator),
             &mut work,
         );
         // An original construction refusal keeps priority over the footer.
@@ -219,7 +222,6 @@ impl RequiredConstantInterpreter {
         .map_err(|_| invariant("required singleton input construction failed"))?;
         let kernel_control =
             CompileKernelControl::new(control, CompilePhase::FunctionSpecialization);
-        let allocator: Arc<dyn AggregateStateAllocator> = resources.allocator.clone();
         let mut instance = CompiledExpressionInstance::try_new_with_allocator(
             compiled,
             root,

@@ -1816,7 +1816,7 @@ mod selected_boolean_consumer_tests {
             ),
             (
                 constant(
-                    Arc::new(LargeBinaryArray::from(vec![b"\x01\x20".as_slice()])),
+                    Arc::new(LargeBinaryArray::from(vec![b"\x02\x20".as_slice()])),
                     ValueLogicalType::Json,
                     0,
                 ),
@@ -1926,7 +1926,7 @@ mod selected_boolean_consumer_tests {
                 0,
             ),
             constant(
-                Arc::new(LargeBinaryArray::from(vec![b"\x01\x42\x01".as_slice()])),
+                Arc::new(LargeBinaryArray::from(vec![b"\x02\x42\x01".as_slice()])),
                 ValueLogicalType::Json,
                 0,
             ),

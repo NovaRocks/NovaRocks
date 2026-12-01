@@ -22,6 +22,7 @@
 //! those facts are reported as samples, never as settled capacity or teardown.
 
 use crate::ids::{AccountId, AccountKind, ConfigVersion, PolicyVersion};
+use crate::lane::store::WorkMemorySample;
 use crate::sync::{Arc, Ordering};
 use crate::{Account, account::Path, domain::Domain};
 use std::time::Instant;
@@ -155,13 +156,16 @@ pub struct PressureProjection {
     pub elastic_committed: u64,
     pub elastic_excess: u64,
     pub floor_target_gap: u64,
+    pub work_memory: WorkMemorySample,
 }
 impl PressureProjection {
     pub fn query_pressure(&self) -> u64 {
         self.query_committed
     }
     pub fn non_evictable(&self, evictable_cache: u64) -> Option<u64> {
-        self.root_committed.checked_sub(evictable_cache)
+        self.classification_complete
+            .then(|| self.root_committed.checked_sub(evictable_cache))
+            .flatten()
     }
     /// Policy-facing pressure refuses an incomplete responsibility sample.
     pub fn complete_query_pressure(&self) -> Option<u64> {
@@ -278,6 +282,10 @@ fn capture_locked(
         elastic_committed: 0,
         elastic_excess: 0,
         floor_target_gap: 0,
+        work_memory: shared
+            .record_store
+            .store()
+            .sample_work(&shared.work_authority),
     };
     let scoped_storage = if account.id() == root.id() {
         storage
@@ -377,6 +385,17 @@ fn capture_locked(
         pressure.root_revision = state.revision;
         pressure.control_floor = state.floor;
     }
+    // The shared ledger already includes its funded domains. Independent
+    // Work backing and ordinary live allocations each make one additional
+    // contribution only when their original sources are covered.
+    let work_coverage = pressure.work_memory.covered_extra();
+    if let Some((query, residual)) = work_coverage {
+        pressure.root_committed += query + residual;
+        pressure.classified_committed += query + residual;
+        pressure.query_committed += query;
+        pressure.residual_committed += residual;
+        pressure.residual_query_committed += residual;
+    }
     pressure.capacity_target = shared.target.load(Ordering::Acquire);
     pressure.capacity_revision = shared.capacity_revision.load(Ordering::Acquire);
     pressure.elastic_capacity = pressure
@@ -394,7 +413,8 @@ fn capture_locked(
     pressure.unclassified_committed = pressure
         .root_committed
         .saturating_sub(pressure.classified_committed);
-    pressure.classification_complete = pressure.root_committed == pressure.classified_committed;
+    pressure.classification_complete =
+        work_coverage.is_some() && pressure.root_committed == pressure.classified_committed;
     let path = Path::new(account);
     let growth_frozen = path.nodes.iter().flatten().any(|node| {
         let state = node.0.ledger.lock().unwrap();

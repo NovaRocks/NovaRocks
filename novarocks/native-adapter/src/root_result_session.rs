@@ -41,7 +41,7 @@ use novarocks_execution::runtime::task::io::{
 };
 use novarocks_execution_contract::native_result_support::NativeResultSupportGeometry;
 use novarocks_execution_contract::root_lifetime::RootRetentionClose;
-use novarocks_memory::{LaneShards, PreparedPublication};
+use novarocks_memory::LaneShards;
 use novarocks_result_contract::{
     BorrowedScalarLeaf, DeleteVerificationCounts, FrozenRootOutput, InternalResultDomain,
     RootContractError, RootOutputKind, RootProfileV1, ScalarLeafCursor,
@@ -1200,21 +1200,13 @@ impl RootSessionState {
         RootCleanupProgress::Exited
     }
 
-    fn prepare_delivery<T>(
-        &self,
-        produce: impl FnOnce() -> ExecutionResult<T>,
-    ) -> ExecutionResult<(T, Option<PreparedPublication>)> {
+    fn run_work<T>(&self, produce: impl FnOnce() -> ExecutionResult<T>) -> ExecutionResult<T> {
         let Some(account) = self.channel.work_account() else {
-            return produce().map(|value| (value, None));
+            return produce();
         };
-        let failure = |cause| {
+        account.run_work_scope(produce).map_err(|cause| {
             ExecutionFailure::from_domain(novarocks_memory_failure::WorkPublicationFailure(cause))
-        };
-        let mut group = account.prepare_delivery_group().map_err(failure)?;
-        let value = group
-            .scope(produce)
-            .map_err(|cause| failure(cause.into()))??;
-        Ok((value, Some(PreparedPublication::new([group.seal()]))))
+        })?
     }
 
     fn advance(&self, state: &mut ProducerState) -> ExecutionResult<RootProducerTurn> {
@@ -1279,7 +1271,7 @@ impl RootSessionState {
                 }
             }
             input.execution = InputExecution::Rendering;
-            let rendering = self.prepare_delivery(|| {
+            let rendering = self.run_work(|| {
                 input
                     .encoder
                     .as_mut()
@@ -1287,12 +1279,9 @@ impl RootSessionState {
                     .step(state.builder.as_mut().unwrap().output_at(state.used))
             });
             input.execution = InputExecution::Idle;
-            let (turn, publication) = rendering?;
+            let turn = rendering?;
             state.used += turn.emitted_bytes;
-            if let Err(cause) = self
-                .channel
-                .note_rows_with_delivery(turn.completed_rows, publication)
-            {
+            if let Err(cause) = self.channel.note_rows(turn.completed_rows) {
                 return Err(cause.into_execution());
             }
             let input_complete = turn.status == RenderTurnStatus::InputComplete;
@@ -1467,7 +1456,7 @@ impl RootSessionState {
                     .as_ref()
                     .is_some_and(|proof| proof.is_for(&self.spec().contract, &types))
                 {
-                    let (proof, publication) = self.prepare_delivery(|| {
+                    let proof = self.run_work(|| {
                         let shared = client_types
                             .as_ref()
                             .and_then(|proof| proof.rebind_shared(types.clone()));
@@ -1484,7 +1473,7 @@ impl RootSessionState {
                         })
                     })?;
                     self.channel
-                        .accept_delivery(publication)
+                        .accept_delivery()
                         .map_err(|cause| cause.into_execution())?;
                     *client_types = Some(proof);
                 }
@@ -1554,11 +1543,11 @@ impl RootSessionState {
                 Err(cause) => return Err(cause.into_execution()),
             }
         }
-        let publication = if state.single_record_rows == 0 {
+        if state.single_record_rows == 0 {
             if state.used != 0 {
                 return Err(RootSessionFailure::ScalarBytesWithoutRow.into());
             }
-            let (bytes, publication) = self.prepare_delivery(|| {
+            let bytes = self.run_work(|| {
                 let output = state.builder.as_mut().unwrap().output_at(0);
                 let written = ScalarLeafCursor::try_new(schema, BorrowedScalarLeaf::NoRows)
                     .and_then(|cursor| cursor.copy_range(0, output))
@@ -1569,14 +1558,10 @@ impl RootSessionState {
                 Ok(written.emitted_bytes)
             })?;
             state.used = bytes;
-            publication
-        } else {
-            if state.used == 0 {
-                return Err(RootSessionFailure::ScalarRowWithoutRecord.into());
-            }
-            None
-        };
-        if let Err(cause) = self.channel.request_finish_with_delivery(publication) {
+        } else if state.used == 0 {
+            return Err(RootSessionFailure::ScalarRowWithoutRecord.into());
+        }
+        if let Err(cause) = self.channel.request_finish() {
             return Err(cause.into_execution());
         }
         let builder = state.builder.take().unwrap();
@@ -1681,7 +1666,7 @@ impl RootResultSession for NativeRootResultSession {
             drop(state);
             return Err(io_error(cause));
         }
-        if let Err(cause) = self.shared.channel.accept_delivery(None) {
+        if let Err(cause) = self.shared.channel.accept_delivery() {
             drop(state);
             return Err(io_error(cause));
         }
@@ -2422,19 +2407,11 @@ pub(crate) mod terminal_observation_tests {
         let Some(work) = binding.and_then(|binding| binding.delivery_account()) else {
             return open();
         };
-        // P08's Native preparation has an enclosing ordinary group. Root's
-        // fixed layout allocation is already explicitly backed within it.
-        let mut group = work.prepare_delivery_group().unwrap();
-        let result = group.scope(open).unwrap();
+        // Native preparation enters the Work scope. Root's fixed layout
+        // allocation still uses its explicitly funded backing inside it.
+        let result = work.run_work_scope(open).unwrap();
         if result.is_ok() {
-            let fixed_commitment = work.work_committed_bytes().unwrap();
-            let published = work
-                .publish_delivery(PreparedPublication::new([group.seal()]))
-                .unwrap();
-            assert_eq!(
-                published, fixed_commitment,
-                "Root fixed metadata would otherwise be paid twice"
-            );
+            work.check_work_publication().unwrap();
         }
         result
     }

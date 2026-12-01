@@ -47,7 +47,8 @@ use novarocks_physical_plan::{
     Distribution, EdgeKind, FragmentSink, JoinSide, NodeId, NodeKind, RowMultiplicity,
 };
 use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
+    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType,
+    PartitionHashAlgorithm, PureCompileControl,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -255,6 +256,7 @@ pub fn compile_fragment_with_creation<
         creation,
         Some(temporary),
         Some(factory),
+        None,
         &mut ProjectMetadataMode::<DirectProjectMetadata>::Direct,
     );
     crate::creation::finish_attempt(result, work)
@@ -273,6 +275,7 @@ pub fn compile_fragment_with_creation_and_project_metadata_host<
     factory: &F,
     control: &dyn PureCompileControl,
     host: &mut P,
+    path_allocator: Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>,
 ) -> Result<LocalProgram, crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = lower_with_creation(
@@ -283,6 +286,7 @@ pub fn compile_fragment_with_creation_and_project_metadata_host<
         creation,
         Some(temporary),
         Some(factory),
+        path_allocator,
         &mut ProjectMetadataMode::Funded(host),
     );
     crate::creation::finish_attempt(result, work)
@@ -300,6 +304,7 @@ fn lower_with_creation<
     creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
     mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
+    path_allocator: Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     metadata: &mut ProjectMetadataMode<'_, P>,
 ) -> Result<LocalProgram, crate::FragmentCreationError<H>> {
     // Each validated provider recipe moves into its one lowered owner.
@@ -350,7 +355,7 @@ fn lower_with_creation<
                 ))
                 .into());
             }
-            if cut.kind == EdgeKind::CteMulticast {
+            if cut.kind.cte_delivery_mode().is_some() {
                 return Err(FragmentCompileError::Invalid(
                     "multicast cut requires a multicast sink",
                 )
@@ -412,7 +417,7 @@ fn lower_with_creation<
     let mut routing_receivers = BTreeSet::new();
     for cut in package.cuts().inbound.iter() {
         work.step()?;
-        if cut.kind == EdgeKind::CteMulticast {
+        if cut.kind.cte_delivery_mode().is_some() {
             admit_multicast_cut(
                 cut.kind,
                 cut.delivery,
@@ -839,6 +844,27 @@ fn lower_with_creation<
                 ..
             }
         );
+        // Occurrence routing completes groups on the checked input instances.
+        // The aggregate cannot publish that hash as a reusable key property.
+        let variant_groups_placed = matches!(
+            node.kind,
+            NodeKind::Aggregate {
+                grouping: novarocks_physical_plan::AggregateGrouping::Complete,
+                ..
+            }
+        ) && node
+            .inputs
+            .first()
+            .and_then(|input| physical.nodes().get(input))
+            .is_some_and(|input| {
+                input.output_properties.row_multiplicity == RowMultiplicity::SingleCopy
+                    && matches!(
+                        &input.output_properties.distribution,
+                        Distribution::Hash { scheme, .. }
+                            if scheme.definition.algorithm
+                                == PartitionHashAlgorithm::NativeVariantGroupingV1
+                    )
+            });
         // A join's rows are placed where its probe rows are: every instance
         // holds the whole build it needs, so a join probing a runtime-split
         // scan inherits that scan's placement.
@@ -927,6 +953,7 @@ fn lower_with_creation<
             || join_placed
             || content_placed
             || partial_groups
+            || variant_groups_placed
             || union_placed
             || ((transparent || partial_rows)
                 && node.inputs.len() == 1
@@ -1003,6 +1030,7 @@ fn lower_with_creation<
     work.flush()?;
     let mut expressions =
         LoweredExpressions::new(package, crate::creation::borrow_scope(&mut temporary), work)?;
+    expressions.path_allocator = path_allocator;
     let mut local_nodes = BTreeMap::new();
     let mut physical_nodes = BTreeMap::new();
     for (source, planned) in &channels_plan.nodes {
@@ -2740,6 +2768,7 @@ pub fn compile_fragment(
             creation,
             None,
             None,
+            None,
             &mut ProjectMetadataMode::<DirectProjectMetadata>::Direct,
         );
         crate::creation::finish_attempt(result, work)
@@ -2765,6 +2794,7 @@ pub fn compile_fragment_with_project_metadata_host<P: ProjectMetadataScope>(
             options,
             &mut work,
             creation,
+            None,
             None,
             None,
             &mut ProjectMetadataMode::Funded(host),

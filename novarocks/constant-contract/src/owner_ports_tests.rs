@@ -638,8 +638,8 @@ fn actual_nested_unknown_source_attributes_are_retained_counted_and_never_semant
     let array: ArrayRef = Arc::new(StructArray::new(
         vec![child].into(),
         vec![Arc::new(arrow_array::LargeBinaryArray::from(vec![
-            b"\x01\x20".as_slice(),
-            b"\x01\x42\x01".as_slice(),
+            b"\x02\x20".as_slice(),
+            b"\x02\x42\x01".as_slice(),
         ]))],
         None,
     ));

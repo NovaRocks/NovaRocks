@@ -32,8 +32,6 @@ use crate::optimizer::stats_input::StatsRef;
 use crate::planner::payload::MvRewriteSelection;
 use crate::planner::table::{BranchScope, TableDef};
 
-pub(crate) use crate::common::ScanVariantColumn;
-
 // ---------------------------------------------------------------------------
 // Physical decision enums
 // ---------------------------------------------------------------------------
@@ -278,14 +276,8 @@ pub(crate) struct ScanOp {
     pub stats_ref: Option<StatsRef>,
     pub columns: Vec<OutputColumn>,
     pub predicates: Vec<ScalarId>,
-    /// Exact ordered output occurrences materialized by this scan. Synthetic
-    /// VARIANT outputs remain explicit here and are separated from provider
-    /// fields only when the provider read contract is built.
+    /// Exact ordered provider output occurrences materialized by this scan.
     pub required_columns: Option<Vec<ColumnId>>,
-    /// Synthetic typed columns materialized from variant paths during scan.
-    /// Populated by `VariantPathPushdownRule` and propagated to
-    /// `ScanOp` by `ScanToPhysical`.
-    pub variant_columns: Vec<ScanVariantColumn>,
     /// When this scan was injected by the MvRewrite rule, the source MV name
     /// (shown in EXPLAIN as `rewritten with mv: <name>`). None for all
     /// user-written scans.

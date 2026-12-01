@@ -560,6 +560,7 @@ fn project_metadata_real_pending_requalifies_one_original_compiler_body() {
                 scopes,
                 &Control,
                 &mut host,
+                None,
             )
             .unwrap()
         },

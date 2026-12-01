@@ -98,7 +98,7 @@ pub(super) fn evaluate<'a>(
             Boolean(Vec<Option<bool>>),
             Text(Vec<Option<String>>),
             View(ValueBuilder, ByteViewOutputCharge),
-            FixedUuid(arrow_array::builder::FixedSizeBinaryBuilder),
+            Fixed(arrow_array::builder::FixedSizeBinaryBuilder),
             BinaryUuid(arrow_array::builder::BinaryBuilder),
             I8(Vec<Option<i8>>),
             I16(Vec<Option<i16>>),
@@ -144,13 +144,27 @@ pub(super) fn evaluate<'a>(
                         payload,
                     ))
                 } else {
-                    Output::FixedUuid(arrow_array::builder::FixedSizeBinaryBuilder::with_capacity(
+                    Output::Fixed(arrow_array::builder::FixedSizeBinaryBuilder::with_capacity(
                         selection.len(),
                         16,
                     ))
                 }
             }
 
+            DataType::FixedSizeBinary(width @ (12 | 14))
+                if matches!(recipe.body, CastBody::Variant(_)) =>
+            {
+                Output::Fixed(arrow_array::builder::FixedSizeBinaryBuilder::with_capacity(
+                    selection.len(),
+                    *width,
+                ))
+            }
+            DataType::FixedSizeBinary(16) if matches!(recipe.body, CastBody::Variant(_)) => {
+                Output::Fixed(arrow_array::builder::FixedSizeBinaryBuilder::with_capacity(
+                    selection.len(),
+                    16,
+                ))
+            }
             DataType::Int8 => Output::I8(Vec::new()),
             DataType::Int16 => Output::I16(Vec::new()),
             DataType::Int32 => Output::I32(Vec::new()),
@@ -172,7 +186,7 @@ pub(super) fn evaluate<'a>(
         match &mut output {
             Output::Boolean(v) => v.try_reserve_exact(selection.len()),
             Output::Text(v) => v.try_reserve_exact(selection.len()),
-            Output::FixedUuid(_) | Output::BinaryUuid(_) | Output::View(..) => Ok(()),
+            Output::Fixed(_) | Output::BinaryUuid(_) | Output::View(..) => Ok(()),
             Output::I8(v) => v.try_reserve_exact(selection.len()),
             Output::I16(v) => v.try_reserve_exact(selection.len()),
             Output::I32(v) => v.try_reserve_exact(selection.len()),
@@ -244,11 +258,14 @@ pub(super) fn evaluate<'a>(
                         observe_byte_view_work(&mut work, units)
                     })
                     .map_err(byte_view_write_failure)?,
-                (Output::FixedUuid(v), R::UuidBytes(bytes)) => v
+                (Output::Fixed(v), R::UuidBytes(bytes)) => v
                     .append_value(bytes)
                     .map_err(|_| internal("CAST result lost its UUID byte width"))?,
+                (Output::Fixed(v), R::VariantFixed(bytes, width)) => v
+                    .append_value(&bytes[..usize::from(width)])
+                    .map_err(|_| internal("Variant CAST result lost its temporal byte width"))?,
                 (Output::BinaryUuid(v), R::UuidBytes(bytes)) => v.append_value(bytes),
-                (Output::FixedUuid(v), R::Null) => v.append_null(),
+                (Output::Fixed(v), R::Null) => v.append_null(),
                 (Output::BinaryUuid(v), R::Null) => v.append_null(),
 
                 (Output::I8(v), R::Signed(n)) => v.push(Some(
@@ -315,7 +332,7 @@ pub(super) fn evaluate<'a>(
             Output::Boolean(v) => Arc::new(BooleanArray::from(v)),
             Output::Text(v) => Arc::new(arrow_array::StringArray::from(v)),
             Output::View(builder, charge) => charge.finish(builder, &mut work)?,
-            Output::FixedUuid(mut v) => Arc::new(v.finish()),
+            Output::Fixed(mut v) => Arc::new(v.finish()),
             Output::BinaryUuid(mut v) => Arc::new(v.finish()),
 
             Output::I8(v) => Arc::new(Int8Array::from(v)),

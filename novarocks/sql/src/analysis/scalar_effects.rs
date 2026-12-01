@@ -102,7 +102,7 @@ impl ScalarEffectQuery<'_> {
         &self,
         binding: &SqlFunctionBinding,
     ) -> Result<Option<StaticScalarCallEffects>> {
-        if self.functions.is_none() {
+        if self.functions.is_none() || binding.json_path().is_some() {
             return Ok(binding.static_scalar_effects());
         }
         self.selected_call(binding.resolved())

@@ -81,8 +81,8 @@ fn values(zero_columns: bool) -> StaticValues {
         RecordBatch::try_new(
             schema,
             vec![Arc::new(LargeBinaryArray::from(vec![
-                b"\x01\x80\x08\x01\x01v\x4a\x01\x00\x00\x00".as_slice(),
-                b"\x01\x20".as_slice(),
+                b"\x02\x80\x08\x01\x01v\x4a\x01\x00\x00\x00".as_slice(),
+                b"\x02\x20".as_slice(),
             ])) as ArrayRef],
         )
         .unwrap()

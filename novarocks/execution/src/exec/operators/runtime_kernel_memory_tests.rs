@@ -254,6 +254,23 @@ fn by_runtime_memory_ready_abandoned_grant_stops_its_actual_producer() {
 }
 
 #[test]
+fn by_runtime_memory_maintenance_preserves_ready_workset_until_its_first_scope() {
+    let binding = bound(authority(65536));
+    let ready = ready(&binding);
+    let unrelated = binding.account().create_domain(608).unwrap();
+    let budget = binding.authority().maintenance_scan_bound().unwrap();
+    binding.authority().maintain(budget);
+    assert_eq!(unrelated.snapshot().authorized, 0);
+    assert_eq!(ready.domain().snapshot().authorized, 608);
+
+    let mut journal = KernelMemoryJournal::default();
+    assert_eq!(ready.run(&mut journal, || 23).unwrap(), 23);
+    assert_eq!(journal.stopped, Some(Ok(())));
+    assert_eq!(ready.domain().snapshot().authorized, 0);
+    unrelated.stop_producing().unwrap();
+}
+
+#[test]
 fn by_runtime_memory_ready_debt_and_policy_refusal_remain_secondary_to_original_data() {
     let binding = bound(authority(65536));
     let ready = ready(&binding);

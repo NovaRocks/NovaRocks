@@ -2175,7 +2175,7 @@ mod tests {
             (D::Plain, DataType::Utf8),
         ] {
             let bytes: &[u8] = if domain == D::Json {
-                b"\x01\x44\x08nonempty"
+                b"\x02\x44\x08nonempty"
             } else {
                 b"nonempty"
             };
@@ -2272,10 +2272,10 @@ mod tests {
         ] {
             let (array, first, last): (ArrayRef, &[u8], &[u8]) = if domain == D::Json {
                 let values = LargeBinaryArray::from(vec![
-                    Some(b"\x01\x60\x01\x00".as_slice()),
+                    Some(b"\x02\x60\x01\x00".as_slice()),
                     None,
                     None,
-                    Some(b"\x01\x80\x01\x00".as_slice()),
+                    Some(b"\x02\x80\x01\x00".as_slice()),
                 ]);
                 (Arc::new(values), b"[]", b"{}")
             } else {

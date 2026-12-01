@@ -60,6 +60,7 @@ pub(crate) mod compiled_writer_statistics;
     )
 )]
 pub(crate) mod content_apply;
+pub(crate) mod cte_retained;
 mod data_stream_sink;
 mod exchange_source;
 #[cfg(test)]

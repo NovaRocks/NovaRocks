@@ -1182,9 +1182,6 @@ USE ${case_db};
 select array_agg(JSON_OBJECT('2:3' VALUE NULL RETURNING JSON)) from ss;
 
 -- query 282
--- @expect_error=can't rewrite distinct to group by on (json).
--- @expect_sql_code=sql.analyze.invalid_argument
--- @expect_sql_phase=Analyze
 USE ${case_db};
 select array_agg(distinct JSON_OBJECT('2:3' VALUE NULL RETURNING JSON)) from ss;
 

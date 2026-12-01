@@ -354,6 +354,46 @@ pub fn decode_constant_record(
     finish(work, result)
 }
 
+/// Validate reachable nominal JSON cells with the same value owner on
+/// both the package's outgoing and incoming constant paths.
+pub(crate) fn validate_json_constant(
+    pool: &ConstantPool,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), PhysicalConstantCodecError> {
+    use novarocks_arrow_batch_codec::{CodecError, JsonCellObserver, visit_json_cells};
+    use novarocks_functions::json_value::{Node, ObservedError};
+
+    struct Observer<'a, 'b>(&'a mut CompileCheckpoints<'b>);
+    impl JsonCellObserver for Observer<'_, '_> {
+        type Error = PhysicalConstantCodecError;
+
+        fn step(&mut self) -> Result<(), Self::Error> {
+            Ok(self.0.step()?)
+        }
+
+        fn value(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
+            let node = Node::from_root(bytes).map_err(PhysicalConstantCodecError::JsonValue)?;
+            node.validate(|| self.0.step())
+                .map_err(|error| match error {
+                    ObservedError::Value(error) => PhysicalConstantCodecError::JsonValue(error),
+                    ObservedError::Control(error) => PhysicalConstantCodecError::Control(error),
+                })
+        }
+    }
+
+    let mut observer = Observer(work);
+    visit_json_cells(
+        pool.array().as_ref(),
+        pool.value_type().value_type(),
+        &mut observer,
+    )
+    .map_err(|error| match error {
+        CodecError::Observer(error) => error,
+        CodecError::Invalid(detail) => PhysicalConstantCodecError::InvalidShape(detail),
+        _ => PhysicalConstantCodecError::InvalidShape("invalid JSON constant carrier"),
+    })
+}
+
 /// Encode the checked pool's original Field/FVT/backing and all ordinals. The
 /// whole-package author must bind the explicit IDs to those exact type-table
 /// facts and validate namespace/reference closure; this record owns no table.
@@ -533,6 +573,7 @@ pub fn prepare_constant_record_write_pure_in<'pool, 'control>(
     pool: &'pool ConstantPool,
     work: &mut CompileCheckpoints<'control>,
 ) -> Result<PreparedPureConstantRecordWrite<'pool, 'control>, PhysicalConstantCodecError> {
+    validate_json_constant(pool, work)?;
     let writer = if recursive(pool.field().data_type()) {
         PreparedWriter::PureRecursive(
             crate::ipc_recursive_pool_v2::prepare_recursive_pool_write_pure_in(pool, work)?,
@@ -637,6 +678,7 @@ fn prepare_record_core<'pool, 'control, H>(
         if admit.is_none() {
             work.flush()?;
         }
+        validate_json_constant(pool, work)?;
         let writer = if recursive(pool.field().data_type()) {
             PreparedWriter::Recursive(match &mut admit {
                 Some(parent) => {

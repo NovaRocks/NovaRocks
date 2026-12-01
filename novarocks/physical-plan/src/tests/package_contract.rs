@@ -1442,6 +1442,7 @@ fn parameter_fragment_with_claims(
         .request(
             definition,
             novarocks_expression_contract::PhysicalCallRequest {
+                json_path: None,
                 arguments: Box::default(),
                 logical_argument_count: 0,
                 expected_result_type: None,
@@ -2655,6 +2656,7 @@ fn package_window_fragment() -> Fragment {
             vec![(
                 site,
                 crate::PhysicalCallRequest {
+                    json_path: None,
                     arguments: Box::default(),
                     logical_argument_count: 0,
                     expected_result_type: None,

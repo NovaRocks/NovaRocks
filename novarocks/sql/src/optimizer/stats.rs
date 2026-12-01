@@ -3118,7 +3118,6 @@ mod tests {
                 columns,
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             vec![],
@@ -3175,7 +3174,6 @@ mod tests {
             columns,
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }))
     }
@@ -3376,7 +3374,6 @@ mod tests {
                 columns: scan.columns,
                 predicates,
                 required_columns: scan.required_columns,
-                variant_columns: scan.variant_columns,
                 mv_rewritten_from: None,
             }),
             children: vec![],

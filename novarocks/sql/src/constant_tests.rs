@@ -285,7 +285,7 @@ fn syntax_text_binary_nominal_and_typed_null_have_one_complete_source_type() {
         (
             DataType::LargeBinary,
             ValueLogicalType::Json,
-            LiteralValue::Binary(b"\x01\x80\x01\x00".to_vec()),
+            LiteralValue::Binary(b"\x02\x80\x01\x00".to_vec()),
         ),
         (
             DataType::LargeBinary,
@@ -679,7 +679,7 @@ fn pure_nominal_constant_author_keeps_semantics_out_of_field_metadata() {
     let control = Control::new(None);
     for (literal, carrier, domain) in [
         (
-            crate::common::LiteralValue::Binary(b"\x01\x80\x01\x00".to_vec()),
+            crate::common::LiteralValue::Binary(b"\x02\x80\x01\x00".to_vec()),
             arrow::datatypes::DataType::LargeBinary,
             ValueLogicalType::Json,
         ),
@@ -870,9 +870,9 @@ fn first_syntax_runs_preserve_scalar_rows_types_nulls_and_original_field() {
             )
             .unwrap(),
             vec![
-                LiteralValue::Binary(b"\x01\x80\x01\x00".to_vec()),
+                LiteralValue::Binary(b"\x02\x80\x01\x00".to_vec()),
                 LiteralValue::Null,
-                LiteralValue::Binary(b"\x01\x20".to_vec()),
+                LiteralValue::Binary(b"\x02\x20".to_vec()),
             ],
         ),
         (

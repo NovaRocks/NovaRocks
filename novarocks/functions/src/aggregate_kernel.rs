@@ -579,6 +579,7 @@ fn specialize_aggregate_once_core<
         let phase = options.phase;
         let correct = match input.argument_uses {
             crate::CallArgumentUses::TemporalSources { .. }
+            | crate::CallArgumentUses::JsonPath { .. }
             | crate::CallArgumentUses::CandidateGroup { .. } => false,
             crate::CallArgumentUses::SelectedChannels(_)
             | crate::CallArgumentUses::MaterializedInput { .. } => {
@@ -599,6 +600,7 @@ fn specialize_aggregate_once_core<
         }
         match input.argument_uses {
             crate::CallArgumentUses::TemporalSources { .. }
+            | crate::CallArgumentUses::JsonPath { .. }
             | crate::CallArgumentUses::CandidateGroup { .. } => Err(invalid(
                 "aggregate preparation rejects scalar control channels",
             )),

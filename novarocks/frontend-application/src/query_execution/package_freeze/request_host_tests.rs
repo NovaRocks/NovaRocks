@@ -210,6 +210,7 @@ fn source<T>(
             definition: *definition,
             arguments: &arguments[i],
             expected_result_type: expected[i],
+            json_path: &[],
         })
         .collect::<Vec<_>>();
     f(requests, &types, &ids, pools)

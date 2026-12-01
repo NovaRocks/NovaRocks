@@ -69,6 +69,7 @@ impl FailureProjection for StaticSinkError {
             Self::InvalidRouter => fact(FailureClass::Invariant, 29),
             Self::InvalidSummaryLayout => fact(FailureClass::Invariant, 30),
             Self::InvalidDeliveryRequirement => fact(FailureClass::Invariant, 31),
+            Self::InvalidMulticast => fact(FailureClass::Invariant, 32),
         }
     }
 }

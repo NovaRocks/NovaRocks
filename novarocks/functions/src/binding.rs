@@ -229,6 +229,7 @@ impl FunctionSemantics {
             | ArgumentControl::Try
             | ArgumentControl::OrderedRegexp
             | ArgumentControl::OrderedNull
+            | ArgumentControl::JsonPath
             | ArgumentControl::CandidateGroup
             | ArgumentControl::SimpleCase
             | ArgumentControl::SearchedCase => FunctionArgumentEvaluation::ShortCircuit,

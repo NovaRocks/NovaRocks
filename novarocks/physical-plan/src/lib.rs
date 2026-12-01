@@ -176,11 +176,15 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
 /// candidate groups, and reserves the six retired expression kinds.
 /// Revision 52 publishes ordinary strings and binary values as views in the
 /// native plan, with exact public scan layouts and matching Root contracts.
-/// Revision 54 adds fieldless complete join-build presence and its required
-/// exclusive probe scan activation.
-/// Revision 55 allows one proven build publisher to defer every original To
-/// scan in the same exclusive probe subtree, including adjacent stream cuts.
-pub const PLAN_CONTRACT_REVISION: u32 = 55;
+/// Revision 53 freezes retained CTE multicast delivery on main.
+/// Revision 54 combines retained CTE multicast with native JSON v2, Variant
+/// join, partition and DISTINCT keys, and the retirement of derived Scan values.
+/// Revision 55 freezes canonical JSON join placement and admits checked
+/// group representatives over independently declared JSON comparison keys.
+/// Revision 56 adds definition-owned SQL/JSON paths and guarded defaults.
+/// Revision 57 adds fieldless complete join-build presence and required
+/// activation for every original scan in an exclusive probe subtree.
+pub const PLAN_CONTRACT_REVISION: u32 = 57;
 
 #[cfg(test)]
 mod tests;

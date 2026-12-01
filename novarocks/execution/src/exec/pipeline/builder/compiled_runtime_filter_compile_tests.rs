@@ -198,7 +198,6 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
                 })),
                 provider_outputs: columns.iter().cloned().zip(scan).collect(),
                 residuals: Box::default(),
-                derived_values: Box::default(),
             },
             Box::from(scan),
         )

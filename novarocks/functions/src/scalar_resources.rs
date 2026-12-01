@@ -19,14 +19,15 @@
 //! These facts authorize no allocation. The exact prepared implementation
 //! selects a closed source; the runtime must separately prove its controller
 //! and actual Arrow carriers and acquire its own account's grant.
+//! Estimates of private Arrow allocations use the reviewed dependency configuration
+//! for admission (ADR-0190). The memory subsystem owns actual allocation accounting.
 
 use std::alloc::Layout;
 use std::fmt;
-use std::mem::{align_of, size_of};
-use std::sync::atomic::AtomicUsize;
+use std::mem::size_of;
 
 use arrow_array::{Int8Array, Int16Array, Int32Array, Int64Array};
-use arrow_buffer::{Buffer, MutableBuffer};
+use arrow_buffer::Buffer;
 use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
 
 #[cfg(test)]
@@ -378,7 +379,6 @@ fn primitive_builder_requests(
     output: PrimitiveBuilderOutput,
     row_errors: bool,
 ) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
-    require_arrow_model()?;
     let (width, array_arc) = output.layout()?;
     if rows == 0 {
         return empty_shift_requests(array_arc);
@@ -474,7 +474,6 @@ fn narrow_shift_requests(
     rows: usize,
     width: NarrowShiftWidth,
 ) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
-    require_arrow_model()?;
     let array_arc = width.array_arc_bytes()?;
     if rows == 0 {
         return empty_shift_requests(array_arc);
@@ -496,47 +495,10 @@ fn narrow_shift_requests(
     })
 }
 
-pub(crate) fn require_arrow_model() -> Result<(), ScalarResourceError> {
-    // The locked source and pinned compiler fix the private enum layout
-    // algorithm. Public actual types also reject an unreviewed target/pool
-    // profile; dependency features cannot be read from this crate's cfg.
-    if env!("NOVAROCKS_SCALAR_ARROW_SOURCE") != "60.2.0"
-        || !cfg!(any(
-            all(target_arch = "aarch64", target_os = "macos"),
-            all(
-                target_arch = "x86_64",
-                target_os = "linux",
-                target_env = "gnu"
-            )
-        ))
-        || size_of::<usize>() != 8
-        || align_of::<usize>() != 8
-        || size_of::<Layout>() != 16
-        || align_of::<Layout>() != 8
-        || size_of::<std::sync::Arc<dyn Send + Sync>>() != 16
-        || align_of::<std::sync::Arc<dyn Send + Sync>>() != 8
-        || size_of::<*const u8>() != 8
-        || align_of::<*const u8>() != 8
-        || size_of::<AtomicUsize>() != 8
-        || align_of::<AtomicUsize>() != 8
-        || size_of::<MutableBuffer>() != 32
-        || align_of::<MutableBuffer>() != 8
-    {
-        return Err(ScalarResourceError::SourceModel(
-            "scalar Arrow request model requires an audited target and non-pool source",
-        ));
-    }
-    Ok(())
-}
-
 fn int64_shift_requests(rows: usize) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
-    require_arrow_model()?;
     let array_arc = array_arc_bytes()?;
-    // Arrow's private Deallocation tagged layout is <=32 bytes/alignment8:
-    // an at-most-eight-byte tag plus max(Layout16, fat Arc16 + usize8).
-    // Its niche layout cannot be larger. Bytes adds pointer8 + len8, and
-    // the original Rust Arc header adds16: each Arc<Bytes> request is <=64.
-    // This is Arrow Bytes, not the unrelated bytes crate Shared author.
+    // The reviewed Arrow layout allows 32 bytes for Deallocation, 16 for
+    // the Bytes pointer and length, and 16 for its Arc header per buffer.
     let two_buffer_arcs = 128;
     // Actual runtime checkpoints return only success/inline Cancelled after
     // the non-cloning predicate. The first static diagnostic exits; a local

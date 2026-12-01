@@ -28,6 +28,7 @@ use crate::{
     physical_type_v2::EncodedTypeTable,
 };
 use novarocks_expression_contract::PhysicalCallRequest;
+use novarocks_function_contract::json_path::JsonPathSourceFact;
 use novarocks_physical_plan::{
     ConstantPools, FragmentCallRequests, PhysicalCallSite, StaticFunctionArgument as Argument,
 };
@@ -136,6 +137,15 @@ impl<'parent, 'callback, H> Model<'parent, 'callback, H> {
         let size = bytes::<T>(n)?;
         self.facts.request_bytes_upper_bound = add(self.facts.request_bytes_upper_bound, size)?;
         if size != 0 {
+            self.facts.allocation_requests_upper_bound =
+                add(self.facts.allocation_requests_upper_bound, 1)?;
+        }
+        Ok(())
+    }
+    fn request_layout(&mut self, layout: std::alloc::Layout) -> Result<(), Error> {
+        self.facts.request_bytes_upper_bound =
+            add(self.facts.request_bytes_upper_bound, layout.size())?;
+        if layout.size() != 0 {
             self.facts.allocation_requests_upper_bound =
                 add(self.facts.allocation_requests_upper_bound, 1)?;
         }
@@ -567,6 +577,54 @@ fn preflight<H, K: WireRequestKey>(
         if model.parent.is_none() && request.expected_result_type.is_some() {
             model.facts.type_reference_count = add(model.facts.type_reference_count, 1)?;
         }
+        if let Some(path) = &request.json_path {
+            checked_shape(
+                K::ALLOWS_JSON_PATH,
+                "only unit requests can own a SQL/JSON path",
+                w,
+            )?;
+            let mut count = 0;
+            owned_source = add(owned_source, bytes::<u32>(ids.json_path.len())?)?;
+            path.visit_source_facts(|fact| {
+                model.items = add(model.items, 1)?;
+                match fact {
+                    JsonPathSourceFact::Storage { layout, .. } => {
+                        let layout = layout.map_err(|_| resource())?;
+                        owned_source = add(owned_source, layout.size())?;
+                        model.known = model.known.max(owned_source);
+                    }
+                    JsonPathSourceFact::ValueType(_) => {
+                        count = add(count, 1)?;
+                        model.facts.type_reference_count =
+                            add(model.facts.type_reference_count, 1)?;
+                    }
+                    JsonPathSourceFact::Constant { .. } => {
+                        model.constants = add(model.constants, 1)?;
+                    }
+                    JsonPathSourceFact::Visit | JsonPathSourceFact::Environment(_) => {}
+                }
+                model.check(limits)?;
+                w.step()?;
+                Ok::<_, HostError<H>>(())
+            })?;
+            checked_shape(
+                count == ids.json_path.len(),
+                "SQL/JSON path type IDs do not cover the request",
+                w,
+            )?;
+            super::json_path::visit_encode_allocations(path, w, |layout, w| {
+                model.request_layout(layout)?;
+                model.check(limits)?;
+                w.step()?;
+                Ok::<_, HostError<H>>(())
+            })?;
+        } else {
+            checked_shape(
+                ids.json_path.is_empty(),
+                "SQL/JSON path type IDs have no path request",
+                w,
+            )?;
+        }
         model.check(limits)?;
     }
     // All cumulative requests, source floors and own-loop bounds precede type
@@ -631,6 +689,25 @@ fn preflight<H, K: WireRequestKey>(
         }
         if let (Some(ty), Some(id)) = (&request.expected_result_type, ids.expected_result_type) {
             verify_id(types, id, ty, &mut model, limits, w)?;
+        }
+        if let Some(path) = &request.json_path {
+            let mut supplied = ids.json_path.iter().copied();
+            path.visit_source_facts(|fact| {
+                match fact {
+                    JsonPathSourceFact::ValueType(ty) => {
+                        let id = supplied
+                            .next()
+                            .ok_or_else(|| shape("SQL/JSON path type ID is absent"))?;
+                        verify_id(types, id, ty, &mut model, limits, w)?;
+                    }
+                    JsonPathSourceFact::Constant { value, value_type } => {
+                        validate_constant(*value, value_type, pools, &mut model, limits, w)?;
+                    }
+                    _ => {}
+                }
+                w.step()?;
+                Ok::<_, HostError<H>>(())
+            })?;
         }
         w.step()?;
     }
@@ -750,6 +827,15 @@ fn emit_core<K: WireRequestKey>(
                             .map_err(|_| shape("request prepared logical count changed"))?,
                     ),
                     expected_result_value_type_id: ids.expected_result_type,
+                    json_path: request
+                        .json_path
+                        .as_ref()
+                        .map(|path| {
+                            let path = super::json_path::encode(path, ids.json_path, w)?;
+                            w.flush()?;
+                            Ok::<_, Error>(Box::new(path))
+                        })
+                        .transpose()?,
                 },
             ));
             w.step()?;
@@ -885,6 +971,7 @@ struct RequestFields {
     arguments: Vec<wire::OriginalFunctionArgument>,
     logical_argument_count: Option<u32>,
     expected_result_value_type_id: Option<u32>,
+    json_path: Option<Box<novarocks_proto_models::call_request::JsonPathCall>>,
 }
 fn project_original_value(
     id: u32,
@@ -902,11 +989,13 @@ fn project_original_value(
 trait WireRequestKey: Copy + Ord {
     type Wire;
     const ALLOWS_CANDIDATE_GROUP: bool;
+    const ALLOWS_JSON_PATH: bool;
     fn project(self, fields: RequestFields) -> Self::Wire;
 }
 impl WireRequestKey for PhysicalCallSite {
     type Wire = wire::OriginalCallRequest;
     const ALLOWS_CANDIDATE_GROUP: bool = false;
+    const ALLOWS_JSON_PATH: bool = false;
     fn project(self, f: RequestFields) -> Self::Wire {
         wire::OriginalCallRequest {
             definition: Some(wire::CallRequestDefinition {
@@ -923,12 +1012,14 @@ impl WireRequestKey for PhysicalCallSite {
 impl WireRequestKey for novarocks_expression_contract::ExprId {
     type Wire = wire::UnitCallRequest;
     const ALLOWS_CANDIDATE_GROUP: bool = true;
+    const ALLOWS_JSON_PATH: bool = true;
     fn project(self, f: RequestFields) -> Self::Wire {
         wire::UnitCallRequest {
             definition_id: Some(self.get()),
             arguments: f.arguments,
             logical_argument_count: f.logical_argument_count,
             expected_result_value_type_id: f.expected_result_value_type_id,
+            json_path: f.json_path,
         }
     }
 }

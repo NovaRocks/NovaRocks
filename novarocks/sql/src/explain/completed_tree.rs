@@ -1281,7 +1281,6 @@ impl TreeContext<'_> {
             NodeKind::Scan {
                 relation: frozen,
                 residuals,
-                derived_values,
                 ..
             } => {
                 let relation = self
@@ -1309,20 +1308,6 @@ impl TreeContext<'_> {
                         self.value_name(fragment.id(), *value).column().fmt(f)
                     });
                     out.push(format_args!("{pad}     columns: {columns}"))?;
-                }
-                if self.detailed() && !derived_values.is_empty() {
-                    let derived = joined(derived_values, ", ", |value, f| {
-                        self.value_name(fragment.id(), *value).fmt(f)?;
-                        if let Some(novarocks_physical_plan::ValueOrigin::Expr {
-                            node: owner,
-                            root,
-                        }) = fragment.values().get(value).map(|def| &def.origin)
-                        {
-                            write!(f, " := {}", self.expr(fragment, *owner, *root))?;
-                        }
-                        Ok(())
-                    });
-                    out.push(format_args!("{pad}     variant columns: {derived}"))?;
                 }
                 // Whether this scan's shape admits min/max pruning at all:
                 // it reads data rather than metadata, and every column it

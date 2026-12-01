@@ -83,15 +83,39 @@ macro_rules! closed {
  fn $dec(v:i32)->Result<p::$p,E> { match wire::$w::try_from(v) {$(Ok(wire::$w::$v)=>Ok(p::$p::$v),)+ _=>Err(shape("cut enum is unknown or unspecified"))} }
  };
 }
-closed!(
-    edge,
-    read_edge,
-    EdgeKind,
-    EdgeKind,
-    Stream,
-    CteMulticast,
-    ChangeStreamRouter
-);
+fn edge(kind: p::EdgeKind) -> (i32, Option<i32>) {
+    use p::{CteDeliveryMode as M, EdgeKind as K};
+    let (kind, mode) = match kind {
+        K::Stream => (wire::EdgeKind::Stream, None),
+        K::ChangeStreamRouter => (wire::EdgeKind::ChangeStreamRouter, None),
+        K::CteMulticast(mode) => (
+            wire::EdgeKind::CteMulticast,
+            Some(match mode {
+                M::Coupled => wire::CteDeliveryMode::Coupled as i32,
+                M::Retained => wire::CteDeliveryMode::Retained as i32,
+            }),
+        ),
+    };
+    (kind as i32, mode)
+}
+fn read_edge(kind: i32, mode: Option<i32>) -> Result<p::EdgeKind, E> {
+    use p::{CteDeliveryMode as M, EdgeKind as K};
+    use wire::EdgeKind as W;
+    match (W::try_from(kind), mode) {
+        (Ok(W::Stream), None) => Ok(K::Stream),
+        (Ok(W::ChangeStreamRouter), None) => Ok(K::ChangeStreamRouter),
+        (Ok(W::CteMulticast), Some(mode)) => match wire::CteDeliveryMode::try_from(mode) {
+            Ok(wire::CteDeliveryMode::Coupled) => Ok(K::CteMulticast(M::Coupled)),
+            Ok(wire::CteDeliveryMode::Retained) => Ok(K::CteMulticast(M::Retained)),
+            _ => Err(shape("CTE delivery mode is unknown or unspecified")),
+        },
+        (Ok(W::CteMulticast), None) => Err(shape("CTE delivery mode is absent")),
+        (Ok(W::Stream | W::ChangeStreamRouter), Some(_)) => {
+            Err(shape("non-CTE cut has a CTE delivery mode"))
+        }
+        _ => Err(shape("cut edge kind is unknown or unspecified")),
+    }
+}
 closed!(
     filter_kind,
     read_filter_kind,
@@ -960,7 +984,7 @@ fn count(
             req(x.edge_id)?;
             req(x.source_fragment_id)?;
             req(x.destination_node_id)?;
-            read_edge(x.kind)?;
+            read_edge(x.kind, x.cte_delivery_mode)?;
             read_source_port(x.source_port)?;
             read_delivery(x.delivery)?;
             c.list::<p::CutImport, wire::CutImport>(x.imports.len(), x.imports.capacity(), w)?;
@@ -980,7 +1004,7 @@ fn count(
         for x in &p.outbound {
             req(x.edge_id)?;
             req(x.destination_fragment_id)?;
-            read_edge(x.kind)?;
+            read_edge(x.kind, x.cte_delivery_mode)?;
             read_source_port(x.source_port)?;
             read_delivery(x.delivery)?;
             c.list::<p::CutValue, wire::CutValue>(x.projection.len(), x.projection.capacity(), w)?;
@@ -1455,9 +1479,11 @@ fn encode_inbound(
     e: &mut Encode<'_>,
     w: &mut CompileCheckpoints<'_>,
 ) -> Result<wire::InboundFragmentCut, E> {
+    let (kind, cte_delivery_mode) = edge(p.kind);
     Ok(wire::InboundFragmentCut {
         edge_id: Some(p.edge.get()),
-        kind: edge(p.kind),
+        kind,
+        cte_delivery_mode,
         source_fragment_id: Some(p.source_fragment.get()),
         destination_node_id: Some(p.destination_node.get()),
         imports: vec_map(&p.imports, w, |p, _| encode_import(p, e))?,
@@ -1474,7 +1500,7 @@ fn decode_inbound(
 ) -> Result<p::InboundFragmentCut, E> {
     Ok(p::InboundFragmentCut {
         edge: p::EdgeId::new(req(p.edge_id)?),
-        kind: read_edge(p.kind)?,
+        kind: read_edge(p.kind, p.cte_delivery_mode)?,
         source_fragment: p::FragmentId::new(req(p.source_fragment_id)?),
         destination_node: p::NodeId::new(req(p.destination_node_id)?),
         imports: box_map(&p.imports, w, |p, w| decode_import(p, t, w))?,
@@ -1489,9 +1515,11 @@ fn encode_outbound(
     e: &mut Encode<'_>,
     w: &mut CompileCheckpoints<'_>,
 ) -> Result<wire::OutboundFragmentCut, E> {
+    let (kind, cte_delivery_mode) = edge(p.kind);
     Ok(wire::OutboundFragmentCut {
         edge_id: Some(p.edge.get()),
-        kind: edge(p.kind),
+        kind,
+        cte_delivery_mode,
         destination_fragment_id: Some(p.destination_fragment.get()),
         destination_node_id: Some(p.destination_node.get()),
         projection: vec_map(&p.projection, w, |p, _| encode_value(p, e))?,
@@ -1509,7 +1537,7 @@ fn decode_outbound(
 ) -> Result<p::OutboundFragmentCut, E> {
     Ok(p::OutboundFragmentCut {
         edge: p::EdgeId::new(req(p.edge_id)?),
-        kind: read_edge(p.kind)?,
+        kind: read_edge(p.kind, p.cte_delivery_mode)?,
         destination_fragment: p::FragmentId::new(req(p.destination_fragment_id)?),
         destination_node: p::NodeId::new(req(p.destination_node_id)?),
         projection: box_map(&p.projection, w, |p, w| decode_value(p, t, w))?,

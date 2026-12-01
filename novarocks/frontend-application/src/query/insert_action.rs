@@ -207,7 +207,7 @@ pub(crate) async fn describe(
         crate::dml::insert::InsertTargetRef::Main => "main",
         crate::dml::insert::InsertTargetRef::Branch(name) => name,
     };
-    let (query, constants, fields) = iceberg_writer::build_iceberg_write_plan(
+    let (query, fields) = iceberg_writer::build_iceberg_write_plan(
         &write_lease,
         target_ref,
         ConnectorWriteIntent::Append,
@@ -216,8 +216,6 @@ pub(crate) async fn describe(
         &input.command.columns,
         &input.command.source,
         write_target.metadata(),
-        kernel.constant_policy(),
-        &input.control,
     )
     .map_err(internal)?;
     let ConnectorWriteInputRequest::Data { fields } = fields else {
@@ -243,11 +241,7 @@ pub(crate) async fn describe(
         .collect::<Result<Vec<_>, _>>()?;
     let assignments = SqlWriteAssignments::try_new(sites.into_boxed_slice(), &input.control)
         .map_err(|cause| internal(cause.to_string()))?;
-    Ok(PreparedInsertDescription {
-        query,
-        assignments,
-        constants,
-    })
+    Ok(PreparedInsertDescription { query, assignments })
 }
 
 struct PreparationInput {

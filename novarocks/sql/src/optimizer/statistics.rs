@@ -164,6 +164,7 @@ pub struct ColumnStatistic {
     pub max_value: f64,
     pub nulls_fraction: f64,
     pub average_row_size: f64,
+    pub(crate) reported_width_source: Option<StatsSource>,
     pub ndv: DistinctValueCount,
     pub confidence: Confidence,
 }
@@ -175,6 +176,7 @@ impl ColumnStatistic {
             max_value: f64::INFINITY,
             nulls_fraction: 0.0,
             average_row_size: 8.0,
+            reported_width_source: None,
             ndv: DistinctValueCount::unknown(StatsMissingReason::ColumnNotReported(
                 "ndv".to_string(),
             )),
@@ -437,8 +439,16 @@ impl TableStatistics {
                 if let StatValue::Known { value, .. } = &base_column.nulls_fraction {
                     stat.nulls_fraction = *value;
                 }
-                if let StatValue::Known { value, .. } = &base_column.average_row_size {
+                if let StatValue::Known {
+                    value,
+                    confidence,
+                    source,
+                } = &base_column.average_row_size
+                {
                     stat.average_row_size = *value;
+                    if *confidence >= Confidence::Estimated && *source != StatsSource::Fallback {
+                        stat.reported_width_source = Some(*source);
+                    }
                 }
                 if let StatValue::Known {
                     value,

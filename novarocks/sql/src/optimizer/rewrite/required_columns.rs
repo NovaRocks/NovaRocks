@@ -1059,7 +1059,6 @@ mod tests {
             ],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }))
     }
@@ -2463,7 +2462,6 @@ mod tests {
                 columns: vec![make_output_column(ColumnId::new_for_test(1), "a")],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }))],
         );

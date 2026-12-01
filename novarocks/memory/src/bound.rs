@@ -62,6 +62,37 @@ impl ExternalBound {
     pub fn remaining_bytes(&self) -> u64 {
         self.remaining
     }
+    /// Increase an existing upper bound for new opaque backing. The original
+    /// accounting path funds the increase before any allocation can use it.
+    pub fn grow_by(&mut self, bytes: u64) -> Result<(), CapacityError> {
+        let remaining = self
+            .remaining
+            .checked_add(bytes)
+            .ok_or(CapacityError::Invalid {
+                detail: "external bound growth exceeds width",
+            })?;
+        self.domain.refill_external(bytes)?;
+        self.remaining = remaining;
+        Ok(())
+    }
+
+    /// The backing owner has already released the removed storage. The
+    /// returned rights become ordinary idle capacity on the same domain.
+    pub fn shrink_to(&mut self, bytes: u64) {
+        let removed = self
+            .remaining
+            .checked_sub(bytes)
+            .expect("external bound cannot grow during shrink");
+        let mut state = self.domain.0.state.lock().unwrap();
+        state.external -= removed;
+        self.remaining = bytes;
+        self.domain
+            .0
+            .lane
+            .record()
+            .sequence
+            .fetch_add(1, crate::sync::Ordering::Release);
+    }
     /// Establishes proven successful allocation in place of exactly these
     /// external bytes. It does not establish a second commitment.
     pub fn convert_to_live(&mut self, bytes: u64) -> Result<FactToken, CapacityError> {

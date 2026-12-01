@@ -196,7 +196,6 @@ fn to_optimizer_expr_unchecked(
                 columns: node.columns.clone(),
                 predicates: intern_exprs(scalars, &node.predicates, control)?,
                 required_columns: node.required_columns.clone(),
-                variant_columns: node.variant_columns.clone(),
                 mv_rewritten_from: None,
             });
             OptExpr::leaf(op)
@@ -625,7 +624,6 @@ pub(crate) fn to_logical_plan(expr: OptExpr, arena: &ScalarArena) -> LogicalPlan
             columns: op.columns,
             predicates: materialize_exprs(arena, &op.predicates),
             required_columns: op.required_columns,
-            variant_columns: op.variant_columns,
             mv_rewritten_from: None,
         }),
         Operator::LogicalFilter(op) => LogicalPlanKind::Filter(PlanFilterNode {
@@ -785,7 +783,6 @@ mod tests {
     use super::*;
     use crate::analysis::{ExprKind, LiteralValue, OutputColumn, TypedExpr};
     use crate::column_id::ColumnId;
-    use crate::common::ScanVariantColumn;
     use crate::optimizer::cascades_rules::implement::ScanToPhysical;
     use crate::optimizer::memo::{GroupId, Memo};
     use crate::optimizer::memo_copy::opt_expr_to_memo;
@@ -794,7 +791,6 @@ mod tests {
     };
     use crate::optimizer::rule::Rule;
     use crate::optimizer::statistics::Statistics;
-    use crate::optimizer::stats_input::StatsRef;
     use crate::planner::logical::*;
     use crate::planner::logical::{LogicalPlanKind, LogicalUnionNode};
     use crate::planner::payload::*;
@@ -871,7 +867,6 @@ mod tests {
                 columns: dummy_output_columns(),
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: Some(crate::planner::payload::MvRewriteSelection::unverified(
                     "mv_t1".to_string(),
                 )),
@@ -1029,7 +1024,6 @@ mod tests {
                 columns: dummy_output_columns(),
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             vec![],
@@ -1051,111 +1045,6 @@ mod tests {
     }
 
     #[test]
-    fn variant_path_scan_descriptor_survives_physical_conversion() {
-        let source_column_id = ColumnId::new_for_test(100);
-        let synthetic_column_id = ColumnId::new_for_test(101);
-        let source_type =
-            novarocks_type_contract::FunctionValueType::new(DataType::LargeBinary, true);
-        let variant_descriptor = ScanVariantColumn::test_fixture(
-            source_column_id,
-            "payload".to_string(),
-            synthetic_column_id,
-            "__nr_var_payload_0".to_string(),
-            "$.user.id".to_string(),
-            DataType::Int64,
-            "bigint".to_string(),
-            true,
-            source_type.clone(),
-        );
-
-        let scan = LogicalPlanNode::new(
-            LogicalPlanKind::scan(PlanScanNode {
-                database: "db".to_string(),
-                table: dummy_table_def(),
-                alias: None,
-                columns: vec![
-                    OutputColumn {
-                        column_id: source_column_id,
-                        name: "payload".to_string(),
-                        value_type: source_type.clone(),
-
-                        is_internal: false,
-                    },
-                    OutputColumn {
-                        column_id: synthetic_column_id,
-                        name: "__nr_var_payload_0".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
-                            DataType::Int64,
-                            true,
-                        ),
-
-                        is_internal: true,
-                    },
-                ],
-                predicates: vec![],
-                required_columns: None,
-                variant_columns: vec![variant_descriptor.clone()],
-                mv_rewritten_from: None,
-            }),
-            vec![],
-            None,
-        );
-
-        let mut memo = Memo::new();
-        let gid = logical_plan_to_memo_for_test(&scan, &mut memo);
-        let mut logical_expr = memo.groups[gid].logical_exprs[0].clone();
-        let stats_ref = StatsRef::new(7);
-        let Operator::LogicalScan(logical_scan) = &mut logical_expr.op else {
-            panic!("expected LogicalScan");
-        };
-        logical_scan.stats_ref = Some(stats_ref);
-
-        let physical = ScanToPhysical
-            .apply(
-                &logical_expr,
-                &mut memo,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
-
-        assert_eq!(physical.len(), 1);
-        let Operator::PhysicalScan(scan) = &physical[0].op else {
-            panic!("expected PhysicalScan");
-        };
-        assert_eq!(scan.stats_ref, Some(stats_ref));
-        assert_eq!(scan.variant_columns.len(), 1);
-        let actual = &scan.variant_columns[0];
-        assert_eq!(
-            actual.source_column_id(),
-            variant_descriptor.source_column_id()
-        );
-        assert_eq!(actual.source_column(), variant_descriptor.source_column());
-        assert_eq!(
-            actual.synthetic_column_id(),
-            variant_descriptor.synthetic_column_id()
-        );
-        assert_eq!(
-            actual.synthetic_column(),
-            variant_descriptor.synthetic_column()
-        );
-        assert_eq!(actual.canonical_path(), variant_descriptor.canonical_path());
-        assert_eq!(actual.requested_type(), variant_descriptor.requested_type());
-        assert_eq!(actual.strict(), variant_descriptor.strict());
-        assert!(Arc::ptr_eq(actual.source(), variant_descriptor.source()));
-        let request = actual.source().captured().request();
-        assert_eq!(request.arguments.len(), 3);
-        let novarocks_functions::FunctionArgument::Value {
-            value_type,
-            constant,
-        } = &request.arguments[0]
-        else {
-            panic!("original variant source channel");
-        };
-        assert_eq!(value_type, &source_type);
-        assert!(constant.is_none());
-    }
-
-    #[test]
     fn scan_source_identity_survives_logical_optimizer_physical_roundtrip() {
         let mut table = dummy_table_def();
         table.source = crate::planner::table::test_sql_scan_source(SqlScanKind::ConnectorRead);
@@ -1167,7 +1056,6 @@ mod tests {
                 columns: dummy_output_columns(),
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             vec![],
@@ -1217,7 +1105,6 @@ mod tests {
                 columns: dummy_output_columns(),
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             vec![],
@@ -1269,7 +1156,6 @@ mod tests {
                 columns: dummy_output_columns(),
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             vec![],

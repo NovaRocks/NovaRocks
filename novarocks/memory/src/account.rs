@@ -20,7 +20,7 @@ mod work;
 pub use work::WorkBackingCredit;
 use work::WorkBudget;
 #[cfg(not(loom))]
-pub use work::{PreparedPublication, WorkPublicationError};
+pub use work::{WorkCleanupBinding, WorkPublicationError};
 
 use crate::sync::{
     Arc, AtomicU64, Mutex, MutexGuard, Ordering, RwLock, RwLockReadGuard, RwLockWriteGuard,
@@ -416,16 +416,17 @@ impl Account {
         &self,
         external: ExternalRef,
         limit: std::num::NonZeroU64,
+        ordinary_slots: usize,
     ) -> Result<Self, CapacityError> {
         let _assembly = self.0.shared.assembly.lock().unwrap();
-        self.create_child_with_budget(AccountKind::Work, external, Some(WorkBudget::new(limit)))
+        self.create_child_with_budget(AccountKind::Work, external, Some((limit, ordinary_slots)))
     }
 
     fn create_child_with_budget(
         &self,
         kind: AccountKind,
         external: ExternalRef,
-        work: Option<WorkBudget>,
+        work: Option<(std::num::NonZeroU64, usize)>,
     ) -> Result<Self, CapacityError> {
         if kind == AccountKind::Process || Path::new(self).len == MAX_DEPTH {
             return Err(CapacityError::Invalid {
@@ -434,12 +435,16 @@ impl Account {
         }
         // Allocation precedes admission locks. Only a weak entry is published
         // while the parent lifecycle gate prevents closing underneath it.
+        let id = AccountId::new(self.0.shared.next_identity()?);
+        let work = work
+            .map(|(limit, slots)| WorkBudget::new(id, &self.0.shared, limit, slots))
+            .transpose()?;
         let child = Self(Arc::new(AccountState {
             work,
             members: crate::membership::Membership::default(),
             membership: Mutex::new(None),
             retired: AtomicU64::new(0),
-            id: AccountId::new(self.0.shared.next_identity()?),
+            id,
             kind,
             external,
             parent: Some(self.clone()),
@@ -505,6 +510,9 @@ impl Account {
         drop(registry);
         self.0.members.insert(&member);
         *child.0.membership.lock().unwrap() = Some(member);
+        if let Some(work) = &child.0.work {
+            work.publish_source();
+        }
         // The node was allocated before admission; linking creates no allocation.
         Ok(child)
     }
@@ -650,7 +658,7 @@ impl Account {
         let _gates = path.shared_gates();
         qualify(self, &path, bytes, spare)?;
         let mut states = path.growth_locks(bytes);
-        grow_locked(self, &path, &mut states, bytes, spare)
+        grow_locked(self, &path, &mut states, bytes, spare, false)
     }
     pub fn return_slack(&self, bytes: u64) -> u64 {
         // The control treasury contains only prepaid floor backing. Uncovered
@@ -678,6 +686,7 @@ pub(crate) fn grow_locked(
     states: &mut [Option<LedgerGuard<'_>>; MAX_DEPTH],
     bytes: u64,
     spare: bool,
+    check_work_pressure: bool,
 ) -> Result<(), CapacityError> {
     let mut demand = bytes;
     let mut increments = [0; MAX_DEPTH];
@@ -688,7 +697,8 @@ pub(crate) fn grow_locked(
         if s.closed {
             return Err(CapacityError::Closed { account: node.id() });
         }
-        let target = if node.0.parent.is_none() {
+        let root = node.0.parent.is_none();
+        let target = if root {
             node.0.shared.target.load(Ordering::Acquire)
         } else {
             s.policy.map_or(u64::MAX, |p| p.limit_bytes())
@@ -697,8 +707,29 @@ pub(crate) fn grow_locked(
             return Err(request.refusal(node, s, bytes, true));
         }
         increments[i] = demand;
-        if demand > target.saturating_sub(s.committed) {
-            return Err(request.refusal(node, s, bytes, false));
+        let mut committed = s.committed;
+        if root && check_work_pressure && demand != 0 {
+            let shared = &node.0.shared;
+            let sample = shared
+                .record_store
+                .store()
+                .sample_work(&shared.work_authority);
+            // Covered records give exact additional bytes. An unfinished
+            // observation may be low even when positive; the sum of limit
+            // comparisons is conservative because it includes all funding and stock.
+            let extra = sample
+                .covered_extra()
+                .map_or(sample.upper_comparison, |(query, residual)| {
+                    query.saturating_add(residual)
+                });
+            committed = committed.saturating_add(extra);
+        }
+        if demand > target.saturating_sub(committed) {
+            let mut error = request.refusal(node, s, bytes, false);
+            if let CapacityError::ShortageCandidate(ref mut refusal) = error {
+                refusal.committed = committed;
+            }
+            return Err(error);
         }
         if i + 1 < path.len
             && let Some(parent) = states[i + 1].as_ref()
@@ -809,6 +840,9 @@ impl Drop for AccountState {
             let _gates = path.exclusive_gates();
             let mut states = path.locks();
             let _ = crate::settlement::adjust_commitment(&path, &mut states, amount, 0);
+            if let Some(work) = &self.work {
+                work.mark_retired();
+            }
             if self.storage_backed.load(Ordering::Acquire) != 0 {
                 let root_index = path.len - 1;
                 let root = states[root_index].as_mut().unwrap();

@@ -128,24 +128,6 @@ fn reject_unimplemented_query_syntax(query: &Query) -> Result<(), AnalyzeError> 
                         list.span,
                     ));
                 }
-                Expr::JsonExists(_) => {
-                    self.0 = Some(AnalyzeError::unsupported_expression(
-                        "JSON_EXISTS is not supported",
-                        expression.span(),
-                    ))
-                }
-                Expr::JsonValue(_) => {
-                    self.0 = Some(AnalyzeError::unsupported_expression(
-                        "JSON_VALUE is not supported",
-                        expression.span(),
-                    ))
-                }
-                Expr::JsonQuery(node) if !super::is_plain_json_query(node) => {
-                    self.0 = Some(AnalyzeError::unsupported_expression(
-                        "JSON_QUERY only supports its plain two-argument profile",
-                        node.span,
-                    ));
-                }
                 _ => novarocks_parser::ast::walk_expr(self, expression),
             }
         }

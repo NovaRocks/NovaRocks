@@ -564,9 +564,9 @@ fn actual_recursive_writer_nested_views_preserve_all_headers_and_nominal_metadat
         vec![
             Arc::new(views),
             Arc::new(LargeBinaryArray::from(vec![
-                Some(b"\x01\x42\x01".as_slice()),
+                Some(b"\x02\x42\x01".as_slice()),
                 None,
-                Some(b"\x01\x20".as_slice()),
+                Some(b"\x02\x20".as_slice()),
             ])),
         ],
         None,

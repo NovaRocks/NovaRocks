@@ -300,22 +300,13 @@ impl TaskScanSourceIssuer {
         }
         if let Some(account) = self.memory_delivery.clone() {
             operations = operations.with_work_delivery(move |step| {
-                let mut group = account
-                    .prepare_delivery_group()
-                    .map_err(connector_work_failure)?;
-                let succeeded = group.scope(step).map_err(|error| {
-                    let cause = account
-                        .work_terminal_failure()
-                        .map(novarocks_memory::WorkPublicationError::Capacity)
-                        .unwrap_or_else(|| error.into());
-                    connector_work_failure(cause)
-                })?;
-                if succeeded {
+                if account
+                    .run_work_scope(step)
+                    .map_err(connector_work_failure)?
+                {
                     account
-                        .publish_delivery(novarocks_memory::PreparedPublication::new(
-                            [group.seal()],
-                        ))
-                        .map_err(connector_work_failure)?;
+                        .check_work_publication()
+                        .map_err(|cause| connector_work_failure(cause.into()))?;
                 }
                 Ok(())
             });

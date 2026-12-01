@@ -862,7 +862,7 @@ pub(super) fn compiled_fragment(
         cuts.inbound = Box::from([InboundFragmentCut {
             edge,
             kind: if multicast {
-                EdgeKind::CteMulticast
+                EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled)
             } else {
                 EdgeKind::Stream
             },
@@ -988,7 +988,7 @@ pub(super) fn compiled_fragment(
                 .map(|edge| OutboundFragmentCut {
                     edge: EdgeId::new(edge),
                     kind: if multicast {
-                        EdgeKind::CteMulticast
+                        EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled)
                     } else {
                         EdgeKind::Stream
                     },

@@ -259,6 +259,7 @@ fn source(input_type: FunctionValueType, label_bytes: usize) -> Vec<u8> {
                     arguments: Box::default(),
                     logical_argument_count: 0,
                     expected_result_type: None,
+                    json_path: None,
                 },
             )],
             &Control,

@@ -989,7 +989,6 @@ fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32)
                     .zip(provider.iter().copied())
                     .collect(),
                 residuals: Box::from([residual]),
-                derived_values: Box::default(),
             },
             provider.clone().into_boxed_slice(),
         )

@@ -724,6 +724,7 @@ pub(super) fn package_typed(
         requests.push((
             site,
             PhysicalCallRequest {
+                json_path: None,
                 arguments: bound
                     .selected
                     .argument_types

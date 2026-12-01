@@ -100,6 +100,7 @@ pub mod json_canonical;
 #[cfg(test)]
 mod json_object_core;
 mod json_object_resources;
+pub mod json_path;
 pub mod json_value;
 mod kernel_control;
 mod kernel_input;
@@ -133,6 +134,7 @@ mod table_call;
 mod table_kernel;
 mod temporal_call;
 pub mod temporal_carrier;
+pub mod variant_value;
 mod window_call;
 mod window_kernel;
 

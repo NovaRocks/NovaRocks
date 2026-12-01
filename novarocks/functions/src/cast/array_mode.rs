@@ -453,7 +453,11 @@ pub(super) fn evaluate<'a>(
             .map_err(|e| e.into_kernel())?;
         // Staged JSON leaf payloads remain alive while their final Arrow
         // buffers are copied and adopted. Retire the staging charge last.
-        let mut json_staging = if recipe.body == CastBody::JsonStructure && !selection.is_empty() {
+        let mut json_staging = if matches!(
+            recipe.body,
+            CastBody::JsonStructure | CastBody::Variant(super::variant_mode::Operation::Structure)
+        ) && !selection.is_empty()
+        {
             let host = allocator.ok_or_else(|| {
                 invalid("JSON CAST requires its original expression allocation scope")
             })?;
@@ -492,7 +496,10 @@ pub(super) fn evaluate<'a>(
                     argument.array().slice(row, 1)
                 } else if matches!(
                     recipe.body,
-                    CastBody::ExplicitMap | CastBody::ExplicitRow { .. } | CastBody::JsonStructure
+                    CastBody::ExplicitMap
+                        | CastBody::ExplicitRow { .. }
+                        | CastBody::JsonStructure
+                        | CastBody::Variant(super::variant_mode::Operation::Structure)
                 ) {
                     let converted = if recipe.body == CastBody::JsonStructure {
                         super::array_json::structure::evaluate_row(
@@ -504,6 +511,18 @@ pub(super) fn evaluate<'a>(
                                 .as_mut()
                                 .expect("selected JSON structure CAST has staging custody"),
                             allocator.expect("selected JSON structure CAST has its original host"),
+                            &mut work,
+                        )
+                    } else if recipe.body
+                        == CastBody::Variant(super::variant_mode::Operation::Structure)
+                    {
+                        super::variant_mode::evaluate_structure_row(
+                            recipe,
+                            argument.array(),
+                            row,
+                            ordinal,
+                            json_staging.as_mut().expect("Variant structure staging"),
+                            allocator.expect("Variant structure allocation scope"),
                             &mut work,
                         )
                     } else {

@@ -166,6 +166,7 @@ fn final_program_borrows_actual_rng_kernel_and_isolates_fresh_instance_state() {
         .request(
             call,
             PhysicalCallRequest {
+                json_path: None,
                 arguments: Box::from([novarocks_function_contract::FunctionArgument::Value {
                     value_type: bound_type.clone(),
                     constant: Some(reference),

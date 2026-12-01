@@ -65,7 +65,8 @@ pub fn case_static_own_effects<'a, E: From<CompileControlError>>(
     comparison_error: impl Fn(ComparisonPrepareError) -> E,
 ) -> Result<novarocks_type_contract::ExpressionEffects, E> {
     let mut effects = novarocks_type_contract::ExpressionEffects::PURE_VALUE;
-    if let Some(operand) = operand.filter(|ty| PreparedCompositeComparisonRecipe::is_composite(ty))
+    if let Some(operand) =
+        operand.filter(|ty| PreparedCompositeComparisonRecipe::uses_typed_key_relation(ty))
     {
         for label in labels {
             work.step()?;

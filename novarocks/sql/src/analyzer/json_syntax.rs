@@ -27,21 +27,6 @@ use crate::analyze_error::AnalyzeError;
 use super::AnalyzerContext;
 use super::scope::AnalyzerScope;
 
-/// The pinned AstBuilder facts for JSON_QUERY(input, 'path') without clauses.
-/// Discovery and analysis share this decision before visiting either operand.
-pub(crate) fn is_plain_json_query(node: &ast::JsonQuery) -> bool {
-    let invocation = &node.path_invocation;
-    invocation.input_format == ast::JsonFormat::Json
-        && invocation.path_name.is_none()
-        && invocation.path_parameters.is_empty()
-        && node.returned_type.is_none()
-        && node.output_format.is_none()
-        && node.wrapper_behavior == ast::JsonQueryWrapperBehavior::Without
-        && node.quotes_behavior.is_none()
-        && node.empty_behavior == ast::JsonQueryBehavior::Null
-        && node.error_behavior == ast::JsonQueryBehavior::Null
-}
-
 impl AnalyzerContext<'_> {
     pub(super) fn analyze_json_constructor_syntax(
         &self,
@@ -304,58 +289,267 @@ impl AnalyzerContext<'_> {
         })
     }
 
-    /// Enter the original scalar-function analysis owner, including its arity,
-    /// type validation, catalog availability, binding, and value-domain rules.
-    /// Child syntax keeps its actual original occurrence, including the pointer
-    /// identity used by source constants and signed write assignments. No SQL
-    /// text or selected binding is manufactured by this typed lowering.
-    fn analyze_json_scalar_call(
-        &self,
-        name: &'static str,
-        arguments: &[&ast::Expr],
-        span: novarocks_parser::Span,
-        scope: &AnalyzerScope,
-    ) -> Result<TypedExpr, AnalyzeError> {
-        let mut expression = novarocks_parser::build::function(
-            ast::ObjectName {
-                parts: vec![novarocks_parser::build::ident_at(name, false, span)],
-                span,
-            },
-            Vec::new(),
-        );
-        let ast::Expr::FunctionCall(call) = &mut expression else {
-            unreachable!("the function builder produces a FunctionCall");
-        };
-        call.span = span;
-        self.analyze_function_with_original_arguments(call, arguments, scope)
-    }
-
-    /// Preserve the original two-argument JSON accessor's binding owner.
     pub(super) fn analyze_json_query_syntax(
         &self,
         node: &ast::JsonQuery,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
-        if !is_plain_json_query(node) {
-            return Err(AnalyzeError::unsupported_expression(
-                "JSON_QUERY only supports its plain two-argument profile",
-                node.span,
-            ));
-        }
-
-        let invocation = &node.path_invocation;
-        // JsonPathString already owns the original StringLiteral's decoded
-        // payload and location. Reuse the ordinary literal analyzer unchanged.
-        let path = ast::Expr::Literal(ast::Literal {
-            kind: ast::LiteralKind::String(invocation.json_path.value.clone()),
-            span: invocation.json_path.span,
-        });
-        self.analyze_json_scalar_call(
-            "json_query",
-            &[&invocation.input_expression, &path],
-            invocation.json_path.span,
+        use super::json_path::ScalarPath;
+        let returning = self.json_path_return_type(node.returned_type.as_ref())?;
+        self.analyze_scalar_path(
+            &node.path_invocation,
+            ScalarPath::Query {
+                returning: returning.as_ref(),
+                format: node.output_format,
+                wrapper: node.wrapper_behavior,
+                quotes: node.quotes_behavior,
+                on_empty: node.empty_behavior,
+                on_error: node.error_behavior,
+            },
+            [None, None],
+            node.span,
             scope,
         )
+    }
+
+    pub(super) fn analyze_json_exists_syntax(
+        &self,
+        node: &ast::JsonExists,
+        scope: &AnalyzerScope,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        self.analyze_scalar_path(
+            &node.path_invocation,
+            super::json_path::ScalarPath::Exists(node.error_behavior),
+            [None, None],
+            node.span,
+            scope,
+        )
+    }
+
+    pub(super) fn analyze_json_value_syntax(
+        &self,
+        node: &ast::JsonValue,
+        scope: &AnalyzerScope,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        let returning = self.json_path_return_type(node.returned_type.as_ref())?;
+        self.analyze_scalar_path(
+            &node.path_invocation,
+            super::json_path::ScalarPath::Value {
+                returning: returning.as_ref(),
+                on_empty: node.empty_behavior,
+                on_error: node.error_behavior,
+            },
+            [node.empty_default.as_ref(), node.error_default.as_ref()],
+            node.span,
+            scope,
+        )
+    }
+
+    fn json_path_return_type(
+        &self,
+        declaration: Option<&ast::TypeName>,
+    ) -> Result<Option<FunctionValueType>, AnalyzeError> {
+        declaration
+            .map(|decl| super::helpers::sql_type_to_value_type(decl, true, self.control))
+            .transpose()
+    }
+
+    fn analyze_scalar_path(
+        &self,
+        invocation: &ast::JsonPathInvocation,
+        shape: super::json_path::ScalarPath<'_>,
+        defaults: [Option<&ast::Expr>; 2],
+        span: novarocks_parser::Span,
+        scope: &AnalyzerScope,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        use super::json_path::{PathAuthors, analyze_json_path};
+        use novarocks_functions::json_path::{resolve_path_operation, validate_path_regex};
+        use std::sync::Arc;
+
+        let name = match shape {
+            super::json_path::ScalarPath::Exists(_) => "JSON_EXISTS",
+            super::json_path::ScalarPath::Value { .. } => "JSON_VALUE",
+            super::json_path::ScalarPath::Query { .. } => "JSON_QUERY",
+        };
+        super::json_path::validate_path_name(invocation, name)
+            .map_err(|error| json_path_error(error, span))?;
+
+        let mut inputs = Vec::with_capacity(invocation.path_parameters.len() + 1);
+        inputs.push(self.analyze_expr(&invocation.input_expression, scope)?);
+        for parameter in &invocation.path_parameters {
+            inputs.push(self.analyze_expr(&parameter.parameter, scope)?);
+        }
+        let types: Vec<_> = inputs
+            .iter()
+            .map(|input| input.value_type.clone())
+            .collect();
+
+        let (analyzed, environment) = self.with_typing(span, |typing, work| {
+            // SQL analysis uses the existing planning heap and the original
+            // statement's compile checkpoints. No result-window budget is borrowed.
+            let allocator: Arc<dyn novarocks_functions::AggregateStateAllocator> =
+                Arc::new(novarocks_functions::UnaccountedAggregateStateAllocator);
+            let authors = PathAuthors {
+                recipe: &mut resolve_path_operation,
+                regex: &mut |pattern, flags, work| {
+                    validate_path_regex(pattern, flags, Arc::clone(&allocator), work)
+                },
+            };
+            let analyzed = analyze_json_path(
+                invocation,
+                shape,
+                span,
+                &types,
+                typing,
+                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                authors,
+                work,
+            )
+            .map_err(|error| json_path_error(error, span))?;
+            let environment = analyzed
+                .request
+                .environment_observed(work)
+                .map_err(|cause| json_path_error(cause.into(), span))?;
+            Ok((analyzed, environment))
+        })?;
+        let mut arguments = Vec::with_capacity(analyzed.request.control().argument_count());
+        let mut inputs = inputs.into_iter();
+        arguments.push(inputs.next().expect("SQL/JSON invocation has its context"));
+        for (arg, coercion) in inputs.zip(analyzed.passing_coercions.into_vec()) {
+            arguments.push(match coercion {
+                Some(target) => {
+                    self.cast_with_trino_mode(arg, target, TrinoCastMode::Explicit, span)?
+                }
+                None => arg,
+            });
+        }
+
+        let result = &analyzed.request.parts().result_type;
+        for default in defaults.into_iter().flatten() {
+            verify_path_default(default, self)?;
+            let default_value = self.analyze_expr(default, scope)?;
+            let value = if &default_value.value_type == result {
+                default_value
+            } else {
+                self.cast_with_trino_mode(
+                    default_value,
+                    result.clone(),
+                    TrinoCastMode::Explicit,
+                    default.span(),
+                )?
+            };
+            arguments.push(value);
+        }
+
+        let id = novarocks_type_contract::FunctionId::try_new(
+            analyzed.request.parts().policy.function_id_text(),
+        )
+        .map_err(|error| AnalyzeError::internal(error.to_string()))?;
+        let call = self.type_scalar_call(
+            NodeShape::TrustedCallReturning {
+                function: &id,
+                result,
+            },
+            arguments,
+            span,
+        )?;
+        let value_type = call.value_type().clone();
+        let has_environment = environment.iter().any(Option::is_some);
+        let binding = self
+            .binding_finalizer()
+            .bind_path_environment(call.binding, name, span, environment)?
+            .with_json_path(
+                &invocation.json_path.value,
+                analyzed.request,
+                has_environment,
+            );
+        let volatility = binding.semantics.volatility;
+        let expression = TypedExpr {
+            value_type,
+            kind: ExprKind::FunctionCall {
+                name: name.to_ascii_lowercase(),
+                args: call.args.into(),
+                volatility,
+                binding,
+                distinct: false,
+            },
+        };
+        match analyzed.output_coercion {
+            Some(target) => {
+                self.cast_with_trino_mode(expression, target, TrinoCastMode::Explicit, span)
+            }
+            None => Ok(expression),
+        }
+    }
+}
+
+fn verify_path_default(
+    default: &ast::Expr,
+    context: &AnalyzerContext<'_>,
+) -> Result<(), AnalyzeError> {
+    use ast::Visit;
+    struct Check<'a, 'b> {
+        context: &'a AnalyzerContext<'b>,
+        result: Result<(), AnalyzeError>,
+    }
+    impl Visit for Check<'_, '_> {
+        fn visit_expr(&mut self, expression: &ast::Expr) {
+            if self.result.is_err() {
+                return;
+            }
+            self.result = self.context.check_control();
+            if self.result.is_err() {
+                return;
+            }
+            if matches!(expression, ast::Expr::Subquery(_)) {
+                self.result = Err(AnalyzeError::at(
+                    crate::analyze_error::AnalyzeErrorKind::UnsupportedSubquery,
+                    "Subqueries are not supported in JSON_VALUE default expressions",
+                    expression.span(),
+                ));
+            } else {
+                ast::walk_expr(self, expression);
+            }
+        }
+    }
+    let mut check = Check {
+        context,
+        result: Ok(()),
+    };
+    check.visit_expr(default);
+    check.result
+}
+
+fn json_path_error(
+    error: super::json_path::PathAnalysisError,
+    _span: novarocks_parser::Span,
+) -> AnalyzeError {
+    use super::json_path::{PathAnalysisError, PathDiagnosticKind};
+    use crate::analyze_error::AnalyzeErrorKind;
+    match error {
+        PathAnalysisError::Diagnostic(error) => {
+            let _decoded_path_span = error.path_span;
+            let kind = match error.kind {
+                PathDiagnosticKind::Syntax => AnalyzeErrorKind::JsonPathSyntax,
+                PathDiagnosticKind::InvalidPath => AnalyzeErrorKind::InvalidJsonPath,
+                PathDiagnosticKind::DuplicateParameterName => {
+                    AnalyzeErrorKind::DuplicateParameterName
+                }
+                PathDiagnosticKind::TypeMismatch => AnalyzeErrorKind::TypeMismatch,
+                PathDiagnosticKind::InvalidFunctionArgument => {
+                    AnalyzeErrorKind::InvalidFunctionArgument
+                }
+                PathDiagnosticKind::UnsupportedParameter => AnalyzeErrorKind::UnsupportedExpression,
+                PathDiagnosticKind::InvalidLiteral => AnalyzeErrorKind::InvalidLiteral,
+            };
+            AnalyzeError::at(kind, error.message, error.span)
+        }
+        PathAnalysisError::Control(error) => AnalyzeError::control(error),
+        PathAnalysisError::Host(error) => AnalyzeError::internal(error.to_string()),
+        PathAnalysisError::LiteralTyping(error, span) => {
+            super::expression_typing::analyze_typing_error(error, span)
+        }
+        PathAnalysisError::Contract(error) => AnalyzeError::internal(error.to_string()),
     }
 }
 
@@ -434,335 +628,92 @@ mod tests {
         )
     }
 
-    fn ordinary_call(node: &ast::JsonQuery) -> ast::Expr {
-        build::function(
-            build::object_name(vec![build::ident("json_query", false)]).unwrap(),
-            vec![
-                node.path_invocation.input_expression.clone(),
-                ast::Expr::Literal(ast::Literal {
-                    kind: ast::LiteralKind::String(node.path_invocation.json_path.value.clone()),
-                    span: node.path_invocation.json_path.span,
-                }),
-            ],
-        )
-    }
-
-    // Compare complete binding facts and recursively preserved argument kinds,
-    // rather than comparing display names or reconstructing selected metadata.
-    fn assert_same_typed(actual: &TypedExpr, expected: &TypedExpr) {
-        assert_eq!(actual.value_type, expected.value_type);
-        match (&actual.kind, &expected.kind) {
-            (
-                ExprKind::FunctionCall {
-                    name: actual_name,
-                    args: actual_args,
-                    distinct: actual_distinct,
-                    binding: actual_binding,
-                    volatility: actual_volatility,
-                },
-                ExprKind::FunctionCall {
-                    name: expected_name,
-                    args: expected_args,
-                    distinct: expected_distinct,
-                    binding: expected_binding,
-                    volatility: expected_volatility,
-                },
-            ) => {
-                assert_eq!(actual_name, expected_name);
-                assert_eq!(actual_binding, expected_binding);
-                assert_eq!(actual_distinct, expected_distinct);
-                assert_eq!(actual_volatility, expected_volatility);
-                assert_eq!(actual_args.len(), expected_args.len());
-                for (actual, expected) in actual_args.iter().zip(expected_args) {
-                    assert_same_typed(actual, expected);
-                }
-            }
-            (
-                ExprKind::ColumnRef {
-                    column_id: actual_id,
-                    qualifier: actual_qualifier,
-                    column: actual_column,
-                },
-                ExprKind::ColumnRef {
-                    column_id: expected_id,
-                    qualifier: expected_qualifier,
-                    column: expected_column,
-                },
-            ) => {
-                assert_eq!(actual_id, expected_id);
-                assert_eq!(actual_qualifier, expected_qualifier);
-                assert_eq!(actual_column, expected_column);
-            }
-            (ExprKind::Literal(actual), ExprKind::Literal(expected)) => {
-                assert_eq!(actual, expected);
-            }
-            (ExprKind::Constant(actual), ExprKind::Constant(expected)) => {
-                assert_eq!(
-                    actual.pool().backing_identity(),
-                    expected.pool().backing_identity()
-                );
-                assert_eq!(actual.ordinal(), expected.ordinal());
-                assert_eq!(actual.field(), expected.field());
-                assert_eq!(actual.value_type(), expected.value_type());
-            }
-            (
-                ExprKind::Cast {
-                    cast_mode: actual_mode,
-                    expr: actual,
-                    target: actual_target,
-                    decimal_overflow_policy: actual_policy,
-                },
-                ExprKind::Cast {
-                    cast_mode: expected_mode,
-                    expr: expected,
-                    target: expected_target,
-                    decimal_overflow_policy: expected_policy,
-                },
-            ) => {
-                assert_eq!(actual_mode, expected_mode);
-                assert_eq!(actual_target, expected_target);
-                assert_eq!(actual_policy, expected_policy);
-                assert_same_typed(actual, expected);
-            }
-            _ => panic!("unexpected argument kinds: {actual:?} versus {expected:?}"),
-        }
-    }
-
-    fn assert_bound_json_path(argument: &TypedExpr, path: &str) {
-        use novarocks_type_contract::{CharacterKind, CharacterType, TrinoCastMode, ValueKind};
-        let ExprKind::Cast {
-            cast_mode,
-            expr,
-            target,
-            ..
-        } = &argument.kind
-        else {
-            panic!("expected the selected VARCHAR parameter conversion");
+    #[test]
+    fn json_path_query_retains_its_original_source_and_a_distinct_result_type() {
+        use novarocks_function_contract::json_path::{
+            JsonPathInputFormat, JsonPathOutput, JsonPathPolicy,
         };
-        assert_eq!(*cast_mode, Some(TrinoCastMode::Implicit));
-        assert_eq!(target, &DataType::Utf8View);
-        assert_eq!(
-            argument.value_type,
-            FunctionValueType::new(DataType::Utf8View, false)
-        );
-        assert_eq!(
-            expr.value_type.value_type().kind(),
-            &ValueKind::BoundedCharacter(
-                CharacterType::new(CharacterKind::Varchar, path.chars().count() as u32).unwrap()
-            )
-        );
-        assert!(
-            matches!(&expr.kind, ExprKind::Literal(LiteralValue::String(value)) if value == path)
-        );
-    }
-
-    #[test]
-    fn plain_query_keeps_canonical_binding_full_types_and_original_column_identity() {
-        for logical in [ValueLogicalType::Physical, ValueLogicalType::Json] {
-            for nullable in [false, true] {
-                for mode in ["", "ERROR_IF_OVERFLOW"] {
-                    let control = SqlCompileControl::unbounded();
-                    let mut ctx = context(&control);
-                    ctx.sql_semantics = ctx
-                        .sql_semantics
-                        .with_sql_mode(crate::sql_mode::SqlMode::from_assignment(mode));
-                    let mut scope = ctx.new_scope();
-                    let input_type = FunctionValueType::try_with_logical_type(
-                        if logical == ValueLogicalType::Json {
-                            DataType::LargeBinary
-                        } else {
-                            DataType::Utf8
-                        },
-                        nullable,
-                        logical,
-                    )
-                    .unwrap();
-                    let input_id = scope.add_column(None, "document", input_type.clone());
-                    let node = plain(
-                        ast::Expr::Identifier(build::ident_at(
-                            "document",
-                            false,
-                            Span::new(11, 19),
-                        )),
-                        "$.a.b",
-                    );
-                    let actual = ctx.analyze_json_query_syntax(&node, &scope).unwrap();
-                    let expected = ctx.analyze_expr(&ordinary_call(&node), &scope).unwrap();
-                    assert_same_typed(&actual, &expected);
-                    let ExprKind::FunctionCall { binding, args, .. } = &actual.kind else {
-                        panic!("canonical scalar call");
-                    };
-                    assert_eq!(binding.function_id.as_str(), "builtin.scalar/json_query/v1");
-                    assert_eq!(
-                        binding.decimal_overflow_policy(),
-                        ctx.sql_semantics.sql_mode().decimal_overflow_policy()
-                    );
-                    assert_eq!(args.len(), 2);
-                    assert_eq!(args[0].value_type, input_type);
-                    assert!(
-                        matches!(args[0].kind, ExprKind::ColumnRef { column_id, .. } if column_id == input_id)
-                    );
-                    assert_bound_json_path(&args[1], "$.a.b");
-                    for (arg, selected) in args.iter().zip(&binding.selected.argument_types) {
-                        assert_eq!(
-                            selected,
-                            &FunctionArgumentType::Value(arg.value_type.clone())
-                        );
-                    }
-                    assert_eq!(actual.value_type.data_type(), &DataType::LargeBinary);
-                    assert_eq!(actual.value_type.logical_type(), ValueLogicalType::Json);
-                    assert_eq!(
-                        binding.selected.result_type,
-                        FunctionResultType::Scalar(actual.value_type.clone())
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn plain_query_preserves_nested_input_binding_and_decoded_path_bytes() {
         let control = SqlCompileControl::unbounded();
         let ctx = context(&control);
-        let scope = ctx.new_scope();
-        let input = build::function(
-            build::object_name(vec![build::ident("json_parse", false)]).unwrap(),
-            vec![build::string("{\"雪'\\\\name\":1}")],
-        );
-        let path = "lax $.\"雪'\\\\name\"";
-        let node = plain(input, path);
-        let input_before = ctx
-            .analyze_expr(&node.path_invocation.input_expression, &scope)
-            .unwrap();
-        let actual = ctx.analyze_json_query_syntax(&node, &scope).unwrap();
-        let expected = ctx.analyze_expr(&ordinary_call(&node), &scope).unwrap();
-        assert_same_typed(&actual, &expected);
-        let ExprKind::FunctionCall { args, .. } = &actual.kind else {
-            panic!("scalar call")
-        };
-        assert_same_typed(&args[0], &input_before);
-        assert_bound_json_path(&args[1], path);
-    }
-
-    fn non_plain_profiles() -> Vec<(&'static str, ast::JsonQuery)> {
-        let base = plain(build::string("{}"), "$[");
-        let mut profiles = Vec::new();
-        macro_rules! changed {
-            ($name:literal, $change:expr) => {{
-                let mut node = base.clone();
-                ($change)(&mut node);
-                profiles.push(($name, node));
-            }};
-        }
-        changed!("FORMAT UTF8", |n: &mut ast::JsonQuery| n
-            .path_invocation
-            .input_format =
-            ast::JsonFormat::Utf8);
-        changed!("FORMAT UTF16", |n: &mut ast::JsonQuery| n
-            .path_invocation
-            .input_format =
-            ast::JsonFormat::Utf16);
-        changed!("FORMAT UTF32", |n: &mut ast::JsonQuery| n
-            .path_invocation
-            .input_format =
-            ast::JsonFormat::Utf32);
-        changed!("path name", |n: &mut ast::JsonQuery| n
-            .path_invocation
-            .path_name =
-            Some(build::ident("path_name", false)));
-        changed!("PASSING", |n: &mut ast::JsonQuery| n
-            .path_invocation
-            .path_parameters
-            .push(ast::JsonPathParameter {
-                name: build::ident("parameter", false),
-                parameter: ast::Expr::Identifier(build::ident("unknown_parameter", false)),
-                format: None,
-                span: Span::new(83, 90),
-            }));
-        changed!("RETURNING", |n: &mut ast::JsonQuery| n.returned_type =
-            Some(build::simple_type("VARCHAR")));
-        changed!("output FORMAT JSON", |n: &mut ast::JsonQuery| n
-            .output_format =
-            Some(ast::JsonFormat::Json));
-        changed!("CONDITIONAL", |n: &mut ast::JsonQuery| n.wrapper_behavior =
-            ast::JsonQueryWrapperBehavior::Conditional);
-        changed!("UNCONDITIONAL", |n: &mut ast::JsonQuery| n
-            .wrapper_behavior =
-            ast::JsonQueryWrapperBehavior::Unconditional);
-        changed!("explicit KEEP", |n: &mut ast::JsonQuery| n
-            .quotes_behavior =
-            Some(ast::JsonQueryQuotesBehavior::Keep));
-        changed!("explicit OMIT", |n: &mut ast::JsonQuery| n
-            .quotes_behavior =
-            Some(ast::JsonQueryQuotesBehavior::Omit));
-        for behavior in [
-            ast::JsonQueryBehavior::Error,
-            ast::JsonQueryBehavior::EmptyArray,
-            ast::JsonQueryBehavior::EmptyObject,
+        for (input_type, format) in [
+            (
+                FunctionValueType::new(DataType::Utf8, true),
+                JsonPathInputFormat::Text,
+            ),
+            (
+                FunctionValueType::try_with_logical_type(
+                    DataType::LargeBinary,
+                    true,
+                    ValueLogicalType::Json,
+                )
+                .unwrap(),
+                JsonPathInputFormat::Native,
+            ),
         ] {
-            let mut empty = base.clone();
-            empty.empty_behavior = behavior;
-            profiles.push(("ON EMPTY", empty));
-            let mut error = base.clone();
-            error.error_behavior = behavior;
-            profiles.push(("ON ERROR", error));
+            let (result_type, expected_output) = if format == JsonPathInputFormat::Native {
+                (input_type.clone(), JsonPathOutput::Native)
+            } else {
+                (
+                    FunctionValueType::new(DataType::Utf8View, true),
+                    JsonPathOutput::Text { omit_quotes: false },
+                )
+            };
+            let mut scope = ctx.new_scope();
+            let id = scope.add_column(None, "document", input_type.clone());
+            let node = plain(
+                ast::Expr::Identifier(build::ident("document", false)),
+                "lax $.a.b",
+            );
+            let actual = ctx.analyze_json_query_syntax(&node, &scope).unwrap();
+            let ExprKind::FunctionCall { binding, args, .. } = &actual.kind else {
+                panic!("SQL/JSON query has its selected binding");
+            };
+            assert_eq!(
+                binding.function_id.as_str(),
+                "builtin.scalar/__json_path_query/v1"
+            );
+            assert_eq!(args.len(), 1);
+            assert_eq!(args[0].value_type, input_type);
+            assert!(
+                matches!(args[0].kind, ExprKind::ColumnRef { column_id, .. } if column_id == id)
+            );
+            assert_eq!(
+                binding.selected.argument_types[0],
+                FunctionArgumentType::Value(input_type)
+            );
+            assert_eq!(
+                binding.selected.result_type,
+                FunctionResultType::Scalar(actual.value_type.clone())
+            );
+            assert_eq!(actual.value_type, result_type);
+            let path = binding.json_path().unwrap();
+            assert_eq!(path.parts().inputs[0].format, format);
+            assert_eq!(path.parts().nodes.len(), 3);
+            let JsonPathPolicy::Query { output, .. } = path.parts().policy else {
+                panic!("bound JSON_QUERY lost its output policy");
+            };
+            assert_eq!(output, expected_output);
         }
-        profiles
     }
 
     #[test]
-    fn every_non_plain_fact_is_rejected_before_unknown_input_or_malformed_path() {
+    fn json_path_retains_child_error_and_path_syntax_locations() {
         let control = SqlCompileControl::unbounded();
         let ctx = context(&control);
         let scope = ctx.new_scope();
-        let unknown =
-            ast::Expr::Identifier(build::ident_at("unknown_input", false, Span::new(11, 24)));
-        assert_eq!(
-            ctx.analyze_expr(&unknown, &scope).unwrap_err().kind(),
-            AnalyzeErrorKind::UnknownColumn
+        let node = plain(
+            ast::Expr::Identifier(build::ident_at("missing", false, Span::new(11, 18))),
+            "lax $[",
         );
-        for (name, node) in non_plain_profiles() {
-            assert!(!is_plain_json_query(&node), "{name}");
-            // Malformed decoded JSON path is deliberately not parsed or bound
-            // on this unsupported profile, even with an otherwise valid input.
-            assert_eq!(node.path_invocation.json_path.value, "$[");
-            let error = ctx.analyze_json_query_syntax(&node, &scope).unwrap_err();
-            assert_eq!(
-                error.kind(),
-                AnalyzeErrorKind::UnsupportedExpression,
-                "{name}"
-            );
-            assert_eq!(error.span(), Some(node.span), "{name}");
-            let mut unknown_node = node;
-            unknown_node.path_invocation.input_expression = unknown.clone();
-            let error = ctx
-                .analyze_json_query_syntax(&unknown_node, &scope)
-                .unwrap_err();
-            assert_eq!(
-                error.kind(),
-                AnalyzeErrorKind::UnsupportedExpression,
-                "{name}"
-            );
-            assert_eq!(error.span(), Some(unknown_node.span), "{name}");
-        }
-    }
-
-    #[test]
-    fn exact_plain_profile_keeps_operand_failures_and_ignores_source_location() {
-        let control = SqlCompileControl::unbounded();
-        let ctx = context(&control);
-        let scope = ctx.new_scope();
-        let unknown =
-            ast::Expr::Identifier(build::ident_at("unknown_input", false, Span::new(11, 24)));
-        let mut node = plain(unknown, "$.a");
-        assert!(is_plain_json_query(&node));
         let error = ctx.analyze_json_query_syntax(&node, &scope).unwrap_err();
         assert_eq!(error.kind(), AnalyzeErrorKind::UnknownColumn);
-        assert_eq!(error.span(), Some(Span::new(11, 24)));
-        node.span = Span::new(300, 381);
-        node.path_invocation.span = Span::new(311, 380);
-        node.path_invocation.json_path.span = Span::new(341, 380);
-        assert!(is_plain_json_query(&node));
+        assert_eq!(error.span(), Some(Span::new(11, 18)));
+        let node = plain(build::string("{}"), "lax $[");
+        let error = ctx.analyze_json_query_syntax(&node, &scope).unwrap_err();
+        assert_eq!(error.kind(), AnalyzeErrorKind::JsonPathSyntax);
+        let span = error.span().unwrap();
+        assert!(span.start() >= node.path_invocation.json_path.span.start());
+        assert!(span.end() <= node.path_invocation.json_path.span.end());
     }
 
     fn projection_query(expression: ast::Expr, from: Vec<ast::Relation>) -> ast::Query {
@@ -784,62 +735,6 @@ mod tests {
             None,
             None,
         )
-    }
-
-    fn first_projection(query: &crate::analysis::ResolvedQuery) -> &TypedExpr {
-        let crate::analysis::QueryBody::Select(select) = &query.body else {
-            panic!("SELECT fixture");
-        };
-        assert_eq!(select.projection.len(), 1);
-        &select.projection[0].expr
-    }
-
-    #[test]
-    fn whole_query_entry_preserves_plain_binding_arguments_and_full_value_types() {
-        for input in [
-            build::string("{\"a\":1}"),
-            build::function(
-                build::object_name(vec![build::ident("json_parse", false)]).unwrap(),
-                vec![build::string("{\"a\":1}")],
-            ),
-        ] {
-            let node = plain(input, "$.a");
-            let actual_query =
-                projection_query(ast::Expr::JsonQuery(ast::AstBox::new(node.clone())), vec![]);
-            let expected_query = projection_query(ordinary_call(&node), vec![]);
-            let (actual, _, _) = crate::analyzer::analyze(&actual_query, &NO_TABLES, "default")
-                .expect("plain typed JSON_QUERY must enter the original scalar binder");
-            let (expected, _, _) = crate::analyzer::analyze(&expected_query, &NO_TABLES, "default")
-                .expect("ordinary json_query comparison must analyze");
-            assert_same_typed(first_projection(&actual), first_projection(&expected));
-            assert_eq!(
-                first_projection(&actual).value_type.logical_type(),
-                ValueLogicalType::Json
-            );
-        }
-    }
-
-    #[test]
-    fn whole_query_rejects_non_plain_json_before_any_from_table_discovery() {
-        for (name, mut node) in non_plain_profiles() {
-            node.path_invocation.input_expression =
-                ast::Expr::Identifier(build::ident_at("unknown_input", false, Span::new(11, 24)));
-            let span = node.span;
-            let query = projection_query(
-                ast::Expr::JsonQuery(ast::AstBox::new(node)),
-                vec![missing_table("missing_from_table")],
-            );
-            // NoTables panics on any lookup. This exercises the public analyzer
-            // entry and its prepass ordering, not only the local consumer guard.
-            let error = crate::analyzer::analyze(&query, &NO_TABLES, "default").unwrap_err();
-            assert_eq!(
-                error.kind(),
-                AnalyzeErrorKind::UnsupportedExpression,
-                "{name}"
-            );
-            assert_eq!(error.span(), Some(span), "{name}");
-            assert!(error.message().contains("JSON_QUERY"), "{name}");
-        }
     }
 
     #[test]
@@ -1180,18 +1075,12 @@ mod tests {
             SqlStatementInput,
         };
         let span = novarocks_parser::SYNTHETIC;
-        let literal_query =
-            ast::Expr::JsonQuery(ast::AstBox::new(plain(build::string("{\"a\":1}"), "$.a")));
         let mut ordinary_literal_query = opaque_dynamic_json_call(false);
         let ast::Expr::FunctionCall(call) = &mut ordinary_literal_query else {
             panic!("ordinary call");
         };
         call.arguments[1].value = build::string("$.a");
-        for child in [
-            opaque_dynamic_json_call(false),
-            ordinary_literal_query,
-            literal_query,
-        ] {
+        for child in [opaque_dynamic_json_call(false), ordinary_literal_query] {
             let query = projection_query(ordinary_constructor("typeof", vec![child], span), vec![]);
             let catalog = SqlPlannerTableSnapshot::new(&NO_TABLES);
             let functions = crate::functions::builtin_sql_function_catalog();

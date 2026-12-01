@@ -257,6 +257,12 @@ pub(super) fn encode_hash(value: PartitionHashAlgorithm) -> i32 {
         PartitionHashAlgorithm::NativeBucketCrc32V1 => {
             wire::PartitionHashAlgorithm::NativeBucketCrc32V1 as i32
         }
+        PartitionHashAlgorithm::NativeVariantV1 => {
+            wire::PartitionHashAlgorithm::NativeVariantV1 as i32
+        }
+        PartitionHashAlgorithm::NativeVariantGroupingV1 => {
+            wire::PartitionHashAlgorithm::NativeVariantGroupingV1 as i32
+        }
     }
 }
 pub(super) fn decode_hash(value: i32) -> Result<PartitionHashAlgorithm, Error> {
@@ -266,6 +272,12 @@ pub(super) fn decode_hash(value: i32) -> Result<PartitionHashAlgorithm, Error> {
         }
         Ok(wire::PartitionHashAlgorithm::NativeExchangeV2) => {
             Ok(PartitionHashAlgorithm::NativeExchangeV2)
+        }
+        Ok(wire::PartitionHashAlgorithm::NativeVariantV1) => {
+            Ok(PartitionHashAlgorithm::NativeVariantV1)
+        }
+        Ok(wire::PartitionHashAlgorithm::NativeVariantGroupingV1) => {
+            Ok(PartitionHashAlgorithm::NativeVariantGroupingV1)
         }
         Ok(wire::PartitionHashAlgorithm::NativeHierarchicalV1) => {
             Ok(PartitionHashAlgorithm::NativeHierarchicalV1)

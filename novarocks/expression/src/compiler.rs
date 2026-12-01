@@ -65,6 +65,7 @@ pub enum ExprCompileError {
     Arithmetic(novarocks_functions::ArithmeticPrepareError),
     Cast(novarocks_functions::CastPrepareError),
     Comparison(novarocks_functions::ComparisonPrepareError),
+    JsonPath(novarocks_functions::KernelFailure),
     UnsupportedExpression(ExprId),
     UnsupportedCall(ExpressionUseId),
     Invalid(&'static str),
@@ -113,6 +114,7 @@ impl fmt::Display for ExprCompileError {
             Self::Arithmetic(e) => e.fmt(f),
             Self::Cast(e) => e.fmt(f),
             Self::Comparison(e) => e.fmt(f),
+            Self::JsonPath(e) => e.fmt(f),
             Self::UnsupportedExpression(id) => {
                 write!(f, "unsupported physical expression {}", id.get())
             }
@@ -140,6 +142,7 @@ impl Error for ExprCompileError {
             Self::Arithmetic(e) => Some(e),
             Self::Cast(e) => Some(e),
             Self::Comparison(e) => Some(e),
+            Self::JsonPath(e) => Some(e),
             _ => None,
         }
     }
@@ -847,7 +850,14 @@ pub(crate) type PreparedUnitCalls = (
     Vec<(ExpressionUseId, PureCallSpecialization)>,
     BTreeMap<ExpressionUseId, ScopedExpressionEffects>,
     lambda::CompiledLambdas,
+    BTreeMap<
+        CompiledExprId,
+        novarocks_functions::json_path::PreparedJsonPath<
+            novarocks_constant_contract::ConstantReference,
+        >,
+    >,
 );
+mod json_path;
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
     unit: &BoundExprSet,
@@ -859,6 +869,7 @@ pub(crate) fn prepare_core<H, F: novarocks_type_contract::ValueSchemaCreationFac
     creation: CallCreation<'_, F>,
     temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
     retained: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    path_allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
 ) -> Result<PreparedUnitCalls, ExprCompileFailure<H>> {
     if lowered.ids.len() != unit.definitions().len()
         || lowered.types.len() != lowered.arena.nodes().len()
@@ -972,6 +983,7 @@ pub(crate) fn prepare_core<H, F: novarocks_type_contract::ValueSchemaCreationFac
     // not prepare a stateful implementation merely to validate its signature.
     let mut selected = BTreeMap::<ExprId, Arc<FunctionBindingSelection>>::new();
     let mut requests = BTreeMap::new();
+    let mut paths = BTreeMap::new();
     for definition in unit.definitions() {
         let id = definition.id;
         if let ExprKind::FunctionCall { function, args } = &definition.kind {
@@ -1097,6 +1109,10 @@ pub(crate) fn prepare_core<H, F: novarocks_type_contract::ValueSchemaCreationFac
                 control,
                 creation,
             )?;
+            if let Some(path) = &source_request.json_path {
+                let prepared = json_path::prepare(path, environment, path_allocator, work)?;
+                paths.insert(local_id, prepared);
+            }
             work.flush()?;
             selected.insert(id, selection);
             work.step()?;
@@ -1533,6 +1549,9 @@ pub(crate) fn prepare_core<H, F: novarocks_type_contract::ValueSchemaCreationFac
                                 ControlShape::TemporalSource(shape),
                                 ArgumentControl::TemporalSource(kind),
                             ) if shape.kind() == kind => (false, true, None),
+                            (ControlShape::JsonPath(_), ArgumentControl::JsonPath) => {
+                                (false, true, None)
+                            }
                             (shape @ ControlShape::HigherOrder { body_ordinal, .. }, control)
                                 if control.matches_scalar_shape(shape) =>
                             {
@@ -1649,6 +1668,16 @@ pub(crate) fn prepare_core<H, F: novarocks_type_contract::ValueSchemaCreationFac
                                 novarocks_functions::CallArgumentUses::CandidateGroup {
                                     probe,
                                     candidates,
+                                }
+                            }
+                            None if let Some(path) = unit
+                                .requests()
+                                .get(&source.id)
+                                .and_then(|request| request.json_path.as_ref()) =>
+                            {
+                                novarocks_functions::CallArgumentUses::JsonPath {
+                                    channels: &argument_uses,
+                                    path,
                                 }
                             }
                             None => novarocks_functions::CallArgumentUses::SelectedChannels(
@@ -1780,7 +1809,7 @@ pub(crate) fn prepare_core<H, F: novarocks_type_contract::ValueSchemaCreationFac
         result.push(entry);
         work.step()?;
     }
-    Ok((result, effects, lambdas))
+    Ok((result, effects, lambdas, paths))
 }
 
 // Static constants retain the actual checked source owner through binding;

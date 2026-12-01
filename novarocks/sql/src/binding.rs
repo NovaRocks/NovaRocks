@@ -57,6 +57,7 @@ pub struct SqlFunctionBinding(Arc<SqlFunctionCallStorage>);
 struct SqlFunctionCallStorage {
     facts: SqlFunctionCallFacts,
     static_effects: Option<novarocks_functions::StaticScalarCallEffects>,
+    json_path: Option<novarocks_function_contract::json_path::JsonPathCall>,
 }
 
 // Derived proof availability is independent of the bound expression's identity.
@@ -89,6 +90,7 @@ pub enum SqlResultConstraintOrigin {
     ArrayCommonCoercion,
     /// The original field names and positions of an explicitly constructed ROW.
     RowConstructor,
+    JsonPathReturning,
     TemporalSelected {
         own_nullable: bool,
     },
@@ -114,6 +116,14 @@ struct SqlFunctionCallFacts {
     statement_start: Option<novarocks_type_contract::StatementStartUtc>,
     time_zone: Option<novarocks_type_contract::TimeZoneKey>,
     aggregate_state_source: Option<Arc<novarocks_type_contract::AggregateStateInterpretation>>,
+    json_path_identity: Option<JsonPathIdentity>,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct JsonPathIdentity {
+    path: Arc<str>,
+    policy: novarocks_function_contract::json_path::JsonPathPolicy,
+    inputs: Box<[novarocks_function_contract::json_path::JsonPathInput]>,
 }
 
 /// Capabilities minted by the stages that may author additional plan calls.
@@ -130,6 +140,32 @@ impl SqlFunctionBinding {
     pub(crate) fn from_analyzed(call: crate::analyzer::FinalizedAnalysisCall) -> Self {
         let (resolved, policy, origin, target, static_effects) = call.into_parts();
         Self::with_constraint(resolved, policy, origin, target, static_effects)
+    }
+
+    pub(crate) fn with_json_path(
+        mut self,
+        syntax: &str,
+        path: novarocks_function_contract::json_path::JsonPathCall,
+        has_environment: bool,
+    ) -> Self {
+        let storage = Arc::make_mut(&mut self.0);
+        storage.facts.json_path_identity = Some(JsonPathIdentity {
+            path: syntax.into(),
+            policy: path.parts().policy.clone(),
+            inputs: path.parts().inputs.clone(),
+        });
+        storage.static_effects = Some(novarocks_functions::json_path::path_static_effects(
+            &path.parts().policy,
+            has_environment,
+        ));
+        storage.json_path = Some(path);
+        self
+    }
+
+    pub(crate) fn json_path(
+        &self,
+    ) -> Option<&novarocks_function_contract::json_path::JsonPathCall> {
+        self.0.json_path.as_ref()
     }
 
     pub(crate) fn static_scalar_effects(
@@ -154,8 +190,10 @@ impl SqlFunctionBinding {
                 statement_start: None,
                 time_zone: None,
                 aggregate_state_source: None,
+                json_path_identity: None,
             },
             static_effects,
+            json_path: None,
         }))
     }
 

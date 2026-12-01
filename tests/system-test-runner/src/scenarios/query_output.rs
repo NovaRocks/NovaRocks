@@ -19,12 +19,20 @@
 //! MySQL packet sequencing and negotiated batches have no Trino carrier.
 
 use super::connector::{create_catalog, create_warehouse, with_cleanup};
+use super::exchange_flow::{await_fault_exit, await_flow_idle, capture_healthy};
 use super::native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{self, SqlSession, TrinoValue};
 use crate::actors::trino_protocol::{RawResponse, TrinoClient};
-use crate::scenario::{Scenario, ScenarioContext};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::{LaunchProfile, TestClusterOwner};
+use novarocks_cluster_harness::native_root_reply_fault::{
+    ExchangeFaultAction, ExchangeFaultCandidate, ExchangeFaultSelector, RootReplyFaultBounds,
+    RootReplyFaultControl,
+};
+use novarocks_cluster_harness::{
+    CrossProcessNativeFaultProxyConfig, CrossProcessRootReplyFaultConfig, LaunchProfile,
+    QueryLifecycleStatementObservation, TestClusterOwner,
+};
 use novarocks_failpoint::observation_marker::{
     EXCHANGE_GRANT_ONLY_PROBE, EXCHANGE_SNAPSHOT, ObservationAction, TASK_CONSTANT_IPC_RECORD,
     TASK_TERMINAL_RETAINED, TASK_VALUES_CAST_SOURCE, TASK_VALUES_SOURCE,
@@ -32,25 +40,51 @@ use novarocks_failpoint::observation_marker::{
 use novarocks_result_contract::RootProfileV1;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::Mutex,
     sync::atomic::{AtomicBool, Ordering},
-    time::Instant,
+    thread,
+    time::{Duration, Instant},
 };
 
 const TWO_ROW_QUERY: &str =
     "SELECT v FROM (SELECT CAST(1 AS BIGINT) AS v UNION ALL SELECT CAST(2 AS BIGINT)) t ORDER BY v";
+const JSON_PATH_SQL: &str = r#"WITH documents AS (
+    SELECT n, n % BIGINT '3' AS bucket, ARRAY[doc, doc, doc] AS payload
+    FROM (
+        SELECT n, JSON_QUERY(concat('{"doc":{"v":', CAST(n AS VARCHAR), '}}'),
+                             'strict $.doc' RETURNING JSON ERROR ON ERROR) AS doc
+        FROM native_json_output.fixture.numbers
+    ) AS source_rows
+), ranked AS (
+    SELECT n, payload, row_number() OVER (PARTITION BY bucket ORDER BY n) AS pick
+    FROM documents
+)
+SELECT n, payload, JSON_VALUE(payload[pick], 'strict $.v' RETURNING BIGINT ERROR ON ERROR) AS found
+FROM ranked ORDER BY n"#;
+const JSON_PATH_QUERY_ID: &str = "builtin.scalar/__json_path_query/v1@";
+const JSON_PATH_VALUE_ID: &str = "builtin.scalar/__json_path_value/v1@";
+const ROUTE_POLL: Duration = Duration::from_millis(20);
+const ROUTE_OBSERVATIONS: [ObservationAction; 2] = [
+    ObservationAction::TaskProtocol,
+    ObservationAction::ExchangeSnapshot,
+];
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
-        Box::new(TypedLayout),
+        Box::new(TypedLayout::default()),
         Box::new(SingleStatementEffects),
         Box::new(DeepWideTypes::default()),
         Box::new(OrderedAggregateDepth::default()),
     ]
 }
 
-struct TypedLayout;
+#[derive(Default)]
+struct TypedLayout {
+    observe: AtomicBool,
+    intent: SqlIntentOwner,
+}
 struct SingleStatementEffects;
 #[derive(Default)]
 struct DeepWideTypes {
@@ -71,8 +105,71 @@ impl Scenario for TypedLayout {
     fn name(&self) -> &'static str {
         "query-output/typed-layout"
     }
+
+    fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
+        self.observe
+            .store(profile == LaunchProfile::FaultScenario, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
+        let mut config = ScenarioLaunchConfig::default();
+        if self.observe.load(Ordering::Relaxed) {
+            config.native_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
+                backend_indices: (0..3).collect(),
+                bounds: RootReplyFaultBounds::default(),
+            });
+            config.native_fault_proxies = CrossProcessNativeFaultProxyConfig {
+                // The existing separate Control proxy budget used by exchange/control-liveness.
+                backend_retained_byte_limits: (0..3).map(|index| (index, 1024 * 1024)).collect(),
+            };
+        }
+        Ok(config)
+    }
+
+    fn test_session_plan(
+        &self,
+        _: &ScenarioLaunchConfig,
+        _: &Path,
+        cluster_size: usize,
+        binary: &Path,
+        deadline: Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        if !self.observe.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        ensure!(
+            cluster_size == 3,
+            "the JSON path witness requires three BEs"
+        );
+        let specs = (0..2)
+            .map(|_| StatementSpec {
+                sql: JSON_PATH_SQL.to_owned(),
+                faults: vec![],
+                observations: (0..cluster_size)
+                    .flat_map(|index| {
+                        ROUTE_OBSERVATIONS.map(|action| (index, action.as_str(), None))
+                    })
+                    .collect(),
+            })
+            .collect();
+        Ok(Some(self.intent.freeze(
+            specs,
+            &[],
+            cluster_size,
+            binary,
+            deadline,
+        )?))
+    }
+
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
+        let fault = if context.launch_profile() == LaunchProfile::FaultScenario {
+            context.recheck_live_process_launch_identities()?;
+            Some(context.handle().native_exchange_fault(0)?)
+        } else {
+            None
+        };
         let baseline = context
             .handle()
             .query_execution_resource_snapshot()?
@@ -123,12 +220,37 @@ impl Scenario for TypedLayout {
             "ROW/MAP result changed its field positions or key text: {rows:?}"
         );
         context.action("verified anonymous ROW declarations and MAP key text on raw Trino pages");
-        native_json_fixture(context, &mut session)?;
+        let result = with_number_files(
+            context,
+            &mut session,
+            "native_json_output",
+            "native-json-output",
+            |context, session, table| {
+                native_json_pages(context, session, table)?;
+                if let Some(fault) = &fault {
+                    json_path_exchange(
+                        context,
+                        session,
+                        fault,
+                        self.intent.take(0)?,
+                        self.intent.take(1)?,
+                    )?;
+                }
+                Ok(())
+            },
+        );
+        let result = result.and_then(|()| {
+            if fault.is_some() {
+                require_three_backends(context)?;
+                context.recheck_live_process_launch_identities()?;
+            }
+            Ok(())
+        });
         let deadline = context.deadline();
-        context
+        let convergence = context
             .handle()
-            .await_query_execution_resource_convergence(&baseline, deadline)?;
-        Ok(())
+            .await_query_execution_resource_convergence(&baseline, deadline);
+        with_cleanup(result, convergence)
     }
 }
 
@@ -168,16 +290,6 @@ fn read_typed_pages(pages: &[RawResponse], label: &str) -> Result<(Value, Vec<Va
         columns.with_context(|| format!("{label} omitted column metadata"))?,
         rows,
     ))
-}
-
-fn native_json_fixture(context: &mut ScenarioContext, session: &mut SqlSession) -> Result<()> {
-    with_number_files(
-        context,
-        session,
-        "native_json_output",
-        "native-json-output",
-        native_json_pages,
-    )
 }
 
 fn with_number_files(
@@ -324,6 +436,688 @@ fn native_json_exchange_metrics(
             Ok((tasks, bytes))
         })
         .collect()
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+struct JsonPathEdge {
+    edge: u32,
+    source_fragment: u32,
+    destination_fragment: u32,
+    source_stage: u32,
+    destination_stage: u32,
+    node: i32,
+    source_value: u32,
+    destination_value: u32,
+}
+
+fn explain_json_path_edge(plan: &str) -> Result<JsonPathEdge> {
+    let fragments: BTreeMap<u32, &str> = plan
+        .split("\nPLAN FRAGMENT ")
+        .skip(1)
+        .map(|block| -> Result<_> {
+            let (id, body) = block.split_once('\n').context("missing fragment body")?;
+            Ok((id.parse()?, body))
+        })
+        .collect::<Result<_>>()?;
+    let stage = |fragment| -> Result<u32> {
+        Ok(u32::try_from(
+            fragments
+                .keys()
+                .position(|&id| id == fragment)
+                .context("unknown fragment")?
+                + 1,
+        )?)
+    };
+    let mut matched = Vec::new();
+    for (&destination, &body) in &fragments {
+        let receiver = PathLineage::read(body);
+        for inbound in body.lines().map(str::trim_start) {
+            let Some(stream) = inbound.strip_prefix("inbound edge") else {
+                continue;
+            };
+            let Some((edge, stream)) = stream.split_once(" kind=stream ") else {
+                continue;
+            };
+            let Some((endpoint, imports)) = stream.split_once(" imports=[") else {
+                continue;
+            };
+            let (source, node) = endpoint
+                .strip_prefix("source=f")
+                .and_then(|value| value.split_once(" destination=n"))
+                .context("invalid JSON path import endpoint")?;
+            let source = source.parse::<u32>()?;
+            let Some((imports, distribution)) = imports.split_once("] source-distribution=") else {
+                continue;
+            };
+            if !distribution.contains(" destination-distribution=hash(") {
+                continue;
+            }
+            let sender =
+                PathLineage::read(fragments.get(&source).context("invalid import source")?);
+            // Separate imports on their value prefixes, leaving commas inside the Arrow type.
+            for item in imports.split(",v") {
+                let Some((value_and_type, to)) = item.split_once("->v") else {
+                    continue;
+                };
+                let Some((from, ty)) = value_and_type.trim_start_matches('v').split_once(':')
+                else {
+                    continue;
+                };
+                if !ty.starts_with("List(") || !ty.contains("LargeBinary") {
+                    continue;
+                }
+                let from: u32 = from.parse()?;
+                let to: u32 = to.parse()?;
+                if sender.value_originates_from_call(&format!("v{from}"), JSON_PATH_QUERY_ID)
+                    && receiver.call_reads(JSON_PATH_VALUE_ID, &format!("v{to}"))
+                {
+                    matched.push(JsonPathEdge {
+                        edge: edge.parse()?,
+                        source_fragment: source,
+                        destination_fragment: destination,
+                        source_stage: stage(source)?,
+                        destination_stage: stage(destination)?,
+                        node: node.parse()?,
+                        source_value: from,
+                        destination_value: to,
+                    });
+                }
+            }
+        }
+    }
+    ensure!(
+        matched.len() == 1,
+        "expected one JSON path payload cut from producer to consumer: {matched:?}"
+    );
+    Ok(matched[0])
+}
+
+/// The CONTRACT renderer exposes input values, expression definitions, roots and value origins.
+/// Follow these identities within each fragment before using any runtime route markers.
+#[derive(Default)]
+struct PathLineage<'a> {
+    references: BTreeMap<String, Vec<String>>,
+    calls: BTreeMap<&'a str, &'a str>,
+}
+
+impl<'a> PathLineage<'a> {
+    fn read(body: &'a str) -> Self {
+        let mut lineage = Self::default();
+        for line in body.lines().map(str::trim_start) {
+            if let Some((id, definition)) = line.split_once(" = ")
+                && let Some((_, kind)) = id.split_once(':')
+                && id.starts_with('n')
+                && (kind.starts_with('e') || kind.starts_with('r'))
+            {
+                let operands = definition
+                    .split_once(" : ")
+                    .map_or(definition, |(operands, _)| operands);
+                let references = operands
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == ':'))
+                    .filter(|word| {
+                        word.strip_prefix('v')
+                            .is_some_and(|i| i.parse::<u32>().is_ok())
+                            || (word.starts_with('n') && word.contains(":e"))
+                    })
+                    .map(str::to_owned)
+                    .collect();
+                lineage.references.insert(id.to_owned(), references);
+                if operands.starts_with(JSON_PATH_QUERY_ID)
+                    || operands.starts_with(JSON_PATH_VALUE_ID)
+                {
+                    lineage.calls.insert(id, operands);
+                }
+            }
+            if let Some((declared, origin)) = line.split_once(" origin=expr(node=")
+                && let Some((node, root)) = origin.trim_end_matches(')').split_once(", root=")
+                && let Some((value, _)) = declared.split_once(" : ")
+            {
+                let value = value.split('{').next().unwrap();
+                lineage
+                    .references
+                    .insert(value.to_owned(), vec![format!("{node}:{root}")]);
+            }
+        }
+        lineage
+    }
+
+    fn value_originates_from_call(&self, value: &str, call: &str) -> bool {
+        self.reaches(value, |id| {
+            self.calls
+                .get(id)
+                .is_some_and(|line| line.starts_with(call))
+        })
+    }
+
+    fn call_reads(&self, call: &str, value: &str) -> bool {
+        self.calls
+            .iter()
+            .any(|(id, line)| line.starts_with(call) && self.reaches(id, |id| id == value))
+    }
+
+    fn reaches<'b>(&'b self, first: &'b str, matches: impl Fn(&str) -> bool) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![first];
+        while let Some(id) = pending.pop() {
+            if matches(id) {
+                return true;
+            }
+            if seen.insert(id)
+                && let Some(children) = self.references.get(id)
+            {
+                pending.extend(children.iter().map(String::as_str));
+            }
+        }
+        false
+    }
+}
+
+fn json_path_exchange(
+    context: &mut ScenarioContext,
+    session: &mut SqlSession,
+    fault: &RootReplyFaultControl,
+    success: SelectedStatement,
+    cancelled: SelectedStatement,
+) -> Result<()> {
+    let root = context.scenario_root().join("json-path-exchange");
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join("source.sql"), JSON_PATH_SQL)?;
+    let plan = session.execute(format!(
+        "EXPLAIN WITH SESSION explain_detail = 'CONTRACT' {JSON_PATH_SQL}"
+    ))?;
+    let mut contract = String::new();
+    for row in &plan.rows {
+        let [TrinoValue::Text(line)] = row.as_slice() else {
+            anyhow::bail!("unexpected JSON path EXPLAIN row: {row:?}");
+        };
+        contract.push_str(line);
+        contract.push('\n');
+    }
+    std::fs::write(root.join("source-plan.txt"), &contract)?;
+    let edge = explain_json_path_edge(&contract)?;
+    write_json(&root, "edge.json", &edge)?;
+    successful_json_path(context, &root, &success, edge)?;
+    context.action(
+        "verified a nonempty cross-BE JSON path route and the original typed terminal page",
+    );
+    cancel_json_path(context, &root, &cancelled, edge, fault)?;
+    context.action(
+        "verified original continuation cancellation and held Data RPC exit before release",
+    );
+    Ok(())
+}
+
+fn write_json(root: &Path, name: &str, value: &impl serde::Serialize) -> Result<()> {
+    Ok(std::fs::write(
+        root.join(name),
+        serde_json::to_vec_pretty(value)?,
+    )?)
+}
+
+fn start_json_path(
+    context: &mut ScenarioContext,
+    client: &TrinoClient,
+    selected: &SelectedStatement,
+) -> Result<(
+    RawResponse,
+    QueryLifecycleStatementObservation,
+    String,
+    String,
+)> {
+    let initial = client.submit(JSON_PATH_SQL)?;
+    let first = initial.json()?;
+    ensure!(
+        initial.status == 200 && first.get("error").is_none(),
+        "original JSON path POST failed: {first}"
+    );
+    let query_id = first["id"]
+        .as_str()
+        .context("JSON path POST has no query ID")?
+        .to_owned();
+    let next = initial
+        .next_uri()?
+        .context("JSON path POST has no continuation")?;
+    let observation = match selected.arm_client_query(context, &query_id, JSON_PATH_SQL) {
+        Ok(observation) => observation,
+        Err(error) => return with_cleanup(Err(error), client.delete(&next).map(|_| ())),
+    };
+    Ok((initial, observation, query_id, next))
+}
+
+fn read_json_path_continuations(
+    client: &TrinoClient,
+    query_id: &str,
+    mut uri: String,
+    current: &Mutex<Option<String>>,
+) -> Result<Vec<RawResponse>> {
+    let mut pages = Vec::new();
+    loop {
+        let page = client.get(&uri)?;
+        let body = page.json()?;
+        ensure!(
+            page.status == 200 && body["id"] == query_id,
+            "unexpected continuation for {query_id}: HTTP {}, {body}",
+            page.status
+        );
+        let next = page.next_uri()?;
+        *current.lock().expect("original continuation lock") = next.clone();
+        pages.push(page);
+        let Some(next) = next else { return Ok(pages) };
+        uri = next;
+    }
+}
+
+fn successful_json_path(
+    context: &mut ScenarioContext,
+    root: &Path,
+    selected: &SelectedStatement,
+    edge: JsonPathEdge,
+) -> Result<()> {
+    let client = TrinoClient::new(
+        context.trino_port(),
+        context.sql_user(),
+        context.deadline(),
+        &root.join("success-http"),
+    )?;
+    let (initial, observation, query_id, next) = start_json_path(context, &client, selected)?;
+    let current = Mutex::new(Some(next.clone()));
+    let deadline = context.deadline();
+    let primary = (|| -> Result<()> {
+        let mut pages = vec![initial];
+        pages.extend(read_json_path_continuations(
+            &client, &query_id, next, &current,
+        )?);
+        let (columns, rows) = read_typed_pages(&pages, "cross-BE JSON path")?;
+        let bigint = json!({"rawType":"bigint", "arguments":[]});
+        let array = json!({"rawType":"array", "arguments":[{"kind":"TYPE", "value":{"rawType":"json", "arguments":[]}}]});
+        ensure!(
+            columns.as_array().is_some_and(|columns| columns.len() == 3)
+                && columns[0]["name"] == "n"
+                && columns[0]["typeSignature"] == bigint
+                && columns[1]["name"] == "payload"
+                && columns[1]["type"] == "array(json)"
+                && columns[1]["typeSignature"] == array
+                && columns[2]["name"] == "found"
+                && columns[2]["typeSignature"] == bigint,
+            "JSON path wire declarations differ: {columns}"
+        );
+        let expected: Vec<_> = (1..=9)
+            .map(|n| {
+                let doc = format!(r#"{{"v":{n}}}"#);
+                json!([n, [&doc, &doc, &doc], n])
+            })
+            .collect();
+        ensure!(
+            rows == expected,
+            "unexpected ordered JSON path rows: {rows:?}"
+        );
+        let terminal = context
+            .handle()
+            .await_query_lifecycle_statement_observation(&observation, true, deadline)?;
+        ensure!(
+            terminal.worker_participations_converged,
+            "original successful attempt did not converge"
+        );
+        verify_json_path_route(
+            context,
+            root,
+            selected,
+            &query_id,
+            terminal
+                .execution_id
+                .as_deref()
+                .context("success has no original execution ID")?,
+            edge,
+        )
+    })();
+    let cleanup = {
+        let cancel = if let Some(uri) = current.into_inner().expect("original continuation lock") {
+            cancel_continuation(&client, &uri)
+        } else {
+            Ok(())
+        };
+        let drain = context
+            .handle()
+            .drain_query_lifecycle_statement_binding(&observation, deadline);
+        with_cleanup(cancel, drain)
+    };
+    with_cleanup(primary, cleanup)
+}
+
+fn json_path_binding(
+    context: &mut ScenarioContext,
+    index: usize,
+    selected: &SelectedStatement,
+) -> Result<Option<novarocks_failpoint::target_binding::StatementExecutionBinding>> {
+    let handle = context.handle();
+    let read = |action: ObservationAction| {
+        handle.selected_native_observation_binding(index, action.as_str(), &selected.token, None)
+    };
+    let [Some(task), Some(exchange)] = [read(ROUTE_OBSERVATIONS[0])?, read(ROUTE_OBSERVATIONS[1])?]
+    else {
+        return Ok(None);
+    };
+    ensure!(
+        task == exchange && task.process()? == handle.backend_process_id(index)?,
+        "JSON path observation grants differ from the original BE process"
+    );
+    Ok(Some(task))
+}
+
+const ROUTE_FIELDS: [&str; 9] = [
+    "execution_id",
+    "source",
+    "source_stage",
+    "source_task",
+    "destination",
+    "destination_stage",
+    "destination_task",
+    "node_id",
+    "sender_ordinal",
+];
+
+fn verify_json_path_route(
+    context: &mut ScenarioContext,
+    root: &Path,
+    selected: &SelectedStatement,
+    query_id: &str,
+    execution_id: &str,
+    edge: JsonPathEdge,
+) -> Result<()> {
+    let source_stage = edge.source_stage.to_string();
+    let destination_stage = edge.destination_stage.to_string();
+    let node = edge.node.to_string();
+    loop {
+        let mut custody = BTreeSet::new();
+        let mut consumed = BTreeSet::new();
+        for index in 0..context.handle().be_count() {
+            let Some(binding) = json_path_binding(context, index, selected)? else {
+                continue;
+            };
+            let execution = format!(
+                "{}:{}:{}",
+                binding.query_id_hi, binding.query_id_lo, binding.attempt_id
+            );
+            ensure!(
+                execution == execution_id,
+                "BE grant identifies a different JSON path attempt"
+            );
+            let log = context.handle().be_current_log_contents(index)?;
+            let scoped: Vec<_> = log
+                .lines()
+                .filter(|line| marker_field(line, "execution_id") == Some(execution_id))
+                .collect();
+            for line in &scoped {
+                if marker_field(line, "source_stage") != Some(source_stage.as_str())
+                    || marker_field(line, "destination_stage") != Some(destination_stage.as_str())
+                    || marker_field(line, "node_id") != Some(node.as_str())
+                    || marker_field(line, "source") == marker_field(line, "destination")
+                {
+                    continue;
+                }
+                let route = ROUTE_FIELDS
+                    .iter()
+                    .map(|name| marker_field(line, name).map(str::to_owned))
+                    .collect::<Option<Vec<_>>>();
+                let Some(route) = route else { continue };
+                if line.contains(EXCHANGE_GRANT_ONLY_PROBE)
+                    && marker_field(line, "event") == Some("data_custody_received")
+                    && marker_field(line, "source") == Some(binding.backend_process_id.as_str())
+                {
+                    custody.insert(route);
+                } else if line.contains(EXCHANGE_SNAPSHOT)
+                    && marker_field(line, "event") == Some("receiver_consumed")
+                    && marker_field(line, "destination")
+                        == Some(binding.backend_process_id.as_str())
+                {
+                    consumed.insert(route);
+                }
+            }
+            std::fs::write(
+                root.join(format!("success-be-{index}.log")),
+                scoped.join("\n"),
+            )?;
+        }
+        let routes: Vec<_> = custody
+            .intersection(&consumed)
+            .map(|route| {
+                ROUTE_FIELDS
+                    .into_iter()
+                    .zip(route)
+                    .collect::<BTreeMap<_, _>>()
+            })
+            .collect();
+        if !routes.is_empty() {
+            return write_json(
+                root,
+                "success-routes.json",
+                &json!({"client_query_id":query_id, "edge":edge, "routes":routes}),
+            );
+        }
+        let remaining =
+            context.remaining("match exact nonempty JSON path sender and receiver route")?;
+        thread::park_timeout(remaining.min(ROUTE_POLL));
+    }
+}
+
+fn cancel_continuation(client: &TrinoClient, uri: &str) -> Result<()> {
+    let reply = client.delete(uri)?;
+    ensure!(
+        reply.status == 204,
+        "original Trino continuation DELETE returned HTTP {}",
+        reply.status
+    );
+    Ok(())
+}
+
+fn arm_json_path_fault(
+    context: &mut ScenarioContext,
+    fault: &RootReplyFaultControl,
+    selected: &SelectedStatement,
+    edge: JsonPathEdge,
+) -> Result<ExchangeFaultCandidate> {
+    loop {
+        let remaining = context.remaining("bind the original JSON path Data RPC")?;
+        capture_healthy(fault)?;
+        if let Some(candidate) = fault.exchange_candidate() {
+            let stream = candidate.target.stream();
+            let source = stream.source().task();
+            let destination = stream.destination();
+            ensure!(
+                source.query_execution_id() == destination.query_execution_id()
+                    && source.backend_process_id() != destination.backend_process_id()
+                    && source.backend_process_id() == candidate.caller
+                    && destination.backend_process_id()
+                        == context
+                            .handle()
+                            .backend_process_id(candidate.backend_index)?
+                    && source.stage_id().get() == edge.source_stage
+                    && destination.stage_id().get() == edge.destination_stage
+                    && stream.destination_node().get() == edge.node,
+                "captured Data RPC does not match the explained cross-BE JSON path cut: {candidate:?}"
+            );
+            let mut granted = BTreeSet::new();
+            for index in 0..context.handle().be_count() {
+                let process = context.handle().backend_process_id(index)?;
+                if process != source.backend_process_id()
+                    && process != destination.backend_process_id()
+                {
+                    continue;
+                }
+                if let Some(binding) = json_path_binding(context, index, selected)? {
+                    ensure!(
+                        binding.execution()? == source.query_execution_id(),
+                        "captured Data RPC is not the nominated cancellation attempt"
+                    );
+                    granted.insert(process);
+                }
+            }
+            if granted.len() == 2 {
+                fault.arm_exchange_exact(&candidate)?;
+                return Ok(candidate);
+            }
+        }
+        thread::park_timeout(remaining.min(ROUTE_POLL));
+    }
+}
+
+fn verify_cancelled_json_path(pages: &[RawResponse]) -> Result<()> {
+    let (terminal, prefix) = pages
+        .split_last()
+        .context("cancelled query omitted the terminal page")?;
+    for page in prefix {
+        ensure!(
+            page.json()?.get("error").is_none(),
+            "query failed before the cancellation terminal page"
+        );
+    }
+    let body = terminal.json()?;
+    ensure!(
+        terminal.next_uri()?.is_none()
+            && body["error"]["errorName"] == "USER_CANCELED"
+            && body["error"]["errorCode"] == 3,
+        "unexpected cancellation terminal page: {body}"
+    );
+    Ok(())
+}
+
+fn cancel_json_path(
+    context: &mut ScenarioContext,
+    root: &Path,
+    selected: &SelectedStatement,
+    edge: JsonPathEdge,
+    fault: &RootReplyFaultControl,
+) -> Result<()> {
+    let client = TrinoClient::new(
+        context.trino_port(),
+        context.sql_user(),
+        context.deadline(),
+        &root.join("cancel-http"),
+    )?;
+    let capture_deadline = Instant::now() + Duration::from_secs(5);
+    ensure!(
+        capture_deadline < context.deadline(),
+        "original scenario budget cannot cover Data capture"
+    );
+    fault.begin_exchange_capture_on(
+        ExchangeFaultAction::HoldDataBeforeForward,
+        ExchangeFaultSelector {
+            destination_node: Some(edge.node),
+            ..Default::default()
+        },
+        capture_deadline,
+    )?;
+    let result = (|| -> Result<()> {
+        let (initial, observation, query_id, next) = start_json_path(context, &client, selected)?;
+        let current = Mutex::new(Some(next.clone()));
+        let primary = thread::scope(|scope| -> Result<()> {
+            let reader =
+                scope.spawn(|| read_json_path_continuations(&client, &query_id, next, &current));
+            let mut delete_sent = false;
+            let outcome = (|| -> Result<_> {
+                let candidate = arm_json_path_fault(context, fault, selected, edge)?;
+                loop {
+                    let remaining =
+                        context.remaining("observe the exact unforwarded JSON path Data RPC")?;
+                    capture_healthy(fault)?;
+                    let held = fault.exchange_observation();
+                    if held.armed
+                        && !held.released
+                        && held.active_target_streams > 0
+                        && held.attempts.iter().any(|rpc| {
+                            rpc.candidate == candidate
+                                && rpc.data_forward_held_at_millis.is_some()
+                                && rpc.request_forwarded_at_millis.is_none()
+                                && rpc.stream_future_exited_at_millis.is_none()
+                        })
+                    {
+                        write_json(root, "cancel-held.json", &held)?;
+                        break;
+                    }
+                    thread::park_timeout(remaining.min(ROUTE_POLL));
+                }
+                let uri = current
+                    .lock()
+                    .expect("original continuation lock")
+                    .clone()
+                    .context("held query no longer exposes its original continuation")?;
+                cancel_continuation(&client, &uri)?;
+                delete_sent = true;
+                let exited = await_fault_exit(context, fault)?;
+                write_json(root, "cancel-rpc-exit-before-release.json", &exited)?;
+                ensure!(
+                    exited.armed
+                        && !exited.released
+                        && exited.attempts.iter().any(|rpc| rpc.candidate == candidate
+                            && rpc.data_forward_held_at_millis.is_some()
+                            && rpc.request_forwarded_at_millis.is_none()
+                            && rpc.peer_cancelled
+                            && rpc.stream_future_exited_at_millis.is_some()),
+                    "the originally held RPC did not observe peer cancel and actual exit before release"
+                );
+                Ok(candidate)
+            })();
+            fault.release_exchange();
+            let cancel = if !delete_sent
+                && let Some(uri) = current.lock().expect("original continuation lock").clone()
+            {
+                cancel_continuation(&client, &uri)
+            } else {
+                Ok(())
+            };
+            let joined = reader
+                .join()
+                .map_err(|_| anyhow::anyhow!("original Trino reader panicked"))
+                .and_then(|result| result);
+            let held = with_cleanup(
+                outcome,
+                with_cleanup(
+                    joined
+                        .as_ref()
+                        .map(|_| ())
+                        .map_err(|error| anyhow::anyhow!("join original Trino reader: {error:#}")),
+                    cancel,
+                ),
+            )?;
+            let mut pages = vec![initial];
+            pages.extend(joined?);
+            verify_cancelled_json_path(&pages)?;
+            let deadline = context.deadline();
+            let terminal = context
+                .handle()
+                .await_query_lifecycle_statement_observation(&observation, false, deadline)?;
+            let execution = held.target.stream().source().task().query_execution_id();
+            let execution = format!(
+                "{}:{}:{}",
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get()
+            );
+            ensure!(
+                terminal.worker_participations_converged
+                    && terminal.execution_id.as_deref() == Some(execution.as_str()),
+                "cancelled attempt did not converge under the original Data RPC identity"
+            );
+            write_json(
+                root,
+                "cancel-statement-exit.json",
+                &json!({"client_query_id":query_id,
+                "execution_id":execution,"reader_joined":true,"participations_converged":true,
+                "rule_released":fault.exchange_observation().released}),
+            )
+        });
+        let deadline = context.deadline();
+        let drain = context
+            .handle()
+            .drain_query_lifecycle_statement_binding(&observation, deadline);
+        with_cleanup(primary, drain)
+    })();
+    fault.release_exchange();
+    let exit = await_fault_exit(context, fault)
+        .and_then(|state| write_json(root, "cancel-final-fault.json", &state));
+    let idle = await_flow_idle(context)
+        .and_then(|state| write_json(root, "cancel-final-flow.json", &state));
+    with_cleanup(result, with_cleanup(exit, idle))
 }
 
 impl Scenario for DeepWideTypes {
@@ -1370,4 +2164,59 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
         context.name()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod json_path_tests {
+    use super::*;
+
+    const CONTRACT: &str = "EXPLAIN CONTRACT
+PLAN FRAGMENT 4
+  VALUE DEFINITIONS
+    v7{doc} : LargeBinary/required origin=expr(node=n11, root=r0)
+    v8{payload} : List(Field { data_type: LargeBinary, nullable: true })/required origin=expr(node=n12, root=r0)
+  EXPRESSION UNIT node=n11
+    n11:e1 = builtin.scalar/__json_path_query/v1@selected(n11:e0) : LargeBinary/required
+    n11:r0 = n11:e1 demand=Value scope=Node
+  EXPRESSION UNIT node=n12
+    n12:e0 = v7{doc} : LargeBinary/required
+    n12:e1 = builtin.scalar/__array_literal/v1@selected(n12:e0, n12:e0) : List(Field { data_type: LargeBinary, nullable: true })/required
+    n12:r0 = n12:e1 demand=Value scope=Node
+PLAN FRAGMENT 7
+  inbound edge5 kind=stream source=f4 destination=n21 imports=[v2:Int64/required->v10,v8:List(Field { data_type: LargeBinary, nullable: true })/required->v11] source-distribution=unconstrained destination-distribution=hash(keys=[v10])
+  EXPRESSION UNIT node=n25
+    n25:e0 = v11{payload} : List(Field { data_type: LargeBinary, nullable: true })/required
+    n25:e1 = v12{pick} : Int64/required
+    n25:e2 = builtin.scalar/__array_subscript/v1@selected(n25:e0, n25:e1) : LargeBinary/nullable
+    n25:e3 = builtin.scalar/__json_path_value/v1@selected(n25:e2) : Int64/nullable
+    n25:r0 = n25:e3 demand=Value scope=Node";
+
+    #[test]
+    fn json_path_cut_connects_actual_producer_and_consumer_values() {
+        let edge = explain_json_path_edge(CONTRACT).expect("connected JSON path cut");
+        assert_eq!((edge.edge, edge.node), (5, 21));
+        assert_eq!((edge.source_stage, edge.destination_stage), (1, 2));
+        assert_eq!((edge.source_value, edge.destination_value), (8, 11));
+        let unrelated = CONTRACT.replace("n25:e0 = v11", "n25:e0 = v13");
+        assert!(explain_json_path_edge(&unrelated).is_err());
+        let unrelated = CONTRACT.replace("n12:e0 = v7", "n12:e0 = v6");
+        assert!(explain_json_path_edge(&unrelated).is_err());
+    }
+
+    #[test]
+    fn json_path_cancellation_requires_the_final_user_cancelled_page() {
+        let page = |body: Value| RawResponse {
+            status: 200,
+            headers: Default::default(),
+            body: serde_json::to_vec(&body).unwrap(),
+        };
+        let prefix = page(json!({"id":"q", "nextUri":"http://localhost/continuation"}));
+        let cancelled =
+            page(json!({"id":"q", "error":{"errorCode":3, "errorName":"USER_CANCELED"}}));
+        assert!(verify_cancelled_json_path(&[prefix.clone(), cancelled.clone()]).is_ok());
+        assert!(verify_cancelled_json_path(&[cancelled, prefix]).is_err());
+        let nonterminal = page(json!({"id":"q", "nextUri":"http://localhost/continuation",
+            "error":{"errorCode":3, "errorName":"USER_CANCELED"}}));
+        assert!(verify_cancelled_json_path(&[nonterminal]).is_err());
+    }
 }

@@ -904,6 +904,16 @@ mod tests {
                 "timestamp with time zone",
                 "variant",
             ),
+            (
+                TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                },
+                "timestamp(6) with time zone",
+                "variant",
+            ),
         ] {
             let columns = columns(&schema(vec![ty.clone()], facts)).unwrap();
             assert_eq!(

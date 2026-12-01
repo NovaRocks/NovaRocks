@@ -23,6 +23,68 @@ use crate::{
     AggregatePhase, Distribution, Fragment, FragmentId, NodeId, NodeKind, PhysicalPlan,
     RootOrdinal, ValueId,
 };
+use novarocks_type_contract::{JSON_GROUP_REPRESENTATIVE_ID, ValueKind, ValueLogicalType};
+
+fn json_group_representative_update_matches(
+    plan: &PhysicalPlan,
+    fragment: &Fragment,
+    node: NodeId,
+    group_by: &[(RootOrdinal, ValueId)],
+    call: &crate::AggregateCall,
+    budget: &mut SemanticTraceWorkBudget,
+) -> Option<()> {
+    let [tuple_root] = call.arguments.as_ref() else {
+        return None;
+    };
+    let tuple_input = crate::expression_value(fragment, node, *tuple_root)?;
+    let (tuple_fragment, tuple_value) =
+        exact_stream_value_origin(plan, fragment, tuple_input, budget)?;
+    let (unit, function, fields) =
+        crate::join_condition::projected_call(tuple_fragment, tuple_value)?;
+    let tuple = tuple_fragment.values().get(&tuple_value)?;
+    let ValueKind::Struct(tuple_fields) = tuple.ty.value_type().kind() else {
+        return None;
+    };
+    if tuple.ty.nullable()
+        || function.function_id.as_str() != "builtin.scalar/row/v1"
+        || fields.len() != group_by.len()
+        || fields.len() != tuple_fields.len()
+    {
+        return None;
+    }
+    let mut has_json = false;
+    for ((&field, field_type), &(group_root, _)) in fields.iter().zip(tuple_fields).zip(group_by) {
+        if !budget.charge(1) {
+            return None;
+        }
+        let field_value = unit.definition(field)?.kind.input_value()?;
+        let (original_fragment, original_value) =
+            exact_stream_value_origin(plan, tuple_fragment, field_value, budget)?;
+        let group_input = crate::expression_value(fragment, node, group_root)?;
+        let (mut key_fragment, mut key_value) =
+            exact_stream_value_origin(plan, fragment, group_input, budget)?;
+        let field_type = field_type.value_type();
+        if matches!(
+            field_type.kind(),
+            ValueKind::Nominal(ValueLogicalType::Json)
+        ) {
+            has_json = true;
+            let Some(crate::JsonJoinKeySource::Project { input }) =
+                crate::json_join_key_source(key_fragment, key_value)
+            else {
+                return None;
+            };
+            (key_fragment, key_value) =
+                exact_stream_value_origin(plan, key_fragment, input, budget)?;
+        } else if field_type.contains_json_leaf() {
+            return None;
+        }
+        if (key_fragment.id(), key_value) != (original_fragment.id(), original_value) {
+            return None;
+        }
+    }
+    has_json.then_some(())
+}
 
 pub(crate) fn validate_aggregate_sequences(plan: &PhysicalPlan, errors: &mut ValidationContext) {
     type CallRef = (FragmentId, NodeId, crate::AggregateCallId);
@@ -36,12 +98,30 @@ pub(crate) fn validate_aggregate_sequences(plan: &PhysicalPlan, errors: &mut Val
 
     let mut sequences: BTreeMap<crate::AggregateSequenceId, SequenceMembers> = BTreeMap::new();
     let mut calls_by_ref = BTreeMap::new();
+    let mut trace_budget = SemanticTraceWorkBudget::new(errors.limits());
     for fragment in plan.fragments().values() {
         for node in fragment.nodes().values() {
-            let Some((_, calls)) = node.kind.aggregate_contract() else {
+            let Some((group_by, calls)) = node.kind.aggregate_contract() else {
                 continue;
             };
             for call in calls {
+                if call.binding.function.function_id.as_str() == JSON_GROUP_REPRESENTATIVE_ID
+                    && call.binding.phase.consumes_logical_arguments()
+                    && json_group_representative_update_matches(
+                        plan,
+                        fragment,
+                        node.id,
+                        group_by,
+                        call,
+                        &mut trace_budget,
+                    )
+                    .is_none()
+                {
+                    errors.push(ValidationError::new(
+                        format!("fragments[{}].nodes[{}]", fragment.id().get(), node.id.get()),
+                        "JSON group representative must use the exact original fields of its ordered grouping keys",
+                    ));
+                }
                 let call_ref = (fragment.id(), node.id, call.id);
                 calls_by_ref.insert(call_ref, (fragment, node, call));
                 let Some(sequence) = call.binding.phase.sequence() else {
@@ -62,7 +142,6 @@ pub(crate) fn validate_aggregate_sequences(plan: &PhysicalPlan, errors: &mut Val
         }
     }
 
-    let mut trace_budget = SemanticTraceWorkBudget::new(errors.limits());
     let mut trace_indexes = SemanticTraceIndexes::default();
     for (sequence, members) in sequences {
         let path = format!("aggregate_sequences[{}]", sequence.get());
@@ -176,13 +255,47 @@ pub(crate) fn aggregate_outputs(
 /// never coarser. A phase that groups by more is what a DISTINCT chain is
 /// made of: the dedup below groups by the distinct column too, and the
 /// rollup above combines those groups once the column has done its work.
-fn aggregate_outputs_reduce_into(produced: &[ValueId], expected: &[ValueId]) -> bool {
+fn aggregate_outputs_reduce_into(
+    produced: &[ValueId],
+    expected: &[ValueId],
+    exact_representative: bool,
+) -> bool {
+    if exact_representative {
+        return produced == expected;
+    }
     let (Some((produced_state, produced_keys)), Some((expected_state, expected_keys))) =
         (produced.split_last(), expected.split_last())
     else {
         return false;
     };
     produced_state == expected_state && expected_keys.iter().all(|key| produced_keys.contains(key))
+}
+
+#[test]
+fn json_group_representative_requires_every_ordered_state_key() {
+    let [first, second, state, wrong_state] = [1, 2, 3, 4].map(ValueId::new);
+    let produced = [first, second, state];
+    assert!(aggregate_outputs_reduce_into(&produced, &produced, true));
+    assert!(!aggregate_outputs_reduce_into(
+        &produced,
+        &[second, first, state],
+        true
+    ));
+    assert!(!aggregate_outputs_reduce_into(
+        &produced,
+        &[first, state],
+        true
+    ));
+    assert!(!aggregate_outputs_reduce_into(
+        &produced,
+        &[first, second, wrong_state],
+        true
+    ));
+    assert!(aggregate_outputs_reduce_into(
+        &produced,
+        &[first, state],
+        false
+    ));
 }
 
 // This comparison consumes the original owner's state argument contract;
@@ -598,6 +711,8 @@ pub(crate) fn trace_aggregate_sequence_inputs(
                     || !aggregate_outputs_reduce_into(
                         &aggregate_outputs(group_by, call),
                         &expected_values,
+                        expected_binding.function.function_id.as_str()
+                            == JSON_GROUP_REPRESENTATIVE_ID,
                     )
                 {
                     return false;

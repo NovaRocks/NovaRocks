@@ -1477,7 +1477,7 @@ mod tests {
             )
             .unwrap(),
         );
-        for values in [vec![Some(b"\x01\x80\x01\x00".as_slice())], Vec::new()] {
+        for values in [vec![Some(b"\x02\x80\x01\x00".as_slice())], Vec::new()] {
             let array: ArrayRef = Arc::new(arrow::array::LargeBinaryArray::from(values));
             let rows = array.len();
             let input = Chunk::try_new_typed_with_columns_owned_observed::<
@@ -1843,7 +1843,7 @@ mod owned_project_tests {
                 _ => unreachable!(),
             },
             vec![Arc::new(arrow::array::LargeBinaryArray::from(vec![
-                b"\x01\x60\x01\x00".as_slice(),
+                b"\x02\x60\x01\x00".as_slice(),
             ]))],
             None,
         ));

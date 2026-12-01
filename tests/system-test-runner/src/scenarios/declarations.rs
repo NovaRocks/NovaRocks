@@ -149,7 +149,7 @@ pub(super) fn for_module(
             "novarocks/worker/**",
             "novarocks/native-adapter/**",
         ],
-        "exchange_flow" => &[
+        "exchange_flow" | "exchange_flow_cte_retained" => &[
             "novarocks/trino-adapter/**",
             "tests/system-test-runner/src/actors/sql.rs",
             "novarocks/execution/**",
@@ -507,7 +507,7 @@ pub(super) fn for_module(
             "tests/system-test-runner/src/scenarios/storage_control_plan.rs",
             "tests/system-test-runner/src/scenarios/writer_statement_actor.rs",
         ],
-        "exchange_flow" => &[
+        "exchange_flow" | "exchange_flow_cte_retained" => &[
             "tests/system-test-runner/src/scenarios/connector.rs",
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs",
             "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
@@ -668,6 +668,17 @@ pub(super) fn for_module(
     if module == "native_creation" {
         paths.push("tests/system-test-runner/src/actors/trino_protocol.rs".into());
     }
+    if module == "exchange_flow_cte_retained" {
+        paths.extend([
+            "novarocks/physical-plan/**".into(),
+            "novarocks/plan-codec/**".into(),
+            "novarocks/local-program/**".into(),
+            "novarocks/local-compiler/**".into(),
+            "novarocks/memory/**".into(),
+            "novarocks/failpoint/**".into(),
+            "tests/system-test-runner/src/scenarios/exchange_flow.rs".into(),
+        ]);
+    }
     if module == "exchange_normal_close" {
         paths.extend([
             "novarocks/physical-plan/**".into(),
@@ -779,6 +790,11 @@ pub(super) fn for_module(
     if module == "exchange_flow" {
         declaration.basis = Some(
             "Fresh native FE+3BE and a private managed-runtime Hadoop Iceberg warehouse; original invocation budget, authenticated finite statement/role scopes, exact stream fault receipts, actual SlotPool/call guards and joined SQL/process owners. No shared fixture mutation or prepared benchmark input.",
+        );
+    }
+    if module == "exchange_flow_cte_retained" {
+        declaration.basis = Some(
+            "Fresh native FE+3BE with a private partitioned Iceberg fixture. The original Trino statement and bounded authenticated hold are bound to the same signed probe Unit; only the declared finite TaskProtocol and ExchangeSnapshot observations are enabled. Proof uses the receiver's accepted Consumed close, exact original result or cancellation, and joined process/fault owners.",
         );
     }
     if module == "exchange_normal_close" {

@@ -441,14 +441,16 @@ impl SinkKernel for InputSink {
                     let capture = self.capture.as_mut().ok_or_else(|| {
                         contract("set operation build EOS has no original capture")
                     })?;
-                    prep.frame
-                        .inputs
-                        .normal_input(slot, capture.seal(&capture_work(&work))?)?;
+                    prep.frame.inputs.normal_input_with_work(
+                        slot,
+                        capture.seal(&capture_work(&work))?,
+                        ctx.delivery_account(),
+                    )?;
                 }
                 Role::Probe { .. } => {
                     // Probe batches require publication at admission. An empty
                     // driver can reach EOS earlier, and T checks both facts.
-                    completion.normal_after_output(slot)?;
+                    completion.normal_after_output_with_work(slot, ctx.delivery_account())?;
                 }
             }
             self.finished = true;

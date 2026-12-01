@@ -22,22 +22,26 @@ use novarocks_functions::{PreparedRegexp, RegexpArgument, ScalarInvocationActiva
 
 pub(super) use novarocks_type_contract::ORDERED_REGEXP_PATTERN_ORDINAL as PATTERN_ORDINAL;
 
-enum Cell<'a> {
+pub(super) enum Cell<'a> {
     Null,
     Value(&'a ArrayRef, usize),
     Error(&'a RowDataError),
 }
 
 impl OwnedValue {
-    fn regexp_cell(&self, ordinal: usize, batch_row: usize) -> Result<Cell<'_>, KernelFailure> {
+    pub(super) fn selected_cell(
+        &self,
+        ordinal: usize,
+        batch_row: usize,
+    ) -> Result<Cell<'_>, KernelFailure> {
         let (array, row) = match self.uncontinued() {
             Self::Constant(value) => (value.pool().array(), value.ordinal() as usize),
             Self::ConstantView(value) => (&value.values, value.original.ordinal() as usize),
             Self::Column(value) => (value, batch_row),
             Self::Source(value, domain) => {
-                let row = domain.physical_ordinal(batch_row).ok_or_else(|| {
-                    invalid("ordered regexp source row is outside its checked domain")
-                })?;
+                let row = domain
+                    .physical_ordinal(batch_row)
+                    .ok_or_else(|| invalid("guarded argument row is outside its checked domain"))?;
                 (value, row)
             }
             Self::Selected(value, errors) => {
@@ -63,9 +67,7 @@ impl OwnedValue {
             Self::Continued(_, _) => unreachable!("continuation was unwrapped"),
         };
         if row >= array.len() {
-            return Err(invalid(
-                "ordered regexp argument is outside its checked carrier",
-            ));
+            return Err(invalid("guarded argument is outside its checked carrier"));
         }
         if array.is_null(row) || array.data_type() == &DataType::Null {
             Ok(Cell::Null)
@@ -121,7 +123,7 @@ pub(super) fn pattern_ordinals<K>(
     };
     for (ordinal, &row) in frame.rows.iter().enumerate() {
         work.step()?;
-        if matches!(source.value.regexp_cell(ordinal, row)?, Cell::Value(..)) {
+        if matches!(source.value.selected_cell(ordinal, row)?, Cell::Value(..)) {
             active.push(ordinal);
         }
     }
@@ -159,7 +161,7 @@ impl TreeDriver<'_, '_> {
         let mut errors = Vec::new();
         for (ordinal, &row) in rows.iter().enumerate() {
             work.flush()?;
-            let source = match source.value.regexp_cell(ordinal, row)? {
+            let source = match source.value.selected_cell(ordinal, row)? {
                 Cell::Value(array, index) => text(array, index)?,
                 cell => {
                     if let Cell::Error(error) = cell {
@@ -172,7 +174,7 @@ impl TreeDriver<'_, '_> {
             let pattern = pattern
                 .filter(|pattern| pattern.ordinals.get(pattern_index) == Some(&ordinal))
                 .ok_or_else(|| internal("missing ordered regexp pattern row"))?;
-            let cell = pattern.value.regexp_cell(pattern_index, row)?;
+            let cell = pattern.value.selected_cell(pattern_index, row)?;
             pattern_index += 1;
             let pattern = match cell {
                 Cell::Value(array, index) => text(array, index)?,
@@ -198,8 +200,9 @@ impl TreeDriver<'_, '_> {
             let mut len = 0;
             let mut terminal = false;
             for &child in &arguments[PATTERN_ORDINAL + 1..] {
-                let value = self.regexp_argument(child, frame, row, lambda, instances, work)?;
-                match value.regexp_cell(0, row)? {
+                let value =
+                    self.selected_argument(child, frame, row, lambda, None, instances, work)?;
+                match value.selected_cell(0, row)? {
                     Cell::Null => {
                         terminal = true;
                         break;
@@ -224,7 +227,7 @@ impl TreeDriver<'_, '_> {
             }
             let mut values = [RegexpArgument::Integer(0); 2];
             for (slot, value) in values.iter_mut().zip(late.iter().flatten()) {
-                let Cell::Value(array, index) = value.regexp_cell(0, row)? else {
+                let Cell::Value(array, index) = value.selected_cell(0, row)? else {
                     return Err(internal("ordered regexp lost a successful late argument").into());
                 };
                 *slot = operand(array, index)?;
@@ -239,12 +242,13 @@ impl TreeDriver<'_, '_> {
         Ok(OwnedValue::Selected(output, errors.into_boxed_slice()))
     }
 
-    fn regexp_argument<R>(
+    pub(super) fn selected_argument<R>(
         &mut self,
         child: ExpressionUseId,
         parent: &Frame,
         row: usize,
         lambda: Option<&LambdaFrame<'_>>,
+        lexical: Option<&LexicalFrames<'_>>,
         instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
         work: &mut Work<'_, '_, R>,
     ) -> Result<OwnedValue, ExprEvaluationFailure<R>> {
@@ -253,7 +257,7 @@ impl TreeDriver<'_, '_> {
             .program
             .definitions()
             .node(invocation.definition)
-            .ok_or_else(|| invalid("missing ordered regexp argument definition"))?
+            .ok_or_else(|| invalid("missing guarded argument definition"))?
             .data_type();
         let original = self.needs_original.contains(&child);
         let domain = if original {
@@ -283,6 +287,6 @@ impl TreeDriver<'_, '_> {
             body_memory,
             work,
         )?;
-        self.drive(frame, lambda, None, instances, work)
+        self.drive_with_lexical(frame, lambda, None, lexical, instances, work)
     }
 }

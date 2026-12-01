@@ -116,6 +116,17 @@ impl RootAllocator {
         }))
     }
 }
+
+pub(in crate::query_execution) fn original_path_fold_allocator(
+    root: &WorkScope,
+    window: &ResultWindowAlias,
+    control: &dyn PureCompileControl,
+) -> Result<Arc<dyn AggregateStateAllocator>, CompileControlError> {
+    root_factory(root, window, control)?;
+    let allocator = RootAllocator::new(window)?;
+    control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
+    Ok(allocator)
+}
 impl OpaqueAllocationHost for RootAllocator {
     fn reserve_opaque(&self, bytes: usize) -> Result<(), KernelFailure> {
         self.backing
