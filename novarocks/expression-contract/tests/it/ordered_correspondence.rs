@@ -288,7 +288,7 @@ fn case_metadata_and_ordered_when_then_occurrences_match_the_real_definition() {
     );
 }
 #[test]
-fn structure_recheck_success_and_real_depth_error_keep_every_borrowed_prefix() {
+fn structure_recheck_accounts_for_every_root_and_keeps_each_refused_prefix() {
     let mut b = BoundExprSetBuilder::new(limits());
     let leaf = b
         .add(None, boolean(true), ExprKind::input(ValueId::new(0)))
@@ -325,61 +325,42 @@ fn structure_recheck_success_and_real_depth_error_keep_every_borrowed_prefix() {
         &Control::good(),
     )
     .unwrap();
-    let run = |bound, control: &Control| -> Result<(), UnitError> {
+    let run = |control: &Control| -> Result<(), UnitError> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Decode)?;
-        let result = unit.validate_structure_in(
-            UnitLimits {
-                expression_semantic_depth: bound,
-            },
-            &mut work,
-        );
+        let result = unit.validate_structure_in(limits(), &mut work);
         if matches!(result, Err(UnitError::Control(_))) {
             return result;
         }
         work.finish()?;
         result
     };
-    for bound in [MAX_CONTROL_DEPTH, 2] {
-        let good = Control::good();
-        let result = run(bound, &good);
-        if bound == 2 {
-            assert_eq!(
-                result.unwrap_err().failure_fact().class(),
-                FailureClass::Resource
-            );
-        } else {
-            result.unwrap();
-        }
-        let trace = good.trace();
-        assert_eq!(trace[0], (CompilePhase::Decode, 0));
-        assert!(
-            trace
-                .iter()
-                .all(|(p, n)| *p == CompilePhase::Decode && *n <= 256)
-        );
-        if bound == MAX_CONTROL_DEPTH {
-            // Source preflight flushes before each original map operation;
-            // those smaller checkpoints still account for every actual root.
-            assert!(
-                trace
-                    .iter()
-                    .map(|(_, units)| u64::from(*units))
-                    .sum::<u64>()
-                    >= 320
-            );
-        }
-        for at in 0..trace.len() {
-            for cause in [
-                CompileControlError::Cancelled,
-                CompileControlError::DeadlineExceeded,
-                CompileControlError::ResourceExhausted,
-            ] {
-                let refusing = Control::at(at, cause.clone());
-                assert!(
-                    matches!(run(bound,&refusing),Err(UnitError::Control(actual))if actual==cause)
-                );
-                assert_eq!(refusing.trace(), trace[..=at]);
-            }
+    let good = Control::good();
+    run(&good).unwrap();
+    let trace = good.trace();
+    assert_eq!(trace[0], (CompilePhase::Decode, 0));
+    assert!(
+        trace
+            .iter()
+            .all(|(p, n)| *p == CompilePhase::Decode && *n <= 256)
+    );
+    // Source preflight flushes before each original map operation; those
+    // smaller checkpoints still account for every actual root.
+    assert!(
+        trace
+            .iter()
+            .map(|(_, units)| u64::from(*units))
+            .sum::<u64>()
+            >= 320
+    );
+    for at in 0..trace.len() {
+        for cause in [
+            CompileControlError::Cancelled,
+            CompileControlError::DeadlineExceeded,
+            CompileControlError::ResourceExhausted,
+        ] {
+            let refusing = Control::at(at, cause.clone());
+            assert!(matches!(run(&refusing), Err(UnitError::Control(actual)) if actual == cause));
+            assert_eq!(refusing.trace(), trace[..=at]);
         }
     }
 }

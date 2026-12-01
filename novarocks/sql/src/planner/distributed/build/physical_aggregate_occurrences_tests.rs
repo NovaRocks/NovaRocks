@@ -575,6 +575,63 @@ fn request<'a>(
         c,
     )
 }
+#[test]
+fn aggregate_request_preserves_4097_order_keys_and_original_control() {
+    const ORDER_KEYS: usize = 4_097;
+    let input_type = ty(DataType::Int64, true);
+    let fixture = Fixture::new(
+        "min",
+        input_type.clone(),
+        Source::Value,
+        AggregatePhase::Single,
+        1,
+        ORDER_KEYS,
+        |_| {},
+    );
+    let control = Control::default();
+    let authored = request(&fixture, 0, &control).unwrap();
+    assert!(std::ptr::eq(authored.source(), fixture.call(0)));
+    assert_eq!(authored.request().logical_argument_count, 1);
+    assert_eq!(authored.request().arguments.len(), 1 + ORDER_KEYS);
+    assert_eq!(authored.selected().argument_types.len(), 1 + ORDER_KEYS);
+    for (ordinal, sort) in authored.source().order_by.iter().enumerate() {
+        assert_eq!(sort.expr.get() as usize, ordinal + 1);
+        assert_eq!(
+            sort.direction,
+            if ordinal % 2 == 0 {
+                SortDirection::Descending
+            } else {
+                SortDirection::Ascending
+            }
+        );
+        assert_eq!(
+            sort.null_ordering,
+            if ordinal % 2 == 0 {
+                NullOrdering::First
+            } else {
+                NullOrdering::Last
+            }
+        );
+    }
+    assert!(matches!(
+        &authored.request().arguments[ORDER_KEYS],
+        FunctionArgument::Value { value_type, constant: None } if value_type == &input_type
+    ));
+    let baseline = control.trace();
+    let stop = baseline.len() / 2;
+    let refusing = Control {
+        refusal: Some((stop, CompileControlError::Cancelled)),
+        ..Control::default()
+    };
+    assert!(matches!(
+        request(&fixture, 0, &refusing),
+        Err(PhysicalAggregateRequestError::Control(
+            CompileControlError::Cancelled
+        ))
+    ));
+    assert_eq!(refusing.trace(), baseline[..=stop]);
+}
+
 fn context(o: &AuthoredPhysicalOccurrences, site: PhysicalCallSite) -> RelationEffectContext {
     o.relational_contexts
         .iter()

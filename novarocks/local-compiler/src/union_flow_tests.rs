@@ -163,19 +163,20 @@ fn union_flow_every_actual_small_control_prefix_preserves_all_three_first_causes
     }
 }
 #[test]
-fn union_flow_reference_ceiling_refuses_before_reserve_or_output_publication() {
-    // Four real source roots coexist with both normalization branches. No raw
-    // malformed flow or duplicate numeric use is needed to exceed the sum.
+fn union_flow_counts_each_units_references_independently() {
+    // Four real source roots coexist with both normalization branches.
     let width = MAX_CONTROL_USE_REFERENCES / 2;
     let source = fixture::fixture_width(width);
-    let original = source.package.clone();
-    let control = Control::default();
-    assert!(matches!(
-        fixture::compile(&source, &fixture::functions(), &control),
-        Err(FragmentCompileError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-    assert!(std::sync::Arc::ptr_eq(&source.package, &original));
-    assert_eq!(source.package.fragment().nodes().len(), 3);
+    let program = fixture::compile(&source, &fixture::functions(), &Control::default()).unwrap();
+    let roots = synthetic(&program);
+    assert_eq!(roots.len(), 2);
+    for branch in roots {
+        assert_eq!(branch.len(), width);
+        let (unit, _) = compiled_root(&program, branch[0]);
+        assert_eq!(unit.control_flow().use_reference_count(), width);
+        assert_eq!(
+            input_ordinal(&program, branch[width - 1]),
+            if (width - 1) % 3 == 1 { 0 } else { 1 }
+        );
+    }
 }

@@ -21,7 +21,7 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use novarocks_constant_contract::ConstantPool;
-use novarocks_functions::{FunctionArgumentType, FunctionVolatility};
+use novarocks_functions::FunctionVolatility;
 use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, ValueLogicalType};
 use std::{
     collections::HashMap,
@@ -478,33 +478,8 @@ fn logical_capture_small_success_and_ordinary_tails_keep_every_original_control_
 }
 
 #[test]
-fn logical_capture_count_admission_precedes_iterator_and_wide_lambda_observes_real_quantum() {
-    let args = [column(ty(DataType::Int64, false))];
-    let original = binding(&args, ty(DataType::Int64, false), 1);
-    let mut resolved = original.resolved().clone();
-    resolved.selected.argument_types = vec![
-        FunctionArgumentType::Value(args[0].value_type.clone());
-        MAX_CALL_EFFECT_ARGUMENTS + 1
-    ]
-    .into();
-    let over = SqlFunctionBinding::from_test(resolved, DecimalOverflowPolicy::OutputNull);
-    let traversed = std::cell::Cell::new(0usize);
-    let control = Control::default();
-    assert!(matches!(
-        capture_logical_call_arguments(
-            &over,
-            1,
-            args.iter().inspect(|_| traversed.set(traversed.get() + 1)),
-            policy(),
-            &control
-        ),
-        Err(LogicalCallArgumentCaptureError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-    assert_eq!(traversed.get(), 0);
-    assert_eq!(control.trace(), [0]);
-    let args = [lambda(320)];
+fn logical_capture_wide_lambda_observes_real_quantum() {
+    let args = [lambda(4_097)];
     let selected = binding(&args, ty(DataType::Boolean, false), 1);
     let control = Control::default();
     let captured = capture_logical_call_arguments(&selected, 1, &args, policy(), &control).unwrap();
@@ -514,7 +489,7 @@ fn logical_capture_count_admission_precedes_iterator_and_wide_lambda_observes_re
     else {
         panic!("lambda")
     };
-    assert_eq!(parameter_types.len(), 320);
+    assert_eq!(parameter_types.len(), 4_097);
     let baseline = control.trace();
     let quantum = baseline
         .iter()
@@ -679,21 +654,18 @@ fn authored_move_uses_the_original_bounded_collection_and_control_tails() {
         trace.iter().filter(|units| **units > 0).count() >= 320,
         "opaque-author boundaries permit short checkpoints on every channel"
     );
-    let mut over = selected.resolved().clone();
-    over.selected.argument_types = vec![
-        FunctionArgumentType::Value(args[0].value_type.clone());
-        MAX_CALL_EFFECT_ARGUMENTS + 1
-    ]
-    .into();
-    let over = SqlFunctionBinding::from_test(over, DecimalOverflowPolicy::OutputNull);
-    let control = Control::default();
-    assert!(matches!(
-        move_authored_call_arguments_observed(&over, 1, make(1), policy(), &control),
-        Err(LogicalCallArgumentCaptureError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-    assert_eq!(control.trace(), [0]);
+    let wide_args = vec![args[0].clone(); 4_097];
+    let wide = binding(&wide_args, ty(DataType::Int64, false), wide_args.len());
+    let args = make(wide_args.len());
+    let authored = move_authored_call_arguments_observed(
+        &wide,
+        args.len(),
+        args,
+        policy(),
+        &Control::default(),
+    )
+    .unwrap();
+    assert_eq!(authored.request().arguments.len(), wide_args.len());
 }
 
 #[test]

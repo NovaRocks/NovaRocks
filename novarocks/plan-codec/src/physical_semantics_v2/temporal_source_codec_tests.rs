@@ -97,7 +97,7 @@ fn all_six_exact_source_facts_roundtrip_with_distinct_use_occurrences() {
     }
 }
 #[test]
-fn missing_unknown_reordered_duplicate_and_overdepth_wire_facts_are_rejected() {
+fn missing_unknown_reordered_duplicate_and_empty_wire_facts_are_rejected() {
     let original = encode(
         &plan(F::SecondsCastOther {
             cast_chain: Box::from([C::Ordinary]),
@@ -136,14 +136,24 @@ fn missing_unknown_reordered_duplicate_and_overdepth_wire_facts_are_rejected() {
     let mut dto = original.clone();
     dto.cast_chain[0] = 0;
     cases.push(dto);
-    let mut dto = original.clone();
-    dto.cast_chain = vec![
-        wire::TemporalCastKind::Ordinary as i32;
-        novarocks_type_contract::MAX_CONTROL_DEPTH + 1
-    ];
-    cases.push(dto);
     for dto in cases {
         assert!(decode(&dto, &Control::default()).is_err());
+    }
+}
+
+#[test]
+fn temporal_source_cast_order_roundtrips_past_old_depth_and_environment_bounds() {
+    for cast_count in [97, 4_094] {
+        let mut casts = vec![C::Ordinary; cast_count];
+        casts[0] = C::Time;
+        casts[cast_count - 1] = C::TimeFromDatetime;
+        let original = plan(F::SecondsCastOther {
+            cast_chain: casts.into_boxed_slice(),
+        });
+        let dto = encode(&original, &Control::default()).unwrap();
+        assert_eq!(dto.cast_chain.len(), cast_count);
+        assert_eq!(dto.sources.len(), 3);
+        assert_eq!(decode(&dto, &Control::default()).unwrap(), original);
     }
 }
 #[test]

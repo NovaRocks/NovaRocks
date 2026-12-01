@@ -44,13 +44,14 @@ use novarocks_execution::runtime_filter::{
 use novarocks_types::UniqueId;
 
 use super::{
-    BackendChannelIdentity, BackendChannelInstall, BackendConsumerInstall, BackendCoverageProgress,
-    BackendCoverageState, BackendFrontendFeedbackPublication, BackendInstallPolicy,
-    BackendInstallPolicyError, BackendParticipantIdentity, BackendProducerInstall,
-    BackendProducerStreamIdentity, BackendReducedLogicalDomain, BackendReducedLogicalSnapshot,
-    BackendReductionApply, BackendReductionState, BackendReductionStateError, BackendRouteEdgeId,
-    BackendRuntimeFilterEvent, BackendRuntimeFilterEventObserver, BackendSubscriptionError,
-    BackendSubscriptionGroup, MAX_RUNTIME_FILTER_PRODUCER_PARTITIONS_PER_INSTANCE,
+    BackendChannelIdentity, BackendChannelInstall, BackendConsumerInstall, BackendCoverageError,
+    BackendCoverageProgress, BackendCoverageState, BackendFrontendFeedbackPublication,
+    BackendInstallPolicy, BackendInstallPolicyError, BackendParticipantIdentity,
+    BackendProducerInstall, BackendProducerStreamIdentity, BackendReducedLogicalDomain,
+    BackendReducedLogicalSnapshot, BackendReductionApply, BackendReductionState,
+    BackendReductionStateError, BackendRouteEdgeId, BackendRuntimeFilterEvent,
+    BackendRuntimeFilterEventObserver, BackendSubscriptionError, BackendSubscriptionGroup,
+    MAX_RUNTIME_FILTER_PRODUCER_PARTITIONS_PER_INSTANCE,
 };
 
 /// A Backend-owned encoded delivery ready for the participant's route authority.
@@ -152,6 +153,7 @@ pub enum BackendRuntimeFilterSessionError {
         reason = "Retained for staged backend runtime-filter domain and materialization integration."
     )]
     Reduction(BackendReductionStateError),
+    Coverage(BackendCoverageError),
     ProducerShapeMismatch,
     ConsumerContractMismatch,
 }
@@ -278,9 +280,9 @@ impl BackendRuntimeFilterSession {
             let reduction = BackendReductionState::new(policy.clone())
                 .map_err(BackendRuntimeFilterSessionError::Reduction)?;
             let availability = BackendCoverageState::new(channel.availability_coverage())
-                .expect("BackendChannelInstall has validated coverage");
+                .map_err(BackendRuntimeFilterSessionError::Coverage)?;
             let terminal = BackendCoverageState::new(channel.terminal_coverage())
-                .expect("BackendChannelInstall has validated coverage");
+                .map_err(BackendRuntimeFilterSessionError::Coverage)?;
             (
                 Some(policy),
                 Some(Mutex::new(reduction)),
@@ -402,7 +404,7 @@ impl BackendRuntimeFilterSession {
                 availability
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
-                    .progress(self.channel.availability_coverage())
+                    .progress()
             })
     }
 
@@ -417,7 +419,7 @@ impl BackendRuntimeFilterSession {
                 terminal
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
-                    .progress(self.channel.terminal_coverage())
+                    .progress()
             })
     }
 
@@ -1582,10 +1584,15 @@ mod tests {
             [instance(53)],
         )
         .unwrap();
-        let coverage = BackendCoverage::all_of([
-            BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
-            BackendCoverage::witness(BackendCoverageWitnessId::new(31)),
-        ])
+        use crate::runtime_filter::domain::BackendCoverageNode::{AllOf, Witness};
+        let coverage = BackendCoverage::try_new(
+            Box::from([
+                Witness(BackendCoverageWitnessId::new(29)),
+                Witness(BackendCoverageWitnessId::new(31)),
+                AllOf(Box::from([0, 1])),
+            ]),
+            2,
+        )
         .unwrap();
         let channel = BackendChannelInstall::new(
             RuntimeFilterChannelId::new(11),
@@ -1880,7 +1887,10 @@ mod tests {
             )
             .unwrap();
             let witness = BackendCoverageWitnessId::new(29);
-            let coverage = BackendCoverage::all_of([BackendCoverage::witness(witness)]).unwrap();
+            use crate::runtime_filter::domain::BackendCoverageNode::{AllOf, Witness};
+            let coverage =
+                BackendCoverage::try_new(Box::from([Witness(witness), AllOf(Box::from([0]))]), 1)
+                    .unwrap();
             let profile =
                 ConsumerArtifactProfile::new(BTreeSet::from([ArtifactKind::EmptyDomain]), None)
                     .unwrap();

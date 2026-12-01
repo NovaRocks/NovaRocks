@@ -151,11 +151,10 @@ pub(super) fn table_function_abi(
 
 /// Additional resource upper bound of one TableFunction beyond its own node
 /// and output channels: its subordinate Project node, that Project's output
-/// channels and the relation's result channels, and one derived definition per
-/// pass-through output.
+/// channels and the relation's result channels.
 pub(crate) fn resource_bound(
     node: &PhysicalNode,
-) -> Result<Option<(usize, usize, usize)>, FragmentCompileError> {
+) -> Result<Option<(usize, usize)>, FragmentCompileError> {
     let NodeKind::TableFunction {
         function,
         arguments,
@@ -173,7 +172,7 @@ pub(crate) fn resource_bound(
         .checked_add(arguments.len())
         .and_then(|width| width.checked_add(function.result_types.len()))
         .ok_or(CompileControlError::ResourceExhausted)?;
-    Ok(Some((1, channels, pass_through)))
+    Ok(Some((1, channels)))
 }
 
 /// One TableFunction's planned channels.

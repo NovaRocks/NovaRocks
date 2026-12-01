@@ -897,7 +897,7 @@ fn final_owner_keeps_nonempty_split_predicates_outside_compiled_capability() {
 }
 
 #[test]
-fn final_owner_definition_budget_counts_actual_unit_table_positions() {
+fn final_owner_preserves_independently_legal_unit_definitions() {
     let half = novarocks_expression::MAX_STATIC_EXPRESSIONS / 2;
     let unit = crate::test_support::large_static_unit(half);
     assert_eq!(unit.definitions().nodes().len(), half);
@@ -929,28 +929,23 @@ fn final_owner_definition_budget_counts_actual_unit_table_positions() {
             &[(0, novarocks_type_contract::EvaluationDemand::Value)],
         ),
     ];
-    let error = match finish(
+    let accepted = finish(
         over,
         operators(false, u32::MAX),
         &allowed(),
         CompiledProgramFacts::default(),
         &Control::default(),
-    ) {
-        Ok(_) => panic!("expected the original fragment resource limit"),
-        Err(error) => error,
-    };
-    assert_eq!(error, LocalProgramCompileError::TooManyDefinitions);
-    use novarocks_failure_contract::{FailureClass, FailureProjection, ResourceDimension};
-    assert_eq!(error.failure_fact().class(), FailureClass::Resource);
-    let facts = error.failure_fact();
+    )
+    .unwrap();
     assert_eq!(
-        facts.resource().unwrap().dimension,
-        ResourceDimension::Items
+        accepted
+            .units()
+            .iter()
+            .map(|unit| unit.definitions().nodes().len())
+            .sum::<usize>(),
+        novarocks_expression::MAX_STATIC_EXPRESSIONS + 1,
     );
-    assert_eq!(
-        facts.resource().unwrap().limit,
-        Some(novarocks_expression::MAX_STATIC_EXPRESSIONS as u64)
-    );
+    assert!(Arc::ptr_eq(&accepted.units()[0], &accepted.units()[1]));
 }
 
 #[test]
@@ -1029,8 +1024,7 @@ fn final_owner_constant_backing_keeps_shared_and_independent_sources() {
 }
 
 #[test]
-fn final_owner_reference_budget_sums_individually_legal_units_at_near_exact_and_over() {
-    use novarocks_failure_contract::{FailureClass, FailureProjection};
+fn final_owner_counts_each_units_control_references_independently() {
     use novarocks_type_contract::{EvaluationDemand, MAX_CONTROL_USE_REFERENCES};
     let root_count = MAX_CONTROL_USE_REFERENCES / 2;
     let roots = vec![(0, EvaluationDemand::Value); root_count];
@@ -1046,35 +1040,23 @@ fn final_owner_reference_budget_sums_individually_legal_units_at_near_exact_and_
         if extra {
             fixture.units.push(one.clone());
         }
-        let result = finish(
+        let program = finish(
             fixture,
             operators(false, u32::MAX),
             &allowed(),
             CompiledProgramFacts::default(),
             &Control::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            program
+                .units()
+                .iter()
+                .map(|unit| unit.control_flow().use_reference_count())
+                .sum::<usize>(),
+            MAX_CONTROL_USE_REFERENCES + usize::from(extra)
         );
-        if extra {
-            let error = match result {
-                Ok(_) => panic!("fragment references exceeded the original shared bound"),
-                Err(error) => error,
-            };
-            assert_eq!(
-                error,
-                LocalProgramCompileError::Calls(ProgramResolvedCallsError::TooManyItems)
-            );
-            assert_eq!(error.failure_fact().class(), FailureClass::Resource);
-        } else {
-            let program = result.unwrap();
-            assert_eq!(
-                program
-                    .units()
-                    .iter()
-                    .map(|unit| unit.control_flow().use_reference_count())
-                    .sum::<usize>(),
-                MAX_CONTROL_USE_REFERENCES
-            );
-            assert!(Arc::ptr_eq(&program.units()[0], &program.units()[1]));
-        }
+        assert!(Arc::ptr_eq(&program.units()[0], &program.units()[1]));
     }
     let near = crate::test_support::constant_unit(
         &[crate::test_support::integer(7)],

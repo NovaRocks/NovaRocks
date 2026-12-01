@@ -1247,9 +1247,6 @@ impl EngineFunctionCatalog {
                 },
                 &mut work,
             )?;
-            if lambda_arity > crate::MAX_CALL_EFFECT_ARGUMENTS {
-                return Err(CompileControlError::ResourceExhausted.into());
-            }
             work.flush()?;
             let shape = binding.resolver.pure_author().begin_higher_order_binding(
                 ordinary_ordinal,
@@ -1893,9 +1890,6 @@ fn validate_request(
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FunctionBindingError> {
-    if request.arguments.len() > crate::MAX_CALL_EFFECT_ARGUMENTS {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     if let Some(expected) = request.expected_result_type {
         validate_value_type(expected, work)?;
     }
@@ -1927,9 +1921,6 @@ fn validate_request(
                 parameter_types,
                 result_type,
             } => {
-                if parameter_types.len() > crate::MAX_CALL_EFFECT_ARGUMENTS {
-                    return Err(CompileControlError::ResourceExhausted.into());
-                }
                 for ty in parameter_types {
                     work.step()?;
                     validate_value_type(ty, work)?;
@@ -1964,9 +1955,6 @@ fn validate_selection(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FunctionBindingError> {
     validate_request(declaration.kind, request, work)?;
-    if selected.argument_types.len() > crate::MAX_CALL_EFFECT_ARGUMENTS {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     for argument in &selected.argument_types {
         work.step()?;
         validate_argument_type(argument, work)?;
@@ -1974,9 +1962,6 @@ fn validate_selection(
     match &selected.result_type {
         FunctionResultType::Scalar(ty) => validate_value_type(ty, work)?,
         FunctionResultType::Relation(types) => {
-            if types.len() > crate::MAX_CALL_EFFECT_ARGUMENTS {
-                return Err(CompileControlError::ResourceExhausted.into());
-            }
             for ty in types {
                 work.step()?;
                 validate_value_type(ty, work)?;
@@ -2096,9 +2081,6 @@ fn validate_argument_type(
             parameter_types,
             result_type,
         } => {
-            if parameter_types.len() > crate::MAX_CALL_EFFECT_ARGUMENTS {
-                return Err(CompileControlError::ResourceExhausted.into());
-            }
             for ty in parameter_types {
                 work.step()?;
                 validate_value_type(ty, work)?;

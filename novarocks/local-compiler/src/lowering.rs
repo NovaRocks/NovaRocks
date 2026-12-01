@@ -447,7 +447,6 @@ fn lower_with_creation<
     let mut writers = BTreeSet::new();
     let mut stack = Vec::new();
     let mut expanded_nodes = physical.nodes().len();
-    let mut derived_definitions = 0usize;
     let mut channel_count = 0usize;
     for node in physical.nodes().values() {
         let pieces = if matches!(node.kind, NodeKind::SetOp { .. }) {
@@ -471,16 +470,12 @@ fn lower_with_creation<
             .ok_or(CompileControlError::ResourceExhausted)?;
         // A join also owns its side and scope roles, and may publish its
         // output through one selection Project of derived slot reads.
-        if let Some((pieces, channels, definitions)) = crate::join::resource_bound(physical, node)?
-        {
+        if let Some((pieces, channels)) = crate::join::resource_bound(physical, node)? {
             expanded_nodes = expanded_nodes
                 .checked_add(pieces)
                 .ok_or(CompileControlError::ResourceExhausted)?;
             channel_count = channel_count
                 .checked_add(channels)
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            derived_definitions = derived_definitions
-                .checked_add(definitions)
                 .ok_or(CompileControlError::ResourceExhausted)?;
         }
         if let Some((pieces, channels)) = crate::generate_series::resource_bound(node) {
@@ -493,29 +488,17 @@ fn lower_with_creation<
         }
         // A table function also owns its argument Project, that Project's
         // channels and pass-through reads, and its relation result channels.
-        if let Some((pieces, channels, definitions)) = crate::table_function::resource_bound(node)?
-        {
+        if let Some((pieces, channels)) = crate::table_function::resource_bound(node)? {
             expanded_nodes = expanded_nodes
                 .checked_add(pieces)
                 .ok_or(CompileControlError::ResourceExhausted)?;
             channel_count = channel_count
                 .checked_add(channels)
                 .ok_or(CompileControlError::ResourceExhausted)?;
-            derived_definitions = derived_definitions
-                .checked_add(definitions)
-                .ok_or(CompileControlError::ResourceExhausted)?;
         }
         if matches!(node.kind, NodeKind::SetOp { .. }) {
             expanded_nodes = expanded_nodes
                 .checked_add(node.inputs.len())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            derived_definitions = derived_definitions
-                .checked_add(
-                    node.inputs
-                        .len()
-                        .checked_mul(node.output.columns.len())
-                        .ok_or(CompileControlError::ResourceExhausted)?,
-                )
                 .ok_or(CompileControlError::ResourceExhausted)?;
         }
         work.step()?;
@@ -544,73 +527,23 @@ fn lower_with_creation<
         expanded_nodes = expanded_nodes
             .checked_add(1)
             .ok_or(CompileControlError::ResourceExhausted)?;
-        derived_definitions = derived_definitions
-            .checked_add(width)
-            .ok_or(CompileControlError::ResourceExhausted)?;
         channel_count = channel_count
             .checked_add(width)
             .ok_or(CompileControlError::ResourceExhausted)?;
     }
-    // Each scan runtime-filter consumer key is one derived slot read.
-    derived_definitions = derived_definitions
-        .checked_add(runtime_filters.consumer_count()?)
-        .ok_or(CompileControlError::ResourceExhausted)?;
-    let derived_roots = derived_definitions
-        .checked_add(runtime_filters.join_consumer_count()?)
-        .ok_or(CompileControlError::ResourceExhausted)?;
-    let mut definition_count = 0usize;
-    let mut region_count = 0usize;
-    let mut use_count = 0usize;
-    let mut references = derived_roots;
-    for node in physical.nodes().values() {
-        work.step()?;
-        if let Some(unit) = &node.expressions {
-            definition_count = definition_count
-                .checked_add(unit.definitions().len())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            region_count = region_count
-                .checked_add(unit.control_flow().regions().len())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            use_count = use_count
-                .checked_add(unit.control_flow().uses().len())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            references = references
-                .checked_add(unit.control_flow().use_reference_count())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-        }
-    }
-    if channel_count > MAX_PROGRAM_TYPED_CHANNELS
-        || expanded_nodes
-            .checked_mul(2)
-            .is_none_or(|n| n > MAX_PROFILE_REFERENCES)
-        || expanded_nodes > MAX_PROGRAM_NODES
-        || expanded_nodes > MAX_PROGRAM_EXPANDED_OCCURRENCES
-        || definition_count
-            .checked_add(derived_definitions)
-            .is_none_or(|n| n > novarocks_type_contract::MAX_CONTROL_DEFINITIONS)
-        || region_count
-            .checked_add(derived_roots)
-            .is_none_or(|n| n > novarocks_type_contract::MAX_CONTROL_DEFINITIONS)
-        || use_count
-            .checked_add(derived_roots)
-            .is_none_or(|n| n > novarocks_type_contract::MAX_CONTROL_DEFINITIONS)
-        || references > novarocks_type_contract::MAX_CONTROL_USE_REFERENCES
-    {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
-    std::alloc::Layout::array::<(NodeId, bool, usize)>(expanded_nodes)
-        .map_err(|_| CompileControlError::ResourceExhausted)?;
     work.flush()?;
+    // The traversal holds at most one enter/exit work item per physical
+    // occurrence at a time. Every ordinary node has a single owner.
     stack
-        .try_reserve_exact(expanded_nodes)
+        .try_reserve_exact(physical.nodes().len())
         .map_err(|_| CompileControlError::ResourceExhausted)?;
     order
         .try_reserve_exact(physical.nodes().len())
         .map_err(|_| CompileControlError::ResourceExhausted)?;
     // A join may consume one replica of a complete build subtree.
     let replicated_builds = crate::join::replicated_build_inputs(physical, work)?;
-    stack.push((physical.root(), false, 0usize));
-    while let Some((id, exiting, depth)) = stack.pop() {
+    stack.push((physical.root(), false));
+    while let Some((id, exiting)) = stack.pop() {
         work.step()?;
         if exiting {
             order.push(id);
@@ -627,16 +560,6 @@ fn lower_with_creation<
             .nodes()
             .get(&id)
             .ok_or(FragmentCompileError::Invalid("missing physical node"))?;
-        // Project and Aggregate lower to the linear worklist. Their outgoing
-        // chains keep the same recursive depth as the current physical node.
-        let recursive_depth = depth
-            + usize::from(!matches!(
-                node.kind,
-                NodeKind::Project { .. } | NodeKind::Aggregate { .. }
-            ));
-        if recursive_depth > MAX_RECURSIVE_PIPELINE_BUILD_DEPTH {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         // A partitioned single-copy layout only says how rows are placed
         // across instances. Families with a whole-relation meaning (global
         // Sort, Single/Final TopN, Limit, global row-count assertion) reach
@@ -669,12 +592,6 @@ fn lower_with_creation<
         let supported = match &node.kind {
             NodeKind::GenerateSeries { .. } => {
                 crate::generate_series::admit(package, node, work)?;
-                if recursive_depth
-                    .checked_add(1)
-                    .is_none_or(|depth| depth > MAX_RECURSIVE_PIPELINE_BUILD_DEPTH)
-                {
-                    return Err(CompileControlError::ResourceExhausted.into());
-                }
                 true
             }
             NodeKind::SystemRelation { .. }
@@ -765,11 +682,14 @@ fn lower_with_creation<
         if join {
             crate::join::orient_join(node)?;
         }
-        stack.push((id, true, depth));
+        stack.push((id, true));
         for &child in node.inputs.iter().rev() {
-            // The derived selection, normalization and argument Projects
-            // introduced by lowering also use the linear worklist.
-            stack.push((child, false, recursive_depth));
+            // Malformed graphs can schedule repeated references before the
+            // visit that rejects them.
+            stack
+                .try_reserve(1)
+                .map_err(|_| CompileControlError::ResourceExhausted)?;
+            stack.push((child, false));
             work.step()?;
         }
     }

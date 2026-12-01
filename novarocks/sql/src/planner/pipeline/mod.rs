@@ -52,6 +52,7 @@ pub(crate) fn insert_pre_expand_keyed_assert(
     Ok(())
 }
 
+#[recursive::recursive]
 fn validate_pre_expand_keyed_assert_in_node(
     node: &PhysicalPlanNode,
     keyed_assert: &PreExpandKeyedAssertSpec,
@@ -98,6 +99,7 @@ fn validate_pre_expand_keyed_assert_in_node(
     Ok(())
 }
 
+#[recursive::recursive]
 fn apply_pre_expand_keyed_assert_in_node(
     node: &mut PhysicalPlanNode,
     keyed_assert: &PreExpandKeyedAssertSpec,

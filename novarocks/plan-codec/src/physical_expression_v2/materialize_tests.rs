@@ -553,15 +553,7 @@ fn owned(
     let control = Control::default();
     f.with_tokens(defs, &control, |e, fs, ags| {
         materialize_expressions(
-            prepare_expression_materialization(
-                e,
-                fs,
-                ags,
-                &p::PlanLimits::FROZEN,
-                SOURCE,
-                limits(),
-            )
-            .unwrap(),
+            prepare_expression_materialization(e, fs, ags, SOURCE, limits()).unwrap(),
         )
         .unwrap()
         .into_definitions()
@@ -758,15 +750,7 @@ fn owned_expression_requests_have_independent_dense_slice_dictionary_and_list_la
     let f = Fixture::new(&control);
     let defs = golden();
     f.with_tokens(&defs, &control, |e, fs, ags| {
-        let prepared = prepare_expression_materialization(
-            e,
-            fs,
-            ags,
-            &p::PlanLimits::FROZEN,
-            SOURCE,
-            limits(),
-        )
-        .unwrap();
+        let prepared = prepare_expression_materialization(e, fs, ags, SOURCE, limits()).unwrap();
         let facts = *prepared.facts();
         let bytes = 2 * Layout::array::<novarocks_expression_contract::ExprNode>(4)
             .unwrap()
@@ -833,20 +817,11 @@ fn owned_expression_seven_exact_and_under_axes_keep_known_numeric_primary() {
     let defs = golden();
     f.with_tokens(&defs, &control, |e, fs, ags| {
         let tight = caps(
-            *prepare_expression_materialization(
-                e,
-                fs,
-                ags,
-                &p::PlanLimits::FROZEN,
-                SOURCE,
-                limits(),
-            )
-            .unwrap()
-            .facts(),
+            *prepare_expression_materialization(e, fs, ags, SOURCE, limits())
+                .unwrap()
+                .facts(),
         );
-        let prepared =
-            prepare_expression_materialization(e, fs, ags, &p::PlanLimits::FROZEN, SOURCE, tight)
-                .unwrap();
+        let prepared = prepare_expression_materialization(e, fs, ags, SOURCE, tight).unwrap();
         assert_eq!(
             materialize_expressions(prepared)
                 .unwrap()
@@ -868,14 +843,7 @@ fn owned_expression_seven_exact_and_under_axes_keep_known_numeric_primary() {
             };
             control.arm(None);
             assert!(matches!(
-                prepare_expression_materialization(
-                    e,
-                    fs,
-                    ags,
-                    &p::PlanLimits::FROZEN,
-                    SOURCE,
-                    under
-                ),
+                prepare_expression_materialization(e, fs, ags, SOURCE, under),
                 Err(Error::Control(CompileControlError::ResourceExhausted))
             ));
             control.disarm();
@@ -885,14 +853,7 @@ fn owned_expression_seven_exact_and_under_axes_keep_known_numeric_primary() {
             under.max_definitions = 0;
             control.arm(Some((1, late)));
             assert!(matches!(
-                prepare_expression_materialization(
-                    e,
-                    fs,
-                    ags,
-                    &p::PlanLimits::FROZEN,
-                    SOURCE,
-                    under
-                ),
+                prepare_expression_materialization(e, fs, ags, SOURCE, under),
                 Err(Error::Control(CompileControlError::ResourceExhausted))
             ));
             assert_eq!(control.trace(), [0]);
@@ -920,14 +881,7 @@ fn owned_expression_foreign_equal_namespaces_and_source_floor_remain_ordinary() 
         )
         .unwrap();
         assert!(matches!(
-            prepare_expression_materialization(
-                e,
-                &foreign,
-                ags,
-                &p::PlanLimits::FROZEN,
-                SOURCE,
-                limits()
-            ),
+            prepare_expression_materialization(e, &foreign, ags, SOURCE, limits()),
             Err(Error::InvalidShape(
                 "expression materialization has different original namespaces or control"
             ))
@@ -945,14 +899,7 @@ fn owned_expression_foreign_equal_namespaces_and_source_floor_remain_ordinary() 
                     + ags.retained_output_floor().unwrap(),
             );
         assert!(matches!(
-            prepare_expression_materialization(
-                e,
-                fs,
-                ags,
-                &p::PlanLimits::FROZEN,
-                known - 1,
-                limits()
-            ),
+            prepare_expression_materialization(e, fs, ags, known - 1, limits()),
             Err(Error::Binding(
                 crate::physical_binding_v2::BindingCodecError::InvalidShape(
                     "binding materialization source invoice omits original namespace"
@@ -960,15 +907,7 @@ fn owned_expression_foreign_equal_namespaces_and_source_floor_remain_ordinary() 
             ))
         ));
         let out = materialize_expressions(
-            prepare_expression_materialization(
-                e,
-                fs,
-                ags,
-                &p::PlanLimits::FROZEN,
-                SOURCE,
-                limits(),
-            )
-            .unwrap(),
+            prepare_expression_materialization(e, fs, ags, SOURCE, limits()).unwrap(),
         )
         .unwrap();
         let foreign_control = Control::default();
@@ -989,11 +928,11 @@ fn owned_expression_actual_prepare_emit_and_ordinary_tails_keep_all_small_contro
     let defs = small();
     f.with_tokens(&defs,&control,|e,fs,ags|{
         for ordinary in [false,true]{
-            control.arm(None);let result=prepare_expression_materialization(e,fs,ags,&p::PlanLimits::FROZEN,if ordinary{1}else{SOURCE},limits());assert_eq!(result.is_ok(),!ordinary);let trace=control.trace();control.disarm();
-            for at in 0..trace.len(){for cause in CAUSES{control.arm(Some((at,cause.clone())));assert!(matches!(prepare_expression_materialization(e,fs,ags,&p::PlanLimits::FROZEN,if ordinary{1}else{SOURCE},limits()),Err(Error::Control(actual)) if actual==cause));assert_eq!(control.trace(),trace[..=at]);control.disarm();}}
+            control.arm(None);let result=prepare_expression_materialization(e,fs,ags,if ordinary{1}else{SOURCE},limits());assert_eq!(result.is_ok(),!ordinary);let trace=control.trace();control.disarm();
+            for at in 0..trace.len(){for cause in CAUSES{control.arm(Some((at,cause.clone())));assert!(matches!(prepare_expression_materialization(e,fs,ags,if ordinary{1}else{SOURCE},limits()),Err(Error::Control(actual)) if actual==cause));assert_eq!(control.trace(),trace[..=at]);control.disarm();}}
         }
-        let prepared=prepare_expression_materialization(e,fs,ags,&p::PlanLimits::FROZEN,SOURCE,limits()).unwrap();control.arm(None);materialize_expressions(prepared).unwrap();let trace=control.trace();control.disarm();
-        for at in 0..trace.len(){for cause in CAUSES{let prepared=prepare_expression_materialization(e,fs,ags,&p::PlanLimits::FROZEN,SOURCE,limits()).unwrap();control.arm(Some((at,cause.clone())));assert!(matches!(materialize_expressions(prepared),Err(Error::Control(actual)) if actual==cause));assert_eq!(control.trace(),trace[..=at]);control.disarm();}}
+        let prepared=prepare_expression_materialization(e,fs,ags,SOURCE,limits()).unwrap();control.arm(None);materialize_expressions(prepared).unwrap();let trace=control.trace();control.disarm();
+        for at in 0..trace.len(){for cause in CAUSES{let prepared=prepare_expression_materialization(e,fs,ags,SOURCE,limits()).unwrap();control.arm(Some((at,cause.clone())));assert!(matches!(materialize_expressions(prepared),Err(Error::Control(actual)) if actual==cause));assert_eq!(control.trace(),trace[..=at]);control.disarm();}}
     });
 }
 
@@ -1005,11 +944,11 @@ fn owned_expression_wide_actual_source_loops_and_dense_slice_preserve_quantum_pr
         .map(|i| definition(i, 0, wire::expression_definition::Kind::ValueId(0)))
         .collect::<Vec<_>>();
     f.with_tokens(&defs,&control,|e,fs,ags|{
-        control.arm(None);let prepared=prepare_expression_materialization(e,fs,ags,&p::PlanLimits::FROZEN,SOURCE,limits()).unwrap();let trace=control.trace();control.disarm();assert!(trace.contains(&256));
-        for at in [0,trace.iter().position(|n|*n==256).unwrap(),trace.len()-1]{for cause in CAUSES{control.arm(Some((at,cause.clone())));assert!(matches!(prepare_expression_materialization(e,fs,ags,&p::PlanLimits::FROZEN,SOURCE,limits()),Err(Error::Control(actual)) if actual==cause));assert_eq!(control.trace(),trace[..=at]);control.disarm();}}
+        control.arm(None);let prepared=prepare_expression_materialization(e,fs,ags,SOURCE,limits()).unwrap();let trace=control.trace();control.disarm();assert!(trace.contains(&256));
+        for at in [0,trace.iter().position(|n|*n==256).unwrap(),trace.len()-1]{for cause in CAUSES{control.arm(Some((at,cause.clone())));assert!(matches!(prepare_expression_materialization(e,fs,ags,SOURCE,limits()),Err(Error::Control(actual)) if actual==cause));assert_eq!(control.trace(),trace[..=at]);control.disarm();}}
         control.arm(None);let out=materialize_expressions(prepared).unwrap();assert_eq!(out.definitions().len(),320);assert_eq!(out.definitions().get(319).unwrap().ty,FunctionValueType::new(DataType::Int64,false));let trace=control.trace();control.disarm();
-        for at in [0,trace.len()/2,trace.len()-1]{for cause in CAUSES{let prepared=prepare_expression_materialization(e,fs,ags,&p::PlanLimits::FROZEN,SOURCE,limits()).unwrap();control.arm(Some((at,cause.clone())));assert!(matches!(materialize_expressions(prepared),Err(Error::Control(actual)) if actual==cause));assert_eq!(control.trace(),trace[..=at]);control.disarm();}}
-        for late in CAUSES{let mut under=limits();under.max_type_references=255;control.arm(Some((1,late)));assert!(matches!(prepare_expression_materialization(e,fs,ags,&p::PlanLimits::FROZEN,SOURCE,under),Err(Error::Control(CompileControlError::ResourceExhausted))));assert_eq!(control.trace(),[0]);control.disarm();}
+        for at in [0,trace.len()/2,trace.len()-1]{for cause in CAUSES{let prepared=prepare_expression_materialization(e,fs,ags,SOURCE,limits()).unwrap();control.arm(Some((at,cause.clone())));assert!(matches!(materialize_expressions(prepared),Err(Error::Control(actual)) if actual==cause));assert_eq!(control.trace(),trace[..=at]);control.disarm();}}
+        for late in CAUSES{let mut under=limits();under.max_type_references=255;control.arm(Some((1,late)));assert!(matches!(prepare_expression_materialization(e,fs,ags,SOURCE,under),Err(Error::Control(CompileControlError::ResourceExhausted))));assert_eq!(control.trace(),[0]);control.disarm();}
     });
 }
 
@@ -1192,7 +1131,6 @@ fn cast_modes_materialize_with_exact_target_fields() {
                     expressions,
                     functions,
                     aggregates,
-                    &p::PlanLimits::FROZEN,
                     SOURCE,
                     limits(),
                 )

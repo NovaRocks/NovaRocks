@@ -294,7 +294,7 @@ fn closed(
     pools: &ConstantPools,
     control: &dyn PureCompileControl,
 ) -> Result<(), ConstantReferenceError> {
-    validate_fragment_constants_observed(fragment, pools, true, crate::PlanLimits::FROZEN, control)
+    validate_fragment_constants_observed(fragment, pools, true, control)
 }
 fn plan(fragment: &crate::Fragment, pools: ConstantPools) -> crate::PhysicalPlan {
     let mut builder = crate::PlanBuilder::new(crate::PlanVersionId::try_new([81; 16]).unwrap())

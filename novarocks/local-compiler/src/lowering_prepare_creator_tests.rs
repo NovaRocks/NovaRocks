@@ -849,7 +849,6 @@ fn actual_nonempty_original_request_quotes_its_backing_and_survives_factory_exit
         &pools,
         &mut direct_scope,
         &mut direct_work,
-        novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS,
     )
     .unwrap();
     let without_holder: Vec<_> = trace
@@ -950,63 +949,66 @@ fn actual_nonempty_original_request_preserves_each_first_h_and_control_prefix_wi
 }
 
 #[test]
-fn original_request_header_gates_and_pending_control_precede_lazy_scope_creation() {
-    use crate::expressions::{ExpressionCreationFailure as F, ExpressionLoweringError as O};
-    use novarocks_physical_plan::StaticFunctionArgument as A;
+fn wide_original_request_uses_one_creator_and_keeps_its_last_channel() {
+    use crate::expressions::ExpressionCreationFailure;
+    use novarocks_functions::FunctionArgument;
     let pools = novarocks_physical_plan::ConstantPools::empty();
-    for axis in 0..3 {
-        let mut source = nonempty_original_request();
-        match axis {
-            0 => source.logical_argument_count = source.arguments.len() + 1,
-            1 => {
-                source.arguments = vec![
-                    source.arguments[0].clone();
-                    novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS + 1
-                ]
-                .into_boxed_slice();
-                source.logical_argument_count = source.arguments.len();
-            }
-            2 => {
-                let A::Lambda {
-                    parameter_types, ..
-                } = &mut source.arguments[1]
-                else {
-                    unreachable!()
-                };
-                *parameter_types = novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
-                    vec![
-                        parameter_types[0].clone();
-                        novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS + 1
-                    ]
-                    .into_boxed_slice(),
-                );
-            }
-            _ => unreachable!(),
-        }
-        let factory = Factory::new();
-        // An independently failing holder must not replace the original gate.
-        *factory.observations.request_stop.lock().unwrap() = Some(1);
-        let error = materialize_created_request(&source, &pools, &factory).unwrap_err();
-        if axis == 0 {
-            assert!(matches!(
-                error,
-                F::Owner(O::Invalid(
-                    "original request logical argument count exceeds channels"
-                ))
-            ));
-        } else {
-            assert!(matches!(
-                error,
-                F::Control(CompileControlError::ResourceExhausted)
-            ));
-        }
-        assert_eq!(factory.observations.next_scope.load(Ordering::SeqCst), 0);
-        assert_eq!(factory.observations.held.load(Ordering::SeqCst), 0);
-        assert!(!factory.observations.events().iter().any(|event| matches!(
-            event,
-            Event::Holder(..) | Event::Exact(..) | Event::Opaque(..)
-        )));
-    }
+    let mut source = nonempty_original_request();
+    let mut arguments = vec![source.arguments[0].clone(); 4_096];
+    arguments.push(source.arguments[1].clone());
+    source.arguments = arguments.into_boxed_slice();
+    source.logical_argument_count = 4_097;
+    let measurement = Factory::with_scope_limit(usize::MAX);
+    let trial = materialize_created_request(&source, &pools, &measurement).unwrap();
+    let quoted = measurement.observations.held.load(Ordering::SeqCst);
+    assert!(quoted > 64 * 1024);
+    drop(trial);
+    assert_eq!(measurement.observations.held.load(Ordering::SeqCst), 0);
+
+    let limited = Factory::with_scope_limit(quoted - 1);
+    assert!(matches!(
+        materialize_created_request(&source, &pools, &limited),
+        Err(ExpressionCreationFailure::Creator(FirstH(actual))) if Arc::ptr_eq(&actual, &limited.token)
+    ));
+    assert_eq!(limited.observations.held.load(Ordering::SeqCst), 0);
+    let factory = Factory::with_scope_limit(quoted);
+    let materialized = materialize_created_request(&source, &pools, &factory).unwrap();
+    let request = materialized.request();
+    assert_eq!(request.arguments.len(), 4_097);
+    assert_eq!(request.logical_argument_count, 4_097);
+    assert!(request.arguments[..4_096].iter().all(|argument| matches!(argument, FunctionArgument::Value { value_type, constant: None } if value_type.logical_type() == novarocks_type_contract::ValueLogicalType::Json)));
+    assert!(
+        matches!(request.arguments.last(), Some(FunctionArgument::Lambda { parameter_types, .. }) if parameter_types[0].logical_type() == novarocks_type_contract::ValueLogicalType::Uuid)
+    );
+    assert_eq!(factory.observations.next_scope.load(Ordering::SeqCst), 1);
+    assert_eq!(factory.observations.held.load(Ordering::SeqCst), quoted);
+    drop(materialized);
+    assert_eq!(factory.observations.held.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn original_request_count_and_pending_control_precede_lazy_scope_creation() {
+    use crate::expressions::{ExpressionCreationFailure as F, ExpressionLoweringError as O};
+    let pools = novarocks_physical_plan::ConstantPools::empty();
+    let mut malformed = nonempty_original_request();
+    malformed.logical_argument_count = malformed.arguments.len() + 1;
+    let factory = Factory::new();
+    // An independently failing holder must not replace the original refusal.
+    *factory.observations.request_stop.lock().unwrap() = Some(1);
+    let error = materialize_created_request(&malformed, &pools, &factory).unwrap_err();
+    assert!(matches!(
+        error,
+        F::Owner(O::Invalid(
+            "original request logical argument count exceeds channels"
+        ))
+    ));
+    assert_eq!(factory.observations.next_scope.load(Ordering::SeqCst), 0);
+    assert_eq!(factory.observations.held.load(Ordering::SeqCst), 0);
+    assert!(!factory.observations.events().iter().any(|event| matches!(
+        event,
+        Event::Holder(..) | Event::Exact(..) | Event::Opaque(..)
+    )));
+
     let source = nonempty_original_request();
     for cause in causes() {
         let factory = Factory::new();

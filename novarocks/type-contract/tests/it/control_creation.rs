@@ -229,7 +229,7 @@ fn each_single_scope_request_preserves_the_original_host_refusal() {
     }
 }
 #[test]
-fn original_control_prefix_and_source_header_still_precede_creation() {
+fn original_control_prefix_and_use_reference_header_precede_creation() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let (mut scope, _) = Scope::new(requests.clone(), None);
     let control = Control::default();
@@ -257,8 +257,9 @@ fn original_control_prefix_and_source_header_still_precede_creation() {
     let (mut scope, _) = Scope::new(requests.clone(), Some(0));
     let control = Control::default();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
-    let (regions, uses, _) = inputs();
-    let definitions = Definitions((0..=MAX_CONTROL_DEFINITIONS as u32).collect());
+    let (regions, mut uses, definitions) = inputs();
+    let repeated = uses[0].clone();
+    uses.resize(MAX_CONTROL_USE_REFERENCES + 1, repeated);
     assert!(matches!(
         ExpressionControlFlow::try_new_with_single_creator_in(
             regions,

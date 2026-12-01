@@ -362,12 +362,11 @@ pub(crate) fn replicated_build_inputs(
 
 /// The upper bound of what lowering one join adds beyond one node and one
 /// output layout: the selection Project node, the JoinLeft, JoinRight and
-/// JoinScope channels plus the canonical output, and one derived slot read
-/// per physical output occurrence.
+/// JoinScope channels plus the canonical output.
 pub(crate) fn resource_bound(
     fragment: &Fragment,
     node: &PhysicalNode,
-) -> Result<Option<(usize, usize, usize)>, FragmentCompileError> {
+) -> Result<Option<(usize, usize)>, FragmentCompileError> {
     if !matches!(
         node.kind,
         NodeKind::HashJoin { .. } | NodeKind::NestLoopJoin { .. }
@@ -399,7 +398,7 @@ pub(crate) fn resource_bound(
             )))
         })
         .ok_or(CompileControlError::ResourceExhausted)?;
-    Ok(Some((1, channels, node.output.columns.len())))
+    Ok(Some((1, channels)))
 }
 
 /// One join's planned channels. `join` is the local join node; when a

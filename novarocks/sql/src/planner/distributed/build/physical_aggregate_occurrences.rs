@@ -20,8 +20,7 @@
 use std::{alloc::Layout, sync::Arc};
 
 use novarocks_functions::{
-    CallEffectInput, MAX_CALL_EFFECT_ARGUMENTS, PureCallSpecialization, PureKernelAbi,
-    ScopedRelationalEffects,
+    CallEffectInput, PureCallSpecialization, PureKernelAbi, ScopedRelationalEffects,
 };
 use novarocks_physical_plan::{
     AggregateCall, Fragment, FrozenPhysicalCall, PhysicalCallSite, PhysicalNode,
@@ -169,9 +168,7 @@ pub(crate) fn prepare_physical_aggregate_occurrence_observed(
         .len()
         .checked_add(input.source.order_by.len());
     work.step()?;
-    let channel_count = channel_count
-        .filter(|&count| count <= MAX_CALL_EFFECT_ARGUMENTS)
-        .ok_or(CompileControlError::ResourceExhausted)?;
+    let channel_count = channel_count.ok_or(CompileControlError::ResourceExhausted)?;
     let complete = channel_count == input.request.request().arguments.len()
         && input.source.arguments.len() == input.request.request().logical_argument_count;
     work.step()?;

@@ -564,7 +564,7 @@ fn complete_pure_plan(builder: FragmentBuilder, node: NodeId) -> PhysicalPlan {
     plan.finish().unwrap()
 }
 #[test]
-fn fragment_checks_the_callers_semantic_depth_against_an_already_sealed_unit() {
+fn fragment_keeps_actual_use_depth_for_an_already_sealed_unit() {
     let mut builder = FragmentBuilder::new(FragmentId::new(0));
     let input = builder.reserve_node_id().unwrap();
     let value = source(&mut builder, input, &[boolean(false)])[0];
@@ -592,17 +592,19 @@ fn fragment_checks_the_callers_semantic_depth_against_an_already_sealed_unit() {
     let ports = builder.node_ports(node).unwrap();
     install(&mut builder, node, ports);
     let plan = complete_pure_plan(builder, node);
-    let errors = validate_plan_with_limits(
+    validate_plan_with_limits(
         &plan,
         PlanLimits {
             expression_semantic_depth: 2,
             ..PlanLimits::FROZEN
         },
     )
-    .unwrap_err();
-    assert!(errors.has(ValidationErrorCategory::ResourceLimit));
-    assert!(!errors.is_producer_defect());
-    assert!(errors.to_string().contains("semantic depth"));
+    .unwrap();
+    let unit = plan.fragments()[&FragmentId::new(0)].nodes()[&node]
+        .expressions
+        .as_ref()
+        .unwrap();
+    assert_eq!(unit.control_flow().physical_use_depth(), 3);
 }
 #[test]
 fn fragment_definition_limit_is_the_sum_of_its_node_units() {

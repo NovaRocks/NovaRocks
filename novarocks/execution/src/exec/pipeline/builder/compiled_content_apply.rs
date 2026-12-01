@@ -35,7 +35,7 @@ pub(super) fn assemble(
     node_id: i32,
     mut weighted: PipelineBuildResult,
     mut target: PipelineBuildResult,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     error: &Arc<RuntimeErrorState>,
 ) -> ExecutionResult<PipelineBuildResult> {
     let positions = |dop| {
@@ -122,43 +122,36 @@ pub(super) fn assemble(
         .with_demand_producer(demand),
     );
     let factory = |phase| Box::new(ContentApplyFactory::new(stages.clone(), phase));
-    weighted
-        .pipeline
-        .factories
-        .push(factory(ContentApplyPhase::Capture));
+    ctx.add_factory(&mut weighted.pipeline, factory(ContentApplyPhase::Capture))?;
     weighted.pipeline.needs_sink = false;
-    target
-        .pipeline
-        .factories
-        .push(factory(ContentApplyPhase::Probe));
-    target
-        .pipeline
-        .factories
-        .push(Box::new(LocalExchangeSinkFactory::new(
-            node_id,
-            handoff.clone(),
-        )));
+    ctx.add_factory(&mut target.pipeline, factory(ContentApplyPhase::Probe))?;
+    ctx.add_factory(
+        &mut target.pipeline,
+        Box::new(LocalExchangeSinkFactory::new(node_id, handoff.clone())),
+    )?;
     target.pipeline.needs_sink = false;
-    let mut finalize = new_source_pipeline_with_dop(ctx, factory(ContentApplyPhase::Finalize), 1);
-    finalize.factories.push(Box::new(NoopSinkFactory::new()));
+    let mut finalize = new_source_pipeline_with_dop(ctx, factory(ContentApplyPhase::Finalize), 1)?;
+    ctx.add_factory(&mut finalize, Box::new(NoopSinkFactory::new()))?;
     finalize.needs_sink = false;
     let tail_dop = ctx.pipeline_dop;
-    let mut tail = new_source_pipeline_with_dop(ctx, factory(ContentApplyPhase::Tail), tail_dop);
-    tail.factories.push(Box::new(LocalExchangeSinkFactory::new(
-        node_id,
-        handoff.clone(),
-    )));
+    let mut tail = new_source_pipeline_with_dop(ctx, factory(ContentApplyPhase::Tail), tail_dop)?;
+    ctx.add_factory(
+        &mut tail,
+        Box::new(LocalExchangeSinkFactory::new(node_id, handoff.clone())),
+    )?;
     tail.needs_sink = false;
 
     let output_dop = target.pipeline.dop;
     let mut extra_pipelines = weighted.extra_pipelines;
-    extra_pipelines.append(&mut target.extra_pipelines);
-    extra_pipelines.extend([weighted.pipeline, finalize, target.pipeline, tail]);
+    ctx.append_pipelines(&mut extra_pipelines, target.extra_pipelines);
+    for pipeline in [weighted.pipeline, finalize, target.pipeline, tail] {
+        ctx.push_pipeline(&mut extra_pipelines, pipeline)?;
+    }
     let pipeline = new_source_pipeline_with_dop(
         ctx,
         Box::new(LocalExchangeSourceFactory::new(node_id, 1, handoff)),
         output_dop,
-    );
+    )?;
     Ok(PipelineBuildResult {
         pipeline,
         extra_pipelines,

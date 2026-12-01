@@ -25,7 +25,9 @@ use crate::analysis::{OutputColumn, ProjectItem, SortItem, TypedExpr};
 use crate::binding::SqlTableBindingId;
 use crate::column_id::ColumnId;
 use crate::common::SqlTopNType;
+use crate::compiler::SqlCompileError;
 use crate::planner::table::TableDef;
+use novarocks_type_contract::CompileControlError;
 
 /// SQL-optimizer identity of one pre-rewrite scan occurrence.
 ///
@@ -242,6 +244,58 @@ pub(crate) struct PlanUnpivotValueMapping {
     pub constants: Vec<crate::analysis::UnpivotConstant>,
 }
 
+#[derive(Debug)]
+pub(crate) enum UnpivotValidationError {
+    Control(CompileControlError),
+    Invalid(SqlCompileError),
+}
+
+impl From<CompileControlError> for UnpivotValidationError {
+    fn from(error: CompileControlError) -> Self {
+        Self::Control(error)
+    }
+}
+
+impl UnpivotValidationError {
+    fn invalid_request(detail: impl Into<String>) -> Self {
+        Self::Invalid(SqlCompileError::InvalidRequest(detail.into()))
+    }
+}
+
+impl From<String> for UnpivotValidationError {
+    fn from(detail: String) -> Self {
+        Self::Invalid(detail.into())
+    }
+}
+
+impl From<novarocks_functions::FunctionBindingError> for UnpivotValidationError {
+    fn from(error: novarocks_functions::FunctionBindingError) -> Self {
+        match error {
+            novarocks_functions::FunctionBindingError::Control(error) => Self::Control(error),
+            error => Self::Invalid(error.into()),
+        }
+    }
+}
+
+impl From<UnpivotValidationError> for SqlCompileError {
+    fn from(error: UnpivotValidationError) -> Self {
+        match error {
+            UnpivotValidationError::Control(error) => error.into(),
+            UnpivotValidationError::Invalid(error) => error,
+        }
+    }
+}
+
+#[cfg(test)]
+impl std::fmt::Display for UnpivotValidationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Control(error) => formatter.write_str(error.detail()),
+            Self::Invalid(error) => std::fmt::Display::fmt(error, formatter),
+        }
+    }
+}
+
 impl PlanUnpivotNode {
     #[allow(dead_code)]
     pub(crate) fn try_new(
@@ -274,17 +328,11 @@ impl PlanUnpivotNode {
         input_columns: &[OutputColumn],
         constant_policy: novarocks_functions::ConstantValidation,
         control: &dyn novarocks_type_contract::PureCompileControl,
-    ) -> Result<(), crate::compiler::SqlCompileError> {
-        use crate::compiler::SqlCompileError;
+    ) -> Result<(), UnpivotValidationError> {
         use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
         let result = self.validate_unpivot_core(input_columns, constant_policy, &mut work);
-        if matches!(
-            &result,
-            Err(SqlCompileError::Cancelled
-                | SqlCompileError::DeadlineExceeded
-                | SqlCompileError::ResourceExhausted)
-        ) {
+        if matches!(&result, Err(UnpivotValidationError::Control(_))) {
             return result;
         }
         work.finish()?;
@@ -296,142 +344,99 @@ impl PlanUnpivotNode {
         input_columns: &[OutputColumn],
         constant_policy: novarocks_functions::ConstantValidation,
         work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
-    ) -> Result<(), crate::compiler::SqlCompileError> {
+    ) -> Result<(), UnpivotValidationError> {
         use std::collections::{HashMap, HashSet};
 
-        const MAX_UNPIVOT_MAPPINGS: usize = 4_096;
-        const MAX_UNPIVOT_CONSTANTS: usize = 16_384;
-        const MAX_UNPIVOT_NESTED_ELEMENTS: usize = 4_096;
-        const MAX_UNPIVOT_CONSTANT_BYTES: usize = 16 * 1024 * 1024;
-
         if self.max_output_rows == 0 {
-            return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            return Err(UnpivotValidationError::invalid_request(
                 "Unpivot max_output_rows must be greater than zero".to_string(),
             ));
         }
         if self.max_output_bytes == 0 {
-            return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            return Err(UnpivotValidationError::invalid_request(
                 "Unpivot max_output_bytes must be greater than zero".to_string(),
             ));
         }
         if self.value_mappings.is_empty() {
-            return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            return Err(UnpivotValidationError::invalid_request(
                 "Unpivot requires at least one value mapping".to_string(),
             ));
         }
-        if self.value_mappings.len() > MAX_UNPIVOT_MAPPINGS {
-            return Err(crate::compiler::SqlCompileError::InvalidRequest(
-                "Unpivot exceeds the value mapping limit".to_string(),
-            ));
-        }
-
-        let mut constant_count = 0usize;
-        let mut nested_element_count = 0usize;
-        let mut constant_bytes = 0usize;
         for (mapping_index, mapping) in self.value_mappings.iter().enumerate() {
             work.step()?;
-            constant_count = constant_count
-                .checked_add(mapping.constants.len())
-                .ok_or_else(|| "Unpivot constant count overflowed".to_string())?;
             for (constant_index, constant) in mapping.constants.iter().enumerate() {
                 work.step()?;
                 match constant {
                     crate::analysis::UnpivotConstant::Scalar(expression) => {
                         work.flush()?;
-                        let bytes = scalar_constant_bytes_observed(
+                        validate_unpivot_scalar_observed(
                             expression,
                             constant_policy,
                             work.control(),
                         )?;
                         work.flush()?;
-                        constant_bytes = constant_bytes
-                            .checked_add(bytes)
-                            .ok_or_else(|| "Unpivot constant byte charge overflowed".to_string())?;
                         work.step()?;
                     }
-                    crate::analysis::UnpivotConstant::Int32List(values) => {
-                        nested_element_count = nested_element_count
-                            .checked_add(values.len())
-                            .ok_or_else(|| "Unpivot nested element count overflowed".to_string())?;
-                        constant_bytes = constant_bytes
-                            .checked_add(values.len().saturating_mul(size_of::<i32>()))
-                            .ok_or_else(|| "Unpivot constant byte charge overflowed".to_string())?;
-                    }
+                    crate::analysis::UnpivotConstant::Int32List(_) => {}
                     crate::analysis::UnpivotConstant::Utf8Map(entries) => {
-                        nested_element_count = nested_element_count
-                            .checked_add(entries.len())
-                            .ok_or_else(|| "Unpivot nested element count overflowed".to_string())?;
                         let mut previous = None;
-                        for (entry_index, (key, value)) in entries.iter().enumerate() {
+                        for (entry_index, (key, _)) in entries.iter().enumerate() {
                             work.step()?;
                             if key.is_empty() {
-                                return Err(crate::compiler::SqlCompileError::InvalidRequest(
-                                    format!(
-                                        "Unpivot mapping {mapping_index} map constant {constant_index} entry {entry_index} has an empty key"
-                                    ),
-                                ));
+                                return Err(UnpivotValidationError::invalid_request(format!(
+                                    "Unpivot mapping {mapping_index} map constant {constant_index} entry {entry_index} has an empty key"
+                                )));
                             }
                             if previous.is_some_and(|previous: &str| previous >= key.as_str()) {
-                                return Err(crate::compiler::SqlCompileError::InvalidRequest(
-                                    format!(
-                                        "Unpivot mapping {mapping_index} map constant {constant_index} keys must be strictly increasing"
-                                    ),
-                                ));
+                                return Err(UnpivotValidationError::invalid_request(format!(
+                                    "Unpivot mapping {mapping_index} map constant {constant_index} keys must be strictly increasing"
+                                )));
                             }
-                            constant_bytes = constant_bytes
-                                .checked_add(key.len())
-                                .and_then(|total| total.checked_add(value.len()))
-                                .ok_or_else(|| {
-                                    "Unpivot constant byte charge overflowed".to_string()
-                                })?;
                             previous = Some(key.as_str());
                         }
                     }
                 }
             }
         }
-        if constant_count > MAX_UNPIVOT_CONSTANTS {
-            return Err(crate::compiler::SqlCompileError::InvalidRequest(
-                "Unpivot exceeds the constant count limit".to_string(),
-            ));
-        }
-        if nested_element_count > MAX_UNPIVOT_NESTED_ELEMENTS {
-            return Err(crate::compiler::SqlCompileError::InvalidRequest(
-                "Unpivot exceeds the nested element limit".to_string(),
-            ));
-        }
-        if constant_bytes > MAX_UNPIVOT_CONSTANT_BYTES {
-            return Err(crate::compiler::SqlCompileError::InvalidRequest(
-                "Unpivot exceeds the decoded constant byte limit".to_string(),
-            ));
-        }
 
-        let mut input_by_id = HashMap::with_capacity(input_columns.len());
+        work.flush()?;
+        let mut input_by_id = HashMap::new();
+        input_by_id
+            .try_reserve(input_columns.len())
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
         for column in input_columns {
             work.step()?;
             if input_by_id.insert(column.column_id, column).is_some() {
-                return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+                return Err(UnpivotValidationError::invalid_request(format!(
                     "Unpivot input contains duplicate column id {}",
                     column.column_id
                 )));
             }
         }
-        let mut output_by_id = HashMap::with_capacity(self.output_columns.len());
+        work.flush()?;
+        let mut output_by_id = HashMap::new();
+        output_by_id
+            .try_reserve(self.output_columns.len())
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
         for column in &self.output_columns {
             work.step()?;
             if output_by_id.insert(column.column_id, column).is_some() {
-                return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+                return Err(UnpivotValidationError::invalid_request(format!(
                     "Unpivot output contains duplicate column id {}",
                     column.column_id
                 )));
             }
         }
 
+        work.flush()?;
         let mut assigned_outputs = HashSet::new();
+        assigned_outputs
+            .try_reserve(self.output_columns.len())
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
         for mapping in &self.passthrough_columns {
             work.step()?;
             if !assigned_outputs.insert(mapping.output_column_id) {
-                return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+                return Err(UnpivotValidationError::invalid_request(format!(
                     "Unpivot output column id {} has multiple producers",
                     mapping.output_column_id
                 )));
@@ -455,7 +460,7 @@ impl PlanUnpivotNode {
         }
 
         if !assigned_outputs.insert(self.value_output_column_id) {
-            return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+            return Err(UnpivotValidationError::invalid_request(format!(
                 "Unpivot value output column id {} has multiple producers",
                 self.value_output_column_id
             )));
@@ -484,7 +489,7 @@ impl PlanUnpivotNode {
                 &value_output.value_type,
                 work,
             )? {
-                return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+                return Err(UnpivotValidationError::invalid_request(format!(
                     "Unpivot value mapping {index} type mismatch: input {:?}, output {:?}",
                     input.value_type.data_type(),
                     value_output.value_type.data_type()
@@ -492,7 +497,7 @@ impl PlanUnpivotNode {
             }
             value_nullable |= input.value_type.nullable();
             if mapping.constants.len() != self.literal_output_column_ids.len() {
-                return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+                return Err(UnpivotValidationError::invalid_request(format!(
                     "Unpivot value mapping {index} literal count mismatch: expected {}, got {}",
                     self.literal_output_column_ids.len(),
                     mapping.constants.len()
@@ -500,7 +505,7 @@ impl PlanUnpivotNode {
             }
         }
         if value_output.value_type.nullable() != value_nullable {
-            return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+            return Err(UnpivotValidationError::invalid_request(format!(
                 "Unpivot value output column id {} nullability mismatch: expected {}, got {}",
                 self.value_output_column_id,
                 value_nullable,
@@ -508,16 +513,20 @@ impl PlanUnpivotNode {
             )));
         }
 
+        work.flush()?;
         let mut literal_outputs = HashSet::new();
+        literal_outputs
+            .try_reserve(self.literal_output_column_ids.len())
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
         for (literal_index, output_id) in self.literal_output_column_ids.iter().enumerate() {
             work.step()?;
             if !literal_outputs.insert(*output_id) {
-                return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+                return Err(UnpivotValidationError::invalid_request(format!(
                     "Unpivot has duplicate literal output column id {output_id}"
                 )));
             }
             if !assigned_outputs.insert(*output_id) {
-                return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+                return Err(UnpivotValidationError::invalid_request(format!(
                     "Unpivot output column id {output_id} has multiple producers"
                 )));
             }
@@ -549,7 +558,7 @@ impl PlanUnpivotNode {
                     }
                 };
                 if !same_domain {
-                    return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+                    return Err(UnpivotValidationError::invalid_request(format!(
                         "Unpivot value mapping {mapping_index} constant {literal_index} type mismatch: constant {:?}, output {:?}",
                         constant.data_type(),
                         output.value_type.data_type()
@@ -558,7 +567,7 @@ impl PlanUnpivotNode {
                 nullable |= constant.nullable();
             }
             if output.value_type.nullable() != nullable {
-                return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+                return Err(UnpivotValidationError::invalid_request(format!(
                     "Unpivot literal output column id {output_id} nullability mismatch: expected {nullable}, got {}",
                     output.value_type.nullable()
                 )));
@@ -575,7 +584,7 @@ impl PlanUnpivotNode {
                 .join(", ");
             work.step()?;
             work.flush()?;
-            return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+            return Err(UnpivotValidationError::invalid_request(format!(
                 "Unpivot output columns contain unassigned column ids [{extras}]"
             )));
         }
@@ -583,64 +592,41 @@ impl PlanUnpivotNode {
     }
 }
 
-fn scalar_constant_bytes_observed(
+fn validate_unpivot_scalar_observed(
     expression: &TypedExpr,
     policy: novarocks_functions::ConstantValidation,
     control: &dyn novarocks_type_contract::PureCompileControl,
-) -> Result<usize, crate::compiler::SqlCompileError> {
+) -> Result<(), UnpivotValidationError> {
     if !matches!(
         expression.kind,
         crate::analysis::ExprKind::Literal(_) | crate::analysis::ExprKind::Constant(_)
     ) {
-        return Err(crate::compiler::SqlCompileError::InvalidRequest(
-            "Unpivot scalar constant is not a syntax or checked constant expression".into(),
+        return Err(UnpivotValidationError::invalid_request(
+            "Unpivot scalar constant is not a syntax or checked constant expression",
         ));
     }
     let argument = crate::analysis::function_argument(expression, policy, control)?;
-    let novarocks_functions::FunctionArgument::Value {
-        constant: Some(value),
-        ..
-    } = argument
-    else {
-        return Err(crate::compiler::SqlCompileError::InvalidRequest(
-            "Unpivot scalar constant has no checked value".into(),
+    if !matches!(
+        argument,
+        novarocks_functions::FunctionArgument::Value {
+            constant: Some(_),
+            ..
+        }
+    ) {
+        return Err(UnpivotValidationError::invalid_request(
+            "Unpivot scalar constant has no checked value",
         ));
-    };
-    match &expression.kind {
-        crate::analysis::ExprKind::Constant(_) => {
-            let bytes = value.selected_payload_bytes_observed(
-                novarocks_type_contract::CompilePhase::Validate,
-                control,
-            )?;
-            usize::try_from(bytes).map_err(|_| crate::compiler::SqlCompileError::ResourceExhausted)
-        }
-        // Preserve the existing syntax-source charge rather than replacing
-        // decimal spelling bytes with its smaller materialized payload width.
-        _ => Ok(scalar_literal_retained_bytes(expression)),
     }
-}
-
-fn scalar_literal_retained_bytes(expression: &TypedExpr) -> usize {
-    match &expression.kind {
-        crate::analysis::ExprKind::Literal(crate::analysis::LiteralValue::Decimal(value))
-        | crate::analysis::ExprKind::Literal(crate::analysis::LiteralValue::String(value)) => {
-            value.len()
-        }
-        crate::analysis::ExprKind::Literal(crate::analysis::LiteralValue::Binary(value)) => {
-            value.len()
-        }
-        crate::analysis::ExprKind::Literal(_) => size_of::<crate::analysis::LiteralValue>(),
-        _ => 0,
-    }
+    Ok(())
 }
 
 fn same_unpivot_value_domain_observed(
     input: &novarocks_type_contract::FunctionValueType,
     output: &novarocks_type_contract::FunctionValueType,
     work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
-) -> Result<bool, crate::compiler::SqlCompileError> {
+) -> Result<bool, UnpivotValidationError> {
     input.same_physical_binding_ignoring_root_nullability_observed(output, || {
-        work.step().map_err(crate::compiler::SqlCompileError::from)
+        work.step().map_err(UnpivotValidationError::from)
     })
 }
 
@@ -649,7 +635,7 @@ fn require_exact_column_shape(
     input: &OutputColumn,
     output: &OutputColumn,
     work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
-) -> Result<(), crate::compiler::SqlCompileError> {
+) -> Result<(), UnpivotValidationError> {
     if !input
         .value_type
         .exactly_equals_observed::<novarocks_functions::FunctionBindingError>(
@@ -657,7 +643,7 @@ fn require_exact_column_shape(
             || work.step().map_err(Into::into),
         )?
     {
-        Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+        Err(UnpivotValidationError::invalid_request(format!(
             "Unpivot {role} column shape mismatch: input id {} is {:?} nullable={}, output id {} is {:?} nullable={}",
             input.column_id,
             input.value_type.data_type(),
@@ -782,10 +768,10 @@ mod unpivot_tests {
     }
 
     #[test]
-    fn accepts_maximum_mapping_count_with_three_constants_each() {
+    fn accepts_4097_mappings_with_three_constants_each() {
         let list_type = crate::analysis::UnpivotConstant::Int32List(Vec::new()).data_type();
         let map_type = crate::analysis::UnpivotConstant::Utf8Map(Vec::new()).data_type();
-        let mappings = (0..4_096)
+        let mappings = (0..4_097)
             .map(|_| PlanUnpivotValueMapping {
                 input_value_column_id: ColumnId(1),
                 constants: vec![
@@ -812,15 +798,15 @@ mod unpivot_tests {
             crate::constant::test_constant_policy(),
             crate::optimizer::test_optimizer_control(),
         )
-        .expect("4,096 mappings with three constants each fit the 16,384 limit");
+        .expect("4,097 ordered mappings fit the admitted SQL payload");
 
-        assert_eq!(node.value_mappings.len(), 4_096);
+        assert_eq!(node.value_mappings.len(), 4_097);
         assert_eq!(
             node.value_mappings
                 .iter()
                 .map(|mapping| mapping.constants.len())
                 .sum::<usize>(),
-            12_288
+            12_291
         );
     }
 }

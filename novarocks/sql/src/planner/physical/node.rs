@@ -146,7 +146,7 @@ pub(crate) struct PreExpandKeyedAssertSpec {
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct PhysicalPlanNode {
     pub kind: PhysicalPlanKind,
     pub children: Vec<PhysicalPlanNode>,
@@ -155,55 +155,72 @@ pub(crate) struct PhysicalPlanNode {
     pub probe_runtime_filters: Vec<RuntimeFilterProbeIntent>,
 }
 
+impl Clone for PhysicalPlanNode {
+    #[recursive::recursive]
+    fn clone(&self) -> Self {
+        Self {
+            kind: self.kind.clone(),
+            children: self.children.clone(),
+            output_columns: self.output_columns.clone(),
+            stats: self.stats.clone(),
+            probe_runtime_filters: self.probe_runtime_filters.clone(),
+        }
+    }
+}
+
+impl Drop for PhysicalPlanNode {
+    #[recursive::recursive]
+    fn drop(&mut self) {
+        drop(std::mem::take(&mut self.children));
+    }
+}
+
 /// A scan after optimizer materialization and before final contract lowering.
 ///
 /// Provider completion freezes the query-local read occurrence directly on
 /// this node. Later stages must read that identity from the scan rather than
 /// reconstructing an association from traversal order or relation identity.
 #[derive(Clone, Debug)]
-pub(crate) enum PhysicalScanNode {
-    Planning(PlanScanNode),
-    Finalized(FinalPhysicalScanNode),
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct FinalPhysicalScanNode {
+pub(crate) struct PhysicalScanNode {
     payload: PlanScanNode,
-    provider_read_occurrence: ProviderReadOccurrenceId,
+    provider_read_occurrence: Option<ProviderReadOccurrenceId>,
 }
 
 impl PhysicalScanNode {
     pub(crate) fn provider_read_occurrence(&self) -> Option<ProviderReadOccurrenceId> {
-        match self {
-            Self::Planning(_) => None,
-            Self::Finalized(scan) => Some(scan.provider_read_occurrence),
-        }
+        self.provider_read_occurrence
     }
 
     pub(crate) fn finalize_provider_read_occurrence(
-        self,
+        mut self,
         occurrence: ProviderReadOccurrenceId,
     ) -> Result<Self, String> {
-        let Self::Planning(payload) = self else {
-            let existing = self
-                .provider_read_occurrence()
-                .expect("finalized physical scan owns an occurrence");
+        self.bind_provider_read_occurrence(occurrence)?;
+        Ok(self)
+    }
+
+    pub(crate) fn bind_provider_read_occurrence(
+        &mut self,
+        occurrence: ProviderReadOccurrenceId,
+    ) -> Result<(), String> {
+        if let Some(existing) = self.provider_read_occurrence {
             return Err(format!(
                 "physical scan already owns provider read occurrence {} and cannot be reassigned to {}",
                 existing.get(),
                 occurrence.get()
             ));
-        };
-        Ok(Self::Finalized(FinalPhysicalScanNode {
-            payload,
-            provider_read_occurrence: occurrence,
-        }))
+        }
+        self.provider_read_occurrence = Some(occurrence);
+        Ok(())
     }
 }
 
 impl From<PlanScanNode> for PhysicalScanNode {
     fn from(payload: PlanScanNode) -> Self {
-        Self::Planning(payload)
+        Self {
+            payload,
+            provider_read_occurrence: None,
+        }
     }
 }
 
@@ -211,19 +228,13 @@ impl Deref for PhysicalScanNode {
     type Target = PlanScanNode;
 
     fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Planning(payload) => payload,
-            Self::Finalized(scan) => &scan.payload,
-        }
+        &self.payload
     }
 }
 
 impl DerefMut for PhysicalScanNode {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        match self {
-            Self::Planning(payload) => payload,
-            Self::Finalized(scan) => &mut scan.payload,
-        }
+        &mut self.payload
     }
 }
 

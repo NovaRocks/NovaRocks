@@ -23,7 +23,6 @@ use novarocks_expression_contract::PhysicalCallRequest;
 use novarocks_functions::ConstantValidation;
 #[cfg(test)]
 use novarocks_functions::FunctionArgument;
-use novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS;
 use novarocks_physical_plan::ConstantPools;
 pub(crate) use novarocks_physical_plan::MaterializedCallRequest;
 #[cfg(test)]
@@ -37,21 +36,19 @@ pub(crate) fn materialize_call_request_observed<'a>(
     pools: &ConstantPools,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<MaterializedCallRequest<'a>, ExpressionLoweringError> {
-    novarocks_physical_plan::materialize_call_request_observed(
-        source,
-        pools,
-        work,
-        MAX_CALL_EFFECT_ARGUMENTS,
+    novarocks_physical_plan::materialize_call_request_observed(source, pools, work).map_err(
+        |error| match error {
+            novarocks_physical_plan::CallRequestMaterializationError::Control(cause) => {
+                ExpressionLoweringError::Control(cause)
+            }
+            novarocks_physical_plan::CallRequestMaterializationError::Reference(cause) => {
+                cause.into()
+            }
+            novarocks_physical_plan::CallRequestMaterializationError::Invalid(cause) => {
+                ExpressionLoweringError::Invalid(cause)
+            }
+        },
     )
-    .map_err(|error| match error {
-        novarocks_physical_plan::CallRequestMaterializationError::Control(cause) => {
-            ExpressionLoweringError::Control(cause)
-        }
-        novarocks_physical_plan::CallRequestMaterializationError::Reference(cause) => cause.into(),
-        novarocks_physical_plan::CallRequestMaterializationError::Invalid(cause) => {
-            ExpressionLoweringError::Invalid(cause)
-        }
-    })
 }
 
 pub(crate) fn materialize_call_request_created<
@@ -71,11 +68,7 @@ pub(crate) fn materialize_call_request_created<
     };
     match creation {
         Some((factory, _)) => novarocks_physical_plan::materialize_call_request_with_factory_in(
-            source,
-            pools,
-            factory,
-            work,
-            MAX_CALL_EFFECT_ARGUMENTS,
+            source, pools, factory, work,
         )
         .map_err(|error| match error {
             Materialization::Control(cause) => Failure::Control(cause),

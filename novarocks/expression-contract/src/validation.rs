@@ -20,11 +20,9 @@ use crate::unit_creation::{UnitMessage, UnitValidationCreation, ValidationFailur
 use crate::validation_types::{self, ExpressionParentReference, TypeChecks};
 use crate::{
     ControlExpansions, ExprId, ExprKind, ExprNode, ExprPort, ExprRoot, RootOrdinal, RootScope,
-    UnitError, UnitLimits, ValueAddress,
+    UnitError, ValueAddress,
 };
-use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, EvaluationDemand, MAX_CONTROL_DEFINITIONS,
-};
+use novarocks_type_contract::{CompileCheckpoints, CompileControlError, EvaluationDemand};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn filled<'a, H, T>(
@@ -55,13 +53,9 @@ pub(crate) fn validate_core<'a, H>(
     definitions: &'a [ExprNode],
     roots: &'a [ExprRoot],
     expansions: &ControlExpansions,
-    limits: UnitLimits,
     creation: &mut UnitValidationCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ValidationFailure<'a, H>> {
-    if definitions.len() > MAX_CONTROL_DEFINITIONS {
-        return Err(novarocks_type_contract::ExpressionControlFlowError::TooManyItems.into());
-    }
     let mut has_local_values = false;
     for (ordinal, expression) in definitions.iter().enumerate() {
         work.step()?;
@@ -105,6 +99,11 @@ pub(crate) fn validate_core<'a, H>(
     let mut children: Vec<Vec<ExprId>> = filled(definitions.len(), Vec::new, creation, work)?;
     for expression in definitions {
         let mut ordered = Vec::new();
+        creation.reserve(
+            &mut ordered,
+            expression.kind.expression_reference_count()?,
+            work,
+        )?;
         expression
             .kind
             .expression_references_observed(|reference| {
@@ -124,20 +123,16 @@ pub(crate) fn validate_core<'a, H>(
                         "dependency crosses a lambda lexical scope",
                     ));
                 }
-                creation.reserve(&mut ordered, 1, work)?;
                 ordered.push(reference);
                 work.step()?;
                 Ok::<_, ValidationFailure<'a, H>>(())
             })?;
-        let mut references = Vec::new();
-        creation.reserve(&mut references, ordered.len(), work)?;
-        validation_types::expression_parent_references(expression, &mut references);
-        for (reference, role) in references {
+        for (ordinal, &reference) in ordered.iter().enumerate() {
             let target = &mut parents[reference.get() as usize];
-            creation.reserve(target, 1, work)?;
+            creation.reserve_push(target, work)?;
             target.push(ExpressionParentReference {
                 parent: expression.id,
-                role,
+                role: validation_types::expression_parent_role(expression, ordinal),
             });
             work.step()?;
         }
@@ -177,7 +172,6 @@ pub(crate) fn validate_core<'a, H>(
         }
     }
     let mut remaining = filled(definitions.len(), || 0usize, creation, work)?;
-    let mut depths = filled(definitions.len(), || 1usize, creation, work)?;
     let mut dependents: Vec<Vec<ExprId>> = filled(definitions.len(), Vec::new, creation, work)?;
     let mut ready = Vec::new();
     creation.reserve(&mut ready, definitions.len(), work)?;
@@ -191,7 +185,7 @@ pub(crate) fn validate_core<'a, H>(
             if fresh {
                 remaining[expression.id.get() as usize] += 1;
                 let users = &mut dependents[child.get() as usize];
-                creation.reserve(users, 1, work)?;
+                creation.reserve_push(users, work)?;
                 users.push(expression.id);
                 work.step()?;
             }
@@ -214,13 +208,7 @@ pub(crate) fn validate_core<'a, H>(
     while let Some(id) = ready.pop() {
         processed += 1;
         let index = id.get() as usize;
-        let depth = depths[index];
         work.step()?;
-        if depth > limits.expression_semantic_depth {
-            return Err(
-                UnitError::Resource("expression semantic depth exceeds the caller limit").into(),
-            );
-        }
         if let Some(needs) = &mut local_needs
             && let ExprKind::Value(ValueAddress::Local(binding)) = definitions[index].kind
         {
@@ -247,8 +235,6 @@ pub(crate) fn validate_core<'a, H>(
                     work.step()?;
                 }
             }
-            let advance = usize::from(!expansions.shares_source_position(user, id));
-            depths[ordinal] = depths[ordinal].max(depth.saturating_add(advance));
             remaining[ordinal] -= 1;
             if remaining[ordinal] == 0 {
                 ready.push(user);
@@ -435,18 +421,9 @@ pub(crate) fn validate(
     definitions: &[ExprNode],
     roots: &[ExprRoot],
     expansions: &ControlExpansions,
-    limits: UnitLimits,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), UnitError> {
     let mut creation = UnitValidationCreation::<std::convert::Infallible>::pure();
-    validate_core(
-        ports,
-        definitions,
-        roots,
-        expansions,
-        limits,
-        &mut creation,
-        work,
-    )
-    .map_err(|error| crate::unit_creation::pure_error(creation.finish_error(error, work)))
+    validate_core(ports, definitions, roots, expansions, &mut creation, work)
+        .map_err(|error| crate::unit_creation::pure_error(creation.finish_error(error, work)))
 }

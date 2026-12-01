@@ -253,9 +253,6 @@ fn resolve_core_with_creation<H>(
         next_node = local_index
             .checked_add(1)
             .ok_or(CompileControlError::ResourceExhausted)?;
-        if next_node > novarocks_local_program::MAX_PROGRAM_NODES {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         let local = ProgramNodeId::new(local_index);
         work.step()?;
         let (slots, port) = match &node.kind {
@@ -877,11 +874,6 @@ fn resolve_core_with_creation<H>(
                     })
             })
             .ok_or(CompileControlError::ResourceExhausted)?;
-        if next_node >= novarocks_local_program::MAX_PROGRAM_NODES
-            || width > novarocks_type_contract::MAX_CONTROL_DEFINITIONS
-        {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         let local = ProgramNodeId::new(next_node);
         let mut sources = Vec::new();
         reserve_vec(&mut sources, width, work)?;

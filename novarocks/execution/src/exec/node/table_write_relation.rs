@@ -371,13 +371,10 @@ impl WriterMultiplexRelationTemplate {
                 "compiled writer relation requires complete bindings",
             ));
         }
-        if layout.slots().len() < WRITE_RELATION_COLUMN_COUNT
-            || layout.slots().len() - WRITE_RELATION_COLUMN_COUNT
-                > novarocks_spi::connector::write_stack::MAX_WRITER_AUXILIARY_CHANNELS
-        {
+        if layout.slots().len() < WRITE_RELATION_COLUMN_COUNT {
             return Err(relation_failure(
                 WriteRelationViolation::Layout,
-                "writer relation column count exceeds its frozen contract",
+                "writer relation is missing fixed prefix channels",
             ));
         }
         novarocks_spi::connector::write_stack::relation::validate_writer_prefix_schema(
@@ -994,6 +991,90 @@ mod writer_template_creator_tests {
         drop(program);
         (template, state)
     }
+
+    #[test]
+    fn compiled_writer_prepares_4097_auxiliary_fields_in_exact_slot_order() {
+        use arrow::datatypes::DataType;
+        use novarocks_local_program::StaticLayout;
+        use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+        use std::sync::Arc;
+
+        let channels = (0..4_097_u32)
+            .map(|ordinal| {
+                let data_type = if ordinal == 4_096 {
+                    DataType::Utf8
+                } else {
+                    DataType::Int64
+                };
+                WriterAuxiliaryChannel::try_new(
+                    16_000 + (4_096 - ordinal) * 2,
+                    format!("auxiliary_{ordinal}"),
+                    FunctionValueType::new(data_type, true),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let author = WriterMultiplexSchema::try_new(channels).unwrap();
+        let schema = Arc::new(author.arrow_schema().clone());
+        let slots = [8, 11, 19, 27]
+            .into_iter()
+            .chain(
+                author
+                    .auxiliary_channels()
+                    .iter()
+                    .map(|channel| channel.slot_id()),
+            )
+            .map(SlotId::new)
+            .collect::<Vec<_>>();
+        let declarations = schema
+            .fields()
+            .iter()
+            .map(|field| {
+                let value = FunctionValueType::new(field.data_type().clone(), field.is_nullable());
+                (value.typed_binding().clone(), None)
+            })
+            .collect();
+        let layout = StaticLayout::try_new_typed_for_compile(
+            schema,
+            Arc::from(slots.clone()),
+            declarations,
+            ValueTypeStorageLifetime::pure(),
+            |_| Ok(()),
+            &crate::exec::expr::test_support::HarnessControl,
+        )
+        .unwrap();
+        let template = WriterMultiplexRelationTemplate::try_new(&layout).unwrap();
+        let (_, state) = genuine_template();
+        let tracker = MemTracker::new_root("wide compiled writer relation");
+        let factory = try_runtime_input_construction_factory(
+            representation_construction_profile().unwrap(),
+            tracker.clone(),
+            state.error_state(),
+        )
+        .unwrap();
+        let mut relation = WriterRelationPreparation::compiled(template);
+        relation.prepare(Some(&factory)).unwrap();
+        let prepared = relation.schema().unwrap();
+        assert_eq!(prepared.chunk_schema().slot_ids(), slots);
+        assert_eq!(
+            prepared.contract().auxiliary_channels(),
+            author.auxiliary_channels()
+        );
+        assert_eq!(
+            prepared
+                .contract()
+                .arrow_schema()
+                .field(WRITE_RELATION_COLUMN_COUNT + 4_096)
+                .data_type(),
+            &DataType::Utf8,
+        );
+        assert!(tracker.current() > 0);
+        drop(relation);
+        drop(factory);
+        drop(state);
+        assert_eq!(tracker.current(), 0);
+    }
+
     #[test]
     fn actual_compiled_writer_template_creates_schema_only_after_owner_and_keeps_last_projection() {
         let (template, state) = genuine_template();

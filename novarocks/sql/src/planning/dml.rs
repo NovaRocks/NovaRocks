@@ -817,7 +817,10 @@ pub fn begin_final_connector_write_plan(
     let compiled = crate::compiler::SqlCompiler::optimize(request)?
         .into_optimized_output()
         .map_err(|_| "connector write intent did not produce optimized SQL facts".to_string())?;
-    let physical = crate::planner::optimizer_bridge::to_physical_plan(&compiled.optimized_tree)?;
+    let physical = crate::planner::optimizer_bridge::to_physical_plan_observed(
+        &compiled.optimized_tree,
+        &control,
+    )?;
     let target_schema =
         crate::planner::distributed::write::sink::target_schema_from_sql_write_plan_input(
             &sink.0, &control,
@@ -939,7 +942,10 @@ pub fn compile_final_connector_write_plan(
     let compiled = crate::compiler::SqlCompiler::optimize(request)?
         .into_optimized_output()
         .map_err(|_| "connector write intent did not produce optimized SQL facts".to_string())?;
-    let physical = crate::planner::optimizer_bridge::to_physical_plan(&compiled.optimized_tree)?;
+    let physical = crate::planner::optimizer_bridge::to_physical_plan_observed(
+        &compiled.optimized_tree,
+        &control,
+    )?;
     let target_schema =
         crate::planner::distributed::write::sink::target_schema_from_sql_write_plan_input(
             &sink.0, &control,
@@ -1158,7 +1164,8 @@ pub fn begin_final_ctas_connector_write_plan(
     crate::compiler::SqlCompileError,
 > {
     bind_ctas_write_projection(source, &mut sink.0, control)?;
-    let mut physical = crate::planner::optimizer_bridge::to_physical_plan(&source.optimized)?;
+    let mut physical =
+        crate::planner::optimizer_bridge::to_physical_plan_observed(&source.optimized, control)?;
     let target_schema =
         crate::planner::distributed::write::sink::target_schema_from_sql_write_plan_input(
             &sink.0, control,
@@ -1500,7 +1507,8 @@ pub(crate) fn begin_final_change_stream_producer_with_effect_ordinal(
         control,
     )?;
     let dag = bind_route_layout(&producer.output_columns, routes, effect_output_ordinal)?;
-    let mut physical = crate::planner::optimizer_bridge::to_physical_plan(&producer)?;
+    let mut physical =
+        crate::planner::optimizer_bridge::to_physical_plan_observed(&producer, control)?;
     let settings = dml_change_stream_optimizer_settings();
     match shape {
         DmlWritePlanShape::Dataflow => {}
@@ -1821,7 +1829,8 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
             message_prefix: assertion.message_prefix,
         }
     });
-    let mut physical = crate::planner::optimizer_bridge::to_physical_plan(&producer)?;
+    let mut physical =
+        crate::planner::optimizer_bridge::to_physical_plan_observed(&producer, control)?;
     let settings = dml_change_stream_optimizer_settings();
     match context.shape {
         DmlWritePlanShape::Dataflow => {}
@@ -2799,6 +2808,7 @@ fn maybe_output_column_by_name(
     Ok(Some(column.clone()))
 }
 
+#[recursive::recursive]
 fn max_physical_column_id(node: &crate::optimizer::OptimizedOperatorNode) -> u32 {
     node.output_columns
         .iter()
@@ -3459,7 +3469,7 @@ mod tests {
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .unwrap();
-        let Operator::PhysicalChangeEventExpand(expand) = expanded.op else {
+        let Operator::PhysicalChangeEventExpand(expand) = &expanded.op else {
             panic!("expected change events")
         };
         assert_eq!(expand.events.len(), 1);
@@ -3526,7 +3536,7 @@ mod tests {
         )
         .unwrap();
         for expanded in [update, merge] {
-            let Operator::PhysicalChangeEventExpand(expand) = expanded.op else {
+            let Operator::PhysicalChangeEventExpand(expand) = &expanded.op else {
                 panic!("expected change events")
             };
             let outputs = &expanded.output_columns;
@@ -3536,7 +3546,7 @@ mod tests {
                 (specs.name.as_str(), partition.name.as_str()),
                 ("_spec_id", "_partition")
             );
-            for event in expand.events {
+            for event in &expand.events {
                 let retained = event
                     .assignments
                     .iter()
@@ -4157,9 +4167,24 @@ mod tests {
     }
 
     pub(super) fn statistics_final_context() -> super::DmlFinalPlanContext {
+        let columns = [novarocks_spi::connector::StatisticsScanColumn::try_new(
+            0,
+            "id",
+            novarocks_type_contract::FunctionValueType::new(
+                arrow::datatypes::DataType::Int64,
+                true,
+            ),
+        )
+        .unwrap()];
+        statistics_final_context_for_columns(&columns)
+    }
+
+    fn statistics_final_context_for_columns(
+        columns: &[novarocks_spi::connector::StatisticsScanColumn],
+    ) -> super::DmlFinalPlanContext {
         use novarocks_physical_plan::{
             ExactInputVersion, PipelineDopDomain, PlanVersionId, ProviderColumnReference,
-            ProviderReadReference, ValueType,
+            ProviderReadReference,
         };
         use novarocks_spi::connector::read_stack::ConnectorReadBinding;
         use novarocks_spi::connector::read_stack::value::ConnectorValueType;
@@ -4176,12 +4201,17 @@ mod tests {
                 relation: novarocks_types::naming::TableIdentity::new("iceberg", "db", "t"),
                 version: crate::compiler::ProviderReadVersionNeed::Snapshot(42),
             },
-            Box::from([crate::compiler::ProviderReadColumnNeed::for_test(
-                0,
-                "id",
-                ValueType::new(arrow::datatypes::DataType::Int64, true),
-                ConnectorValueType::BigInt,
-            )]),
+            columns
+                .iter()
+                .map(|column| {
+                    crate::compiler::ProviderReadColumnNeed::for_test(
+                        u32::try_from(column.ordinal()).unwrap(),
+                        column.name(),
+                        column.value_type().clone(),
+                        ConnectorValueType::BigInt,
+                    )
+                })
+                .collect::<Box<[_]>>(),
         );
         let provider_id = ConnectorProviderId::parse("iceberg").expect("provider id");
         let instance_id = ConnectorInstanceId::parse("statistics").expect("instance id");
@@ -4226,13 +4256,19 @@ mod tests {
                 .expect("fixture metadata kind")
             }),
             selection_digest: [8; 32],
-            schema: Box::from([crate::compiler::ProviderReadColumnFact::new(
-                0,
-                ProviderColumnReference {
-                    column_payload: encoded(ConnectorCodecCategory::ReadColumn),
-                },
-                need.columns()[0].engine_type().clone(),
-            )]),
+            schema: need
+                .columns()
+                .iter()
+                .map(|column| {
+                    crate::compiler::ProviderReadColumnFact::new(
+                        column.ordinal(),
+                        ProviderColumnReference {
+                            column_payload: encoded(ConnectorCodecCategory::ReadColumn),
+                        },
+                        column.engine_type().clone(),
+                    )
+                })
+                .collect(),
             predicates: Box::default(),
             limit: crate::compiler::ProviderReadLimitFact::NotRequested,
             provided_properties: crate::compiler::ProviderReadProperties::unconstrained(),
@@ -4683,6 +4719,193 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn analyze_statistics_lowers_4097_ordered_requirements_with_original_batch_geometry() {
+        use arrow::array::{Array, Int32Array, ListArray, MapArray};
+        use arrow::datatypes::DataType;
+        use novarocks_expression_contract::ExprKind;
+        use novarocks_physical_plan::{NodeKind, ProviderReadOccurrenceId, UnpivotConstant};
+        use novarocks_spi::connector::{
+            StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
+        };
+        use novarocks_type_contract::{CompileCheckpoints, CompilePhase, FunctionValueType};
+
+        let columns = (0..4_097)
+            .map(|ordinal| {
+                StatisticsScanColumn::try_new(
+                    ordinal,
+                    format!("metric_{ordinal}"),
+                    FunctionValueType::new(DataType::Int64, true),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let required = columns
+            .iter()
+            .map(|column| {
+                StatisticsRequiredAggregation::try_new(
+                    column.clone(),
+                    novarocks_connector_iceberg_functions::ICEBERG_THETA_AGGREGATE_NAME,
+                    StatisticsArtifactIdentity::try_new(
+                        vec![i32::try_from(column.ordinal() + 1).unwrap()],
+                        format!("test-blob-{}", column.ordinal()),
+                    )
+                    .unwrap(),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let scan = super::StatisticsConnectorScan {
+            binding: crate::binding::SqlTableBindingId::new_for_test(1),
+            catalog: "iceberg".into(),
+            namespace: "db".into(),
+            table: "t".into(),
+            version_ordinal: 42,
+            columns,
+        };
+        let functions = crate::functions::test_installed_blob_aggregate_catalog();
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let policy = crate::constant::test_constant_policy();
+        let overflow = novarocks_type_contract::DecimalOverflowPolicy::OutputNull;
+        let physical = super::build_statistics_connector_physical(
+            scan.clone(),
+            &required,
+            &functions,
+            ProviderReadOccurrenceId::new(37),
+            overflow,
+            policy,
+            &control,
+        )
+        .unwrap();
+        let crate::planner::physical::PhysicalPlanKind::Unpivot(payload) = &physical.kind else {
+            panic!("statistics producer must directly own its Unpivot");
+        };
+        assert_eq!(payload.max_output_rows, 4_096);
+        assert_eq!(payload.value_mappings.len(), 4_097);
+        for ((mapping, column), requirement) in payload
+            .value_mappings
+            .iter()
+            .zip(&physical.children[0].output_columns)
+            .zip(&required)
+        {
+            assert_eq!(mapping.input_value_column_id, column.column_id);
+            let [
+                crate::analysis::UnpivotConstant::Int32List(ids),
+                crate::analysis::UnpivotConstant::Scalar(blob),
+                crate::analysis::UnpivotConstant::Utf8Map(properties),
+            ] = mapping.constants.as_slice()
+            else {
+                panic!("original ordered artifact constants");
+            };
+            assert_eq!(ids, requirement.artifact().input_fields());
+            assert!(matches!(&blob.kind, crate::analysis::ExprKind::Literal(
+                crate::analysis::LiteralValue::String(value)
+            ) if value == requirement.artifact().blob_type()));
+            assert!(properties.is_empty());
+        }
+        let context = statistics_final_context_for_columns(&scan.columns);
+        let authored = super::build_final_statistics_connector_plan(
+            scan,
+            &required,
+            &functions,
+            crate::functions::test_installed_blob_aggregate_seal(),
+            &SessionOptimizerSettings::default(),
+            context,
+            overflow,
+            policy,
+            &control,
+        )
+        .unwrap();
+        let plan = authored.plan();
+        let result = plan.result_port().unwrap();
+        assert_eq!(
+            result
+                .fields
+                .iter()
+                .map(|field| field.name.as_ref())
+                .collect::<Vec<_>>(),
+            ["input_fields", "blob_type", "body", "properties"]
+        );
+        let fragment = &plan.fragments()[&result.fragment];
+        let root = &fragment.nodes()[&fragment.root()];
+        let NodeKind::Unpivot { spec } = &root.kind else {
+            panic!("formal lowering preserves the statistics root");
+        };
+        assert_eq!(spec.max_output_rows, 4_096);
+        assert_eq!(
+            spec.max_output_bytes,
+            novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES as u64
+        );
+        assert_eq!(spec.mappings.len(), 4_097);
+        let input = &fragment.nodes()[&root.inputs[0]];
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        for ((mapping, value), requirement) in spec
+            .mappings
+            .iter()
+            .zip(&input.output.columns)
+            .zip(&required)
+        {
+            assert_eq!(mapping.input, *value);
+            let [
+                UnpivotConstant::Int32List(input_fields),
+                UnpivotConstant::Scalar(blob),
+                UnpivotConstant::Utf8Map(properties),
+            ] = mapping.constants.as_ref()
+            else {
+                panic!("formal lowering preserves ordered artifact constants");
+            };
+            let list = plan
+                .constants()
+                .resolve_observed(
+                    *input_fields,
+                    &fragment.values()[&spec.literal_outputs[0]].ty,
+                    &mut work,
+                )
+                .unwrap();
+            let fields = list
+                .pool()
+                .array()
+                .as_any()
+                .downcast_ref::<ListArray>()
+                .unwrap()
+                .value(list.ordinal() as usize);
+            let fields = fields.as_any().downcast_ref::<Int32Array>().unwrap();
+            assert_eq!(
+                fields.values().as_ref(),
+                requirement.artifact().input_fields()
+            );
+            let map = plan
+                .constants()
+                .resolve_observed(
+                    *properties,
+                    &fragment.values()[&spec.literal_outputs[2]].ty,
+                    &mut work,
+                )
+                .unwrap();
+            let properties = map
+                .pool()
+                .array()
+                .as_any()
+                .downcast_ref::<MapArray>()
+                .unwrap()
+                .value(map.ordinal() as usize);
+            assert_eq!(properties.len(), 0);
+            let expression = fragment.root_expression(root.id, *blob).unwrap();
+            let ExprKind::Constant(reference) = expression.kind else {
+                panic!("checked blob constant");
+            };
+            assert_eq!(
+                plan.constants()
+                    .resolve_observed(reference, &expression.ty, &mut work)
+                    .unwrap()
+                    .try_utf8()
+                    .unwrap(),
+                Some(requirement.artifact().blob_type())
+            );
+        }
+        work.finish().unwrap();
     }
 
     fn version(token: &'static [u8]) -> StatisticsDataVersion {

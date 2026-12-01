@@ -21,8 +21,8 @@
 //! permission; the compiler still proves that such an actual entity exists.
 
 use crate::{
-    DiagnosticSourceNodeId, LocalOperatorProvenance, LocalProgramGraph, MAX_PROFILE_REFERENCES,
-    ProgramNodeId, ProgramProvenance, ProvenanceError,
+    DiagnosticSourceNodeId, LocalOperatorProvenance, LocalProgramGraph, ProgramNodeId,
+    ProgramProvenance, ProvenanceError,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
@@ -97,19 +97,13 @@ fn compile_origins_core(
     allowed_sources: &BTreeSet<DiagnosticSourceNodeId>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ProgramProvenance, CompiledOriginsError> {
-    let mut count = 0usize;
-    // Preflight all source lengths before allocating per-node sets.
+    // Validate actual local identities before building source indexes.
     for (index, node) in graph.nodes().iter().enumerate() {
         let same = node.local_id() == Some(ProgramNodeId::new(index));
         work.step()?;
         if !same {
             return Err(CompiledOriginsError::InvalidLocalIdentity);
         }
-        let next = count.checked_add(node.physical_sources().len());
-        work.step()?;
-        count = next
-            .filter(|n| *n <= MAX_PROFILE_REFERENCES)
-            .ok_or(CompileControlError::ResourceExhausted)?;
     }
     for node in graph.nodes() {
         let mut sources = BTreeSet::new();
@@ -480,14 +474,8 @@ mod tests {
     }
 
     #[test]
-    fn actual_graph_reference_budget_is_checked_before_source_indexing() {
-        let source = graph(
-            vec![vec![
-                DiagnosticSourceNodeId::new(0);
-                MAX_PROFILE_REFERENCES + 1
-            ]],
-            false,
-        );
+    fn wide_source_list_retains_exact_duplicate_failure() {
+        let source = graph(vec![vec![DiagnosticSourceNodeId::new(0); 262_145]], false);
         assert_eq!(
             compile_origins(
                 &source,
@@ -496,7 +484,7 @@ mod tests {
                 &Control::default()
             )
             .unwrap_err(),
-            CompiledOriginsError::Control(CompileControlError::ResourceExhausted)
+            CompiledOriginsError::Provenance(ProvenanceError::DuplicateSource)
         );
     }
 }

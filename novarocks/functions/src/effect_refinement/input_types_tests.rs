@@ -448,17 +448,29 @@ fn owner_specific_expected_result_matching_is_not_replaced_by_a_generic_rule() {
 }
 
 #[test]
-fn lambda_parameter_resource_failure_is_early_and_typed() {
+fn wide_lambda_parameter_validation_preserves_the_original_control_failure() {
     let fixture = Fixture::new(vec![FunctionArgument::Lambda {
-        parameter_types: vec![ty(DataType::Int64, false); MAX_CALL_EFFECT_ARGUMENTS + 1].into(),
+        parameter_types: vec![ty(DataType::Int64, false); 4_097].into(),
         result_type: ty(DataType::Boolean, false),
     }]);
-    let control = Arc::new(Control::default());
-    let owner = Owner::new(higher_order(), control.clone());
+    let good = Arc::new(Control::default());
+    let owner = Owner::new(higher_order(), good.clone());
+    refine_call_effects(&owner, fixture.input(), good.as_ref()).unwrap();
+    assert_eq!(owner.refinements.load(Ordering::Relaxed), 1);
+    let checkpoint = good
+        .checks()
+        .iter()
+        .position(|&units| units == MAX_UNOBSERVED_COMPILE_WORK)
+        .unwrap();
+    let stopped = Arc::new(Control {
+        failure: Some((checkpoint, CompileControlError::Cancelled)),
+        ..Control::default()
+    });
+    let owner = Owner::new(higher_order(), stopped.clone());
     assert!(matches!(
-        refine_call_effects(&owner, fixture.input(), control.as_ref()),
+        refine_call_effects(&owner, fixture.input(), stopped.as_ref()),
         Err(CallEffectRefinementError::Control(
-            CompileControlError::ResourceExhausted
+            CompileControlError::Cancelled
         ))
     ));
     owner.untouched();

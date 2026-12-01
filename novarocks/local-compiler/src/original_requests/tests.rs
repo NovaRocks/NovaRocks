@@ -303,28 +303,45 @@ fn original_small_success_ordinary_tail_and_structural_extent_preserve_primary_c
     let mut malformed = request(Vec::new());
     malformed.logical_argument_count = 1;
     prefixes(&malformed, &pools, true);
-    let mut source = request(vec![value(integer(), None); MAX_CALL_EFFECT_ARGUMENTS + 1]);
-    let control = Control::default();
-    assert!(matches!(
-        materialize(&source, &pools, &control),
-        Err(ExpressionLoweringError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-    assert_eq!(*control.trace.lock().unwrap(), vec![(PHASE, 0)]);
-    source.arguments = Box::from([StaticFunctionArgument::Lambda {
+    for width in [4_096, 4_097] {
+        let last_type = FunctionValueType::new(DataType::UInt64, true);
+        let mut values = vec![value(integer(), None); width];
+        values[width - 1] = value(last_type.clone(), None);
+        let source = request(values);
+        let control = Control::default();
+        let selected = materialize(&source, &pools, &control).unwrap();
+        let selected = selected.request();
+        assert_eq!(selected.logical_argument_count, width);
+        assert_eq!(selected.arguments.len(), width);
+        assert!(
+            matches!(selected.arguments.last(), Some(FunctionArgument::Value { value_type, constant: None }) if value_type == &last_type)
+        );
+        assert!(
+            control
+                .trace
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|&(_, units)| units == 256)
+        );
+    }
+
+    let mut parameters = vec![integer(); 4_097];
+    parameters[4_096] = FunctionValueType::new(DataType::UInt64, true);
+    let source = request(vec![StaticFunctionArgument::Lambda {
         parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
-            vec![integer(); MAX_CALL_EFFECT_ARGUMENTS + 1].into_boxed_slice(),
+            parameters.clone().into_boxed_slice(),
         ),
         result_type: integer(),
     }]);
-    source.logical_argument_count = 1;
-    let control = Control::default();
-    assert!(matches!(
-        materialize(&source, &pools, &control),
-        Err(ExpressionLoweringError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-    assert_eq!(*control.trace.lock().unwrap(), vec![(PHASE, 0)]);
+    let selected = materialize(&source, &pools, &Control::default()).unwrap();
+    let [
+        FunctionArgument::Lambda {
+            parameter_types, ..
+        },
+    ] = selected.request().arguments
+    else {
+        panic!("a lambda remains one logical argument");
+    };
+    assert_eq!(&**parameter_types, parameters.as_slice());
 }

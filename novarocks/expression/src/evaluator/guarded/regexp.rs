@@ -18,7 +18,9 @@
 //! Ordered arguments and original-row attribution for F10.
 use super::*;
 use arrow::array::{Int32Array, Int64Array, StringArray, StringViewArray};
-use novarocks_functions::{PreparedRegexp, RegexpArgument, ScalarInvocationActivation};
+use novarocks_functions::{
+    PreparedRegexp, RegexpArgument, RegexpBatch, ScalarInvocationActivation,
+};
 
 pub(super) use novarocks_type_contract::ORDERED_REGEXP_PATTERN_ORDINAL as PATTERN_ORDINAL;
 
@@ -130,128 +132,173 @@ pub(super) fn pattern_ordinals<K>(
     Ok((!active.is_empty()).then_some(active))
 }
 
-impl TreeDriver<'_, '_> {
-    pub(super) fn evaluate_regexp<R>(
-        &mut self,
+pub(super) struct RegexpEvaluation {
+    batch: RegexpBatch<'static>,
+    ordinal: usize,
+    pattern_index: usize,
+    late: [Option<OwnedValue>; 2],
+    errors: FrameStack<RowDataError>,
+    allocator: Arc<dyn AggregateStateAllocator>,
+}
+
+impl RegexpEvaluation {
+    pub(super) fn begin(
         prepared: &PreparedRegexp,
-        arguments: &[ExpressionUseId],
-        frame: &mut Frame,
-        rows: &[usize],
-        lambda: Option<&LambdaFrame<'_>>,
-        instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
-        work: &mut Work<'_, '_, R>,
-    ) -> Result<OwnedValue, ExprEvaluationFailure<R>> {
-        if rows.is_empty() {
-            let ty = prepared.result_type();
-            return complete_undemanded_leaf(ty, work).map_err(Into::into);
-        }
-        let [source, rest @ ..] = frame.children.as_slice() else {
-            return Err(internal("missing ordered regexp source").into());
-        };
-        let pattern = rest.first();
-        if let Some(host) = work.scalar_host.as_deref() {
-            host.validate_frame_allocator(self.allocator)?;
-        }
-        let allocator = self
-            .allocator
-            .ok_or_else(|| invalid("ordered regexp requires its actual allocation host"))?;
+        allocator: &Arc<dyn AggregateStateAllocator>,
+        work: &mut Work<'_, '_, impl Sized>,
+    ) -> Result<Self, KernelFailure> {
         work.flush()?;
-        let mut batch = prepared.start(Arc::clone(allocator), work.control)?;
-        let mut pattern_index = 0;
-        let mut errors = Vec::new();
-        for (ordinal, &row) in rows.iter().enumerate() {
-            work.flush()?;
-            let source = match source.value.selected_cell(ordinal, row)? {
-                Cell::Value(array, index) => text(array, index)?,
-                cell => {
-                    if let Cell::Error(error) = cell {
-                        errors.push(error.with_selected_ordinal(ordinal));
-                    }
-                    batch.null(work.control)?;
-                    continue;
-                }
-            };
-            let pattern = pattern
-                .filter(|pattern| pattern.ordinals.get(pattern_index) == Some(&ordinal))
-                .ok_or_else(|| internal("missing ordered regexp pattern row"))?;
-            let cell = pattern.value.selected_cell(pattern_index, row)?;
-            pattern_index += 1;
-            let pattern = match cell {
-                Cell::Value(array, index) => text(array, index)?,
-                cell => {
-                    if let Cell::Error(error) = cell {
-                        errors.push(error.with_selected_ordinal(ordinal));
-                    }
-                    batch.null(work.control)?;
-                    continue;
-                }
-            };
-            let compiled = match batch.pattern(pattern, ordinal, work.control)? {
-                Ok(compiled) => compiled,
-                Err(error) => {
-                    errors.push(error);
-                    batch.null(work.control)?;
-                    continue;
-                }
-            };
-            // The selected profile has at most two late arguments. Keep
-            // their actual values alive until the same row's search is done.
-            let mut late = [None, None];
-            let mut len = 0;
-            let mut terminal = false;
-            for &child in &arguments[PATTERN_ORDINAL + 1..] {
-                let value =
-                    self.selected_argument(child, frame, row, lambda, None, instances, work)?;
-                match value.selected_cell(0, row)? {
-                    Cell::Null => {
-                        terminal = true;
-                        break;
-                    }
-                    Cell::Error(error) => {
-                        errors.push(error.with_selected_ordinal(ordinal));
-                        terminal = true;
-                        break;
-                    }
-                    Cell::Value(..) => {
-                        let slot = late
-                            .get_mut(len)
-                            .ok_or_else(|| invalid("ordered regexp exceeds its selected arity"))?;
-                        *slot = Some(value);
-                        len += 1;
-                    }
-                }
-            }
-            if terminal {
-                batch.null(work.control)?;
-                continue;
-            }
-            let mut values = [RegexpArgument::Integer(0); 2];
-            for (slot, value) in values.iter_mut().zip(late.iter().flatten()) {
-                let Cell::Value(array, index) = value.selected_cell(0, row)? else {
-                    return Err(internal("ordered regexp lost a successful late argument").into());
-                };
-                *slot = operand(array, index)?;
-            }
-            work.flush()?;
-            if let Some(error) = compiled.evaluate(ordinal, source, &values[..len], work.control)? {
-                errors.push(error);
-            }
-        }
-        work.flush()?;
-        let output = batch.finish(work.control)?;
-        Ok(OwnedValue::Selected(output, errors.into_boxed_slice()))
+        Ok(Self {
+            batch: prepared.start(Arc::clone(allocator), work.control)?,
+            ordinal: 0,
+            pattern_index: 0,
+            late: [None, None],
+            errors: FrameStack::new(),
+            allocator: Arc::clone(allocator),
+        })
     }
 
-    pub(super) fn selected_argument<R>(
+    pub(super) fn advance(
+        mut self,
+        arguments: &[ExpressionUseId],
+        frame: &Frame,
+        rows: &[usize],
+        mut child: Option<OwnedValue>,
+        work: &mut Work<'_, '_, impl Sized>,
+    ) -> Result<EvaluationProgress<Self>, KernelFailure> {
+        let [source, rest @ ..] = frame.children.as_slice() else {
+            return Err(internal("missing ordered regexp source"));
+        };
+        let pattern = rest.first();
+        while let Some(&row) = rows.get(self.ordinal) {
+            let ordinal = self.ordinal;
+            if let Some(value) = child.take() {
+                let argument = self
+                    .batch
+                    .next_late_argument()
+                    .ok_or_else(|| internal("ordered regexp has no pending late argument"))?;
+                match value.selected_cell(0, row)? {
+                    Cell::Value(..) => {
+                        let slot = self
+                            .late
+                            .get_mut(argument - (PATTERN_ORDINAL + 1))
+                            .ok_or_else(|| invalid("ordered regexp exceeds its selected arity"))?;
+                        *slot = Some(value);
+                        self.batch.accept_late_argument(argument)?;
+                    }
+                    cell => {
+                        self.record_error(cell, ordinal, work)?;
+                        self.batch.skip_row(work.control)?;
+                        self.next_row();
+                        continue;
+                    }
+                }
+            } else {
+                work.flush()?;
+                let source_cell = source.value.selected_cell(ordinal, row)?;
+                let Cell::Value(array, index) = source_cell else {
+                    self.record_error(source_cell, ordinal, work)?;
+                    self.batch.null(work.control)?;
+                    self.next_row();
+                    continue;
+                };
+                text(array, index)?;
+                let pattern = pattern
+                    .filter(|pattern| pattern.ordinals.get(self.pattern_index) == Some(&ordinal))
+                    .ok_or_else(|| internal("missing ordered regexp pattern row"))?;
+                let cell = pattern.value.selected_cell(self.pattern_index, row)?;
+                self.pattern_index += 1;
+                let Cell::Value(array, index) = cell else {
+                    self.record_error(cell, ordinal, work)?;
+                    self.batch.null(work.control)?;
+                    self.next_row();
+                    continue;
+                };
+                if let Err(error) =
+                    self.batch
+                        .admit_row_pattern(array, index, ordinal, work.control)?
+                {
+                    self.errors.push(error, Some(&self.allocator), work)?;
+                    self.batch.null(work.control)?;
+                    self.next_row();
+                    continue;
+                }
+            }
+            if let Some(ordinal) = self.batch.next_late_argument() {
+                let argument = *arguments
+                    .get(ordinal)
+                    .ok_or_else(|| internal("missing ordered regexp late argument"))?;
+                return Ok(EvaluationProgress::Select {
+                    state: self,
+                    argument,
+                    row,
+                });
+            }
+            let Cell::Value(array, index) = source.value.selected_cell(ordinal, row)? else {
+                return Err(internal("ordered regexp lost its original row source"));
+            };
+            let source = text(array, index)?;
+            let mut values = [RegexpArgument::Integer(0); 2];
+            let mut len = 0;
+            for (slot, value) in values.iter_mut().zip(self.late.iter().flatten()) {
+                let Cell::Value(array, index) = value.selected_cell(0, row)? else {
+                    return Err(internal("ordered regexp lost a successful late argument"));
+                };
+                *slot = operand(array, index)?;
+                len += 1;
+            }
+            work.flush()?;
+            if let Some(error) = self
+                .batch
+                .finish_row(source, &values[..len], work.control)?
+            {
+                self.errors.push(error, Some(&self.allocator), work)?;
+            }
+            self.next_row();
+        }
+        if child.is_some() {
+            return Err(internal(
+                "ordered regexp received a result beyond its row domain",
+            ));
+        }
+        work.flush()?;
+        let output = self.batch.finish(work.control)?;
+        Ok(EvaluationProgress::Complete(OwnedValue::Selected(
+            output,
+            std::mem::take(&mut self.errors.entries).into_boxed_slice(),
+        )))
+    }
+
+    fn record_error(
         &mut self,
+        cell: Cell<'_>,
+        ordinal: usize,
+        work: &mut Work<'_, '_, impl Sized>,
+    ) -> Result<(), KernelFailure> {
+        if let Cell::Error(error) = cell {
+            self.errors.push(
+                error.with_selected_ordinal(ordinal),
+                Some(&self.allocator),
+                work,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn next_row(&mut self) {
+        self.late = [None, None];
+        self.ordinal += 1;
+    }
+}
+
+impl TreeDriver<'_, '_> {
+    pub(super) fn selected_frame<R>(
+        &self,
         child: ExpressionUseId,
         parent: &Frame,
         row: usize,
-        lambda: Option<&LambdaFrame<'_>>,
-        lexical: Option<&LexicalFrames<'_>>,
-        instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
         work: &mut Work<'_, '_, R>,
-    ) -> Result<OwnedValue, ExprEvaluationFailure<R>> {
+    ) -> Result<Frame, KernelFailure> {
         let invocation = &self.program.control_flow().uses()[&child];
         let ty = self
             .program
@@ -265,28 +312,26 @@ impl TreeDriver<'_, '_> {
         } else {
             Arc::clone(&parent.domain)
         };
-        // Only these re-entries nest; the compiled use graph already bounds
-        // call depth. The same driver holds the exact input and instance state.
-        let body_memory = parent
-            ._body_memory
-            .as_ref()
-            .map(|memory| {
-                let input = super::super::mapped::reserve(Some(&memory.host), size_of::<usize>())?;
-                Ok::<_, KernelFailure>(BodyFrameMemory::new(&memory.host, input, None))
+        let body_memory = self
+            .allocator
+            .map(|host| {
+                let input = super::super::mapped::reserve(Some(host), size_of::<usize>())?;
+                Ok::<_, KernelFailure>(BodyFrameMemory::new(host, input, None))
             })
             .transpose()?;
-        let frame = Frame::new(
+        let mut rows = super::super::mapped::buffer(1)?;
+        rows.push(row);
+        Frame::new(
             child,
             invocation.control,
             ty,
-            vec![row],
+            rows,
             domain,
             original,
             ScalarInvocationActivation::Activated,
             Vec::new(),
             body_memory,
             work,
-        )?;
-        self.drive_with_lexical(frame, lambda, None, lexical, instances, work)
+        )
     }
 }

@@ -80,11 +80,12 @@ impl Pipeline {
         self.dop
     }
 
+    #[cfg(test)]
     pub(crate) fn instantiate_drivers(
         &self,
         ctx: &Arc<TaskContext>,
     ) -> ExecutionResult<Vec<PipelineDriver>> {
-        self.instantiate_drivers_with_schema_preparation(ctx, None)
+        self.instantiate_drivers_with_schema_preparation(ctx, None, None)
     }
 
     pub(crate) fn instantiate_drivers_with_schema_preparation(
@@ -93,21 +94,36 @@ impl Pipeline {
         mut schema_preparation: Option<
             &mut dyn crate::runtime::preparation_metadata::CompiledSchemaPreparationScope,
         >,
+        preparation: Option<&dyn novarocks_type_contract::PureCompileControl>,
     ) -> ExecutionResult<Vec<PipelineDriver>> {
+        ctx.check_driver_id_capacity(self.dop as usize)?;
         for factory in &self.op_factories {
+            super::builder::observe_preparation(preparation)?;
             factory.bind_pipeline_dop(self.dop)?;
         }
         let mut drivers = Vec::new();
+        drivers
+            .try_reserve_exact(self.dop as usize)
+            .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
         let pipeline_profiler = ctx
             .profiler()
             .map(|p| p.child(format!("Pipeline (id={})", self.id)));
         for i in 0..self.dop {
-            let mut operators = Vec::with_capacity(self.op_factories.len());
+            super::builder::observe_preparation(preparation)?;
+            let mut operators = Vec::new();
+            operators
+                .try_reserve_exact(self.op_factories.len())
+                .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
             let mut operator_profiles = Vec::new();
+            if pipeline_profiler.is_some() {
+                operator_profiles
+                    .try_reserve_exact(self.op_factories.len())
+                    .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
+            }
             let mem_root = ctx.runtime_state().mem_tracker();
             let mut source_idx = None;
             let mut sink_idx = None;
-            let driver_id = ctx.next_driver_id();
+            let driver_id = ctx.next_driver_id()?;
             if self
                 .op_factories
                 .iter()
@@ -128,6 +144,7 @@ impl Pipeline {
                 .as_ref()
                 .map(|p| p.child(format!("PipelineDriver (id={})", driver_id)));
             for (idx, factory) in self.op_factories.iter().enumerate() {
+                super::builder::observe_preparation(preparation)?;
                 if factory.is_source() {
                     if source_idx.is_some() {
                         return Err(PipelineShapeFailure::MultipleSource.into());

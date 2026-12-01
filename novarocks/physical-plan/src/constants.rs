@@ -318,8 +318,10 @@ pub(crate) fn unpivot_collection_usage_observed(
         pools,
         constant,
         output,
-        max_items,
-        max_bytes,
+        Some(UnpivotCollectionUsage {
+            items: max_items,
+            payload_bytes: max_bytes,
+        }),
         ConstantValidationMode::Plain,
         work,
     )
@@ -337,8 +339,10 @@ pub(crate) fn unpivot_collection_usage_in(
         pools,
         constant,
         output,
-        max_items,
-        max_bytes,
+        Some(UnpivotCollectionUsage {
+            items: max_items,
+            payload_bytes: max_bytes,
+        }),
         ConstantValidationMode::Caller,
         work,
     )
@@ -348,8 +352,7 @@ fn unpivot_collection_usage_core(
     pools: &ConstantPools,
     constant: &crate::UnpivotConstant,
     output: Option<&FunctionValueType>,
-    max_items: usize,
-    max_bytes: u64,
+    remaining: Option<UnpivotCollectionUsage>,
     mode: ConstantValidationMode,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<UnpivotCollectionUsage, ConstantReferenceError> {
@@ -410,8 +413,7 @@ fn unpivot_collection_usage_core(
                 .map_err(|_| resource_refusal())?
                 .checked_mul(4)
                 .ok_or_else(resource_refusal)?;
-            let admitted = items <= max_items && bytes <= max_bytes;
-            if !admitted {
+            if remaining.is_some_and(|limit| items > limit.items || bytes > limit.payload_bytes) {
                 return Err(resource_refusal());
             }
             work.step()?;
@@ -451,8 +453,7 @@ fn unpivot_collection_usage_core(
                 }
             };
             let items = view.len();
-            let admitted = items <= max_items;
-            if !admitted {
+            if remaining.is_some_and(|limit| items > limit.items) {
                 return Err(resource_refusal());
             }
             work.step()?;
@@ -484,8 +485,7 @@ fn unpivot_collection_usage_core(
                     .checked_add(u64::try_from(key.len()).map_err(|_| resource_refusal())?)
                     .and_then(|b| b.checked_add(u64::try_from(value.len()).ok()?))
                     .ok_or_else(resource_refusal)?;
-                let admitted = bytes <= max_bytes;
-                if !admitted {
+                if remaining.is_some_and(|limit| bytes > limit.payload_bytes) {
                     return Err(resource_refusal());
                 }
                 work.step()?;
@@ -506,7 +506,6 @@ pub(crate) fn validate_fragment_constants_observed(
     fragment: &crate::Fragment,
     pools: &ConstantPools,
     require_closed: bool,
-    limits: crate::PlanLimits,
     control: &dyn novarocks_type_contract::PureCompileControl,
 ) -> Result<(), ConstantReferenceError> {
     use novarocks_type_contract::CompilePhase;
@@ -515,7 +514,6 @@ pub(crate) fn validate_fragment_constants_observed(
         fragment,
         pools,
         require_closed,
-        limits,
         ConstantValidationMode::Plain,
         &mut work,
     );
@@ -532,14 +530,12 @@ pub(crate) fn validate_fragment_constants_in(
     fragment: &crate::Fragment,
     pools: &ConstantPools,
     require_closed: bool,
-    limits: crate::PlanLimits,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ConstantReferenceError> {
     validate_fragment_constants_core(
         fragment,
         pools,
         require_closed,
-        limits,
         ConstantValidationMode::Caller,
         work,
     )
@@ -549,7 +545,6 @@ fn validate_fragment_constants_core(
     fragment: &crate::Fragment,
     pools: &ConstantPools,
     require_closed: bool,
-    limits: crate::PlanLimits,
     mode: ConstantValidationMode,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ConstantReferenceError> {
@@ -563,10 +558,10 @@ fn validate_fragment_constants_core(
         usage.add_constants_observed(pools, work)?;
         match mode {
             ConstantValidationMode::Plain => {
-                usage.add_unpivot_sources_observed(fragment, pools, limits, work)?
+                usage.add_unpivot_sources_observed(fragment, pools, work)?
             }
             ConstantValidationMode::Caller => {
-                usage.add_unpivot_sources_in(fragment, pools, limits, work)?
+                usage.add_unpivot_sources_in(fragment, pools, work)?
             }
         }
         usage.validate("package.constants.resources", &mut errors);
@@ -609,7 +604,7 @@ fn validate_fragment_constants_core(
         drop(value);
         Ok(())
     })?;
-    validate_unpivot_constants(fragment, pools, limits, &mut used, mode, work)?;
+    validate_unpivot_constants(fragment, pools, &mut used, mode, work)?;
     if require_closed && used.len() != pools.entries().len() {
         return Err(ConstantReferenceError::UnusedPools);
     }
@@ -682,70 +677,43 @@ fn validate_window_constants(
 fn validate_unpivot_constants(
     fragment: &crate::Fragment,
     pools: &ConstantPools,
-    limits: crate::PlanLimits,
     used: &mut std::collections::BTreeSet<ConstantPoolId>,
     mode: ConstantValidationMode,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ConstantReferenceError> {
-    let mut previous_node = None;
-    let mut bytes = 0_u64;
-    let mut items = 0_usize;
     visit_unpivot_constants_observed(fragment, work, |node, constant, output, work| {
-        if previous_node != Some(node) {
-            previous_node = Some(node);
-            bytes = 0;
-            items = 0;
-        }
-        let selected = match constant {
+        match constant {
             crate::UnpivotConstant::Scalar(id) => {
                 let Some(expression) = fragment.root_expression(node, *id) else {
                     return Ok(());
                 };
                 if let crate::ExprKind::Constant(reference) = expression.kind {
                     let value = pools.resolve_observed(reference, &expression.ty, work)?;
+                    // This original walk also checks the actual selected
+                    // carrier and nested row reachability.
                     match mode {
                         ConstantValidationMode::Plain => {
                             work.flush()?;
-                            let selected = value.selected_payload_bytes_observed(
+                            value.selected_payload_bytes_observed(
                                 novarocks_type_contract::CompilePhase::Validate,
                                 work.control(),
                             )?;
                             work.flush()?;
-                            selected
                         }
-                        ConstantValidationMode::Caller => value.selected_payload_bytes_in(work)?,
+                        ConstantValidationMode::Caller => {
+                            value.selected_payload_bytes_in(work)?;
+                        }
                     }
-                } else {
-                    0
                 }
             }
             crate::UnpivotConstant::Int32List(reference)
             | crate::UnpivotConstant::Utf8Map(reference) => {
-                let usage = unpivot_collection_usage_core(
-                    pools,
-                    constant,
-                    output,
-                    limits
-                        .unpivot_collection_items
-                        .checked_sub(items)
-                        .ok_or_else(resource_refusal)?,
-                    (crate::MAX_UNPIVOT_LITERAL_BYTES as u64)
-                        .checked_sub(bytes)
-                        .ok_or_else(resource_refusal)?,
-                    mode,
-                    work,
-                )?;
-                items = items
-                    .checked_add(usage.items)
-                    .ok_or_else(resource_refusal)?;
+                // The resource author charges actual occurrences to its
+                // remaining envelope. This pass checks the source contract.
+                unpivot_collection_usage_core(pools, constant, output, None, mode, work)?;
                 used.insert(reference.pool);
                 work.step()?;
-                usage.payload_bytes
             }
-        };
-        bytes = bytes.checked_add(selected).ok_or_else(resource_refusal)?;
-        if bytes > crate::MAX_UNPIVOT_LITERAL_BYTES as u64 {
-            return Err(resource_refusal());
         }
         Ok(())
     })
@@ -802,18 +770,13 @@ fn validate_plan_constants_core(
                     fragment,
                     plan.constants(),
                     false,
-                    crate::PlanLimits::FROZEN,
                     work.control(),
                 )?;
                 work.flush()?;
             }
-            ConstantValidationMode::Caller => validate_fragment_constants_in(
-                fragment,
-                plan.constants(),
-                false,
-                crate::PlanLimits::FROZEN,
-                work,
-            )?,
+            ConstantValidationMode::Caller => {
+                validate_fragment_constants_in(fragment, plan.constants(), false, work)?
+            }
         }
         visit_typed_constant_references_observed(fragment, work, |reference, _, work| {
             work.flush()?;

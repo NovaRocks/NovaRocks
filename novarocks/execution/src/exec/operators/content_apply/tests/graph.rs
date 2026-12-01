@@ -586,6 +586,7 @@ fn prepare(state: RuntimeState) -> (PreparedPipelineExecution, Outputs) {
         state.clone(),
         Arc::new(NoopTaskEventSink),
         None,
+        None,
     )
     .unwrap();
     (prepared, outputs)

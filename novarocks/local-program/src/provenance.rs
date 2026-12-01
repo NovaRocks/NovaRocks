@@ -18,7 +18,7 @@
 //! Checked diagnostic provenance for the actual local execution entities.
 //! Diagnostic sources never replace an exact runtime binding identity.
 
-use crate::{MAX_PROGRAM_NODES, ProgramNodeId};
+use crate::ProgramNodeId;
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
@@ -102,9 +102,6 @@ pub struct LocalOperatorProvenance {
     pub metrics: OperatorMetricAggregation,
 }
 
-pub const MAX_PROFILE_OPERATORS: usize = MAX_PROGRAM_NODES;
-pub const MAX_PROFILE_REFERENCES: usize = 262_144;
-
 #[derive(Clone, Debug)]
 pub struct ProgramProvenance {
     operators: Arc<BTreeMap<LocalOperatorId, LocalOperatorProvenance>>,
@@ -152,28 +149,19 @@ impl ProgramProvenance {
         control: &dyn PureCompileControl,
     ) -> Result<Self, ProvenanceError> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
-        if operators.len() > MAX_PROFILE_OPERATORS
-            || lowered_node_count > MAX_PROGRAM_NODES
-            || allowed_sources.len() > MAX_PROGRAM_NODES
-        {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         if operators.is_empty() {
             return Err(ProvenanceError::Empty);
         }
-        let mut reference_count = 0usize;
-        // Bound the complete graph before indexes/normalization allocations.
-        for operator in &operators {
-            reference_count = reference_count
-                .checked_add(operator.lowered_nodes.len())
-                .and_then(|n| n.checked_add(operator.sources.len()))
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            if reference_count > MAX_PROFILE_REFERENCES {
-                return Err(CompileControlError::ResourceExhausted.into());
-            }
+        let mut covered = Vec::new();
+        work.flush()?;
+        covered
+            .try_reserve_exact(lowered_node_count)
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
+        work.flush()?;
+        for _ in 0..lowered_node_count {
+            covered.push(false);
             work.step()?;
         }
-        let mut covered = vec![false; lowered_node_count];
         let mut indexed = BTreeMap::new();
         let mut split_pieces = BTreeSet::new();
         let mut direct_sources = BTreeSet::new();
@@ -424,8 +412,9 @@ mod tests {
         ));
     }
     #[test]
-    fn counts_bound_sparse_identity_instead_of_allocating_by_max_id_and_observe_control() {
-        let sources = (0..MAX_PROFILE_OPERATORS)
+    fn wide_sparse_identity_is_admitted_and_observes_control() {
+        const COUNT: usize = 65_537;
+        let sources = (0..COUNT)
             .map(|id| DiagnosticSourceNodeId::new(id as u32))
             .collect();
         let make = |count: usize| {
@@ -433,26 +422,7 @@ mod tests {
                 .map(|id| direct(id as u32, id, id as u32))
                 .collect::<Vec<_>>()
         };
-        assert!(
-            ProgramProvenance::try_new(
-                make(MAX_PROFILE_OPERATORS),
-                MAX_PROFILE_OPERATORS,
-                &sources,
-                &Control(false)
-            )
-            .is_ok()
-        );
-        assert!(matches!(
-            ProgramProvenance::try_new(
-                make(MAX_PROFILE_OPERATORS + 1),
-                MAX_PROFILE_OPERATORS,
-                &sources,
-                &Control(false)
-            ),
-            Err(ProvenanceError::Control(
-                CompileControlError::ResourceExhausted
-            ))
-        ));
+        assert!(ProgramProvenance::try_new(make(COUNT), COUNT, &sources, &Control(false)).is_ok());
         assert!(matches!(
             ProgramProvenance::try_new(make(1024), 1024, &sources, &Control(true)),
             Err(ProvenanceError::Control(CompileControlError::Cancelled))
@@ -460,43 +430,18 @@ mod tests {
     }
 
     #[test]
-    fn total_reference_near_over_and_shared_metric_mismatch_have_explicit_errors() {
+    fn wide_reference_inventory_and_shared_metric_mismatch() {
         let sources = BTreeSet::from([DiagnosticSourceNodeId::new(0)]);
-        let mut definitions = Vec::new();
-        for id in 0..4 {
-            let mut entry = direct(id, 0, 0);
-            entry.origin = LocalOperatorOrigin::Fused;
-            let count = if id == 3 {
-                MAX_PROGRAM_NODES - 4
-            } else {
-                MAX_PROGRAM_NODES
-            };
-            entry.lowered_nodes = (0..count).map(ProgramNodeId::new).collect();
-            definitions.push(entry);
-        }
-        assert_eq!(
-            definitions
-                .iter()
-                .map(|entry| entry.lowered_nodes.len() + entry.sources.len())
-                .sum::<usize>(),
-            MAX_PROFILE_REFERENCES
-        );
-        assert!(
-            ProgramProvenance::try_new(
-                definitions.clone(),
-                MAX_PROGRAM_NODES,
-                &sources,
-                &Control(false)
-            )
-            .is_ok()
-        );
-        definitions[3].lowered_nodes = (0..MAX_PROGRAM_NODES - 3).map(ProgramNodeId::new).collect();
-        assert!(matches!(
-            ProgramProvenance::try_new(definitions, MAX_PROGRAM_NODES, &sources, &Control(false)),
-            Err(ProvenanceError::Control(
-                CompileControlError::ResourceExhausted
-            ))
-        ));
+        const WIDTH: usize = 65_536;
+        let definitions = (0..4)
+            .map(|id| {
+                let mut entry = direct(id, 0, 0);
+                entry.origin = LocalOperatorOrigin::Fused;
+                entry.lowered_nodes = (0..WIDTH).map(ProgramNodeId::new).collect();
+                entry
+            })
+            .collect();
+        assert!(ProgramProvenance::try_new(definitions, WIDTH, &sources, &Control(false)).is_ok());
         let mut owner = direct(0, 0, 0);
         owner.origin = LocalOperatorOrigin::Split { piece: 0 };
         let mut member = direct(1, 0, 0);

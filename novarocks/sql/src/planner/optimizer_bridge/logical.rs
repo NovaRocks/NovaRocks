@@ -105,6 +105,7 @@ fn aggregate_output_layout_from_plan(
     AggregateOutputLayout::new(group_key_columns, aggregate_columns)
 }
 
+#[recursive::recursive]
 fn to_optimizer_expr_unchecked(
     plan: &LogicalPlanNode,
     scalars: &mut ScalarArena,
@@ -603,6 +604,7 @@ fn flatten_homogeneous_union_all(
 /// still consume as `LogicalPlanNode`. Only the operator variants that can
 /// appear in the IMV rewrite path are handled; the remainder panic because
 /// they cannot arise from a well-formed IMV rewrite output.
+#[recursive::recursive]
 pub(crate) fn to_logical_plan(expr: OptExpr, arena: &ScalarArena) -> LogicalPlanNode {
     let children: Vec<LogicalPlanNode> = expr
         .children
@@ -1080,7 +1082,7 @@ mod tests {
         };
         let materialized = super::super::physical::materialize_physical_plan(&optimized)
             .expect("physical scan bridge");
-        let PhysicalPlanKind::Scan(scan) = materialized.kind else {
+        let PhysicalPlanKind::Scan(scan) = &materialized.kind else {
             panic!("expected physical scan");
         };
         let ScanSource::Sql(source) = &scan.table.source;

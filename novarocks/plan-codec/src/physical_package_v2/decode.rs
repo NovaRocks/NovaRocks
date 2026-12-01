@@ -416,14 +416,6 @@ fn read_control_expansions<H>(
             .map_err(|error| ExpressionCodecError::from(error).into()),
     }
 }
-/// A known numerical refusal precedes the first insertion into a new map.
-fn admit_count(count: usize, maximum: usize) -> Result<(), Error> {
-    if count > maximum {
-        Err(exhausted())
-    } else {
-        Ok(())
-    }
-}
 /// A repeated sparse key is refused, never overwritten.
 fn insert_unique<K: Ord, V>(
     map: &mut BTreeMap<K, V>,
@@ -448,11 +440,9 @@ fn insert_unique<K: Ord, V>(
 }
 fn unique_map<K: Ord, V>(
     entries: Vec<(K, V)>,
-    maximum: usize,
     duplicate: &'static str,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<BTreeMap<K, V>, Error> {
-    admit_count(entries.len(), maximum)?;
     let mut map = BTreeMap::new();
     for (key, value) in entries {
         insert_unique(&mut map, key, value, duplicate, work)?;
@@ -718,7 +708,6 @@ fn decode_fragment_package_factory_core<
     constant_records: Option<&mut ConstantRecordObserver<'_>>,
 ) -> Result<p::FragmentPackage, ProjectionFailure<PackageDecodeError, H>> {
     let plan_limits = limits.plan_limits;
-    let mut unit_roots = 0;
 
     // L0: generated-layout byte admission, then the original Prost verdict.
     let prepared = prepare_package_wire_in(raw, model, limits.wire, &mut |_| Ok(()), work)?;
@@ -900,12 +889,7 @@ fn decode_fragment_package_factory_core<
         )?;
         (writes, facts, ValueTypeStorageLifetime::pure())
     };
-    let writes = unique_map(
-        writes,
-        plan_limits.fragment_nodes,
-        "writer recipe node ID is duplicated",
-        work,
-    )?;
+    let writes = unique_map(writes, "writer recipe node ID is duplicated", work)?;
     drop(writer_temporary);
     // The sole writer model combines the original source B exactly once with
     // completed constructor requests. This conservative numerical provenance
@@ -1019,12 +1003,7 @@ fn decode_fragment_package_factory_core<
             work,
         )?
     };
-    let scans = unique_map(
-        scans,
-        plan_limits.fragment_nodes,
-        "read scan node ID is duplicated",
-        work,
-    )?;
+    let scans = unique_map(scans, "read scan node ID is duplicated", work)?;
     let reads = fund_component(creation.as_deref_mut(), |admit| {
         Ok(decode_provider_reads_in(
             &wire_package.read_references,
@@ -1244,16 +1223,9 @@ fn decode_fragment_package_factory_core<
             relation: None,
             writer_schema: None,
         };
-        admit_count(fragment_wire.nodes.len(), plan_limits.fragment_nodes)?;
         let mut nodes = BTreeMap::new();
-        let mut fragment_definitions = 0usize;
         for input in &fragment_wire.nodes {
             let raw_unit = input.expressions.as_ref();
-            if let Some(unit) = raw_unit {
-                super::unit_headers::admit_fragment_roots(&mut unit_roots, unit.roots.len())?;
-                fragment_definitions = add(fragment_definitions, unit.definitions.len())?;
-                admit_count(fragment_definitions, plan_limits.fragment_expressions)?;
-            }
             let expressions = decode_expression_definitions_in(
                 crate::physical_expression_v2::ExpressionDefinitionInput::new(
                     raw_unit.map_or(&[], |unit| unit.definitions.as_slice()),
@@ -1275,7 +1247,6 @@ fn decode_fragment_package_factory_core<
                 &expressions,
                 &functions,
                 &aggregates,
-                &plan_limits,
                 invoice,
                 None,
                 &mut |_| Ok(()),
@@ -1510,7 +1481,6 @@ fn decode_fragment_package_factory_core<
 
     // L6: all namespace loans have ended; move the owned values out.
     let definitions = values.into_values();
-    admit_count(definitions.len(), plan_limits.fragment_values)?;
     let mut values = BTreeMap::new();
     for value in definitions {
         insert_unique(

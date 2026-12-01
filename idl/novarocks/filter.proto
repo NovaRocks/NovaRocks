@@ -106,19 +106,23 @@ enum RuntimeFilterLifecycle {
 }
 
 message RuntimeFilterCoverage {
+  reserved 1, 2, 3;
+  reserved "leaf_witness_id", "all_of", "any_of";
+
+  repeated RuntimeFilterCoverageNode nodes = 4;
+  uint32 root = 5;
+}
+
+message RuntimeFilterCoverageNode {
   oneof kind {
     uint32 leaf_witness_id = 1;
-    RuntimeFilterCoverageAllOf all_of = 2;
-    RuntimeFilterCoverageAnyOf any_of = 3;
+    RuntimeFilterCoverageChildren all_of = 2;
+    RuntimeFilterCoverageChildren any_of = 3;
   }
 }
 
-message RuntimeFilterCoverageAllOf {
-  repeated RuntimeFilterCoverage children = 1;
-}
-
-message RuntimeFilterCoverageAnyOf {
-  repeated RuntimeFilterCoverage children = 1;
+message RuntimeFilterCoverageChildren {
+  repeated uint32 child_indices = 1;
 }
 
 message RuntimeFilterPolicyRequirement {

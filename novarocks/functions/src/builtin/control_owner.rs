@@ -27,8 +27,8 @@ use crate::{
     PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
 };
 use novarocks_type_contract::{
-    ArgumentControl, CallEffects, CallProofScope, CompileControlError, FunctionEffectDeclaration,
-    FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl,
+    ArgumentControl, CallEffects, CallProofScope, FunctionEffectDeclaration, FunctionInstanceState,
+    FunctionNullBehavior, ObservableEffects, PureCompileControl,
 };
 use std::sync::Arc;
 
@@ -253,9 +253,6 @@ impl ControlOwner {
                 return Err(FunctionBindingError::InvalidBinding(
                     "Scalar control requires no environment and its exact proof scope".into(),
                 ));
-            }
-            if input.request.arguments.len() > crate::MAX_CALL_EFFECT_ARGUMENTS {
-                return Err(CompileControlError::ResourceExhausted.into());
             }
             let arity = input.request.arguments.len();
             let crate::CallArgumentUses::SelectedChannels(argument_uses) = input.argument_uses

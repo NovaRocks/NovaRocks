@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::PatternPrograms;
 use super::program::Program;
 use super::rows::RegexpValueFailure;
 use super::search::RegexpSearch;
+use super::{PatternPrograms, PatternSource};
 use crate::builtin::array_invocation_test_support::Host;
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::{KernelEvaluationControl, KernelFailure, MAX_UNOBSERVED_KERNEL_WORK};
@@ -55,8 +55,12 @@ fn with_search(
     let control = Control::default();
     let mut work = EvaluationCheckpoints::new(&control);
     let mut programs = PatternPrograms::try_new(host.clone()).unwrap();
-    let program = programs.get(pattern, &mut work).unwrap().unwrap();
-    let mut search = RegexpSearch::try_new(program, host.clone(), &mut work).unwrap();
+    let (pattern, program) = programs
+        .get(PatternSource::Borrowed(pattern), &mut work)
+        .unwrap()
+        .unwrap();
+    let mut search =
+        RegexpSearch::try_new(program, pattern.as_ref(), host.clone(), &mut work).unwrap();
     f(&mut search, &mut work);
     drop(search);
     drop(programs);
@@ -172,7 +176,8 @@ fn regexp_f10_controls_observe_inside_a_single_search() {
     let program = Program::compile("a+z", host.clone(), &mut prepare_work)
         .unwrap()
         .unwrap();
-    let mut search = RegexpSearch::try_new(&program, host.clone(), &mut prepare_work).unwrap();
+    let mut search =
+        RegexpSearch::try_new(&program, "a+z", host.clone(), &mut prepare_work).unwrap();
     prepare_work.finish().unwrap();
 
     let source = "a".repeat(10_000);
@@ -201,7 +206,7 @@ fn regexp_f10_search_scratch_refusal_releases_previously_admitted_backing() {
         .unwrap();
     host.arm_allocation(3, KernelFailure::DeadlineExceeded);
     assert!(matches!(
-        RegexpSearch::try_new(&program, host.clone(), &mut work),
+        RegexpSearch::try_new(&program, "(a+)z", host.clone(), &mut work),
         Err(KernelFailure::DeadlineExceeded)
     ));
     drop(program);

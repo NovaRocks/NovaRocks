@@ -320,3 +320,151 @@ fn json_path_scalar_entries_install_and_evaluate_in_the_normal_frame() {
         assert!(checked, "missing actual path expression for {sql}");
     }
 }
+
+fn evaluate_nested_path(
+    expression: &str,
+    documents: &[Option<&str>],
+    path_calls: usize,
+) -> (
+    Vec<Option<i64>>,
+    Vec<(usize, novarocks_functions::DataFailureReason, String)>,
+) {
+    let sql = format!("SELECT {expression} FROM t");
+    let source = sql_source_with_declared_fields(&sql, &[Field::new("doc", DataType::Utf8, true)]);
+    for program in compiler_results(&source, &installed_builtin_owner_catalogue()).into_values() {
+        let program = program.unwrap_or_else(|cause| panic!("{sql}: {cause}"));
+        for (site, unit, root) in compiled_roots(&program) {
+            let Some(call) = unit.calls().get(&root.use_id) else {
+                continue;
+            };
+            if call.call_contract().function_id().as_str() != "builtin.scalar/__json_path_value/v1"
+            {
+                continue;
+            }
+            assert_eq!(
+                unit.calls()
+                    .values()
+                    .filter(|call| call
+                        .call_contract()
+                        .function_id()
+                        .as_str()
+                        .starts_with("builtin.scalar/__json_path_"))
+                    .count(),
+                path_calls,
+                "all nested SQL/JSON occurrences must reach the actual root unit",
+            );
+            let schema = unit.scopes()[0].schema().clone();
+            let [field] = schema.fields().as_ref() else {
+                panic!("nested fixture must use its original doc port");
+            };
+            let input: ArrayRef = match field.data_type() {
+                DataType::Utf8 => Arc::new(StringArray::from(documents.to_vec())),
+                DataType::Utf8View => Arc::new(StringViewArray::from(documents.to_vec())),
+                other => panic!("unexpected nested path input {other:?}"),
+            };
+            let batch = RecordBatch::try_new(schema, vec![input]).unwrap();
+            let allocator = Arc::new(CountingAllocator::new(16 * 1024 * 1024));
+            let mut frame = CompiledExpressionInstance::try_new_with_allocator(
+                program.unit(site.unit).unwrap().clone(),
+                site.root,
+                &Control,
+                Some(allocator.clone()),
+            )
+            .unwrap();
+            let selected = Selection::all(batch.num_rows());
+            let values = frame
+                .evaluate(
+                    EvaluationInput::Batch {
+                        batch: &batch,
+                        source: None,
+                    },
+                    ScalarInvocationScope::new(selected, selected),
+                    ScalarInvocationActivation::Activated,
+                    &Control,
+                    &mut PassThroughCallHost,
+                )
+                .unwrap_or_else(|cause| panic!("{sql}: {cause}"));
+            let rows = values
+                .values()
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>();
+            let errors = values
+                .errors()
+                .iter()
+                .map(|error| {
+                    (
+                        error.selected_ordinal(),
+                        error.reason(),
+                        error.message().to_owned(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            drop(values);
+            drop(frame);
+            assert_eq!(
+                allocator.outstanding(),
+                0,
+                "{sql} retained nested path memory"
+            );
+            return (rows, errors);
+        }
+    }
+    panic!("missing actual nested SQL/JSON path root for {sql}");
+}
+
+#[test]
+fn nested_json_value_defaults_keep_selected_rows_and_error_fallbacks() {
+    const LAYERS: usize = 16;
+    let mut expression = "JSON_VALUE(doc, 'lax $.b' RETURNING BIGINT DEFAULT BIGINT '1' / BIGINT '0' ON EMPTY DEFAULT BIGINT '8' ON ERROR)".to_owned();
+    for _ in 0..LAYERS {
+        expression = format!(
+            "JSON_VALUE(doc, 'lax $.a' RETURNING BIGINT DEFAULT ({expression}) ON EMPTY DEFAULT BIGINT '9' ON ERROR)",
+        );
+    }
+    let documents = [
+        Some(r#"{"a":12}"#),
+        Some(r#"{"b":27}"#),
+        Some("{}"),
+        None,
+        Some("broken"),
+        Some(r#"{"b":"bad"}"#),
+    ];
+    let (rows, errors) = evaluate_nested_path(&expression, &documents, LAYERS + 1);
+    assert_eq!(rows, [Some(12), Some(27), Some(8), None, Some(9), Some(8)]);
+    assert!(errors.is_empty());
+}
+
+#[test]
+fn nested_json_path_inputs_keep_original_row_error_and_output_conversion() {
+    const LAYERS: usize = 16;
+    let path = |depth| {
+        let mut expression = "doc".to_owned();
+        for _ in 0..depth {
+            expression = format!("JSON_QUERY({expression}, 'lax $' ERROR ON ERROR)");
+        }
+        format!(
+            "JSON_VALUE({expression}, 'lax $.a' RETURNING BIGINT DEFAULT BIGINT '7' ON EMPTY DEFAULT BIGINT '8' ON ERROR)",
+        )
+    };
+    let documents = [
+        Some(r#"{"a":12}"#),
+        Some("{}"),
+        None,
+        Some("broken"),
+        Some(r#"{"a":"bad"}"#),
+    ];
+    let (shallow_rows, shallow_errors) = evaluate_nested_path(&path(1), &documents, 2);
+    let (rows, errors) = evaluate_nested_path(&path(LAYERS), &documents, LAYERS + 1);
+    assert_eq!(rows, [Some(12), Some(7), None, None, Some(8)]);
+    assert_eq!(rows, shallow_rows);
+    assert_eq!(errors, shallow_errors);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].0, 3);
+    assert!(matches!(
+        errors[0].1,
+        novarocks_functions::DataFailureReason::Domain(_)
+    ));
+}

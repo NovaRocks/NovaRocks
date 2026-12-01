@@ -184,10 +184,9 @@ fn collection_fragment(
 fn gate(
     fragment: &Fragment,
     pools: &ConstantPools,
-    limits: PlanLimits,
     control: &Control,
 ) -> Result<(), ConstantReferenceError> {
-    validate_fragment_constants_observed(fragment, pools, true, limits, control)
+    validate_fragment_constants_observed(fragment, pools, true, control)
 }
 fn changed_output(fragment: &Fragment, value: ValueId, ty: FunctionValueType) -> Fragment {
     // Deliberate source-gate input mutation; this is not whole-package admission.
@@ -216,7 +215,7 @@ fn collection_sparse_closure_keeps_each_used_alias_and_selected_nonzero_ordinal(
         "checked constants and original call requests require caller-observed plan publication"
     );
     assert_eq!(
-        gate(&fragment, &pools, PlanLimits::FROZEN, &Control::good()),
+        gate(&fragment, &pools, &Control::good()),
         Err(ConstantReferenceError::UnusedPools)
     );
     let projected = completed(&Control::good(), |work| {
@@ -231,7 +230,7 @@ fn collection_sparse_closure_keeps_each_used_alias_and_selected_nonzero_ordinal(
             .collect::<Vec<_>>(),
         [0, u32::MAX]
     );
-    gate(&fragment, &projected, PlanLimits::FROZEN, &Control::good()).unwrap();
+    gate(&fragment, &projected, &Control::good()).unwrap();
     completed(&Control::good(), |work| {
         for (id, ordinal, expected) in [(0, 1, vec![-2, -1]), (u32::MAX, 2, vec![11])] {
             let value = projected
@@ -256,7 +255,7 @@ fn collection_sparse_closure_keeps_each_used_alias_and_selected_nonzero_ordinal(
     })
     .unwrap();
     assert_eq!(one.entries().len(), 1);
-    gate(&single, &one, PlanLimits::FROZEN, &Control::good()).unwrap();
+    gate(&single, &one, &Control::good()).unwrap();
 }
 
 #[test]
@@ -274,7 +273,6 @@ fn collection_gate_preserves_complete_domains_and_rejects_wrong_nullable_profile
     gate(
         &changed_output(&fragment, literal, widened),
         &pools,
-        PlanLimits::FROZEN,
         &Control::good(),
     )
     .unwrap();
@@ -300,7 +298,6 @@ fn collection_gate_preserves_complete_domains_and_rejects_wrong_nullable_profile
             gate(
                 &changed_output(&fragment, literal, bad),
                 &pools,
-                PlanLimits::FROZEN,
                 &Control::good()
             ),
             Err(ConstantReferenceError::InvalidConsumer(
@@ -312,13 +309,7 @@ fn collection_gate_preserves_complete_domains_and_rejects_wrong_nullable_profile
     let decorated_output = changed_output(&fragment, literal, decorated.clone());
     // Provider annotations are discarded by the declared value author; they
     // neither change semantics nor survive in the normalized value layout.
-    gate(
-        &decorated_output,
-        &pools,
-        PlanLimits::FROZEN,
-        &Control::good(),
-    )
-    .unwrap();
+    gate(&decorated_output, &pools, &Control::good()).unwrap();
     crate::validation::validate_fragment_definition(&decorated_output).unwrap();
     // The same decoration on an actual admitted source is rejected by the
     // special source profile, even when the generic constant owner admits it.
@@ -348,7 +339,6 @@ fn collection_gate_preserves_complete_domains_and_rejects_wrong_nullable_profile
         gate(
             &decorated_source_fragment,
             &table(&decorated_pool, &[0]),
-            PlanLimits::FROZEN,
             &Control::good()
         ),
         Err(ConstantReferenceError::InvalidConsumer(
@@ -363,19 +353,14 @@ fn collection_gate_preserves_complete_domains_and_rejects_wrong_nullable_profile
         backing.value_type(),
     );
     assert_eq!(
-        gate(&null_fragment, &nulls, PlanLimits::FROZEN, &Control::good()),
+        gate(&null_fragment, &nulls, &Control::good()),
         Err(ConstantReferenceError::InvalidConsumer(
             "Unpivot collection source differs from its exact non-null special type"
         ))
     );
     let wrong_profile = plain(Arc::new(Int64Array::from(vec![7])), false);
     assert_eq!(
-        gate(
-            &fragment,
-            &table(&wrong_profile, &[0]),
-            PlanLimits::FROZEN,
-            &Control::good()
-        ),
+        gate(&fragment, &table(&wrong_profile, &[0]), &Control::good()),
         Err(ConstantReferenceError::Constant(ConstantError::Invalid(
             "constant ordinal is outside its pool"
         )))
@@ -388,7 +373,6 @@ fn collection_gate_preserves_complete_domains_and_rejects_wrong_nullable_profile
         gate(
             &wrong_fragment,
             &table(&wrong_profile, &[0]),
-            PlanLimits::FROZEN,
             &Control::good()
         ),
         Err(ConstantReferenceError::InvalidConsumer(
@@ -414,22 +398,10 @@ fn collection_gate_preserves_complete_domains_and_rejects_wrong_nullable_profile
     let encoded_pools = table(&encoded_pool, &[u32::MAX]);
     for equivalent in [encoded(74, true), encoded(73, false)] {
         let fragment = constant_fragment(92, &[(reference(u32::MAX, 1), equivalent)]);
-        gate(
-            &fragment,
-            &encoded_pools,
-            PlanLimits::FROZEN,
-            &Control::good(),
-        )
-        .unwrap();
+        gate(&fragment, &encoded_pools, &Control::good()).unwrap();
     }
     let exact_fragment = constant_fragment(92, &[(reference(u32::MAX, 1), exact)]);
-    gate(
-        &exact_fragment,
-        &encoded_pools,
-        PlanLimits::FROZEN,
-        &Control::good(),
-    )
-    .unwrap();
+    gate(&exact_fragment, &encoded_pools, &Control::good()).unwrap();
 }
 
 #[test]
@@ -438,7 +410,7 @@ fn selected_map_rows_preserve_payload_and_original_item_byte_limits() {
     let pools = table(&backing, &[u32::MAX]);
     let selected = UnpivotConstant::Utf8Map(reference(u32::MAX, 1));
     let (fragment, _) = collection_fragment(std::slice::from_ref(&selected), backing.value_type());
-    gate(&fragment, &pools, PlanLimits::FROZEN, &Control::good()).unwrap();
+    gate(&fragment, &pools, &Control::good()).unwrap();
     completed(&Control::good(), |work| {
         let value = pools
             .resolve_source_observed(reference(u32::MAX, 1), work)
@@ -479,7 +451,7 @@ fn selected_map_rows_preserve_payload_and_original_item_byte_limits() {
         backing.value_type(),
     );
     assert_eq!(
-        gate(&unused_bad, &pools, PlanLimits::FROZEN, &Control::good()),
+        gate(&unused_bad, &pools, &Control::good()),
         Err(ConstantReferenceError::InvalidConsumer(
             "unpivot map keys must be non-empty and strictly increasing"
         ))
@@ -494,7 +466,7 @@ fn resources(
         let mut resource = crate::resource::CutResourcePreflight::new();
         resource.add_constants_observed(pools, work)?;
         if let Some(fragment) = fragment {
-            resource.add_unpivot_sources_observed(fragment, pools, PlanLimits::FROZEN, work)?;
+            resource.add_unpivot_sources_observed(fragment, pools, work)?;
         }
         let mut errors = crate::validation::ValidationContext::new();
         let usage = resource.validate("collection.resources", &mut errors);
@@ -522,30 +494,7 @@ fn each_collection_reference_charges_selected_items_bytes_and_backing_once_at_ex
     assert_eq!(alias.bytes, one.bytes);
     assert_eq!(total.items, alias.items + 4);
     assert_eq!(total.bytes, alias.bytes + 16);
-    gate(
-        &fragment,
-        &aliases,
-        PlanLimits {
-            unpivot_collection_items: 4,
-            ..PlanLimits::FROZEN
-        },
-        &Control::good(),
-    )
-    .unwrap();
-    assert_eq!(
-        gate(
-            &fragment,
-            &aliases,
-            PlanLimits {
-                unpivot_collection_items: 3,
-                ..PlanLimits::FROZEN
-            },
-            &Control::good()
-        ),
-        Err(ConstantReferenceError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    );
+    gate(&fragment, &aliases, &Control::good()).unwrap();
     // Original dynamic envelope, with other real caller charges occupying its
     // remaining space. No test-only alternate wallet or policy is introduced.
     for item_axis in [false, true] {
@@ -562,12 +511,7 @@ fn each_collection_reference_charges_selected_items_bytes_and_backing_once_at_ex
                     );
                 }
                 resource.add_constants_observed(&aliases, work)?;
-                resource.add_unpivot_sources_observed(
-                    &fragment,
-                    &aliases,
-                    PlanLimits::FROZEN,
-                    work,
-                )?;
+                resource.add_unpivot_sources_observed(&fragment, &aliases, work)?;
                 let mut errors = crate::validation::ValidationContext::new();
                 let actual = resource.validate("collection.resources", &mut errors);
                 assert!(errors.is_empty());
@@ -600,7 +544,7 @@ fn collection_gate_original_three_causes_stop_each_actual_prefix_including_ordin
         let (fragment, _) =
             collection_fragment(&[UnpivotConstant::Int32List(address)], backing.value_type());
         let baseline = Control::good();
-        let result = gate(&fragment, &pools, PlanLimits::FROZEN, &baseline);
+        let result = gate(&fragment, &pools, &baseline);
         if address == reference(0, 1) {
             result.unwrap();
         } else if address.pool.get() == u32::MAX {
@@ -631,7 +575,7 @@ fn collection_gate_original_three_causes_stop_each_actual_prefix_including_ordin
             for at in 0..trace.len() {
                 let control = Control::at(Some((at, cause.clone())));
                 assert_eq!(
-                    gate(&fragment, &pools, PlanLimits::FROZEN, &control),
+                    gate(&fragment, &pools, &control),
                     Err(ConstantReferenceError::Control(cause.clone()))
                 );
                 assert_eq!(control.trace(), trace[..=at]);
@@ -645,7 +589,7 @@ fn collection_gate_original_three_causes_stop_each_actual_prefix_including_ordin
         wide.value_type(),
     );
     let baseline = Control::good();
-    gate(&fragment, &pools, PlanLimits::FROZEN, &baseline).unwrap();
+    gate(&fragment, &pools, &baseline).unwrap();
     let trace = baseline.trace();
     let quantum = trace
         .iter()
@@ -659,7 +603,7 @@ fn collection_gate_original_three_causes_stop_each_actual_prefix_including_ordin
         ] {
             let control = Control::at(Some((at, cause.clone())));
             assert_eq!(
-                gate(&fragment, &pools, PlanLimits::FROZEN, &control),
+                gate(&fragment, &pools, &control),
                 Err(ConstantReferenceError::Control(cause))
             );
             assert_eq!(control.trace(), trace[..=at]);

@@ -392,7 +392,7 @@ impl Parser<'_, '_, '_> {
             self.next()?;
             '\''
         };
-        let name = self.group_name(delimiter)?;
+        let name = self.group_name(delimiter)?.text(self.pattern);
         // Simple named and relative references can be checked against captures
         // already seen. Level-qualified forms remain deferred.
         let mut chars = name.chars();

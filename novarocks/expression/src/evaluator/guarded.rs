@@ -465,9 +465,12 @@ impl<K> Frame<K> {
             })?;
             memory._control = super::mapped::reserve(Some(&memory.host), bytes)?;
         }
-        let output_rows = rows.clone();
+        let mut output_rows = super::mapped::buffer(rows.len())?;
+        output_rows.extend_from_slice(&rows);
         if expands_if {
-            rows = domain.rows().to_vec();
+            let mut expanded = super::mapped::buffer(domain.rows().len())?;
+            expanded.extend_from_slice(domain.rows());
+            rows = expanded;
         }
         // A demand-zero invocation does not construct or interleave a result
         // before its original arity Data. Retain the actual domain storage,
@@ -1328,7 +1331,7 @@ fn complete_node<'a, R, K: Ord + Clone>(
     result_type: &novarocks_functions::FunctionValueType,
     local_selection: Selection<'a>,
     original_domain: bool,
-    lambda: Option<&LambdaFrame<'_>>,
+    lambda: Option<LambdaContext<'_>>,
     instances: &mut BTreeMap<K, scalar_invocation::CallInstance>,
     allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     work: &mut Work<'_, '_, R>,
@@ -1413,7 +1416,7 @@ fn complete_node<'a, R, K: Ord + Clone>(
                 .ok_or_else(|| invalid("missing prepared node call"))?;
             let parent_row = |row| {
                 lambda
-                    .and_then(|lambda| lambda.rows.parent_row(row))
+                    .and_then(|lambda| lambda.frame().request.row_map().parent_row(row))
                     .ok_or_else(|| invalid("leaf row has no actual lambda parent"))
             };
             let parent = lambda.map(|_| &parent_row as scalar_groups::ParentRow<'_>);
@@ -1561,7 +1564,13 @@ pub(super) fn evaluate_tree<'a, R>(
         return Err(KernelFailure::ResourceExhausted.into());
     }
     work.step()?;
-    let mut rows = Vec::with_capacity(selection.len());
+    if let Some(host) = work.scalar_host.as_deref() {
+        host.validate_frame_allocator(allocator)?;
+    }
+    work.flush()?;
+    let root_rows =
+        super::mapped::reserve(allocator, super::mapped::bytes::<usize>(selection.len())?)?;
+    let mut rows = super::mapped::buffer(selection.len())?;
     for row in selection.iter() {
         rows.push(row);
         work.step()?;
@@ -1630,7 +1639,7 @@ pub(super) fn evaluate_tree<'a, R>(
         needs_original.contains(&root_use),
         activation,
         Vec::new(),
-        None,
+        allocator.map(|host| BodyFrameMemory::new(host, root_rows, None)),
         work,
     )?;
     let mut driver = TreeDriver {
@@ -1646,7 +1655,7 @@ pub(super) fn evaluate_tree<'a, R>(
         root_domain: domain,
         root_reuse: Rc::new(RefCell::new(super::mapped::ScopedMap::new())),
     };
-    let value = driver.drive(first, None, None, instances, work)?;
+    let value = driver.drive(first, instances, work)?;
     let value = value.into_value(selection, work)?;
     if let Some(custody) = &driver.source_custody {
         let ty = value.data_type()?.clone();
@@ -1679,22 +1688,135 @@ struct TreeDriver<'s, 'input> {
     root_reuse: ReuseCache,
 }
 
-struct LexicalFrames<'a> {
-    frames: &'a [Frame],
-    outer: Option<&'a LexicalFrames<'a>>,
+struct FrameStack<T> {
+    entries: Vec<T>,
+    reservation: Option<OpaqueReservation>,
 }
 
-impl LexicalFrames<'_> {
-    fn binding(&self, predicate: &impl Fn(&Frame) -> bool) -> Option<&Frame> {
-        let mut scope = Some(self);
-        while let Some(current) = scope {
-            if let Some(frame) = current.frames.iter().rev().find(|frame| predicate(frame)) {
-                return Some(frame);
-            }
-            scope = current.outer;
+impl<T> FrameStack<T> {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            reservation: None,
         }
-        None
     }
+
+    fn push(
+        &mut self,
+        entry: T,
+        allocator: Option<&Arc<dyn AggregateStateAllocator>>,
+        work: &mut Work<'_, '_, impl Sized>,
+    ) -> Result<(), KernelFailure> {
+        if self.entries.len() == self.entries.capacity() {
+            let capacity = self
+                .entries
+                .len()
+                .checked_mul(2)
+                .ok_or(KernelFailure::ResourceExhausted)?
+                .max(1);
+            work.flush()?;
+            let reservation =
+                super::mapped::reserve(allocator, super::mapped::bytes::<T>(capacity)?)?;
+            let mut grown = super::mapped::buffer(capacity)?;
+            for existing in self.entries.drain(..) {
+                grown.push(existing);
+                work.step()?;
+            }
+            self.entries = grown;
+            self.reservation = reservation;
+        }
+        self.entries.push(entry);
+        Ok(())
+    }
+}
+
+impl<T> Drop for FrameStack<T> {
+    fn drop(&mut self) {
+        while let Some(entry) = self.entries.pop() {
+            drop(entry);
+        }
+    }
+}
+
+struct DriveLayer {
+    frames: FrameStack<Frame>,
+    lambda: Option<usize>,
+    reused_use: Option<ExpressionUseId>,
+    lexical_floor: usize,
+}
+
+struct FrameCompletion {
+    frame: Frame,
+    rows: Vec<usize>,
+    output_rows: Vec<usize>,
+    child_sources: Vec<input_source::ArrayContinuation>,
+}
+
+struct ReuseCompletion {
+    use_id: ExpressionUseId,
+    batch_rows: usize,
+    targets: Vec<usize>,
+    missing: Vec<usize>,
+    distinct: usize,
+    cache: ReuseCache,
+    _scratch: Option<OpaqueReservation>,
+}
+
+struct ReuseChild {
+    first: Frame,
+    lambda: Option<usize>,
+}
+
+struct SuspendedDrive {
+    layer: DriveLayer,
+    completion: FrameCompletion,
+    pending: PendingEvaluation,
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The original Work admits inline suspended state once for the stack capacity"
+)]
+enum PendingEvaluation {
+    Reuse(ReuseCompletion),
+    JsonPath(json_path::JsonPathEvaluation),
+    Regexp(regexp::RegexpEvaluation),
+    HigherOrder(HigherOrderEvaluation),
+}
+
+struct HigherOrderEvaluation {
+    invocation: novarocks_functions::ResumableHigherOrderInvocation,
+    body_frame: Option<usize>,
+    selection_len: usize,
+    active_ordinals: Vec<usize>,
+    inherited: super::mapped::ScopedMap<usize, RowDataError>,
+    inherited_count: usize,
+    _selection_scratch: Option<OpaqueReservation>,
+    instance_state: Option<OpaqueReservation>,
+}
+
+enum EvaluationProgress<S> {
+    Select {
+        state: S,
+        argument: ExpressionUseId,
+        row: usize,
+    },
+    Complete(OwnedValue),
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "A transient step moves its child and state into the original Work's frame stacks"
+)]
+enum FrameProgress {
+    Child {
+        first: Frame,
+        lambda: Option<usize>,
+        reused_use: Option<ExpressionUseId>,
+        inherit_lexical: bool,
+        pending: PendingEvaluation,
+    },
+    Complete(OwnedValue),
 }
 
 type ReuseCache = Rc<RefCell<super::mapped::ScopedMap<(ExpressionUseId, usize), CachedRow>>>;
@@ -1706,88 +1828,91 @@ struct CachedRow {
     _continuation: Option<input_source::ArrayContinuation>,
 }
 
-struct LambdaFrame<'a> {
+struct LambdaFrame {
     definition: novarocks_expression_contract::ExprId,
-    parent: Option<&'a LambdaFrame<'a>>,
-    rows: novarocks_functions::LambdaElementRowMap<'a>,
-    batch: &'a novarocks_functions::LambdaBodyBatch,
+    parent: Option<usize>,
+    request: novarocks_functions::OwnedLambdaBodyRequestObligation,
     domain: Arc<input_source::ActualInvocationDomain>,
     reuse: ReuseCache,
 }
 
-impl LambdaFrame<'_> {
-    fn root_row(&self, mut row: usize) -> Result<usize, KernelFailure> {
-        let mut frame = self;
+#[derive(Clone, Copy)]
+struct LambdaContext<'a> {
+    frames: &'a [LambdaFrame],
+    index: usize,
+}
+
+impl<'a> LambdaContext<'a> {
+    fn frame(self) -> &'a LambdaFrame {
+        &self.frames[self.index]
+    }
+
+    fn root_row(self, mut row: usize) -> Result<usize, KernelFailure> {
+        let mut frame = self.frame();
         loop {
             row = frame
-                .rows
+                .request
+                .row_map()
                 .parent_row(row)
                 .ok_or_else(|| invalid("lambda element is outside its actual parent domain"))?;
             match frame.parent {
-                Some(parent) => frame = parent,
+                Some(parent) => frame = &self.frames[parent],
                 None => return Ok(row),
             }
         }
     }
 
     fn parameter(
-        &self,
+        self,
         definition: novarocks_expression_contract::ExprId,
         parameter: usize,
-        mut row: usize,
-    ) -> Result<(&ArrayRef, usize), KernelFailure> {
-        let mut frame = self;
-        while frame.definition != definition {
-            row = frame
-                .rows
-                .parent_row(row)
-                .ok_or_else(|| invalid("lambda parameter is outside its actual parent domain"))?;
-            frame = frame
-                .parent
-                .ok_or_else(|| invalid("lambda parameter has no active lexical declaration"))?;
-        }
-        let source = frame
-            .batch
+        row: usize,
+    ) -> Result<(&'a ArrayRef, usize), KernelFailure> {
+        let (parent, row) = self.ancestor(definition, row)?;
+        let batch = self.frames[parent].request.batch();
+        let source = batch
             .parameter_sources()
             .get(parameter)
             .ok_or_else(|| invalid("lambda parameter ordinal differs from its original binding"))?;
-        let row = frame
-            .batch
+        let row = batch
             .parameter_position(parameter, row)
             .ok_or_else(|| invalid("lambda parameter has no actual source position"))?;
         Ok((source, row))
     }
 
     fn ancestor(
-        &self,
+        self,
         definition: novarocks_expression_contract::ExprId,
         mut row: usize,
-    ) -> Result<(&Self, usize), KernelFailure> {
-        let mut frame = self;
-        while frame.definition != definition {
+    ) -> Result<(usize, usize), KernelFailure> {
+        let mut scope = self.index;
+        loop {
+            let frame = &self.frames[scope];
+            if frame.definition == definition {
+                return Ok((scope, row));
+            }
             row = frame
-                .rows
+                .request
+                .row_map()
                 .parent_row(row)
-                .ok_or_else(|| invalid("lambda reuse row is outside its original demand"))?;
-            frame = frame
+                .ok_or_else(|| invalid("lambda lexical row is outside its original demand"))?;
+            scope = frame
                 .parent
-                .ok_or_else(|| invalid("lambda reuse has no active lexical ancestor"))?;
+                .ok_or_else(|| invalid("lambda has no active lexical ancestor"))?;
         }
-        Ok((frame, row))
     }
 }
 
 impl TreeDriver<'_, '_> {
-    fn evaluate_reused<R>(
-        &mut self,
+    fn begin_reused<R>(
+        &self,
         use_id: ExpressionUseId,
         scope: crate::compiler::lambda::LambdaReuseScope,
         result_type: &DataType,
         rows: &[usize],
-        lambda: &LambdaFrame<'_>,
-        instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
+        lambda: LambdaContext<'_>,
         work: &mut Work<'_, '_, R>,
-    ) -> Result<OwnedValue, ExprEvaluationFailure<R>> {
+    ) -> Result<(ReuseCompletion, Option<ReuseChild>), KernelFailure> {
         use super::mapped;
         use crate::compiler::lambda::LambdaReuseScope;
 
@@ -1796,10 +1921,11 @@ impl TreeDriver<'_, '_> {
             LambdaReuseScope::TopLevel => None,
             LambdaReuseScope::Ancestor(definition) => Some(lambda.ancestor(definition, rows[0])?.0),
         };
-        let (domain, batch_rows, cache) = match ancestor {
+        let ancestor_frame = ancestor.map(|index| &lambda.frames[index]);
+        let (domain, batch_rows, cache) = match ancestor_frame {
             Some(frame) => (
                 Arc::clone(&frame.domain),
-                frame.rows.element_rows(),
+                frame.request.row_map().element_rows(),
                 Rc::clone(&frame.reuse),
             ),
             None => (
@@ -1826,15 +1952,18 @@ impl TreeDriver<'_, '_> {
             target_rows.push(target);
             work.step()?;
         }
-        if !missing.is_empty() {
+        let child = if missing.is_empty() {
+            None
+        } else {
             #[cfg(test)]
             super::lambda_observation::record(|| {
-                let rows = match ancestor {
+                let rows = match ancestor_frame {
                     Some(frame) => missing
                         .iter()
                         .map(|&row| {
                             frame
-                                .batch
+                                .request
+                                .batch()
                                 .parameter_position(0, row)
                                 .expect("observed ancestor row retains its source position")
                         })
@@ -1857,11 +1986,13 @@ impl TreeDriver<'_, '_> {
                     Ok::<_, KernelFailure>(BodyFrameMemory::new(host, rows, None))
                 })
                 .transpose()?;
+            let mut selected = mapped::buffer(missing.len())?;
+            selected.extend_from_slice(&missing);
             let first = Frame::new(
                 use_id,
                 invocation.control,
                 result_type,
-                missing.clone(),
+                selected,
                 domain,
                 false,
                 novarocks_functions::ScalarInvocationActivation::Activated,
@@ -1869,8 +2000,47 @@ impl TreeDriver<'_, '_> {
                 body_memory,
                 work,
             )?;
-            let selection = Selection::try_sparse_observed(batch_rows, &missing, || work.step())?;
-            let value = self.drive(first, ancestor, Some(use_id), instances, work)?;
+            Selection::try_sparse_observed(batch_rows, &missing, || work.step())?;
+            Some(ReuseChild {
+                first,
+                lambda: ancestor,
+            })
+        };
+        Ok((
+            ReuseCompletion {
+                use_id,
+                batch_rows,
+                targets: target_rows,
+                missing,
+                distinct,
+                cache,
+                _scratch,
+            },
+            child,
+        ))
+    }
+
+    fn finish_reused<R>(
+        &self,
+        pending: ReuseCompletion,
+        result_type: &DataType,
+        child: Option<OwnedValue>,
+        work: &mut Work<'_, '_, R>,
+    ) -> Result<OwnedValue, KernelFailure> {
+        use super::mapped;
+
+        let allocator = self.allocator;
+        let ReuseCompletion {
+            use_id,
+            batch_rows,
+            targets,
+            missing,
+            distinct,
+            cache,
+            _scratch,
+        } = pending;
+        if let Some(value) = child {
+            let selection = Selection::try_sparse(batch_rows, &missing)?;
             let value = value.into_value_mapped(selection, work)?.materialize(
                 selection,
                 result_type,
@@ -1895,12 +2065,12 @@ impl TreeDriver<'_, '_> {
                 work.step()?;
             }
         }
-        let mut value = mapped::MappedValues::new(result_type, distinct, rows.len(), allocator)?;
+        let mut value = mapped::MappedValues::new(result_type, distinct, targets.len(), allocator)?;
         let mut errors = Vec::new();
         let mut previous = None;
         let mut slot = 0;
         let cache = cache.borrow();
-        for (ordinal, row) in target_rows.into_iter().enumerate() {
+        for (ordinal, row) in targets.into_iter().enumerate() {
             let cell = cache
                 .get(&(use_id, row))
                 .ok_or_else(|| internal("requested lexical row was not evaluated"))?;
@@ -1921,17 +2091,126 @@ impl TreeDriver<'_, '_> {
         ))
     }
 
-    // Design: ADR-0272 (docs/adr/ADR-0272-collection-lambdas-use-bound-body-requests.md)
-    fn evaluate_higher_order<'a, R>(
-        &mut self,
-        prepared: &Arc<dyn novarocks_functions::PreparedHigherOrderKernel>,
-        frame: &mut Frame,
-        selection: Selection<'a>,
-        enclosing: Option<&LambdaFrame<'_>>,
+    fn resume_frame<R>(
+        &self,
+        completion: &FrameCompletion,
+        pending: PendingEvaluation,
+        child: Option<OwnedValue>,
+        lambda: Option<usize>,
+        lambda_frames: &mut FrameStack<LambdaFrame>,
         instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
         work: &mut Work<'_, '_, R>,
-    ) -> Result<OwnedValue, ExprEvaluationFailure<R>> {
-        use novarocks_functions::{HigherOrderEvaluationInstance, HigherOrderEvaluationStep};
+    ) -> Result<FrameProgress, ExprEvaluationFailure<R>> {
+        match pending {
+            PendingEvaluation::Reuse(pending) => {
+                let occurrence = &self.program.control_flow().uses()[&completion.frame.occurrence];
+                let node = self
+                    .program
+                    .definitions()
+                    .node(occurrence.definition)
+                    .ok_or_else(|| internal("reused frame has no checked definition"))?;
+                let value = self.finish_reused(pending, node.data_type(), child, work)?;
+                Ok(FrameProgress::Complete(value))
+            }
+            PendingEvaluation::JsonPath(state) => self.advance_json_path(
+                &completion.frame,
+                &completion.rows,
+                state,
+                child,
+                lambda,
+                work,
+            ),
+            PendingEvaluation::Regexp(state) => self.advance_regexp(
+                &completion.frame,
+                &completion.rows,
+                state,
+                child,
+                lambda,
+                work,
+            ),
+            PendingEvaluation::HigherOrder(state) => self.advance_higher_order(
+                completion.frame.occurrence,
+                state,
+                child,
+                lambda,
+                lambda_frames,
+                instances,
+                work,
+            ),
+        }
+    }
+
+    fn advance_json_path<R>(
+        &self,
+        frame: &Frame,
+        rows: &[usize],
+        state: json_path::JsonPathEvaluation,
+        child: Option<OwnedValue>,
+        lambda: Option<usize>,
+        work: &mut Work<'_, '_, R>,
+    ) -> Result<FrameProgress, ExprEvaluationFailure<R>> {
+        let invocation = &self.program.control_flow().uses()[&frame.occurrence];
+        let prepared = self
+            .program
+            .json_paths
+            .get(&invocation.definition)
+            .ok_or_else(|| internal("missing installed SQL/JSON path"))?;
+        Ok(
+            match state.advance(prepared, &invocation.arguments, rows, child, work)? {
+                EvaluationProgress::Complete(value) => FrameProgress::Complete(value),
+                EvaluationProgress::Select {
+                    state,
+                    argument,
+                    row,
+                } => FrameProgress::Child {
+                    first: self.selected_frame(argument, frame, row, work)?,
+                    lambda,
+                    reused_use: None,
+                    inherit_lexical: true,
+                    pending: PendingEvaluation::JsonPath(state),
+                },
+            },
+        )
+    }
+
+    fn advance_regexp<R>(
+        &self,
+        frame: &Frame,
+        rows: &[usize],
+        state: regexp::RegexpEvaluation,
+        child: Option<OwnedValue>,
+        lambda: Option<usize>,
+        work: &mut Work<'_, '_, R>,
+    ) -> Result<FrameProgress, ExprEvaluationFailure<R>> {
+        let invocation = &self.program.control_flow().uses()[&frame.occurrence];
+        Ok(
+            match state.advance(&invocation.arguments, frame, rows, child, work)? {
+                EvaluationProgress::Complete(value) => FrameProgress::Complete(value),
+                EvaluationProgress::Select {
+                    state,
+                    argument,
+                    row,
+                } => FrameProgress::Child {
+                    first: self.selected_frame(argument, frame, row, work)?,
+                    lambda,
+                    reused_use: None,
+                    inherit_lexical: false,
+                    pending: PendingEvaluation::Regexp(state),
+                },
+            },
+        )
+    }
+
+    // Design: ADR-0272 (docs/adr/ADR-0272-collection-lambdas-use-bound-body-requests.md)
+    fn begin_higher_order<R>(
+        &self,
+        prepared: &Arc<dyn novarocks_functions::PreparedHigherOrderKernel>,
+        frame: &mut Frame,
+        selection: Selection<'_>,
+        instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
+        work: &mut Work<'_, '_, R>,
+    ) -> Result<HigherOrderEvaluation, ExprEvaluationFailure<R>> {
+        use novarocks_functions::HigherOrderEvaluationInstance;
         use scalar_invocation::CallInstance;
 
         let program = self.program;
@@ -1950,19 +2229,22 @@ impl TreeDriver<'_, '_> {
         }
         let children = std::mem::take(&mut frame.children);
         let mut values = Vec::with_capacity(children.len());
-        let mut inherited = BTreeMap::new();
+        let mut inherited = super::mapped::ScopedMap::new();
+        let mut inherited_count = 0;
         for child in children {
             let value = child.value.into_value_mapped(selection, work)?;
             for error in value.errors() {
-                inherited
-                    .entry(error.selected_ordinal())
-                    .or_insert_with(|| error.clone());
+                let ordinal = error.selected_ordinal();
+                if inherited.get(&ordinal).is_none() {
+                    inherited.insert(ordinal, error.clone(), Some(allocator), work)?;
+                    inherited_count += 1;
+                }
                 work.step()?;
             }
             values.push(value);
             work.step()?;
         }
-        let _selection_scratch = if inherited.is_empty() {
+        let _selection_scratch = if inherited_count == 0 {
             None
         } else {
             super::mapped::reserve(
@@ -1972,14 +2254,14 @@ impl TreeDriver<'_, '_> {
         };
         let active_rows;
         let active_ordinals;
-        let call_selection = if inherited.is_empty() {
+        let call_selection = if inherited_count == 0 {
             active_ordinals = Vec::new();
             selection
         } else {
             let mut rows = super::mapped::buffer(selection.len())?;
             let mut ordinals = super::mapped::buffer(selection.len())?;
             for (ordinal, row) in selection.iter().enumerate() {
-                if !inherited.contains_key(&ordinal) {
+                if inherited.get(&ordinal).is_none() {
                     rows.push(row);
                     ordinals.push(ordinal);
                 }
@@ -1992,13 +2274,13 @@ impl TreeDriver<'_, '_> {
         let mut compact = Vec::with_capacity(values.len());
         for value in &values {
             let projected = match value.uncontinued() {
-                Value::Mapped(value) if inherited.is_empty() => {
+                Value::Mapped(value) if inherited_count == 0 => {
                     Some(value.materialize(0..selection.len(), work)?)
                 }
                 Value::Mapped(value) => {
                     Some(value.materialize(active_ordinals.iter().copied(), work)?)
                 }
-                Value::Selected(value) if !inherited.is_empty() => Some(super::mapped::take_rows(
+                Value::Selected(value) if inherited_count != 0 => Some(super::mapped::take_rows(
                     value.values(),
                     active_ordinals.iter().copied().map(Some),
                     Some(allocator),
@@ -2032,7 +2314,7 @@ impl TreeDriver<'_, '_> {
         }
         let control = work.control;
         work.flush()?;
-        let mut higher = match instances.remove(&use_id) {
+        let higher = match instances.remove(&use_id) {
             Some(instance) => instance,
             None => {
                 let state = super::mapped::reserve(
@@ -2047,92 +2329,164 @@ impl TreeDriver<'_, '_> {
                 }
             }
         };
-        let CallInstance::HigherOrder { instance, .. } = &mut higher else {
+        let CallInstance::HigherOrder { instance, _state } = higher else {
             return Err(internal("higher-order use retained another kernel lifecycle").into());
         };
-        let output = {
-            let mut invocation = instance.begin(call_selection, &arguments, allocator, control)?;
-            loop {
+        let invocation =
+            instance.begin_resumable(call_selection, &arguments, allocator, control)?;
+        Ok(HigherOrderEvaluation {
+            invocation,
+            body_frame: None,
+            selection_len: selection.len(),
+            active_ordinals,
+            inherited,
+            inherited_count,
+            _selection_scratch,
+            instance_state: _state,
+        })
+    }
+
+    fn advance_higher_order<R>(
+        &self,
+        use_id: ExpressionUseId,
+        mut state: HigherOrderEvaluation,
+        child: Option<OwnedValue>,
+        enclosing: Option<usize>,
+        lambda_frames: &mut FrameStack<LambdaFrame>,
+        instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
+        work: &mut Work<'_, '_, R>,
+    ) -> Result<FrameProgress, ExprEvaluationFailure<R>> {
+        use novarocks_functions::ResumableHigherOrderStep;
+        use scalar_invocation::CallInstance;
+
+        let allocator = self.allocator.ok_or_else(|| {
+            invalid("higher-order evaluation requires its original allocation host")
+        })?;
+        let program = self.program;
+        let body = program
+            .higher_order_body(use_id)
+            .ok_or_else(|| invalid("higher-order call has no original compiled body"))?;
+        let result_type = body.contract.result_type().data_type();
+        match (state.body_frame.take(), child) {
+            (None, None) => {}
+            (Some(index), Some(value)) if index + 1 == lambda_frames.entries.len() => {
+                let lambda = lambda_frames.entries.pop().expect("original pending body");
+                let selection = Selection::all(lambda.request.row_map().element_rows());
+                let value = value.into_value_mapped(selection, work)?;
+                let output = value.materialize(selection, result_type, work)?;
+                let output = constant_projection::rebuild_lambda_body_output(
+                    output.value,
+                    body.contract.result_type(),
+                    allocator,
+                    work,
+                )?;
                 work.flush()?;
-                match invocation.advance(control)? {
-                    HigherOrderEvaluationStep::Complete(output) => break output,
-                    HigherOrderEvaluationStep::Request(obligation) => {
-                        obligation.run_with::<ExprEvaluationFailure<R>>(control, |demand| {
-                            let rows = demand.row_map();
-                            #[cfg(test)]
-                            super::lambda_observation::record(|| {
-                                super::lambda_observation::Event::Body {
-                                    parents: demand.batch().parent_ordinals().to_vec(),
-                                }
-                            });
-                            let body_use = &program.control_flow().uses()[&body.body_use];
-                            let result_type = body.contract.result_type().data_type();
-                            let row_count = rows.element_rows();
-                            let row_storage = super::mapped::reserve(
-                                Some(allocator),
-                                super::mapped::bytes::<usize>(row_count)?,
-                            )?;
-                            let mut selected = super::mapped::buffer(row_count)?;
-                            for row in 0..row_count {
-                                selected.push(row);
-                                work.step()?;
-                            }
-                            work.flush()?;
-                            let domain = Arc::new(input_source::ActualInvocationDomain::elements(
-                                &selected, row_count, allocator, control,
-                            )?);
-                            let lambda = LambdaFrame {
-                                definition: body.lambda_definition,
-                                parent: enclosing,
-                                rows,
-                                batch: demand.batch(),
-                                domain: Arc::clone(&domain),
-                                reuse: Rc::new(RefCell::new(super::mapped::ScopedMap::new())),
-                            };
-                            let first = Frame::new(
-                                body.body_use,
-                                body_use.control,
-                                result_type,
-                                selected,
-                                domain,
-                                self.needs_original.contains(&body.body_use),
-                                novarocks_functions::ScalarInvocationActivation::Activated,
-                                Vec::new(),
-                                Some(BodyFrameMemory::new(allocator, row_storage, None)),
-                                work,
-                            )?;
-                            let selection = rows.all_elements();
-                            let value = self.drive(first, Some(&lambda), None, instances, work)?;
-                            let value = value.into_value_mapped(selection, work)?;
-                            let output = value.materialize(selection, result_type, work)?;
-                            let output = constant_projection::rebuild_lambda_body_output(
-                                output.value,
-                                body.contract.result_type(),
-                                allocator,
-                                work,
-                            )?;
-                            work.flush()?;
-                            demand.complete(&body.contract, output).map_err(Into::into)
-                        })?;
-                    }
+                let (_, array, errors) = output.into_parts();
+                let response =
+                    lambda
+                        .request
+                        .complete(&body.contract, array, errors, work.control)?;
+                state.invocation.resume(response, work.control)?;
+            }
+            _ => {
+                return Err(
+                    internal("higher-order returned a different pending body frame").into(),
+                );
+            }
+        }
+        work.flush()?;
+        let (instance, array, errors) = match state.invocation.advance(work.control)? {
+            ResumableHigherOrderStep::Complete(output) => output.into_parts(),
+            ResumableHigherOrderStep::Request(request) => {
+                let demand = request.demand(work.control)?;
+                #[cfg(test)]
+                super::lambda_observation::record(|| super::lambda_observation::Event::Body {
+                    parents: demand.batch().parent_ordinals().to_vec(),
+                });
+                let body_use = &program.control_flow().uses()[&body.body_use];
+                let row_count = demand.row_map().element_rows();
+                let row_storage = super::mapped::reserve(
+                    Some(allocator),
+                    super::mapped::bytes::<usize>(row_count)?,
+                )?;
+                let mut selected = super::mapped::buffer(row_count)?;
+                for row in 0..row_count {
+                    selected.push(row);
+                    work.step()?;
                 }
+                work.flush()?;
+                let domain = Arc::new(input_source::ActualInvocationDomain::elements(
+                    &selected,
+                    row_count,
+                    allocator,
+                    work.control,
+                )?);
+                let lambda = LambdaFrame {
+                    definition: body.lambda_definition,
+                    parent: enclosing,
+                    request,
+                    domain: Arc::clone(&domain),
+                    reuse: Rc::new(RefCell::new(super::mapped::ScopedMap::new())),
+                };
+                let first = Frame::new(
+                    body.body_use,
+                    body_use.control,
+                    result_type,
+                    selected,
+                    domain,
+                    self.needs_original.contains(&body.body_use),
+                    novarocks_functions::ScalarInvocationActivation::Activated,
+                    Vec::new(),
+                    Some(BodyFrameMemory::new(allocator, row_storage, None)),
+                    work,
+                )?;
+                let index = lambda_frames.entries.len();
+                lambda_frames.push(lambda, Some(allocator), work)?;
+                state.body_frame = Some(index);
+                return Ok(FrameProgress::Child {
+                    first,
+                    lambda: Some(index),
+                    reused_use: None,
+                    inherit_lexical: false,
+                    pending: PendingEvaluation::HigherOrder(state),
+                });
             }
         };
-        instances.insert(use_id, higher);
-        if inherited.is_empty() {
-            return Ok(OwnedValue::from_selected(output));
+        let HigherOrderEvaluation {
+            mut inherited,
+            mut inherited_count,
+            active_ordinals,
+            selection_len,
+            instance_state,
+            _selection_scratch,
+            ..
+        } = state;
+        instances.insert(
+            use_id,
+            CallInstance::HigherOrder {
+                instance,
+                _state: instance_state,
+            },
+        );
+        if inherited_count == 0 {
+            return Ok(FrameProgress::Complete(OwnedValue::Selected(array, errors)));
         }
-        let (_, array, errors) = output.into_parts();
         for error in errors {
             let ordinal = active_ordinals[error.selected_ordinal()];
-            inherited.insert(ordinal, error.with_selected_ordinal(ordinal));
+            inherited.insert(
+                ordinal,
+                error.with_selected_ordinal(ordinal),
+                Some(allocator),
+                work,
+            )?;
+            inherited_count += 1;
             work.step()?;
         }
         let mut selected = active_ordinals.into_iter().peekable();
         let mut ordinal = 0;
         let projected = super::mapped::take_rows(
             &array,
-            (0..selection.len()).map(|row| {
+            (0..selection_len).map(|row| {
                 if selected.peek() == Some(&row) {
                     selected.next();
                     let current = ordinal;
@@ -2145,31 +2499,22 @@ impl TreeDriver<'_, '_> {
             Some(allocator),
             work,
         )?;
-        let mut errors = super::mapped::buffer(inherited.len())?;
-        for error in inherited.into_values() {
-            errors.push(error);
+        let mut errors = super::mapped::buffer(inherited_count)?;
+        for ordinal in 0..selection_len {
+            if let Some(error) = inherited.remove(&ordinal) {
+                errors.push(error);
+            }
             work.step()?;
         }
-        Ok(OwnedValue::Selected(projected, errors.into_boxed_slice()))
+        Ok(FrameProgress::Complete(OwnedValue::Selected(
+            projected,
+            errors.into_boxed_slice(),
+        )))
     }
 
     fn drive<R>(
         &mut self,
         first: Frame,
-        lambda: Option<&LambdaFrame<'_>>,
-        reused_use: Option<ExpressionUseId>,
-        instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
-        work: &mut Work<'_, '_, R>,
-    ) -> Result<OwnedValue, ExprEvaluationFailure<R>> {
-        self.drive_with_lexical(first, lambda, reused_use, None, instances, work)
-    }
-
-    fn drive_with_lexical<R>(
-        &mut self,
-        first: Frame,
-        lambda: Option<&LambdaFrame<'_>>,
-        reused_use: Option<ExpressionUseId>,
-        lexical: Option<&LexicalFrames<'_>>,
         instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
         work: &mut Work<'_, '_, R>,
     ) -> Result<OwnedValue, ExprEvaluationFailure<R>> {
@@ -2178,369 +2523,469 @@ impl TreeDriver<'_, '_> {
         let input = self.input;
         let input_scope = self.input_scope;
         let allocator = self.allocator;
-        let batch_rows = lambda.map_or(input.num_rows(), |frame| frame.rows.element_rows());
         let flow = program.control_flow();
         let definitions = program.definitions();
-        let mut frames = vec![first];
-        while let Some(mut frame) = frames.pop() {
-            work.step()?;
-            let invocation = &flow.uses()[&frame.occurrence];
-            let definition = definitions
-                .node(invocation.definition)
-                .ok_or_else(|| invalid("missing compiled definition"))?;
-            let FunctionArgumentType::Value(result_type) = program
-                .types()
-                .get(invocation.definition.index())
-                .ok_or_else(|| invalid("missing exact compiled definition type"))?
-            else {
-                return Err(invalid("ordinary root cannot materialize a lambda definition").into());
-            };
-            let reuse = lambda.and_then(|lambda| {
-                if reused_use == Some(frame.occurrence)
-                    || frame.rows.is_empty()
-                    || self.needs_original.contains(&frame.occurrence)
-                {
-                    None
-                } else {
-                    program
-                        .reuse_scope(frame.occurrence)
-                        .map(|scope| (lambda, scope))
-                }
+        let mut layer = DriveLayer {
+            frames: FrameStack::new(),
+            lambda: None,
+            reused_use: None,
+            lexical_floor: 0,
+        };
+        layer.frames.push(first, allocator, work)?;
+        let mut suspended = FrameStack::<SuspendedDrive>::new();
+        let mut lambda_frames = FrameStack::<LambdaFrame>::new();
+        let mut returned = None;
+        loop {
+            let lambda = layer.lambda.map(|index| LambdaContext {
+                frames: &lambda_frames.entries,
+                index,
             });
-            let original_domain = match definition.kind() {
-                StaticExprKind::BoundCall { .. } => {
-                    matches!(program.calls()[&frame.occurrence].prepared(),
-                    PreparedPureKernel::ScalarInvocation(prepared) if scalar_invocation::PreparedCall::Invocation(prepared).input_domain_policy() == novarocks_functions::InvocationInputDomainPolicy::OriginalActualDomain)
-                }
-                _ => false,
-            };
-            if let ControlShape::HigherOrder { body_ordinal, .. } = invocation.control
-                && frame.next == body_ordinal as usize
+            let batch_rows = lambda.map_or(input.num_rows(), |scope| {
+                scope.frame().request.row_map().element_rows()
+            });
+            let (completion, progress) = if let Some((completion, pending, child)) = returned.take()
             {
-                frame.next += 1;
-            }
-            // ValidateOnly with no demanded rows enters no children or leaf.
-            // Activated empty invocations retain their original arity behavior.
-            let mut ordinals_storage = None;
-            let next = if reuse.is_some()
-                || frame.rows.is_empty()
-                    && frame.activation
-                        == novarocks_functions::ScalarInvocationActivation::ValidateOnly
-            {
-                None
-            } else {
-                if frame.next < invocation.arguments.len()
-                    && let Some(memory) = &frame._body_memory
-                {
-                    ordinals_storage = super::mapped::reserve(
-                        Some(&memory.host),
-                        super::mapped::bytes::<usize>(frame.rows.len())?,
-                    )?;
-                }
-                frame.next_ordinals(
-                    invocation.control,
-                    invocation.arguments.len(),
-                    batch_rows,
-                    work,
-                )?
-            };
-            if let Some(ordinals) = next {
-                let child_use = invocation.arguments[frame.next];
-                frame.next += 1;
-                let child_memory = if let Some(memory) = &frame._body_memory {
-                    let selection_count = if original_domain {
-                        frame.domain.rows().len()
-                    } else {
-                        ordinals.len()
-                    };
-                    let rows = super::mapped::reserve(
-                        Some(&memory.host),
-                        super::mapped::bytes::<usize>(selection_count)?,
-                    )?;
-                    Some(BodyFrameMemory::new(&memory.host, rows, ordinals_storage))
-                } else {
-                    None
-                };
-                let (rows, child_domain, child_activation) =
-                    child_context(&frame, invocation.control, &ordinals, original_domain, work)?;
-                let guarded_domain = matches!(
-                    invocation.control,
-                    ControlShape::OrderedRegexp
-                        | ControlShape::OrderedNull
-                        | ControlShape::CandidateGroup
-                ) || invocation.control == ControlShape::Let
-                    && frame.next == 2;
-                let child_domain = if guarded_domain && self.needs_original.contains(&child_use) {
-                    child_domain.filtered(&rows, work.control)?
-                } else {
-                    child_domain
-                };
-                let child = Frame::new(
-                    child_use,
-                    flow.uses()[&child_use].control,
-                    definitions
-                        .node(flow.uses()[&child_use].definition)
-                        .ok_or_else(|| invalid("missing actual child definition"))?
-                        .data_type(),
-                    rows,
-                    child_domain,
-                    self.needs_original.contains(&child_use),
-                    child_activation,
-                    ordinals,
-                    child_memory,
+                let progress = self.resume_frame(
+                    &completion,
+                    pending,
+                    Some(child),
+                    layer.lambda,
+                    &mut lambda_frames,
+                    instances,
                     work,
                 )?;
-                frames.push(frame);
-                frames.push(child);
-                continue;
-            }
-            // Row domains are immutable once traversal finishes this frame. Move
-            // their existing vectors out so completion can mutate the other state
-            // without cloning rows or adding observation callbacks.
-            let completion_rows = std::mem::take(&mut frame.rows);
-            let completion_output_rows = std::mem::take(&mut frame.output_rows);
-            let local_selection =
-                Selection::try_sparse_observed(batch_rows, &completion_rows, || work.step())?;
-            let output_selection =
+                (completion, progress)
+            } else {
+                let mut frame = layer
+                    .frames
+                    .entries
+                    .pop()
+                    .ok_or_else(|| internal("actual compiled root result is absent"))?;
+                work.step()?;
+                let invocation = &flow.uses()[&frame.occurrence];
+                let definition = definitions
+                    .node(invocation.definition)
+                    .ok_or_else(|| invalid("missing compiled definition"))?;
+                let FunctionArgumentType::Value(result_type) = program
+                    .types()
+                    .get(invocation.definition.index())
+                    .ok_or_else(|| invalid("missing exact compiled definition type"))?
+                else {
+                    return Err(
+                        invalid("ordinary root cannot materialize a lambda definition").into(),
+                    );
+                };
+                let reuse = lambda.and_then(|lambda| {
+                    if layer.reused_use == Some(frame.occurrence)
+                        || frame.rows.is_empty()
+                        || self.needs_original.contains(&frame.occurrence)
+                    {
+                        None
+                    } else {
+                        program
+                            .reuse_scope(frame.occurrence)
+                            .map(|scope| (lambda, scope))
+                    }
+                });
+                let original_domain = match definition.kind() {
+                    StaticExprKind::BoundCall { .. } => {
+                        matches!(program.calls()[&frame.occurrence].prepared(),
+                    PreparedPureKernel::ScalarInvocation(prepared) if scalar_invocation::PreparedCall::Invocation(prepared).input_domain_policy() == novarocks_functions::InvocationInputDomainPolicy::OriginalActualDomain)
+                    }
+                    _ => false,
+                };
+                if let ControlShape::HigherOrder { body_ordinal, .. } = invocation.control
+                    && frame.next == body_ordinal as usize
+                {
+                    frame.next += 1;
+                }
+                // ValidateOnly with no demanded rows enters no children or leaf.
+                // Activated empty invocations retain their original arity behavior.
+                let mut ordinals_storage = None;
+                let next = if reuse.is_some()
+                    || frame.rows.is_empty()
+                        && frame.activation
+                            == novarocks_functions::ScalarInvocationActivation::ValidateOnly
+                {
+                    None
+                } else {
+                    if frame.next < invocation.arguments.len()
+                        && let Some(memory) = &frame._body_memory
+                    {
+                        ordinals_storage = super::mapped::reserve(
+                            Some(&memory.host),
+                            super::mapped::bytes::<usize>(frame.rows.len())?,
+                        )?;
+                    }
+                    frame.next_ordinals(
+                        invocation.control,
+                        invocation.arguments.len(),
+                        batch_rows,
+                        work,
+                    )?
+                };
+                if let Some(ordinals) = next {
+                    let child_use = invocation.arguments[frame.next];
+                    frame.next += 1;
+                    let child_memory = if let Some(memory) = &frame._body_memory {
+                        let selection_count = if original_domain {
+                            frame.domain.rows().len()
+                        } else {
+                            ordinals.len()
+                        };
+                        let rows = super::mapped::reserve(
+                            Some(&memory.host),
+                            super::mapped::bytes::<usize>(selection_count)?,
+                        )?;
+                        Some(BodyFrameMemory::new(&memory.host, rows, ordinals_storage))
+                    } else {
+                        None
+                    };
+                    let (rows, child_domain, child_activation) = child_context(
+                        &frame,
+                        invocation.control,
+                        &ordinals,
+                        original_domain,
+                        work,
+                    )?;
+                    let guarded_domain = matches!(
+                        invocation.control,
+                        ControlShape::OrderedRegexp
+                            | ControlShape::OrderedNull
+                            | ControlShape::CandidateGroup
+                    ) || invocation.control == ControlShape::Let
+                        && frame.next == 2;
+                    let child_domain = if guarded_domain && self.needs_original.contains(&child_use)
+                    {
+                        child_domain.filtered(&rows, work.control)?
+                    } else {
+                        child_domain
+                    };
+                    let child = Frame::new(
+                        child_use,
+                        flow.uses()[&child_use].control,
+                        definitions
+                            .node(flow.uses()[&child_use].definition)
+                            .ok_or_else(|| invalid("missing actual child definition"))?
+                            .data_type(),
+                        rows,
+                        child_domain,
+                        self.needs_original.contains(&child_use),
+                        child_activation,
+                        ordinals,
+                        child_memory,
+                        work,
+                    )?;
+                    layer.frames.push(frame, allocator, work)?;
+                    layer.frames.push(child, allocator, work)?;
+                    continue;
+                }
+                // Row domains are immutable once traversal finishes this frame. Move
+                // their existing vectors out so completion can mutate the other state
+                // without cloning rows or adding observation callbacks.
+                let completion_rows = std::mem::take(&mut frame.rows);
+                let completion_output_rows = std::mem::take(&mut frame.output_rows);
+                let local_selection =
+                    Selection::try_sparse_observed(batch_rows, &completion_rows, || work.step())?;
                 Selection::try_sparse_observed(batch_rows, &completion_output_rows, || {
                     work.step()
                 })?;
-            // Clone only explicit finite continuations of actually evaluated
-            // children. No host request occurs before the original leaf outcome.
-            let child_sources = frame
-                .children
-                .iter()
-                // The initializer is retained by actual LocalValue aliases.
-                .skip(usize::from(matches!(
-                    invocation.control,
-                    ControlShape::Let | ControlShape::CandidateGroup
-                )))
-                .filter_map(|child| child.value.continuation())
-                .collect();
-            let value = if let Some((lambda, scope)) = reuse {
-                self.evaluate_reused(
-                    frame.occurrence,
-                    scope,
-                    result_type.data_type(),
-                    &completion_rows,
-                    lambda,
-                    instances,
-                    work,
-                )?
-            } else if completion_rows.is_empty()
-                && frame.activation == novarocks_functions::ScalarInvocationActivation::ValidateOnly
-            {
-                complete_undemanded_leaf(result_type.data_type(), work)?
-            } else {
-                match definition.kind() {
-                    StaticExprKind::Constant(constant) => complete_constant_leaf(
-                        constant,
-                        result_type,
-                        local_selection,
-                        allocator,
+                // Clone only explicit finite continuations of actually evaluated
+                // children. No host request occurs before the original leaf outcome.
+                let child_sources = frame
+                    .children
+                    .iter()
+                    // The initializer is retained by actual LocalValue aliases.
+                    .skip(usize::from(matches!(
+                        invocation.control,
+                        ControlShape::Let | ControlShape::CandidateGroup
+                    )))
+                    .filter_map(|child| child.value.continuation())
+                    .collect();
+                let progress = if let Some((lambda, scope)) = reuse {
+                    let (pending, child) = self.begin_reused(
+                        frame.occurrence,
+                        scope,
+                        result_type.data_type(),
+                        &completion_rows,
+                        lambda,
                         work,
-                    )?,
-                    StaticExprKind::Input => {
-                        let source = program
-                            .input(frame.occurrence)
-                            .ok_or_else(|| invalid("input requires its actual compiled source"))?;
-                        if source.scope != input_scope {
-                            return Err(
-                                invalid("input source differs from actual root scope").into()
-                            );
+                    )?;
+                    if let Some(ReuseChild { first, lambda }) = child {
+                        FrameProgress::Child {
+                            first,
+                            lambda,
+                            reused_use: Some(frame.occurrence),
+                            inherit_lexical: false,
+                            pending: PendingEvaluation::Reuse(pending),
                         }
-                        let ordinal = source.ordinal as usize;
-                        let column = input
-                            .checked_column(ordinal)
-                            .ok_or_else(|| invalid("slot source ordinal is absent"))?;
-                        // Obtain the source at the original checked Slot. Current
-                        // kernels still consume only the evaluated array; this
-                        // synchronous borrow neither captures nor wraps its owner.
-                        let (original, _source) = column.into_parts();
-                        let array = if lambda.is_some() {
-                            original
-                        } else {
-                            frame.domain.column(ordinal).ok_or_else(|| {
-                                invalid("actual source domain has no checked Slot ordinal")
-                            })?
-                        };
-                        if !self.source_captured {
-                            self.source_custody = input.capture_source(allocator, work.control)?;
-                            self.source_captured = true;
-                        }
-                        let array = match &self.source_custody {
-                            Some(custody) => custody.retain(Arc::clone(array), work.control)?,
-                            None => Arc::clone(array),
-                        };
-                        let owner = self
-                            .source_custody
-                            .as_ref()
-                            .map(|custody| custody.continuation(&array, work.control))
-                            .transpose()?;
-                        let physical_row = |&row: &usize| match lambda {
-                            Some(lambda) => lambda.root_row(row),
-                            None => frame.domain.physical_ordinal(row).ok_or_else(|| {
-                                invalid("demanded slot row is outside its actual domain")
-                            }),
-                        };
-                        if super::input::is_direct_string_dictionary(
+                    } else {
+                        FrameProgress::Complete(self.finish_reused(
+                            pending,
                             result_type.data_type(),
-                            array.data_type(),
-                        ) {
-                            let rows = completion_rows.iter().map(physical_row);
-                            let mapped = super::mapped::MappedValues::from_string_dictionary(
-                                result_type.data_type(),
-                                &array,
-                                rows,
-                                allocator,
-                                work,
-                            )?;
-                            OwnedValue::Mapped(mapped).with_continuation(owner)
-                        } else if super::input_container::contains_dictionary(
-                            array.data_type(),
+                            None,
                             work,
-                        )? {
-                            let selected = super::input_container::project_selected(
-                                &array,
-                                result_type,
-                                completion_rows.iter().map(physical_row),
-                                allocator,
-                                work,
-                            )?;
-                            OwnedValue::Selected(selected, Box::default()).with_continuation(owner)
-                        } else if let Some(lambda) = lambda {
-                            let mut value = super::mapped::MappedValues::new(
-                                result_type.data_type(),
-                                1,
-                                completion_rows.len(),
-                                allocator,
-                            )?;
-                            let source = value.push_source(array)?;
-                            for &row in &completion_rows {
-                                value.push(Some((source, lambda.root_row(row)?)))?;
-                                work.step()?;
-                            }
-                            OwnedValue::Mapped(value).with_continuation(owner)
-                        } else {
-                            OwnedValue::Source(array, frame.domain.clone()).with_continuation(owner)
-                        }
+                        )?)
                     }
-                    StaticExprKind::BoundCall { .. }
-                        if invocation.control == ControlShape::CandidateGroup =>
-                    {
-                        let PreparedPureKernel::Membership(prepared) =
-                            program.calls()[&frame.occurrence].prepared()
-                        else {
-                            return Err(
-                                invalid("candidate group has a different prepared owner").into()
-                            );
-                        };
-                        frame.complete_candidate_group(
+                } else if completion_rows.is_empty()
+                    && frame.activation
+                        == novarocks_functions::ScalarInvocationActivation::ValidateOnly
+                {
+                    FrameProgress::Complete(complete_undemanded_leaf(
+                        result_type.data_type(),
+                        work,
+                    )?)
+                } else if matches!(invocation.control, ControlShape::JsonPath(_)) {
+                    if completion_rows.is_empty() {
+                        FrameProgress::Complete(complete_undemanded_leaf(
+                            result_type.data_type(),
+                            work,
+                        )?)
+                    } else {
+                        let prepared = program
+                            .json_paths
+                            .get(&invocation.definition)
+                            .ok_or_else(|| internal("missing installed SQL/JSON path"))?;
+                        let original = allocator.ok_or_else(|| {
+                            invalid("SQL/JSON scalar path requires its original allocation host")
+                        })?;
+                        let state = json_path::JsonPathEvaluation::begin(
                             prepared,
+                            completion_rows.len(),
+                            original,
+                            work,
+                        )?;
+                        self.advance_json_path(
+                            &frame,
                             &completion_rows,
-                            local_selection,
-                            invocation.context.demand,
-                            self.json_constants,
-                            allocator,
+                            state,
+                            None,
+                            layer.lambda,
                             work,
                         )?
                     }
-                    StaticExprKind::LocalValue { binder } => {
-                        let lexical = LexicalFrames {
-                            frames: &frames,
-                            outer: lexical,
-                        };
-                        let binding = lexical.binding(&|ancestor| {
+                } else if invocation.control == ControlShape::OrderedRegexp {
+                    let PreparedPureKernel::OrderedRegexp(prepared) =
+                        program.calls()[&frame.occurrence].prepared()
+                    else {
+                        return Err(invalid("ordered regexp has a different prepared owner").into());
+                    };
+                    if completion_rows.is_empty() {
+                        FrameProgress::Complete(complete_undemanded_leaf(
+                            prepared.result_type(),
+                            work,
+                        )?)
+                    } else {
+                        let allocator = allocator.ok_or_else(|| {
+                            invalid("ordered regexp requires its actual allocation host")
+                        })?;
+                        let state = regexp::RegexpEvaluation::begin(prepared, allocator, work)?;
+                        self.advance_regexp(
+                            &frame,
+                            &completion_rows,
+                            state,
+                            None,
+                            layer.lambda,
+                            work,
+                        )?
+                    }
+                } else if matches!(invocation.control, ControlShape::HigherOrder { .. }) {
+                    let PreparedPureKernel::HigherOrder(prepared) =
+                        program.calls()[&frame.occurrence].prepared()
+                    else {
+                        return Err(
+                            invalid("higher-order call has a different prepared owner").into()
+                        );
+                    };
+                    let state = self.begin_higher_order(
+                        prepared,
+                        &mut frame,
+                        local_selection,
+                        instances,
+                        work,
+                    )?;
+                    self.advance_higher_order(
+                        frame.occurrence,
+                        state,
+                        None,
+                        layer.lambda,
+                        &mut lambda_frames,
+                        instances,
+                        work,
+                    )?
+                } else {
+                    let value = match definition.kind() {
+                        StaticExprKind::Constant(constant) => complete_constant_leaf(
+                            constant,
+                            result_type,
+                            local_selection,
+                            allocator,
+                            work,
+                        )?,
+                        StaticExprKind::Input => {
+                            let source = program.input(frame.occurrence).ok_or_else(|| {
+                                invalid("input requires its actual compiled source")
+                            })?;
+                            if source.scope != input_scope {
+                                return Err(
+                                    invalid("input source differs from actual root scope").into()
+                                );
+                            }
+                            let ordinal = source.ordinal as usize;
+                            let column = input
+                                .checked_column(ordinal)
+                                .ok_or_else(|| invalid("slot source ordinal is absent"))?;
+                            // Obtain the source at the original checked Slot. Current
+                            // kernels still consume only the evaluated array; this
+                            // synchronous borrow neither captures nor wraps its owner.
+                            let (original, _source) = column.into_parts();
+                            let array = if lambda.is_some() {
+                                original
+                            } else {
+                                frame.domain.column(ordinal).ok_or_else(|| {
+                                    invalid("actual source domain has no checked Slot ordinal")
+                                })?
+                            };
+                            if !self.source_captured {
+                                self.source_custody =
+                                    input.capture_source(allocator, work.control)?;
+                                self.source_captured = true;
+                            }
+                            let array = match &self.source_custody {
+                                Some(custody) => custody.retain(Arc::clone(array), work.control)?,
+                                None => Arc::clone(array),
+                            };
+                            let owner = self
+                                .source_custody
+                                .as_ref()
+                                .map(|custody| custody.continuation(&array, work.control))
+                                .transpose()?;
+                            let physical_row = |&row: &usize| match lambda {
+                                Some(lambda) => lambda.root_row(row),
+                                None => frame.domain.physical_ordinal(row).ok_or_else(|| {
+                                    invalid("demanded slot row is outside its actual domain")
+                                }),
+                            };
+                            if super::input::is_direct_string_dictionary(
+                                result_type.data_type(),
+                                array.data_type(),
+                            ) {
+                                let rows = completion_rows.iter().map(physical_row);
+                                let mapped = super::mapped::MappedValues::from_string_dictionary(
+                                    result_type.data_type(),
+                                    &array,
+                                    rows,
+                                    allocator,
+                                    work,
+                                )?;
+                                OwnedValue::Mapped(mapped).with_continuation(owner)
+                            } else if super::input_container::contains_dictionary(
+                                array.data_type(),
+                                work,
+                            )? {
+                                let selected = super::input_container::project_selected(
+                                    &array,
+                                    result_type,
+                                    completion_rows.iter().map(physical_row),
+                                    allocator,
+                                    work,
+                                )?;
+                                OwnedValue::Selected(selected, Box::default())
+                                    .with_continuation(owner)
+                            } else if let Some(lambda) = lambda {
+                                let mut value = super::mapped::MappedValues::new(
+                                    result_type.data_type(),
+                                    1,
+                                    completion_rows.len(),
+                                    allocator,
+                                )?;
+                                let source = value.push_source(array)?;
+                                for &row in &completion_rows {
+                                    value.push(Some((source, lambda.root_row(row)?)))?;
+                                    work.step()?;
+                                }
+                                OwnedValue::Mapped(value).with_continuation(owner)
+                            } else {
+                                OwnedValue::Source(array, frame.domain.clone())
+                                    .with_continuation(owner)
+                            }
+                        }
+                        StaticExprKind::BoundCall { .. }
+                            if invocation.control == ControlShape::CandidateGroup =>
+                        {
+                            let PreparedPureKernel::Membership(prepared) =
+                                program.calls()[&frame.occurrence].prepared()
+                            else {
+                                return Err(invalid(
+                                    "candidate group has a different prepared owner",
+                                )
+                                .into());
+                            };
+                            frame.complete_candidate_group(
+                                prepared,
+                                &completion_rows,
+                                local_selection,
+                                invocation.context.demand,
+                                self.json_constants,
+                                allocator,
+                                work,
+                            )?
+                        }
+                        StaticExprKind::LocalValue { binder } => {
+                            let active = layer.frames.entries.iter().rev();
+                            let outer = suspended.entries[layer.lexical_floor..]
+                                .iter()
+                                .rev()
+                                .flat_map(|parked| parked.layer.frames.entries.iter().rev());
+                            let binding = active.chain(outer).find(|ancestor| {
                             let actual = &flow.uses()[&ancestor.occurrence];
                             definitions.node(actual.definition).is_some_and(|node| {
                                 matches!(node.kind(), StaticExprKind::Let { binder: owner, .. } if owner == binder)
                             })
                         })
                             .ok_or_else(|| invalid("local value has no active lexical binding"))?;
-                        binding.read_lexical_binding(
-                            &completion_rows,
-                            result_type.data_type(),
-                            allocator,
-                            work,
-                        )?
-                    }
-                    StaticExprKind::LambdaParameter {
-                        lambda: definition,
-                        ordinal,
-                    } => {
-                        let active =
-                            lambda.ok_or_else(|| invalid("lambda parameter has no body frame"))?;
-                        let mut value = super::mapped::MappedValues::new(
-                            result_type.data_type(),
-                            1,
-                            completion_rows.len(),
-                            allocator,
-                        )?;
-                        let mut source_slot = None;
-                        for &row in &completion_rows {
-                            let (source, row) =
-                                active.parameter(*definition, *ordinal as usize, row)?;
-                            let slot = match source_slot {
-                                Some(slot) => slot,
-                                None => {
-                                    let slot = value.push_source(Arc::clone(source))?;
-                                    source_slot = Some(slot);
-                                    slot
-                                }
-                            };
-                            value.push(Some((slot, row)))?;
-                            work.step()?;
+                            binding.read_lexical_binding(
+                                &completion_rows,
+                                result_type.data_type(),
+                                allocator,
+                                work,
+                            )?
                         }
-                        OwnedValue::Mapped(value)
-                    }
-                    kind => {
-                        let recipes = UnitNodeRecipes {
-                            unit: program,
-                            occurrence: frame.occurrence,
-                        };
-                        match recipes.prepared_call() {
-                            Some(PreparedPureKernel::ControlIntrinsic(_))
-                                if matches!(invocation.control, ControlShape::JsonPath(_)) =>
-                            {
-                                let prepared = program
-                                    .json_paths
-                                    .get(&invocation.definition)
-                                    .ok_or_else(|| internal("missing installed SQL/JSON path"))?;
-                                let lexical = LexicalFrames {
-                                    frames: &frames,
-                                    outer: lexical,
+                        StaticExprKind::LambdaParameter {
+                            lambda: definition,
+                            ordinal,
+                        } => {
+                            let active = lambda
+                                .ok_or_else(|| invalid("lambda parameter has no body frame"))?;
+                            let mut value = super::mapped::MappedValues::new(
+                                result_type.data_type(),
+                                1,
+                                completion_rows.len(),
+                                allocator,
+                            )?;
+                            let mut source_slot = None;
+                            for &row in &completion_rows {
+                                let (source, row) =
+                                    active.parameter(*definition, *ordinal as usize, row)?;
+                                let slot = match source_slot {
+                                    Some(slot) => slot,
+                                    None => {
+                                        let slot = value.push_source(Arc::clone(source))?;
+                                        source_slot = Some(slot);
+                                        slot
+                                    }
                                 };
-                                self.evaluate_json_path(
-                                    prepared,
-                                    &invocation.arguments,
-                                    &frame,
-                                    &completion_rows,
-                                    lambda,
-                                    &lexical,
-                                    instances,
-                                    work,
-                                )?
+                                value.push(Some((slot, row)))?;
+                                work.step()?;
                             }
-                            Some(PreparedPureKernel::OrderedRegexp(prepared)) => self
-                                .evaluate_regexp(
-                                    prepared,
-                                    &invocation.arguments,
-                                    &mut frame,
-                                    &completion_rows,
-                                    lambda,
-                                    instances,
-                                    work,
-                                )?,
-                            Some(PreparedPureKernel::HigherOrder(prepared)) => self
-                                .evaluate_higher_order(
-                                    prepared,
-                                    &mut frame,
-                                    local_selection,
-                                    lambda,
-                                    instances,
-                                    work,
-                                )?,
-                            _ => complete_node::<R, _>(
+                            OwnedValue::Mapped(value)
+                        }
+                        kind => {
+                            let recipes = UnitNodeRecipes {
+                                unit: program,
+                                occurrence: frame.occurrence,
+                            };
+                            complete_node::<R, _>(
                                 &CompletionKind::from_static(kind).ok_or_else(|| {
                                     invalid("unsupported compiled root definition")
                                 })?,
@@ -2555,10 +3000,63 @@ impl TreeDriver<'_, '_> {
                                 instances,
                                 allocator,
                                 work,
-                            )?,
+                            )?
                         }
-                    }
+                    };
+                    FrameProgress::Complete(value)
+                };
+                let completion = FrameCompletion {
+                    frame,
+                    rows: completion_rows,
+                    output_rows: completion_output_rows,
+                    child_sources,
+                };
+                (completion, progress)
+            };
+            let value = match progress {
+                FrameProgress::Complete(value) => value,
+                FrameProgress::Child {
+                    first,
+                    lambda,
+                    reused_use,
+                    inherit_lexical,
+                    pending,
+                } => {
+                    let mut next = DriveLayer {
+                        frames: FrameStack::new(),
+                        lambda,
+                        reused_use,
+                        lexical_floor: if inherit_lexical {
+                            layer.lexical_floor
+                        } else {
+                            suspended.entries.len() + 1
+                        },
+                    };
+                    suspended.push(
+                        SuspendedDrive {
+                            layer,
+                            completion,
+                            pending,
+                        },
+                        allocator,
+                        work,
+                    )?;
+                    next.frames.push(first, allocator, work)?;
+                    layer = next;
+                    continue;
                 }
+            };
+            let FrameCompletion {
+                mut frame,
+                rows: completion_rows,
+                output_rows: completion_output_rows,
+                child_sources,
+            } = completion;
+            let invocation = &flow.uses()[&frame.occurrence];
+            let FunctionArgumentType::Value(result_type) =
+                &program.types()[invocation.definition.index()]
+            else {
+                return Err(internal("completed frame has no checked value type").into());
             };
             let value = if completion_output_rows != completion_rows {
                 project_owned(
@@ -2573,7 +3071,7 @@ impl TreeDriver<'_, '_> {
             };
             // Required children become fatal at their original return boundary,
             // before any new custody/type-holder allocation can replace the cause.
-            if let Some(parent) = frames.last() {
+            if let Some(parent) = layer.frames.entries.last() {
                 let parent_requires_original = matches!(
                     program.calls().get(&parent.occurrence).map(|call|call.prepared()),
                     Some(PreparedPureKernel::ScalarInvocation(prepared)) if scalar_invocation::PreparedCall::Invocation(prepared).input_domain_policy() == novarocks_functions::InvocationInputDomainPolicy::OriginalActualDomain
@@ -2589,7 +3087,8 @@ impl TreeDriver<'_, '_> {
                         .store(true, Ordering::Relaxed);
                     return Err(RequiredExpressionRowError::try_new(
                         root,
-                        output_selection,
+                        Selection::try_sparse(batch_rows, &completion_output_rows)
+                            .map_err(KernelFailure::from)?,
                         error.clone(),
                     )?
                     .into());
@@ -2605,7 +3104,7 @@ impl TreeDriver<'_, '_> {
                 drop(operand);
                 work.flush()?;
             }
-            if let Some(parent) = frames.last_mut() {
+            if let Some(parent) = layer.frames.entries.last_mut() {
                 let parent_invocation = &flow.uses()[&parent.occurrence];
                 let shape = parent_invocation.control;
 
@@ -2628,11 +3127,13 @@ impl TreeDriver<'_, '_> {
                     work,
                     allocator,
                 )?;
+            } else if let Some(parked) = suspended.entries.pop() {
+                layer = parked.layer;
+                returned = Some((parked.completion, parked.pending, value));
             } else {
                 return Ok(value);
             }
         }
-        Err(internal("actual compiled root result is absent").into())
     }
 }
 

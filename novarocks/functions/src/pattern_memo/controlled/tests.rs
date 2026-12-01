@@ -36,7 +36,7 @@ use std::{
 };
 
 type Program = HostVec<u8, HostAggregateAllocator>;
-type Memo<'p> = ControlledPatternMemo<'p, Program, &'static str, &'static str>;
+type Memo<'p> = ControlledPatternMemo<&'p str, Program, &'static str, &'static str>;
 const RESIDENT_BYTES: usize = 137;
 const OLD_BYTES: usize = 201;
 const NEW_BYTES: usize = 203;

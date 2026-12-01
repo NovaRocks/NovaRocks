@@ -46,7 +46,6 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 /// Independent channel-definition bound, not the invocation/use-reference
 /// budget. Repeated wide schemas under distinct actual node positions count
 /// as distinct channels and must not consume the 65,536-call control budget.
-pub const MAX_PROGRAM_TYPED_CHANNELS: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ProgramChannelLayoutRole {
@@ -176,9 +175,6 @@ impl ProgramTypedChannels {
     ) -> Result<Self, ProgramCreationFailure<ProgramChannelTypeError, H>> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
         let mut creation = ProgramCreation { creator };
-        if channels.len() > MAX_PROGRAM_TYPED_CHANNELS {
-            return Err(ProgramChannelTypeError::TooManyChannels.into());
-        }
         let mut expected_count = 0usize;
         for node in program.nodes() {
             work.step()?;
@@ -1066,7 +1062,6 @@ fn visit_layouts<E>(
 fn add_count(count: &mut usize, amount: usize) -> Result<(), ProgramChannelTypeError> {
     *count = count
         .checked_add(amount)
-        .filter(|n| *n <= MAX_PROGRAM_TYPED_CHANNELS)
         .ok_or(ProgramChannelTypeError::TooManyChannels)?;
     Ok(())
 }

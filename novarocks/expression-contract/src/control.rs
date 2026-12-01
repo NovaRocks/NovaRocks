@@ -17,19 +17,16 @@
 
 //! The sole local invocation/region expansion from authenticated definition facts.
 use crate::unit_creation::{UnitValidationCreation, ValidationFailure};
-use crate::{ControlExpansions, DefinitionControl, ExprId, ExprKind, ExprNode, ExprRoot};
-use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+use crate::{DefinitionControl, ExprId, ExprKind, ExprNode, ExprRoot};
 use novarocks_type_contract::{
     CompileCheckpoints, ControlShape, EvaluationDemand, EvaluationRegionId, ExpressionControlFlow,
     ExpressionControlFlowError, ExpressionDefinitionMembership, ExpressionEffectContext,
-    ExpressionEvaluationRegion, ExpressionInvocation, ExpressionUseId, MAX_CONTROL_DEFINITIONS,
-    MAX_CONTROL_DEPTH, MAX_CONTROL_USE_REFERENCES, RegionGuard, TemporalSourceOccurrence,
-    TemporalSourcePlan, control_argument_semantics,
+    ExpressionEvaluationRegion, ExpressionInvocation, ExpressionUseId, MAX_CONTROL_USE_REFERENCES,
+    RegionGuard, TemporalSourceOccurrence, TemporalSourcePlan, control_argument_semantics,
 };
-use std::alloc::Layout;
 use std::collections::BTreeMap;
 
-struct Membership<'a>(&'a [ExprNode], &'a ControlExpansions);
+struct Membership<'a>(&'a [ExprNode]);
 impl ExpressionDefinitionMembership<ExprId> for Membership<'_> {
     fn definition_count(&self) -> usize {
         self.0.len()
@@ -38,12 +35,6 @@ impl ExpressionDefinitionMembership<ExprId> for Membership<'_> {
         self.0
             .get(id.get() as usize)
             .is_some_and(|node| node.id == id)
-    }
-    fn control_source_position(&self, definition: ExprId) -> Option<u32> {
-        self.1.source_position(definition).map(ExprId::get)
-    }
-    fn has_control_expansions(&self) -> bool {
-        !self.1.records().is_empty()
     }
 }
 pub(crate) struct DerivedControl {
@@ -54,7 +45,6 @@ pub(crate) struct DerivedControl {
 struct Author<'s, 'w, 'c, 'a, 'scope, H> {
     definitions: &'s [ExprNode],
     controls: &'s BTreeMap<ExprId, DefinitionControl>,
-    expansions: &'s ControlExpansions,
     work: &'w mut CompileCheckpoints<'c>,
     creation: &'a mut UnitValidationCreation<'scope, H>,
     regions: Vec<ExpressionEvaluationRegion>,
@@ -76,29 +66,23 @@ impl<'s, H> Author<'s, '_, '_, '_, '_, H> {
         parent: Option<EvaluationRegionId>,
         guard: Option<RegionGuard>,
     ) -> Result<EvaluationRegionId, ValidationFailure<'s, H>> {
-        if self.regions.len() == MAX_CONTROL_DEFINITIONS {
-            return Err(ExpressionControlFlowError::TooManyItems.into());
-        }
-        let id = EvaluationRegionId::new(self.regions.len() as u32);
+        let id = EvaluationRegionId::new(
+            u32::try_from(self.regions.len())
+                .map_err(|_| novarocks_type_contract::CompileControlError::ResourceExhausted)?,
+        );
         self.creation.reserve_push(&mut self.regions, self.work)?;
         self.regions
             .push(ExpressionEvaluationRegion { id, parent, guard });
         self.work.step()?;
         Ok(id)
     }
+    #[recursive::recursive]
     fn invocation(
         &mut self,
         definition: ExprId,
         region: EvaluationRegionId,
         demand: EvaluationDemand,
-        depth: usize,
-        physical_depth: usize,
     ) -> Result<ExpressionUseId, ValidationFailure<'s, H>> {
-        if depth > MAX_CONTROL_DEPTH
-            || physical_depth > novarocks_type_contract::MAX_EXPANDED_CONTROL_DEPTH
-        {
-            return Err(ExpressionControlFlowError::TooDeep.into());
-        }
         self.reference()?;
         let node = self
             .definitions
@@ -138,7 +122,12 @@ impl<'s, H> Author<'s, '_, '_, '_, '_, H> {
                         self.creation,
                         self.work,
                     )?;
-                    if sources != &actual || sources.facts.shape() != shape {
+                    if !sources
+                        .facts
+                        .exactly_equals_observed(&actual.facts, || self.work.step())?
+                        || sources.definitions != actual.definitions
+                        || sources.facts.shape() != shape
+                    {
                         return Err(ValidationFailure::invalid(
                             Some(definition),
                             None,
@@ -200,14 +189,7 @@ impl<'s, H> Author<'s, '_, '_, '_, '_, H> {
             } else {
                 region
             };
-            let advance = usize::from(!self.expansions.shares_source_position(definition, *child));
-            let child_use = self.invocation(
-                *child,
-                child_region,
-                child_demand,
-                depth + advance,
-                physical_depth + 1,
-            )?;
+            let child_use = self.invocation(*child, child_region, child_demand)?;
             arguments.push(child_use);
             self.work.step()?;
         }
@@ -235,17 +217,12 @@ impl<'s, H> Author<'s, '_, '_, '_, '_, H> {
                 self.work.step()?;
             }
             self.work.flush()?;
-            // This exact owned clone belongs to the retained source plan;
-            // the independent authentication copy above remains scratch.
-            self.creation.request_retained(
-                Layout::array::<novarocks_type_contract::TemporalCastKind>(
-                    sources.facts.cast_chain().len(),
-                )
-                .map_err(|_| LayoutResourceError::Arithmetic)?,
-                self.work,
-            )?;
             let plan = TemporalSourcePlan {
-                facts: sources.facts.clone(),
+                facts: crate::temporal_source::retain_temporal_facts(
+                    &sources.facts,
+                    self.creation,
+                    self.work,
+                )?,
                 sources: self.creation.boxed_retained(occurrences, self.work)?,
             };
             self.work.flush()?;
@@ -273,7 +250,6 @@ pub(crate) fn derive_created_in<'source, H>(
     definitions: &'source [ExprNode],
     roots: &[ExprRoot],
     controls: &'source BTreeMap<ExprId, DefinitionControl>,
-    expansions: &'source ControlExpansions,
     creation: &mut UnitValidationCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<DerivedControl, ValidationFailure<'source, H>> {
@@ -293,7 +269,6 @@ pub(crate) fn derive_created_in<'source, H>(
     let mut author = Author {
         definitions,
         controls,
-        expansions,
         work,
         creation,
         regions: Vec::new(),
@@ -304,7 +279,7 @@ pub(crate) fn derive_created_in<'source, H>(
     let mut root_uses = Vec::new();
     for root in roots {
         let region = author.region(None, None)?;
-        let use_id = author.invocation(root.definition, region, root.demand, 1, 1)?;
+        let use_id = author.invocation(root.definition, region, root.demand)?;
         author
             .creation
             .reserve_push_retained(&mut root_uses, author.work)?;
@@ -317,7 +292,7 @@ pub(crate) fn derive_created_in<'source, H>(
         temporal_sources,
         ..
     } = author;
-    let flow = creation.flow(regions, uses, &Membership(definitions, expansions), work)?;
+    let flow = creation.flow(regions, uses, &Membership(definitions), work)?;
     work.flush()?;
     let root_uses = creation.boxed_retained(root_uses, work)?;
     work.flush()?;

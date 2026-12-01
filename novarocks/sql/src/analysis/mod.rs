@@ -387,13 +387,17 @@ pub(crate) fn function_argument(
     control: &dyn novarocks_type_contract::PureCompileControl,
 ) -> Result<novarocks_functions::FunctionArgument, novarocks_functions::FunctionBindingError> {
     use novarocks_functions::FunctionArgument;
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+    use novarocks_type_contract::{CompileCheckpoints, CompileControlError, CompilePhase};
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
     let result = (|| {
         work.step()?;
         Ok(match &expr.kind {
             ExprKind::LambdaFunction { params, body } => {
-                let mut parameter_types = Vec::with_capacity(params.len());
+                work.flush()?;
+                let mut parameter_types = Vec::new();
+                parameter_types
+                    .try_reserve_exact(params.len())
+                    .map_err(|_| CompileControlError::ResourceExhausted)?;
                 for param in params {
                     work.step()?;
                     parameter_types.push(param.value_type.clone());

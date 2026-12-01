@@ -268,7 +268,7 @@ pub struct RuntimeFilterChannelDeploymentFacts<'a> {
     channel: &'a attempt_facts::AttemptRuntimeFilterChannelFacts,
 }
 
-impl RuntimeFilterChannelDeploymentFacts<'_> {
+impl<'a> RuntimeFilterChannelDeploymentFacts<'a> {
     pub fn channel_id(self) -> u32 {
         self.channel.channel_id
     }
@@ -288,12 +288,12 @@ impl RuntimeFilterChannelDeploymentFacts<'_> {
         }
     }
 
-    pub fn availability_coverage(self) -> RuntimeFilterCoverageFacts {
-        RuntimeFilterCoverageFacts::from_attempt(&self.channel.availability_coverage)
+    pub fn availability_coverage(self) -> &'a RuntimeFilterCoverageFacts {
+        &self.channel.availability_coverage
     }
 
-    pub fn terminal_coverage(self) -> RuntimeFilterCoverageFacts {
-        RuntimeFilterCoverageFacts::from_attempt(&self.channel.terminal_coverage)
+    pub fn terminal_coverage(self) -> &'a RuntimeFilterCoverageFacts {
+        &self.channel.terminal_coverage
     }
 
     pub fn reduction(self) -> RuntimeFilterReductionFacts {
@@ -349,27 +349,7 @@ pub enum RuntimeFilterDeploymentLifecycleFacts {
     MonotonicUpdates,
 }
 
-pub enum RuntimeFilterCoverageFacts {
-    LeafWitnessId(u32),
-    AllOf(Vec<RuntimeFilterCoverageFacts>),
-    AnyOf(Vec<RuntimeFilterCoverageFacts>),
-}
-
-impl RuntimeFilterCoverageFacts {
-    fn from_attempt(coverage: &attempt_facts::AttemptRuntimeFilterCoverageFacts) -> Self {
-        match coverage {
-            attempt_facts::AttemptRuntimeFilterCoverageFacts::LeafWitnessId(witness) => {
-                Self::LeafWitnessId(*witness)
-            }
-            attempt_facts::AttemptRuntimeFilterCoverageFacts::AllOf(children) => {
-                Self::AllOf(children.iter().map(Self::from_attempt).collect())
-            }
-            attempt_facts::AttemptRuntimeFilterCoverageFacts::AnyOf(children) => {
-                Self::AnyOf(children.iter().map(Self::from_attempt).collect())
-            }
-        }
-    }
-}
+pub type RuntimeFilterCoverageFacts = novarocks_physical_plan::RuntimeFilterCoverage;
 
 #[derive(Clone, Copy)]
 pub struct RuntimeFilterPolicyFacts {

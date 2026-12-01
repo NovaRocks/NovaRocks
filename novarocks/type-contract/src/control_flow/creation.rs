@@ -156,10 +156,6 @@ fn visit<D, E: From<ControlResourceError>>(
     )?;
     emit(
         CreationRetentionKind::Temporary,
-        Geometry::Opaque(tree::<EvaluationRegionId, usize>(n)?),
-    )?;
-    emit(
-        CreationRetentionKind::Temporary,
         Geometry::Opaque(tree::<ExpressionUseId, usize>(u)?),
     )?;
     emit(
@@ -168,7 +164,7 @@ fn visit<D, E: From<ControlResourceError>>(
     )?;
     emit(
         CreationRetentionKind::Temporary,
-        Geometry::Opaque(tree::<ExpressionUseId, UseDepth>(u)?),
+        Geometry::Opaque(tree::<ExpressionUseId, usize>(u)?),
     )?;
     // Same locked original child-Vec growth allowance; not a guessed public
     // Layout or exact retained capacity for a private library operation.

@@ -325,11 +325,10 @@ fn compare_requests(
 
     let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate)
         .map_err(|cause| cause.to_string())?;
-    let left = materialize_call_request_observed(left, left_pools, &mut work, left.arguments.len())
+    let left = materialize_call_request_observed(left, left_pools, &mut work)
         .map_err(|cause| cause.to_string())?;
-    let right =
-        materialize_call_request_observed(right, right_pools, &mut work, right.arguments.len())
-            .map_err(|cause| cause.to_string())?;
+    let right = materialize_call_request_observed(right, right_pools, &mut work)
+        .map_err(|cause| cause.to_string())?;
     work.finish().map_err(|cause| cause.to_string())?;
     for (ordinal, (left, right)) in left
         .request()

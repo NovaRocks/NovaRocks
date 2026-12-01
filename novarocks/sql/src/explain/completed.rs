@@ -4047,106 +4047,48 @@ mod tests {
         SqlCompiler::start(request, &SqlCompileControl::unbounded())
     }
 
-    /// Deep legal source must exit through the original compiler result or its
-    /// existing physical expression-depth admission, including ordinary drop.
     #[test]
-    fn deep_scalar_source_returns_a_plan_or_the_existing_physical_depth_error() {
-        use crate::compiler::CompletionProtocolError;
-        use novarocks_expression_contract::UnitError;
-        use novarocks_failure_contract::{FailureClass, FailureProjection, domain};
-        use novarocks_physical_plan::{ValidationErrorCategory, ValidationErrors};
-        use novarocks_type_contract::ExpressionControlFlowError;
-
-        fn original_depth_rejection(message: &str) -> bool {
-            let prefix = "physical plan retains 1 validation error(s); [resource-limit] fragments[";
-            let Some(rest) = message.strip_prefix(prefix) else {
-                return false;
-            };
-            let Some((fragment, detail)) = rest.split_once("].expressions: ") else {
-                return false;
-            };
-            !fragment.is_empty()
-                && fragment.bytes().all(|byte| byte.is_ascii_digit())
-                && detail
-                    == format!(
-                        "expression semantic depth exceeds {}",
-                        novarocks_physical_plan::PlanLimits::FROZEN.expression_semantic_depth
-                    )
-        }
-
-        const DEPTH: usize = 5_000;
-        let baseline = completed_sql(
-            "SELECT abs(x) AS result FROM (VALUES (1)) AS t(x)",
-            SqlCompileIntent::Query,
-            7,
-        );
-        let expected = baseline.plan().result_port().expect("baseline result port");
-        assert_eq!(expected.fields.len(), 1);
-        assert_eq!(expected.fields[0].alias.as_deref(), Some("result"));
-        let sql = format!(
-            "SELECT {}x{} AS result FROM (VALUES (1)) AS t(x)",
-            "abs(".repeat(DEPTH),
-            ")".repeat(DEPTH),
-        );
-        // A self-contained query can reach physical validation while preparing
-        // the first completion step, before start consumes that step.
-        let result = complete_sql_progress(&sql, SqlCompileIntent::Query, 7);
-        match result {
-            Ok(SqlCompileProgress::Complete(completed)) => {
+    fn deep_scalar_source_completes_with_original_result_shape() {
+        std::thread::Builder::new()
+            .name("deep-fe-compilation".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                const DEPTH: usize = 5_000;
+                let baseline = completed_sql(
+                    "SELECT abs(x) AS result FROM (VALUES (1)) AS t(x)",
+                    SqlCompileIntent::Query,
+                    7,
+                );
+                let expected = baseline.plan().result_port().expect("baseline result port");
+                let sql = format!(
+                    "SELECT {}x{} AS result FROM (VALUES (1)) AS t(x)",
+                    "abs(".repeat(DEPTH),
+                    ")".repeat(DEPTH),
+                );
+                let SqlCompileProgress::Complete(completed) =
+                    complete_sql_progress(&sql, SqlCompileIntent::Query, 7).unwrap()
+                else {
+                    panic!("self-contained SQL completes without external facts");
+                };
                 let actual = completed.plan().result_port().expect("deep result port");
-                assert_eq!(actual.fields.len(), expected.fields.len());
+                assert_eq!(actual.fields.len(), 1);
+                assert_eq!(actual.fields[0].alias.as_deref(), Some("result"));
                 assert_eq!(actual.fields[0].alias, expected.fields[0].alias);
                 assert_eq!(actual.fields[0].ty, expected.fields[0].ty);
-                eprintln!(
-                    "Deep source completed with {} fragment(s)",
-                    completed.plan().fragments().len()
+                assert!(
+                    completed
+                        .plan()
+                        .fragments()
+                        .values()
+                        .flat_map(|fragment| fragment.nodes().values())
+                        .filter_map(|node| node.expressions.as_ref())
+                        .any(|unit| unit.control_flow().physical_use_depth() > 384)
                 );
                 drop(completed);
-            }
-            Err(SqlCompileProgressError::Compile(SqlCompileError::CompilationSource(source))) => {
-                let unit_depth = ExpressionControlFlowError::TooDeep.failure_fact();
-                if source.failure_fact() == unit_depth {
-                    return;
-                }
-                if matches!(
-                    source.downcast_ref::<UnitError>(),
-                    Some(UnitError::Resource(
-                        "expression semantic depth exceeds the caller limit"
-                    ))
-                ) {
-                    assert_eq!(source.failure_fact().class(), FailureClass::Resource);
-                    assert_eq!(
-                        source.failure_fact().reason().domain(),
-                        domain::EXPRESSION_CONTRACT.get()
-                    );
-                    return;
-                }
-                let errors = source
-                    .downcast_ref::<ValidationErrors>()
-                    .unwrap_or_else(|| panic!("unexpected deep-source compiler cause: {source:?}"));
-                let [error] = errors.errors() else {
-                    panic!("expected one original physical depth refusal: {errors}");
-                };
-                assert_eq!(error.category(), ValidationErrorCategory::ResourceLimit);
-                assert_eq!(source.failure_fact().class(), FailureClass::Resource);
-                assert_eq!(
-                    source.failure_fact().reason().domain(),
-                    domain::PHYSICAL_PLAN.get()
-                );
-                assert!(original_depth_rejection(&errors.to_string()), "{errors}");
-            }
-            Err(SqlCompileProgressError::Protocol(CompletionProtocolError::PlanValidation(
-                message,
-            ))) => {
-                assert!(original_depth_rejection(&message), "{message}");
-                eprintln!("Deep source rejected at original physical admission: {message}");
-            }
-            Ok(SqlCompileProgress::Incomplete(_)) => {
-                panic!("self-contained source requires no external facts")
-            }
-            Err(error) => panic!("unexpected deep-source compiler error: {error}"),
-        }
-        drop(baseline);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     /// Shapes that generated SQL actually produces at scale.

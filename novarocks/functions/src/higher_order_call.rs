@@ -337,19 +337,39 @@ pub struct RequiredLambdaBodyError<'input> {
     error: RowDataError,
     pub(crate) origin: Option<crate::aggregate_host_allocator::HostAggregateAllocator>,
 }
+
+#[derive(Debug)]
+pub(crate) struct RetainedRequiredLambdaBodyError {
+    contract: Arc<LambdaBodyContract>,
+    error: RowDataError,
+    origin: crate::aggregate_host_allocator::HostAggregateAllocator,
+}
+
+impl RetainedRequiredLambdaBodyError {
+    pub(crate) fn for_original_selection(
+        self,
+        outer: Selection<'_>,
+    ) -> RequiredLambdaBodyError<'_> {
+        RequiredLambdaBodyError {
+            contract: self.contract,
+            outer,
+            error: self.error,
+            origin: Some(self.origin),
+        }
+    }
+}
+
 impl<'input> RequiredLambdaBodyError<'input> {
-    pub(crate) fn from_batch(
+    pub(crate) fn retain_batch_error(
         contract: Arc<LambdaBodyContract>,
-        outer: Selection<'input>,
         parent: usize,
         error: &RowDataError,
         origin: crate::aggregate_host_allocator::HostAggregateAllocator,
-    ) -> Self {
-        Self {
+    ) -> RetainedRequiredLambdaBodyError {
+        RetainedRequiredLambdaBodyError {
             contract,
-            outer,
             error: error.with_selected_ordinal(parent),
-            origin: Some(origin),
+            origin,
         }
     }
 

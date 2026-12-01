@@ -59,7 +59,6 @@ pub(crate) use summary::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::resource::{
-    MAX_ANNOTATION_BYTES, MAX_ANNOTATION_KEY_BYTES, MAX_ANNOTATION_VALUE_BYTES, MAX_ANNOTATIONS,
     MAX_PLAN_DERIVED_CUT_BYTES, MAX_PLAN_DERIVED_CUT_ITEMS, validate_fragment_cut_resources,
     validate_fragment_resources, validate_plan_resources,
 };
@@ -90,7 +89,8 @@ pub fn validate_fragment(fragment: &Fragment, cuts: &FragmentCuts) -> Result<(),
     if !errors.is_empty() {
         return Err(ValidationErrors::from_collector(errors));
     }
-    validate_fragment_cuts_into(fragment, cuts, &mut errors);
+    PlainPlanValidation
+        .observe(|work| validate_fragment_cuts_into_in(fragment, cuts, &mut errors, work))?;
     validate_fragment_partition_identities(fragment, cuts, &mut errors);
     if errors.is_empty() {
         Ok(())
@@ -162,25 +162,26 @@ pub fn validate_plan_with_limits(
     plan: &PhysicalPlan,
     limits: PlanLimits,
 ) -> Result<(), ValidationErrors> {
-    validate_plan_with_limits_core(plan, limits, &mut PlainPlanWaitValidation)
+    validate_plan_with_limits_core(plan, limits, &mut PlainPlanValidation)
 }
 
-/// Only the shared wait stage is cooperative inside the legacy structural
-/// traversal. The original caller retains its control and work scope.
+/// The original caller lends its control to the shared wait and semantic
+/// proof stages. Other structural owners keep their existing entry points.
 pub(crate) fn validate_plan_with_limits_in(
     plan: &PhysicalPlan,
     limits: PlanLimits,
     work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
 ) -> Result<(), crate::PlanConstructionError> {
-    validate_plan_with_limits_core(plan, limits, &mut CallerPlanWaitValidation { work })
+    validate_plan_with_limits_core(plan, limits, &mut CallerPlanValidation { work })
 }
 
-trait PlanWaitValidation {
+trait PlanValidationObservation {
     type Error: From<ValidationErrors>;
-    fn validate(
+    fn observe(
         &mut self,
-        plan: &PhysicalPlan,
-        errors: &mut ValidationContext,
+        validate: impl FnOnce(
+            &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        ) -> Result<(), novarocks_type_contract::CompileControlError>,
     ) -> Result<(), Self::Error>;
 }
 
@@ -196,47 +197,52 @@ impl novarocks_type_contract::PureCompileControl for PlainValidationControl {
         Ok(())
     }
 }
-struct PlainPlanWaitValidation;
-impl PlanWaitValidation for PlainPlanWaitValidation {
+struct PlainPlanValidation;
+impl PlanValidationObservation for PlainPlanValidation {
     type Error = ValidationErrors;
-    fn validate(
+    fn observe(
         &mut self,
-        plan: &PhysicalPlan,
-        errors: &mut ValidationContext,
+        validate: impl FnOnce(
+            &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        ) -> Result<(), novarocks_type_contract::CompileControlError>,
     ) -> Result<(), Self::Error> {
         let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
             &PlainValidationControl,
             novarocks_type_contract::CompilePhase::Validate,
         )
         .expect("plain validation control cannot refuse");
-        validate_runtime_filter_wait_graph_in(plan, errors, &mut work)
-            .expect("plain validation control cannot refuse");
-        work.finish()
-            .expect("plain validation control cannot refuse");
-        Ok(())
+        let result = validate(&mut work);
+        work.finish_result(result, std::convert::identity)
+            .map_err(|cause| {
+                let mut errors = ValidationContext::new();
+                errors.push(ValidationError::resource_limit(
+                    "plan.semantic_proof",
+                    cause.to_string(),
+                ));
+                ValidationErrors::from_collector(errors)
+            })
     }
 }
 
-struct CallerPlanWaitValidation<'work, 'control> {
+struct CallerPlanValidation<'work, 'control> {
     work: &'work mut novarocks_type_contract::CompileCheckpoints<'control>,
 }
-impl PlanWaitValidation for CallerPlanWaitValidation<'_, '_> {
+impl PlanValidationObservation for CallerPlanValidation<'_, '_> {
     type Error = crate::PlanConstructionError;
-    fn validate(
+    fn observe(
         &mut self,
-        plan: &PhysicalPlan,
-        errors: &mut ValidationContext,
+        validate: impl FnOnce(
+            &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        ) -> Result<(), novarocks_type_contract::CompileControlError>,
     ) -> Result<(), Self::Error> {
-        validate_runtime_filter_wait_graph_in(plan, errors, self.work)
-            .map_err(crate::ConstantReferenceError::from)?;
-        Ok(())
+        validate(self.work).map_err(|cause| crate::ConstantReferenceError::from(cause).into())
     }
 }
 
-fn validate_plan_with_limits_core<V: PlanWaitValidation>(
+fn validate_plan_with_limits_core<V: PlanValidationObservation>(
     plan: &PhysicalPlan,
     limits: PlanLimits,
-    waits: &mut V,
+    observation: &mut V,
 ) -> Result<(), V::Error> {
     let mut errors = ValidationContext::with_limits(limits);
     validate_plan_resources(plan, &mut errors);
@@ -334,17 +340,43 @@ fn validate_plan_with_limits_core<V: PlanWaitValidation>(
         ));
     }
     run_validation_stage!(validate_result(plan, &mut errors));
-    run_validation_stage!(validate_runtime_filters(plan, &mut errors));
+    run_validation_stage!(observation.observe(|work| validate_runtime_filters_in(
+        plan,
+        &mut errors,
+        work
+    ))?);
     if errors.is_empty() {
-        run_validation_stage!(waits.validate(plan, &mut errors)?);
+        run_validation_stage!(
+            observation.observe(|work| validate_runtime_filter_wait_graph_in(
+                plan,
+                &mut errors,
+                work
+            ))?
+        );
     }
-    run_validation_stage!(validate_annotations(plan, &mut errors));
+    run_validation_stage!(observation.observe(|work| validate_annotations_in(
+        plan,
+        &mut errors,
+        work
+    ))?);
     run_validation_stage!(validate_cross_fragment_value_origins(plan, &mut errors));
     run_validation_stage!(validate_json_join_key_lineage(plan, &mut errors));
     run_validation_stage!(validate_provider_read_occurrences(plan, &mut errors));
     run_validation_stage!(validate_partition_identities(plan, &mut errors));
-    run_validation_stage!(validate_aggregate_sequences(plan, &mut errors));
-    run_validation_stage!(validate_topn_reductions(plan, &mut errors));
+    if errors.is_empty() {
+        // Both walks consume the DAG proven by the original node and fragment
+        // graph owners. A malformed graph cannot enter their bounded proofs.
+        run_validation_stage!(observation.observe(|work| validate_aggregate_sequences_in(
+            plan,
+            &mut errors,
+            work
+        ))?);
+        run_validation_stage!(observation.observe(|work| validate_topn_reductions_in(
+            plan,
+            &mut errors,
+            work
+        ))?);
+    }
 
     if errors.is_empty() {
         let Some(derivation) = FragmentCutDerivation::new(plan, errors.limits()) else {
@@ -386,7 +418,9 @@ fn validate_plan_with_limits_core<V: PlanWaitValidation>(
                 ));
                 return Err(ValidationErrors::from_collector(errors).into());
             };
-            validate_fragment_cuts_into(fragment, &cuts, &mut errors);
+            observation.observe(|work| {
+                validate_fragment_cuts_into_in(fragment, &cuts, &mut errors, work)
+            })?;
             validate_fragment_partition_identities(fragment, &cuts, &mut errors);
             if !errors.is_empty() {
                 return Err(ValidationErrors::from_collector(errors).into());
@@ -712,8 +746,12 @@ fn validate_fragment_structure_into_core<S: FragmentStructureScratch>(
     Ok(())
 }
 
-pub(crate) fn validate_annotations(plan: &PhysicalPlan, errors: &mut ValidationContext) {
-    validate_annotation_table(
+fn validate_annotations_in(
+    plan: &PhysicalPlan,
+    errors: &mut ValidationContext,
+    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+) -> Result<(), novarocks_type_contract::CompileControlError> {
+    validate_annotation_table_in(
         plan.annotations(),
         |subject| match subject {
             AnnotationSubject::Plan => true,
@@ -728,30 +766,19 @@ pub(crate) fn validate_annotations(plan: &PhysicalPlan, errors: &mut ValidationC
                 .is_some_and(|fragment| fragment.values().contains_key(&value)),
         },
         errors,
-    );
+        work,
+    )
 }
 
-pub(crate) fn validate_annotation_table(
+pub(crate) fn validate_annotation_table_in(
     annotations: &[crate::PlanAnnotation],
     valid_subject: impl Fn(AnnotationSubject) -> bool,
     errors: &mut ValidationContext,
-) {
-    bounded_count(errors, "annotations", annotations.len(), MAX_ANNOTATIONS);
-    let total_bytes = annotations.iter().fold(0_usize, |total, annotation| {
-        total
-            .saturating_add(annotation.key.len())
-            .saturating_add(annotation.value.len())
-    });
-    if total_bytes > MAX_ANNOTATION_BYTES {
-        errors.push(ValidationError::resource_limit(
-            "annotations",
-            format!("contains {total_bytes} bytes, exceeding {MAX_ANNOTATION_BYTES}"),
-        ));
-    }
+    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+) -> Result<(), novarocks_type_contract::CompileControlError> {
     for (index, annotation) in annotations.iter().enumerate() {
+        work.step()?;
         let valid = valid_subject(annotation.subject);
-        // Four different faults read alike once they are one message, and an
-        // annotation names a subject the reader has to go and find.
         let fault = if !valid {
             Some(format!(
                 "names a subject this plan does not have: {:?}",
@@ -759,26 +786,17 @@ pub(crate) fn validate_annotation_table(
             ))
         } else if annotation.key.is_empty() {
             Some("has an empty key".to_string())
-        } else if annotation.key.len() > MAX_ANNOTATION_KEY_BYTES {
-            Some(format!(
-                "key is {} bytes, exceeding {MAX_ANNOTATION_KEY_BYTES}",
-                annotation.key.len()
-            ))
-        } else if annotation.value.len() > MAX_ANNOTATION_VALUE_BYTES {
-            Some(format!(
-                "value is {} bytes, exceeding {MAX_ANNOTATION_VALUE_BYTES}",
-                annotation.value.len()
-            ))
         } else {
             None
         };
         if let Some(fault) = fault {
             errors.push(ValidationError::new(
                 format!("annotations[{index}]"),
-                format!("annotation `{}` {fault}", annotation.key),
+                format!("annotation `{:.256}` {fault}", annotation.key),
             ));
         }
     }
+    work.flush()
 }
 
 pub(crate) fn require_node(

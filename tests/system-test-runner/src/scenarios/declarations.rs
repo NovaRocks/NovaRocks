@@ -816,6 +816,23 @@ pub(super) fn for_module(
     use super::native_creation::constant_capacity::{
         DEFAULT_FOLD, DEFAULT_STATIC, LARGE_STATIC, OVERSIZE,
     };
+    if name == super::native_creation::plan_structure::NAME {
+        declaration.impact.paths.extend([
+            "novarocks/expression-contract/**".into(),
+            "novarocks/expression/**".into(),
+            "novarocks/type-contract/**".into(),
+            "novarocks/physical-plan/**".into(),
+            "novarocks/plan-codec/**".into(),
+            "novarocks/local-compiler/**".into(),
+            "novarocks/native-adapter/**".into(),
+            "novarocks/failpoint/**".into(),
+            "tests/system-test-runner/src/scenarios/native_creation_plan_structure.rs".into(),
+            "tests/system-test-runner/src/scenarios/native_creation_constant_markers.rs".into(),
+        ]);
+        declaration.basis = Some(
+            "Managed 1FE+3BE runs 12 and 110 ordered IF levels over five Values rows. It checks typed result rows, the original terminal page, the matched Task's actual use depth and exit, and resource and role cleanup.",
+        );
+    }
     if matches!(
         name,
         DEFAULT_STATIC | DEFAULT_FOLD | LARGE_STATIC | OVERSIZE

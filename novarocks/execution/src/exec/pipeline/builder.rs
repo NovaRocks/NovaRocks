@@ -125,6 +125,16 @@ impl PipelineGraph {
             ));
         }
         let mut id = *ids.last().expect("an original pipeline root was checked");
+        let additional = i32::try_from(outputs.len()).ok();
+        if additional.and_then(|count| id.checked_add(count)).is_none() {
+            return Err(program_failure(
+                crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+                "compiled output pipeline identities are exhausted",
+            ));
+        }
+        self.pipelines
+            .try_reserve_exact(outputs.len())
+            .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
         for output in outputs {
             id = id.checked_add(1).ok_or_else(|| {
                 program_failure(
@@ -151,11 +161,25 @@ impl PipelineGraph {
 
 struct PipelineBuildResult {
     pipeline: PipelinePlan,
-    extra_pipelines: Vec<PipelinePlan>,
+    extra_pipelines: PipelineSequence,
     stream: StreamDesc,
 }
 
-struct PipelineBuildContext {
+/// The ordered suffix of a subtree's pipelines. Indices let a parent
+/// splice two complete branches without moving either branch's factories.
+#[derive(Default)]
+struct PipelineSequence {
+    first: Option<usize>,
+    last: Option<usize>,
+}
+
+struct PipelineSequenceEntry {
+    pipeline: Option<PipelinePlan>,
+    next: Option<usize>,
+}
+
+struct PipelineBuildContext<'a> {
+    preparation: Option<&'a dyn novarocks_type_contract::PureCompileControl>,
     runtime_filter_execution: PipelineRuntimeFilterExecution,
     exchange_bindings: ExchangeBindings,
     scan_bindings: ScanBindings,
@@ -164,7 +188,10 @@ struct PipelineBuildContext {
     summary_authors:
         crate::exec::operators::logical_change_summary::SummaryAuthorAssemblyObligation,
     task_tracker: Option<Arc<crate::runtime::mem_tracker::MemTracker>>,
-    next_pipeline_id: i32,
+    next_pipeline_id: u32,
+    pipeline_storage: Vec<PipelineSequenceEntry>,
+    profile_program: Arc<novarocks_local_program::LocalProgram>,
+    profile_node: Option<novarocks_local_program::ProgramNodeId>,
     pipeline_dop: i32,
     operator_buffer_chunks: usize,
     local_exchange_buffer_mem_limit_per_driver: usize,
@@ -176,25 +203,148 @@ struct PipelineRuntimeFilterExecution {
     session: Option<execution::RuntimeFilterSessionRef>,
 }
 
-impl PipelineBuildContext {
-    fn next_pipeline_id(&mut self) -> i32 {
-        let id = self.next_pipeline_id;
-        self.next_pipeline_id += 1;
-        id
+pub(crate) fn observe_preparation(
+    control: Option<&dyn novarocks_type_contract::PureCompileControl>,
+) -> ExecutionResult<()> {
+    if let Some(control) = control {
+        control
+            .checkpoint(novarocks_type_contract::CompilePhase::LowerProgram, 1)
+            .map_err(crate::runtime::task::ExecutionFailure::from_domain)?;
     }
+    Ok(())
+}
+
+impl PipelineBuildContext<'_> {
+    fn checkpoint(&self) -> ExecutionResult<()> {
+        observe_preparation(self.preparation)
+    }
+
+    fn next_pipeline_id(&mut self) -> ExecutionResult<i32> {
+        next_pipeline_id(&mut self.next_pipeline_id)
+    }
+
+    fn push_pipeline(
+        &mut self,
+        sequence: &mut PipelineSequence,
+        pipeline: PipelinePlan,
+    ) -> ExecutionResult<()> {
+        self.checkpoint()?;
+        self.pipeline_storage
+            .try_reserve(1)
+            .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
+        let index = self.pipeline_storage.len();
+        self.pipeline_storage.push(PipelineSequenceEntry {
+            pipeline: Some(pipeline),
+            next: None,
+        });
+        self.append_pipelines(
+            sequence,
+            PipelineSequence {
+                first: Some(index),
+                last: Some(index),
+            },
+        );
+        Ok(())
+    }
+
+    fn append_pipelines(&mut self, sequence: &mut PipelineSequence, suffix: PipelineSequence) {
+        if let Some(last) = suffix.last {
+            if let Some(previous) = sequence.last {
+                self.pipeline_storage[previous].next = suffix.first;
+            } else {
+                sequence.first = suffix.first;
+            }
+            sequence.last = Some(last);
+        }
+    }
+
+    fn finish_pipelines(&mut self, build: PipelineBuildResult) -> ExecutionResult<PipelineGraph> {
+        let root_id = build.pipeline.id;
+        let count = self
+            .pipeline_storage
+            .len()
+            .checked_add(1)
+            .ok_or(novarocks_functions::KernelFailure::ResourceExhausted)?;
+        let mut pipelines = Vec::new();
+        pipelines
+            .try_reserve_exact(count)
+            .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
+        pipelines.push(build.pipeline);
+        let mut next = build.extra_pipelines.first;
+        while let Some(index) = next {
+            self.checkpoint()?;
+            let entry = &mut self.pipeline_storage[index];
+            pipelines.push(entry.pipeline.take().ok_or_else(|| {
+                program_failure(
+                    crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+                    "compiled pipeline has multiple structural owners",
+                )
+            })?);
+            next = entry.next;
+        }
+        if pipelines.len() != count {
+            return Err(program_failure(
+                crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+                "compiled pipeline was not linked to the original graph",
+            ));
+        }
+        Ok(PipelineGraph { pipelines, root_id })
+    }
+
+    fn with_profile<T>(
+        &mut self,
+        id: novarocks_local_program::ProgramNodeId,
+        build: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = self.profile_node.replace(id);
+        let result = build(self);
+        self.profile_node = previous;
+        result
+    }
+
+    fn add_factory(
+        &self,
+        pipeline: &mut PipelinePlan,
+        factory: Box<dyn OperatorFactory>,
+    ) -> ExecutionResult<()> {
+        let factory = match self.profile_node {
+            Some(id) => compiled::with_compiled_profile(
+                factory,
+                &self.profile_program.graph().nodes()[id.index()],
+            ),
+            None => factory,
+        };
+        pipeline
+            .factories
+            .try_reserve(1)
+            .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
+        pipeline.factories.push(factory);
+        Ok(())
+    }
+}
+
+fn next_pipeline_id(next: &mut u32) -> ExecutionResult<i32> {
+    let id = i32::try_from(*next).map_err(|_| {
+        program_failure(
+            crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+            "compiled pipeline identity is exhausted",
+        )
+    })?;
+    *next += 1;
+    Ok(id)
 }
 
 const ROOT_SINK_LOCAL_EXCHANGE_NODE_ID: i32 = -1;
 
 fn gather_to_one(
     mut build: PipelineBuildResult,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     owner_node_id: i32,
-) -> PipelineBuildResult {
+) -> ExecutionResult<PipelineBuildResult> {
     let dop = build.pipeline.dop.max(1);
     if dop <= 1 {
         build.stream = StreamDesc::single();
-        return build;
+        return Ok(build);
     }
 
     let partition_count = 1usize;
@@ -205,13 +355,13 @@ fn gather_to_one(
         ctx.local_exchange_buffer_mem_limit_per_driver,
         ctx.local_exchange_max_buffered_rows,
     );
-    build
-        .pipeline
-        .factories
-        .push(Box::new(LocalExchangeSinkFactory::new(
+    ctx.add_factory(
+        &mut build.pipeline,
+        Box::new(LocalExchangeSinkFactory::new(
             owner_node_id,
             Arc::clone(&exchanger),
-        )));
+        )),
+    )?;
     build.pipeline.needs_sink = false;
 
     let source_factory = Box::new(LocalExchangeSourceFactory::new(
@@ -219,16 +369,16 @@ fn gather_to_one(
         partition_count,
         exchanger,
     ));
-    let downstream = new_source_pipeline_with_dop(ctx, source_factory, 1);
+    let downstream = new_source_pipeline_with_dop(ctx, source_factory, 1)?;
 
     let mut extra_pipelines = build.extra_pipelines;
-    extra_pipelines.push(build.pipeline);
+    ctx.push_pipeline(&mut extra_pipelines, build.pipeline)?;
 
-    PipelineBuildResult {
+    Ok(PipelineBuildResult {
         pipeline: downstream,
         extra_pipelines,
         stream: StreamDesc::single(),
-    }
+    })
 }
 
 // Design: ADR-0159 (docs/adr/ADR-0159-driver-polled-connector-scan-streams.md)
@@ -241,43 +391,43 @@ fn gather_to_one(
 /// no key ownership or order.
 fn hand_off_to_dop(
     mut build: PipelineBuildResult,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     owner_node_id: i32,
     target_dop: i32,
-) -> PipelineBuildResult {
+) -> ExecutionResult<PipelineBuildResult> {
     let consumer_count = target_dop.max(1) as usize;
     let producer_count = build.pipeline.dop.max(1) as usize;
     let exchanger =
         LocalExchanger::new_handoff(producer_count, consumer_count, ctx.operator_buffer_chunks);
-    build
-        .pipeline
-        .factories
-        .push(Box::new(LocalExchangeSinkFactory::new(
+    ctx.add_factory(
+        &mut build.pipeline,
+        Box::new(LocalExchangeSinkFactory::new(
             owner_node_id,
             Arc::clone(&exchanger),
-        )));
+        )),
+    )?;
     build.pipeline.needs_sink = false;
 
     let source_factory = Box::new(LocalExchangeSourceFactory::new(owner_node_id, 1, exchanger));
-    let downstream = new_source_pipeline_with_dop(ctx, source_factory, consumer_count as i32);
+    let downstream = new_source_pipeline_with_dop(ctx, source_factory, consumer_count as i32)?;
 
     let mut extra_pipelines = build.extra_pipelines;
-    extra_pipelines.push(build.pipeline);
+    ctx.push_pipeline(&mut extra_pipelines, build.pipeline)?;
 
-    PipelineBuildResult {
+    Ok(PipelineBuildResult {
         pipeline: downstream,
         extra_pipelines,
         stream: StreamDesc::any(consumer_count as i32),
-    }
+    })
 }
 
 fn shuffle_compiled_group_input_slots(
     build: PipelineBuildResult,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     owner_node_id: i32,
     slots: Vec<novarocks_types::SlotId>,
     partition_count: usize,
-) -> PipelineBuildResult {
+) -> ExecutionResult<PipelineBuildResult> {
     let distribution = Distribution::HashInputSlots {
         slots: slots.clone(),
         partitions: partition_count.max(1),
@@ -295,14 +445,14 @@ fn shuffle_compiled_group_input_slots(
 
 fn shuffle_compiled_map_group_keys(
     build: PipelineBuildResult,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     owner_node_id: i32,
     keys: Vec<(
         novarocks_types::SlotId,
         novarocks_type_contract::FunctionValueType,
     )>,
     partition_count: usize,
-) -> PipelineBuildResult {
+) -> ExecutionResult<PipelineBuildResult> {
     let distribution = Distribution::HashInputSlots {
         slots: keys.iter().map(|(slot, _)| *slot).collect(),
         partitions: partition_count.max(1),
@@ -322,7 +472,7 @@ fn shuffle_compiled_map_group_keys(
 /// DriverV1 routing is independent of the network's InstanceV1 selection.
 fn shuffle_compiled_typed_keys(
     mut build: PipelineBuildResult,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     owner_node_id: i32,
     keys: Vec<(
         novarocks_types::SlotId,
@@ -330,10 +480,10 @@ fn shuffle_compiled_typed_keys(
     )>,
     applies: Option<novarocks_types::SlotId>,
     partition_count: usize,
-) -> PipelineBuildResult {
+) -> ExecutionResult<PipelineBuildResult> {
     if partition_count <= 1 {
         build.stream = StreamDesc::single();
-        return build;
+        return Ok(build);
     }
     let slots = keys.iter().map(|(slot, _)| *slot).collect();
     let producer_count = build.pipeline.dop.max(1) as usize;
@@ -348,23 +498,23 @@ fn shuffle_compiled_typed_keys(
         ctx.local_exchange_buffer_mem_limit_per_driver,
         ctx.local_exchange_max_buffered_rows,
     );
-    build
-        .pipeline
-        .factories
-        .push(Box::new(LocalExchangeSinkFactory::new(
+    ctx.add_factory(
+        &mut build.pipeline,
+        Box::new(LocalExchangeSinkFactory::new(
             owner_node_id,
             Arc::clone(&exchanger),
-        )));
+        )),
+    )?;
     build.pipeline.needs_sink = false;
     let source = Box::new(LocalExchangeSourceFactory::new(
         owner_node_id,
         partition_count,
         exchanger,
     ));
-    let pipeline = new_source_pipeline_with_dop(ctx, source, partition_count as i32);
+    let pipeline = new_source_pipeline_with_dop(ctx, source, partition_count as i32)?;
     let mut extra_pipelines = build.extra_pipelines;
-    extra_pipelines.push(build.pipeline);
-    PipelineBuildResult {
+    ctx.push_pipeline(&mut extra_pipelines, build.pipeline)?;
+    Ok(PipelineBuildResult {
         pipeline,
         extra_pipelines,
         stream: StreamDesc {
@@ -375,21 +525,21 @@ fn shuffle_compiled_typed_keys(
                 hash_version: 1,
             },
         },
-    }
+    })
 }
 
 fn shuffle_local_partition(
     mut build: PipelineBuildResult,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     owner_node_id: i32,
     partition: LocalExchangePartitionSpec,
     distribution: Distribution,
     partition_count: usize,
-) -> PipelineBuildResult {
+) -> ExecutionResult<PipelineBuildResult> {
     let partition_count = partition_count.max(1);
     if partition_count <= 1 {
         build.stream = StreamDesc::single();
-        return build;
+        return Ok(build);
     }
 
     let producer_count = build.pipeline.dop.max(1) as usize;
@@ -400,13 +550,13 @@ fn shuffle_local_partition(
         ctx.local_exchange_buffer_mem_limit_per_driver,
         ctx.local_exchange_max_buffered_rows,
     );
-    build
-        .pipeline
-        .factories
-        .push(Box::new(LocalExchangeSinkFactory::new(
+    ctx.add_factory(
+        &mut build.pipeline,
+        Box::new(LocalExchangeSinkFactory::new(
             owner_node_id,
             Arc::clone(&exchanger),
-        )));
+        )),
+    )?;
     build.pipeline.needs_sink = false;
 
     let source_factory = Box::new(LocalExchangeSourceFactory::new(
@@ -414,19 +564,19 @@ fn shuffle_local_partition(
         partition_count,
         exchanger,
     ));
-    let downstream = new_source_pipeline_with_dop(ctx, source_factory, partition_count as i32);
+    let downstream = new_source_pipeline_with_dop(ctx, source_factory, partition_count as i32)?;
 
     let mut extra_pipelines = build.extra_pipelines;
-    extra_pipelines.push(build.pipeline);
+    ctx.push_pipeline(&mut extra_pipelines, build.pipeline)?;
 
-    PipelineBuildResult {
+    Ok(PipelineBuildResult {
         pipeline: downstream,
         extra_pipelines,
         stream: StreamDesc {
             dop: partition_count as i32,
             distribution,
         },
-    }
+    })
 }
 
 fn runtime_filter_session(
@@ -444,23 +594,25 @@ fn runtime_filter_session(
 }
 
 fn new_source_pipeline(
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     source: Box<dyn OperatorFactory>,
-) -> PipelinePlan {
+) -> ExecutionResult<PipelinePlan> {
     new_source_pipeline_with_dop(ctx, source, ctx.pipeline_dop)
 }
 
 fn new_source_pipeline_with_dop(
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     source: Box<dyn OperatorFactory>,
     dop: i32,
-) -> PipelinePlan {
-    PipelinePlan {
-        id: ctx.next_pipeline_id(),
-        factories: vec![source],
+) -> ExecutionResult<PipelinePlan> {
+    let mut pipeline = PipelinePlan {
+        id: ctx.next_pipeline_id()?,
+        factories: Vec::new(),
         dop: dop.max(1),
         needs_sink: true,
-    }
+    };
+    ctx.add_factory(&mut pipeline, source)?;
+    Ok(pipeline)
 }
 
 #[cfg(test)]
@@ -468,4 +620,18 @@ pub(crate) fn compiled_root_result_fixture(
     project: Option<bool>,
 ) -> Arc<novarocks_local_program::LocalProgram> {
     compiled::values_tests::root_result_boundary_tests::boundary_program(project)
+}
+
+#[cfg(test)]
+mod checked_identity_tests {
+    use super::next_pipeline_id;
+
+    #[test]
+    fn pipeline_identity_accepts_the_last_id_and_refuses_the_next() {
+        let mut next = i32::MAX as u32 - 1;
+        assert_eq!(next_pipeline_id(&mut next).unwrap(), i32::MAX - 1);
+        assert_eq!(next_pipeline_id(&mut next).unwrap(), i32::MAX);
+        assert!(next_pipeline_id(&mut next).is_err());
+        assert_eq!(next, i32::MAX as u32 + 1);
+    }
 }

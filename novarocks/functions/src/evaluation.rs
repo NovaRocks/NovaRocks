@@ -80,6 +80,14 @@ impl<'a> Selection<'a> {
         self.batch_rows
     }
 
+    /// Reborrow an exact copy of rows from an already validated sparse selection.
+    pub(crate) const fn reborrow_validated_sparse(batch_rows: usize, rows: &'a [usize]) -> Self {
+        Self {
+            batch_rows,
+            rows: Some(rows),
+        }
+    }
+
     pub fn len(self) -> usize {
         self.rows.map_or(self.batch_rows, <[usize]>::len)
     }

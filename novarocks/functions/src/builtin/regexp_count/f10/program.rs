@@ -17,7 +17,7 @@
 
 //! Thompson graph construction with observed, host-owned storage and patching.
 
-use super::parse::{ClassTerm, Node, Parsed, PatternRejection, parse};
+use super::parse::{CaptureName, ClassTerm, Node, Parsed, PatternRejection, parse};
 use super::push_observed;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_control::internal;
@@ -53,7 +53,7 @@ pub(super) enum Matcher {
 impl Matcher {
     pub(super) fn matches(
         self,
-        program: &Program<'_>,
+        program: &Program,
         ch: char,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<bool, KernelFailure> {
@@ -87,16 +87,16 @@ impl Matcher {
     }
 }
 
-pub(super) struct Program<'p> {
+pub(super) struct Program {
     pub(super) states: HostVec<State, HostAggregateAllocator>,
     pub(super) start: usize,
-    pub(super) names: HostVec<Option<&'p str>, HostAggregateAllocator>,
+    pub(super) names: HostVec<Option<CaptureName>, HostAggregateAllocator>,
     terms: HostVec<ClassTerm, HostAggregateAllocator>,
 }
 
-impl<'p> Program<'p> {
+impl Program {
     pub(super) fn compile(
-        pattern: &'p str,
+        pattern: &str,
         host: Arc<dyn AggregateStateAllocator>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Result<Self, PatternRejection>, KernelFailure> {
@@ -113,7 +113,7 @@ impl<'p> Program<'p> {
     }
 
     fn assemble(
-        parsed: Parsed<'p>,
+        parsed: Parsed,
         allocator: HostAggregateAllocator,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Self, KernelFailure> {

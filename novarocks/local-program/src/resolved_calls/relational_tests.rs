@@ -1979,7 +1979,8 @@ fn resolved_relational_entry_and_positive_quantum_keep_all_three_typed_controls(
     }
 }
 #[test]
-fn graph_reference_and_actual_relational_call_share_one_combined_near_over_budget() {
+fn relational_call_preserves_unit_at_its_exact_reference_boundary() {
+    use novarocks_type_contract::MAX_CONTROL_USE_REFERENCES;
     let owner = Arc::new(Owner::new(
         FunctionKind::Aggregate,
         &[PureKernelAbi::AggregateWindowV1],
@@ -2011,10 +2012,8 @@ fn graph_reference_and_actual_relational_call_share_one_combined_near_over_budge
         over.units[0].control_flow().use_reference_count(),
         MAX_CONTROL_USE_REFERENCES
     );
-    assert_eq!(
-        resolve(over, vec![(aggregate_site(), token)], &COMPILE).unwrap_err(),
-        ProgramResolvedCallsError::TooManyItems
-    );
+    let calls = resolve(over, vec![(aggregate_site(), token)], &COMPILE).unwrap();
+    assert!(calls.calls().contains_key(&aggregate_site()));
 }
 
 #[test]

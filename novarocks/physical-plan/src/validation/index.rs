@@ -432,18 +432,61 @@ impl ValueMappingIndex {
     }
 }
 
-pub(crate) struct SemanticTraceWorkBudget {
+pub(crate) struct SemanticTraceWorkBudget<'work, 'control> {
     pub(crate) remaining: usize,
+    work: Option<&'work mut CompileCheckpoints<'control>>,
+    bounded: bool,
 }
 
-impl SemanticTraceWorkBudget {
+impl<'work, 'control> SemanticTraceWorkBudget<'work, 'control> {
     pub(crate) const fn new(limits: &PlanLimits) -> Self {
+        Self::with_remaining(limits.plan_semantic_trace_work)
+    }
+
+    pub(crate) const fn with_remaining(remaining: usize) -> Self {
         Self {
-            remaining: limits.plan_semantic_trace_work,
+            remaining,
+            work: None,
+            bounded: true,
         }
     }
 
+    pub(crate) fn unbounded(work: &'work mut CompileCheckpoints<'control>) -> Self {
+        Self {
+            remaining: 0,
+            work: Some(work),
+            bounded: false,
+        }
+    }
+
+    pub(crate) fn observed(
+        limits: &PlanLimits,
+        work: &'work mut CompileCheckpoints<'control>,
+    ) -> Self {
+        Self {
+            work: Some(work),
+            ..Self::new(limits)
+        }
+    }
+
+    pub(crate) fn visit(&mut self) -> Result<(), CompileControlError> {
+        if let Some(work) = self.work.as_deref_mut() {
+            work.step()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn flush(&mut self) -> Result<(), CompileControlError> {
+        if let Some(work) = self.work.as_deref_mut() {
+            work.flush()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn charge(&mut self, work: usize) -> bool {
+        if !self.bounded {
+            return true;
+        }
         let Some(remaining) = self.remaining.checked_sub(work) else {
             return false;
         };
@@ -594,15 +637,16 @@ impl SemanticTraceIndexes {
         node: NodeId,
         calls: &'a [crate::AggregateCall],
         sequence: crate::AggregateSequenceId,
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> Option<&'a crate::AggregateCall> {
+        budget: &mut SemanticTraceWorkBudget<'_, '_>,
+    ) -> Result<Option<&'a crate::AggregateCall>, CompileControlError> {
         let key = (fragment, node);
         if let Entry::Vacant(entry) = self.aggregate_sequences.entry(key) {
             if !budget.charge(calls.len()) {
-                return None;
+                return Ok(None);
             }
             let mut by_sequence = BTreeMap::new();
             for (ordinal, call) in calls.iter().enumerate() {
+                budget.visit()?;
                 let Some(call_sequence) = call.binding.phase.sequence() else {
                     continue;
                 };
@@ -620,27 +664,31 @@ impl SemanticTraceIndexes {
             }
             entry.insert(by_sequence);
         }
-        let ordinal = self
-            .aggregate_sequences
-            .get(&key)?
-            .get(&sequence)?
-            .as_ref()?;
-        calls.get(*ordinal)
+        let ordinal = self.aggregate_sequences[&key]
+            .get(&sequence)
+            .copied()
+            .flatten();
+        Ok(ordinal.and_then(|ordinal| calls.get(ordinal)))
     }
 
     pub(crate) fn ensure_port(
         &mut self,
         key: (FragmentId, NodeId),
         values: &[ValueId],
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> bool {
+        budget: &mut SemanticTraceWorkBudget<'_, '_>,
+    ) -> Result<bool, CompileControlError> {
         if let Entry::Vacant(entry) = self.ports.entry(key) {
             if !budget.charge(values.len()) {
-                return false;
+                return Ok(false);
             }
-            entry.insert(ValuePortIndex::new(values));
+            let mut port = ValuePortIndex::default();
+            for value in values {
+                budget.visit()?;
+                *port.occurrences.entry(*value).or_default() += 1;
+            }
+            entry.insert(port);
         }
-        true
+        Ok(true)
     }
 
     pub(crate) fn map_edge_values(
@@ -649,22 +697,23 @@ impl SemanticTraceIndexes {
         mapping: &[(ValueId, ValueId)],
         values: &[ValueId],
         allow_identical_duplicates: bool,
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> Option<Vec<ValueId>> {
+        budget: &mut SemanticTraceWorkBudget<'_, '_>,
+    ) -> Result<Option<Vec<ValueId>>, CompileControlError> {
         if let Entry::Vacant(entry) = self.edges.entry(edge) {
             if !budget.charge(mapping.len()) {
-                return None;
+                return Ok(None);
             }
-            entry.insert(ValueMappingIndex::from_pairs(mapping));
+            let mut index = ValueMappingIndex::default();
+            for &(source, destination) in mapping {
+                budget.visit()?;
+                index.insert(Some(source), destination);
+            }
+            entry.insert(index);
         }
-        if !budget.charge(values.len()) {
-            return None;
-        }
-        let index = self.edges.get(&edge)?;
-        values
-            .iter()
-            .map(|value| index.resolve(*value, allow_identical_duplicates))
-            .collect()
+        let index = &self.edges[&edge];
+        project_trace_values(values, budget, |value| {
+            index.resolve(value, allow_identical_duplicates)
+        })
     }
 
     pub(crate) fn map_union_values(
@@ -676,30 +725,27 @@ impl SemanticTraceIndexes {
         input: &[ValueId],
         values: &[ValueId],
         allow_identical_duplicates: bool,
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> Option<Vec<ValueId>> {
+        budget: &mut SemanticTraceWorkBudget<'_, '_>,
+    ) -> Result<Option<Vec<ValueId>>, CompileControlError> {
         if outputs.len() != input.len() {
-            return None;
+            return Ok(None);
         }
         let key = (fragment, node, input_ordinal);
         if let Entry::Vacant(entry) = self.unions.entry(key) {
             if !budget.charge(outputs.len()) {
-                return None;
+                return Ok(None);
             }
             let mut index = ValueMappingIndex::default();
             for (destination, source) in outputs.iter().copied().zip(input.iter().copied()) {
+                budget.visit()?;
                 index.insert(Some(source), destination);
             }
             entry.insert(index);
         }
-        if !budget.charge(values.len()) {
-            return None;
-        }
-        let index = self.unions.get(&key)?;
-        values
-            .iter()
-            .map(|value| index.resolve(*value, allow_identical_duplicates))
-            .collect()
+        let index = &self.unions[&key];
+        project_trace_values(values, budget, |value| {
+            index.resolve(value, allow_identical_duplicates)
+        })
     }
 
     pub(crate) fn map_project_values(
@@ -709,19 +755,20 @@ impl SemanticTraceIndexes {
         child: &PhysicalNode,
         expressions: &[(RootOrdinal, ValueId)],
         values: &[ValueId],
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> Option<Vec<ValueId>> {
+        budget: &mut SemanticTraceWorkBudget<'_, '_>,
+    ) -> Result<Option<Vec<ValueId>>, CompileControlError> {
         let child_key = (fragment.id(), child.id);
-        if !self.ensure_port(child_key, &child.output.columns, budget) {
-            return None;
+        if !self.ensure_port(child_key, &child.output.columns, budget)? {
+            return Ok(None);
         }
         let project_key = (fragment.id(), node.id);
         if let Entry::Vacant(entry) = self.projects.entry(project_key) {
             if !budget.charge(expressions.len()) {
-                return None;
+                return Ok(None);
             }
             let mut index = ValueMappingIndex::default();
             for (expression, output) in expressions {
+                budget.visit()?;
                 index.insert(
                     crate::expression_value(fragment, node.id, *expression),
                     *output,
@@ -729,22 +776,38 @@ impl SemanticTraceIndexes {
             }
             entry.insert(index);
         }
-        if !budget.charge(values.len()) {
-            return None;
-        }
-        let child_values = self.ports.get(&child_key)?;
-        let expression_sources = self.projects.get(&project_key)?;
-        values
-            .iter()
-            .map(|expected| {
-                if child_values.contains(expected) {
-                    Some(*expected)
-                } else {
-                    expression_sources.resolve(*expected, false)
-                }
-            })
-            .collect()
+        let child_values = &self.ports[&child_key];
+        let expression_sources = &self.projects[&project_key];
+        project_trace_values(values, budget, |value| {
+            if child_values.contains(&value) {
+                Some(value)
+            } else {
+                expression_sources.resolve(value, false)
+            }
+        })
     }
+}
+
+fn project_trace_values(
+    values: &[ValueId],
+    budget: &mut SemanticTraceWorkBudget<'_, '_>,
+    mut resolve: impl FnMut(ValueId) -> Option<ValueId>,
+) -> Result<Option<Vec<ValueId>>, CompileControlError> {
+    if !budget.charge(values.len()) {
+        return Ok(None);
+    }
+    let mut mapped = Vec::new();
+    mapped
+        .try_reserve_exact(values.len())
+        .map_err(|_| CompileControlError::ResourceExhausted)?;
+    for &value in values {
+        budget.visit()?;
+        let Some(value) = resolve(value) else {
+            return Ok(None);
+        };
+        mapped.push(value);
+    }
+    Ok(Some(mapped))
 }
 
 pub(crate) fn bounded_count(

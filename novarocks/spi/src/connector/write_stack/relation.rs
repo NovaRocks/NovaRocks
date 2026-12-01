@@ -58,7 +58,6 @@ pub const ROOT_WRITE_RESULT_SCHEMA_VERSION: u32 = 2;
 pub const ROOT_WRITE_RESULT_COLUMN_COUNT: usize = 12;
 /// The typed tail is intentionally wide, but still bounded before allocations
 /// at every plan boundary.
-pub const MAX_WRITER_AUXILIARY_CHANNELS: usize = 4_096;
 pub use novarocks_connector_contract::WRITE_FIELD_ALLOCATION_CHARGE;
 
 /// The first reserved id of the write relation's columns.
@@ -469,12 +468,12 @@ impl WriterMultiplexSchema {
     ) -> Result<Self, WriterSchemaCreationFailure<H>> {
         let mut construction = WriterSchemaConstruction { creation, work };
         construction.check()?;
-        if auxiliary_channels.len() > MAX_WRITER_AUXILIARY_CHANNELS {
-            return Err(WriterSchemaCreationFailure::Contract(resource_exhausted(
-                "writer auxiliary schema exceeds the channel limit",
-            )));
-        }
-        let total = auxiliary_channels.len() + WRITE_RELATION_COLUMN_COUNT;
+        let total = auxiliary_channels
+            .len()
+            .checked_add(WRITE_RELATION_COLUMN_COUNT)
+            .ok_or(WriterSchemaCreationFailure::Control(
+                novarocks_type_contract::CompileControlError::ResourceExhausted,
+            ))?;
         let mut slot_ids = construction.set::<u32>(auxiliary_channels.len())?;
         let mut names = construction.set::<&str>(total)?;
         for name in [
@@ -641,10 +640,6 @@ pub use novarocks_connector_contract::arrow_schemas_exact;
 
 fn corrupt(message: &'static str) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::CorruptData, message)
-}
-
-fn resource_exhausted(message: &'static str) -> ConnectorError {
-    ConnectorError::new(ConnectorErrorKind::ResourceExhausted, message)
 }
 
 /// A row a `TableWriter` operator emits.
@@ -1885,7 +1880,7 @@ mod tests {
     }
 
     #[test]
-    fn relation_limits_accept_boundary_and_reject_plus_one() {
+    fn wide_writer_channels_preserve_field_and_slot_order_and_value_type_depth() {
         WriterAuxiliaryChannel::try_new(
             1,
             "n".repeat(1025),
@@ -1893,27 +1888,38 @@ mod tests {
         )
         .expect("legal wide name");
 
-        let channels = (0..MAX_WRITER_AUXILIARY_CHANNELS)
+        let channels = (0..4_097_u32)
             .map(|index| {
                 WriterAuxiliaryChannel::try_new(
-                    index as u32,
+                    16_000 + (4_096 - index) * 2,
                     format!("c{index}"),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                    novarocks_type_contract::FunctionValueType::new(
+                        if index == 4_096 {
+                            DataType::Utf8
+                        } else {
+                            DataType::Int64
+                        },
+                        true,
+                    ),
                 )
                 .expect("channel")
             })
             .collect::<Vec<_>>();
-        WriterMultiplexSchema::try_new(channels.clone()).expect("channel boundary");
-        let mut too_many = channels;
-        too_many.push(
-            WriterAuxiliaryChannel::try_new(
-                MAX_WRITER_AUXILIARY_CHANNELS as u32,
-                "overflow",
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
-            )
-            .expect("extra channel"),
+        let schema = WriterMultiplexSchema::try_new(channels.clone()).expect("wide schema");
+        assert_eq!(schema.auxiliary_channels(), channels);
+        let arrow_schema = schema.arrow_schema();
+        assert_eq!(
+            arrow_schema.fields().len(),
+            WRITE_RELATION_COLUMN_COUNT + 4_097
         );
-        assert!(WriterMultiplexSchema::try_new(too_many).is_err());
+        assert_eq!(arrow_schema.field(WRITE_RELATION_COLUMN_COUNT).name(), "c0");
+        let last = arrow_schema.field(WRITE_RELATION_COLUMN_COUNT + 4_096);
+        assert_eq!(last.name(), "c4096");
+        assert_eq!(last.data_type(), &DataType::Utf8);
+
+        let mut duplicate = channels;
+        duplicate.push(duplicate[0].clone());
+        assert!(WriterMultiplexSchema::try_new(duplicate).is_err());
 
         let nested = |levels: usize| {
             (1..levels).fold(DataType::Int32, |child, index| {

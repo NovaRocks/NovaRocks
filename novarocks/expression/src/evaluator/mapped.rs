@@ -84,6 +84,10 @@ impl<K: Eq + Hash, V> ScopedMap<K, V> {
         self.entries.get(key)
     }
 
+    pub(super) fn remove(&mut self, key: &K) -> Option<V> {
+        self.entries.remove(key)
+    }
+
     pub(super) fn insert(
         &mut self,
         key: K,

@@ -253,6 +253,16 @@ struct TestParticipationInstance {
     _wake: TestWorkNotify,
 }
 impl ParticipationInstanceGrant {
+    /// Let a fixture materialize its original resources through the same
+    /// instance issuer that the Worker will retire after actual exit.
+    pub fn bind_test_instance_with(
+        self,
+        instance: impl FnOnce(InstanceWorkIssuer) -> Arc<dyn ParticipationHostInstance>,
+    ) -> Result<Arc<dyn ParticipationHostInstance>, ParticipationWorkError> {
+        let inner = instance(self.issuer.clone());
+        self.bind_test_instance(inner)
+    }
+
     pub fn bind_test_instance(
         self,
         inner: Arc<dyn ParticipationHostInstance>,

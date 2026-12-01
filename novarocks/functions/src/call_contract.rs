@@ -75,9 +75,6 @@ impl FunctionCallContract {
                     validate_type_observed(result, &mut work)?
                 }
                 FunctionResultType::Relation(results) if input.kind == FunctionKind::Table => {
-                    if results.len() > crate::MAX_CALL_EFFECT_ARGUMENTS {
-                        return Err(KernelFailure::ResourceExhausted);
-                    }
                     for result in results {
                         validate_type_observed(result, &mut work)?;
                         work.step().map_err(compile_failure)?;
@@ -103,9 +100,6 @@ impl FunctionCallContract {
                         parameter_types,
                         result_type,
                     } => {
-                        if parameter_types.len() > crate::MAX_CALL_EFFECT_ARGUMENTS {
-                            return Err(KernelFailure::ResourceExhausted);
-                        }
                         validate_type_observed(result_type, &mut work)?;
                         for parameter in parameter_types {
                             validate_type_observed(parameter, &mut work)?;

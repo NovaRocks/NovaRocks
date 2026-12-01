@@ -2212,7 +2212,7 @@ fn declared_value_names_are_exact_and_provider_metadata_is_not_execution_semanti
 }
 
 #[test]
-fn annotation_count_and_value_bytes_are_bounded() {
+fn plan_annotation_shape_preserves_count_keys_and_values_past_the_old_ceilings() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
     let (fragment, _) = literal_fragment(
         FragmentId::new(31),
@@ -2222,18 +2222,26 @@ fn annotation_count_and_value_bytes_are_bounded() {
     );
     let mut plan = PlanBuilder::new(version());
     plan.add_fragment(fragment).unwrap();
-    for _ in 0..=MAX_ANNOTATIONS {
+    for index in 0..4096 {
         plan.add_annotation(PlanAnnotation {
             subject: AnnotationSubject::Plan,
             key: "diagnostic".into(),
-            value: "ok".into(),
+            value: index.to_string().into_boxed_str(),
         });
     }
-    let count_error = crate::tests::constant_fixture::publish_plan(plan, &fixture_constants)
-        .unwrap_err()
-        .to_string();
-    assert!(count_error.contains("annotations: contains 4097 items, exceeding 4096"));
+    let wide = PlanAnnotation {
+        subject: AnnotationSubject::Plan,
+        key: "k".repeat(257).into_boxed_str(),
+        value: "v".repeat((16 * 1024) + 1).into_boxed_str(),
+    };
+    plan.add_annotation(wide.clone());
+    let plan = crate::tests::constant_fixture::publish_plan(plan, &fixture_constants).unwrap();
+    assert_eq!(plan.annotations().len(), 4097);
+    assert_eq!(plan.annotations()[0].value.as_ref(), "0");
+    assert_eq!(plan.annotations()[4095].value.as_ref(), "4095");
+    assert_eq!(plan.annotations()[4096], wide);
 
+    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
     let (fragment, _) = literal_fragment(
         FragmentId::new(32),
         FragmentSink::Noop,
@@ -2242,15 +2250,17 @@ fn annotation_count_and_value_bytes_are_bounded() {
     );
     let mut plan = PlanBuilder::new(version());
     plan.add_fragment(fragment).unwrap();
-    plan.add_annotation(PlanAnnotation {
+    let entry = PlanAnnotation {
         subject: AnnotationSubject::Plan,
         key: "diagnostic".into(),
-        value: "v".repeat(MAX_ANNOTATION_VALUE_BYTES + 1).into(),
-    });
-    let value_error = crate::tests::constant_fixture::publish_plan(plan, &fixture_constants)
-        .unwrap_err()
-        .to_string();
-    assert!(value_error.contains("annotation `diagnostic` value is 16385 bytes, exceeding 16384"));
+        value: "v".repeat(16 * 1024).into_boxed_str(),
+    };
+    for _ in 0..1025 {
+        plan.add_annotation(entry.clone());
+    }
+    let plan = crate::tests::constant_fixture::publish_plan(plan, &fixture_constants).unwrap();
+    assert_eq!(plan.annotations().len(), 1025);
+    assert!(plan.annotations().iter().all(|actual| actual == &entry));
 }
 
 #[test]

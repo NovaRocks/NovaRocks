@@ -47,24 +47,9 @@ impl FailureProjection for StaticSinkError {
         match self {
             Self::InvalidDestinationNode => fact(FailureClass::Invariant, 20),
             Self::DuplicateOutputColumn => fact(FailureClass::Invariant, 21),
-            Self::TooManyColumns => limit(
-                22,
-                ResourceDimension::Items,
-                crate::sink::MAX_STATIC_SINK_COLUMNS,
-            ),
-            Self::TooManyExpressions => limit(
-                23,
-                ResourceDimension::Items,
-                crate::sink::MAX_STATIC_SINK_EXPRESSIONS,
-            ),
             Self::InvalidPartitionExpressions => fact(FailureClass::Invariant, 24),
             Self::InvalidExpression => fact(FailureClass::Invariant, 25),
             Self::EmptyBranches => fact(FailureClass::Invariant, 26),
-            Self::TooManyBranches => limit(
-                27,
-                ResourceDimension::Items,
-                crate::sink::MAX_STATIC_SINK_BRANCHES,
-            ),
             Self::SplitArityMismatch => fact(FailureClass::Invariant, 28),
             Self::InvalidRouter => fact(FailureClass::Invariant, 29),
             Self::InvalidSummaryLayout => fact(FailureClass::Invariant, 30),
@@ -111,31 +96,6 @@ mod tests {
         .unwrap_err();
         assert_eq!(duplicate, StaticSinkError::DuplicateOutputColumn);
         assert_eq!(duplicate.failure_fact().class(), FailureClass::Invariant);
-        let oversized = StaticStreamBranch::try_new(
-            1,
-            DataStreamPartitionType::Unpartitioned,
-            vec![],
-            vec![SlotId::new(7); crate::sink::MAX_STATIC_SINK_COLUMNS + 1],
-            None,
-            crate::StaticStreamContract {
-                role: crate::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
-                routing: crate::StaticStreamRouting::Ordinary,
-            },
-        )
-        .unwrap_err();
-        assert_eq!(oversized, StaticSinkError::TooManyColumns);
-        let facts = oversized.failure_fact();
-        assert_eq!(facts.class(), FailureClass::Resource);
-        assert_eq!(facts.representation(), None);
-        let resource = facts.resource().unwrap();
-        assert_eq!(
-            resource.limit,
-            Some(crate::sink::MAX_STATIC_SINK_COLUMNS as u64)
-        );
-        assert_eq!(resource.requested, None);
-        assert_eq!(resource.committed, None);
-        assert_eq!(SinkCompileError::Sink(oversized).failure_fact(), facts);
     }
 
     #[test]
@@ -197,12 +157,9 @@ enum ProgramReason {
     StaticValuesColumnCoverage = 225,
     BindingRequirementsDuplicate = 230,
     LocalProgramEmpty = 240,
-    LocalProgramTooManyNodes = 241,
     LocalProgramInvalidRoot = 242,
     LocalProgramInvalidChild = 243,
     LocalProgramUnreachableNode = 244,
-    LocalProgramTooDeep = 245,
-    LocalProgramExpandedLimit = 246,
     LocalProgramDuplicateNativeNode = 247,
     LocalProgramInvalidExpression = 248,
     LocalProgramInvalidNodeShape = 249,
@@ -210,6 +167,7 @@ enum ProgramReason {
     LocalProgramInvalidRequirement = 251,
     LocalProgramInvalidSink = 252,
     LocalProgramUnsupportedKernelAbi = 253,
+    LocalProgramSharedExecutableInput = 254,
     ProgramResolvedCallsTooManyItems = 280,
     ProgramResolvedCallsInvalidSite = 281,
     ProgramResolvedCallsDuplicateSite = 282,
@@ -362,11 +320,9 @@ impl FailureProjection for LocalProgramError {
                 FailureClass::Invariant,
                 ProgramReason::LocalProgramEmpty as u16,
             ),
-            Self::TooManyNodes => limit(
-                ProgramReason::LocalProgramTooManyNodes as u16,
-                ResourceDimension::Items,
-                crate::MAX_PROGRAM_NODES,
-            ),
+            Self::Allocation => {
+                novarocks_type_contract::CompileControlError::ResourceExhausted.failure_fact()
+            }
             Self::InvalidRoot => fact(
                 FailureClass::Invariant,
                 ProgramReason::LocalProgramInvalidRoot as u16,
@@ -379,15 +335,9 @@ impl FailureProjection for LocalProgramError {
                 FailureClass::Invariant,
                 ProgramReason::LocalProgramUnreachableNode as u16,
             ),
-            Self::TooDeep => limit(
-                ProgramReason::LocalProgramTooDeep as u16,
-                ResourceDimension::Items,
-                crate::MAX_RECURSIVE_PIPELINE_BUILD_DEPTH,
-            ),
-            Self::ExpandedLimit => limit(
-                ProgramReason::LocalProgramExpandedLimit as u16,
-                ResourceDimension::Items,
-                crate::MAX_PROGRAM_EXPANDED_OCCURRENCES,
+            Self::SharedExecutableInput => fact(
+                FailureClass::Invariant,
+                ProgramReason::LocalProgramSharedExecutableInput as u16,
             ),
             Self::DuplicateNativeNode => fact(
                 FailureClass::Invariant,
@@ -495,10 +445,9 @@ impl FailureProjection for ProgramChannelTypeError {
             Self::Control(source) => source.failure_fact(),
             Self::ValueType(source) => source.failure_fact(),
             Self::Kernel(source) => source.failure_fact(),
-            Self::TooManyChannels => limit(
+            Self::TooManyChannels => fact(
+                FailureClass::Resource,
                 ProgramReason::ProgramChannelTypeTooManyChannels as u16,
-                ResourceDimension::Items,
-                crate::MAX_PROGRAM_TYPED_CHANNELS,
             ),
             Self::DuplicateSite => fact(
                 FailureClass::Invariant,
@@ -659,11 +608,6 @@ impl FailureProjection for LocalProgramCompileError {
             Self::Calls(source) => source.failure_fact(),
             Self::Channels(source) => source.failure_fact(),
             Self::Sink(source) => source.failure_fact(),
-            Self::TooManyDefinitions => limit(
-                300,
-                ResourceDimension::Items,
-                novarocks_expression::MAX_STATIC_EXPRESSIONS,
-            ),
             Self::InvalidExpression => LocalProgramError::InvalidExpression.failure_fact(),
             Self::MissingSink => fact(
                 FailureClass::Invariant,
@@ -774,19 +718,18 @@ mod compiled_owner_tests {
         }
     }
     #[test]
-    fn program_compilation_preserves_control_and_configured_support_bound() {
+    fn program_compilation_preserves_control_and_allocation_refusal() {
         let stopped = LayoutCompileError::Control(CompileControlError::Cancelled);
         assert_eq!(
             stopped.failure_fact(),
             CompileControlError::Cancelled.failure_fact()
         );
-        let wide = ProgramCompileError::Program(LocalProgramError::TooManyNodes);
-        assert_eq!(wide.failure_fact().class(), FailureClass::Resource);
+        let allocation = ProgramCompileError::Program(LocalProgramError::Allocation);
         assert_eq!(
-            wide.failure_fact().resource().unwrap().limit,
-            Some(crate::MAX_PROGRAM_NODES as u64)
+            allocation.failure_fact(),
+            CompileControlError::ResourceExhausted.failure_fact()
         );
-        assert!(wide.source().unwrap().is::<LocalProgramError>());
+        assert!(allocation.source().unwrap().is::<LocalProgramError>());
     }
 }
 

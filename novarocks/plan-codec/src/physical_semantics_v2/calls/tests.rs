@@ -868,6 +868,22 @@ fn positional_null_effects_transfer_canonical_ordinals_and_reject_malformed_clai
         decode_effects(&malformed, &mut resources, &mut work),
         Err(E::InvalidShape(_))
     ));
+    let wide_ordinals = (0..4_097_u32)
+        .map(|ordinal| ordinal * 2)
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+    selected.null_behavior = FunctionNullBehavior::StrictPositions(wide_ordinals.clone());
+    let wide = encode_effects(&selected, &mut resources, &mut work).unwrap();
+    assert_eq!(wide.strict_argument_ordinals, wide_ordinals.as_ref());
+    assert_eq!(
+        decode_effects(&wide, &mut resources, &mut work).unwrap(),
+        selected
+    );
+    selected.null_behavior = FunctionNullBehavior::StrictPositions(Box::new([4_097, 4_097]));
+    assert!(matches!(
+        encode_effects(&selected, &mut resources, &mut work),
+        Err(E::InvalidShape(_))
+    ));
     work.finish().unwrap();
 }
 

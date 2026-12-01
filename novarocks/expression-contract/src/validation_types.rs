@@ -224,36 +224,20 @@ pub(crate) struct ExpressionParentReference {
     pub(crate) role: ExpressionParentRole,
 }
 
-pub(crate) fn expression_parent_references(
+pub(crate) fn expression_parent_role(
     parent: &crate::ExprNode,
-    output: &mut Vec<(ExprId, ExpressionParentRole)>,
-) {
+    ordinal: usize,
+) -> ExpressionParentRole {
     match &parent.kind {
-        ExprKind::FunctionCall { function, args } => {
-            for (ordinal, argument) in args.iter().copied().enumerate() {
-                let role = if matches!(
-                    function.argument_types.get(ordinal),
-                    Some(FunctionArgumentType::Lambda { .. })
-                ) {
-                    ExpressionParentRole::BoundLambdaArgument
-                } else {
-                    ExpressionParentRole::Other
-                };
-                output.push((argument, role));
-            }
+        ExprKind::FunctionCall { function, .. }
+            if matches!(
+                function.argument_types.get(ordinal),
+                Some(FunctionArgumentType::Lambda { .. })
+            ) =>
+        {
+            ExpressionParentRole::BoundLambdaArgument
         }
-        _ => {
-            // The caller has already reserved one output slot per reference.
-            // Borrow the same ordered edges instead of allocating a second Vec.
-            let result = parent.kind.expression_references_observed(|reference| {
-                output.push((reference, ExpressionParentRole::Other));
-                Ok::<_, std::convert::Infallible>(())
-            });
-            match result {
-                Ok(()) => {}
-                Err(never) => match never {},
-            }
-        }
+        _ => ExpressionParentRole::Other,
     }
 }
 

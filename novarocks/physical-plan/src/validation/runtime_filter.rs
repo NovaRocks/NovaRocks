@@ -20,24 +20,31 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use arrow_schema::DataType;
+use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
 
 use crate::{
     EdgeId, Fragment, FragmentId, FragmentSink, NodeId, NodeKind, PhysicalPlan,
     RuntimeFilterEndpoint, ValueId,
 };
 
-pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut ValidationContext) {
+pub(crate) fn validate_runtime_filters_in(
+    plan: &PhysicalPlan,
+    errors: &mut ValidationContext,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
     let mut lineage_indexes = RuntimeFilterLineageIndexes::default();
-    let mut parent_proof_work = SemanticTraceWorkBudget::new(errors.limits());
+    let mut trace = SemanticTraceWorkBudget::observed(errors.limits(), work);
     let attachments = runtime_filter_attachment_index(plan);
     let inbound_edges = runtime_filter_inbound_edge_index(plan);
     for filter in plan.runtime_filters().values() {
+        trace.visit()?;
         let path = format!("runtime_filters[{}]", filter.id.get());
-        if !validate_runtime_filter_shape(filter, &path, errors) {
+        if !validate_runtime_filter_shape(filter, &path, errors, &mut trace)? {
             continue;
         }
         let witnesses = runtime_filter_witness_index(&filter.equality_witnesses);
         for witness in &filter.equality_witnesses {
+            trace.visit()?;
             match plan.fragments().get(&witness.fragment) {
                 Some(fragment) => validate_runtime_filter_equality_witness(
                     fragment,
@@ -53,6 +60,7 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
             }
         }
         for producer in &filter.producers {
+            trace.visit()?;
             validate_runtime_filter_attachment(
                 plan,
                 &attachments,
@@ -85,8 +93,8 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
                     filter.reduction,
                     &path,
                     errors,
-                    &mut parent_proof_work,
-                );
+                    &mut trace,
+                )?;
                 validate_runtime_filter_join_coverage(fragment, filter, producer, &path, errors);
                 validate_runtime_filter_producer_progress(
                     fragment,
@@ -101,6 +109,7 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
             }
         }
         for consumer in &filter.consumers {
+            trace.visit()?;
             validate_runtime_filter_attachment(
                 plan,
                 &attachments,
@@ -144,11 +153,14 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
                 &path,
                 &mut lineage_indexes,
                 errors,
-            );
+                &mut trace,
+            )?;
         }
     }
     for fragment in plan.fragments().values() {
+        trace.visit()?;
         for id in fragment.runtime_filters() {
+            trace.visit()?;
             if !plan.runtime_filters().contains_key(id) {
                 errors.push(ValidationError::new(
                     format!("fragments[{}].runtime_filters", fragment.id().get()),
@@ -157,6 +169,7 @@ pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut Validat
             }
         }
     }
+    trace.flush()
 }
 
 /// Check the actual frozen activations and CTE delivery modes using the same
@@ -264,7 +277,8 @@ pub(crate) fn validate_runtime_filter_shape(
     filter: &crate::RuntimeFilter,
     path: &str,
     errors: &mut ValidationContext,
-) -> bool {
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<bool, CompileControlError> {
     // Zero is reserved: a runtime filter's identity is the channel a
     // deployment addresses, and an absent wire field must not read back as a
     // real channel.
@@ -273,7 +287,7 @@ pub(crate) fn validate_runtime_filter_shape(
             path,
             "runtime filter identity zero is reserved",
         ));
-        return false;
+        return Ok(false);
     }
     if filter.producers.len() > errors.limits().runtime_filter_endpoints
         || filter.consumers.len() > errors.limits().runtime_filter_endpoints
@@ -288,7 +302,7 @@ pub(crate) fn validate_runtime_filter_shape(
             path,
             "runtime filter endpoint count exceeds the contract maximum",
         ));
-        return false;
+        return Ok(false);
     }
     let lineage_steps = filter.consumers.iter().fold(0_usize, |total, consumer| {
         total.saturating_add(match &consumer.target {
@@ -305,7 +319,7 @@ pub(crate) fn validate_runtime_filter_shape(
             path,
             "runtime filter lineage exceeds the contract maximum",
         ));
-        return false;
+        return Ok(false);
     }
     if !matches!(
         (filter.kind, &filter.domain),
@@ -466,15 +480,21 @@ pub(crate) fn validate_runtime_filter_shape(
         "availability",
         path,
         errors,
-    );
+        trace,
+    )?;
     if availability != producer_witnesses {
         errors.push(ValidationError::new(
             path,
             "runtime filter availability coverage differs from its producer witnesses",
         ));
     }
-    let (terminal, terminal_safe) =
-        validate_runtime_filter_coverage(&filter.terminal_coverage, "terminal", path, errors);
+    let (terminal, terminal_safe) = validate_runtime_filter_coverage(
+        &filter.terminal_coverage,
+        "terminal",
+        path,
+        errors,
+        trace,
+    )?;
     if !terminal.is_subset(&producer_witnesses) {
         errors.push(ValidationError::new(
             path,
@@ -498,7 +518,7 @@ pub(crate) fn validate_runtime_filter_shape(
         }
     }
     validate_runtime_filter_matrix(filter, availability_safe && terminal_safe, path, errors);
-    true
+    Ok(true)
 }
 
 pub(crate) fn validate_runtime_filter_matrix(
@@ -734,138 +754,110 @@ pub(crate) fn validate_runtime_filter_coverage(
     label: &str,
     path: &str,
     errors: &mut ValidationContext,
-) -> (BTreeSet<crate::RuntimeFilterWitnessId>, bool) {
-    if coverage.nodes.is_empty()
-        || coverage.nodes.len() > errors.limits().runtime_filter_coverage_nodes
-    {
-        errors.push(ValidationError::new(
-            path,
-            format!(
-                "runtime filter {label} coverage requires 1..={} arena nodes",
-                errors.limits().runtime_filter_coverage_nodes
-            ),
-        ));
-        return (BTreeSet::new(), false);
-    }
-    let Ok(root) = usize::try_from(coverage.root) else {
-        errors.push(ValidationError::new(
-            path,
-            format!("runtime filter {label} coverage root is outside its arena"),
-        ));
-        return (BTreeSet::new(), false);
-    };
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<(BTreeSet<crate::RuntimeFilterWitnessId>, bool), CompileControlError> {
+    use crate::RuntimeFilterCoverageNode::{AllOf, AnyOf, Witness};
+
+    let root = coverage.root as usize;
     if root >= coverage.nodes.len() {
         errors.push(ValidationError::new(
             path,
             format!("runtime filter {label} coverage root is outside its arena"),
         ));
-        return (BTreeSet::new(), false);
+        return Ok((BTreeSet::new(), false));
     }
+    let mut paths = Vec::<u8>::new();
+    if paths.try_reserve_exact(coverage.nodes.len()).is_err() {
+        errors.push(ValidationError::resource_limit(
+            path,
+            format!("cannot reserve runtime filter {label} coverage work space"),
+        ));
+        return Ok((BTreeSet::new(), false));
+    }
+    for _ in &coverage.nodes {
+        trace.visit()?;
+        paths.push(0);
+    }
+    paths[root] = 1;
 
-    let mut witnesses = Vec::new();
+    // A child precedes every incoming reference, so reverse order observes
+    // all routes before the child is visited. Only zero, one and multiple
+    // routes are relevant, regardless of how many paths the arena describes.
+    let mut witnesses = BTreeSet::new();
     let mut safe = true;
-    let mut depths = Vec::with_capacity(coverage.nodes.len());
-    let mut child_references = 0_usize;
-    for (index, node) in coverage.nodes.iter().enumerate() {
+    let mut unreachable = false;
+    let mut repeated = false;
+    for (index, node) in coverage.nodes.iter().enumerate().rev() {
+        trace.visit()?;
+        let incoming = paths[index];
+        unreachable |= incoming == 0;
         match node {
-            crate::RuntimeFilterCoverageNode::Witness(_) => depths.push(1_usize),
-            crate::RuntimeFilterCoverageNode::AllOf { children }
-            | crate::RuntimeFilterCoverageNode::AnyOf { children } => {
+            Witness(witness) => {
+                if witness.get() == 0 {
+                    safe = false;
+                    errors.push(ValidationError::new(
+                        path,
+                        format!("runtime filter {label} coverage witness must be nonzero"),
+                    ));
+                }
+                if incoming != 0 {
+                    let is_new = witnesses.insert(*witness);
+                    repeated |= !is_new || incoming > 1;
+                }
+            }
+            AllOf { children } | AnyOf { children } => {
                 if children.is_empty() {
+                    safe = false;
                     errors.push(ValidationError::new(
                         path,
                         format!("runtime filter {label} coverage has an empty composite"),
                     ));
                 }
-                child_references = child_references.saturating_add(children.len());
-                if child_references > errors.limits().runtime_filter_coverage_nodes {
-                    safe = false;
-                    errors.push(ValidationError::resource_limit(
-                        path,
-                        format!(
-                            "runtime filter {label} coverage exceeds {} child references",
-                            errors.limits().runtime_filter_coverage_nodes
-                        ),
-                    ));
-                    break;
+                let mut previous = None;
+                for &child in children {
+                    trace.visit()?;
+                    if previous.is_some_and(|prior| prior >= child) {
+                        safe = false;
+                        errors.push(ValidationError::new(
+                            path,
+                            format!(
+                                "runtime filter {label} coverage children are not strictly ordered"
+                            ),
+                        ));
+                    }
+                    previous = Some(child);
+                    let child = child as usize;
+                    if child >= index {
+                        safe = false;
+                        errors.push(ValidationError::new(
+                            path,
+                            format!(
+                                "runtime filter {label} coverage child does not precede its parent"
+                            ),
+                        ));
+                        continue;
+                    }
+                    paths[child] = (paths[child] + incoming).min(2);
                 }
-                if children.windows(2).any(|pair| pair[0] >= pair[1]) {
-                    errors.push(ValidationError::new(
-                        path,
-                        format!(
-                            "runtime filter {label} coverage children are not strictly ordered"
-                        ),
-                    ));
-                }
-                let child_depth = children
-                    .iter()
-                    .filter_map(|child| usize::try_from(*child).ok())
-                    .filter_map(|child| depths.get(child))
-                    .copied()
-                    .max()
-                    .unwrap_or(0);
-                if children
-                    .iter()
-                    .any(|child| usize::try_from(*child).map_or(true, |child| child >= index))
-                {
-                    safe = false;
-                    errors.push(ValidationError::new(
-                        path,
-                        format!(
-                            "runtime filter {label} coverage child does not precede its parent"
-                        ),
-                    ));
-                }
-                let depth = child_depth.saturating_add(1);
-                if depth > errors.limits().runtime_filter_coverage_depth {
-                    safe = false;
-                    errors.push(ValidationError::resource_limit(
-                        path,
-                        format!(
-                            "runtime filter {label} coverage exceeds semantic depth {}",
-                            errors.limits().runtime_filter_coverage_depth
-                        ),
-                    ));
-                }
-                depths.push(depth);
             }
         }
     }
-    let mut reachable = BTreeSet::new();
-    let mut pending = vec![coverage.root];
-    while let Some(current) = pending.pop() {
-        if !reachable.insert(current) {
-            continue;
-        }
-        match usize::try_from(current)
-            .ok()
-            .and_then(|index| coverage.nodes.get(index))
-        {
-            Some(crate::RuntimeFilterCoverageNode::Witness(witness)) => {
-                witnesses.push(*witness);
-            }
-            Some(crate::RuntimeFilterCoverageNode::AllOf { children })
-            | Some(crate::RuntimeFilterCoverageNode::AnyOf { children }) => {
-                pending.extend(children.iter().copied());
-            }
-            None => safe = false,
-        }
-    }
-    if reachable.len() != coverage.nodes.len() {
+    if unreachable {
         safe = false;
         errors.push(ValidationError::new(
             path,
             format!("runtime filter {label} coverage arena contains unreachable nodes"),
         ));
     }
-    let unique = witnesses.iter().copied().collect::<BTreeSet<_>>();
-    if unique.len() != witnesses.len() {
+    if repeated {
+        safe = false;
         errors.push(ValidationError::new(
             path,
             format!("runtime filter {label} coverage repeats a producer witness"),
         ));
     }
-    (unique, safe)
+    trace.flush()?;
+    Ok((witnesses, safe))
 }
 
 pub(crate) fn validate_runtime_filter_producer_progress(
@@ -1187,8 +1179,8 @@ pub(crate) fn validate_runtime_filter_producer_target(
     reduction: crate::RuntimeFilterReduction,
     path: &str,
     errors: &mut ValidationContext,
-    parent_proof_work: &mut SemanticTraceWorkBudget,
-) {
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<(), CompileControlError> {
     if matches!(
         producer.target,
         crate::RuntimeFilterProducerTarget::AggregateTopNKey { limit: 0, .. }
@@ -1197,7 +1189,7 @@ pub(crate) fn validate_runtime_filter_producer_target(
             path,
             "runtime filter Aggregate TopN producer has a zero limit",
         ));
-        return;
+        return Ok(());
     }
     let valid = match producer.target {
         crate::RuntimeFilterProducerTarget::JoinBuildKey { equality }
@@ -1252,19 +1244,21 @@ pub(crate) fn validate_runtime_filter_producer_target(
         ) && limit > 0 =>
         {
             let Some(aggregate) = fragment.nodes().get(&producer.endpoint.node) else {
-                return;
+                return Ok(());
             };
             let NodeKind::Aggregate { group_by, .. } = &aggregate.kind else {
-                return errors.push(ValidationError::new(
+                errors.push(ValidationError::new(
                     path,
                     "runtime filter Aggregate TopN producer does not belong to an aggregate",
                 ));
+                return Ok(());
             };
             let Some(topn_node) = fragment.nodes().get(&topn) else {
-                return errors.push(ValidationError::new(
+                errors.push(ValidationError::new(
                     path,
                     "runtime filter Aggregate TopN producer references an absent TopN node",
                 ));
+                return Ok(());
             };
             let NodeKind::TopN {
                 order_by,
@@ -1274,10 +1268,11 @@ pub(crate) fn validate_runtime_filter_producer_target(
                 reduction: topn_reduction,
             } = &topn_node.kind
             else {
-                return errors.push(ValidationError::new(
+                errors.push(ValidationError::new(
                     path,
                     "runtime filter Aggregate TopN producer witness is not a TopN node",
                 ));
+                return Ok(());
             };
             let group_key = group_by.get(usize::try_from(group_key_ordinal).unwrap_or(usize::MAX));
             let order_key = order_by.get(usize::try_from(order_key_ordinal).unwrap_or(usize::MAX));
@@ -1289,12 +1284,9 @@ pub(crate) fn validate_runtime_filter_producer_target(
             let parent_matches = match topn_reduction {
                 crate::TopNReduction::Rows => true,
                 crate::TopNReduction::GroupedStates { .. } => {
-                    aggregate::aggregate_topn_grouped_parent_matches(
-                        fragment,
-                        aggregate,
-                        topn_node,
-                        parent_proof_work,
-                    )
+                    aggregate::aggregate_topn_grouped_parent_matches_in(
+                        fragment, aggregate, topn_node, trace,
+                    )?
                 }
             };
             parent_matches
@@ -1343,6 +1335,7 @@ pub(crate) fn validate_runtime_filter_producer_target(
         };
         errors.push(ValidationError::new(path, detail));
     }
+    Ok(())
 }
 
 pub(crate) fn validate_runtime_filter_consumer_semantics(
@@ -1495,7 +1488,8 @@ pub(crate) fn validate_runtime_filter_consumer_lineage(
     path: &str,
     indexes: &mut RuntimeFilterLineageIndexes,
     errors: &mut ValidationContext,
-) {
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<(), CompileControlError> {
     let (origin, lineage) = match &consumer.target {
         crate::RuntimeFilterConsumerTarget::ScanField { equality, lineage } => (
             RuntimeFilterLineageOrigin::Join(*equality),
@@ -1509,7 +1503,7 @@ pub(crate) fn validate_runtime_filter_consumer_lineage(
             RuntimeFilterLineageOrigin::ContentDemand(*producer),
             lineage.as_ref(),
         ),
-        crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => return,
+        crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => return Ok(()),
     };
     if lineage.len() > errors.limits().runtime_filter_lineage_steps
         || runtime_filter_scan_lineage_is_valid(
@@ -1521,7 +1515,8 @@ pub(crate) fn validate_runtime_filter_consumer_lineage(
             origin,
             lineage,
             indexes,
-        )
+            trace,
+        )?
         .is_none()
     {
         errors.push(ValidationError::new(
@@ -1529,6 +1524,7 @@ pub(crate) fn validate_runtime_filter_consumer_lineage(
             "runtime filter scan consumer is not connected to its exact probe key by a safe lineage",
         ));
     }
+    Ok(())
 }
 
 /// Recheck every locally addressable lineage segment using the whole-plan
@@ -1544,11 +1540,12 @@ pub(crate) fn validate_local_runtime_filter_consumer_lineage(
     path: &str,
     indexes: &mut RuntimeFilterLineageIndexes,
     errors: &mut ValidationContext,
-) {
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<(), CompileControlError> {
     let (origin, lineage, origin_fragment) = match &consumer.target {
         crate::RuntimeFilterConsumerTarget::ScanField { equality, lineage } => {
             let Some(witness) = runtime_filter_equality_witness(witnesses, *equality) else {
-                return;
+                return Ok(());
             };
             (
                 RuntimeFilterLineageOrigin::Join(*equality),
@@ -1558,7 +1555,7 @@ pub(crate) fn validate_local_runtime_filter_consumer_lineage(
         }
         crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { producer, lineage } => {
             let Some(producer) = producers.iter().find(|item| item.witness == *producer) else {
-                return;
+                return Ok(());
             };
             (
                 RuntimeFilterLineageOrigin::AggregateTopN(producer.witness),
@@ -1568,7 +1565,7 @@ pub(crate) fn validate_local_runtime_filter_consumer_lineage(
         }
         crate::RuntimeFilterConsumerTarget::ContentDemandScanField { producer, lineage } => {
             let Some(producer) = producers.iter().find(|item| item.witness == *producer) else {
-                return;
+                return Ok(());
             };
             (
                 RuntimeFilterLineageOrigin::ContentDemand(producer.witness),
@@ -1576,14 +1573,14 @@ pub(crate) fn validate_local_runtime_filter_consumer_lineage(
                 producer.endpoint.fragment,
             )
         }
-        crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => return,
+        crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => return Ok(()),
     };
     if lineage.len() > errors.limits().runtime_filter_lineage_steps {
         errors.push(ValidationError::resource_limit(
             path,
             "runtime-filter lineage exceeds its local work bound",
         ));
-        return;
+        return Ok(());
     }
     let valid = validate_runtime_filter_local_segments(
         fragment,
@@ -1596,11 +1593,13 @@ pub(crate) fn validate_local_runtime_filter_consumer_lineage(
         origin_fragment,
         lineage,
         indexes,
-    );
+        trace,
+    )?;
     if valid.is_none() {
         errors.push(ValidationError::new(path,
             "runtime filter scan consumer is not connected to its exact probe key by a safe lineage"));
     }
+    Ok(())
 }
 
 /// State changes between local and remote only at an exact exchange mapping.
@@ -1617,12 +1616,16 @@ fn validate_runtime_filter_local_segments(
     origin_fragment: FragmentId,
     lineage: &[crate::RuntimeFilterLineageStep],
     indexes: &mut RuntimeFilterLineageIndexes,
-) -> Option<()> {
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<Option<()>, CompileControlError> {
     let lookup = |id| (id == fragment.id()).then_some(fragment);
     let mut local = if origin_fragment == fragment.id() {
-        Some(runtime_filter_lineage_start(
-            lookup, witnesses, producers, origin, indexes,
-        )?)
+        let Some(start) =
+            runtime_filter_lineage_start(lookup, witnesses, producers, origin, indexes)
+        else {
+            return Ok(None);
+        };
+        Some(start)
     } else {
         None
     };
@@ -1634,101 +1637,114 @@ fn validate_runtime_filter_local_segments(
         visited.insert(position);
     }
     for step in lineage {
-        match step {
-            crate::RuntimeFilterLineageStep::ExchangeMapping {
-                edge,
-                mapping_ordinal,
-            } => {
-                let ordinal = usize::try_from(*mapping_ordinal).ok()?;
-                if let Some(position) = local {
-                    let cut = inbound.get(edge)?;
-                    let mapping = cut.imports.get(ordinal)?;
-                    let node = fragment.nodes().get(&position.1)?;
-                    let NodeKind::ExchangeSource {
-                        edge: node_edge,
-                        imports,
-                    } = &node.kind
-                    else {
+        trace.visit()?;
+        let advanced = (|| {
+            match step {
+                crate::RuntimeFilterLineageStep::ExchangeMapping {
+                    edge,
+                    mapping_ordinal,
+                } => {
+                    let ordinal = usize::try_from(*mapping_ordinal).ok()?;
+                    if let Some(position) = local {
+                        let cut = inbound.get(edge)?;
+                        let mapping = cut.imports.get(ordinal)?;
+                        let node = fragment.nodes().get(&position.1)?;
+                        let NodeKind::ExchangeSource {
+                            edge: node_edge,
+                            imports,
+                        } = &node.kind
+                        else {
+                            return None;
+                        };
+                        if cut.kind != crate::EdgeKind::Stream
+                            || cut.destination_node != position.1
+                            || mapping.destination != position.2
+                            || *node_edge != *edge
+                            || imports.get(ordinal).copied()
+                                != Some((mapping.source.value, mapping.destination))
+                        {
+                            return None;
+                        }
+                        local = None;
+                        known_remote = Some(cut.source_fragment);
+                    } else if let Some(cut) = outbound.get(edge) {
+                        let mapping = cut.destination_imports.get(ordinal)?;
+                        if cut.kind != crate::EdgeKind::Stream
+                            || cut.projection.get(ordinal) != Some(&mapping.source)
+                            || known_remote.is_some_and(|peer| peer != cut.destination_fragment)
+                        {
+                            return None;
+                        }
+                        let position = (fragment.id(), fragment.root(), mapping.source.value);
+                        if !visited.insert(position) {
+                            return None;
+                        }
+                        local = Some(position);
+                        known_remote = None;
+                    } else if inbound.contains_key(edge) {
                         return None;
-                    };
-                    if cut.kind != crate::EdgeKind::Stream
-                        || cut.destination_node != position.1
-                        || mapping.destination != position.2
-                        || *node_edge != *edge
-                        || imports.get(ordinal).copied()
-                            != Some((mapping.source.value, mapping.destination))
-                    {
+                    } else {
+                        known_remote = None;
+                    }
+                }
+                crate::RuntimeFilterLineageStep::FilterPassThrough { fragment: id, .. }
+                | crate::RuntimeFilterLineageStep::SortPassThrough { fragment: id, .. }
+                | crate::RuntimeFilterLineageStep::ProjectIdentity { fragment: id, .. }
+                | crate::RuntimeFilterLineageStep::JoinEquality { fragment: id, .. }
+                | crate::RuntimeFilterLineageStep::JoinOutputPassThrough { fragment: id, .. }
+                | crate::RuntimeFilterLineageStep::AggregateGroupKey { fragment: id, .. }
+                | crate::RuntimeFilterLineageStep::UnionAllBranch { fragment: id, .. } => {
+                    if *id == fragment.id() {
+                        let position = local?;
+                        let next = advance_runtime_filter_lineage_step(
+                            lookup,
+                            |_| None,
+                            position,
+                            step,
+                            indexes,
+                        )?;
+                        if !visited.insert(next) {
+                            return None;
+                        }
+                        local = Some(next);
+                    } else if local.is_some() || known_remote.is_some_and(|peer| peer != *id) {
                         return None;
                     }
-                    local = None;
-                    known_remote = Some(cut.source_fragment);
-                } else if let Some(cut) = outbound.get(edge) {
-                    let mapping = cut.destination_imports.get(ordinal)?;
-                    if cut.kind != crate::EdgeKind::Stream
-                        || cut.projection.get(ordinal) != Some(&mapping.source)
-                        || known_remote.is_some_and(|peer| peer != cut.destination_fragment)
-                    {
-                        return None;
-                    }
-                    let position = (fragment.id(), fragment.root(), mapping.source.value);
-                    if !visited.insert(position) {
-                        return None;
-                    }
-                    local = Some(position);
-                    known_remote = None;
-                } else if inbound.contains_key(edge) {
-                    return None;
-                } else {
-                    known_remote = None;
                 }
             }
-            crate::RuntimeFilterLineageStep::FilterPassThrough { fragment: id, .. }
-            | crate::RuntimeFilterLineageStep::SortPassThrough { fragment: id, .. }
-            | crate::RuntimeFilterLineageStep::ProjectIdentity { fragment: id, .. }
-            | crate::RuntimeFilterLineageStep::JoinEquality { fragment: id, .. }
-            | crate::RuntimeFilterLineageStep::JoinOutputPassThrough { fragment: id, .. }
-            | crate::RuntimeFilterLineageStep::AggregateGroupKey { fragment: id, .. }
-            | crate::RuntimeFilterLineageStep::UnionAllBranch { fragment: id, .. } => {
-                if *id == fragment.id() {
-                    let position = local?;
-                    let next = advance_runtime_filter_lineage_step(
-                        lookup,
-                        |_| None,
-                        position,
-                        step,
-                        indexes,
-                    )?;
-                    if !visited.insert(next) {
-                        return None;
-                    }
-                    local = Some(next);
-                } else if local.is_some() || known_remote.is_some_and(|peer| peer != *id) {
-                    return None;
-                }
+            Some(())
+        })();
+        if advanced.is_none() {
+            trace.flush()?;
+            return Ok(None);
+        }
+    }
+
+    let valid = (|| {
+        if consumer.endpoint.fragment == fragment.id() {
+            let position = local?;
+            if position
+                != (
+                    fragment.id(),
+                    consumer.endpoint.node,
+                    *consumer.endpoint.values.first()?,
+                )
+                || consumer.endpoint.values.len() != 1
+                || consumer.apply_point != crate::RuntimeFilterApplyPoint::ScanSource
+            {
+                return None;
             }
+            let node = fragment.nodes().get(&position.1)?;
+            indexes
+                .scan_provider_contains(fragment, node, position.2)
+                .then_some(())
+        } else {
+            (local.is_none() && known_remote.is_none_or(|peer| peer == consumer.endpoint.fragment))
+                .then_some(())
         }
-    }
-    if consumer.endpoint.fragment == fragment.id() {
-        let position = local?;
-        if position
-            != (
-                fragment.id(),
-                consumer.endpoint.node,
-                *consumer.endpoint.values.first()?,
-            )
-            || consumer.endpoint.values.len() != 1
-            || consumer.apply_point != crate::RuntimeFilterApplyPoint::ScanSource
-        {
-            return None;
-        }
-        let node = fragment.nodes().get(&position.1)?;
-        indexes
-            .scan_provider_contains(fragment, node, position.2)
-            .then_some(())
-    } else {
-        (local.is_none() && known_remote.is_none_or(|peer| peer == consumer.endpoint.fragment))
-            .then_some(())
-    }
+    })();
+    trace.flush()?;
+    Ok(valid)
 }
 
 #[derive(Clone, Copy)]
@@ -1747,10 +1763,22 @@ pub(crate) fn runtime_filter_scan_lineage_is_valid<'a>(
     origin: RuntimeFilterLineageOrigin,
     lineage: &[crate::RuntimeFilterLineageStep],
     indexes: &mut RuntimeFilterLineageIndexes,
-) -> Option<()> {
-    let position =
-        runtime_filter_lineage_start(&get_fragment, witnesses, producers, origin, indexes)?;
-    runtime_filter_scan_lineage_from(get_fragment, get_edge, consumer, position, lineage, indexes)
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<Option<()>, CompileControlError> {
+    let Some(position) =
+        runtime_filter_lineage_start(&get_fragment, witnesses, producers, origin, indexes)
+    else {
+        return Ok(None);
+    };
+    runtime_filter_scan_lineage_from(
+        get_fragment,
+        get_edge,
+        consumer,
+        position,
+        lineage,
+        indexes,
+        trace,
+    )
 }
 
 fn runtime_filter_lineage_start<'a>(
@@ -1829,33 +1857,44 @@ fn runtime_filter_scan_lineage_from<'a>(
     mut position: (FragmentId, NodeId, ValueId),
     lineage: &[crate::RuntimeFilterLineageStep],
     indexes: &mut RuntimeFilterLineageIndexes,
-) -> Option<()> {
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<Option<()>, CompileControlError> {
     let mut visited = BTreeSet::from([position]);
     for step in lineage {
-        let next =
-            advance_runtime_filter_lineage_step(&get_fragment, &get_edge, position, step, indexes)?;
+        trace.visit()?;
+        let Some(next) =
+            advance_runtime_filter_lineage_step(&get_fragment, &get_edge, position, step, indexes)
+        else {
+            trace.flush()?;
+            return Ok(None);
+        };
         if !visited.insert(next) {
-            return None;
+            trace.flush()?;
+            return Ok(None);
         }
         position = next;
     }
 
-    if position
-        != (
-            consumer.endpoint.fragment,
-            consumer.endpoint.node,
-            *consumer.endpoint.values.first()?,
-        )
-        || consumer.endpoint.values.len() != 1
-        || consumer.apply_point != crate::RuntimeFilterApplyPoint::ScanSource
-    {
-        return None;
-    }
-    let fragment = get_fragment(position.0)?;
-    let node = fragment.nodes().get(&position.1)?;
-    indexes
-        .scan_provider_contains(fragment, node, position.2)
-        .then_some(())
+    let valid = (|| {
+        if position
+            != (
+                consumer.endpoint.fragment,
+                consumer.endpoint.node,
+                *consumer.endpoint.values.first()?,
+            )
+            || consumer.endpoint.values.len() != 1
+            || consumer.apply_point != crate::RuntimeFilterApplyPoint::ScanSource
+        {
+            return None;
+        }
+        let fragment = get_fragment(position.0)?;
+        let node = fragment.nodes().get(&position.1)?;
+        indexes
+            .scan_provider_contains(fragment, node, position.2)
+            .then_some(())
+    })();
+    trace.flush()?;
+    Ok(valid)
 }
 
 fn advance_runtime_filter_lineage_step<'a>(

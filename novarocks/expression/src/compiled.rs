@@ -30,7 +30,7 @@ use novarocks_functions::{
     PureCallSpecialization, PureEngineFunctionCatalog, ScopedExpressionEffects,
 };
 use novarocks_type_contract::{
-    CompileCheckpoints, ExpressionControlFlow, ExpressionInvocation, ExpressionUseId,
+    CompileCheckpoints, ControlShape, ExpressionControlFlow, ExpressionInvocation, ExpressionUseId,
     FunctionArgumentTypes, SemanticParameters, ValueSchemaCreationFactory,
     ValueSchemaCreationScope, ValueTypeStorageLifetime,
 };
@@ -277,13 +277,33 @@ fn compile_core<H, F: ValueSchemaCreationFactory<H>>(
     }
     // Admit newly constructed headers and maps against the actual borrowed
     // owners. Checked source identity never authorizes these new containers.
-    charge_structure(unit, scopes, &mut temporary, &mut retained, work)?;
+    // Retain the depth guard for controls with synchronous child evaluation
+    // until their explicit continuations pass the release acceptance checks.
+    let mut uses_synchronous_reentry = false;
+    for occurrence in unit.control_flow().uses().values() {
+        uses_synchronous_reentry |= matches!(
+            occurrence.control,
+            ControlShape::HigherOrder { .. }
+                | ControlShape::OrderedRegexp
+                | ControlShape::JsonPath(_)
+        );
+        work.step()?;
+    }
+    charge_structure(
+        unit,
+        scopes,
+        uses_synchronous_reentry,
+        &mut temporary,
+        &mut retained,
+        work,
+    )?;
     let lowered = crate::compiler::lower_core(
         unit,
         environment,
         control,
         work,
         crate::creation::borrow_scope(&mut retained),
+        uses_synchronous_reentry,
     )?;
     let creation = factory.map(|f| (f, &policy));
     let (calls, effects, lambdas, json_paths) = crate::compiler::prepare_core(
@@ -476,6 +496,7 @@ fn compile_core<H, F: ValueSchemaCreationFactory<H>>(
 fn charge_structure<H>(
     unit: &BoundExprSet,
     scopes: ScopeLayouts<'_>,
+    uses_synchronous_reentry: bool,
     temporary: &mut Option<&mut dyn ValueSchemaCreationScope<H>>,
     retained: &mut Option<&mut dyn ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
@@ -535,6 +556,11 @@ fn charge_structure<H>(
     let mut scratch = ProgramCreation {
         creator: crate::creation::borrow_scope(temporary),
     };
+    if uses_synchronous_reentry && n != 0 {
+        scratch
+            .request::<ProgramPrimitiveError>(Layout::array::<usize>(n).map_err(resource)?, work)
+            .map_err(publication)?;
+    }
     if !unit.control_expansions().records().is_empty() {
         scratch
             .request::<ProgramPrimitiveError>(

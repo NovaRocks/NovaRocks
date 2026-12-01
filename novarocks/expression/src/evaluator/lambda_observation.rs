@@ -144,6 +144,167 @@ fn lists(values: impl IntoIterator<Item = Option<Vec<Option<i32>>>>) -> ArrayRef
 }
 
 #[test]
+fn suspended_regexp_in_lambda_preserves_rows_and_first_work_refusal() {
+    use arrow::array::{Int32Array, StringArray};
+    use novarocks_functions::{
+        AggregateStateAllocator, KernelCapacityRefusal, opaque_memory::OpaqueAllocationHost,
+    };
+    use std::{alloc::Layout, ptr::NonNull};
+
+    fn has_body_request() -> bool {
+        EVENTS.with_borrow(|slot| {
+            slot.as_ref().is_some_and(|events| {
+                events
+                    .iter()
+                    .any(|event| matches!(event, Event::Body { .. }))
+            })
+        })
+    }
+
+    struct Allocator {
+        actual: CountingAllocator,
+        refusal: Option<KernelFailure>,
+    }
+    impl AggregateStateAllocator for Allocator {
+        fn opaque_allocation_host(&self) -> Option<&dyn OpaqueAllocationHost> {
+            Some(self)
+        }
+
+        fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
+            self.actual.allocate(layout)
+        }
+
+        unsafe fn release(&self, block: NonNull<u8>, layout: Layout) {
+            // SAFETY: the block and layout are from this allocator's original allocation.
+            unsafe { self.actual.release(block, layout) };
+        }
+    }
+    impl OpaqueAllocationHost for Allocator {
+        fn reserve_opaque(&self, bytes: usize) -> Result<(), KernelFailure> {
+            if has_body_request()
+                && let Some(cause) = &self.refusal
+            {
+                return Err(cause.clone());
+            }
+            self.actual.reserve_opaque(bytes)
+        }
+
+        fn release_opaque(&self, bytes: usize) {
+            self.actual.release_opaque(bytes);
+        }
+    }
+
+    struct CancelBody(bool);
+    impl KernelEvaluationControl for CancelBody {
+        fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+            if self.0 && has_body_request() {
+                return Err(KernelFailure::Cancelled);
+            }
+            Ok(())
+        }
+
+        fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+            unreachable!("the selected body has no wait")
+        }
+    }
+
+    let inputs = [
+        (
+            "a",
+            lists((0..3).map(|_| Some(vec![Some(1), Some(2)]))),
+            false,
+        ),
+        ("s", Arc::new(StringArray::from(vec!["abc"; 3])), false),
+        (
+            "p",
+            Arc::new(StringArray::from(vec![Some("."), Some("["), None])),
+            true,
+        ),
+    ];
+    let regexp = (0..24).fold(String::from("x"), |argument, _| {
+        format!("regexp_position(s, p, {argument})")
+    });
+    let (compiled, batch) = program(
+        &format!("transform(a, x -> COALESCE(TRY({regexp}), 9))"),
+        &inputs,
+    );
+    let reason = novarocks_failure_contract::FailureReason::new(
+        novarocks_failure_contract::domain::MEMORY,
+        std::num::NonZeroU16::new(8).unwrap(),
+    );
+    let refusal = KernelCapacityRefusal::new(reason, 24, 32, 40);
+    for (limit, refuse, cancel) in [
+        (0, false, false),
+        (usize::MAX, true, false),
+        (usize::MAX, false, true),
+        (usize::MAX, false, false),
+    ] {
+        let allocator = Arc::new(Allocator {
+            actual: CountingAllocator::with_capacity_reason(limit, reason),
+            refusal: refuse.then_some(KernelFailure::Capacity(refusal)),
+        });
+        let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
+            Arc::clone(&compiled),
+            RootOrdinal::new(0),
+            &HarnessControl,
+            Some(allocator.clone()),
+        )
+        .unwrap();
+        let selection = Selection::all(batch.num_rows());
+        let (result, events) = observe(|| {
+            evaluator.evaluate(
+                EvaluationInput::Batch {
+                    batch: &batch,
+                    source: None,
+                },
+                ScalarInvocationScope::new(selection, selection),
+                novarocks_functions::ScalarInvocationActivation::Activated,
+                &CancelBody(cancel),
+                &mut PassThroughCallHost,
+            )
+        });
+        let requests = events
+            .iter()
+            .filter(|event| matches!(event, Event::Body { .. }))
+            .count();
+        if limit == 0 {
+            assert!(matches!(
+                result,
+                Err(ExprEvaluationFailure::Kernel(KernelFailure::Capacity(_)))
+            ));
+            assert_eq!(requests, 0);
+        } else if refuse {
+            assert!(
+                matches!(result, Err(ExprEvaluationFailure::Kernel(KernelFailure::Capacity(actual))) if actual == refusal)
+            );
+            assert_eq!(requests, 1);
+        } else if cancel {
+            assert!(matches!(
+                result,
+                Err(ExprEvaluationFailure::Kernel(KernelFailure::Cancelled))
+            ));
+            assert_eq!(requests, 1);
+        } else {
+            let output = result.unwrap();
+            assert!(output.errors().is_empty());
+            let lists = output
+                .values()
+                .as_any()
+                .downcast_ref::<ListArray>()
+                .unwrap();
+            for (row, expected) in [[1, 2], [9, 9], [9, 9]].iter().enumerate() {
+                let array = lists.value(row);
+                let array = array.as_any().downcast_ref::<Int32Array>().unwrap();
+                assert_eq!(array.values().as_ref(), expected);
+            }
+            assert_eq!(requests, 2);
+        }
+        drop(evaluator);
+        assert_eq!(allocator.actual.outstanding(), 0);
+    }
+}
+
+#[test]
 fn fallible_body_borrows_wide_guarded_captures_at_each_required_element() {
     let alternating = |a, b| {
         (0..20000)

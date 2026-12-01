@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{ClassTerm, Node, PatternRejection, parse};
+use super::{CaptureName, ClassTerm, Node, PatternRejection, parse};
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::builtin::array_invocation_test_support::Host;
 use crate::kernel_input::EvaluationCheckpoints;
@@ -54,10 +54,15 @@ fn regexp_f10_parser_emits_ordered_postfix_with_exact_capture_and_class_facts() 
         let allocator = HostAggregateAllocator::try_new_with_journal(host.clone()).unwrap();
         let control = Control::default();
         let mut work = EvaluationCheckpoints::new(&control);
-        let parsed = parse(r"^(?<g>ab|[a-z]\D)?(?s:.)\z", &allocator, &mut work)
-            .unwrap()
-            .unwrap();
-        assert_eq!(parsed.names.as_slice(), &[None, Some("g")]);
+        let pattern = r"^(?<g>ab|[a-z]\D)?(?s:.)\z";
+        let parsed = parse(pattern, &allocator, &mut work).unwrap().unwrap();
+        assert_eq!(parsed.names.len(), 2);
+        assert!(parsed.names[0].is_none());
+        assert_eq!(parsed.names[1].map(|name| name.text(pattern)), Some("g"));
+        assert_eq!(
+            std::mem::size_of::<Option<CaptureName>>(),
+            std::mem::size_of::<Option<&str>>()
+        );
         assert_eq!(
             parsed.terms.as_slice(),
             &[

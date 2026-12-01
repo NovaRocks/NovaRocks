@@ -15,8 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 
 macro_rules! id {
     ($name:ident, $raw:ty) => {
@@ -38,19 +39,36 @@ macro_rules! id {
 
 id!(BackendCoverageWitnessId, u32);
 
-/// A finite, validated coverage expression installed with one Backend
-/// participant. It describes readiness only and does not encode a reduction
-/// or any fragment value.
+/// Composites name distinct, strictly increasing children that precede
+/// their parent in the original node table.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum BackendCoverage {
+pub enum BackendCoverageNode {
     Witness(BackendCoverageWitnessId),
-    AllOf(Vec<Self>),
-    AnyOf(Vec<Self>),
+    AllOf(Box<[u32]>),
+    AnyOf(Box<[u32]>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BackendCoverage {
+    arena: Arc<BackendCoverageArena>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct BackendCoverageArena {
+    nodes: Box<[BackendCoverageNode]>,
+    root: u32,
+    witnesses: Box<[(BackendCoverageWitnessId, usize)]>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackendCoverageError {
+    InvalidRoot,
+    InvalidChildOrder,
     EmptyComposite,
+    InvalidWitness,
+    DuplicateWitness,
+    InvalidReachability,
+    ResourceExhausted,
 }
 
 impl fmt::Display for BackendCoverageError {
@@ -65,54 +83,104 @@ impl fmt::Display for BackendCoverageError {
 impl std::error::Error for BackendCoverageError {}
 
 impl BackendCoverage {
-    pub const fn witness(witness: BackendCoverageWitnessId) -> Self {
-        Self::Witness(witness)
+    /// A single local fixture witness, already minted by its producer.
+    pub fn witness(witness: BackendCoverageWitnessId) -> Self {
+        Self::try_new(Box::from([BackendCoverageNode::Witness(witness)]), 0)
+            .expect("a fixture witness must carry a nonzero identity")
     }
 
-    pub fn all_of(children: impl IntoIterator<Item = Self>) -> Result<Self, BackendCoverageError> {
-        Self::composite(children, Self::AllOf)
-    }
-
-    pub fn any_of(children: impl IntoIterator<Item = Self>) -> Result<Self, BackendCoverageError> {
-        Self::composite(children, Self::AnyOf)
-    }
-
-    pub fn witnesses(&self) -> BTreeSet<BackendCoverageWitnessId> {
-        let mut witnesses = BTreeSet::new();
-        self.collect_witnesses(&mut witnesses);
-        witnesses
-    }
-
-    fn composite(
-        children: impl IntoIterator<Item = Self>,
-        make: impl FnOnce(Vec<Self>) -> Self,
+    pub fn try_new(
+        nodes: Box<[BackendCoverageNode]>,
+        root: u32,
     ) -> Result<Self, BackendCoverageError> {
-        let children = children.into_iter().collect::<Vec<_>>();
-        if children.is_empty() {
-            return Err(BackendCoverageError::EmptyComposite);
+        let root_index = root as usize;
+        if root_index >= nodes.len() {
+            return Err(BackendCoverageError::InvalidRoot);
         }
-        Ok(make(children))
-    }
-
-    fn collect_witnesses(&self, output: &mut BTreeSet<BackendCoverageWitnessId>) {
-        match self {
-            Self::Witness(witness) => {
-                output.insert(*witness);
+        if root_index != nodes.len() - 1 {
+            return Err(BackendCoverageError::InvalidReachability);
+        }
+        let mut parents = Vec::new();
+        parents
+            .try_reserve_exact(nodes.len())
+            .map_err(|_| BackendCoverageError::ResourceExhausted)?;
+        parents.resize(nodes.len(), false);
+        let leaf_count = nodes
+            .iter()
+            .filter(|node| matches!(node, BackendCoverageNode::Witness(_)))
+            .count();
+        let mut witnesses = Vec::new();
+        witnesses
+            .try_reserve_exact(leaf_count)
+            .map_err(|_| BackendCoverageError::ResourceExhausted)?;
+        for (index, node) in nodes.iter().enumerate() {
+            let children = match node {
+                BackendCoverageNode::Witness(witness) => {
+                    if witness.get() == 0 {
+                        return Err(BackendCoverageError::InvalidWitness);
+                    }
+                    witnesses.push((*witness, index));
+                    continue;
+                }
+                BackendCoverageNode::AllOf(children) | BackendCoverageNode::AnyOf(children) => {
+                    children
+                }
+            };
+            if children.is_empty() {
+                return Err(BackendCoverageError::EmptyComposite);
             }
-            Self::AllOf(children) | Self::AnyOf(children) => {
-                for child in children {
-                    child.collect_witnesses(output);
+            let mut previous = None;
+            for &child in children {
+                if child as usize >= index || previous.is_some_and(|prior| prior >= child) {
+                    return Err(BackendCoverageError::InvalidChildOrder);
+                }
+                previous = Some(child);
+                // A second use of a nonempty subtree would reach at least
+                // one of its witnesses along two paths from the root.
+                if std::mem::replace(&mut parents[child as usize], true) {
+                    return Err(BackendCoverageError::DuplicateWitness);
                 }
             }
         }
+        // Parent indices strictly increase. Each non-root having one parent
+        // proves that every node leads to the last node, the sole root.
+        if parents[..root_index].iter().any(|parent| !parent) {
+            return Err(BackendCoverageError::InvalidReachability);
+        }
+        witnesses.sort_unstable_by_key(|&(witness, _)| witness);
+        if witnesses.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(BackendCoverageError::DuplicateWitness);
+        }
+        Ok(Self {
+            arena: Arc::new(BackendCoverageArena {
+                nodes,
+                root,
+                witnesses: witnesses.into_boxed_slice(),
+            }),
+        })
     }
-}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BackendCoverageWitnessProgress {
-    Pending,
-    Satisfied,
-    Impossible,
+    pub fn witnesses(&self) -> BTreeSet<BackendCoverageWitnessId> {
+        self.arena
+            .witnesses
+            .iter()
+            .map(|&(witness, _)| witness)
+            .collect()
+    }
+
+    pub fn single_all_of_witness(&self) -> Option<BackendCoverageWitnessId> {
+        let BackendCoverageNode::AllOf(children) = &self.arena.nodes[self.arena.root as usize]
+        else {
+            return None;
+        };
+        let &[child] = children.as_ref() else {
+            return None;
+        };
+        match self.arena.nodes[child as usize] {
+            BackendCoverageNode::Witness(witness) => Some(witness),
+            BackendCoverageNode::AllOf(_) | BackendCoverageNode::AnyOf(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -122,92 +190,85 @@ pub enum BackendCoverageProgress {
     Impossible,
 }
 
-/// Mutable readiness state. A terminal witness may be recorded once only,
-/// which makes duplicate delivery idempotent and prevents terminal regression.
+/// Reuse the evaluation buffer for the lifetime of one installed coverage.
+/// A terminal witness is recorded once, so replay cannot regress progress.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BackendCoverageState {
-    witnesses: BTreeMap<BackendCoverageWitnessId, BackendCoverageWitnessProgress>,
+    coverage: BackendCoverage,
+    progress: Vec<BackendCoverageProgress>,
 }
 
 impl BackendCoverageState {
     pub fn new(coverage: &BackendCoverage) -> Result<Self, BackendCoverageError> {
-        let witnesses = coverage.witnesses();
-        if witnesses.is_empty() {
-            return Err(BackendCoverageError::EmptyComposite);
-        }
+        let mut progress = Vec::new();
+        progress
+            .try_reserve_exact(coverage.arena.nodes.len())
+            .map_err(|_| BackendCoverageError::ResourceExhausted)?;
+        progress.resize(coverage.arena.nodes.len(), BackendCoverageProgress::Pending);
         Ok(Self {
-            witnesses: witnesses
-                .into_iter()
-                .map(|witness| (witness, BackendCoverageWitnessProgress::Pending))
-                .collect(),
+            coverage: coverage.clone(),
+            progress,
         })
     }
 
     pub fn mark_satisfied(&mut self, witness: BackendCoverageWitnessId) -> bool {
-        self.advance(witness, BackendCoverageWitnessProgress::Satisfied)
+        self.advance(witness, BackendCoverageProgress::Satisfied)
     }
 
     pub fn mark_impossible(&mut self, witness: BackendCoverageWitnessId) -> bool {
-        self.advance(witness, BackendCoverageWitnessProgress::Impossible)
+        self.advance(witness, BackendCoverageProgress::Impossible)
     }
 
-    pub fn progress(&self, coverage: &BackendCoverage) -> BackendCoverageProgress {
-        match coverage {
-            BackendCoverage::Witness(witness) => match self
-                .witnesses
-                .get(witness)
-                .expect("coverage state is initialized from its validated expression")
-            {
-                BackendCoverageWitnessProgress::Pending => BackendCoverageProgress::Pending,
-                BackendCoverageWitnessProgress::Satisfied => BackendCoverageProgress::Satisfied,
-                BackendCoverageWitnessProgress::Impossible => BackendCoverageProgress::Impossible,
-            },
-            BackendCoverage::AllOf(children) => {
-                let mut all_satisfied = true;
-                for child in children {
-                    match self.progress(child) {
-                        BackendCoverageProgress::Impossible => {
-                            return BackendCoverageProgress::Impossible;
+    pub fn progress(&mut self) -> BackendCoverageProgress {
+        use BackendCoverageProgress::{Impossible, Pending, Satisfied};
+
+        for (index, node) in self.coverage.arena.nodes.iter().enumerate() {
+            self.progress[index] = match node {
+                BackendCoverageNode::Witness(_) => continue,
+                BackendCoverageNode::AllOf(children) => {
+                    let mut result = Satisfied;
+                    for &child in children {
+                        match self.progress[child as usize] {
+                            Impossible => {
+                                result = Impossible;
+                                break;
+                            }
+                            Pending => result = Pending,
+                            Satisfied => {}
                         }
-                        BackendCoverageProgress::Pending => all_satisfied = false,
-                        BackendCoverageProgress::Satisfied => {}
                     }
+                    result
                 }
-                if all_satisfied {
-                    BackendCoverageProgress::Satisfied
-                } else {
-                    BackendCoverageProgress::Pending
-                }
-            }
-            BackendCoverage::AnyOf(children) => {
-                let mut all_impossible = true;
-                for child in children {
-                    match self.progress(child) {
-                        BackendCoverageProgress::Satisfied => {
-                            return BackendCoverageProgress::Satisfied;
+                BackendCoverageNode::AnyOf(children) => {
+                    let mut result = Impossible;
+                    for &child in children {
+                        match self.progress[child as usize] {
+                            Satisfied => {
+                                result = Satisfied;
+                                break;
+                            }
+                            Pending => result = Pending,
+                            Impossible => {}
                         }
-                        BackendCoverageProgress::Pending => all_impossible = false,
-                        BackendCoverageProgress::Impossible => {}
                     }
+                    result
                 }
-                if all_impossible {
-                    BackendCoverageProgress::Impossible
-                } else {
-                    BackendCoverageProgress::Pending
-                }
-            }
+            };
         }
+        self.progress[self.coverage.arena.root as usize]
     }
 
     fn advance(
         &mut self,
         witness: BackendCoverageWitnessId,
-        next: BackendCoverageWitnessProgress,
+        next: BackendCoverageProgress,
     ) -> bool {
-        let Some(progress) = self.witnesses.get_mut(&witness) else {
+        let witnesses = &self.coverage.arena.witnesses;
+        let Ok(witness_index) = witnesses.binary_search_by_key(&witness, |&(id, _)| id) else {
             return false;
         };
-        if *progress != BackendCoverageWitnessProgress::Pending {
+        let progress = &mut self.progress[witnesses[witness_index].1];
+        if *progress != BackendCoverageProgress::Pending {
             return false;
         }
         *progress = next;

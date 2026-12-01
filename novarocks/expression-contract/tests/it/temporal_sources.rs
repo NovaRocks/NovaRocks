@@ -327,3 +327,67 @@ fn original_unsealed_unit_loans_temporal_sources_before_control_construction() {
         }
     }
 }
+
+#[test]
+fn deep_cast_sources_preserve_conversion_order_and_detect_bad_unsealed_edges() {
+    use novarocks_expression_contract::{
+        BoundExprSetBuilder, UnitLimits, temporal_source_definitions_from_lookup_observed,
+    };
+    let count = 4094;
+    let mut arena = vec![leaf(1, DataType::Int64)];
+    for id in 2..=count + 1 {
+        let target = if id == count + 1 {
+            DataType::Time64(TimeUnit::Microsecond)
+        } else {
+            ts()
+        };
+        arena.push(cast(id, id - 1, target));
+    }
+    let result = run(&arena, Kind::TimeToSec, &[count + 1], &Control::default()).unwrap();
+    assert!(matches!(
+        result.facts,
+        TemporalSourceFacts::SecondsCastOther { .. }
+    ));
+    let casts = result.facts.cast_chain();
+    assert_eq!(casts.len(), count as usize);
+    assert_eq!(casts[0], TemporalCastKind::TimeFromDatetime);
+    assert!(
+        casts[1..]
+            .iter()
+            .all(|item| *item == TemporalCastKind::Ordinary)
+    );
+    assert_eq!(
+        result.definitions.as_ref(),
+        [ExprId::new(count), ExprId::new(count - 1), ExprId::new(0)]
+    );
+
+    for dangling in [false, true] {
+        let mut draft = BoundExprSetBuilder::new(UnitLimits {
+            expression_semantic_depth: 96,
+        });
+        let missing = draft.reserve().unwrap();
+        let ty = ValueType::new(DataType::Int64, false);
+        let cast_to = |expr| ExprKind::Cast {
+            expr,
+            target: DataType::Int64,
+            cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+        };
+        let origin = draft.add(None, ty.clone(), cast_to(missing)).unwrap();
+        if !dangling {
+            draft.insert(missing, None, ty, cast_to(origin)).unwrap();
+        }
+        let control = Control::default();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        let error = temporal_source_definitions_from_lookup_observed(
+            Kind::TimeToSec,
+            |id| draft.definition(id),
+            &[origin],
+            &mut work,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, SourceError::Invalid(message) if message.contains(if dangling { "absent" } else { "cycle" }))
+        );
+        work.finish().unwrap();
+    }
+}

@@ -572,6 +572,51 @@ fn prefixes(
     }
 }
 
+#[test]
+fn table_request_preserves_4097_original_relation_results_and_control() {
+    const WIDTH: usize = 4_097;
+    let input = list_type();
+    let mut sources = vec![Source::Again(0); WIDTH];
+    sources[0] = Source::Value;
+    let fixture = Fixture::new(&vec![input; WIDTH], &sources, false, false);
+    let control = Control::default();
+    let authored = request(fixture.source(), &fixture, &control).unwrap();
+    assert_eq!(authored.request().logical_argument_count, WIDTH);
+    let FunctionResultType::Relation(results) = &authored.selected().result_type else {
+        panic!("original table function relation");
+    };
+    let NodeKind::TableFunction { outputs, .. } = &fixture.source().kind else {
+        panic!("original table function");
+    };
+    assert_eq!(results.len(), WIDTH);
+    assert_eq!(outputs.len(), WIDTH + 2);
+    for (ordinal, (result, output)) in results.iter().zip(&outputs[2..]).enumerate() {
+        assert_eq!(result, &ty(DataType::Int64, true));
+        let TableFunctionOutput::FunctionResult {
+            result_ordinal,
+            value,
+        } = output
+        else {
+            panic!("original result channel");
+        };
+        assert_eq!(*result_ordinal as usize, ordinal);
+        assert_eq!(fixture.fragment.values()[value].ty, *result);
+    }
+    let baseline = control.trace();
+    let stop = baseline.len() / 2;
+    let refusing = Control {
+        refusal: Some((stop, CompileControlError::Cancelled)),
+        ..Control::default()
+    };
+    assert!(matches!(
+        request(fixture.source(), &fixture, &refusing),
+        Err(PhysicalTableRequestError::Control(
+            CompileControlError::Cancelled
+        ))
+    ));
+    assert_eq!(refusing.trace(), baseline[..=stop]);
+}
+
 fn request_prefixes(source: &PhysicalNode, fixture: &Fixture, success: bool) {
     let baseline = Control::default();
     assert_eq!(request(source, fixture, &baseline).is_ok(), success);

@@ -379,6 +379,19 @@ impl NativePreparationChild {
             installed: false,
         })
     }
+    #[cfg(all(test, novarocks_dev_controls))]
+    pub(crate) fn retain_scheduler_for_test(
+        &self,
+    ) -> (Arc<dyn std::any::Any + Send + Sync>, Option<u64>) {
+        self.state
+            .lock()
+            .unwrap()
+            .dormant
+            .as_ref()
+            .expect("installed prepared kernel")
+            .retain_scheduler_for_test()
+    }
+
     pub(crate) fn take_exchange_retirement(
         &self,
     ) -> Option<novarocks_execution::runtime::task::ExchangeReceiverRetirement> {

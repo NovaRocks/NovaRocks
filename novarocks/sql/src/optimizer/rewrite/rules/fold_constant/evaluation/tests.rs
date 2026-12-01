@@ -459,16 +459,13 @@ fn only_typed_lowering_capabilities_and_structure_limits_are_optional() {
         ),
     );
     assert!(lower_for_fold(Err(refused)).unwrap().is_none());
-    for limit in [
-        ExpressionControlFlowError::TooDeep,
-        ExpressionControlFlowError::TooManyItems,
-    ] {
-        assert!(
-            lower_for_fold(Err(ContractLoweringError::Unit(UnitError::Flow(limit))))
-                .unwrap()
-                .is_none()
-        );
-    }
+    assert!(
+        lower_for_fold(Err(ContractLoweringError::Unit(UnitError::Flow(
+            ExpressionControlFlowError::TooManyItems,
+        ))))
+        .unwrap()
+        .is_none()
+    );
     assert!(matches!(
         lower_for_fold(Err(ContractLoweringError::Unit(UnitError::Flow(
             ExpressionControlFlowError::InvalidControlShape,

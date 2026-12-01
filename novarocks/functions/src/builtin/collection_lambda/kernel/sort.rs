@@ -22,27 +22,24 @@ use arrow_array::Int32Array;
 
 use super::*;
 
-pub(super) struct Sort<'input> {
-    selection: Selection<'input>,
+pub(super) struct Sort {
     contract: Arc<HigherOrderCallContract>,
     values: [ArrayRef; 2],
-    parents: Scratch<SortParent<'input>>,
+    parents: Scratch<SortParent>,
     pending: Scratch<(usize, usize)>,
     batch_parents: bool,
     next_parent: usize,
     remaining: usize,
     storage: Storage,
-    _invocation: OpaqueReservation,
 }
-impl<'input> Sort<'input> {
+impl Sort {
     pub(super) fn new(
-        input: HigherOrderCallInput<'_, 'input>,
+        input: HigherOrderCallInput<'_, '_>,
         contract: Arc<HigherOrderCallContract>,
         batch_parents: bool,
         storage: Storage,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Self, KernelFailure> {
-        let _invocation = storage.reserve(size_of::<Self>())?;
         let selection = input.selection();
         let [ordinary] = input.arguments() else {
             return Err(invalid(
@@ -68,7 +65,6 @@ impl<'input> Sort<'input> {
             parents.push(state);
         }
         Ok(Self {
-            selection,
             contract,
             values: [Arc::clone(&values), values],
             parents,
@@ -77,7 +73,6 @@ impl<'input> Sort<'input> {
             next_parent: 0,
             remaining,
             storage,
-            _invocation,
         })
     }
 
@@ -137,7 +132,7 @@ impl<'input> Sort<'input> {
 
     fn consume(
         &mut self,
-        response: &LambdaBodyBatchOutput<'input>,
+        response: &LambdaBodyBatchOutput<'_>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
         let values = response
@@ -168,8 +163,9 @@ impl<'input> Sort<'input> {
         Ok(())
     }
 
-    fn finish(
+    fn finish<'input>(
         &mut self,
+        selection: Selection<'input>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<HigherOrderOutput<'input>, KernelFailure> {
         let target = self.contract.result_type().data_type();
@@ -215,7 +211,7 @@ impl<'input> Sort<'input> {
             work,
         )?;
         finish_output(
-            self.selection,
+            selection,
             target,
             result,
             self.parents.iter_mut().filter_map(|row| row.error.take()),
@@ -224,9 +220,10 @@ impl<'input> Sort<'input> {
         )
     }
 }
-impl<'input> HigherOrderCall<'input> for Sort<'input> {
-    fn advance(
+impl Sort {
+    pub(super) fn advance<'input>(
         &mut self,
+        selection: Selection<'input>,
         completed: Option<LambdaBodyBatchOutput<'input>>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<HigherOrderStep<'input>, KernelFailure> {
@@ -237,18 +234,14 @@ impl<'input> HigherOrderCall<'input> for Sort<'input> {
         let step = if self.remaining != 0 {
             HigherOrderStep::Request(self.request(&mut work)?)
         } else {
-            HigherOrderStep::Complete(self.finish(&mut work)?)
+            HigherOrderStep::Complete(self.finish(selection, &mut work)?)
         };
         work.finish()?;
         Ok(step)
     }
-
-    fn instance_retained_bytes(&self) -> usize {
-        size_of::<Instance>()
-    }
 }
 
-struct SortParent<'input> {
+struct SortParent {
     present: bool,
     width: usize,
     positions: Scratch<usize>,
@@ -256,9 +249,9 @@ struct SortParent<'input> {
     merges: Scratch<Merge>,
     next_merge: usize,
     remaining_merges: usize,
-    error: Option<ParentError<'input>>,
+    error: Option<ParentError>,
 }
-impl<'input> SortParent<'input> {
+impl SortParent {
     fn new(
         range: Option<Range<usize>>,
         storage: &Storage,
@@ -291,7 +284,7 @@ impl<'input> SortParent<'input> {
         self.error.is_none() && self.width < self.positions.len()
     }
 
-    fn fail(&mut self, error: ParentError<'input>) {
+    fn fail(&mut self, error: ParentError) {
         self.error = Some(error);
         self.positions = Scratch::new_in(self.positions.allocator().clone());
         self.target = Scratch::new_in(self.target.allocator().clone());

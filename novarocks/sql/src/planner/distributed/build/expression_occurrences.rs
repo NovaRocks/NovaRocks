@@ -24,15 +24,14 @@ use novarocks_physical_plan::{
     visit_relational_calls_observed,
 };
 use novarocks_type_contract::{
-    ArgumentControl, CompileCheckpoints, CompileControlError, CompilePhase,
-    MAX_CONTROL_USE_REFERENCES, PureCompileControl, RelationCallId, RelationEffectContext,
+    ArgumentControl, CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+    RelationCallId, RelationEffectContext,
 };
 
 #[derive(Debug)]
 pub(crate) enum ExpressionOccurrenceError {
     Control(CompileControlError),
     Function(FunctionSpecializationFailure),
-    TooManyItems,
     Calls(FrozenCallError),
     InvalidRelationalControl(PhysicalCallSite),
 }
@@ -116,9 +115,6 @@ pub(crate) fn author_physical_occurrences_observed<'a>(
         let mut relational_contexts = Vec::new();
         let mut writer_values = Vec::new();
         visit_relational_calls_observed(fragment, &mut work, |site, binding, work| {
-            if relational_contexts.len() == MAX_CONTROL_USE_REFERENCES {
-                return Err(ExpressionOccurrenceError::TooManyItems);
-            }
             let (function_id, kind, overload, expected) = match binding {
                 PhysicalCallBinding::Aggregate(binding) => (
                     &binding.function.function_id,
@@ -181,9 +177,6 @@ pub(crate) fn author_physical_occurrences_observed<'a>(
                 work.step()?;
                 let value =
                     value.ok_or(ExpressionOccurrenceError::InvalidRelationalControl(site))?;
-                if writer_values.len() == MAX_CONTROL_USE_REFERENCES {
-                    return Err(ExpressionOccurrenceError::TooManyItems);
-                }
                 work.flush()?;
                 writer_values
                     .try_reserve(1)

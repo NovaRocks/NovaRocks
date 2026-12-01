@@ -204,22 +204,54 @@ fn reduced_membership_snapshot_keeps_execution_domain_and_backend_publication_id
 
 #[test]
 fn coverage_is_three_valued_and_terminal_witnesses_do_not_regress() {
+    use super::BackendCoverageNode::{AllOf, AnyOf, Witness};
     let left = BackendCoverageWitnessId::new(1);
     let right = BackendCoverageWitnessId::new(2);
-    let coverage = BackendCoverage::all_of([
-        BackendCoverage::witness(left),
-        BackendCoverage::any_of([BackendCoverage::witness(right)]).expect("valid nested coverage"),
-    ])
+    let coverage = BackendCoverage::try_new(
+        Box::from([
+            Witness(left),
+            Witness(right),
+            AnyOf(Box::from([1])),
+            AllOf(Box::from([0, 2])),
+        ]),
+        3,
+    )
     .expect("non-empty coverage is valid");
     let mut state = BackendCoverageState::new(&coverage).expect("coverage has all witnesses");
 
-    assert_eq!(state.progress(&coverage), BackendCoverageProgress::Pending);
+    assert_eq!(state.progress(), BackendCoverageProgress::Pending);
     assert!(state.mark_satisfied(left));
-    assert_eq!(state.progress(&coverage), BackendCoverageProgress::Pending);
+    assert_eq!(state.progress(), BackendCoverageProgress::Pending);
     assert!(state.mark_impossible(right));
-    assert_eq!(
-        state.progress(&coverage),
-        BackendCoverageProgress::Impossible
-    );
+    assert_eq!(state.progress(), BackendCoverageProgress::Impossible);
     assert!(!state.mark_satisfied(right));
+}
+
+#[test]
+fn deep_coverage_keeps_independent_root_progress_and_rejects_duplicate_paths() {
+    use super::BackendCoverageError;
+    use super::BackendCoverageNode::{AllOf, AnyOf, Witness};
+    let left = BackendCoverageWitnessId::new(19);
+    let right = BackendCoverageWitnessId::new(23);
+    let mut nodes = vec![Witness(left), Witness(right), AnyOf(Box::from([0, 1]))];
+    for child in 2..4_098 {
+        nodes.push(AllOf(Box::from([child])));
+    }
+    let coverage = BackendCoverage::try_new(nodes.into_boxed_slice(), 4_098).unwrap();
+    let mut availability = BackendCoverageState::new(&coverage).unwrap();
+    let mut terminal = BackendCoverageState::new(&coverage).unwrap();
+    assert!(availability.mark_impossible(left));
+    assert_eq!(availability.progress(), BackendCoverageProgress::Pending);
+    assert!(availability.mark_satisfied(right));
+    assert_eq!(availability.progress(), BackendCoverageProgress::Satisfied);
+    assert_eq!(terminal.progress(), BackendCoverageProgress::Pending);
+    let shared = [
+        Witness(left),
+        AllOf(Box::from([0])),
+        AnyOf(Box::from([0, 1])),
+    ];
+    assert_eq!(
+        BackendCoverage::try_new(Box::from(shared), 2),
+        Err(BackendCoverageError::DuplicateWitness),
+    );
 }

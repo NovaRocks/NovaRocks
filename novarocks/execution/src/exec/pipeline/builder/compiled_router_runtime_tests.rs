@@ -725,6 +725,7 @@ mod router_runtime_tests {
             Arc::clone(&state),
             Arc::new(NoopTaskEventSink),
             None,
+            None,
         )
         .expect("the actual computing graph binds its Router and independent summary together");
         assert_eq!(

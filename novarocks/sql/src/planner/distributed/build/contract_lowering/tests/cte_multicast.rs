@@ -59,12 +59,44 @@ fn cte_anchor(
     produce: PhysicalPlanNode,
     body: PhysicalPlanNode,
 ) -> PhysicalPlanNode {
+    let output_columns = body.output_columns.clone();
     PhysicalPlanNode {
         kind: PhysicalPlanKind::CTEAnchor(PlanCTEAnchorNode { cte_id }),
-        children: vec![produce, body.clone()],
-        output_columns: body.output_columns,
+        children: vec![produce, body],
+        output_columns,
         stats: stats(),
         probe_runtime_filters: Vec::new(),
+    }
+}
+
+#[test]
+fn cte_producer_and_body_errors_restore_original_fragment_and_active_scope() {
+    let id = 21;
+    let col = column(1, "source", DataType::Int64, false);
+    let value = || values(vec![col.clone()], vec![vec![literal_int(3)]]);
+    let invalid = || {
+        let mut plan = value();
+        plan.kind = PhysicalPlanKind::Limit(PlanLimitNode {
+            limit: Some(1),
+            offset: None,
+        });
+        plan
+    };
+    for (producer, body) in [(invalid(), value()), (value(), invalid())] {
+        let anchor = cte_anchor(id, cte_produce(id, vec![col.clone()], producer), body);
+        let mut visitor = ContractLoweringVisitor::new(
+            version(),
+            dop(),
+            None,
+            crate::functions::builtin_sql_function_catalog().snapshot(),
+            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::constant::test_constant_policy(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
+        assert!(visitor.lower_node(&anchor).is_err());
+        assert_eq!(visitor.current_fragment, ROOT_FRAGMENT_ID);
+        assert!(!visitor.cte_producers.contains_key(&id));
     }
 }
 

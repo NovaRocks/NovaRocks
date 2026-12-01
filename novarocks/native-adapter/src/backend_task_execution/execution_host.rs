@@ -70,7 +70,7 @@ use novarocks_execution::runtime::task::{
     CompiledTaskSubmission, ExchangeReceiverRetirement, ExecutionFailure, LocalTaskLaunchError,
     LocalTaskOutcome, LocalTaskTerminalFact, RunningTaskExecution, ScanAssignments,
     TaskCancelDetail, TaskInstanceSpec, TaskRuntimeOptions, compiled_sink_kind,
-    prepare_compiled_task,
+    prepare_compiled_task_controlled,
 };
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
 use novarocks_execution_contract::task_execution::creation::{
@@ -240,6 +240,9 @@ pub trait TaskParticipationFacts: Send + Sync {
     ) -> Result<Arc<dyn ConnectorStorageResolver>, HostRejection>;
 }
 
+#[cfg(all(test, novarocks_dev_controls))]
+type SchedulerTestRetention = (Arc<dyn std::any::Any + Send + Sync>, Option<u64>);
+
 /// The production [`TaskExecutionHost`].
 pub struct NativeTaskExecutionHost {
     queries: NativeQueryContextRuntime,
@@ -260,6 +263,8 @@ pub struct NativeTaskExecutionHost {
     tasks: Mutex<HashMap<TaskIdentity, Arc<TaskRuntime>>>,
     /// The process's exact compiled interpreter. A task cannot select another path.
     compiler: Arc<dyn CompiledPackageCompiler>,
+    #[cfg(all(test, novarocks_dev_controls))]
+    prepared_scheduler_for_test: Option<Mutex<Option<SchedulerTestRetention>>>,
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<crate::test_controls::NativeTestControls>>,
 }
@@ -740,6 +745,8 @@ impl NativeTaskExecutionHost {
             split_queues: Arc::new(SplitQueueRegistry::new()),
             tasks: Mutex::new(HashMap::new()),
             compiler,
+            #[cfg(all(test, novarocks_dev_controls))]
+            prepared_scheduler_for_test: None,
             #[cfg(novarocks_dev_controls)]
             test_controls: None,
         }
@@ -1254,13 +1261,11 @@ impl NativeTaskExecutionHost {
                     &control,
                     &mut project_journal,
                 );
-                novarocks_execution::runtime::task::prepare_compiled_task_with_metadata_host(
-                    submission, context, &mut host,
-                )
+                prepare_compiled_task_controlled(submission, context, Some(&mut host), &control)
             }
             // Independently assembled products use their original route before
             // any bounded-native author or preparation metadata admission.
-            None => prepare_compiled_task(submission, context),
+            None => prepare_compiled_task_controlled(submission, context, None, &control),
         };
         // Bind the complete frozen stream roster and the same Task conclusion
         // owner before Installed can authorize native delivery. Decoding failures
@@ -1836,6 +1841,11 @@ impl TaskExecutionHost for NativeTaskExecutionHost {
                     novarocks_memory::WorkPublicationError::Capacity,
                 ))
             })??;
+            #[cfg(all(test, novarocks_dev_controls))]
+            if let Some(slot) = self.prepared_scheduler_for_test.as_ref() {
+                *slot.lock().unwrap() =
+                    Some(prepared.runtime.preparation.retain_scheduler_for_test());
+            }
             account
                 .publish_delivery(novarocks_memory::PreparedPublication::new([group.seal()]))
                 .map_err(failure)?;
@@ -3731,6 +3741,7 @@ pub(crate) mod tests {
             descriptor,
             input,
             foreign_descriptor,
+            false,
             assertion,
         );
     }
@@ -5286,6 +5297,332 @@ pub(crate) mod tests {
         let removed = manager.native_execution_resource_snapshot();
         assert_eq!(removed.active_contexts, 0);
         assert_eq!(removed.active_fragments, 0);
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    #[test]
+    fn wide_task_publications_preserve_original_work_refusal_and_refund_after_drain() {
+        use novarocks_execution::runtime::task::LocalTaskLaunchError;
+        use novarocks_memory::{CapacityError, LimitDimension, WorkPublicationError};
+        use novarocks_memory_failure::WorkPublicationFailure;
+        use novarocks_worker::{
+            InstanceWorkIssuer, ParticipationHostFactory, ParticipationHostInstance,
+            ParticipationInstanceGrant, ParticipationMaterializationControl,
+        };
+
+        struct WorkFixture {
+            queries: NativeQueryContextRuntime,
+            facts: Arc<StubParticipationFacts>,
+        }
+        struct WorkInstance {
+            fixture: Arc<WorkFixture>,
+            participation: ParticipationRef,
+            issuer: InstanceWorkIssuer,
+        }
+        impl ParticipationHostFactory for WorkFixture {
+            fn create_instance(
+                self: Arc<Self>,
+                participation: ParticipationRef,
+                grant: ParticipationInstanceGrant,
+            ) -> Result<Arc<dyn ParticipationHostInstance>, HostRejection> {
+                Ok(grant
+                    .bind_test_instance_with(|issuer| {
+                        Arc::new(WorkInstance {
+                            fixture: self,
+                            participation,
+                            issuer,
+                        })
+                    })
+                    .expect("bind the actual original Worker grant"))
+            }
+        }
+        impl ParticipationHostInstance for WorkInstance {
+            fn participation(&self) -> ParticipationRef {
+                self.participation
+            }
+            fn materialize(
+                &self,
+                request: SharedFactsRequest<'_>,
+                _: &dyn ParticipationMaterializationControl,
+            ) -> Result<(), HostRejection> {
+                let execution = request.participation().query_execution_id();
+                let options = self.fixture.facts.query_options(execution)?;
+                let context = self
+                    .fixture
+                    .queries
+                    .establish_participation_query_resources(
+                        execution,
+                        options.runtime().exec_mem_limit(),
+                        &self.issuer,
+                    )
+                    .map_err(|error| {
+                        HostRejection::from_domain(TaskFailureCategory::ResourceExhausted, error)
+                    })?;
+                self.fixture.facts.install_query_context_for_test(context);
+                Ok(())
+            }
+            fn release(&self) -> ReleasedParticipationEvidence {
+                self.fixture
+                    .facts
+                    .release_query_context_for_test(self.participation.query_execution_id());
+                ReleasedParticipationEvidence::none()
+            }
+            fn advance_shared_domain(
+                &self,
+                _: &ParticipationDomainUpdate,
+            ) -> Result<(), HostRejection> {
+                Ok(())
+            }
+        }
+
+        // A zero-column relational cut keeps the scheduler slot reservation
+        // independent of the earlier funded type materialization.
+        let body = Body::union_preparation(224, 2);
+        let prepare = |query_id, node_limit, session_limit, expected, retain_scheduler: bool| {
+            let facts = Arc::new(StubParticipationFacts::default());
+            facts
+                .memory_authority
+                .install_delivery_metadata_budget()
+                .unwrap();
+            facts.set_participation_dop(2);
+            facts.query_options.lock().unwrap().exec_mem_limit = session_limit;
+            facts.set_wire_options(proto::QueryOptions {
+                pipeline_dop: 2,
+                query_mem_limit: session_limit.unwrap_or_default(),
+                ..Default::default()
+            });
+            let mut host = host(Arc::clone(&facts));
+            host.queries = host
+                .queries
+                .with_query_work_limit(NonZeroU64::new(node_limit));
+            host.prepared_scheduler_for_test = Some(Mutex::new(None));
+            let task = identity(query_id, 1, 1);
+            let descriptor = descriptor_with(
+                task,
+                UniqueId::new(query_id, 1),
+                2,
+                outbound_topology(ExchangeEdgeId::new(1).unwrap(), identity(query_id, 2, 1)),
+            );
+            let host = Arc::new(host);
+            let (observed, report) = std::sync::mpsc::channel();
+            let observation_facts = facts.clone();
+            let observation_host = host.clone();
+            let factory = Arc::new(WorkFixture {
+                queries: host.queries.clone(),
+                facts: facts.clone(),
+            });
+            crate::backend_task_execution::tests::node_fixture::inspect_install(
+                host.clone(),
+                factory,
+                host.execution_runtime.execution_health(),
+                descriptor.clone(),
+                body.input(&descriptor),
+                None,
+                true,
+                move |result| {
+                    let context = observation_facts
+                        .query_context(task.query_execution_id())
+                        .unwrap();
+                    let work = context.memory_binding().account();
+                    let live = work.work_committed_bytes().unwrap();
+                    let terminal = work.work_terminal_failure();
+                    let refusal = result.as_ref().err().map(|error| {
+                        // The original failure occurrence owns Worker preparation
+                        // custody. A clone would keep that role live through drain.
+                        let work =
+                            crate::backend_test_support::find_source::<WorkPublicationFailure>(
+                                error,
+                            )
+                            .map(|source| source.0.clone());
+                        let scheduler =
+                            crate::backend_test_support::find_source::<LocalTaskLaunchError>(error)
+                                .is_some();
+                        (error.category(), work, scheduler, error.to_string())
+                    });
+                    let scheduler_commitment = {
+                        let mut observed = observation_host
+                            .prepared_scheduler_for_test
+                            .as_ref()
+                            .unwrap()
+                            .lock()
+                            .unwrap();
+                        let committed = observed.as_ref().and_then(|(_, committed)| *committed);
+                        if !retain_scheduler {
+                            observed.take();
+                        }
+                        committed
+                    };
+                    let installed = observation_host.task_runtime(task).is_some();
+                    let threshold_probe =
+                        result
+                            .is_ok()
+                            .then(|| -> Result<(u64, u64, u64), WorkPublicationError> {
+                                let mut group = work.prepare_delivery_group()?;
+                                let below_band = group.scope(|| {
+                                    let scratch = vec![0_u8; 4096];
+                                    std::hint::black_box(scratch.as_ptr());
+                                    let retained = vec![0_u8; 511];
+                                    std::hint::black_box(retained.as_ptr());
+                                    retained
+                                })?;
+                                let below = work.publish_delivery(
+                                    novarocks_memory::PreparedPublication::new([group.seal()]),
+                                )?;
+                                let mut group = work.prepare_delivery_group()?;
+                                let at_band = group.scope(|| {
+                                    let retained = vec![0_u8; 512];
+                                    std::hint::black_box(retained.as_ptr());
+                                    retained
+                                })?;
+                                let at = work.publish_delivery(
+                                    novarocks_memory::PreparedPublication::new([group.seal()]),
+                                )?;
+                                drop((below_band, at_band));
+                                Ok((below, at, work.work_committed_bytes().unwrap()))
+                            });
+                    observed
+                        .send((
+                            work.clone(),
+                            live,
+                            terminal,
+                            refusal,
+                            installed,
+                            threshold_probe,
+                            scheduler_commitment,
+                        ))
+                        .unwrap();
+                },
+            );
+            let (work, live, terminal, refusal, installed, threshold_probe, scheduler_commitment) =
+                report.recv().unwrap();
+            assert_eq!(work.work_limit_bytes(), Some(expected));
+            assert_eq!(installed, refusal.is_none());
+            if let Some(probe) = threshold_probe {
+                assert_eq!(
+                    probe.unwrap(),
+                    (
+                        live,
+                        live + 512 + novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES as u64,
+                        live
+                    ),
+                    "511-byte retention and released scratch have no Work charge, while the 512-byte backing refunds on Drop",
+                );
+            }
+            let refusal = refusal.map(|(category, publication, scheduler, detail)| {
+                let Some(WorkPublicationError::Capacity(CapacityError::QueryLimit(refusal))) =
+                    publication
+                else {
+                    panic!(
+                        "expected the original Work limit at {expected}: {publication:?} ({detail})"
+                    );
+                };
+                assert_eq!(Some(CapacityError::QueryLimit(refusal.clone())), terminal);
+                assert_eq!(refusal.dimension, Some(LimitDimension::Work));
+                assert_eq!(refusal.limit, expected);
+                assert!(refusal.committed > refusal.limit);
+                assert!(refusal.required_growth > 0);
+                assert!(live <= refusal.limit);
+                assert_eq!(category, TaskFailureCategory::ResourceExhausted);
+                (refusal, scheduler)
+            });
+            assert_eq!(
+                facts
+                    .query_manager
+                    .native_execution_resource_snapshot()
+                    .active_fragments,
+                0
+            );
+            assert!(host.task_runtime(task).is_none());
+            assert!(host.split_queues.is_empty());
+            assert!(
+                work.is_retired(),
+                "original Worker Participation must retire its own Work"
+            );
+            let peak = work.work_peak_committed_bytes().unwrap();
+            let scheduler_alias = host
+                .prepared_scheduler_for_test
+                .as_ref()
+                .and_then(|slot| slot.lock().unwrap().take());
+            assert_eq!(scheduler_alias.is_some(), retain_scheduler);
+            let retained = work.work_committed_bytes().unwrap();
+            if scheduler_alias.is_some() {
+                assert!(
+                    retained > 512,
+                    "the original scheduler Work backing survives actual Task exit while borrowed"
+                );
+            }
+            drop(scheduler_alias);
+            let remaining = work.work_committed_bytes().unwrap();
+            if let Some((cause, scheduler)) = &refusal {
+                match work.prepare_delivery_group() {
+                    Err(WorkPublicationError::Capacity(CapacityError::QueryLimit(repeated))) => {
+                        assert_eq!(&repeated, cause);
+                    }
+                    _ => panic!("further ordinary Work must observe the original refusal"),
+                }
+                eprintln!(
+                    "Task preparation Work refusal: scheduler={scheduler} limit={expected} proposed={} growth={} committed_after_refusal={live} peak={peak} last_scheduler_alias={retained} committed_after_last_drop={remaining}",
+                    cause.committed, cause.required_growth,
+                );
+            } else {
+                eprintln!(
+                    "Task preparation Work publication: limit={expected} scheduler_commitment={scheduler_commitment:?} committed_after_install={live} peak={peak} committed_after_drain={remaining}",
+                );
+            }
+            (live, peak, refusal, remaining, scheduler_commitment)
+        };
+
+        const HIGH_LIMIT: u64 = 16 << 20;
+        let (complete, _, success, success_retained, scheduler_commitment) = prepare(
+            80_045,
+            HIGH_LIMIT,
+            Some((HIGH_LIMIT * 2) as i64),
+            HIGH_LIMIT,
+            false,
+        );
+        assert!(success.is_none());
+        assert!(complete > 512);
+        let scheduler_commitment = scheduler_commitment.expect("the original scheduler publishes");
+        let (
+            after_outer_refusal,
+            committed_peak,
+            outer,
+            outer_retained,
+            outer_scheduler_commitment,
+        ) = prepare(
+            80_046,
+            HIGH_LIMIT,
+            Some((complete - 1) as i64),
+            complete - 1,
+            true,
+        );
+        let (outer, failed_scheduler) =
+            outer.expect("a narrower session rejects whole-Task publication");
+        assert!(!failed_scheduler);
+        let committed_before_outer = outer.committed - outer.required_growth;
+        assert!(committed_before_outer > 512);
+        assert!(committed_peak >= committed_before_outer);
+        assert!(after_outer_refusal <= committed_before_outer);
+        assert_eq!(outer_scheduler_commitment, Some(scheduler_commitment));
+        let (after_scheduler_refusal, _, inner, inner_retained, inner_scheduler_commitment) =
+            prepare(
+                80_047,
+                scheduler_commitment - 1,
+                None,
+                scheduler_commitment - 1,
+                false,
+            );
+        assert!(inner_scheduler_commitment.is_none());
+        let (inner, failed_scheduler) =
+            inner.expect("the node limit rejects scheduler publication");
+        assert!(failed_scheduler);
+        assert!(inner.required_growth > 512);
+        assert!(after_scheduler_refusal <= inner.committed - inner.required_growth);
+        assert_eq!(
+            [success_retained, outer_retained, inner_retained],
+            [0; 3],
+            "each original Work's last backing refunds after actual Worker retirement",
+        );
     }
 
     #[test]

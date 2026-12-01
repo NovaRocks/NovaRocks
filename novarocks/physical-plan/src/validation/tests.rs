@@ -88,6 +88,7 @@ mod validation_error_tests {
         assert!(
             indexes
                 .map_edge_values(EdgeId::new(1), &mapping, &expected, false, &mut budget)
+                .unwrap()
                 .is_some()
         );
         assert_eq!(initial - budget.remaining, mapping.len() + expected.len());
@@ -96,6 +97,7 @@ mod validation_error_tests {
         assert!(
             indexes
                 .map_edge_values(EdgeId::new(1), &mapping, &expected, false, &mut budget)
+                .unwrap()
                 .is_some()
         );
         assert_eq!(after_first - budget.remaining, expected.len());
@@ -318,6 +320,7 @@ mod validation_error_tests {
                     &output_values,
                     &mut budget,
                 )
+                .unwrap()
                 .as_deref(),
             Some(input_values.as_slice())
         );
@@ -439,6 +442,7 @@ mod validation_error_tests {
                     crate::AggregateSequenceId::new(id),
                     &mut budget,
                 )
+                .unwrap()
                 .expect("each unique non-final sequence resolves to its exact call");
             assert_eq!(call.id, crate::AggregateCallId::new(id));
         }
@@ -451,6 +455,7 @@ mod validation_error_tests {
                     crate::AggregateSequenceId::new(4096),
                     &mut budget,
                 )
+                .unwrap()
                 .is_none(),
             "a repeated sequence must remain ambiguous"
         );

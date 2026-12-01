@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use novarocks_functions::{
     ConstantValidation, FunctionArgument, FunctionBindingRequest, FunctionBindingSelection,
-    FunctionResultType, MAX_CALL_EFFECT_ARGUMENTS,
+    FunctionResultType,
 };
 use novarocks_physical_plan::{
     BoundTableFunction, ConstantPools, ExprId, Fragment, NodeKind, PhysicalNode,
@@ -182,13 +182,6 @@ pub(crate) fn author_physical_table_request_observed<'a>(
             "physical table request requires an actual table-function node",
         ));
     };
-    let bounded = ids.len() <= MAX_CALL_EFFECT_ARGUMENTS
-        && function.argument_types.len() <= MAX_CALL_EFFECT_ARGUMENTS
-        && function.result_types.len() <= MAX_CALL_EFFECT_ARGUMENTS;
-    work.step()?;
-    if !bounded {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let exact_count = ids.len() == function.argument_types.len();
     work.step()?;
     if !exact_count {
@@ -276,14 +269,6 @@ pub(crate) fn author_physical_table_request_from_journal_observed<'source>(
     let canonical = entry.canonical_operational();
     let request = canonical.request();
     let selected = canonical.selected();
-    if ids.len() > MAX_CALL_EFFECT_ARGUMENTS
-        || function.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-        || function.result_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-        || selected.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-        || request.arguments.len() > MAX_CALL_EFFECT_ARGUMENTS
-    {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let belongs = canonical.belongs_to(captured);
     work.step()?;
     if !belongs {
@@ -356,9 +341,6 @@ pub(crate) fn author_physical_table_request_from_journal_observed<'source>(
     };
     work.step()?;
     let results = relation?;
-    if results.len() > MAX_CALL_EFFECT_ARGUMENTS {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let same_results = !results.is_empty() && results.len() == function.result_types.len();
     work.step()?;
     if !same_results {

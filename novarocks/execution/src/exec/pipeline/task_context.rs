@@ -27,10 +27,10 @@
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
-use crate::runtime::task::ExecutionFailure;
+use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::exec::pipeline::schedule::event_scheduler::EventScheduler;
 use crate::runtime::endpoint::RuntimeEndpoint;
@@ -45,7 +45,7 @@ use novarocks_types::QueryId;
     reason = "Legacy progress reporting remains represented while application hosts complete migration."
 )]
 pub struct TaskContext {
-    next_driver_id: AtomicI32,
+    next_driver_id: AtomicU32,
     profiler: Option<Profiler>,
     runtime_state: Arc<RuntimeState>,
     task_key: Option<(i64, i64)>,
@@ -83,7 +83,7 @@ impl TaskContext {
             .unwrap_or(false);
         let runtime_profile_report_interval_ns = runtime_state.runtime_profile_report_interval_ns();
         Self {
-            next_driver_id: AtomicI32::new(0),
+            next_driver_id: AtomicU32::new(0),
             profiler,
             runtime_state,
             task_key,
@@ -105,7 +105,7 @@ impl TaskContext {
         event_sink: Arc<dyn TaskEventSink>,
     ) -> Self {
         Self {
-            next_driver_id: AtomicI32::new(0),
+            next_driver_id: AtomicU32::new(0),
             profiler,
             runtime_state,
             task_key,
@@ -165,8 +165,22 @@ impl TaskContext {
         Arc::clone(&self.event_sink)
     }
 
-    pub(crate) fn next_driver_id(&self) -> i32 {
-        self.next_driver_id.fetch_add(1, Ordering::Relaxed)
+    pub(crate) fn check_driver_id_capacity(&self, count: usize) -> ExecutionResult<()> {
+        let available =
+            (i32::MAX as u32 + 1).saturating_sub(self.next_driver_id.load(Ordering::Relaxed));
+        if count > available as usize {
+            return Err(driver_id_exhausted());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn next_driver_id(&self) -> ExecutionResult<i32> {
+        self.next_driver_id
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                (next <= i32::MAX as u32).then(|| next + 1)
+            })
+            .map(|id| id as i32)
+            .map_err(|_| driver_id_exhausted())
     }
 
     pub(crate) fn event_scheduler(&self) -> Arc<EventScheduler> {
@@ -179,5 +193,38 @@ impl TaskContext {
         // This fanout is only a hint: adjudication may follow this call, or
         // the owner may have set stop while a publication fence delays notice.
         self.event_scheduler.enqueue_all_blocked();
+    }
+}
+
+fn driver_id_exhausted() -> ExecutionFailure {
+    crate::exec::fragment::error::program_binding_failure(
+        crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+        "compiled driver identity is exhausted",
+    )
+}
+
+#[cfg(test)]
+mod checked_identity_tests {
+    use super::*;
+
+    #[test]
+    fn driver_id_checks_the_full_batch_before_assigning_the_last_ids() {
+        let state = Arc::new(RuntimeState::for_local_execution(
+            None, None, None, None, None, None, None,
+        ));
+        let context = TaskContext::new(None, state, None, None, None, None);
+        context
+            .next_driver_id
+            .store(i32::MAX as u32 - 1, Ordering::Relaxed);
+        assert!(context.check_driver_id_capacity(3).is_err());
+        context.check_driver_id_capacity(2).unwrap();
+        assert_eq!(context.next_driver_id().unwrap(), i32::MAX - 1);
+        assert_eq!(context.next_driver_id().unwrap(), i32::MAX);
+        assert!(context.next_driver_id().is_err());
+        assert!(context.check_driver_id_capacity(1).is_err());
+        assert_eq!(
+            context.next_driver_id.load(Ordering::Relaxed),
+            i32::MAX as u32 + 1
+        );
     }
 }

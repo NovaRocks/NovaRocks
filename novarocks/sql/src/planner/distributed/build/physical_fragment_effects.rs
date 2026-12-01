@@ -27,7 +27,7 @@ use novarocks_physical_plan::{
 };
 use novarocks_type_contract::{
     CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
-    MAX_CONTROL_USE_REFERENCES, PureCompileControl, SemanticParameterRef, SemanticParameters,
+    PureCompileControl, SemanticParameterRef, SemanticParameters,
 };
 
 use super::{
@@ -212,9 +212,6 @@ fn compose_fragment_effects_observed(
                 ));
             }
         }
-        if input.relational_scopes.len() > MAX_CONTROL_USE_REFERENCES {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         // Validate exact relational scope coverage against the original call
         // grammar before preparing any expression or relational owner.
         let mut relational_count = 0usize;
@@ -264,7 +261,6 @@ fn compose_fragment_effects_observed(
             }
             relational_count = relational_count
                 .checked_add(1)
-                .filter(|&count| count <= MAX_CONTROL_USE_REFERENCES)
                 .ok_or(CompileControlError::ResourceExhausted)?;
             work.step()?;
             Ok(())

@@ -3475,6 +3475,7 @@ dependencies = [
  "prometheus",
  "prost 0.13.5",
  "rand 0.8.8",
+ "recursive",
  "roaring 0.10.12",
  "serde",
  "sha2 0.10.9",
@@ -3520,6 +3521,7 @@ dependencies = [
  "novarocks-failure-contract",
  "novarocks-function-contract",
  "novarocks-type-contract",
+ "recursive",
 ]
 
 [[package]]

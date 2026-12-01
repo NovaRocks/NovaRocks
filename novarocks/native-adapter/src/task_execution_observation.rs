@@ -378,13 +378,25 @@ impl PreparedTaskValueObservation {
     ) {
         use novarocks_expression_contract::ExprKind;
         use novarocks_failpoint::observation_marker::{
-            TASK_CONSTANT_IPC_RECORD, TASK_VALUES_BACKING, TASK_VALUES_CAST_SOURCE,
-            TASK_VALUES_SOURCE,
+            TASK_CONSTANT_IPC_RECORD, TASK_PLAN_STRUCTURE, TASK_VALUES_BACKING,
+            TASK_VALUES_CAST_SOURCE, TASK_VALUES_SOURCE,
         };
         use novarocks_local_program::ProgramNodeKind;
         use novarocks_physical_plan::{ConstantReference, NodeId, NodeKind};
         let fragment = package.fragment();
         let fragment_id = fragment.id().get();
+        let depth = fragment
+            .nodes()
+            .values()
+            .filter_map(|node| node.expressions.as_ref())
+            .map(|unit| unit.control_flow().physical_use_depth())
+            .max()
+            .unwrap_or_default();
+        self.emit(
+            TASK_PLAN_STRUCTURE,
+            fragment_id,
+            format_args!("max_control_use_depth={depth}"),
+        );
         for &(id, body_bytes) in records {
             if let Some(pool) = package.constants().entries().get(&id) {
                 self.emit(

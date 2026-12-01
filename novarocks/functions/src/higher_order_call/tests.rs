@@ -898,7 +898,7 @@ fn body_context_capture_domain_and_compile_observation_are_exact() {
     )
     .unwrap();
     assert!(body.capture_types()[0].same_semantics(&different_domain));
-    let capture_count = crate::MAX_CALL_EFFECT_ARGUMENTS + 1;
+    let capture_count = 4_097;
     let wide_body = LambdaBodyContract::try_new(
         call.clone(),
         exact,

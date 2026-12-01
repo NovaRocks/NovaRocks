@@ -34,7 +34,6 @@ use crate::{
     AnnotationSubject, Fragment, FragmentCuts, FragmentId, FrozenCallError, FrozenFragmentCalls,
     FrozenFragmentPruning, FrozenPruningError, NodeId, PhysicalPlan, PlanAnnotation, PlanVersionId,
     ProviderReadOccurrenceId, RequiredContracts, ResultPort, ValidationErrors,
-    derive_fragment_cuts,
 };
 
 /// An owned input for the same checked constructor on FE and BE. It contains
@@ -265,7 +264,6 @@ impl FragmentPackage {
                     &input.fragment,
                     &input.constants,
                     true,
-                    profile.plan_limits,
                     *control,
                 )
             }
@@ -274,7 +272,6 @@ impl FragmentPackage {
                     &input.fragment,
                     &input.constants,
                     true,
-                    profile.plan_limits,
                     work,
                 )
             }
@@ -945,8 +942,16 @@ fn extract_fragment_packages_observed(
             error => FragmentPackageExtractionError::Local(FragmentPackageError::Constant(error)),
         },
     )?;
-    let mut cuts =
-        derive_fragment_cuts(plan).ok_or(FragmentPackageExtractionError::BoundaryDerivation)?;
+    let mut cuts = crate::validation::derive_fragment_cuts_observed(plan, control).map_err(
+        |error| match error {
+            crate::validation::CutDerivationError::Invalid => {
+                FragmentPackageExtractionError::BoundaryDerivation
+            }
+            crate::validation::CutDerivationError::Control(cause) => {
+                FragmentPackageExtractionError::Control(cause)
+            }
+        },
+    )?;
     // Display/statistics annotations for the whole plan remain FE-owned. Index
     // local subjects once so unrelated peer statistics cannot grow a package.
     let mut annotations_by_fragment: BTreeMap<FragmentId, Vec<PlanAnnotation>> = BTreeMap::new();

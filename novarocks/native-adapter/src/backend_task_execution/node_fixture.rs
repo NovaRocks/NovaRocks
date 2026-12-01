@@ -917,6 +917,7 @@ struct InspectInstall {
     original: Arc<dyn TaskExecutionHost>,
     assertion: Mutex<Option<InstallAssertion>>,
     completed: AtomicBool,
+    failure_fact: Mutex<Option<novarocks_execution_contract::failure::FailureFact>>,
     foreign_descriptor: Option<TaskDescriptor>,
 }
 impl TaskExecutionHost for InspectInstall {
@@ -943,6 +944,10 @@ impl TaskExecutionHost for InspectInstall {
         let result = self
             .original
             .install_receiver(descriptor, input, preparation);
+        if let Err(error) = &result {
+            use novarocks_execution_contract::failure::FailureProjection;
+            *self.failure_fact.lock().unwrap() = Some(error.failure_fact());
+        }
         let assertion = self
             .assertion
             .lock()
@@ -1001,6 +1006,7 @@ pub fn inspect_install(
     descriptor: TaskDescriptor,
     input: TaskCreationInput,
     foreign_descriptor: Option<TaskDescriptor>,
+    observe_worker_refusal: bool,
     assertion: impl FnOnce(&Result<PreparedTaskInstallation, HostRejection>) + Send + 'static,
 ) {
     let task = descriptor.identity();
@@ -1008,6 +1014,7 @@ pub fn inspect_install(
         original,
         assertion: Mutex::new(Some(Box::new(assertion))),
         completed: AtomicBool::new(false),
+        failure_fact: Mutex::new(None),
         foreign_descriptor,
     });
     let node = NativeNodeFixture::start(
@@ -1046,6 +1053,20 @@ pub fn inspect_install(
             "the original Native install assertion did not return"
         );
         std::thread::yield_now();
+    }
+    if observe_worker_refusal && let Some(original) = *execution.failure_fact.lock().unwrap() {
+        use novarocks_execution_contract::task_execution::status::{
+            TaskFailurePhase, TerminationDetail,
+        };
+        let status = node.wait_status(participation, task, Duration::from_secs(10), |status| {
+            status.is_terminal()
+        });
+        let Some(TerminationDetail::Failed(failure)) = status.termination() else {
+            panic!("the original preparation refusal must reach Worker before drain");
+        };
+        assert!(!status.installed());
+        assert_eq!(failure.phase(), TaskFailurePhase::Preparation);
+        assert_eq!(failure.fact(), original);
     }
     // Actual Node drain then waits on the same preparation/kernel/Root/source
     // inventories. This is not a synthetic rollback or a terminal publication.

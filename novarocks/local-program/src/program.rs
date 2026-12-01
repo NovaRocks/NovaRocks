@@ -41,15 +41,6 @@ use crate::{
     StaticSinkProgram, StaticValues,
 };
 
-/// Limit for the portion of a LocalProgram path that uses recursive pipeline
-/// construction. Linear projection and aggregate steps use a worklist.
-pub const MAX_RECURSIVE_PIPELINE_BUILD_DEPTH: usize = 64;
-pub const MAX_PROGRAM_NODES: usize = 65_536;
-/// A flat DAG must also bound its expanded execution shape; sharing nodes must
-/// not permit exponential pipeline construction.
-pub const MAX_PROGRAM_EXPANDED_OCCURRENCES: usize =
-    novarocks_type_contract::MAX_CONTROL_USE_REFERENCES;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RowAssertion {
     Eq,
@@ -778,9 +769,9 @@ impl ProgramNodeKind {
         }
     }
 
-    fn try_for_each_child<E>(
+    fn try_for_each_input<E>(
         &self,
-        mut visit: impl FnMut(ProgramNodeId) -> Result<(), E>,
+        mut visit: impl FnMut(ProgramNodeId, ProgramInputRole) -> Result<(), E>,
     ) -> Result<(), E> {
         match self {
             Self::Values { .. }
@@ -802,26 +793,38 @@ impl ProgramNodeKind {
             | Self::GroupedTopN { input, .. }
             | Self::Analytic { input, .. }
             | Self::RuntimeFilterConsumer { input, .. }
-            | Self::TableWriter { input, .. } => visit(*input)?,
-            Self::UnionAll { inputs }
-            | Self::SetOp { inputs, .. }
-            | Self::TableFinish { inputs, .. } => {
+            | Self::TableWriter { input, .. } => visit(*input, ProgramInputRole::Executable)?,
+            Self::UnionAll { inputs } | Self::SetOp { inputs, .. } => {
                 for child in inputs {
-                    visit(*child)?;
+                    visit(*child, ProgramInputRole::Executable)?;
+                }
+            }
+            Self::TableFinish {
+                inputs,
+                input_roles,
+                ..
+            } => {
+                for (ordinal, &input) in inputs.iter().enumerate() {
+                    let role = if ordinal == input_roles.writer_results as usize {
+                        ProgramInputRole::Executable
+                    } else {
+                        ProgramInputRole::FinishSummary
+                    };
+                    visit(input, role)?;
                 }
             }
             Self::PositionShard { inputs, .. } => {
                 for input in inputs {
-                    visit(input.input)?;
+                    visit(input.input, ProgramInputRole::Executable)?;
                 }
             }
             Self::ContentApply(spec) => {
-                visit(spec.weighted_input)?;
-                visit(spec.target_input)?;
+                visit(spec.weighted_input, ProgramInputRole::Executable)?;
+                visit(spec.target_input, ProgramInputRole::Executable)?;
             }
             Self::Join { left, right, .. } | Self::NestedLoopJoin { left, right, .. } => {
-                visit(*left)?;
-                visit(*right)?;
+                visit(*left, ProgramInputRole::Executable)?;
+                visit(*right, ProgramInputRole::Executable)?;
             }
         }
         Ok(())
@@ -1148,6 +1151,12 @@ impl ProgramNode {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ProgramInputRole {
+    Executable,
+    FinishSummary,
+}
+
 #[derive(Clone, Debug)]
 pub struct LocalProgramGraph {
     nodes: Arc<[ProgramNode]>,
@@ -1161,12 +1170,11 @@ pub struct LocalProgramGraph {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LocalProgramError {
     Empty,
-    TooManyNodes,
+    Allocation,
     InvalidRoot,
     InvalidChild,
     UnreachableNode,
-    TooDeep,
-    ExpandedLimit,
+    SharedExecutableInput,
     DuplicateNativeNode,
     InvalidExpression,
     InvalidNodeShape,
@@ -1510,18 +1518,21 @@ impl LocalProgramGraph {
         if empty {
             return Err(LocalProgramError::Empty.into());
         }
-        let too_many = nodes.len() > MAX_PROGRAM_NODES;
-        work.step()?;
-        if too_many {
-            return Err(LocalProgramError::TooManyNodes.into());
-        }
         let bad_root = root.index() >= nodes.len();
         work.step()?;
         if bad_root {
             return Err(LocalProgramError::InvalidRoot.into());
         }
-        let mut depths = Vec::with_capacity(nodes.len());
-        let mut expansions = Vec::with_capacity(nodes.len());
+        let mut input_roles = Vec::new();
+        work.flush()?;
+        input_roles
+            .try_reserve_exact(nodes.len())
+            .map_err(|_| LocalProgramError::Allocation)?;
+        work.flush()?;
+        for _ in &nodes {
+            input_roles.push(None);
+            work.step()?;
+        }
         let mut native_ids = BTreeSet::new();
         for (index, node) in nodes.iter().enumerate() {
             // Only per-Task sidecar nodes require unique native IDs; wrappers
@@ -1542,34 +1553,24 @@ impl LocalProgramGraph {
             if duplicate {
                 return Err(LocalProgramError::DuplicateNativeNode.into());
             }
-            let recursive_step = usize::from(node.kind.linear_pipeline_input().is_none());
-            let mut depth = recursive_step;
-            let mut expanded = 1usize;
-            node.kind.try_for_each_child(|child| {
-                let valid = child.index() < index;
+            node.kind.try_for_each_input(|child, role| {
                 work.step()?;
-                if !valid {
+                if child.index() >= index {
                     return Err(LocalProgramError::InvalidChild.into());
                 }
-                depth = depth.max(depths[child.index()] + recursive_step);
-                let next = expanded.checked_add(expansions[child.index()]);
-                work.step()?;
-                expanded = next.ok_or(LocalProgramError::ExpandedLimit)?;
+                if let Some(previous) = input_roles[child.index()].replace(role) {
+                    return Err(if matches!(
+                        (previous, role),
+                        (ProgramInputRole::Executable, ProgramInputRole::Executable)
+                    ) {
+                        LocalProgramError::SharedExecutableInput
+                    } else {
+                        LocalProgramError::InvalidRequirement
+                    }
+                    .into());
+                }
                 Ok::<(), ProgramCompileError>(())
             })?;
-            let too_deep = depth > MAX_RECURSIVE_PIPELINE_BUILD_DEPTH;
-            work.step()?;
-            if too_deep {
-                return Err(LocalProgramError::TooDeep.into());
-            }
-            let too_expanded = expanded > MAX_PROGRAM_EXPANDED_OCCURRENCES;
-            work.step()?;
-            if too_expanded {
-                return Err(LocalProgramError::ExpandedLimit.into());
-            }
-            depths.push(depth);
-            expansions.push(expanded);
-            work.step()?;
             node.kind.try_for_each_expression(|expr, demand| {
                 let valid = expr.is_none_or(|id| {
                     crate::unit_refs::root_type(units, id).is_some()
@@ -1586,23 +1587,11 @@ impl LocalProgramGraph {
             validate_shape(node, work)?;
             validate_relationships(node, &nodes, work)?;
         }
-        let mut reachable = vec![false; nodes.len()];
-        let mut pending = vec![root];
-        while let Some(node) = pending.pop() {
-            let seen = std::mem::replace(&mut reachable[node.index()], true);
+        // Every input precedes its owner, so the root must be the only
+        // unowned node for the complete graph to be reachable.
+        for (index, role) in input_roles.into_iter().enumerate() {
             work.step()?;
-            if seen {
-                continue;
-            }
-            nodes[node.index()].kind.try_for_each_child(|child| {
-                pending.push(child);
-                work.step()
-            })?;
-        }
-        for seen in &reachable {
-            let seen = *seen;
-            work.step()?;
-            if !seen {
+            if role.is_none() != (index == root.index()) {
                 return Err(LocalProgramError::UnreachableNode.into());
             }
         }
@@ -1750,14 +1739,6 @@ impl LocalProgramGraph {
         }
         if sink.is_none() && !summaries.is_empty() {
             return Err(LocalProgramError::InvalidSink.into());
-        }
-        if sink
-            .as_ref()
-            .map_or(0, |sink| sink.branches().len())
-            .checked_add(summaries.len())
-            .is_none_or(|count| count > crate::MAX_STATIC_SINK_BRANCHES)
-        {
-            return Err(LocalProgramError::Sink(crate::StaticSinkError::TooManyBranches).into());
         }
         let mut seen_summaries = novarocks_result_contract::PerKind::<()>::empty();
         for summary in &summaries {
@@ -3083,30 +3064,88 @@ mod tests {
     }
 
     #[test]
-    fn rejects_exponential_dag_expansion_before_instantiation() {
+    fn executable_inputs_have_one_owner_across_public_graph_paths() {
         let (values, layout) = values();
-        let mut nodes = vec![ProgramNode::new(
-            1,
-            ProgramNodeKind::Values { values },
-            layout.clone(),
-        )];
-        for index in 1..=17 {
-            nodes.push(ProgramNode::new(
-                i32::try_from(index + 1).unwrap(),
-                ProgramNodeKind::UnionAll {
-                    inputs: vec![ProgramNodeId::new(index - 1); 2],
+        let units = read_units(&layout);
+        for shared in [true, false] {
+            let mut nodes = Vec::new();
+            let sources = vec![DiagnosticSourceNodeId::new(u32::MAX)];
+            let left = ProgramNodeId::new(nodes.len());
+            nodes.push(ProgramNode::new_local(
+                left,
+                sources.clone(),
+                ProgramNodeKind::Values {
+                    values: values.clone(),
                 },
                 layout.clone(),
             ));
+            let right = if shared {
+                left
+            } else {
+                let right = ProgramNodeId::new(nodes.len());
+                nodes.push(ProgramNode::new_local(
+                    right,
+                    sources.clone(),
+                    ProgramNodeKind::Values {
+                        values: values.clone(),
+                    },
+                    layout.clone(),
+                ));
+                right
+            };
+            let mut inputs = Vec::new();
+            for input in [left, right] {
+                let id = ProgramNodeId::new(nodes.len());
+                nodes.push(ProgramNode::new_local(
+                    id,
+                    sources.clone(),
+                    ProgramNodeKind::Project {
+                        input,
+                        exprs: vec![crate::test_support::root(0, 0)],
+                        expr_slot_ids: vec![SlotId::new(1)],
+                        expr_slot_schemas: None,
+                        output_indices: None,
+                        is_subordinate: true,
+                        validate_final_result_input: false,
+                    },
+                    layout.clone(),
+                ));
+                inputs.push(id);
+            }
+            let root = ProgramNodeId::new(nodes.len());
+            nodes.push(ProgramNode::new_local(
+                root,
+                sources,
+                ProgramNodeKind::UnionAll { inputs },
+                layout.clone(),
+            ));
+            let requirements = BindingRequirements::try_new(vec![]).unwrap();
+            let graph = LocalProgramGraph::try_new(
+                nodes.clone(),
+                root,
+                &units,
+                profile(&layout),
+                requirements.clone(),
+            );
+            let observed = LocalProgramGraph::try_new_for_compile(
+                nodes,
+                root,
+                &units,
+                profile(&layout),
+                requirements,
+                &OriginalControl::default(),
+            );
+            if shared {
+                assert_eq!(graph.unwrap_err(), LocalProgramError::SharedExecutableInput);
+                assert_eq!(
+                    observed.unwrap_err(),
+                    ProgramCompileError::Program(LocalProgramError::SharedExecutableInput)
+                );
+            } else {
+                assert_eq!(graph.unwrap().nodes().len(), 5);
+                assert_eq!(observed.unwrap().nodes().len(), 5);
+            }
         }
-        let program = LocalProgramGraph::try_new(
-            nodes,
-            ProgramNodeId::new(17),
-            &Vec::new(),
-            profile(&layout),
-            BindingRequirements::try_new(vec![]).unwrap(),
-        );
-        assert!(matches!(program, Err(LocalProgramError::ExpandedLimit)));
     }
 
     #[test]
@@ -3185,7 +3224,8 @@ mod tests {
     }
 
     #[test]
-    fn linear_pipeline_steps_do_not_consume_recursive_depth() {
+    fn linear_pipeline_steps_allow_long_chains() {
+        const OLD_PIPELINE_DEPTH: usize = 64;
         let build = |recursive_steps| {
             let (values, layout) = values();
             let mut nodes = vec![ProgramNode::new(
@@ -3205,7 +3245,7 @@ mod tests {
                     layout.clone(),
                 ));
             }
-            for _ in 0..2 * MAX_RECURSIVE_PIPELINE_BUILD_DEPTH {
+            for _ in 0..2 * OLD_PIPELINE_DEPTH {
                 let ordinal = nodes.len();
                 nodes.push(ProgramNode::new(
                     i32::try_from(ordinal + 1).unwrap(),
@@ -3231,11 +3271,9 @@ mod tests {
             )
         };
 
-        assert!(build(MAX_RECURSIVE_PIPELINE_BUILD_DEPTH - 1).is_ok());
-        assert!(matches!(
-            build(MAX_RECURSIVE_PIPELINE_BUILD_DEPTH),
-            Err(LocalProgramError::TooDeep)
-        ));
+        assert!(build(OLD_PIPELINE_DEPTH - 1).is_ok());
+        assert!(build(OLD_PIPELINE_DEPTH).is_ok());
+        assert!(build(65_536).is_ok());
     }
 
     #[test]
@@ -3384,44 +3422,47 @@ mod tests {
     fn exchange_fixture(edges: usize, children: bool) -> GraphFixture {
         let (_, layout) = values();
         let units = read_units(&layout);
-        let mut nodes = vec![ProgramNode::new(
-            7,
-            ProgramNodeKind::ExchangeSource {
-                runtime_filters: vec![].into(),
-                hash_partition_exprs: if children {
-                    vec![]
-                } else {
-                    vec![crate::test_support::root(0, 0); edges]
+        let mut nodes = Vec::new();
+        let mut requirements = Vec::new();
+        for ordinal in 0..if children { edges } else { 1 } {
+            nodes.push(ProgramNode::new(
+                i32::try_from(ordinal).unwrap(),
+                ProgramNodeKind::ExchangeSource {
+                    runtime_filters: vec![].into(),
+                    hash_partition_exprs: if children {
+                        vec![]
+                    } else {
+                        vec![crate::test_support::root(0, 0); edges]
+                    },
                 },
-            },
-            layout.clone(),
-        )];
+                layout.clone(),
+            ));
+            requirements.push(BindingRequirement::ExchangeInput {
+                role: crate::ProgramOutputRole::Relational,
+                delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                node: ProgramNodeId::new(ordinal),
+                layout: layout.clone(),
+            });
+        }
         if children {
             nodes.push(ProgramNode::new(
-                8,
+                i32::try_from(edges).unwrap(),
                 ProgramNodeKind::UnionAll {
-                    inputs: vec![ProgramNodeId::new(0); edges],
+                    inputs: (0..edges).map(ProgramNodeId::new).collect(),
                 },
                 layout.clone(),
             ));
         }
+        requirements.push(BindingRequirement::ResultSink {
+            layout: layout.clone(),
+        });
         let root = ProgramNodeId::new(nodes.len() - 1);
         let graph = LocalProgramGraph::try_new_with_sink(
             nodes,
             root,
             &units,
             profile(&layout),
-            BindingRequirements::try_new(vec![
-                BindingRequirement::ExchangeInput {
-                    role: crate::ProgramOutputRole::Relational,
-                    delivery:
-                        novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
-                    node: ProgramNodeId::new(0),
-                    layout: layout.clone(),
-                },
-                BindingRequirement::ResultSink { layout },
-            ])
-            .unwrap(),
+            BindingRequirements::try_new(requirements).unwrap(),
             Some(StaticSinkProgram::Result),
         )
         .unwrap();
@@ -3461,10 +3502,15 @@ mod tests {
                 source.profile().layout()
             );
             if children {
-                let ProgramNodeKind::UnionAll { inputs } = actual.nodes()[1].kind() else {
+                let ProgramNodeKind::UnionAll { inputs } =
+                    actual.nodes()[actual.root().index()].kind()
+                else {
                     panic!("expected exact union graph");
                 };
-                assert_eq!(inputs, &vec![ProgramNodeId::new(0); 320]);
+                assert_eq!(
+                    inputs.as_slice(),
+                    &(0..320).map(ProgramNodeId::new).collect::<Vec<_>>()
+                );
             } else {
                 let ProgramNodeKind::ExchangeSource {
                     hash_partition_exprs,

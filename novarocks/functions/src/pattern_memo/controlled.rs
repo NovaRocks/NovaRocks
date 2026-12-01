@@ -36,10 +36,10 @@ pub(crate) enum DeterministicPatternFailure<D, C> {
 }
 
 type PatternOutcome<P, D, C> = Result<P, DeterministicPatternFailure<D, C>>;
-type BorrowedOutcome<'a, P, D, C> = Result<&'a P, &'a DeterministicPatternFailure<D, C>>;
+type BorrowedEntry<'a, K, P, D, C> = Result<(&'a K, &'a P), &'a DeterministicPatternFailure<D, C>>;
 
-struct Entry<'p, P, D, C> {
-    source: &'p str,
+struct Entry<K, P, D, C> {
+    source: K,
     hash: u64,
     outcome: PatternOutcome<P, D, C>,
 }
@@ -50,16 +50,16 @@ enum Location {
     Transient,
 }
 
-/// Borrows keys from the live argument values. Each compiled outcome owns
+/// Keeps keys against the original argument backing. Each compiled outcome owns
 /// its original host backing while it is cached; compiling a replacement
 /// cannot refund the incumbent's backing before the candidate is published.
-pub(crate) struct ControlledPatternMemo<'p, P, D, C> {
-    residents: HostVec<Entry<'p, P, D, C>, HostAggregateAllocator>,
-    transient: Option<Entry<'p, P, D, C>>,
+pub(crate) struct ControlledPatternMemo<K, P, D, C> {
+    residents: HostVec<Entry<K, P, D, C>, HostAggregateAllocator>,
+    transient: Option<Entry<K, P, D, C>>,
     last: Option<Location>,
 }
 
-impl<'p, P, D, C> ControlledPatternMemo<'p, P, D, C> {
+impl<K: AsRef<str>, P, D, C> ControlledPatternMemo<K, P, D, C> {
     pub(crate) fn try_new(host: Arc<dyn AggregateStateAllocator>) -> Result<Self, KernelFailure> {
         Ok(Self {
             residents: HostVec::new_in(HostAggregateAllocator::try_new_with_journal(host)?),
@@ -68,27 +68,28 @@ impl<'p, P, D, C> ControlledPatternMemo<'p, P, D, C> {
         })
     }
 
-    pub(crate) fn get_or_compile(
+    pub(crate) fn get_or_compile_entry(
         &mut self,
-        pattern: &'p str,
+        pattern: K,
         work: &mut EvaluationCheckpoints<'_>,
         compile: impl FnOnce(
-            &'p str,
+            &str,
             &mut EvaluationCheckpoints<'_>,
         ) -> Result<PatternOutcome<P, D, C>, KernelFailure>,
-    ) -> Result<BorrowedOutcome<'_, P, D, C>, KernelFailure> {
+    ) -> Result<BorrowedEntry<'_, K, P, D, C>, KernelFailure> {
         work.step()?;
+        let text = pattern.as_ref();
         if let Some(last) = self.last
-            && same_text(self.entry(last).source, pattern, work)?
+            && same_text(self.entry(last).source.as_ref(), text, work)?
         {
-            return Ok(self.entry(last).outcome.as_ref());
+            return Ok(self.outcome(last));
         }
 
-        let hash = hash_pattern(pattern, work)?;
+        let hash = hash_pattern(text, work)?;
         let mut hit = None;
         for (index, entry) in self.residents.iter().enumerate() {
             work.step()?;
-            if entry.hash == hash && same_text(entry.source, pattern, work)? {
+            if entry.hash == hash && same_text(entry.source.as_ref(), text, work)? {
                 hit = Some(index);
                 break;
             }
@@ -97,7 +98,7 @@ impl<'p, P, D, C> ControlledPatternMemo<'p, P, D, C> {
             Some(index) => Location::Resident(index),
             None => {
                 work.flush()?;
-                let outcome = compile(pattern, work)?;
+                let outcome = compile(text, work)?;
                 // The old transient is still retained here. An interruption
                 // drops the candidate and leaves the published memo intact.
                 work.flush()?;
@@ -112,12 +113,39 @@ impl<'p, P, D, C> ControlledPatternMemo<'p, P, D, C> {
             }
         };
         self.last = Some(location);
-        Ok(self.entry(location).outcome.as_ref())
+        Ok(self.outcome(location))
+    }
+
+    #[cfg(test)]
+    fn get_or_compile(
+        &mut self,
+        pattern: K,
+        work: &mut EvaluationCheckpoints<'_>,
+        compile: impl FnOnce(
+            &str,
+            &mut EvaluationCheckpoints<'_>,
+        ) -> Result<PatternOutcome<P, D, C>, KernelFailure>,
+    ) -> Result<Result<&P, &DeterministicPatternFailure<D, C>>, KernelFailure> {
+        Ok(self
+            .get_or_compile_entry(pattern, work, compile)?
+            .map(|(_, program)| program))
+    }
+
+    pub(crate) fn last(&self) -> Option<BorrowedEntry<'_, K, P, D, C>> {
+        self.last.map(|location| self.outcome(location))
+    }
+
+    fn outcome(&self, location: Location) -> BorrowedEntry<'_, K, P, D, C> {
+        let entry = self.entry(location);
+        entry
+            .outcome
+            .as_ref()
+            .map(|program| (&entry.source, program))
     }
 
     fn insert(
         &mut self,
-        entry: Entry<'p, P, D, C>,
+        entry: Entry<K, P, D, C>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Location, KernelFailure> {
         if self.residents.len() == MAX_RETAINED_PATTERNS {
@@ -137,7 +165,7 @@ impl<'p, P, D, C> ControlledPatternMemo<'p, P, D, C> {
         Ok(Location::Resident(index))
     }
 
-    fn entry(&self, at: Location) -> &Entry<'p, P, D, C> {
+    fn entry(&self, at: Location) -> &Entry<K, P, D, C> {
         match at {
             Location::Resident(index) => &self.residents[index],
             Location::Transient => self

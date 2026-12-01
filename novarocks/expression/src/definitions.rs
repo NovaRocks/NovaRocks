@@ -22,8 +22,8 @@ use novarocks_type_contract::{
 };
 use std::{fmt, sync::Arc};
 
-/// Matches the native-v1 expanded-expression budget. This bounds the arena
-/// independently of the encoded descriptor's byte budget.
+/// Previous static arena ceiling, retained by consumers that still name this
+/// boundary in their compatibility fixtures.
 pub const MAX_STATIC_EXPRESSIONS: usize = novarocks_type_contract::MAX_CONTROL_DEFINITIONS;
 pub const MAX_STATIC_EXPRESSION_DEPTH: usize = novarocks_type_contract::MAX_CONTROL_DEPTH;
 
@@ -215,40 +215,48 @@ impl ImmutableExpressions {
         nodes: Vec<StaticExprNode>,
         control: &dyn PureCompileControl,
     ) -> Result<Self, ExpressionsCompileError> {
-        Self::try_new_for_lowering(nodes, &[], control)
+        Self::try_new_for_lowering(nodes, None, control)
     }
     pub(crate) fn try_new_for_lowering(
         nodes: Vec<StaticExprNode>,
-        source_positions: &[Option<u32>],
+        reentry_source_positions: Option<&[Option<u32>]>,
         control: &dyn PureCompileControl,
     ) -> Result<Self, ExpressionsCompileError> {
-        if !source_positions.is_empty() && source_positions.len() != nodes.len() {
+        if reentry_source_positions
+            .is_some_and(|positions| !positions.is_empty() && positions.len() != nodes.len())
+        {
             return Err(StaticExpressionError::InvalidReference.into());
         }
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
-        let result = Self::try_new_core(nodes, source_positions, |operation| match operation {
-            ExpressionObservation::Step => work.step().map_err(ExpressionsCompileError::Control),
-            ExpressionObservation::OpaqueBoundary => {
-                work.flush().map_err(ExpressionsCompileError::Control)
-            }
-        });
+        let result = Self::try_new_core(
+            nodes,
+            reentry_source_positions,
+            |operation| match operation {
+                ExpressionObservation::Step => {
+                    work.step().map_err(ExpressionsCompileError::Control)
+                }
+                ExpressionObservation::OpaqueBoundary => {
+                    work.flush().map_err(ExpressionsCompileError::Control)
+                }
+            },
+        );
         if matches!(&result, Err(ExpressionsCompileError::Control(_))) {
             return result;
         }
         work.finish()?;
         result
     }
-    fn try_new_core<E: From<StaticExpressionError>>(
+    fn try_new_core(
         nodes: Vec<StaticExprNode>,
-        source_positions: &[Option<u32>],
-        mut observe: impl FnMut(ExpressionObservation) -> Result<(), E>,
-    ) -> Result<Self, E> {
-        let too_many = nodes.len() > MAX_STATIC_EXPRESSIONS;
-        observe(ExpressionObservation::Step)?;
-        if too_many {
-            return Err(StaticExpressionError::TooManyNodes.into());
+        reentry_source_positions: Option<&[Option<u32>]>,
+        mut observe: impl FnMut(ExpressionObservation) -> Result<(), ExpressionsCompileError>,
+    ) -> Result<Self, ExpressionsCompileError> {
+        let mut depths = Vec::new();
+        if reentry_source_positions.is_some() {
+            depths
+                .try_reserve_exact(nodes.len())
+                .map_err(|_| CompileControlError::ResourceExhausted)?;
         }
-        let mut depths = Vec::with_capacity(nodes.len());
         for (index, node) in nodes.iter().enumerate() {
             if let StaticExprKind::NaryAnd { args } | StaticExprKind::NaryOr { args } = &node.kind {
                 let empty = args.is_empty();
@@ -258,30 +266,29 @@ impl ImmutableExpressions {
                 }
             }
             let mut depth = 1usize;
-            node.kind.try_for_each_reference(|child| -> Result<(), E> {
-                let valid = child.index() < index;
-                if valid {
-                    let shared_position = source_positions
-                        .get(index)
-                        .copied()
-                        .flatten()
-                        .is_some_and(|position| {
-                            source_positions.get(child.index()) == Some(&Some(position))
-                        });
-                    depth = depth.max(depths[child.index()] + usize::from(!shared_position));
+            node.kind
+                .try_for_each_reference(|child| -> Result<(), ExpressionsCompileError> {
+                    observe(ExpressionObservation::Step)?;
+                    if child.index() >= index {
+                        return Err(StaticExpressionError::InvalidReference.into());
+                    }
+                    if let Some(source_positions) = reentry_source_positions {
+                        let shared_position =
+                            source_positions.get(index).copied().flatten().is_some_and(
+                                |position| {
+                                    source_positions.get(child.index()) == Some(&Some(position))
+                                },
+                            );
+                        depth = depth.max(depths[child.index()] + usize::from(!shared_position));
+                    }
+                    Ok(())
+                })?;
+            if reentry_source_positions.is_some() {
+                if depth > MAX_STATIC_EXPRESSION_DEPTH {
+                    return Err(StaticExpressionError::TooDeep.into());
                 }
-                observe(ExpressionObservation::Step)?;
-                if !valid {
-                    return Err(StaticExpressionError::InvalidReference.into());
-                }
-                Ok(())
-            })?;
-            let too_deep = depth > MAX_STATIC_EXPRESSION_DEPTH;
-            observe(ExpressionObservation::Step)?;
-            if too_deep {
-                return Err(StaticExpressionError::TooDeep.into());
+                depths.push(depth);
             }
-            depths.push(depth);
             observe(ExpressionObservation::Step)?;
             if let StaticExprKind::Constant(value) = &node.kind {
                 observe(ExpressionObservation::OpaqueBoundary)?;

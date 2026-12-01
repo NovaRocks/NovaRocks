@@ -449,10 +449,9 @@ impl BackendChannelInstall {
             || (publication.publishes_empty_content_demand()
                 && (schema.null_semantics() != novarocks_execution::runtime_filter::RuntimeFilterNullSemantics::NullSafeEqual
                     || self.availability_coverage != self.terminal_coverage
-                    || !matches!(&self.terminal_coverage, BackendCoverage::AllOf(children)
-                        if matches!(children.as_slice(), [BackendCoverage::Witness(witness)]
-                            if self.producers.len() == 1 && self.producers.values().all(|producer|
-                                producer.coverage_witness() == *witness)))))
+                    || !self.terminal_coverage.single_all_of_witness().is_some_and(|witness|
+                        self.producers.len() == 1 && self.producers.values().all(|producer|
+                            producer.coverage_witness() == witness))))
             || !self
                 .outbound_materialization_groups
                 .values()

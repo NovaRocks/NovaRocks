@@ -35,6 +35,8 @@ pub enum RuntimeFilterContractErrorCode {
     ParticipantClosed,
     /// The installed sender Work refused the candidate retained publication.
     WorkPublication,
+    /// The Worker could not allocate progress storage for the checked coverage.
+    CoverageCapacity,
 }
 
 /// One runtime-filter contract refusal, with the detail its producer wrote.
@@ -127,6 +129,12 @@ impl novarocks_execution_contract::failure::FailureProjection for RuntimeFilterC
                 R::RuntimeFilterParticipantMismatch
             }
             RuntimeFilterContractErrorCode::WorkPublication => R::RuntimeFilterInvalidContract,
+            RuntimeFilterContractErrorCode::CoverageCapacity => {
+                return FailureFact::new(
+                    FailureClass::Resource,
+                    R::RuntimeFilterCoverageCapacity.reason(),
+                );
+            }
         };
         FailureFact::new(FailureClass::Invariant, reason.reason())
     }
@@ -136,6 +144,19 @@ impl novarocks_execution_contract::failure::FailureProjection for RuntimeFilterC
 mod projection_tests {
     use super::*;
     use novarocks_execution_contract::failure::{FailureClass, FailureProjection, domain};
+
+    #[test]
+    fn coverage_progress_allocation_is_a_resource_failure() {
+        let refusal = RuntimeFilterContractError::new(
+            RuntimeFilterContractErrorCode::CoverageCapacity,
+            "runtime filter coverage progress allocation exhausted",
+        );
+        let fact = refusal.failure_fact();
+        assert_eq!(fact.class(), FailureClass::Resource);
+        assert_eq!(fact.reason().domain(), domain::WORKER.get());
+        assert_eq!(fact.reason().code(), 15);
+    }
+
     #[test]
     fn real_rf_codes_survive_scan_resolution_and_host_rejection_without_text_classification() {
         use std::error::Error;

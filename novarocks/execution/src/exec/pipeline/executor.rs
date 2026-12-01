@@ -68,6 +68,12 @@ pub(crate) struct PreparedPipelineExecution {
     task_profiler: Option<Profiler>,
 }
 
+pub(crate) enum PreparedPipelineStart {
+    Ordinary,
+    InitialFailure(ExecutionFailure),
+    StoppedCleanup,
+}
+
 impl PreparedPipelineExecution {
     #[cfg(test)]
     pub(crate) fn admit_local_completion_poller(
@@ -114,23 +120,30 @@ impl PreparedPipelineExecution {
         0
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn retain_scheduler_for_test(
+        &self,
+    ) -> (Arc<dyn std::any::Any + Send + Sync>, Option<u64>) {
+        let scheduler = self.task_ctx.event_scheduler();
+        let commitment = scheduler.prepared_work_commitment();
+        (scheduler, commitment)
+    }
+
     /// Submit this execution exactly once by consuming its dormant task collection.
     pub(crate) fn start(self) -> RunningPipelineExecution {
-        self.start_with_initial_failure(None)
+        self.start_with(PreparedPipelineStart::Ordinary)
     }
 
     /// Submit this execution with a terminal failure already latched.
+    #[cfg(test)]
     pub(crate) fn start_failed(
         self,
         error: impl Into<ExecutionFailure>,
     ) -> RunningPipelineExecution {
-        self.start_with_initial_failure(Some(error.into()))
+        self.start_with(PreparedPipelineStart::InitialFailure(error.into()))
     }
 
-    fn start_with_initial_failure(
-        self,
-        initial_failure: Option<ExecutionFailure>,
-    ) -> RunningPipelineExecution {
+    pub(crate) fn start_with(self, start: PreparedPipelineStart) -> RunningPipelineExecution {
         let Self {
             tasks,
             completion,
@@ -138,7 +151,7 @@ impl PreparedPipelineExecution {
             runtime_state,
             task_profiler,
         } = self;
-        let submitted_driver_count = tasks.len();
+        let mut submitted_driver_count = 0;
         let control = runtime_state.error_state();
         tasks.defer_activation();
         // The original batch was installed during preparation. Every start
@@ -157,8 +170,9 @@ impl PreparedPipelineExecution {
                 .bind_wall_time(&mut wall_time)
                 .expect("one wall-time owner per prepared pipeline");
         });
+        let stopped_cleanup = matches!(start, PreparedPipelineStart::StoppedCleanup);
         let mut start_work_exited = true;
-        if let Some(error) = initial_failure {
+        if let PreparedPipelineStart::InitialFailure(error) = start {
             // Keep the actual source before the accepting call. A clone is
             // offered through the same control; no catch invents another cause.
             let proposal = tasks.install_initial_failure(error);
@@ -178,12 +192,19 @@ impl PreparedPipelineExecution {
             if tasks.len() == 0 {
                 completion.activate();
             }
-            let _ = if let Some(runtime) = runtime_state.execution_runtime() {
-                runtime.driver_executor().submit_owned(&tasks)
+            if stopped_cleanup {
+                // Settle the existing completion only after every original
+                // driver exits. This batch never enters the ordinary queue.
+                tasks.activate();
+                tasks.drain_after_stop();
+            } else if let Some(runtime) = runtime_state.execution_runtime() {
+                if runtime.driver_executor().submit_owned(&tasks) {
+                    submitted_driver_count = tasks.len();
+                }
             } else {
                 #[cfg(test)]
-                {
-                    test_driver_executor().submit_owned(&tasks)
+                if test_driver_executor().submit_owned(&tasks) {
+                    submitted_driver_count = tasks.len();
                 }
                 #[cfg(not(test))]
                 {
@@ -191,9 +212,8 @@ impl PreparedPipelineExecution {
                     // reason to drop original drivers or author a Task cause.
                     tasks.record_invariant(&control);
                     tasks.drain(false);
-                    false
                 }
-            };
+            }
         } else {
             // Cancellation runs on the original slots; it does not activate
             // ordinary provider work or turn a failed publication into success.
@@ -401,6 +421,7 @@ pub(crate) fn prepare_compiled_program_pipeline_execution_with_profiler_and_sche
         runtime_state,
         event_sink,
         schema_preparation,
+        None,
     )
     .map_err(|error| error.cause().clone())
 }
@@ -432,6 +453,7 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
     schema_preparation: Option<
         &mut dyn crate::runtime::preparation_metadata::CompiledSchemaPreparationScope,
     >,
+    preparation: Option<&dyn novarocks_type_contract::PureCompileControl>,
 ) -> Result<PreparedPipelineExecution, crate::runtime::task::error::LocalTaskLaunchError> {
     let (mut graph, authors) = (|| -> ExecutionResult<(PipelineGraph, crate::exec::operators::logical_change_summary::SummaryAuthorAssemblyObligation)> {
     for node_id in exchange_bindings.node_ids() {
@@ -504,6 +526,7 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
         execution_runtime.config().local_exchange_buffer_mem_limit_per_driver,
         execution_runtime.config().local_exchange_max_buffered_rows,
         output_batch_rows,
+        preparation,
     )?;
         Ok(graph)
     })().map_err(compiled_pipeline_launch_error)?;
@@ -549,6 +572,7 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
         event_sink,
         true,
         schema_preparation,
+        preparation,
     )
     .map_err(compiled_pipeline_launch_error)
 }
@@ -586,6 +610,7 @@ fn prepare_pipeline_execution_from_graph(
     mut schema_preparation: Option<
         &mut dyn crate::runtime::preparation_metadata::CompiledSchemaPreparationScope,
     >,
+    preparation: Option<&dyn novarocks_type_contract::PureCompileControl>,
 ) -> ExecutionResult<PreparedPipelineExecution> {
     let ctx = Arc::new(if report_neutral {
         TaskContext::new_report_neutral(
@@ -604,38 +629,40 @@ fn prepare_pipeline_execution_from_graph(
             backend_num,
         )
     });
+    let (driver_count, operator_count) = preparation_inventory(&graph, preparation)?;
+    ctx.check_driver_id_capacity(driver_count)?;
     if let Some(account) = runtime_state.query_delivery_account() {
-        let slots = graph
-            .pipelines
-            .iter()
-            .try_fold(0usize, |total, pipeline| {
-                total.checked_add(pipeline.dop.max(1) as usize)
-            })
-            .ok_or_else(|| {
-                crate::exec::fragment::error::program_binding_failure(
-                    crate::exec::fragment::error::FragmentBindingErrorKind::MissingAssignment,
-                    "pipeline driver inventory overflows address space",
-                )
-            })?;
         let scheduler = ctx.event_scheduler();
         let mut delivery = super::driver_step::StepDelivery::prepare(Some(account))?;
         delivery.run(|| {
-            scheduler.reserve_driver_slots(slots).map_err(|source| {
-                ExecutionFailure::from_domain(
-                    novarocks_functions::allocation_failure::AllocationRefusal::new(
-                        "reserve Task scheduler storage",
-                        source,
-                    ),
-                )
-            })
+            scheduler
+                .reserve_driver_slots(driver_count)
+                .map_err(|source| {
+                    ExecutionFailure::from_domain(
+                        novarocks_functions::allocation_failure::AllocationRefusal::new(
+                            "reserve Task scheduler storage",
+                            source,
+                        ),
+                    )
+                })
         })?;
         delivery.publish()?;
+        #[cfg(novarocks_dev_controls)]
+        scheduler.record_prepared_work_commitment(
+            account
+                .work_committed_bytes()
+                .expect("the scheduler was just published against this Work"),
+        );
     }
     let mut sink = Some(sink);
 
-    // Collect all drivers
     let mut all_drivers = Vec::new();
+    all_drivers
+        .try_reserve_exact(driver_count)
+        .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
+    let mut actual_operators = 0usize;
     for pipeline_plan in graph.pipelines {
+        super::builder::observe_preparation(preparation)?;
         let mut factories = pipeline_plan.factories;
         if pipeline_plan.id == graph.root_id {
             if !pipeline_plan.needs_sink {
@@ -650,6 +677,9 @@ fn prepare_pipeline_execution_from_graph(
                     "root pipeline sink already attached",
                 )
             })?;
+            factories
+                .try_reserve(1)
+                .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
             factories.push(root_sink);
         } else if pipeline_plan.needs_sink {
             return Err(crate::exec::fragment::error::program_binding_failure(
@@ -660,11 +690,21 @@ fn prepare_pipeline_execution_from_graph(
 
         let pipeline = Pipeline::new(pipeline_plan.id, factories, pipeline_plan.dop);
         let drivers = match schema_preparation.as_mut() {
-            Some(observer) => {
-                pipeline.instantiate_drivers_with_schema_preparation(&ctx, Some(*observer))?
+            Some(observer) => pipeline.instantiate_drivers_with_schema_preparation(
+                &ctx,
+                Some(&mut **observer),
+                preparation,
+            )?,
+            None => {
+                pipeline.instantiate_drivers_with_schema_preparation(&ctx, None, preparation)?
             }
-            None => pipeline.instantiate_drivers(&ctx)?,
         };
+        for driver in &drivers {
+            actual_operators = actual_operators
+                .checked_add(driver.operator_count())
+                .ok_or(novarocks_functions::KernelFailure::ResourceExhausted)?;
+            super::builder::observe_preparation(preparation)?;
+        }
         all_drivers.extend(drivers);
     }
 
@@ -672,6 +712,12 @@ fn prepare_pipeline_execution_from_graph(
         return Err(crate::exec::fragment::error::program_binding_failure(
             crate::exec::fragment::error::FragmentBindingErrorKind::MissingAssignment,
             "root pipeline sink not attached",
+        ));
+    }
+
+    if all_drivers.len() != driver_count || actual_operators != operator_count {
+        return Err(invalid_preparation_inventory(
+            "compiled drivers differ from their factory inventory",
         ));
     }
 
@@ -699,8 +745,12 @@ fn prepare_pipeline_execution_from_graph(
 
     let completion =
         DriverGroupCompletion::new_prepared(all_drivers.len(), runtime_state.error_state());
-    let mut tasks = Vec::with_capacity(all_drivers.len());
+    let mut tasks = Vec::new();
+    tasks
+        .try_reserve_exact(driver_count)
+        .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
     for driver in all_drivers {
+        super::builder::observe_preparation(preparation)?;
         let task = DriverRunner::new(
             driver,
             Arc::clone(&completion),
@@ -709,13 +759,87 @@ fn prepare_pipeline_execution_from_graph(
         );
         tasks.push(task);
     }
+    super::builder::observe_preparation(preparation)?;
+    let tasks = DriverBatch::try_new(tasks)?;
+    if tasks.len() != driver_count {
+        return Err(invalid_preparation_inventory(
+            "prepared batch differs from the compiled driver inventory",
+        ));
+    }
     Ok(PreparedPipelineExecution {
-        tasks: DriverBatch::new(tasks),
+        tasks,
         completion,
         task_ctx: ctx,
         runtime_state,
         task_profiler: profiler,
     })
+}
+
+fn invalid_preparation_inventory(detail: &'static str) -> ExecutionFailure {
+    crate::exec::fragment::error::program_binding_failure(
+        crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+        detail,
+    )
+}
+
+/// Check the actual prepared graph, including the injected root sink and
+/// each output pipeline, before reserving scheduler slots or issuing IDs.
+fn preparation_inventory(
+    graph: &PipelineGraph,
+    preparation: Option<&dyn novarocks_type_contract::PureCompileControl>,
+) -> ExecutionResult<(usize, usize)> {
+    let mut drivers = 0usize;
+    let mut operators = 0usize;
+    let mut identities = std::collections::HashSet::new();
+    identities
+        .try_reserve(graph.pipelines.len())
+        .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
+    for pipeline in &graph.pipelines {
+        super::builder::observe_preparation(preparation)?;
+        if pipeline.id < 0 || !identities.insert(pipeline.id) {
+            return Err(invalid_preparation_inventory(
+                "compiled pipeline identities are invalid",
+            ));
+        }
+        let width = usize::try_from(pipeline.dop)
+            .ok()
+            .filter(|dop| *dop > 0)
+            .ok_or_else(|| invalid_preparation_inventory("compiled pipeline DOP is invalid"))?;
+        let is_root = pipeline.id == graph.root_id;
+        if is_root != pipeline.needs_sink {
+            return Err(invalid_preparation_inventory(
+                "compiled pipeline sink ownership is invalid",
+            ));
+        }
+        let factory_count = pipeline
+            .factories
+            .len()
+            .checked_add(usize::from(is_root))
+            .ok_or(novarocks_functions::KernelFailure::ResourceExhausted)?;
+        let instance_count = width
+            .checked_mul(factory_count)
+            .ok_or(novarocks_functions::KernelFailure::ResourceExhausted)?;
+        operators = operators
+            .checked_add(instance_count)
+            .ok_or(novarocks_functions::KernelFailure::ResourceExhausted)?;
+        drivers = drivers
+            .checked_add(width)
+            .ok_or(novarocks_functions::KernelFailure::ResourceExhausted)?;
+    }
+    if !identities.contains(&graph.root_id) {
+        return Err(invalid_preparation_inventory(
+            "compiled pipeline graph has no original root",
+        ));
+    }
+    use std::alloc::Layout;
+    operators
+        .checked_mul(std::mem::size_of::<super::instance::OperatorInstance>())
+        .ok_or(novarocks_functions::KernelFailure::ResourceExhausted)?;
+    Layout::array::<super::driver::PipelineDriver>(drivers)
+        .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
+    Layout::array::<DriverRunner>(drivers)
+        .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
+    Ok((drivers, operators))
 }
 
 /// Run a provider-free compiled component through the real preparation and
@@ -859,6 +983,7 @@ fn run_compiled_component_with_writers(
         novarocks_spi::connector::ENGINE_OUTPUT_POLICY.max_rows,
         state,
         Arc::new(crate::runtime::task::io::NoopTaskEventSink),
+        None,
         None,
     )
     .map_err(|error| error.cause().clone())?;
@@ -1341,34 +1466,118 @@ mod tests {
             panic!("preparation failure must prevent data work")
         }
     }
+    #[derive(Default)]
+    struct PreparationPrefix {
+        prepared: AtomicUsize,
+        dropped: AtomicUsize,
+        activated: AtomicUsize,
+    }
+
+    struct PreparationPrefixFactory(Arc<PreparationPrefix>);
+
+    impl OperatorFactory for PreparationPrefixFactory {
+        fn name(&self) -> &str {
+            "PreparationPrefix"
+        }
+        fn is_source(&self) -> bool {
+            true
+        }
+        fn create(&self, _: i32, _: i32) -> Box<dyn Operator> {
+            Box::new(crate::exec::pipeline::shape::Source::new(
+                PreparationPrefixOperator(self.0.clone()),
+            ))
+        }
+    }
+
+    struct PreparationPrefixOperator(Arc<PreparationPrefix>);
+
+    impl OperatorLifecycle for PreparationPrefixOperator {
+        fn name(&self) -> &str {
+            "PreparationPrefix"
+        }
+        fn prepare(&mut self) -> ExecutionResult<()> {
+            self.0.prepared.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        fn activate(&mut self, _: &RuntimeState) -> ExecutionResult<()> {
+            self.0.activated.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    impl crate::exec::pipeline::shape::SourceKernel for PreparationPrefixOperator {
+        fn poll_output(
+            &mut self,
+            _: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
+        ) -> ExecutionResult<crate::exec::pipeline::step::StepResult> {
+            panic!("failed preparation must prevent data work")
+        }
+    }
+
+    impl Drop for PreparationPrefixOperator {
+        fn drop(&mut self) {
+            self.0.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     #[test]
     fn typed_failure_real_pipeline_preparation_and_binding_preserve_original_kernel_cause() {
-        use crate::exec::pipeline::pipeline::Pipeline;
+        use super::{PipelineGraph, preparation_inventory, prepare_pipeline_execution_from_graph};
+        use crate::exec::operators::NoopSinkFactory;
+        use crate::exec::pipeline::builder::PipelinePlan;
+        use crate::runtime::task::io::NoopTaskEventSink;
+
         for in_bind in [false, true] {
             let original: ExecutionFailure =
                 novarocks_functions::KernelFailure::ResourceExhausted.into();
-            let context = Arc::new(TaskContext::new(
+            let prefix = Arc::new(PreparationPrefix::default());
+            let graph = PipelineGraph {
+                root_id: 41,
+                pipelines: vec![
+                    PipelinePlan {
+                        id: 41,
+                        factories: vec![Box::new(PreparationPrefixFactory(prefix.clone()))],
+                        dop: 2,
+                        needs_sink: true,
+                    },
+                    PipelinePlan {
+                        id: 42,
+                        factories: vec![
+                            Box::new(PrepareFailureFactory {
+                                error: original.clone(),
+                                in_bind,
+                            }),
+                            Box::new(NoopSinkFactory::new()),
+                        ],
+                        dop: 2,
+                        needs_sink: false,
+                    },
+                ],
+            };
+            assert_eq!(preparation_inventory(&graph, None).unwrap(), (4, 8));
+            let error = prepare_pipeline_execution_from_graph(
+                graph,
+                Duration::from_millis(10),
+                Box::new(NoopSinkFactory::new()),
                 None,
+                None,
+                2,
                 test_runtime_state(),
                 None,
                 None,
                 None,
+                Arc::new(NoopTaskEventSink),
+                true,
                 None,
-            ));
-            let pipeline = Pipeline::new(
-                41,
-                vec![Box::new(PrepareFailureFactory {
-                    error: original.clone(),
-                    in_bind,
-                })],
-                1,
-            );
-            let error = pipeline
-                .instantiate_drivers(&context)
-                .err()
-                .expect("actual preparation failed");
-            assert_eq!(error, original);
+                None,
+            )
+            .err()
+            .expect("actual preparation failed");
+            assert!(error.same_occurrence(&original));
             assert_eq!(error.site(), None);
+            assert_eq!(prefix.prepared.load(Ordering::Relaxed), 2);
+            assert_eq!(prefix.dropped.load(Ordering::Relaxed), 2);
+            assert_eq!(prefix.activated.load(Ordering::Relaxed), 0);
         }
     }
 
@@ -1713,6 +1922,7 @@ mod tests {
         state.armed.store(true, Ordering::Release);
         let mut slot = Some(dormant);
         let running = PreparedTaskExecution::try_drain_stopped(&mut slot).unwrap();
+        assert_eq!(running.submitted_driver_count(), 0);
         let drop_started = entered.recv_timeout(Duration::from_secs(2)).is_ok();
         let terminal_before_drop_return = running.stopped_fact();
         let real_data_still_held = payload.upgrade().is_some();
@@ -1877,6 +2087,7 @@ mod tests {
                 None,
                 Arc::new(crate::runtime::task::io::NoopTaskEventSink),
                 true,
+                None,
                 None,
             )
             .unwrap();

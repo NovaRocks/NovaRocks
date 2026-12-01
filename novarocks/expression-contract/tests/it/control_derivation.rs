@@ -410,7 +410,182 @@ fn expanded_dag_charges_each_use_and_edge_against_the_original_reference_bound()
     assert_eq!(unit.control_flow().uses().len(), 32767);
     assert_eq!(unit.control_flow().use_reference_count(), 65533);
     let error = no_calls(dag(15), ports(), &Control::good()).unwrap_err();
+    assert!(matches!(
+        error,
+        UnitError::Flow(ExpressionControlFlowError::TooManyItems)
+    ));
     assert_eq!(error.failure_fact().class(), FailureClass::Resource);
+}
+
+#[test]
+fn deep_unary_uses_keep_the_original_definitions_and_return_on_a_small_stack() {
+    let run = |control: &Control| {
+        let mut builder = BoundExprSetBuilder::new(limits());
+        let input = ValueId::new(9);
+        let mut root = builder
+            .add(None, boolean(true), ExprKind::input(input))
+            .unwrap();
+        for _ in 1..2048 {
+            root = builder
+                .add(
+                    None,
+                    boolean(false),
+                    ExprKind::IsNull {
+                        expr: root,
+                        negated: false,
+                    },
+                )
+                .unwrap();
+        }
+        builder
+            .root(root, EvaluationDemand::Value, RootScope::Port(0))
+            .unwrap();
+        no_calls(
+            builder,
+            vec![ExprPort {
+                values: Box::from([(input, boolean(true))]),
+            }],
+            control,
+        )
+    };
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            let control = Control::good();
+            let unit = run(&control).unwrap();
+            let flow = unit.control_flow();
+            assert_eq!(unit.definitions().len(), 2048);
+            assert_eq!(flow.physical_use_depth(), 2048);
+            assert_eq!(flow.uses().len(), 2048);
+            assert_eq!(flow.use_reference_count(), 4095);
+            let mut child = unit.root_use(RootOrdinal::new(0)).unwrap();
+            for definition in (1..2048).rev() {
+                let invocation = &flow.uses()[&child];
+                assert_eq!(invocation.definition, ExprId::new(definition));
+                let [next] = invocation.arguments.as_ref() else {
+                    panic!("expected unary occurrence");
+                };
+                child = *next;
+            }
+            assert_eq!(flow.uses()[&child].definition, ExprId::new(0));
+            assert!(flow.uses()[&child].arguments.is_empty());
+            let retained_flow = flow.clone();
+            drop(unit);
+            assert_eq!(retained_flow.physical_use_depth(), 2048);
+            drop(retained_flow);
+
+            let trace = control.trace();
+            let at = trace.len() / 2;
+            let refused = Control::at(at, CompileControlError::Cancelled);
+            assert!(matches!(
+                run(&refused),
+                Err(UnitError::Control(CompileControlError::Cancelled))
+            ));
+            assert_eq!(refused.trace(), trace[..=at]);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn authenticated_expansions_keep_source_and_physical_occurrences_beyond_old_depths() {
+    let mut builder = BoundExprSetBuilder::new(limits());
+    let bool_type = boolean(false);
+    let input = ValueId::new(9);
+    let leaf = builder
+        .add(None, bool_type.clone(), ExprKind::input(input))
+        .unwrap();
+    let mut root = leaf;
+    let comparison = OperatorFunction::LessThanOrEqual;
+    let branch = BoundFunction::from_exact_signature(
+        comparison.function_id(),
+        FunctionOverloadId::try_new(comparison.comparison_overload_text().unwrap()).unwrap(),
+        FunctionKind::Scalar,
+        TypedFactSlice::from_pure_boxed(Box::from([
+            FunctionArgumentType::Value(bool_type.clone()),
+            FunctionArgumentType::Value(bool_type.clone()),
+        ])),
+        bool_type.clone(),
+    );
+    let groups = 193;
+    for _ in 0..groups {
+        let mut add_branch = |left| {
+            let id = builder
+                .add(
+                    None,
+                    bool_type.clone(),
+                    ExprKind::FunctionCall {
+                        function: branch.clone(),
+                        args: Box::from([left, leaf]),
+                    },
+                )
+                .unwrap();
+            builder.request(id, request(&branch)).unwrap();
+            builder
+                .definition_control(
+                    id,
+                    DefinitionControl {
+                        shape: ControlShape::Eager,
+                        temporal_sources: None,
+                    },
+                )
+                .unwrap();
+            id
+        };
+        let branches = [add_branch(root), add_branch(leaf)];
+        root = builder
+            .add(
+                None,
+                bool_type.clone(),
+                ExprKind::Conjunction {
+                    args: Box::from(branches),
+                },
+            )
+            .unwrap();
+        builder
+            .record_control_expansion(root, root, root, branches)
+            .unwrap();
+    }
+    builder
+        .root(root, EvaluationDemand::TruthOnly, RootScope::Port(0))
+        .unwrap();
+    let control = Control::good();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let sealed = builder
+        .seal(
+            vec![ExprPort {
+                values: Box::from([(input, bool_type)]),
+            }],
+            &mut work,
+        )
+        .unwrap();
+    let unit = with_call_claims(sealed, ArgumentControl::Eager, &mut work).unwrap();
+    work.finish().unwrap();
+
+    let flow = unit.control_flow();
+    let expansions = unit.control_expansions();
+    assert_eq!(expansions.records().len(), groups);
+    assert_eq!(unit.definitions().len(), 1 + 3 * groups);
+    assert_eq!(flow.uses().len(), 1 + 6 * groups);
+    assert_eq!(flow.use_reference_count(), 1 + 12 * groups);
+    assert_eq!(flow.physical_use_depth(), 1 + 2 * groups);
+    let mut source_depth = 1;
+    let mut id = unit.root_use(RootOrdinal::new(0)).unwrap();
+    while let Some(next) = flow.uses()[&id].arguments.first() {
+        let owner = flow.uses()[&id].definition;
+        let child = flow.uses()[next].definition;
+        if !expansions.shares_source_position(owner, child) {
+            source_depth += 1;
+        }
+        id = *next;
+    }
+    assert_eq!(source_depth, 1 + groups);
+    let control = Control::good();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
+    let received = BoundExprSet::try_from_parts_in(unit.into_parts(), limits(), &mut work).unwrap();
+    work.finish().unwrap();
+    assert_eq!(received.control_flow().physical_use_depth(), 387);
 }
 
 fn assert_guard(

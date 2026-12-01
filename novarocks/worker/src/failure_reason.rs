@@ -35,6 +35,7 @@ pub(crate) enum WorkerFailureReason {
     RuntimeFilterInvalidContract = 12,
     RuntimeFilterParticipantMismatch = 13,
     ScanMissingExecutionSource = 14,
+    RuntimeFilterCoverageCapacity = 15,
     ResultProcessReservation = 20,
     ResultStreamReservation = 21,
     ResultWriterFinished = 22,

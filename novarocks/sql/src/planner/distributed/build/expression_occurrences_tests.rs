@@ -32,6 +32,7 @@ use novarocks_physical_plan::{
     ValueOrigin, WindowBound, WindowCallSpec, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
     WindowSpec,
 };
+use novarocks_type_contract::MAX_CONTROL_USE_REFERENCES;
 use novarocks_type_contract::{
     ControlShape, EvaluationDemand, ExpressionControlFlowError, ExpressionInvocation,
     ExpressionUseId, FunctionArgumentEvaluation, GuardKind, RegionGuard,

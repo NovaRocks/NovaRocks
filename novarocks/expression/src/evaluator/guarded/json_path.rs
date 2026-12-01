@@ -113,54 +113,69 @@ const INVALID_INPUT: DataError<'static> = DataError::Clause(
     "malformed SQL/JSON input or path parameter",
 );
 
-impl TreeDriver<'_, '_> {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn evaluate_json_path<R>(
-        &mut self,
+pub(super) struct JsonPathEvaluation {
+    waiting: Option<WaitingFor>,
+    ordinal: usize,
+    results: Vec<ResultCell>,
+    _results_hold: OpaqueReservation,
+    mapped: Option<mapped::MappedValues>,
+    default_cells: Vec<Option<(usize, usize)>>,
+    continuations: Vec<input_source::ArrayContinuation>,
+    _default_hold: OpaqueReservation,
+    errors: Vec<RowDataError>,
+    error_charge: OpaqueRetainedCharge,
+    diagnostic_bytes: usize,
+    charge: OpaqueRetainedCharge,
+    output_host: Arc<dyn AggregateStateAllocator>,
+    output_construction: Option<Arc<JsonPathOutputHost>>,
+    original: Arc<dyn AggregateStateAllocator>,
+}
+
+enum WaitingFor {
+    Input(RowInputs),
+    Default(usize),
+}
+
+struct RowInputs {
+    originals: Vec<InputCell>,
+    _input_hold: OpaqueReservation,
+    soft_failure: bool,
+}
+
+impl JsonPathEvaluation {
+    pub(super) fn begin<R>(
         prepared: &PreparedJsonPath<ConstantReference>,
-        arguments: &[ExpressionUseId],
-        frame: &Frame,
-        rows: &[usize],
-        lambda: Option<&LambdaFrame<'_>>,
-        lexical: &LexicalFrames<'_>,
-        instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
+        row_count: usize,
+        original: &Arc<dyn AggregateStateAllocator>,
         work: &mut Work<'_, '_, R>,
-    ) -> Result<OwnedValue, ExprEvaluationFailure<R>> {
+    ) -> Result<Self, ExprEvaluationFailure<R>> {
         let path = prepared.path();
         let target = &path.parts().result_type;
-        if rows.is_empty() {
-            return Ok(complete_undemanded_leaf(target.data_type(), work)?);
-        }
-        let original = self
-            .allocator
-            .ok_or_else(|| invalid("SQL/JSON scalar path requires its original allocation host"))?;
         work.flush()?;
         let host = match work.scalar_host.as_deref() {
             Some(host) => host.json_path_allocator(original)?,
             None => Arc::clone(original),
         };
-        let host = &host;
-        let charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
-        let output_construction = (!Arc::ptr_eq(host, original))
-            .then(|| JsonPathOutputHost::try_new(original, host))
+        let charge = OpaqueRetainedCharge::try_new(Arc::clone(&host))?;
+        let output_construction = (!Arc::ptr_eq(&host, original))
+            .then(|| JsonPathOutputHost::try_new(original, &host))
             .transpose()?;
         let output_host: Arc<dyn AggregateStateAllocator> = match &output_construction {
             Some(owner) => owner.clone(),
             None => Arc::clone(original),
         };
-        let row_count = rows.len();
         let mut work = RowWork {
             core: work,
             charge: &charge,
             host: &output_host,
         };
-        let _results_hold = work.reserve(mapped::bytes::<ResultCell>(row_count)?)?;
-        let mut results = mapped::buffer(row_count)?;
+        let results_hold = work.reserve(mapped::bytes::<ResultCell>(row_count)?)?;
+        let results = mapped::buffer(row_count)?;
         let has_defaults = path.control().has_empty_default() || path.control().has_error_default();
         let source_cap = row_count
             .checked_add(1)
             .ok_or(KernelFailure::ResourceExhausted)?;
-        let mut mapped = has_defaults
+        let mapped = has_defaults
             .then(|| {
                 mapped::MappedValues::new(
                     target.data_type(),
@@ -171,113 +186,204 @@ impl TreeDriver<'_, '_> {
             })
             .transpose()?;
         let default_rows = if has_defaults { row_count } else { 0 };
-        let _default_hold = work.reserve(
+        let default_hold = work.reserve(
             mapped::bytes::<Option<(usize, usize)>>(default_rows)?
                 .checked_add(mapped::bytes::<input_source::ArrayContinuation>(
                     default_rows,
                 )?)
                 .ok_or(KernelFailure::ResourceExhausted)?,
         )?;
-        let mut default_cells = mapped::buffer(default_rows)?;
-        let mut continuations = mapped::buffer(default_rows)?;
-        let mut errors = Vec::new();
-        let mut error_charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
-        let mut diagnostic_bytes = 0usize;
-        for (ordinal, &row) in rows.iter().enumerate() {
-            work.step()?;
-            let mut decision = self.evaluate_json_path_row(
-                prepared, arguments, frame, ordinal, row, lambda, lexical, instances, &mut work,
-            )?;
+        let default_cells = mapped::buffer(default_rows)?;
+        let continuations = mapped::buffer(default_rows)?;
+        let error_charge = OpaqueRetainedCharge::try_new(host)?;
+        Ok(Self {
+            waiting: None,
+            ordinal: 0,
+            results,
+            _results_hold: results_hold,
+            mapped,
+            default_cells,
+            continuations,
+            _default_hold: default_hold,
+            errors: Vec::new(),
+            error_charge,
+            diagnostic_bytes: 0,
+            charge,
+            output_host,
+            output_construction,
+            original: Arc::clone(original),
+        })
+    }
+
+    pub(super) fn advance<R>(
+        mut self,
+        prepared: &PreparedJsonPath<ConstantReference>,
+        arguments: &[ExpressionUseId],
+        rows: &[usize],
+        mut child: Option<OwnedValue>,
+        work: &mut Work<'_, '_, R>,
+    ) -> Result<EvaluationProgress<Self>, ExprEvaluationFailure<R>> {
+        let path = prepared.path();
+        while let Some(&row) = rows.get(self.ordinal) {
+            let ordinal = self.ordinal;
+            let mut row_work = RowWork {
+                core: work,
+                charge: &self.charge,
+                host: &self.output_host,
+            };
             let mut alias = None;
-            let result = loop {
-                match decision {
-                    Decision::Value(output) => break output,
-                    Decision::Error(error) => {
-                        push_error(
-                            &mut errors,
-                            &mut error_charge,
-                            &mut diagnostic_bytes,
-                            error,
-                            &mut work,
-                        )?;
-                        break ResultCell::Null;
+            let mut default_value = None;
+            let decision = match self.waiting.take() {
+                None => {
+                    if child.is_some() {
+                        return Err(internal("unexpected SQL/JSON input result").into());
                     }
-                    Decision::Default { ordinal: arg } => {
-                        let child = *arguments.get(arg).ok_or_else(|| {
-                            internal("SQL/JSON path is missing the selected default")
-                        })?;
-                        let value = self.selected_argument(
-                            child,
-                            frame,
-                            row,
-                            lambda,
-                            Some(lexical),
-                            instances,
-                            work.core,
-                        )?;
-                        match value.selected_cell(0, row)? {
-                            Cell::Null => {}
-                            Cell::Error(error) => {
-                                let error = error.with_selected_ordinal(ordinal);
-                                if path.control().has_empty_default()
-                                    && arg == path.control().inputs() as usize
-                                    && try_catches(&error)
-                                    && let JsonPathPolicy::Value { on_error, .. } =
-                                        path.parts().policy
-                                {
-                                    decision = match on_error {
-                                        JsonPathValueBehavior::Null => {
-                                            Decision::Value(ResultCell::Null)
-                                        }
-                                        JsonPathValueBehavior::Error => Decision::Error(error),
-                                        JsonPathValueBehavior::Default => {
-                                            Decision::Default { ordinal: arg + 1 }
-                                        }
-                                    };
-                                    continue;
-                                }
-                                push_error(
-                                    &mut errors,
-                                    &mut error_charge,
-                                    &mut diagnostic_bytes,
-                                    error,
-                                    &mut work,
-                                )?;
-                            }
-                            Cell::Value(array, offset) => {
-                                let source = mapped
-                                    .as_mut()
-                                    .ok_or_else(|| internal("unexpected JSON_VALUE default"))?
-                                    .push_source(Arc::clone(array))?;
-                                if let Some(owner) = value.continuation() {
-                                    continuations.push(owner);
-                                }
-                                alias = Some((source, offset));
-                            }
-                        }
-                        break ResultCell::Null;
+                    row_work.step()?;
+                    let inputs = RowInputs::new(path.parts().inputs.len(), &mut row_work)?;
+                    if path.parts().inputs.is_empty() {
+                        inputs.evaluate(prepared, ordinal, row, &mut row_work)?
+                    } else {
+                        let argument = input_argument(arguments, 0)?;
+                        return Ok(self.select(WaitingFor::Input(inputs), argument, row));
                     }
                 }
+                Some(WaitingFor::Input(mut inputs)) => {
+                    let value = child.take().ok_or_else(|| {
+                        internal("SQL/JSON path did not receive its selected input")
+                    })?;
+                    if let Some(decision) =
+                        inputs.accept(path, ordinal, row, value, &mut row_work)?
+                    {
+                        decision
+                    } else {
+                        let position = inputs.originals.len();
+                        if position == path.parts().inputs.len() {
+                            inputs.evaluate(prepared, ordinal, row, &mut row_work)?
+                        } else {
+                            let argument = input_argument(arguments, position)?;
+                            return Ok(self.select(WaitingFor::Input(inputs), argument, row));
+                        }
+                    }
+                }
+                Some(WaitingFor::Default(arg)) => {
+                    let value = child.take().ok_or_else(|| {
+                        internal("SQL/JSON path did not receive its selected default")
+                    })?;
+                    let decision = match value.selected_cell(0, row)? {
+                        Cell::Null => Decision::Value(ResultCell::Null),
+                        Cell::Error(error) => {
+                            let error = error.with_selected_ordinal(ordinal);
+                            if path.control().has_empty_default()
+                                && arg == path.control().inputs() as usize
+                                && try_catches(&error)
+                                && let JsonPathPolicy::Value { on_error, .. } = path.parts().policy
+                            {
+                                match on_error {
+                                    JsonPathValueBehavior::Null => {
+                                        Decision::Value(ResultCell::Null)
+                                    }
+                                    JsonPathValueBehavior::Error => Decision::Error(error),
+                                    JsonPathValueBehavior::Default => {
+                                        Decision::Default { ordinal: arg + 1 }
+                                    }
+                                }
+                            } else {
+                                Decision::Error(error)
+                            }
+                        }
+                        Cell::Value(array, offset) => {
+                            let source = self
+                                .mapped
+                                .as_mut()
+                                .ok_or_else(|| internal("unexpected JSON_VALUE default"))?
+                                .push_source(Arc::clone(array))?;
+                            if let Some(owner) = value.continuation() {
+                                self.continuations.push(owner);
+                            }
+                            alias = Some((source, offset));
+                            Decision::Value(ResultCell::Null)
+                        }
+                    };
+                    // The original child remains live while its row error
+                    // joins the parent's journal.
+                    default_value = Some(value);
+                    decision
+                }
             };
-            results.push(result);
-            if has_defaults {
-                default_cells.push(alias);
+            let result = match decision {
+                Decision::Value(output) => output,
+                Decision::Error(error) => {
+                    push_error(
+                        &mut self.errors,
+                        &mut self.error_charge,
+                        &mut self.diagnostic_bytes,
+                        error,
+                        &mut row_work,
+                    )?;
+                    ResultCell::Null
+                }
+                Decision::Default { ordinal: arg } => {
+                    let argument = *arguments
+                        .get(arg)
+                        .ok_or_else(|| internal("SQL/JSON path is missing the selected default"))?;
+                    return Ok(self.select(WaitingFor::Default(arg), argument, row));
+                }
+            };
+            drop(default_value);
+            self.results.push(result);
+            if self.mapped.is_some() {
+                self.default_cells.push(alias);
             }
+            self.ordinal += 1;
         }
+        if child.is_some() || self.waiting.is_some() {
+            return Err(internal("SQL/JSON path resumed outside its selected rows").into());
+        }
+        self.finish(prepared, rows.len(), work)
+            .map(EvaluationProgress::Complete)
+    }
+
+    fn select(
+        mut self,
+        waiting: WaitingFor,
+        argument: ExpressionUseId,
+        row: usize,
+    ) -> EvaluationProgress<Self> {
+        self.waiting = Some(waiting);
+        EvaluationProgress::Select {
+            state: self,
+            argument,
+            row,
+        }
+    }
+
+    fn finish<R>(
+        self,
+        prepared: &PreparedJsonPath<ConstantReference>,
+        row_count: usize,
+        work: &mut Work<'_, '_, R>,
+    ) -> Result<OwnedValue, ExprEvaluationFailure<R>> {
+        let target = &prepared.path().parts().result_type;
+        let mut work = RowWork {
+            core: work,
+            charge: &self.charge,
+            host: &self.output_host,
+        };
         work.core.flush()?;
-        let output = materialize_path_results(target, results, &output_host, work.core.control)?;
+        let output =
+            materialize_path_results(target, self.results, &self.output_host, work.core.control)?;
         work.core.flush()?;
-        let _compact = if errors.len() == errors.capacity() {
+        let _compact = if self.errors.len() == self.errors.capacity() {
             None
         } else {
-            Some(work.reserve(mapped::bytes::<RowDataError>(errors.len())?)?)
+            Some(work.reserve(mapped::bytes::<RowDataError>(self.errors.len())?)?)
         };
-        let errors = errors.into_boxed_slice();
-        let value = if let Some(mut mapped) = mapped
-            && default_cells.iter().any(Option::is_some)
+        let errors = self.errors.into_boxed_slice();
+        let value = if let Some(mut mapped) = self.mapped
+            && self.default_cells.iter().any(Option::is_some)
         {
             let source = mapped.push_source(output)?;
-            for (ordinal, cell) in default_cells.into_iter().enumerate() {
+            for (ordinal, cell) in self.default_cells.into_iter().enumerate() {
                 work.step()?;
                 mapped.push(cell.or(Some((source, ordinal))))?;
             }
@@ -285,41 +391,58 @@ impl TreeDriver<'_, '_> {
             // reservation. Downstream copies use the original output host.
             let output = mapped.materialize(0..row_count, work.core)?;
             OwnedValue::Selected(output, errors).retaining_children(
-                continuations,
-                Some(original),
+                self.continuations,
+                Some(&self.original),
                 work.core.control,
             )?
         } else {
             OwnedValue::Selected(output, errors)
         };
-        if let Some(construction) = output_construction {
+        if let Some(construction) = self.output_construction {
             construction.finish_construction();
         }
         Ok(value)
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate_json_path_row<R>(
-        &mut self,
-        prepared: &PreparedJsonPath<ConstantReference>,
-        arguments: &[ExpressionUseId],
-        frame: &Frame,
-        ordinal: usize,
-        row: usize,
-        lambda: Option<&LambdaFrame<'_>>,
-        lexical: &LexicalFrames<'_>,
-        instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
-        work: &mut RowWork<'_, '_, '_, R>,
-    ) -> Result<Decision, ExprEvaluationFailure<R>> {
-        let path = prepared.path();
-        let parts = path.parts();
-        let count = parts.inputs.len();
-        let _input_hold = work.reserve(
+fn input_argument(
+    arguments: &[ExpressionUseId],
+    position: usize,
+) -> Result<ExpressionUseId, KernelFailure> {
+    arguments
+        .get(position)
+        .copied()
+        .ok_or_else(|| internal("SQL/JSON path is missing its checked input"))
+}
+
+impl RowInputs {
+    fn new<R>(count: usize, work: &mut RowWork<'_, '_, '_, R>) -> Result<Self, KernelFailure> {
+        let input_hold = work.reserve(
             mapped::bytes::<InputCell>(count)?
                 .checked_add(mapped::bytes::<Option<PathItem<'_>>>(count)?)
                 .ok_or(KernelFailure::ResourceExhausted)?,
         )?;
-        let mut originals = mapped::buffer(count)?;
+        Ok(Self {
+            originals: mapped::buffer(count)?,
+            _input_hold: input_hold,
+            soft_failure: false,
+        })
+    }
+
+    fn accept<R>(
+        &mut self,
+        path: &JsonPathCall<ConstantReference>,
+        ordinal: usize,
+        row: usize,
+        value: OwnedValue,
+        work: &mut RowWork<'_, '_, '_, R>,
+    ) -> Result<Option<Decision>, KernelFailure> {
+        let parts = path.parts();
+        let position = self.originals.len();
+        let input = parts
+            .inputs
+            .get(position)
+            .ok_or_else(|| internal("SQL/JSON input exceeds the checked input shape"))?;
         let hard = matches!(
             parts.policy,
             JsonPathPolicy::Exists {
@@ -332,53 +455,48 @@ impl TreeDriver<'_, '_> {
                 ..
             }
         );
-        let mut soft_failure = false;
-        for (position, input) in parts.inputs.iter().enumerate() {
-            let child = *arguments
-                .get(position)
-                .ok_or_else(|| internal("SQL/JSON path is missing its checked input"))?;
-            let value = self.selected_argument(
-                child,
-                frame,
-                row,
-                lambda,
-                Some(lexical),
-                instances,
-                work.core,
-            )?;
-            match value.selected_cell(0, row)? {
-                Cell::Null if position == 0 => return Ok(Decision::Value(ResultCell::Null)),
-                Cell::Null => originals.push(InputCell::Null),
-                Cell::Error(error) => {
-                    return Ok(Decision::Error(error.with_selected_ordinal(ordinal)));
-                }
-                Cell::Value(..) if input.format == JsonPathInputFormat::SqlValue => {
-                    originals.push(InputCell::Original(value));
-                }
-                Cell::Value(array, index) => {
-                    match prepare_path_input(array.as_ref(), index, input, work) {
-                        Ok(PathInput::Borrowed(_)) => originals.push(InputCell::Original(value)),
-                        Ok(PathInput::Parsed(parsed)) => originals.push(InputCell::Parsed(parsed)),
-                        Err(JsonError::InvalidText(_) | JsonError::Depth) if hard => {
-                            return Ok(INVALID_INPUT.result(ordinal, work)?);
-                        }
-                        Err(JsonError::InvalidText(_) | JsonError::Depth) => {
-                            soft_failure = true;
-                            originals.push(InputCell::Null);
-                        }
-                        Err(JsonError::Host(cause)) => return Err(cause.into()),
-                        Err(JsonError::Value(cause)) => {
-                            return Err(KernelFailure::from_domain(cause).into());
-                        }
+        let original = match value.selected_cell(0, row)? {
+            Cell::Null if position == 0 => return Ok(Some(Decision::Value(ResultCell::Null))),
+            Cell::Null => InputCell::Null,
+            Cell::Error(error) => {
+                return Ok(Some(Decision::Error(error.with_selected_ordinal(ordinal))));
+            }
+            Cell::Value(..) if input.format == JsonPathInputFormat::SqlValue => {
+                InputCell::Original(value)
+            }
+            Cell::Value(array, index) => {
+                match prepare_path_input(array.as_ref(), index, input, work) {
+                    Ok(PathInput::Borrowed(_)) => InputCell::Original(value),
+                    Ok(PathInput::Parsed(parsed)) => InputCell::Parsed(parsed),
+                    Err(JsonError::InvalidText(_) | JsonError::Depth) if hard => {
+                        return Ok(Some(INVALID_INPUT.result(ordinal, work)?));
                     }
+                    Err(JsonError::InvalidText(_) | JsonError::Depth) => {
+                        self.soft_failure = true;
+                        InputCell::Null
+                    }
+                    Err(JsonError::Host(cause)) => return Err(cause),
+                    Err(JsonError::Value(cause)) => return Err(KernelFailure::from_domain(cause)),
                 }
             }
+        };
+        self.originals.push(original);
+        Ok(None)
+    }
+
+    fn evaluate<R>(
+        self,
+        prepared: &PreparedJsonPath<ConstantReference>,
+        ordinal: usize,
+        row: usize,
+        work: &mut RowWork<'_, '_, '_, R>,
+    ) -> Result<Decision, KernelFailure> {
+        let path = prepared.path();
+        if self.soft_failure {
+            return on_error(path, ordinal, INVALID_INPUT, work);
         }
-        if soft_failure {
-            return Ok(on_error(path, ordinal, INVALID_INPUT, work)?);
-        }
-        let mut inputs = mapped::buffer(count)?;
-        for (source, input) in originals.iter().zip(parts.inputs.iter()) {
+        let mut inputs = mapped::buffer(self.originals.len())?;
+        for (source, input) in self.originals.iter().zip(path.parts().inputs.iter()) {
             work.step()?;
             let item = match source {
                 InputCell::Null if input.format == JsonPathInputFormat::SqlValue => {
@@ -390,7 +508,7 @@ impl TreeDriver<'_, '_> {
                 )),
                 InputCell::Original(value) => {
                     let Cell::Value(array, offset) = value.selected_cell(0, row)? else {
-                        return Err(internal("SQL/JSON path lost its borrowed input").into());
+                        return Err(internal("SQL/JSON path lost its borrowed input"));
                     };
                     let item = prepare_path_input(array.as_ref(), offset, input, work).map_err(
                         |error| match error {
@@ -402,14 +520,14 @@ impl TreeDriver<'_, '_> {
                         },
                     )?;
                     let PathInput::Borrowed(item) = item else {
-                        return Err(internal("SQL/JSON path lost its borrowed carrier").into());
+                        return Err(internal("SQL/JSON path lost its borrowed carrier"));
                     };
                     Some(item)
                 }
             };
             inputs.push(item);
         }
-        Ok(evaluate(prepared, &inputs, ordinal, work)?)
+        evaluate(prepared, &inputs, ordinal, work)
     }
 }
 

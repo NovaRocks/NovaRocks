@@ -17,6 +17,7 @@
 
 //! Ordered search over the admitted F10 program.
 
+use super::parse::CaptureName;
 use super::program::{Program, State};
 use super::{NO_CAPTURE, Slots, copy_slots, init, reserve};
 use crate::aggregate_host_allocator::HostAggregateAllocator;
@@ -80,7 +81,8 @@ struct SourcePosition {
 }
 
 pub(crate) struct RegexpSearch<'g, 'p> {
-    pub(super) program: &'g Program<'p>,
+    pub(super) program: &'g Program,
+    pattern: &'p str,
     active: ActiveStates,
     next: ActiveStates,
     stack: HostVec<Frame, HostAggregateAllocator>,
@@ -90,7 +92,8 @@ pub(crate) struct RegexpSearch<'g, 'p> {
 
 impl<'g, 'p> RegexpSearch<'g, 'p> {
     pub(super) fn try_new(
-        program: &'g Program<'p>,
+        program: &'g Program,
+        pattern: &'p str,
         host: Arc<dyn AggregateStateAllocator>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Self, KernelFailure> {
@@ -103,6 +106,7 @@ impl<'g, 'p> RegexpSearch<'g, 'p> {
         let allocator = HostAggregateAllocator::try_new_with_journal(host)?;
         Ok(Self {
             program,
+            pattern,
             active: ActiveStates::try_new(states, slot_len, &allocator, work)?,
             next: ActiveStates::try_new(states, slot_len, &allocator, work)?,
             // Each visited split or save can schedule one frame. The active
@@ -134,6 +138,7 @@ impl<'g, 'p> RegexpSearch<'g, 'p> {
         };
         Ok(found.then_some(RegexpMatch {
             names: &self.program.names,
+            pattern: self.pattern,
             slots: &self.matched,
         }))
     }
@@ -235,7 +240,7 @@ impl<'g, 'p> RegexpSearch<'g, 'p> {
 }
 
 fn follow(
-    program: &Program<'_>,
+    program: &Program,
     states: &mut ActiveStates,
     stack: &mut HostVec<Frame, HostAggregateAllocator>,
     slots: &mut Slots,
@@ -291,7 +296,8 @@ fn follow(
 }
 
 pub(super) struct RegexpMatch<'s, 'p> {
-    pub(super) names: &'s [Option<&'p str>],
+    pub(super) names: &'s [Option<CaptureName>],
+    pub(super) pattern: &'p str,
     slots: &'s Slots,
 }
 

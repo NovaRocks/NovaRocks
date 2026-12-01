@@ -286,7 +286,7 @@ fn borrowed_fragment_scalar_sparse_source_and_closed_ordinary_errors_keep_every_
         ],
     );
     every_prefix(
-        |w| validate_fragment_constants_in(&fragment, &pools, true, PlanLimits::FROZEN, w),
+        |w| validate_fragment_constants_in(&fragment, &pools, true, w),
         Ok(()),
     );
     let c = BorrowedControl::new(None);
@@ -333,17 +333,17 @@ fn borrowed_fragment_scalar_sparse_source_and_closed_ordinary_errors_keep_every_
     ] {
         let invalid = constant_fragment(202, &[(address, ty)]);
         every_prefix(
-            |w| validate_fragment_constants_in(&invalid, &pools, true, PlanLimits::FROZEN, w),
+            |w| validate_fragment_constants_in(&invalid, &pools, true, w),
             Err(expected),
         );
     }
     let one = constant_fragment(203, &[(reference(0, 1), backing.value_type().clone())]);
     every_prefix(
-        |w| validate_fragment_constants_in(&one, &pools, true, PlanLimits::FROZEN, w),
+        |w| validate_fragment_constants_in(&one, &pools, true, w),
         Err(ConstantReferenceError::UnusedPools),
     );
     every_prefix(
-        |w| validate_fragment_constants_in(&one, &pools, false, PlanLimits::FROZEN, w),
+        |w| validate_fragment_constants_in(&one, &pools, false, w),
         Ok(()),
     );
 }
@@ -384,7 +384,7 @@ fn borrowed_int32_list_preserves_selected_row_limits_and_original_unpivot_law() 
     let constant = UnpivotConstant::Int32List(reference(0, 1));
     let (fragment, _) = collection_fragment(std::slice::from_ref(&constant), backing.value_type());
     every_prefix(
-        |w| validate_fragment_constants_in(&fragment, &pools, true, PlanLimits::FROZEN, w),
+        |w| validate_fragment_constants_in(&fragment, &pools, true, w),
         Ok(()),
     );
     every_prefix(
@@ -432,7 +432,7 @@ fn borrowed_utf8_map_keeps_actual_nonzero_row_and_rejects_unsorted_source_with_c
     let constant = UnpivotConstant::Utf8Map(reference(u32::MAX, 1));
     let (fragment, _) = collection_fragment(std::slice::from_ref(&constant), backing.value_type());
     every_prefix(
-        |w| validate_fragment_constants_in(&fragment, &pools, true, PlanLimits::FROZEN, w),
+        |w| validate_fragment_constants_in(&fragment, &pools, true, w),
         Ok(()),
     );
     every_prefix(
@@ -515,7 +515,7 @@ fn borrowed_unpivot_scalar_payload_reads_only_actual_selected_constant_on_caller
     let (fragment, _) =
         collection_fragment_with_scalar(&[], backing.value_type(), Some(reference(u32::MAX, 1)));
     every_prefix(
-        |w| validate_fragment_constants_in(&fragment, &pools, true, PlanLimits::FROZEN, w),
+        |w| validate_fragment_constants_in(&fragment, &pools, true, w),
         Ok(()),
     );
     every_prefix(

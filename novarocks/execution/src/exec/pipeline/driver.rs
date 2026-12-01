@@ -553,6 +553,10 @@ impl PipelineDriver {
         );
     }
 
+    pub(crate) fn operator_count(&self) -> usize {
+        self.operators.len()
+    }
+
     pub fn driver_id(&self) -> i32 {
         self.driver_id
     }

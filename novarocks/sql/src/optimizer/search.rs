@@ -2207,14 +2207,14 @@ mod control_tests {
     fn logical_only_scan() -> (Memo, GroupId) {
         let (mut memo, group) = super::tests::single_scan_memo();
         let physical = memo.groups[group].physical_exprs.remove(0);
-        let Operator::PhysicalScan(scan) = physical.op else {
+        let Operator::PhysicalScan(scan) = &physical.op else {
             panic!("scan fixture")
         };
         memo.add_expr_to_group(
             group,
             super::super::memo::MExpr {
                 id: physical.id,
-                op: Operator::LogicalScan(scan),
+                op: Operator::LogicalScan(scan.clone()),
                 children: Vec::new(),
             },
         );

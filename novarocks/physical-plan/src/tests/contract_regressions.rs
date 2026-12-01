@@ -1630,32 +1630,79 @@ fn complete_once_coverage_requires_the_same_boolean_shape_not_only_the_same_leav
 }
 
 #[test]
-fn runtime_filter_coverage_depth_is_bounded_without_recursive_values() {
+fn runtime_filter_coverage_accepts_deep_arena_and_rejects_shared_witness_paths() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
     let (fragment, mut filter, _) = null_safe_join_filter(
         RuntimeFilterNullSemantics::NullSafeEqual,
         &mut fixture_constants,
     );
     let witness = filter.producers[0].witness;
-    let mut nodes = vec![RuntimeFilterCoverageNode::Witness(witness)];
-    for child in 0..PlanLimits::FROZEN.runtime_filter_coverage_depth {
-        nodes.push(RuntimeFilterCoverageNode::AllOf {
-            children: Box::from([u32::try_from(child).unwrap()]),
-        });
-    }
-    let coverage = RuntimeFilterCoverage {
-        root: u32::try_from(nodes.len() - 1).unwrap(),
-        nodes: nodes.into_boxed_slice(),
+    let coverage = |links| {
+        let mut nodes = vec![RuntimeFilterCoverageNode::Witness(witness)];
+        for child in 0..links {
+            nodes.push(RuntimeFilterCoverageNode::AllOf {
+                children: Box::from([child]),
+            });
+        }
+        RuntimeFilterCoverage {
+            root: links,
+            nodes: nodes.into_boxed_slice(),
+        }
     };
-    filter.availability_coverage = coverage.clone();
-    filter.terminal_coverage = coverage;
+    let charged_items = |filter: &RuntimeFilter| {
+        let mut errors = crate::validation::ValidationContext::new();
+        let mut usage = crate::resource::CutResourcePreflight::new();
+        usage.add_filter(filter, "runtime_filters", &mut errors);
+        let counted = usage.validate("runtime_filters", &mut errors);
+        assert!(errors.is_empty());
+        counted.items
+    };
+    filter.availability_coverage = coverage(1);
+    filter.terminal_coverage = coverage(1);
+    let shallow_items = charged_items(&filter);
 
-    assert_local_runtime_filter_rejected_at_both_boundaries(
-        fragment,
-        filter,
-        "runtime filter availability coverage exceeds semantic depth",
-        &mut fixture_constants,
+    // Both definitions and references in each root cross the old shape cap.
+    // Each extra link contributes one node and one child reference per root.
+    let links = 16_385;
+    filter.availability_coverage = coverage(links);
+    filter.terminal_coverage = coverage(links);
+    assert_eq!(
+        charged_items(&filter) - shallow_items,
+        4 * (links as usize - 1)
     );
+    let cuts = local_runtime_filter_cuts(&fragment, &filter);
+    validate_fragment(&fragment, &cuts).unwrap();
+    let mut builder = PlanBuilder::new(version());
+    builder.add_fragment(fragment.clone()).unwrap();
+    builder.add_runtime_filter(filter.clone()).unwrap();
+    crate::tests::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
+
+    for duplicate_leaf in [false, true] {
+        let mut repeated = filter.clone();
+        let second = if duplicate_leaf {
+            RuntimeFilterCoverageNode::Witness(witness)
+        } else {
+            RuntimeFilterCoverageNode::AllOf {
+                children: Box::from([0]),
+            }
+        };
+        repeated.availability_coverage = RuntimeFilterCoverage {
+            root: 2,
+            nodes: Box::new([
+                RuntimeFilterCoverageNode::Witness(witness),
+                second,
+                RuntimeFilterCoverageNode::AllOf {
+                    children: Box::from([0, 1]),
+                },
+            ]),
+        };
+        assert_local_runtime_filter_rejected_at_both_boundaries(
+            fragment.clone(),
+            repeated,
+            "runtime filter availability coverage repeats a producer witness",
+            &mut fixture_constants,
+        );
+    }
 }
 
 #[test]
@@ -2886,8 +2933,10 @@ enum GroupedWriterFixture {
     MultiArgumentBinding,
     GroupingRoleDrift,
     PassthroughOriginDrift,
-    OutputLimitExceeded,
-    NestedLiteralBudgetExceeded,
+    WideBatchBounds,
+    ZeroBatchRows,
+    ZeroBatchBytes,
+    WideNestedLiteral,
 }
 
 fn writer_schema_role(ordinal: usize) -> WriterRelationFieldRole {
@@ -2945,9 +2994,8 @@ fn grouped_collection_pools(
     )));
     // The first row is deliberately unused; selected rows are nonzero ordinals.
     for row in 0..3 {
-        let n = if row == 1 && matches!(fixture, GroupedWriterFixture::NestedLiteralBudgetExceeded)
-        {
-            PlanLimits::FROZEN.unpivot_collection_items + 1
+        let n = if row == 1 && matches!(fixture, GroupedWriterFixture::WideNestedLiteral) {
+            4_097
         } else {
             1
         };
@@ -3367,12 +3415,16 @@ fn grouped_writer_fragment_with_sources(
         value_output,
         literal_outputs: literal_outputs.into_boxed_slice(),
         mappings: mappings.into_boxed_slice(),
-        max_output_rows: if matches!(fixture, GroupedWriterFixture::OutputLimitExceeded) {
-            MAX_UNPIVOT_OUTPUT_ROWS + 1
-        } else {
-            4096
+        max_output_rows: match fixture {
+            GroupedWriterFixture::WideBatchBounds => (1 << 30) + 1,
+            GroupedWriterFixture::ZeroBatchRows => 0,
+            _ => 4096,
         },
-        max_output_bytes: 64 * 1024,
+        max_output_bytes: match fixture {
+            GroupedWriterFixture::WideBatchBounds => (1 << 30) + 1,
+            GroupedWriterFixture::ZeroBatchBytes => 0,
+            _ => 64 * 1024,
+        },
     };
     let mut finish_input_fields = input_fields.clone();
     if matches!(fixture, GroupedWriterFixture::InputSchemaDrift) {
@@ -3442,13 +3494,7 @@ fn grouped_writer_fragment_with_sources(
     for (id, pool) in fixture_constants.for_fragment(&fragment).entries() {
         pools.insert(*id, pool.clone()).unwrap();
     }
-    crate::constants::validate_fragment_constants_observed(
-        &fragment,
-        &pools,
-        true,
-        PlanLimits::FROZEN,
-        &control,
-    )?;
+    crate::constants::validate_fragment_constants_observed(&fragment, &pools, true, &control)?;
     Ok((fragment, pools))
 }
 
@@ -3776,31 +3822,32 @@ fn writer_grouped_unpivot_passthrough_must_be_owned_as_the_target_ordinal() {
 }
 
 #[test]
-fn writer_grouped_unpivot_rejects_output_bounds_above_the_contract_maximum() {
+fn writer_grouped_unpivot_keeps_positive_batch_bounds_without_a_shape_ceiling() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::OutputLimitExceeded,
+    grouped_writer_fragment(
+        GroupedWriterFixture::WideBatchBounds,
         &mut fixture_constants,
     )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("unpivot row/byte bounds are zero or exceed the contract maximum"));
+    .unwrap();
+    for fixture in [
+        GroupedWriterFixture::ZeroBatchRows,
+        GroupedWriterFixture::ZeroBatchBytes,
+    ] {
+        let error = grouped_writer_fragment(fixture, &mut fixture_constants)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unpivot row/byte bounds are zero"));
+    }
 }
 
 #[test]
-fn writer_grouped_unpivot_rejects_nested_literal_collections_above_the_budget() {
+fn writer_grouped_unpivot_accepts_nested_literal_collections_in_the_package_envelope() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::NestedLiteralBudgetExceeded,
+    grouped_writer_fragment(
+        GroupedWriterFixture::WideNestedLiteral,
         &mut fixture_constants,
     )
-    .unwrap_err();
-    assert_eq!(
-        error,
-        PlanConstructionError::Constants(ConstantReferenceError::Control(
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
-        ))
-    );
+    .unwrap();
 }
 
 #[test]
@@ -3850,13 +3897,8 @@ fn writer_grouped_unpivot_source_gate_preserves_each_original_control_and_ordina
             trace: Mutex::default(),
             refusal: None,
         };
-        let result = crate::constants::validate_fragment_constants_observed(
-            source,
-            &pools,
-            true,
-            PlanLimits::FROZEN,
-            &baseline,
-        );
+        let result =
+            crate::constants::validate_fragment_constants_observed(source, &pools, true, &baseline);
         if ordinary {
             assert_eq!(
                 result,
@@ -3883,11 +3925,7 @@ fn writer_grouped_unpivot_source_gate_preserves_each_original_control_and_ordina
                 };
                 assert_eq!(
                     crate::constants::validate_fragment_constants_observed(
-                        source,
-                        &pools,
-                        true,
-                        PlanLimits::FROZEN,
-                        &refusal
+                        source, &pools, true, &refusal
                     ),
                     Err(ConstantReferenceError::Control(cause))
                 );
@@ -4198,7 +4236,7 @@ fn runtime_filter_grouped_parent_reuses_complete_type_state_and_work_proofs() {
     ));
     let used = initial - budget.remaining;
     assert!(used > 0);
-    let mut exact = SemanticTraceWorkBudget { remaining: used };
+    let mut exact = SemanticTraceWorkBudget::with_remaining(used);
     assert!(aggregate_topn_grouped_parent_matches(
         &fragment, aggregate, grouped, &mut exact
     ));
@@ -4207,9 +4245,7 @@ fn runtime_filter_grouped_parent_reuses_complete_type_state_and_work_proofs() {
         !aggregate_topn_grouped_parent_matches(&fragment, aggregate, grouped, &mut exact),
         "same caller budget cannot reset for another producer"
     );
-    let mut short = SemanticTraceWorkBudget {
-        remaining: used - 1,
-    };
+    let mut short = SemanticTraceWorkBudget::with_remaining(used - 1);
     assert!(!aggregate_topn_grouped_parent_matches(
         &fragment, aggregate, grouped, &mut short
     ));
@@ -4251,6 +4287,7 @@ fn runtime_filter_grouped_parent_reuses_complete_type_state_and_work_proofs() {
 
 #[test]
 fn runtime_filter_grouped_parent_observed_control_retains_every_first_refusal() {
+    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
     use novarocks_type_contract::{
         CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
     };
@@ -4301,6 +4338,7 @@ fn runtime_filter_grouped_parent_observed_control_retains_every_first_refusal() 
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,
             CompileControlError::ResourceExhausted,
+            CompileControlError::from_domain(LayoutResourceError::Arithmetic),
         ] {
             let control = Control {
                 trace: Mutex::default(),
@@ -4308,6 +4346,13 @@ fn runtime_filter_grouped_parent_observed_control_retains_every_first_refusal() 
             };
             assert_eq!(evaluate(&control), Err(cause));
             assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
+            assert_eq!(
+                evaluate(&Control {
+                    trace: Mutex::default(),
+                    refusal: None,
+                }),
+                Ok(true)
+            );
         }
     }
 }

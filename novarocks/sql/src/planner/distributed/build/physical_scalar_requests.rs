@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use novarocks_functions::{
     ConstantValidation, FunctionArgument, FunctionBindingRequest, FunctionBindingSelection,
-    FunctionCandidate, FunctionKind, FunctionResultType, MAX_CALL_EFFECT_ARGUMENTS,
+    FunctionCandidate, FunctionKind, FunctionResultType,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionArgumentType, FunctionValueType,
@@ -47,7 +47,6 @@ pub(crate) enum PhysicalScalarRequestError {
     Argument(PhysicalArgumentError),
     InvalidSource(&'static str),
     MissingArgument(ExprId),
-    TooManyArguments,
 }
 impl From<CompileControlError> for PhysicalScalarRequestError {
     fn from(error: CompileControlError) -> Self {
@@ -172,13 +171,6 @@ pub(crate) fn author_physical_scalar_request_from_journal_observed<'source>(
     let selected = canonical.selected();
     let group = candidate_element_type(function).is_some();
     let channels = if group { 2 } else { args.len() };
-    if channels > MAX_CALL_EFFECT_ARGUMENTS
-        || request.arguments.len() > MAX_CALL_EFFECT_ARGUMENTS
-        || selected.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-        || function.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-    {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let resolved = captured.binding().resolved();
     let matching = function.kind == FunctionKind::Scalar
         && resolved.kind == FunctionKind::Scalar
@@ -276,9 +268,6 @@ pub(crate) fn author_physical_scalar_request_observed<'a>(
     }
     let group = candidate_element_type(function);
     let channels = if group.is_some() { 2 } else { args.len() };
-    if channels > MAX_CALL_EFFECT_ARGUMENTS {
-        return Err(PhysicalScalarRequestError::TooManyArguments);
-    }
     if channels != function.argument_types.len() || group.is_some() && args.len() < 2 {
         return Err(PhysicalScalarRequestError::InvalidSource(
             "physical scalar argument count differs from its selected signature",

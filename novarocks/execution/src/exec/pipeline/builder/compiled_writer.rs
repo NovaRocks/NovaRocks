@@ -36,7 +36,7 @@ pub(super) fn build_table_writer(
     id: ProgramNodeId,
     node_id: i32,
     input: ProgramNodeId,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
 ) -> ExecutionResult<PipelineBuildResult> {
@@ -82,7 +82,7 @@ pub(super) fn build_table_writer(
                     keys,
                     Some(applies),
                     partitions,
-                );
+                )?;
             }
             CompiledExchangeRouting::Hash {
                 algorithm: PartitionHashAlgorithm::NativeHierarchicalV1,
@@ -92,13 +92,13 @@ pub(super) fn build_table_writer(
                     receiver.routing_layout.as_ref().unwrap_or(output),
                     &receiver.hash_partition_slots,
                 )?;
-                build = shuffle_compiled_typed_keys(build, ctx, node_id, keys, None, partitions);
+                build = shuffle_compiled_typed_keys(build, ctx, node_id, keys, None, partitions)?;
                 if receiver.routing_layout.is_some() {
-                    build.pipeline.factories.push(Box::new(
+                    ctx.add_factory(&mut build.pipeline, Box::new(
                         crate::exec::operators::write_layout_key::WriteLayoutProjectionFactory::drop_key(
                             output.clone(),
                         ),
-                    ));
+                    ))?;
                 }
             }
             CompiledExchangeRouting::Hash {
@@ -120,12 +120,12 @@ pub(super) fn build_table_writer(
                     node_id,
                     receiver.hash_partition_slots.to_vec(),
                     partitions,
-                );
+                )?;
             }
             CompiledExchangeRouting::Unpartitioned | CompiledExchangeRouting::RoundRobin => {}
         }
     }
-    build.pipeline.factories.push(Box::new(factory));
+    ctx.add_factory(&mut build.pipeline, Box::new(factory))?;
     build.stream = StreamDesc::any(build.pipeline.dop);
     Ok(build)
 }
@@ -135,7 +135,7 @@ pub(super) fn build_table_finish(
     id: ProgramNodeId,
     node_id: i32,
     inputs: &[ProgramNodeId],
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
 ) -> ExecutionResult<PipelineBuildResult> {
@@ -178,8 +178,8 @@ pub(super) fn build_table_finish(
         ));
     };
     let build = build_node(program, *input, ctx, error, ordered)?;
-    let mut build = gather_to_one(build, ctx, node_id);
-    build.pipeline.factories.push(Box::new(factory));
+    let mut build = gather_to_one(build, ctx, node_id)?;
+    ctx.add_factory(&mut build.pipeline, Box::new(factory))?;
     build.stream = StreamDesc::single();
     Ok(build)
 }
@@ -191,7 +191,7 @@ fn build_logical_finish(
     inputs: &[ProgramNodeId],
     roles: novarocks_result_contract::FinishInputs,
     layouts: &novarocks_result_contract::PerKind<Box<novarocks_local_program::StaticLayout>>,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
 ) -> ExecutionResult<PipelineBuildResult> {
@@ -251,18 +251,18 @@ fn build_logical_finish(
         .filter(|dop| *dop > 0)
         .ok_or_else(invalid)?;
     let state = UnionAllSharedState::new(producers, node_id);
-    child
-        .pipeline
-        .factories
-        .push(Box::new(UnionAllSinkFactory::new(state.clone(), node_id)));
+    ctx.add_factory(
+        &mut child.pipeline,
+        Box::new(UnionAllSinkFactory::new(state.clone(), node_id)),
+    )?;
     child.pipeline.needs_sink = false;
     let binding = ctx.compiled_writers.finisher(id).ok_or_else(invalid)?;
     let factory = crate::exec::operators::compiled_writer::compiled_logical_table_finish_factory(
         program, id, node_id, binding, error, state, summaries,
     )?;
-    let pipeline = new_source_pipeline_with_dop(ctx, Box::new(factory), 1);
+    let pipeline = new_source_pipeline_with_dop(ctx, Box::new(factory), 1)?;
     let mut extra_pipelines = child.extra_pipelines;
-    extra_pipelines.push(child.pipeline);
+    ctx.push_pipeline(&mut extra_pipelines, child.pipeline)?;
     Ok(PipelineBuildResult {
         pipeline,
         extra_pipelines,

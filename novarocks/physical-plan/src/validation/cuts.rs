@@ -37,6 +37,10 @@ pub(crate) fn inbound_cut_matches_exchange_source(
                 *source == cut.source.value && *destination == cut.destination))
 }
 
+use novarocks_type_contract::{
+    CompileCheckpoints, CompileControlError, CompilePhase, ControlOwnedResourceFacts,
+    ControlResourceCounter, ControlResourceError, PureCompileControl,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::resource::{
@@ -57,12 +61,55 @@ pub fn fragment_cuts(plan: &PhysicalPlan, fragment_id: FragmentId) -> Option<Fra
 
 /// Derive every independently verifiable fragment cut in one indexed pass.
 pub fn derive_fragment_cuts(plan: &PhysicalPlan) -> Option<BTreeMap<FragmentId, FragmentCuts>> {
+    derive_fragment_cuts_observed(plan, &PlainValidationControl).ok()
+}
+
+pub(crate) enum CutDerivationError {
+    Invalid,
+    Control(CompileControlError),
+}
+
+impl From<CompileControlError> for CutDerivationError {
+    fn from(error: CompileControlError) -> Self {
+        Self::Control(error)
+    }
+}
+
+impl From<ControlResourceError> for CutDerivationError {
+    fn from(error: ControlResourceError) -> Self {
+        match error {
+            ControlResourceError::Control(error) => Self::Control(error),
+            ControlResourceError::SourceModel(_) => Self::Invalid,
+        }
+    }
+}
+
+impl From<crate::RuntimeFilterBindingError> for CutDerivationError {
+    fn from(_: crate::RuntimeFilterBindingError) -> Self {
+        Self::Invalid
+    }
+}
+
+pub(crate) fn derive_fragment_cuts_observed(
+    plan: &PhysicalPlan,
+    control: &dyn PureCompileControl,
+) -> Result<BTreeMap<FragmentId, FragmentCuts>, CutDerivationError> {
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
+    let result = derive_fragment_cuts_in(plan, &mut work);
+    work.finish_result(result, CutDerivationError::Control)
+}
+
+fn derive_fragment_cuts_in(
+    plan: &PhysicalPlan,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<BTreeMap<FragmentId, FragmentCuts>, CutDerivationError> {
     let mut errors = ValidationContext::new();
-    let derivation = FragmentCutDerivation::new(plan, &PlanLimits::FROZEN)?;
+    let derivation = FragmentCutDerivation::new_in(plan, work)?;
     let mut total_items = 0usize;
     let mut total_bytes = 0usize;
     for fragment in plan.fragments().keys().copied() {
-        let usage = preflight_fragment_cut_resources(plan, fragment, &derivation, &mut errors)?;
+        let usage =
+            preflight_fragment_cut_resources_in(plan, fragment, &derivation, &mut errors, work)?;
         total_items = total_items.saturating_add(usage.items);
         total_bytes = total_bytes.saturating_add(usage.bytes);
     }
@@ -70,13 +117,52 @@ pub fn derive_fragment_cuts(plan: &PhysicalPlan) -> Option<BTreeMap<FragmentId, 
         || total_items > MAX_PLAN_DERIVED_CUT_ITEMS
         || total_bytes > MAX_PLAN_DERIVED_CUT_BYTES
     {
-        return None;
+        return Err(CutDerivationError::Invalid);
     }
-    plan.fragments()
-        .keys()
-        .copied()
-        .map(|fragment| Some((fragment, derivation.derive_preflighted(plan, fragment)?)))
-        .collect()
+    let mut cuts = BTreeMap::new();
+    work.flush()?;
+    for fragment in plan.fragments().keys().copied() {
+        work.step()?;
+        cuts.insert(
+            fragment,
+            derivation.derive_preflighted_in(plan, fragment, work)?,
+        );
+        // Completed fragments remain private until every cut and its control
+        // tail succeed. No call may publish a surviving prefix.
+        work.flush()?;
+    }
+    Ok(cuts)
+}
+
+fn reserve_cut_items<T>(vec: &mut Vec<T>, additional: usize) -> Result<(), CutDerivationError> {
+    vec.try_reserve(additional)
+        .map_err(|_| CompileControlError::ResourceExhausted.into())
+}
+
+fn collect_cut_items<I, T>(
+    items: I,
+    work: &mut CompileCheckpoints<'_>,
+    mut project: impl FnMut(I::Item, &mut CompileCheckpoints<'_>) -> Result<T, CutDerivationError>,
+) -> Result<Box<[T]>, CutDerivationError>
+where
+    I: ExactSizeIterator,
+{
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(items.len())
+        .map_err(|_| CompileControlError::ResourceExhausted)?;
+    for item in items {
+        work.step()?;
+        result.push(project(item, work)?);
+    }
+    Ok(result.into_boxed_slice())
+}
+
+fn copy_cut_items<T: Copy>(
+    items: &[T],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Box<[T]>, CutDerivationError> {
+    collect_cut_items(items.iter(), work, |value, _| Ok(*value))
 }
 
 pub(crate) struct FragmentCutDerivation {
@@ -89,24 +175,35 @@ pub(crate) struct FragmentCutDerivation {
 
 impl FragmentCutDerivation {
     pub(crate) fn new(plan: &PhysicalPlan, _limits: &PlanLimits) -> Option<Self> {
+        let mut work =
+            CompileCheckpoints::try_new(&PlainValidationControl, CompilePhase::Validate).ok()?;
+        let result = Self::new_in(plan, &mut work);
+        work.finish_result(result, CutDerivationError::Control).ok()
+    }
+
+    fn new_in(
+        plan: &PhysicalPlan,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, CutDerivationError> {
         let mut inbound = BTreeMap::<FragmentId, Vec<EdgeId>>::new();
         let mut outbound = BTreeMap::<FragmentId, Vec<EdgeId>>::new();
         for edge in plan.edges().values() {
-            inbound
-                .entry(edge.destination.fragment)
-                .or_default()
-                .push(edge.id);
-            outbound
-                .entry(edge.source.fragment)
-                .or_default()
-                .push(edge.id);
+            work.step()?;
+            let imports = inbound.entry(edge.destination.fragment).or_default();
+            reserve_cut_items(imports, 1)?;
+            imports.push(edge.id);
+            let exports = outbound.entry(edge.source.fragment).or_default();
+            reserve_cut_items(exports, 1)?;
+            exports.push(edge.id);
         }
         let mut change_stream_writers = BTreeMap::new();
         for fragment in plan.fragments().values() {
+            work.step()?;
             let FragmentSink::Router { routes, .. } = fragment.sink() else {
                 continue;
             };
             for route in routes {
+                work.step()?;
                 let Some(edge) = plan.edges().get(&route.edge) else {
                     continue;
                 };
@@ -115,21 +212,27 @@ impl FragmentCutDerivation {
                 {
                     continue;
                 }
-                if let Some(proof) = change_stream_writer_cut(route, edge) {
+                // Observe the existing writer author's complete borrowed
+                // mapping and its publication, including late mismatches.
+                if let Some(proof) = change_stream_writer_cut_in(route, edge, work)? {
                     change_stream_writers.insert(edge.id, proof);
                 }
             }
         }
-        // The numbering is plan-global, so it is minted once here and every
-        // fragment's cuts take their own slice of it.
+        // The original owner visits all attachments and endpoints, including
+        // endpoints that do not belong to the current fragment.
         let mut runtime_filter_bindings = BTreeMap::<FragmentId, Vec<_>>::new();
-        for binding in crate::runtime_filter_bindings(plan).ok()? {
-            runtime_filter_bindings
-                .entry(binding.fragment)
-                .or_default()
-                .push(binding.cut());
-        }
-        Some(Self {
+        crate::visit_runtime_filter_bindings_observed(
+            plan,
+            &mut |binding| {
+                let bindings = runtime_filter_bindings.entry(binding.fragment).or_default();
+                reserve_cut_items(bindings, 1)?;
+                bindings.push(binding.cut());
+                Ok::<_, CutDerivationError>(())
+            },
+            &mut || work.step().map_err(CutDerivationError::Control),
+        )?;
+        Ok(Self {
             inbound,
             outbound,
             change_stream_writers,
@@ -155,6 +258,18 @@ impl FragmentCutDerivation {
         plan: &PhysicalPlan,
         fragment_id: FragmentId,
     ) -> Option<FragmentCuts> {
+        let mut work =
+            CompileCheckpoints::try_new(&PlainValidationControl, CompilePhase::Validate).ok()?;
+        let result = self.derive_preflighted_in(plan, fragment_id, &mut work);
+        work.finish_result(result, CutDerivationError::Control).ok()
+    }
+
+    fn derive_preflighted_in(
+        &self,
+        plan: &PhysicalPlan,
+        fragment_id: FragmentId,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<FragmentCuts, CutDerivationError> {
         fragment_cuts_from_edges(
             plan,
             fragment_id,
@@ -167,14 +282,12 @@ impl FragmentCutDerivation {
                 .map(Vec::as_slice)
                 .unwrap_or_default(),
             self,
+            work,
         )
     }
 
-    pub(crate) fn change_stream_writer(
-        &self,
-        edge: EdgeId,
-    ) -> Option<crate::ChangeStreamWriterCut> {
-        self.change_stream_writers.get(&edge).cloned()
+    fn change_stream_writer(&self, edge: EdgeId) -> Option<&crate::ChangeStreamWriterCut> {
+        self.change_stream_writers.get(&edge)
     }
 
     pub(crate) fn runtime_filter_bindings(
@@ -194,7 +307,24 @@ pub(crate) fn preflight_fragment_cut_resources(
     derivation: &FragmentCutDerivation,
     errors: &mut ValidationContext,
 ) -> Option<CutResourceUsage> {
-    let fragment = plan.fragments().get(&fragment_id)?;
+    let mut work =
+        CompileCheckpoints::try_new(&PlainValidationControl, CompilePhase::Validate).ok()?;
+    let result =
+        preflight_fragment_cut_resources_in(plan, fragment_id, derivation, errors, &mut work);
+    work.finish_result(result, CutDerivationError::Control).ok()
+}
+
+fn preflight_fragment_cut_resources_in(
+    plan: &PhysicalPlan,
+    fragment_id: FragmentId,
+    derivation: &FragmentCutDerivation,
+    errors: &mut ValidationContext,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<CutResourceUsage, CutDerivationError> {
+    let fragment = plan
+        .fragments()
+        .get(&fragment_id)
+        .ok_or(CutDerivationError::Invalid)?;
     let inbound = derivation
         .inbound
         .get(&fragment_id)
@@ -207,147 +337,302 @@ pub(crate) fn preflight_fragment_cut_resources(
         .unwrap_or_default();
     let path = format!("fragments[{}].cuts.preflight", fragment_id.get());
     let mut usage = CutResourcePreflight::new();
-    usage.add_items(inbound.len() + outbound.len());
+    let mut resources = ControlResourceCounter::default();
+    let mut admit = |_: &ControlOwnedResourceFacts| Ok(());
+    usage.add_items(inbound.len());
+    usage.add_items(outbound.len());
     for (edge_id, is_outbound) in inbound
         .iter()
         .map(|edge| (edge, false))
         .chain(outbound.iter().map(|edge| (edge, true)))
     {
-        let edge = plan.edges().get(edge_id)?;
-        let source = plan.fragments().get(&edge.source.fragment)?;
+        work.step()?;
+        let edge = plan
+            .edges()
+            .get(edge_id)
+            .ok_or(CutDerivationError::Invalid)?;
+        let source = plan
+            .fragments()
+            .get(&edge.source.fragment)
+            .ok_or(CutDerivationError::Invalid)?;
         if let crate::OutputRole::Summary(kind) = edge.role {
             usage.add_items(kind.fields().len() * 2);
         }
-        usage.add_items(edge.destination.receive_mapping.len() * if is_outbound { 2 } else { 1 });
+        let mapping = &edge.destination.receive_mapping;
+        usage.add_items(mapping.len());
+        if is_outbound {
+            usage.add_items(mapping.len());
+        }
         usage.add_items(edge.partitioning.routing_only.len());
         usage.add_bytes(std::mem::size_of_val(
             edge.partitioning.routing_only.as_ref(),
         ));
         usage.add_distribution(&edge.partitioning.source);
         usage.add_distribution(&edge.partitioning.destination);
-        for (source_value, _) in &edge.destination.receive_mapping {
-            let ty = &source.values().get(source_value)?.ty;
-            usage.add_value_type(ty, &path, errors);
+        for (source_value, _) in mapping {
+            work.step()?;
+            let ty = &source
+                .values()
+                .get(source_value)
+                .ok_or(CutDerivationError::Invalid)?
+                .ty;
+            usage.add_value_type_in(ty, &path, errors, 0, &mut resources, &mut admit, work)?;
             if is_outbound {
-                usage.add_value_type(ty, &path, errors);
+                usage.add_value_type_in(ty, &path, errors, 0, &mut resources, &mut admit, work)?;
             }
         }
         if let Some(proof) = derivation.change_stream_writer(edge.id) {
             usage.add_items(proof.fields.len());
         }
-        if let Some(proof) = writer_result_cut(plan, edge) {
-            usage.add_items(proof.fields.len());
-            for field in &proof.fields {
+        if let Some(proof) =
+            super::io_cuts::writer_result_cut_ref_observed(plan, edge, || work.step())?
+        {
+            usage.add_items(proof.fields().len());
+            for field in proof.fields() {
+                work.step()?;
                 usage.add_bytes(field.name.len());
-                usage.add_value_type(&field.ty, &path, errors);
+                usage.add_value_type_in(
+                    field.ty,
+                    &path,
+                    errors,
+                    0,
+                    &mut resources,
+                    &mut admit,
+                    work,
+                )?;
             }
         }
     }
     usage.add_items(fragment.runtime_filters().len());
     for filter in fragment.runtime_filters() {
-        usage.add_filter(plan.runtime_filters().get(filter)?, &path, errors);
+        work.step()?;
+        let filter = plan
+            .runtime_filters()
+            .get(filter)
+            .ok_or(CutDerivationError::Invalid)?;
+        usage.add_filter_in(filter, &path, errors, 0, &mut resources, &mut admit, work)?;
     }
     usage.add_items(derivation.runtime_filter_bindings(fragment_id).len());
-    Some(usage.validate(&format!("{path}.resources"), errors))
+    Ok(usage.validate(&format!("{path}.resources"), errors))
 }
 
-pub(crate) fn fragment_cuts_from_edges(
+fn fragment_cuts_from_edges(
     plan: &PhysicalPlan,
     fragment_id: FragmentId,
     inbound_edges: &[EdgeId],
     outbound_edges: &[EdgeId],
     derivation: &FragmentCutDerivation,
-) -> Option<FragmentCuts> {
-    let fragment = plan.fragments().get(&fragment_id)?;
-    let inbound = inbound_edges
-        .iter()
-        .map(|edge| plan.edges().get(edge))
-        .collect::<Option<Vec<_>>>()?
-        .into_iter()
-        .map(|edge| {
-            let source = plan.fragments().get(&edge.source.fragment)?;
-            let imports = edge
-                .destination
-                .receive_mapping
-                .iter()
-                .map(|(source_value, destination)| {
-                    Some(CutImport {
-                        source: CutValue {
-                            value: *source_value,
-                            ty: source.values().get(source_value)?.ty.clone(),
-                        },
-                        destination: *destination,
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?;
-            Some(InboundFragmentCut {
-                edge: edge.id,
-                kind: edge.kind,
-                source_fragment: edge.source.fragment,
-                destination_node: edge.destination.node,
-                imports: imports.into_boxed_slice(),
-                partitioning: edge.partitioning.clone(),
-                source_port: edge.source.port,
-                delivery: edge.delivery,
-                payload: edge_payload(plan, edge, derivation)?,
-            })
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<FragmentCuts, CutDerivationError> {
+    let fragment = plan
+        .fragments()
+        .get(&fragment_id)
+        .ok_or(CutDerivationError::Invalid)?;
+    let inbound = collect_cut_items(inbound_edges.iter(), work, |edge, work| {
+        let edge = plan.edges().get(edge).ok_or(CutDerivationError::Invalid)?;
+        let source = plan
+            .fragments()
+            .get(&edge.source.fragment)
+            .ok_or(CutDerivationError::Invalid)?;
+        Ok(InboundFragmentCut {
+            edge: edge.id,
+            kind: edge.kind,
+            source_fragment: edge.source.fragment,
+            destination_node: edge.destination.node,
+            imports: cut_imports(source, edge, work)?,
+            partitioning: copy_partitioning(&edge.partitioning, work)?,
+            source_port: edge.source.port,
+            delivery: edge.delivery,
+            payload: edge_payload(plan, edge, derivation, work)?,
         })
-        .collect::<Option<Vec<_>>>()?;
-    let outbound = outbound_edges
-        .iter()
-        .map(|edge| plan.edges().get(edge))
-        .collect::<Option<Vec<_>>>()?
-        .into_iter()
-        .map(|edge| {
-            let projection = edge
-                .source
-                .projection
-                .iter()
-                .map(|value| {
-                    Some(CutValue {
-                        value: *value,
-                        ty: fragment.values().get(value)?.ty.clone(),
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?;
-            Some(OutboundFragmentCut {
-                edge: edge.id,
-                kind: edge.kind,
-                destination_fragment: edge.destination.fragment,
-                destination_node: edge.destination.node,
-                projection: projection.into_boxed_slice(),
-                destination_imports: edge
-                    .destination
-                    .receive_mapping
-                    .iter()
-                    .map(|(source, destination)| {
-                        Some(CutImport {
-                            source: CutValue {
-                                value: *source,
-                                ty: fragment.values().get(source)?.ty.clone(),
-                            },
-                            destination: *destination,
-                        })
-                    })
-                    .collect::<Option<Vec<_>>>()?
-                    .into_boxed_slice(),
-                partitioning: edge.partitioning.clone(),
-                source_port: edge.source.port,
-                delivery: edge.delivery,
-                payload: edge_payload(plan, edge, derivation)?,
-            })
+    })?;
+    let outbound = collect_cut_items(outbound_edges.iter(), work, |edge, work| {
+        let edge = plan.edges().get(edge).ok_or(CutDerivationError::Invalid)?;
+        let projection = collect_cut_items(edge.source.projection.iter(), work, |value, _| {
+            cut_value(fragment, *value)
+        })?;
+        Ok(OutboundFragmentCut {
+            edge: edge.id,
+            kind: edge.kind,
+            destination_fragment: edge.destination.fragment,
+            destination_node: edge.destination.node,
+            projection,
+            destination_imports: cut_imports(fragment, edge, work)?,
+            partitioning: copy_partitioning(&edge.partitioning, work)?,
+            source_port: edge.source.port,
+            delivery: edge.delivery,
+            payload: edge_payload(plan, edge, derivation, work)?,
         })
-        .collect::<Option<Vec<_>>>()?;
-    let runtime_filters = fragment
-        .runtime_filters()
-        .iter()
-        .map(|id| plan.runtime_filters().get(id).cloned())
-        .collect::<Option<Vec<_>>>()?;
-    Some(FragmentCuts {
-        inbound: inbound.into_boxed_slice(),
-        outbound: outbound.into_boxed_slice(),
-        runtime_filters: runtime_filters.into_boxed_slice(),
-        runtime_filter_bindings: Box::from(derivation.runtime_filter_bindings(fragment_id)),
+    })?;
+    let runtime_filters =
+        collect_cut_items(fragment.runtime_filters().iter(), work, |id, work| {
+            let filter = plan
+                .runtime_filters()
+                .get(id)
+                .ok_or(CutDerivationError::Invalid)?;
+            copy_filter_cut(filter, work)
+        })?;
+    Ok(FragmentCuts {
+        inbound,
+        outbound,
+        runtime_filters,
+        runtime_filter_bindings: copy_cut_items(
+            derivation.runtime_filter_bindings(fragment_id),
+            work,
+        )?,
+    })
+}
+
+fn cut_value(fragment: &Fragment, value: crate::ValueId) -> Result<CutValue, CutDerivationError> {
+    let ty = fragment
+        .values()
+        .get(&value)
+        .ok_or(CutDerivationError::Invalid)?
+        .ty
+        .clone();
+    Ok(CutValue { value, ty })
+}
+
+fn cut_imports(
+    source: &Fragment,
+    edge: &Edge,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Box<[CutImport]>, CutDerivationError> {
+    collect_cut_items(
+        edge.destination.receive_mapping.iter(),
+        work,
+        |&(value, destination), _| {
+            Ok(CutImport {
+                source: cut_value(source, value)?,
+                destination,
+            })
+        },
+    )
+}
+
+fn copy_partitioning(
+    partitioning: &crate::EdgePartitioning,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<crate::EdgePartitioning, CutDerivationError> {
+    use crate::Distribution;
+    let mut copy_distribution = |distribution: &Distribution| {
+        Ok::<_, CutDerivationError>(match distribution {
+            Distribution::Hash { keys, scheme } => Distribution::Hash {
+                keys: copy_cut_items(keys, work)?,
+                scheme: scheme.clone(),
+            },
+            Distribution::ConditionalKey {
+                applies,
+                keys,
+                scheme,
+            } => Distribution::ConditionalKey {
+                applies: *applies,
+                keys: copy_cut_items(keys, work)?,
+                scheme: scheme.clone(),
+            },
+            Distribution::BucketShuffle { keys, scheme } => Distribution::BucketShuffle {
+                keys: copy_cut_items(keys, work)?,
+                scheme: scheme.clone(),
+            },
+            Distribution::Unconstrained
+            | Distribution::Singleton
+            | Distribution::RoundRobin
+            | Distribution::Broadcast => distribution.clone(),
+        })
+    };
+    Ok(crate::EdgePartitioning {
+        source: copy_distribution(&partitioning.source)?,
+        source_multiplicity: partitioning.source_multiplicity,
+        destination: copy_distribution(&partitioning.destination)?,
+        destination_multiplicity: partitioning.destination_multiplicity,
+        routing_only: copy_cut_items(&partitioning.routing_only, work)?,
+    })
+}
+
+fn copy_filter_cut(
+    filter: &crate::RuntimeFilter,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<crate::RuntimeFilter, CutDerivationError> {
+    use crate::{RuntimeFilterConsumerTarget as Target, RuntimeFilterCoverageNode as Node};
+    let copy_endpoint = |endpoint: &crate::RuntimeFilterEndpoint,
+                         work: &mut CompileCheckpoints<'_>| {
+        Ok::<_, CutDerivationError>(crate::RuntimeFilterEndpoint {
+            fragment: endpoint.fragment,
+            node: endpoint.node,
+            values: copy_cut_items(&endpoint.values, work)?,
+        })
+    };
+    let copy_coverage = |coverage: &crate::RuntimeFilterCoverage,
+                         work: &mut CompileCheckpoints<'_>| {
+        Ok::<_, CutDerivationError>(crate::RuntimeFilterCoverage {
+            root: coverage.root,
+            nodes: collect_cut_items(coverage.nodes.iter(), work, |node, work| {
+                Ok(match node {
+                    Node::Witness(witness) => Node::Witness(*witness),
+                    Node::AllOf { children } => Node::AllOf {
+                        children: copy_cut_items(children, work)?,
+                    },
+                    Node::AnyOf { children } => Node::AnyOf {
+                        children: copy_cut_items(children, work)?,
+                    },
+                })
+            })?,
+        })
+    };
+    Ok(crate::RuntimeFilter {
+        id: filter.id,
+        kind: filter.kind,
+        domain: filter.domain.clone(),
+        lifecycle: filter.lifecycle,
+        reduction: filter.reduction,
+        availability_coverage: copy_coverage(&filter.availability_coverage, work)?,
+        terminal_coverage: copy_coverage(&filter.terminal_coverage, work)?,
+        equality_witnesses: copy_cut_items(&filter.equality_witnesses, work)?,
+        producers: collect_cut_items(filter.producers.iter(), work, |producer, work| {
+            Ok(crate::RuntimeFilterProducer {
+                witness: producer.witness,
+                endpoint: copy_endpoint(&producer.endpoint, work)?,
+                apply_point: producer.apply_point,
+                contribution_kinds: copy_cut_items(&producer.contribution_kinds, work)?,
+                completion: producer.completion,
+                progress: crate::RuntimeFilterProducerProgress {
+                    build_edges: copy_cut_items(&producer.progress.build_edges, work)?,
+                    non_build_edges: copy_cut_items(&producer.progress.non_build_edges, work)?,
+                },
+                target: producer.target,
+            })
+        })?,
+        consumers: collect_cut_items(filter.consumers.iter(), work, |consumer, work| {
+            let target = match &consumer.target {
+                Target::JoinProbeKey { equality } => Target::JoinProbeKey {
+                    equality: *equality,
+                },
+                Target::ScanField { equality, lineage } => Target::ScanField {
+                    equality: *equality,
+                    lineage: copy_cut_items(lineage, work)?,
+                },
+                Target::AggregateTopNScanField { producer, lineage } => {
+                    Target::AggregateTopNScanField {
+                        producer: *producer,
+                        lineage: copy_cut_items(lineage, work)?,
+                    }
+                }
+                Target::ContentDemandScanField { producer, lineage } => {
+                    Target::ContentDemandScanField {
+                        producer: *producer,
+                        lineage: copy_cut_items(lineage, work)?,
+                    }
+                }
+            };
+            Ok(crate::RuntimeFilterConsumer {
+                endpoint: copy_endpoint(&consumer.endpoint, work)?,
+                apply_point: consumer.apply_point,
+                capabilities: copy_cut_items(&consumer.capabilities, work)?,
+                activation: consumer.activation,
+                target,
+            })
+        })?,
+        policy: filter.policy,
     })
 }
 
@@ -355,48 +640,68 @@ fn edge_payload(
     plan: &PhysicalPlan,
     edge: &Edge,
     derivation: &FragmentCutDerivation,
-) -> Option<crate::ExchangePayloadContract> {
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<crate::ExchangePayloadContract, CutDerivationError> {
     use crate::ExchangePayloadContract as Payload;
-    match edge.role {
-        crate::OutputRole::Relational => Some(Payload::Relational),
+    Ok(match edge.role {
+        crate::OutputRole::Relational => Payload::Relational,
         crate::OutputRole::ProviderRoute { target } => {
-            let proof = derivation.change_stream_writer(edge.id)?;
-            if proof.write_target_ordinal != target {
-                return None;
+            let source = derivation
+                .change_stream_writer(edge.id)
+                .ok_or(CutDerivationError::Invalid)?;
+            if source.write_target_ordinal != target {
+                return Err(CutDerivationError::Invalid);
             }
-            let destination = plan.fragments().get(&edge.destination.fragment)?;
-            let root = destination.nodes().get(&destination.root())?;
+            let proof =
+                crate::ChangeStreamWriterCut {
+                    route_id: source.route_id,
+                    write_target_ordinal: source.write_target_ordinal,
+                    fields: collect_cut_items(source.fields.iter(), work, |field, _| {
+                        Ok(field.clone())
+                    })?,
+                };
+            let destination = plan
+                .fragments()
+                .get(&edge.destination.fragment)
+                .ok_or(CutDerivationError::Invalid)?;
+            let root = destination
+                .nodes()
+                .get(&destination.root())
+                .ok_or(CutDerivationError::Invalid)?;
             match &root.kind {
-                NodeKind::PositionShard(spec) => Some(Payload::PositionContribution {
+                NodeKind::PositionShard(spec) => Payload::PositionContribution {
                     group: spec.group,
                     route: proof,
-                }),
-                _ => Some(Payload::ProviderRoute(proof)),
+                },
+                _ => Payload::ProviderRoute(proof),
             }
         }
         crate::OutputRole::PositionShards { group, target } => {
-            Some(Payload::PositionShards { group, target })
+            Payload::PositionShards { group, target }
         }
         crate::OutputRole::WriterResults => {
-            writer_result_cut(plan, edge).map(Payload::WriterResults)
+            Payload::WriterResults(writer_result_cut_in(plan, edge, work)?)
         }
         crate::OutputRole::Summary(kind) => {
-            let source = plan.fragments().get(&edge.source.fragment)?;
-            let summary = source
-                .summaries()
-                .iter()
-                .find(|summary| summary.kind() == kind && summary.edge == edge.id)?;
-            if edge.destination.receive_mapping.len() != summary.columns.values().len()
-                || !edge
-                    .destination
-                    .receive_mapping
-                    .iter()
-                    .map(|(s, _)| s)
-                    .eq(summary.columns.values())
-            {
-                return None;
+            let source = plan
+                .fragments()
+                .get(&edge.source.fragment)
+                .ok_or(CutDerivationError::Invalid)?;
+            let mut summary = None;
+            for candidate in source.summaries() {
+                work.step()?;
+                if candidate.kind() == kind && candidate.edge == edge.id {
+                    summary = Some(candidate);
+                    break;
+                }
             }
+            let summary = summary.ok_or(CutDerivationError::Invalid)?;
             let mapping = &edge.destination.receive_mapping;
+            if mapping.len() != summary.columns.values().len()
+                || !mapping.iter().map(|(s, _)| s).eq(summary.columns.values())
+            {
+                return Err(CutDerivationError::Invalid);
+            }
             let destination = match kind {
                 crate::SummaryKind::WriteCounts => {
                     crate::SummaryColumns::WriteCounts([mapping[0].1, mapping[1].1, mapping[2].1])
@@ -410,82 +715,70 @@ fn edge_payload(
                     ])
                 }
             };
-            Some(Payload::Summary(crate::SummaryCut {
+            Payload::Summary(crate::SummaryCut {
                 source: summary.columns,
                 destination,
-            }))
+            })
         }
-    }
-}
-
-pub(crate) fn change_stream_writer_cut(
-    route: &crate::ChangeStreamRoute,
-    edge: &Edge,
-) -> Option<crate::ChangeStreamWriterCut> {
-    let proof = super::io_cuts::change_stream_writer_cut_ref(route, edge)?;
-    Some(crate::ChangeStreamWriterCut {
-        route_id: proof.route_id,
-        write_target_ordinal: proof.write_target_ordinal,
-        fields: proof.fields().collect(),
     })
 }
 
-pub(crate) fn writer_result_cut(
+fn change_stream_writer_cut_in(
+    route: &crate::ChangeStreamRoute,
+    edge: &Edge,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<crate::ChangeStreamWriterCut>, CutDerivationError> {
+    let Some(proof) =
+        super::io_cuts::change_stream_writer_cut_ref_observed(route, edge, || work.step())?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(crate::ChangeStreamWriterCut {
+        route_id: proof.route_id,
+        write_target_ordinal: proof.write_target_ordinal,
+        fields: collect_cut_items(proof.fields(), work, |value, _| Ok(value))?,
+    }))
+}
+
+fn writer_result_cut_in(
     plan: &PhysicalPlan,
     edge: &Edge,
-) -> Option<crate::WriterResultCut> {
-    let proof = super::io_cuts::writer_result_cut_ref(plan, edge)?;
-    Some(crate::WriterResultCut {
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<crate::WriterResultCut, CutDerivationError> {
+    let proof = super::io_cuts::writer_result_cut_ref_observed(plan, edge, || work.step())?
+        .ok_or(CutDerivationError::Invalid)?;
+    Ok(crate::WriterResultCut {
         write_target_ordinal: proof.write_target_ordinal,
         schema_revision: proof.schema_revision,
-        fields: proof
-            .fields()
-            .map(|field| crate::WriterResultCutField {
+        fields: collect_cut_items(proof.fields(), work, |field, work| {
+            let mut name = String::new();
+            name.try_reserve_exact(field.name.len())
+                .map_err(|_| CompileControlError::ResourceExhausted)?;
+            for ch in field.name.chars() {
+                work.step()?;
+                name.push(ch);
+            }
+            Ok(crate::WriterResultCutField {
                 source: field.source,
                 destination: field.destination,
-                name: field.name.into(),
+                name: name.into_boxed_str(),
                 ty: field.ty.clone(),
                 role: field.role,
             })
-            .collect(),
+        })?,
     })
 }
 
-pub(crate) fn validate_fragment_cuts_into(
+pub(crate) fn validate_fragment_cuts_into_in(
     fragment: &Fragment,
     cuts: &FragmentCuts,
     errors: &mut ValidationContext,
-) {
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
     let path = format!("fragments[{}].cuts", fragment.id().get());
-    bounded_count(
-        errors,
-        &format!("{path}.inbound"),
-        cuts.inbound.len(),
-        errors.limits().plan_edges,
-    );
-    bounded_count(
-        errors,
-        &format!("{path}.outbound"),
-        cuts.outbound.len(),
-        errors.limits().plan_edges,
-    );
-    bounded_count(
-        errors,
-        &format!("{path}.runtime_filters"),
-        cuts.runtime_filters.len(),
-        errors.limits().plan_runtime_filters,
-    );
-    bounded_count(
-        errors,
-        &format!("{path}.runtime_filter_bindings"),
-        cuts.runtime_filter_bindings.len(),
-        errors
-            .limits()
-            .plan_runtime_filters
-            .saturating_mul(errors.limits().runtime_filter_endpoints),
-    );
     let mut inbound_ids = BTreeSet::new();
     for cut in &cuts.inbound {
+        work.step()?;
         if let Some(mode) = cut.kind.cte_delivery_mode()
             && (cut.source_port != crate::FragmentOutputPort::Root
                 || cut.delivery != crate::DeliveryRequirement::DemandDriven
@@ -508,12 +801,6 @@ pub(crate) fn validate_fragment_cuts_into(
             &cut.imports,
             false,
             errors,
-        );
-        bounded_count(
-            errors,
-            &format!("{path}.inbound.imports"),
-            cut.imports.len(),
-            errors.limits().fragment_values,
         );
         if !inbound_ids.insert(cut.edge) {
             errors.push(ValidationError::new(&path, "duplicate inbound edge"));
@@ -654,6 +941,7 @@ pub(crate) fn validate_fragment_cuts_into(
     }
     let mut inbound_indexes = BTreeMap::new();
     for cut in &cuts.inbound {
+        work.step()?;
         inbound_indexes.entry(cut.edge).or_insert_with(|| {
             (
                 cut,
@@ -666,6 +954,7 @@ pub(crate) fn validate_fragment_cuts_into(
         });
     }
     for value in fragment.values().values() {
+        work.step()?;
         let found = match value.origin {
             ValueOrigin::ExchangeImport { edge, source_value } => {
                 inbound_indexes.get(&edge).is_some_and(|(cut, imports)| {
@@ -714,6 +1003,7 @@ pub(crate) fn validate_fragment_cuts_into(
     let mut layout_edges = 0;
     let mut outbound_ids = BTreeSet::new();
     for cut in &cuts.outbound {
+        work.step()?;
         if let Some(mode) = cut.kind.cte_delivery_mode()
             && (cut.source_port != crate::FragmentOutputPort::Root
                 || cut.delivery != crate::DeliveryRequirement::DemandDriven
@@ -769,12 +1059,6 @@ pub(crate) fn validate_fragment_cuts_into(
             &cut.destination_imports,
             true,
             errors,
-        );
-        bounded_count(
-            errors,
-            &format!("{path}.outbound.projection"),
-            cut.projection.len(),
-            errors.limits().fragment_values,
         );
         if !outbound_ids.insert(cut.edge) {
             errors.push(ValidationError::new(&path, "duplicate outbound edge"));
@@ -905,6 +1189,7 @@ pub(crate) fn validate_fragment_cuts_into(
         }
     }
     for summary in fragment.summaries() {
+        work.step()?;
         let valid = outbound_by_edge.get(&summary.edge).is_some_and(|cut| {
             cut.source_port == crate::FragmentOutputPort::Summary(summary.kind())
                 && cut.delivery == crate::DeliveryRequirement::MustDrain
@@ -982,6 +1267,7 @@ pub(crate) fn validate_fragment_cuts_into(
         }
     }
     for cut in &cuts.outbound {
+        work.step()?;
         if cut.kind != crate::EdgeKind::ChangeStreamRouter && cut.change_stream_writer().is_some() {
             errors.push(ValidationError::new(
                 &path,
@@ -1011,13 +1297,14 @@ pub(crate) fn validate_fragment_cuts_into(
     }
     validate_fragment_writer_results(fragment, cuts, &path, errors);
     validate_fragment_summary_inputs(fragment, cuts, errors);
-    validate_fragment_runtime_filter_cuts(fragment, cuts, &path, errors);
+    validate_fragment_runtime_filter_cuts_in(fragment, cuts, &path, errors, work)?;
     validate_fragment_runtime_filter_binding_cuts(
         fragment,
         cuts,
         &format!("{path}.runtime_filter_bindings"),
         errors,
     );
+    work.flush()
 }
 
 fn validate_inbound_position_contribution(
@@ -1486,13 +1773,14 @@ pub(crate) fn validate_fragment_writer_results(
     }
 }
 
-pub(crate) fn validate_fragment_runtime_filter_cuts(
+pub(crate) fn validate_fragment_runtime_filter_cuts_in(
     fragment: &Fragment,
     cuts: &FragmentCuts,
     path: &str,
     errors: &mut ValidationContext,
-) {
-    let mut parent_proof_work = SemanticTraceWorkBudget::new(errors.limits());
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    let mut trace = SemanticTraceWorkBudget::observed(errors.limits(), work);
     let inbound = cuts
         .inbound
         .iter()
@@ -1532,11 +1820,13 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
         ));
     }
     for filter in &cuts.runtime_filters {
-        if !validate_runtime_filter_shape(filter, path, errors) {
+        trace.visit()?;
+        if !validate_runtime_filter_shape(filter, path, errors, &mut trace)? {
             continue;
         }
         let witnesses = runtime_filter_witness_index(&filter.equality_witnesses);
         for witness in &filter.equality_witnesses {
+            trace.visit()?;
             if witness.fragment == fragment.id() {
                 validate_runtime_filter_equality_witness(
                     fragment,
@@ -1549,6 +1839,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
         }
         let mut local_endpoint_count = 0_usize;
         for producer in &filter.producers {
+            trace.visit()?;
             if producer.endpoint.fragment == fragment.id() {
                 local_endpoint_count += 1;
                 validate_runtime_filter_endpoint_in_fragment(
@@ -1574,8 +1865,8 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                     filter.reduction,
                     path,
                     errors,
-                    &mut parent_proof_work,
-                );
+                    &mut trace,
+                )?;
                 validate_runtime_filter_join_coverage(fragment, filter, producer, path, errors);
                 validate_runtime_filter_producer_progress(
                     fragment,
@@ -1588,6 +1879,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
             }
         }
         for consumer in &filter.consumers {
+            trace.visit()?;
             validate_local_runtime_filter_consumer_lineage(
                 fragment,
                 &inbound,
@@ -1598,7 +1890,8 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 path,
                 &mut lineage_indexes,
                 errors,
-            );
+                &mut trace,
+            )?;
             if consumer.endpoint.fragment == fragment.id() {
                 local_endpoint_count += 1;
                 validate_runtime_filter_endpoint_in_fragment(
@@ -1635,6 +1928,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
             ));
         }
     }
+    trace.flush()
 }
 
 /// Refuse a binding table that is not exactly this fragment's slice of the

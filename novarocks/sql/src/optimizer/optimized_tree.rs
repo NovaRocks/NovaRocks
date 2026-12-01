@@ -71,7 +71,7 @@ pub(crate) struct OptimizerExplainStats {
 }
 
 /// A node in the optimized physical operator tree produced by `extract_best`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct OptimizedOperatorNode {
     pub op: Operator,
     pub children: Vec<OptimizedOperatorNode>,
@@ -81,6 +81,28 @@ pub(crate) struct OptimizedOperatorNode {
     pub execution_props: PlanExecutionProps,
 }
 
+impl Clone for OptimizedOperatorNode {
+    #[recursive::recursive]
+    fn clone(&self) -> Self {
+        Self {
+            op: self.op.clone(),
+            children: self.children.clone(),
+            stats: self.stats.clone(),
+            explain_stats: self.explain_stats.clone(),
+            output_columns: self.output_columns.clone(),
+            execution_props: self.execution_props.clone(),
+        }
+    }
+}
+
+impl Drop for OptimizedOperatorNode {
+    #[recursive::recursive]
+    fn drop(&mut self) {
+        drop(std::mem::take(&mut self.children));
+    }
+}
+
+#[recursive::recursive]
 pub(crate) fn attach_scalar_arena(root: &mut OptimizedOperatorNode, arena: Arc<ScalarArena>) {
     root.execution_props.scalar_arena = Some(Arc::clone(&arena));
     for child in &mut root.children {

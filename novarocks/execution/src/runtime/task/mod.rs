@@ -22,7 +22,7 @@ pub use fact::{LocalTaskOutcome, LocalTaskTerminalFact, TaskCancelDetail};
 pub use handle::{
     CompiledTaskSubmission, CompiledWriterBindings, LocalTaskPrepareContext, PreparedTaskExecution,
     RunningTaskExecution, compiled_sink_kind, prepare_compiled_task,
-    prepare_compiled_task_with_metadata_host,
+    prepare_compiled_task_controlled, prepare_compiled_task_with_metadata_host,
 };
 pub use instance::*;
 pub use resources::ExchangeReceiverRetirement;

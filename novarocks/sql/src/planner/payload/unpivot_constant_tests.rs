@@ -242,7 +242,7 @@ fn actual_unpivot_cv_refuses_declared_source_and_output_domain_drift() {
     );
 }
 #[test]
-fn actual_unpivot_cv_byte_limit_counts_selected_payload_not_unused_pool_rows() {
+fn actual_unpivot_cv_retains_selected_payload_above_the_former_byte_limit() {
     const CAP: usize = 16 * 1024 * 1024;
     let large = "x".repeat(CAP + 1);
     let small_selected = Fixture::new(text(vec![Some(&large), Some("selected")], 1));
@@ -250,13 +250,57 @@ fn actual_unpivot_cv_byte_limit_counts_selected_payload_not_unused_pool_rows() {
     let exact = Fixture::new(text(vec![Some(&large[..CAP])], 0));
     assert!(exact.construct(&Control::good()).is_ok());
     let over = Fixture::new(text(vec![Some(&large)], 0));
+    let node = over.construct(&Control::good()).unwrap();
+    let UnpivotConstant::Scalar(expression) = &node.value_mappings[0].constants[0] else {
+        panic!("scalar");
+    };
+    let ExprKind::Constant(value) = &expression.kind else {
+        panic!("checked source");
+    };
+    assert_eq!(value.try_utf8().unwrap().unwrap().len(), CAP + 1);
+}
+
+#[test]
+fn unpivot_keeps_more_than_16384_constants_in_one_mapping() {
+    let fixture = Fixture::new(text(vec![Some("x")], 0));
+    let mut node = fixture.construct(&Control::good()).unwrap();
+    let constant = node.value_mappings[0].constants[0].clone();
+    for ordinal in 1..16_385 {
+        let mut output = fixture.output[1].clone();
+        output.column_id = ColumnId(3 + ordinal);
+        node.literal_output_column_ids.push(output.column_id);
+        node.output_columns.push(output);
+        node.value_mappings[0].constants.push(constant.clone());
+    }
+    node.validate_against(&fixture.input, policy(), &Control::good())
+        .unwrap();
+    assert_eq!(node.value_mappings[0].constants.len(), 16_385);
+
+    node.literal_output_column_ids[16_384] = node.literal_output_column_ids[0];
     assert!(
-        over.construct(&Control::good())
+        node.validate_against(&fixture.input, policy(), &Control::good())
             .unwrap_err()
             .to_string()
-            .contains("decoded constant byte limit")
+            .contains("duplicate literal output")
     );
 }
+
+#[test]
+fn unpivot_keeps_more_than_4096_nested_items_in_one_constant() {
+    let fixture = Fixture::new(text(vec![Some("x")], 0));
+    let mut node = fixture.construct(&Control::good()).unwrap();
+    let values = (0..4_097).collect::<Vec<i32>>();
+    let constant = UnpivotConstant::Int32List(values.clone());
+    node.output_columns[1].value_type = FunctionValueType::new(constant.data_type(), false);
+    node.value_mappings[0].constants[0] = constant;
+    node.validate_against(&fixture.input, policy(), &Control::good())
+        .unwrap();
+    let UnpivotConstant::Int32List(actual) = &node.value_mappings[0].constants[0] else {
+        panic!("original list");
+    };
+    assert_eq!(actual, &values);
+}
+
 fn assert_cause(error: SqlCompileError, cause: CompileControlError) {
     assert!(matches!(
         (error, cause),
@@ -296,6 +340,27 @@ fn check_callbacks(fixture: &Fixture, success: bool, quantum_only: bool) {
         }
     }
 }
+#[test]
+fn unpivot_forwards_a_nominal_source_from_nested_constant_validation() {
+    let fixture = Fixture::new(text(vec![Some("selected")], 0));
+    let node = fixture.construct(&Control::good()).unwrap();
+    let control = Control::good();
+    node.validate_against(&fixture.input, policy(), &control)
+        .unwrap();
+    let baseline = control.trace();
+    let at = baseline
+        .iter()
+        .position(|(phase, _)| *phase == CompilePhase::FunctionSpecialization)
+        .unwrap();
+    let source = CompileControlError::from_domain(novarocks_type_contract::ValueTypeError::TooDeep);
+    let control = Control::at(at, source.clone());
+    assert!(matches!(
+        node.validate_against(&fixture.input, policy(), &control),
+        Err(UnpivotValidationError::Control(actual)) if actual == source
+    ));
+    assert_eq!(control.trace(), baseline[..=at]);
+}
+
 #[test]
 fn actual_unpivot_cv_controls_preserve_success_ordinary_tail_and_wide_type_quantum() {
     let success = Fixture::new(text(vec![Some("prefix"), Some("chosen")], 1));
@@ -467,7 +532,8 @@ fn check_relation_callbacks(node: &PlanUnpivotNode, input: &[OutputColumn], succ
             let refusing = Control::at(index, cause.clone());
             assert_cause(
                 node.validate_against(input, policy(), &refusing)
-                    .unwrap_err(),
+                    .unwrap_err()
+                    .into(),
                 cause,
             );
             assert_eq!(refusing.trace(), trace[..=index]);

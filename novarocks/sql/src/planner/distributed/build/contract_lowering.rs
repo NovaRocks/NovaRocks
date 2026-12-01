@@ -926,24 +926,33 @@ fn runtime_filter_scan_lineage(
     start: (FragmentId, NodeId, ValueId),
     target: (FragmentId, NodeId, ValueId),
     dead_end: &mut Option<LineageDeadEnd>,
-) -> Option<Box<[RuntimeFilterLineageStep]>> {
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<Box<[RuntimeFilterLineageStep]>>, ContractLoweringError> {
+    #[recursive::recursive]
     fn walk(
         fragments: &BTreeMap<FragmentId, Fragment>,
         edges: &BTreeMap<EdgeId, Edge>,
         position: (FragmentId, NodeId, ValueId),
         target: (FragmentId, NodeId, ValueId),
         visited: &mut BTreeSet<(FragmentId, NodeId, ValueId)>,
-        depth: usize,
+        path: &mut Vec<RuntimeFilterLineageStep>,
         dead_end: &mut Option<LineageDeadEnd>,
-    ) -> Option<Vec<RuntimeFilterLineageStep>> {
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<bool, ContractLoweringError> {
+        work.step()?;
         if position == target {
-            return Some(Vec::new());
+            return Ok(true);
         }
+        let Some(fragment) = fragments.get(&position.0) else {
+            return Ok(false);
+        };
+        let Some(node) = fragment.nodes().get(&position.1) else {
+            return Ok(false);
+        };
         if !visited.insert(position) {
-            return None;
+            return Ok(false);
         }
-        let fragment = fragments.get(&position.0)?;
-        let node = fragment.nodes().get(&position.1)?;
+        let depth = path.len();
         let candidates = match &node.kind {
             NodeKind::Filter { .. } if node.inputs.len() == 1 => vec![(
                 RuntimeFilterLineageStep::FilterPassThrough {
@@ -1139,33 +1148,32 @@ fn runtime_filter_scan_lineage(
             });
         }
         for (step, next) in candidates {
-            let mut candidate_visited = visited.clone();
-            if let Some(mut suffix) = walk(
-                fragments,
-                edges,
-                next,
-                target,
-                &mut candidate_visited,
-                depth + 1,
-                dead_end,
-            ) {
-                suffix.insert(0, step);
-                return Some(suffix);
+            path.try_reserve(1)
+                .map_err(|_| CompileControlError::ResourceExhausted)?;
+            path.push(step);
+            if walk(
+                fragments, edges, next, target, visited, path, dead_end, work,
+            )? {
+                return Ok(true);
             }
+            path.pop();
         }
-        None
+        visited.remove(&position);
+        Ok(false)
     }
 
-    walk(
+    let mut path = Vec::new();
+    let found = walk(
         fragments,
         edges,
         start,
         target,
         &mut BTreeSet::new(),
-        0,
+        &mut path,
         dead_end,
-    )
-    .map(Vec::into_boxed_slice)
+        work,
+    )?;
+    Ok(found.then(|| path.into_boxed_slice()))
 }
 
 fn materialize_runtime_filter(
@@ -1310,7 +1318,8 @@ fn materialize_runtime_filter(
                     (*fragment, probe_root, *probe_value),
                     (probe.fragment, probe.node, probe.value),
                     &mut dead_end,
-                )
+                    work,
+                )?
                 .ok_or_else(|| {
                     invalid(match dead_end {
                         Some(stop) => format!(
@@ -1493,7 +1502,8 @@ fn materialize_runtime_filter(
                     (*fragment, input_root, *input_value),
                     (probe.fragment, probe.node, probe.value),
                     &mut dead_end,
-                )
+                    work,
+                )?
                 .ok_or_else(|| {
                     invalid(match dead_end {
                         Some(stop) => format!(
@@ -2567,6 +2577,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
     }
 
+    #[recursive::recursive]
     fn lower_node(
         &mut self,
         plan: &PhysicalPlanNode,
@@ -3149,17 +3160,8 @@ impl<'a> ContractLoweringVisitor<'a> {
             &produce_plan.children[0].output_columns,
         )?;
 
-        let destination = self.current_fragment;
-        let producer_fragment = self.allocate_fragment()?;
-        self.current_fragment = producer_fragment;
-        let producer_root = self.lower_node(&produce_plan.children[0])?;
-        if producer_root.fragment != producer_fragment {
-            return Err(ContractLoweringError::UnexpectedFragment {
-                node: "CTEProduce",
-                expected: producer_fragment,
-                actual: producer_root.fragment,
-            });
-        }
+        let producer_root = self.lower_exchange_source(&produce_plan.children[0], "CTEProduce")?;
+        let producer_fragment = producer_root.fragment;
         require_single_copy_input("CTEProduce", &producer_root.properties)?;
         if producer_root.output.len() != produce.output_columns.len() {
             return Err(ContractLoweringError::ArityMismatch {
@@ -3200,17 +3202,17 @@ impl<'a> ContractLoweringVisitor<'a> {
             },
         );
 
-        self.current_fragment = destination;
-        let mut body = self.lower_node(&plan.children[1])?;
+        let body = self.lower_node(&plan.children[1]);
+        let producer = self
+            .cte_producers
+            .remove(&anchor.cte_id)
+            .expect("the active CTE producer was inserted before lowering its body");
+        let mut body = body?;
         require_output_shape(
             "CTEAnchor",
             &plan.output_columns,
             &plan.children[1].output_columns,
         )?;
-        let producer = self
-            .cte_producers
-            .remove(&anchor.cte_id)
-            .expect("the active CTE producer was inserted before lowering its body");
         if producer.edges.is_empty() {
             return Err(ContractLoweringError::InvalidCte {
                 detail: format!("CTE producer {} has no consumers", anchor.cte_id),
@@ -8565,25 +8567,24 @@ impl<'a> ContractLoweringVisitor<'a> {
                 self.control,
             )
             .map_err(|error| match error {
-                crate::compiler::SqlCompileError::Cancelled => {
-                    ContractLoweringError::Control(CompileControlError::Cancelled)
+                crate::planner::payload::UnpivotValidationError::Control(error) => error.into(),
+                crate::planner::payload::UnpivotValidationError::Invalid(error) => {
+                    ContractLoweringError::InvalidUnpivot {
+                        detail: error.to_string(),
+                    }
                 }
-                crate::compiler::SqlCompileError::DeadlineExceeded => {
-                    ContractLoweringError::Control(CompileControlError::DeadlineExceeded)
-                }
-                crate::compiler::SqlCompileError::ResourceExhausted => {
-                    ContractLoweringError::Control(CompileControlError::ResourceExhausted)
-                }
-                error => ContractLoweringError::InvalidUnpivot {
-                    detail: error.to_string(),
-                },
             })?;
 
         let child = self.lower_node(&plan.children[0])?;
         let node = self.fragment_mut().reserve_node_id()?;
-        let mut output = Vec::with_capacity(plan.output_columns.len());
+        self.work.flush()?;
+        let mut output = Vec::new();
+        output
+            .try_reserve_exact(plan.output_columns.len())
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
         let mut columns = BTreeMap::new();
         for (ordinal, column) in plan.output_columns.iter().enumerate() {
+            self.work.step()?;
             let value = self.fragment_mut().add_value(
                 value_type(column),
                 ValueOrigin::NodeOutput {
@@ -8599,6 +8600,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             .passthrough_columns
             .iter()
             .map(|mapping| {
+                self.work.step()?;
                 Ok((
                     child.columns.get(&mapping.input_column_id).copied().ok_or(
                         ContractLoweringError::UnknownColumnReference(mapping.input_column_id),
@@ -8619,14 +8621,20 @@ impl<'a> ContractLoweringVisitor<'a> {
             .literal_output_column_ids
             .iter()
             .map(|column| {
+                self.work.step()?;
                 columns
                     .get(column)
                     .copied()
                     .ok_or(ContractLoweringError::UnknownColumnReference(*column))
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut mappings = Vec::with_capacity(unpivot.value_mappings.len());
+            .collect::<Result<Vec<_>, ContractLoweringError>>()?;
+        self.work.flush()?;
+        let mut mappings = Vec::new();
+        mappings
+            .try_reserve_exact(unpivot.value_mappings.len())
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
         for mapping in &unpivot.value_mappings {
+            self.work.step()?;
             let input = child
                 .columns
                 .get(&mapping.input_value_column_id)
@@ -8634,8 +8642,13 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .ok_or(ContractLoweringError::UnknownColumnReference(
                     mapping.input_value_column_id,
                 ))?;
-            let mut constants = Vec::with_capacity(mapping.constants.len());
+            self.work.flush()?;
+            let mut constants = Vec::new();
+            constants
+                .try_reserve_exact(mapping.constants.len())
+                .map_err(|_| CompileControlError::ResourceExhausted)?;
             for constant in &mapping.constants {
+                self.work.step()?;
                 constants.push(match constant {
                     crate::analysis::UnpivotConstant::Scalar(expression) => {
                         let definition =
@@ -10168,9 +10181,13 @@ impl<'a> ContractLoweringVisitor<'a> {
         visible: &BTreeMap<ColumnId, ValueId>,
     ) -> Result<LoweredWindowCall, ContractLoweringError> {
         let binding = &window.binding;
+        let channel_count = window
+            .args
+            .len()
+            .checked_add(window.function_order_by.len())
+            .ok_or(CompileControlError::ResourceExhausted)?;
         if binding.logical_argument_count != window.args.len()
-            || binding.selected.argument_types.len()
-                != window.args.len() + window.function_order_by.len()
+            || binding.selected.argument_types.len() != channel_count
         {
             return Err(ContractLoweringError::InvalidWindow {
                 detail: "function binding arity differs from arguments and function ORDER BY"
@@ -11977,47 +11994,51 @@ struct ResultFieldIdentity {
 
 // Names and aliases describe result labels. They are never value identity.
 fn result_field_identities(
-    plan: &PhysicalPlanNode,
+    mut plan: &PhysicalPlanNode,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Option<Vec<ResultFieldIdentity>>, ContractLoweringError> {
-    work.step()?;
-    if let PhysicalPlanKind::Project(project) = &plan.kind {
-        let mut identities = Vec::with_capacity(project.items.len());
-        for item in &project.items {
-            work.step()?;
-            work.flush()?;
-            let name =
-                crate::analysis::expr_display::typed_expr_display_name(&item.expr, work.control())
-                    .map_err(result_label_error)?;
-            let alias = (name != item.output_name).then(|| item.output_name.clone());
-            identities.push(ResultFieldIdentity { name, alias });
-        }
-        return Ok(Some(identities));
-    }
-    let passthrough_child = if plan.children.len() == 1 {
-        plan.children.first()
-    } else if matches!(&plan.kind, PhysicalPlanKind::CTEAnchor(_)) {
-        plan.children.get(1)
-    } else {
-        None
-    };
-    let Some(passthrough_child) = passthrough_child else {
-        return Ok(None);
-    };
-    if passthrough_child.output_columns.len() != plan.output_columns.len() {
-        return Ok(None);
-    }
-    for (child, output) in passthrough_child
-        .output_columns
-        .iter()
-        .zip(&plan.output_columns)
-    {
+    loop {
         work.step()?;
-        if child.column_id != output.column_id {
+        if let PhysicalPlanKind::Project(project) = &plan.kind {
+            let mut identities = Vec::with_capacity(project.items.len());
+            for item in &project.items {
+                work.step()?;
+                work.flush()?;
+                let name = crate::analysis::expr_display::typed_expr_display_name(
+                    &item.expr,
+                    work.control(),
+                )
+                .map_err(result_label_error)?;
+                let alias = (name != item.output_name).then(|| item.output_name.clone());
+                identities.push(ResultFieldIdentity { name, alias });
+            }
+            return Ok(Some(identities));
+        }
+        let passthrough_child = if plan.children.len() == 1 {
+            plan.children.first()
+        } else if matches!(&plan.kind, PhysicalPlanKind::CTEAnchor(_)) {
+            plan.children.get(1)
+        } else {
+            None
+        };
+        let Some(passthrough_child) = passthrough_child else {
+            return Ok(None);
+        };
+        if passthrough_child.output_columns.len() != plan.output_columns.len() {
             return Ok(None);
         }
+        for (child, output) in passthrough_child
+            .output_columns
+            .iter()
+            .zip(&plan.output_columns)
+        {
+            work.step()?;
+            if child.column_id != output.column_id {
+                return Ok(None);
+            }
+        }
+        plan = passthrough_child;
     }
-    result_field_identities(passthrough_child, work)
 }
 
 fn result_label_error(error: crate::compiler::SqlCompileError) -> ContractLoweringError {
@@ -15261,6 +15282,100 @@ mod tests {
             .unwrap();
         work.finish().unwrap();
         value
+    }
+
+    #[test]
+    fn deep_physical_lowering_clone_drop_unwind_and_control_exit_on_small_stack() {
+        const DEPTH: usize = 1_024;
+        std::thread::Builder::new()
+            .name("deep-physical-lowering".into())
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let output = column(1, "value", DataType::Int64, false);
+                let mut plan = values(vec![output.clone()], vec![vec![literal_int(7)]]);
+                for _ in 0..DEPTH {
+                    plan = PhysicalPlanNode {
+                        kind: PhysicalPlanKind::Filter(PlanFilterNode {
+                            predicate: TypedExpr {
+                                kind: ExprKind::Literal(LiteralValue::Bool(true)),
+                                value_type: ValueType::new(DataType::Boolean, false),
+                            },
+                        }),
+                        children: vec![plan],
+                        output_columns: vec![output.clone()],
+                        stats: stats(),
+                        probe_runtime_filters: vec![],
+                    };
+                }
+
+                let finished = finish_for_test(&plan.clone()).unwrap();
+                let root = &finished.fragments()[&ROOT_FRAGMENT_ID];
+                let mut id = root.root();
+                for _ in 0..DEPTH {
+                    let node = &root.nodes()[&id];
+                    assert!(matches!(node.kind, NodeKind::Filter { .. }));
+                    assert_eq!(node.inputs.len(), 1);
+                    id = node.inputs[0];
+                }
+                assert!(matches!(root.nodes()[&id].kind, NodeKind::Values { .. }));
+
+                let value = root.nodes()[&id].output.columns[0];
+                let mut dead_end = None;
+                let mut work = CompileCheckpoints::try_new(
+                    crate::optimizer::test_optimizer_control(),
+                    CompilePhase::Validate,
+                )
+                .unwrap();
+                let lineage = runtime_filter_scan_lineage(
+                    finished.fragments(),
+                    finished.edges(),
+                    (root.id(), root.root(), value),
+                    (root.id(), id, value),
+                    &mut dead_end,
+                    &mut work,
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(lineage.len(), DEPTH);
+                assert!(lineage.iter().all(|step| matches!(
+                    step,
+                    RuntimeFilterLineageStep::FilterPassThrough {
+                        input_ordinal: 0,
+                        ..
+                    }
+                )));
+                work.finish().unwrap();
+
+                let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _deep_clone = plan.clone();
+                    std::panic::panic_any("unwind the actual physical owner");
+                }));
+                assert!(unwound.is_err());
+
+                let cause = CompileControlError::Cancelled;
+                let control = LoweringControl {
+                    cause: cause.clone(),
+                    fail_at_entry: false,
+                    observations: std::sync::Mutex::new(Vec::new()),
+                };
+                let result = lower_final_physical_plan(
+                    &plan,
+                    version(),
+                    dop(),
+                    crate::functions::builtin_sql_function_catalog().snapshot(),
+                    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                    crate::constant::test_constant_policy(),
+                    &control,
+                );
+                assert_eq!(lowering_control_error(result), cause);
+                let seen = control.observations.into_inner().unwrap();
+                assert!(seen.last().is_some_and(|&(_, units)| units > 0));
+                assert!(seen[..seen.len() - 1].iter().all(|&(_, units)| units == 0));
+                drop(plan);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     fn finish_for_test(plan: &PhysicalPlanNode) -> Result<PhysicalPlan, ContractLoweringError> {

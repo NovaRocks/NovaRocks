@@ -33,6 +33,7 @@ novarocks-constant-contract.workspace = true
 novarocks-function-contract.workspace = true
 novarocks-failure-contract.workspace = true
 arrow-schema.workspace = true
+recursive.workspace = true
 
 [dev-dependencies]
 arrow-array.workspace = true

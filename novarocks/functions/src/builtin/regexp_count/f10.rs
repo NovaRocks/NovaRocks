@@ -18,10 +18,12 @@
 //! Controlled compilation and ordered matching for the Trino pattern subset.
 
 use crate::aggregate_host_allocator::HostAggregateAllocator;
+use crate::kernel_control::invalid;
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::pattern_memo::{ControlledPatternMemo, DeterministicPatternFailure};
 use crate::{AggregateStateAllocator, KernelFailure};
 use allocator_api2::vec::Vec as HostVec;
+use arrow_array::{Array, ArrayRef, StringArray, StringViewArray};
 use std::sync::Arc;
 
 mod batch;
@@ -39,9 +41,50 @@ use search::RegexpSearch;
 pub(crate) use batch::RegexpOperation;
 pub use batch::{PreparedRegexp, RegexpArgument, RegexpBatch, RegexpRow};
 
+enum PatternSource<'p> {
+    Borrowed(&'p str),
+    Utf8(ArrayRef, usize),
+    Utf8View(ArrayRef, usize),
+}
+
+impl PatternSource<'_> {
+    fn checked_cell(array: &ArrayRef, index: usize) -> Result<Self, KernelFailure> {
+        if index >= array.len() || array.is_null(index) {
+            return Err(invalid("ordered regexp pattern cell is absent or NULL"));
+        }
+        if array.as_any().is::<StringArray>() {
+            Ok(Self::Utf8(Arc::clone(array), index))
+        } else if array.as_any().is::<StringViewArray>() {
+            Ok(Self::Utf8View(Arc::clone(array), index))
+        } else {
+            Err(invalid(
+                "ordered regexp pattern differs from its checked carrier",
+            ))
+        }
+    }
+}
+
+impl AsRef<str> for PatternSource<'_> {
+    fn as_ref(&self) -> &str {
+        match self {
+            Self::Borrowed(text) => text,
+            Self::Utf8(array, index) => array
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .expect("checked regexp pattern carrier")
+                .value(*index),
+            Self::Utf8View(array, index) => array
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .expect("checked regexp pattern carrier")
+                .value(*index),
+        }
+    }
+}
+
 struct PatternPrograms<'p> {
     host: Arc<dyn AggregateStateAllocator>,
-    memo: ControlledPatternMemo<'p, Program<'p>, &'static str, &'static str>,
+    memo: ControlledPatternMemo<PatternSource<'p>, Program, &'static str, &'static str>,
 }
 
 impl<'p> PatternPrograms<'p> {
@@ -54,26 +97,34 @@ impl<'p> PatternPrograms<'p> {
 
     fn get(
         &mut self,
-        pattern: &'p str,
+        pattern: PatternSource<'p>,
         work: &mut EvaluationCheckpoints<'_>,
-    ) -> Result<Result<&Program<'p>, PatternRejection>, KernelFailure> {
+    ) -> Result<Result<(&PatternSource<'p>, &Program), PatternRejection>, KernelFailure> {
         let host = &self.host;
-        let outcome = self.memo.get_or_compile(pattern, work, |pattern, work| {
-            Program::compile(pattern, Arc::clone(host), work).map(|outcome| {
-                outcome.map_err(|rejection| match rejection {
-                    PatternRejection::Data(message) => DeterministicPatternFailure::Data(message),
-                    PatternRejection::Capability(message) => {
-                        DeterministicPatternFailure::Capability(message)
-                    }
+        let outcome = self
+            .memo
+            .get_or_compile_entry(pattern, work, |pattern, work| {
+                Program::compile(pattern, Arc::clone(host), work).map(|outcome| {
+                    outcome.map_err(|rejection| match rejection {
+                        PatternRejection::Data(message) => {
+                            DeterministicPatternFailure::Data(message)
+                        }
+                        PatternRejection::Capability(message) => {
+                            DeterministicPatternFailure::Capability(message)
+                        }
+                    })
                 })
-            })
-        })?;
+            })?;
         Ok(outcome.map_err(|rejection| match rejection {
             DeterministicPatternFailure::Data(message) => PatternRejection::Data(message),
             DeterministicPatternFailure::Capability(message) => {
                 PatternRejection::Capability(message)
             }
         }))
+    }
+
+    fn last(&self) -> Option<(&PatternSource<'p>, &Program)> {
+        self.memo.last()?.ok()
     }
 }
 

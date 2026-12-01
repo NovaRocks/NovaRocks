@@ -39,10 +39,11 @@ use crate::{
     AggregateStateAllocator, DataFailureReason, HigherOrderCall, HigherOrderCallInput,
     HigherOrderKernelInstance, HigherOrderOutput, HigherOrderStep, KernelEvaluationControl,
     KernelFailure, LambdaBodyBatch, LambdaBodyBatchBuilder, LambdaBodyBatchOutput,
-    MAX_UNOBSERVED_KERNEL_WORK, PreparedHigherOrderKernel, RequiredLambdaBodyError, RowDataError,
-    SelectedValues, Selection,
+    MAX_UNOBSERVED_KERNEL_WORK, PreparedHigherOrderKernel, RequiredLambdaBodyError,
+    ResumableHigherOrderCall, RowDataError, SelectedValues, Selection,
     aggregate_host_allocator::HostAggregateAllocator,
     arrow_result_custody::{custody_type_metadata_upper_bound, retain_result_backing_direct},
+    higher_order_call::RetainedRequiredLambdaBodyError,
     kernel_control::{compile_failure, internal, invalid},
     kernel_input::{EvaluationCheckpoints, logical_is_null},
     opaque_memory::{OpaqueReservation, OpaqueRetainedCharge},
@@ -200,6 +201,43 @@ struct Instance {
     recipe: Recipe,
     contract: Arc<HigherOrderCallContract>,
 }
+impl Instance {
+    fn begin_call<S>(
+        &self,
+        input: HigherOrderCallInput<'_, '_>,
+        selection: S,
+        allocator: &Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<CollectionCall<S>, KernelFailure> {
+        let mut work = EvaluationCheckpoints::new(control);
+        let storage = Storage::new(allocator)?;
+        let reservation = storage.reserve(size_of::<CollectionCall<S>>())?;
+        let state = if self.recipe.operation == Operation::Sort {
+            CollectionState::Sort(sort::Sort::new(
+                input,
+                Arc::clone(&self.contract),
+                self.recipe.batch_parents,
+                storage,
+                &mut work,
+            )?)
+        } else {
+            CollectionState::Linear(Linear::new(
+                input,
+                Arc::clone(&self.contract),
+                self.recipe.clone(),
+                storage,
+                &mut work,
+            )?)
+        };
+        work.finish()?;
+        Ok(CollectionCall {
+            state,
+            selection,
+            _invocation: reservation,
+        })
+    }
+}
+
 impl HigherOrderKernelInstance for Instance {
     fn begin<'call, 'input: 'call>(
         &'call mut self,
@@ -207,31 +245,79 @@ impl HigherOrderKernelInstance for Instance {
         allocator: &Arc<dyn AggregateStateAllocator>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<Box<dyn HigherOrderCall<'input> + 'call>, KernelFailure> {
-        let mut work = EvaluationCheckpoints::new(control);
-        let shared = Storage::new(allocator)?;
-        let invocation: Box<dyn HigherOrderCall<'input> + 'call> =
-            if self.recipe.operation == Operation::Sort {
-                Box::new(sort::Sort::new(
-                    input,
-                    Arc::clone(&self.contract),
-                    self.recipe.batch_parents,
-                    shared,
-                    &mut work,
-                )?)
-            } else {
-                Box::new(Linear::new(
-                    input,
-                    Arc::clone(&self.contract),
-                    self.recipe.clone(),
-                    shared,
-                    &mut work,
-                )?)
-            };
-        work.finish()?;
-        Ok(invocation)
+        Ok(Box::new(self.begin_call(
+            input,
+            input.selection(),
+            allocator,
+            control,
+        )?))
     }
+
+    fn begin_resumable(
+        &mut self,
+        input: HigherOrderCallInput<'_, '_>,
+        allocator: &Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn ResumableHigherOrderCall>, KernelFailure> {
+        Ok(Box::new(self.begin_call(input, (), allocator, control)?))
+    }
+
     fn retained_bytes(&self) -> usize {
         size_of::<Self>()
+    }
+}
+
+enum CollectionState {
+    Linear(Linear),
+    Sort(sort::Sort),
+}
+
+impl CollectionState {
+    fn advance<'input>(
+        &mut self,
+        selection: Selection<'input>,
+        completed: Option<LambdaBodyBatchOutput<'input>>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<HigherOrderStep<'input>, KernelFailure> {
+        match self {
+            Self::Linear(call) => call.advance(selection, completed, control),
+            Self::Sort(call) => call.advance(selection, completed, control),
+        }
+    }
+}
+
+struct CollectionCall<S> {
+    state: CollectionState,
+    selection: S,
+    _invocation: OpaqueReservation,
+}
+
+impl<'input> HigherOrderCall<'input> for CollectionCall<Selection<'input>> {
+    fn advance(
+        &mut self,
+        completed: Option<LambdaBodyBatchOutput<'input>>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<HigherOrderStep<'input>, KernelFailure> {
+        self.state.advance(self.selection, completed, control)
+    }
+
+    fn instance_retained_bytes(&self) -> usize {
+        size_of::<Instance>()
+    }
+}
+
+impl ResumableHigherOrderCall for CollectionCall<()> {
+    fn advance<'input>(
+        &mut self,
+        selection: Selection<'input>,
+        completed: Option<LambdaBodyBatchOutput<'input>>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<HigherOrderStep<'input>, KernelFailure> {
+        self.state.advance(selection, completed, control)
+    }
+
+    fn instance_retained_bytes(&self) -> usize {
+        size_of::<Instance>()
     }
 }
 
@@ -327,12 +413,12 @@ fn parent_range(
 }
 
 #[derive(Debug)]
-enum ParentError<'input> {
+enum ParentError {
     Own(RowDataError),
-    Required(RequiredLambdaBodyError<'input>),
+    Required(RetainedRequiredLambdaBodyError),
 }
 
-fn bad_argument(parent: usize, message: &'static str) -> ParentError<'static> {
+fn bad_argument(parent: usize, message: &'static str) -> ParentError {
     ParentError::Own(RowDataError::with_reason(
         parent,
         DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT),
@@ -340,12 +426,12 @@ fn bad_argument(parent: usize, message: &'static str) -> ParentError<'static> {
     ))
 }
 
-fn required_error<'input>(
-    response: &LambdaBodyBatchOutput<'input>,
+fn required_error(
+    response: &LambdaBodyBatchOutput<'_>,
     index: usize,
-) -> Result<ParentError<'input>, KernelFailure> {
+) -> Result<ParentError, KernelFailure> {
     response
-        .required_parent_error(index)?
+        .retain_required_parent_error(index)?
         .map(ParentError::Required)
         .ok_or_else(|| internal("collection lambda lost its actual required body error"))
 }
@@ -379,7 +465,7 @@ fn emit(
     )
 }
 
-struct Parent<'input> {
+struct Parent {
     present: bool,
     next: usize,
     end: usize,
@@ -387,9 +473,9 @@ struct Parent<'input> {
     decision: Option<bool>,
     length: usize,
     pieces: [Scratch<Piece>; 2],
-    error: Option<ParentError<'input>>,
+    error: Option<ParentError>,
 }
-impl<'input> Parent<'input> {
+impl Parent {
     fn new(range: Option<Range<usize>>, storage: &Storage) -> Result<Self, KernelFailure> {
         let present = range.is_some();
         let range = range.unwrap_or_default();
@@ -409,7 +495,7 @@ impl<'input> Parent<'input> {
         self.next < self.end
     }
 
-    fn fail(&mut self, error: ParentError<'input>) {
+    fn fail(&mut self, error: ParentError) {
         self.next = self.end;
         self.error = Some(error);
         for pieces in &mut self.pieces {
@@ -431,26 +517,23 @@ impl<'input> Parent<'input> {
     }
 }
 
-struct Linear<'input> {
-    selection: Selection<'input>,
+struct Linear {
     contract: Arc<HigherOrderCallContract>,
     recipe: Recipe,
     columns: Columns,
-    parents: Scratch<Parent<'input>>,
+    parents: Scratch<Parent>,
     remaining: usize,
     next_parent: usize,
     storage: Storage,
-    _invocation: OpaqueReservation,
 }
-impl<'input> Linear<'input> {
+impl Linear {
     fn new(
-        input: HigherOrderCallInput<'_, 'input>,
+        input: HigherOrderCallInput<'_, '_>,
         contract: Arc<HigherOrderCallContract>,
         recipe: Recipe,
         storage: Storage,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Self, KernelFailure> {
-        let _invocation = storage.reserve(size_of::<Self>())?;
         let selection = input.selection();
         let [ordinary] = input.arguments() else {
             return Err(invalid(
@@ -477,7 +560,6 @@ impl<'input> Linear<'input> {
             parents.push(state);
         }
         Ok(Self {
-            selection,
             contract,
             recipe,
             columns,
@@ -485,7 +567,6 @@ impl<'input> Linear<'input> {
             remaining,
             next_parent: 0,
             storage,
-            _invocation,
         })
     }
 
@@ -548,7 +629,7 @@ impl<'input> Linear<'input> {
 
     fn consume(
         &mut self,
-        response: &LambdaBodyBatchOutput<'input>,
+        response: &LambdaBodyBatchOutput<'_>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
         let operation = self.recipe.operation;
@@ -623,8 +704,9 @@ impl<'input> Linear<'input> {
         Ok(())
     }
 
-    fn finish(
+    fn finish<'input>(
         &mut self,
+        selection: Selection<'input>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<HigherOrderOutput<'input>, KernelFailure> {
         let ty = self.contract.result_type().data_type();
@@ -710,7 +792,7 @@ impl<'input> Linear<'input> {
             }
         };
         finish_output(
-            self.selection,
+            selection,
             ty,
             result,
             self.parents.iter_mut().filter_map(|row| row.error.take()),
@@ -733,9 +815,10 @@ fn parent_wrap(
     }
     Ok(None)
 }
-impl<'input> HigherOrderCall<'input> for Linear<'input> {
-    fn advance(
+impl Linear {
+    fn advance<'input>(
         &mut self,
+        selection: Selection<'input>,
         completed: Option<LambdaBodyBatchOutput<'input>>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<HigherOrderStep<'input>, KernelFailure> {
@@ -746,14 +829,10 @@ impl<'input> HigherOrderCall<'input> for Linear<'input> {
         let step = if self.remaining != 0 {
             HigherOrderStep::Request(self.request(&mut work)?)
         } else {
-            HigherOrderStep::Complete(self.finish(&mut work)?)
+            HigherOrderStep::Complete(self.finish(selection, &mut work)?)
         };
         work.finish()?;
         Ok(step)
-    }
-
-    fn instance_retained_bytes(&self) -> usize {
-        size_of::<Instance>()
     }
 }
 
@@ -803,7 +882,7 @@ fn pieces_for<'a>(
 
 fn duplicate(
     operations: &PreparedKeyOperations,
-    row: &Parent<'_>,
+    row: &Parent,
     storage: &Storage,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<bool, KernelFailure> {
@@ -912,7 +991,7 @@ fn finish_output<'input>(
     selection: Selection<'input>,
     result_type: &DataType,
     result: ArrayRef,
-    journals: impl Iterator<Item = ParentError<'input>>,
+    journals: impl Iterator<Item = ParentError>,
     storage: &Storage,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<HigherOrderOutput<'input>, KernelFailure> {
@@ -923,6 +1002,7 @@ fn finish_output<'input>(
         match error {
             ParentError::Own(error) => storage.push(&mut errors, error)?,
             ParentError::Required(error) => {
+                let error = error.for_original_selection(selection);
                 storage.push(&mut errors, error.error().clone())?;
                 storage.push(&mut required, error)?;
             }

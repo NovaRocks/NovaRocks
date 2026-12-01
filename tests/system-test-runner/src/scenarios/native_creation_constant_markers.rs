@@ -27,7 +27,7 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_failpoint::observation_marker::{
     ObservationAction, PARTICIPATION_ABORT_APPLIED, TASK_CONSTANT_IPC_RECORD, TASK_CREATE_APPLIED,
-    TASK_TERMINAL_RETAINED, TASK_VALUES_BACKING, TASK_VALUES_SOURCE,
+    TASK_PLAN_STRUCTURE, TASK_TERMINAL_RETAINED, TASK_VALUES_BACKING, TASK_VALUES_SOURCE,
 };
 use serde::Serialize;
 
@@ -37,13 +37,14 @@ use crate::scenarios::native_sql_controls::SelectedStatement;
 use super::{Case, GROUPED_ROWS, MIB};
 
 #[derive(Debug, Default, Serialize)]
-pub(super) struct TaskEvidence {
+pub(in crate::scenarios::native_creation) struct TaskEvidence {
     backend_index: usize,
     backend_process: String,
     stage: u32,
     task: u32,
     created: bool,
     terminal: Option<String>,
+    max_control_use_depth: Option<usize>,
     records: Vec<PoolRecord>,
     values: Vec<ValuesBacking>,
     sources: Vec<ValuesSource>,
@@ -183,30 +184,10 @@ pub(super) fn await_exact_tasks(
     require_layout: bool,
 ) -> Result<Vec<TaskEvidence>> {
     loop {
-        let mut tasks = Vec::new();
+        let tasks = read_selected_tasks(context, selected, execution, participating)?;
         let mut witness = false;
-        for &index in participating {
-            let binding = context.handle().selected_native_observation_binding(
-                index,
-                ObservationAction::TaskProtocol.as_str(),
-                &selected.token,
-                None,
-            )?;
-            let Some(binding) = binding else { continue };
-            ensure!(
-                binding.backend_index == index
-                    && binding.statement_run_token == selected.token
-                    && format!(
-                        "{}:{}:{}",
-                        binding.query_id_hi, binding.query_id_lo, binding.attempt_id
-                    ) == execution,
-                "selected Native observation binding differs from the terminal statement attempt"
-            );
-            let log = context.handle().be_log_contents(index)?;
-            for task in read_tasks(&log, index, &binding.backend_process_id, execution)? {
-                witness |= task.witness(case, require_layout)?;
-                tasks.push(task);
-            }
+        for task in &tasks {
+            witness |= task.witness(case, require_layout)?;
         }
         if witness {
             return Ok(tasks);
@@ -217,6 +198,66 @@ pub(super) fn await_exact_tasks(
         ))?;
         thread::sleep(remaining.min(Duration::from_millis(25)));
     }
+}
+
+pub(in crate::scenarios::native_creation) fn await_exact_plan_structure(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+    execution: &str,
+    participating: &BTreeSet<usize>,
+    expected_depth: std::ops::RangeInclusive<usize>,
+) -> Result<Vec<TaskEvidence>> {
+    loop {
+        let tasks = read_selected_tasks(context, selected, execution, participating)?;
+        if tasks.iter().any(|task| {
+            task.created
+                && task.terminal.as_deref() == Some("FINISHED")
+                && task
+                    .max_control_use_depth
+                    .is_some_and(|depth| expected_depth.contains(&depth))
+        }) {
+            return Ok(tasks);
+        }
+        let remaining = context.remaining(&format!(
+            "observe finished Task at control-use depth {expected_depth:?} for {execution}; observed {tasks:?}"
+        ))?;
+        thread::sleep(remaining.min(Duration::from_millis(25)));
+    }
+}
+
+fn read_selected_tasks(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+    execution: &str,
+    participating: &BTreeSet<usize>,
+) -> Result<Vec<TaskEvidence>> {
+    let mut tasks = Vec::new();
+    for &index in participating {
+        let binding = context.handle().selected_native_observation_binding(
+            index,
+            ObservationAction::TaskProtocol.as_str(),
+            &selected.token,
+            None,
+        )?;
+        let Some(binding) = binding else { continue };
+        ensure!(
+            binding.backend_index == index
+                && binding.statement_run_token == selected.token
+                && format!(
+                    "{}:{}:{}",
+                    binding.query_id_hi, binding.query_id_lo, binding.attempt_id
+                ) == execution,
+            "selected Native observation binding differs from the terminal statement attempt"
+        );
+        let log = context.handle().be_log_contents(index)?;
+        tasks.extend(read_tasks(
+            &log,
+            index,
+            &binding.backend_process_id,
+            execution,
+        )?);
+    }
+    Ok(tasks)
 }
 
 pub(super) fn await_refused_attempt_tasks(
@@ -301,6 +342,7 @@ fn read_tasks(
                 *word,
                 TASK_CREATE_APPLIED
                     | TASK_TERMINAL_RETAINED
+                    | TASK_PLAN_STRUCTURE
                     | TASK_CONSTANT_IPC_RECORD
                     | TASK_VALUES_BACKING
                     | TASK_VALUES_SOURCE
@@ -344,6 +386,16 @@ fn read_tasks(
                     "conflicting Task terminal states"
                 );
                 evidence.terminal = Some(state.into());
+            }
+            TASK_PLAN_STRUCTURE => {
+                let depth = fields.number("max_control_use_depth")?;
+                ensure!(
+                    evidence
+                        .max_control_use_depth
+                        .replace(depth)
+                        .is_none_or(|old| old == depth),
+                    "conflicting Native control-use depth for one Task",
+                );
             }
             TASK_CONSTANT_IPC_RECORD => {
                 let record = PoolRecord {

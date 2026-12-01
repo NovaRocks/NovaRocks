@@ -224,10 +224,11 @@ fn checked_flow_success_preserves_sparse_child_order_phase_and_primary_callback_
 #[test]
 fn zero_work_owner_error_and_empty_success_both_observe_the_original_tail() {
     for phase in phases() {
-        let members = definitions(MAX_CONTROL_DEFINITIONS + 1);
+        let members = definitions(2);
+        let uses = vec![invocation(0, 1000); MAX_CONTROL_USE_REFERENCES + 1];
         let owner = PrefixControl::default();
         assert_eq!(
-            ExpressionControlFlow::<u32>::try_new(vec![], vec![], &members, phase, &owner)
+            ExpressionControlFlow::<u32>::try_new(vec![], uses.clone(), &members, phase, &owner)
                 .unwrap_err(),
             ExpressionControlFlowError::TooManyItems,
         );
@@ -241,8 +242,14 @@ fn zero_work_owner_error_and_empty_success_both_observe_the_original_tail() {
                     ..Default::default()
                 };
                 assert_eq!(
-                    ExpressionControlFlow::<u32>::try_new(vec![], vec![], &members, phase, &owner)
-                        .unwrap_err(),
+                    ExpressionControlFlow::<u32>::try_new(
+                        vec![],
+                        uses.clone(),
+                        &members,
+                        phase,
+                        &owner
+                    )
+                    .unwrap_err(),
                     ExpressionControlFlowError::Control(cause),
                 );
                 assert_eq!(*owner.observations.lock().unwrap(), trace[..=at]);

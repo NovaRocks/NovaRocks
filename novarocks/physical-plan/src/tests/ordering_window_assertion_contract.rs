@@ -502,6 +502,154 @@ fn finish_topn_reduction(
         .map_err(|error| error.to_string())
 }
 
+fn add_fixture_rows_topn(
+    builder: &mut FragmentBuilder,
+    input: NodeId,
+    values: &[ValueId],
+    limit: u64,
+    phase: TopNPhase,
+) -> NodeId {
+    let node = builder.reserve_node_id().unwrap();
+    let ordering = values
+        .iter()
+        .map(|value| {
+            let definition = builder
+                .define(node, ty(DataType::Int64, false), ExprKind::input(*value))
+                .unwrap();
+            let root = builder.root_definition(
+                node,
+                definition,
+                novarocks_type_contract::EvaluationDemand::Value,
+                crate::RootScope::Port(0),
+            );
+            sort_expr(root, NullOrdering::Last)
+        })
+        .collect();
+    builder
+        .add_top_n(node, input, ordering, limit, 0, phase)
+        .unwrap();
+    node
+}
+
+fn topn_reconverging_orderings(
+    layers: usize,
+    repeats_first_mapping: bool,
+    lower_limit: Option<u64>,
+) -> Result<PhysicalPlan, ValidationErrors> {
+    let singleton = singleton();
+    let sequence = TopNSequenceId::new(912);
+    let mut builder = FragmentBuilder::new(FragmentId::new(912));
+    let mut input = builder.reserve_node_id().unwrap();
+    let mut values = (0..2 * layers)
+        .map(|ordinal| {
+            builder
+                .add_value(
+                    ty(DataType::Int64, false),
+                    ValueOrigin::NodeOutput {
+                        node: input,
+                        output_ordinal: u32::try_from(ordinal).unwrap(),
+                    },
+                )
+                .unwrap()
+        })
+        .collect::<Box<[_]>>();
+    builder
+        .add_values(input, Box::default(), values.clone())
+        .unwrap();
+    if let Some(limit) = lower_limit {
+        input = add_fixture_rows_topn(
+            &mut builder,
+            input,
+            &values,
+            limit,
+            TopNPhase::Partial { sequence },
+        );
+    }
+    for layer in 0..layers {
+        let node = builder.reserve_node_id().unwrap();
+        let outputs = (0..values.len())
+            .map(|ordinal| {
+                builder
+                    .add_value(
+                        ty(DataType::Int64, false),
+                        ValueOrigin::NodeOutput {
+                            node,
+                            output_ordinal: u32::try_from(ordinal).unwrap(),
+                        },
+                    )
+                    .unwrap()
+            })
+            .collect::<Box<[_]>>();
+        let mut permuted = values.clone();
+        if layer > 0 || !repeats_first_mapping {
+            permuted.swap(2 * layer, 2 * layer + 1);
+        }
+        builder
+            .insert_node_unchecked(PhysicalNode {
+                expressions: None,
+                id: node,
+                inputs: Box::from([input, input]),
+                required_inputs: Box::from([singleton.clone(), singleton.clone()]),
+                output_properties: singleton.clone(),
+                output: OutputPort {
+                    node,
+                    columns: outputs.clone(),
+                },
+                kind: NodeKind::SetOp {
+                    kind: SetOperationKind::UnionAll,
+                    input_mappings: Box::from([values, permuted]),
+                },
+            })
+            .unwrap();
+        input = node;
+        values = outputs;
+    }
+    for phase in [
+        TopNPhase::Partial { sequence },
+        TopNPhase::Final { sequence },
+    ] {
+        input = add_fixture_rows_topn(&mut builder, input, &values, 10, phase);
+    }
+    let fragment = builder.finish_fixture_definition(
+        input,
+        FragmentSink::Noop,
+        dop(),
+        crate::StagePlacementPolicy::Singleton,
+    )?;
+    let mut plan = PlanBuilder::new(version());
+    plan.add_fragment(fragment).unwrap();
+    plan.finish()
+}
+
+#[test]
+fn topn_reduction_stops_at_a_discharged_ordinary_partial() {
+    for layers in [2, 4, 6, 16] {
+        // At 16 layers the input DAG describes 65,536 distinct keys of width
+        // 32. The trace below the terminal partial is irrelevant in both the
+        // independent permutation and repeated mapping cases.
+        topn_reconverging_orderings(layers, false, None).unwrap();
+        topn_reconverging_orderings(layers, true, None).unwrap();
+    }
+}
+
+#[test]
+fn topn_reduction_keeps_proving_a_lower_declared_partial() {
+    topn_reconverging_orderings(2, false, Some(10)).unwrap();
+
+    // A wrong limit leaves a declared member unproven. Repeating its path
+    // still fails while the lower proof is pending. With every path distinct,
+    // the same unresolved trace can still exceed the retained work limit.
+    for (layers, repeated, limit) in [(2, false, 9), (2, true, 10), (16, false, 10)] {
+        let error = topn_reconverging_orderings(layers, repeated, Some(limit)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("TopN partial paths do not reduce exactly"),
+            "{error}"
+        );
+    }
+}
+
 fn window_function() -> BoundFunction {
     BoundFunction {
         legacy_metadata: Some(crate::LegacyBindingMetadata {
@@ -714,7 +862,6 @@ fn finish_window(
         &fragment,
         &pools,
         true,
-        PlanLimits::FROZEN,
         &WindowConstantControl,
     ) {
         let mut errors = crate::validation::ValidationContext::new();

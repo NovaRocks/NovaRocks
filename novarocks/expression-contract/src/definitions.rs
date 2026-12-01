@@ -125,10 +125,7 @@ pub enum ExprKind {
     /// SQL `AND` over an ordered argument list.
     ///
     /// Boolean connectives are n-ary rather than binary so that the number of
-    /// conjuncts a query writes does not become expression depth. A filter
-    /// panel that emits 300 predicates is an ordinary query, not a deep one,
-    /// and the depth bound exists to stop pathological nesting rather than to
-    /// cap how many conditions a user may write.
+    /// conjuncts do not become expression depth.
     ///
     /// The list preserves source occurrences. A demanded row error ends
     /// evaluation for that row. Value demand is decided by FALSE; TruthOnly
@@ -222,6 +219,31 @@ impl ExprKind {
             | ExprKind::Cast { .. }
             | ExprKind::IsNull { .. } => Some(ControlShape::Eager),
         })
+    }
+
+    pub(crate) fn expression_reference_count(
+        &self,
+    ) -> Result<usize, novarocks_type_contract::owned_resources::layout::LayoutResourceError> {
+        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+        match self {
+            Self::Value(_) | Self::LambdaParameter { .. } | Self::Constant(_) => Ok(0),
+            Self::Cast { .. } | Self::IsNull { .. } | Self::Lambda { .. } => Ok(1),
+            Self::Let { .. } => Ok(2),
+            Self::Conjunction { args }
+            | Self::Disjunction { args }
+            | Self::FunctionCall { args, .. } => Ok(args.len()),
+            Self::Case {
+                operand,
+                when_then,
+                else_expr,
+                ..
+            } => when_then
+                .len()
+                .checked_mul(2)
+                .and_then(|count| count.checked_add(usize::from(operand.is_some())))
+                .and_then(|count| count.checked_add(usize::from(else_expr.is_some())))
+                .ok_or(LayoutResourceError::Arithmetic),
+        }
     }
 
     /// Original ordered evaluation occurrences.

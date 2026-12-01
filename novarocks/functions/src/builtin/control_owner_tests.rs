@@ -23,7 +23,7 @@ use crate::{
 };
 use arrow_schema::{DataType, Field};
 use novarocks_type_contract::{
-    CompilePhase, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
+    CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
     ExpressionEffectContext, ExpressionEffects, ExpressionUseId, SemanticParameterId,
     SemanticParameterKey, SemanticParameterRef, SemanticParameters, ValueLogicalType,
 };

@@ -29,7 +29,7 @@ use super::{
     validate_prepared_metadata,
 };
 use crate::aggregate_host_allocator::HostAggregateAllocator;
-use crate::higher_order_call::validate_body_output;
+use crate::higher_order_call::{RetainedRequiredLambdaBodyError, validate_body_output};
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::{
@@ -37,6 +37,9 @@ use crate::{
     KernelFailure, LambdaBodyContract, LambdaElementRowMap, RequiredLambdaBodyError, RowDataError,
     SelectedValues, Selection,
 };
+
+mod resumable;
+pub use resumable::*;
 
 /// The producer supplies each actual parameter's source array and one physical
 /// index per requested element. Parent ordinals address the compact outer
@@ -232,6 +235,15 @@ impl<'input> LambdaBodyBatchOutput<'input> {
         &self,
         error_index: usize,
     ) -> Result<Option<RequiredLambdaBodyError<'input>>, KernelFailure> {
+        Ok(self
+            .retain_required_parent_error(error_index)?
+            .map(|error| error.for_original_selection(self.outer)))
+    }
+
+    pub(crate) fn retain_required_parent_error(
+        &self,
+        error_index: usize,
+    ) -> Result<Option<RetainedRequiredLambdaBodyError>, KernelFailure> {
         let Some(error) = self.errors.get(error_index) else {
             return Ok(None);
         };
@@ -240,9 +252,8 @@ impl<'input> LambdaBodyBatchOutput<'input> {
             .parent_ordinals()
             .get(error.selected_ordinal())
             .ok_or_else(|| internal("lambda error lost its selected parent"))?;
-        Ok(Some(RequiredLambdaBodyError::from_batch(
+        Ok(Some(RequiredLambdaBodyError::retain_batch_error(
             Arc::clone(&self.body),
-            self.outer,
             parent,
             error,
             self.origin.clone(),
@@ -386,25 +397,14 @@ impl<'input> HigherOrderInvocation<'_, 'input> {
         };
         control.checkpoint(0)?;
         let Some(call) = &mut self.call else {
-            let result_type = self.contract.result_type().data_type();
-            let output = SelectedValues::try_new(
-                self.selection,
-                result_type,
-                new_empty_array(result_type),
-                Box::default(),
-            )
-            .map_err(|_| internal("empty higher-order result violates its exact type"))?;
+            let output = empty_output(self.selection, self.contract)?;
             *self.failed = false;
             return Ok(HigherOrderEvaluationStep::Complete(output));
         };
         let observed = crate::KernelControlObservation::new(control);
         let step = observed.finish(call.advance(completed, &observed))?;
         validate_prepared_metadata(self.prepared, self.contract, self.body, self.retained_bound)?;
-        if call.instance_retained_bytes() > self.retained_bound {
-            return Err(internal(
-                "higher-order instance exceeded its lifetime retained bound",
-            ));
-        }
+        validate_retained_bound(call.instance_retained_bytes(), self.retained_bound)?;
         control.checkpoint(0)?;
         match step {
             HigherOrderStep::Request(batch) => {
@@ -447,15 +447,7 @@ impl HigherOrderEvaluationInstance {
         allocator: &Arc<dyn AggregateStateAllocator>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<HigherOrderInvocation<'call, 'input>, KernelFailure> {
-        if self.failed {
-            return Err(KernelFailure::InstanceFailed);
-        }
-        // Only a validated final step makes this instance reusable.
-        self.failed = true;
-        control.checkpoint(0)?;
-        self.validate_metadata()?;
-        self.retained_bytes()?;
-        super::validate_ordinary_inputs(&self.contract, selection, arguments, control)?;
+        self.prepare_invocation(selection, arguments, control)?;
         let (call, origin) = if selection.is_empty() {
             (None, None)
         } else {
@@ -475,11 +467,7 @@ impl HigherOrderEvaluationInstance {
                 &self.body,
                 self.retained_bound,
             )?;
-            if call.instance_retained_bytes() > self.retained_bound {
-                return Err(internal(
-                    "higher-order instance exceeded its lifetime retained bound",
-                ));
-            }
+            validate_retained_bound(call.instance_retained_bytes(), self.retained_bound)?;
             control.checkpoint(0)?;
             (Some(call), Some(origin))
         };
@@ -495,6 +483,46 @@ impl HigherOrderEvaluationInstance {
             failed: &mut self.failed,
         })
     }
+
+    fn prepare_invocation(
+        &mut self,
+        selection: Selection<'_>,
+        arguments: &[EvaluatedArgument<'_>],
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        if self.failed {
+            return Err(KernelFailure::InstanceFailed);
+        }
+        // Only a validated final step makes this instance reusable.
+        self.failed = true;
+        control.checkpoint(0)?;
+        self.validate_metadata()?;
+        self.retained_bytes()?;
+        super::validate_ordinary_inputs(&self.contract, selection, arguments, control)
+    }
+}
+
+fn empty_output<'input>(
+    selection: Selection<'input>,
+    contract: &HigherOrderCallContract,
+) -> Result<SelectedValues<'input>, KernelFailure> {
+    let result_type = contract.result_type().data_type();
+    SelectedValues::try_new(
+        selection,
+        result_type,
+        new_empty_array(result_type),
+        Box::default(),
+    )
+    .map_err(|_| internal("empty higher-order result violates its exact type"))
+}
+
+fn validate_retained_bound(bytes: usize, retained_bound: usize) -> Result<(), KernelFailure> {
+    if bytes > retained_bound {
+        return Err(internal(
+            "higher-order instance exceeded its lifetime retained bound",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -44,7 +44,7 @@ use crate::optimizer::scalar::{ScalarArena, ScalarId};
 use crate::planner::distributed::build::{
     ContractLoweringError, StandaloneScalarEmission, lower_required_constant_unit,
 };
-use crate::planner::optimizer_bridge::scalar::materialize;
+use crate::planner::optimizer_bridge::scalar::observed_materializer;
 
 pub(super) enum FoldNodeOutcome {
     Folded(ConstantValue),
@@ -76,8 +76,9 @@ pub(super) fn fold_node(
         .sealed_functions()
         .ok_or_else(|| invalid("constant folding has no sealed function catalog"))?;
     let control = ctx.control_view();
-    control.checkpoint(CompilePhase::Validate, 0)?;
-    let expression = materialize(arena, input);
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate)?;
+    let expression = observed_materializer(arena, &mut work).expr(input);
+    let expression = work.finish_result(expression, SqlCompileError::from)?;
     let source = lower_required_constant_unit(
         &expression,
         Arc::clone(ctx.function_catalog_arc()),
@@ -158,13 +159,13 @@ fn has_only_pure_constants(
 fn lower_for_fold(
     source: Result<StandaloneScalarEmission, ContractLoweringError>,
 ) -> Result<Option<StandaloneScalarEmission>, SqlCompileError> {
-    use ExpressionControlFlowError::{TooDeep, TooManyItems};
+    use ExpressionControlFlowError::TooManyItems;
     use FunctionBindingError::UnavailableImplementation;
     match source {
         Ok(source) => Ok(Some(source)),
         Err(
             ContractLoweringError::UnsupportedExpression { .. }
-            | ContractLoweringError::Unit(UnitError::Flow(TooDeep | TooManyItems))
+            | ContractLoweringError::Unit(UnitError::Flow(TooManyItems))
             | ContractLoweringError::Unit(UnitError::Binding(UnavailableImplementation(_)))
             | ContractLoweringError::FunctionBinding(UnavailableImplementation(_))
             | ContractLoweringError::LogicalCallSource(LogicalCallArgumentCaptureError::Binding(

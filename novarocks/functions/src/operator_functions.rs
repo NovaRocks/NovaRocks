@@ -137,8 +137,7 @@ mod tests {
         use crate::{
             CallArgumentUses, CallEffectInput, FunctionArgument, FunctionArgumentType,
             FunctionBindingRequest, FunctionCandidate, FunctionIntrinsicRowError,
-            FunctionValueType, MAX_CALL_EFFECT_ARGUMENTS, PreparedPureKernel, PureCallPreparation,
-            ScopedExpressionEffects,
+            FunctionValueType, PreparedPureKernel, PureCallPreparation, ScopedExpressionEffects,
         };
         use arrow_schema::DataType;
         use novarocks_type_contract::{
@@ -152,7 +151,7 @@ mod tests {
         let control = crate::binding_test_control();
         let probe_type = FunctionValueType::new(DataType::Int64, false);
         let element_type = FunctionValueType::new(DataType::Int64, true);
-        let member_count = MAX_CALL_EFFECT_ARGUMENTS + 1;
+        let member_count = 4_097;
         let mut members = vec![
             FunctionCandidate {
                 value_type: probe_type.clone(),

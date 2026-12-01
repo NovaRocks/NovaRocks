@@ -18,12 +18,13 @@
 //! Transitional helpers between analyzer/planner expression wrappers and
 //! memo-native `ScalarId` wrappers.
 
-use std::collections::HashSet;
+use std::{cell::RefCell, collections::HashSet, convert::Infallible};
 
-use novarocks_type_contract::FunctionValueType;
+use novarocks_type_contract::{CompileCheckpoints, FunctionValueType};
 
 use crate::analysis::{ExprKind, OutputColumn, ProjectItem, SortItem, TypedExpr};
 use crate::column_id::ColumnId;
+use crate::compiler::SqlCompileError;
 use crate::optimizer::operator::{
     AggregateOutputLayout, ScalarAggregateSpec, ScalarProjectItem, ScalarWindowSpec,
 };
@@ -44,7 +45,7 @@ pub(crate) fn intern_exprs(
 }
 
 pub(crate) fn materialize_exprs(arena: &ScalarArena, exprs: &[ScalarId]) -> Vec<TypedExpr> {
-    exprs.iter().map(|expr| materialize(arena, *expr)).collect()
+    infallible(unobserved_materializer(arena).exprs(exprs))
 }
 
 pub(crate) fn intern_sort_item(
@@ -71,20 +72,13 @@ pub(crate) fn intern_sort_items(
         .collect::<Result<Vec<_>, crate::compiler::SqlCompileError>>()
 }
 
+#[cfg(test)]
 pub(crate) fn materialize_sort_key(arena: &ScalarArena, key: &SortKey) -> SortItem {
-    let mut expr = materialize(arena, key.expr);
-    apply_column_display(&mut expr, key.display.as_ref());
-    SortItem {
-        expr,
-        asc: key.asc,
-        nulls_first: key.nulls_first,
-    }
+    infallible(unobserved_materializer(arena).sort_key(key))
 }
 
 pub(crate) fn materialize_sort_keys(arena: &ScalarArena, keys: &[SortKey]) -> Vec<SortItem> {
-    keys.iter()
-        .map(|key| materialize_sort_key(arena, key))
-        .collect()
+    infallible(unobserved_materializer(arena).sort_keys(keys))
 }
 
 pub(crate) fn intern_project_item(
@@ -113,27 +107,19 @@ pub(crate) fn intern_project_items(
         .collect::<Result<Vec<_>, crate::compiler::SqlCompileError>>()
 }
 
+#[cfg(test)]
 pub(crate) fn materialize_project_item(
     arena: &ScalarArena,
     item: &ScalarProjectItem,
 ) -> ProjectItem {
-    let mut expr = materialize(arena, item.expr);
-    apply_column_display(&mut expr, item.expr_display.as_ref());
-    ProjectItem {
-        expr,
-        output_name: item.output_name.clone(),
-        output_column_id: item.output_column_id,
-    }
+    infallible(unobserved_materializer(arena).project_item(item))
 }
 
 pub(crate) fn materialize_project_items(
     arena: &ScalarArena,
     items: &[ScalarProjectItem],
 ) -> Vec<ProjectItem> {
-    items
-        .iter()
-        .map(|item| materialize_project_item(arena, item))
-        .collect()
+    infallible(unobserved_materializer(arena).project_items(items))
 }
 
 pub(crate) fn intern_aggregate_call(
@@ -198,26 +184,13 @@ fn aggregate_output_column<'a>(
     output_column
 }
 
+#[cfg(test)]
 pub(crate) fn materialize_aggregate_call(
     arena: &ScalarArena,
     call: &ScalarAggregateSpec,
     output_layout: &AggregateOutputLayout,
 ) -> AggregateCall {
-    let output_column = aggregate_output_column(call, output_layout);
-    let source = match call.source.try_map_parts(
-        |arguments| Ok::<_, std::convert::Infallible>(materialize_exprs(arena, arguments)),
-        |order_by| Ok::<_, std::convert::Infallible>(materialize_sort_keys(arena, order_by)),
-    ) {
-        Ok(source) => source,
-        Err(never) => match never {},
-    };
-    AggregateCall {
-        name: call.name.clone(),
-        source,
-        distinct: call.distinct,
-        result_type: output_column.value_type.clone(),
-        output_column_id: call.output_column_id,
-    }
+    infallible(unobserved_materializer(arena).aggregate_call(call, output_layout))
 }
 
 pub(crate) fn materialize_aggregate_calls(
@@ -225,18 +198,7 @@ pub(crate) fn materialize_aggregate_calls(
     calls: &[ScalarAggregateSpec],
     output_layout: &AggregateOutputLayout,
 ) -> Vec<AggregateCall> {
-    let mut seen = std::collections::HashSet::new();
-    calls
-        .iter()
-        .map(|call| {
-            assert!(
-                seen.insert(call.output_column_id),
-                "duplicate ScalarAggregateSpec output_column_id {}",
-                call.output_column_id.0
-            );
-            materialize_aggregate_call(arena, call, output_layout)
-        })
-        .collect()
+    infallible(unobserved_materializer(arena).aggregate_calls(calls, output_layout))
 }
 
 pub(crate) fn intern_window_expr(
@@ -301,27 +263,13 @@ fn window_output_column<'a>(
     output_column
 }
 
+#[cfg(test)]
 pub(crate) fn materialize_window_expr(
     arena: &ScalarArena,
     expr: &ScalarWindowSpec,
     output_columns: &[OutputColumn],
 ) -> WindowExpr {
-    let output_column = window_output_column(expr, output_columns);
-    WindowExpr {
-        name: expr.name.clone(),
-        args: materialize_exprs(arena, &expr.args),
-        distinct: expr.distinct,
-        binding: expr.binding.clone(),
-        function_order_by: materialize_sort_keys(arena, &expr.function_order_by),
-        aggregate_binding: expr.aggregate_binding.clone(),
-        partition_by: materialize_exprs(arena, &expr.partition_by),
-        order_by: materialize_sort_keys(arena, &expr.order_by),
-        window_frame: expr.window_frame.clone(),
-        result_type: output_column.value_type.data_type().clone(),
-        output_name: output_column.name.clone(),
-        output_column_id: expr.output_column_id,
-        ignore_nulls: expr.ignore_nulls,
-    }
+    infallible(unobserved_materializer(arena).window_expr(expr, output_columns))
 }
 
 pub(crate) fn materialize_window_exprs(
@@ -329,18 +277,7 @@ pub(crate) fn materialize_window_exprs(
     exprs: &[ScalarWindowSpec],
     output_columns: &[OutputColumn],
 ) -> Vec<WindowExpr> {
-    let mut seen = HashSet::new();
-    exprs
-        .iter()
-        .map(|expr| {
-            assert!(
-                seen.insert(expr.output_column_id),
-                "duplicate ScalarWindowSpec output_column_id {}",
-                expr.output_column_id.0
-            );
-            materialize_window_expr(arena, expr, output_columns)
-        })
-        .collect()
+    infallible(unobserved_materializer(arena).window_exprs(exprs, output_columns))
 }
 
 #[allow(
@@ -1042,154 +979,404 @@ pub(crate) fn intern_typed(
 }
 
 /// Rebuild an analyzer `TypedExpr` from an interned id.
-#[recursive::recursive]
 pub(crate) fn materialize(arena: &ScalarArena, id: ScalarId) -> TypedExpr {
-    let kind = match arena.node(id) {
-        ScalarNode::ColumnRef(cid) => {
-            let display = arena.column_display(*cid);
-            ExprKind::ColumnRef {
-                column_id: *cid,
-                qualifier: display.and_then(|item| item.qualifier.clone()),
-                column: display
-                    .map(|item| item.column.clone())
-                    .unwrap_or_else(|| format!("col{}", cid.0)),
-            }
-        }
-        ScalarNode::Let {
-            binding,
-            initializer,
-            body,
-        } => ExprKind::Let {
-            binding: *binding,
-            initializer: novarocks_parser::ast::AstBox::new(materialize(arena, *initializer)),
-            body: novarocks_parser::ast::AstBox::new(materialize(arena, *body)),
-        },
-        ScalarNode::LocalValue(binding) => ExprKind::LocalValue(*binding),
-        ScalarNode::LambdaParamRef { name, slot_id } => ExprKind::LambdaParamRef {
-            name: name.clone(),
-            slot_id: *slot_id,
-        },
-        ScalarNode::Literal(HashableLiteral(v)) => ExprKind::Literal(v.clone()),
-        ScalarNode::Constant(value) => ExprKind::Constant(value.clone()),
-        ScalarNode::BooleanConnective { op, left, right } => ExprKind::BooleanConnective {
-            left: novarocks_parser::ast::AstBox::new(materialize(arena, *left)),
-            op: *op,
-            right: novarocks_parser::ast::AstBox::new(materialize(arena, *right)),
-        },
-        ScalarNode::FunctionCall {
-            name,
-            args,
-            distinct,
-            binding,
-            volatility,
-        } => ExprKind::FunctionCall {
-            name: name.clone(),
-            args: args.iter().map(|a| materialize(arena, *a)).collect(),
-            distinct: *distinct,
-            binding: binding.clone(),
-            volatility: *volatility,
-        },
-        ScalarNode::LambdaFunction { params, body } => ExprKind::LambdaFunction {
-            params: params.clone(),
-            body: novarocks_parser::ast::AstBox::new(materialize(arena, *body)),
-        },
-        ScalarNode::AggregateCall {
-            occurrence,
-            filter,
-            name,
-            args,
-            distinct,
-            order_by,
-            resolved,
-        } => ExprKind::AggregateCall {
-            occurrence: occurrence
-                .clone()
-                .unwrap_or_else(crate::analysis::AggregateOccurrence::new),
-            filter: filter.map(|id| novarocks_parser::ast::AstBox::new(materialize(arena, id))),
-            name: name.clone(),
-            args: args.iter().map(|a| materialize(arena, *a)).collect(),
-            distinct: *distinct,
-            order_by: order_by
-                .iter()
-                .map(|key| materialize_sort_key(arena, key))
-                .collect(),
-            resolved: resolved.clone(),
-        },
-        ScalarNode::Cast {
-            cast_mode,
-            child,
-            target,
-            decimal_overflow_policy,
-        } => ExprKind::Cast {
-            cast_mode: *cast_mode,
-            expr: novarocks_parser::ast::AstBox::new(materialize(arena, *child)),
-            target: target.clone(),
-            decimal_overflow_policy: *decimal_overflow_policy,
-        },
-        ScalarNode::IsNull { child, negated } => ExprKind::IsNull {
-            expr: novarocks_parser::ast::AstBox::new(materialize(arena, *child)),
-            negated: *negated,
-        },
-        ScalarNode::Case {
-            ieee_float_equality,
-            operand,
-            when_then,
-            else_expr,
-        } => ExprKind::Case {
-            ieee_float_equality: *ieee_float_equality,
-            operand: operand
-                .map(|item| novarocks_parser::ast::AstBox::new(materialize(arena, item))),
-            when_then: when_then
-                .iter()
-                .map(|(when, then)| (materialize(arena, *when), materialize(arena, *then)))
-                .collect(),
-            else_expr: else_expr
-                .map(|item| novarocks_parser::ast::AstBox::new(materialize(arena, item))),
-        },
-        ScalarNode::Nested(child) => ExprKind::Nested(novarocks_parser::ast::AstBox::new(
-            materialize(arena, *child),
-        )),
-        ScalarNode::WindowCall {
-            name,
-            args,
-            distinct,
-            binding,
-            function_order_by,
-            aggregate_binding,
-            partition_by,
-            order_by,
-            window_frame,
-            ignore_nulls,
-        } => ExprKind::WindowCall {
-            name: name.clone(),
-            args: args.iter().map(|a| materialize(arena, *a)).collect(),
-            distinct: *distinct,
-            binding: binding.clone(),
-            function_order_by: function_order_by
-                .iter()
-                .map(|key| materialize_sort_key(arena, key))
-                .collect(),
-            aggregate_binding: aggregate_binding.clone(),
-            partition_by: partition_by
-                .iter()
-                .map(|expr| materialize(arena, *expr))
-                .collect(),
-            order_by: order_by
-                .iter()
-                .map(|key| materialize_sort_key(arena, key))
-                .collect(),
-            window_frame: window_frame.clone(),
-            ignore_nulls: *ignore_nulls,
-        },
-        ScalarNode::Lambda { params, body } => ExprKind::Lambda {
-            params: params.clone(),
-            body: novarocks_parser::ast::AstBox::new(materialize(arena, *body)),
-        },
-    };
-    TypedExpr {
-        kind,
-        value_type: arena.value_type(id).clone(),
+    infallible(unobserved_materializer(arena).expr(id))
+}
+
+fn infallible<T>(result: Result<T, Infallible>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(never) => match never {},
     }
+}
+
+fn unobserved_materializer(
+    arena: &ScalarArena,
+) -> ScalarMaterializer<'_, impl Fn() -> Result<(), Infallible>> {
+    ScalarMaterializer {
+        arena,
+        observe: || Ok(()),
+    }
+}
+
+pub(crate) fn observed_materializer<'a>(
+    arena: &'a ScalarArena,
+    work: &'a mut CompileCheckpoints<'_>,
+) -> ScalarMaterializer<'a, impl Fn() -> Result<(), SqlCompileError> + 'a> {
+    let work = RefCell::new(work);
+    ScalarMaterializer {
+        arena,
+        observe: move || Ok(work.borrow_mut().step()?),
+    }
+}
+
+pub(crate) struct ScalarMaterializer<'a, C> {
+    arena: &'a ScalarArena,
+    observe: C,
+}
+
+impl<C, E> ScalarMaterializer<'_, C>
+where
+    C: Fn() -> Result<(), E>,
+{
+    pub(crate) fn step(&self) -> Result<(), E> {
+        (self.observe)()
+    }
+
+    #[recursive::recursive]
+    pub(crate) fn expr(&self, id: ScalarId) -> Result<TypedExpr, E> {
+        (self.observe)()?;
+        let kind = match self.arena.node(id) {
+            ScalarNode::ColumnRef(cid) => {
+                let display = self.arena.column_display(*cid);
+                ExprKind::ColumnRef {
+                    column_id: *cid,
+                    qualifier: display.and_then(|item| item.qualifier.clone()),
+                    column: display
+                        .map(|item| item.column.clone())
+                        .unwrap_or_else(|| format!("col{}", cid.0)),
+                }
+            }
+            ScalarNode::Let {
+                binding,
+                initializer,
+                body,
+            } => ExprKind::Let {
+                binding: *binding,
+                initializer: novarocks_parser::ast::AstBox::new(self.expr(*initializer)?),
+                body: novarocks_parser::ast::AstBox::new(self.expr(*body)?),
+            },
+            ScalarNode::LocalValue(binding) => ExprKind::LocalValue(*binding),
+            ScalarNode::LambdaParamRef { name, slot_id } => ExprKind::LambdaParamRef {
+                name: name.clone(),
+                slot_id: *slot_id,
+            },
+            ScalarNode::Literal(HashableLiteral(v)) => ExprKind::Literal(v.clone()),
+            ScalarNode::Constant(value) => ExprKind::Constant(value.clone()),
+            ScalarNode::BooleanConnective { op, left, right } => ExprKind::BooleanConnective {
+                left: novarocks_parser::ast::AstBox::new(self.expr(*left)?),
+                op: *op,
+                right: novarocks_parser::ast::AstBox::new(self.expr(*right)?),
+            },
+            ScalarNode::FunctionCall {
+                name,
+                args,
+                distinct,
+                binding,
+                volatility,
+            } => ExprKind::FunctionCall {
+                name: name.clone(),
+                args: self.exprs(args)?.into(),
+                distinct: *distinct,
+                binding: binding.clone(),
+                volatility: *volatility,
+            },
+            ScalarNode::LambdaFunction { params, body } => ExprKind::LambdaFunction {
+                params: params.clone(),
+                body: novarocks_parser::ast::AstBox::new(self.expr(*body)?),
+            },
+            ScalarNode::AggregateCall {
+                occurrence,
+                filter,
+                name,
+                args,
+                distinct,
+                order_by,
+                resolved,
+            } => ExprKind::AggregateCall {
+                occurrence: occurrence
+                    .clone()
+                    .unwrap_or_else(crate::analysis::AggregateOccurrence::new),
+                filter: self.optional_box(*filter)?,
+                name: name.clone(),
+                args: self.exprs(args)?.into(),
+                distinct: *distinct,
+                order_by: self.sort_keys(order_by)?.into(),
+                resolved: resolved.clone(),
+            },
+            ScalarNode::Cast {
+                cast_mode,
+                child,
+                target,
+                decimal_overflow_policy,
+            } => ExprKind::Cast {
+                cast_mode: *cast_mode,
+                expr: novarocks_parser::ast::AstBox::new(self.expr(*child)?),
+                target: target.clone(),
+                decimal_overflow_policy: *decimal_overflow_policy,
+            },
+            ScalarNode::IsNull { child, negated } => ExprKind::IsNull {
+                expr: novarocks_parser::ast::AstBox::new(self.expr(*child)?),
+                negated: *negated,
+            },
+            ScalarNode::Case {
+                ieee_float_equality,
+                operand,
+                when_then,
+                else_expr,
+            } => ExprKind::Case {
+                ieee_float_equality: *ieee_float_equality,
+                operand: self.optional_box(*operand)?,
+                when_then: when_then
+                    .iter()
+                    .map(|(when, then)| Ok((self.expr(*when)?, self.expr(*then)?)))
+                    .collect::<Result<_, E>>()?,
+                else_expr: self.optional_box(*else_expr)?,
+            },
+            ScalarNode::Nested(child) => {
+                ExprKind::Nested(novarocks_parser::ast::AstBox::new(self.expr(*child)?))
+            }
+            ScalarNode::WindowCall {
+                name,
+                args,
+                distinct,
+                binding,
+                function_order_by,
+                aggregate_binding,
+                partition_by,
+                order_by,
+                window_frame,
+                ignore_nulls,
+            } => ExprKind::WindowCall {
+                name: name.clone(),
+                args: self.exprs(args)?.into(),
+                distinct: *distinct,
+                binding: binding.clone(),
+                function_order_by: self.sort_keys(function_order_by)?.into(),
+                aggregate_binding: aggregate_binding.clone(),
+                partition_by: self.exprs(partition_by)?.into(),
+                order_by: self.sort_keys(order_by)?.into(),
+                window_frame: window_frame.clone(),
+                ignore_nulls: *ignore_nulls,
+            },
+            ScalarNode::Lambda { params, body } => ExprKind::Lambda {
+                params: params.clone(),
+                body: novarocks_parser::ast::AstBox::new(self.expr(*body)?),
+            },
+        };
+        Ok(TypedExpr {
+            kind,
+            value_type: self.arena.value_type(id).clone(),
+        })
+    }
+
+    fn optional_box(
+        &self,
+        id: Option<ScalarId>,
+    ) -> Result<Option<novarocks_parser::ast::AstBox<TypedExpr>>, E> {
+        id.map(|id| self.expr(id).map(novarocks_parser::ast::AstBox::new))
+            .transpose()
+    }
+
+    pub(crate) fn exprs(&self, ids: &[ScalarId]) -> Result<Vec<TypedExpr>, E> {
+        ids.iter().map(|&id| self.expr(id)).collect()
+    }
+
+    fn sort_key(&self, key: &SortKey) -> Result<SortItem, E> {
+        let mut expr = self.expr(key.expr)?;
+        apply_column_display(&mut expr, key.display.as_ref());
+        Ok(SortItem {
+            expr,
+            asc: key.asc,
+            nulls_first: key.nulls_first,
+        })
+    }
+
+    pub(crate) fn sort_keys(&self, keys: &[SortKey]) -> Result<Vec<SortItem>, E> {
+        keys.iter().map(|key| self.sort_key(key)).collect()
+    }
+
+    fn project_item(&self, item: &ScalarProjectItem) -> Result<ProjectItem, E> {
+        let mut expr = self.expr(item.expr)?;
+        apply_column_display(&mut expr, item.expr_display.as_ref());
+        Ok(ProjectItem {
+            expr,
+            output_name: item.output_name.clone(),
+            output_column_id: item.output_column_id,
+        })
+    }
+
+    pub(crate) fn project_items(&self, items: &[ScalarProjectItem]) -> Result<Vec<ProjectItem>, E> {
+        items.iter().map(|item| self.project_item(item)).collect()
+    }
+
+    fn aggregate_call(
+        &self,
+        call: &ScalarAggregateSpec,
+        output_layout: &AggregateOutputLayout,
+    ) -> Result<AggregateCall, E> {
+        (self.observe)()?;
+        let output_column = aggregate_output_column(call, output_layout);
+        let source = call.source.try_map_parts(
+            |arguments| self.exprs(arguments),
+            |order_by| self.sort_keys(order_by),
+        )?;
+        Ok(AggregateCall {
+            name: call.name.clone(),
+            source,
+            distinct: call.distinct,
+            result_type: output_column.value_type.clone(),
+            output_column_id: call.output_column_id,
+        })
+    }
+
+    pub(crate) fn aggregate_calls(
+        &self,
+        calls: &[ScalarAggregateSpec],
+        output_layout: &AggregateOutputLayout,
+    ) -> Result<Vec<AggregateCall>, E> {
+        let mut seen = HashSet::new();
+        calls
+            .iter()
+            .map(|call| {
+                assert!(
+                    seen.insert(call.output_column_id),
+                    "duplicate ScalarAggregateSpec output_column_id {}",
+                    call.output_column_id.0
+                );
+                self.aggregate_call(call, output_layout)
+            })
+            .collect()
+    }
+
+    fn window_expr(
+        &self,
+        expr: &ScalarWindowSpec,
+        output_columns: &[OutputColumn],
+    ) -> Result<WindowExpr, E> {
+        (self.observe)()?;
+        let output_column = window_output_column(expr, output_columns);
+        Ok(WindowExpr {
+            name: expr.name.clone(),
+            args: self.exprs(&expr.args)?,
+            distinct: expr.distinct,
+            binding: expr.binding.clone(),
+            function_order_by: self.sort_keys(&expr.function_order_by)?,
+            aggregate_binding: expr.aggregate_binding.clone(),
+            partition_by: self.exprs(&expr.partition_by)?,
+            order_by: self.sort_keys(&expr.order_by)?,
+            window_frame: expr.window_frame.clone(),
+            result_type: output_column.value_type.data_type().clone(),
+            output_name: output_column.name.clone(),
+            output_column_id: expr.output_column_id,
+            ignore_nulls: expr.ignore_nulls,
+        })
+    }
+
+    pub(crate) fn window_exprs(
+        &self,
+        exprs: &[ScalarWindowSpec],
+        output_columns: &[OutputColumn],
+    ) -> Result<Vec<WindowExpr>, E> {
+        let mut seen = HashSet::new();
+        exprs
+            .iter()
+            .map(|expr| {
+                assert!(
+                    seen.insert(expr.output_column_id),
+                    "duplicate ScalarWindowSpec output_column_id {}",
+                    expr.output_column_id.0
+                );
+                self.window_expr(expr, output_columns)
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn deep_scalar_materialization_unwinds_completed_left_branch_on_original_control() {
+    use novarocks_parser::ast::AstBox;
+    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Control {
+        trace: Mutex<Vec<(CompilePhase, u32)>>,
+        refuse: Option<usize>,
+    }
+    impl PureCompileControl for Control {
+        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            let mut trace = self.trace.lock().unwrap();
+            let index = trace.len();
+            assert!(self.refuse.is_none_or(|stop| index <= stop));
+            trace.push((phase, units));
+            if self.refuse == Some(index) {
+                return Err(CompileControlError::DeadlineExceeded);
+            }
+            Ok(())
+        }
+    }
+
+    const DEPTH: usize = 1_024;
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let ty = FunctionValueType::new(arrow::datatypes::DataType::Boolean, false);
+            let mut branch = TypedExpr {
+                kind: ExprKind::Literal(crate::analysis::LiteralValue::Bool(true)),
+                value_type: ty.clone(),
+            };
+            for _ in 0..DEPTH {
+                branch = TypedExpr {
+                    kind: ExprKind::Nested(AstBox::new(branch)),
+                    value_type: ty.clone(),
+                };
+            }
+            let value = TypedExpr {
+                kind: ExprKind::BooleanConnective {
+                    left: AstBox::new(branch.clone()),
+                    op: crate::common::BooleanOp::And,
+                    right: AstBox::new(branch),
+                },
+                value_type: ty,
+            };
+            let mut arena = ScalarArena::new();
+            let id = intern_typed(
+                &mut arena,
+                &value,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
+            let materialize = |control: &Control| {
+                let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
+                let result = observed_materializer(&arena, &mut work).expr(id);
+                work.finish_result(result, SqlCompileError::from)
+            };
+            let observed = Control::default();
+            let expression = materialize(&observed).unwrap();
+            let ExprKind::BooleanConnective { left, right, .. } = &expression.kind else {
+                panic!("original root");
+            };
+            for root in [left, right] {
+                let mut expr = &**root;
+                for _ in 0..DEPTH {
+                    let ExprKind::Nested(child) = &expr.kind else {
+                        panic!("original nested operand");
+                    };
+                    expr = child;
+                }
+                assert!(matches!(
+                    expr.kind,
+                    ExprKind::Literal(crate::analysis::LiteralValue::Bool(true))
+                ));
+            }
+            drop(expression);
+            let baseline = observed.trace.into_inner().unwrap();
+            let refusing = Control {
+                refuse: Some(6),
+                ..Control::default()
+            };
+            assert!(matches!(
+                materialize(&refusing),
+                Err(SqlCompileError::DeadlineExceeded)
+            ));
+            assert_eq!(refusing.trace.into_inner().unwrap(), baseline[..=6]);
+            drop(value);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[allow(

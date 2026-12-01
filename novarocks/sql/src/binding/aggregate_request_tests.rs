@@ -129,24 +129,16 @@ fn capture_refuses_uncertified_same_signature_and_observes_every_control_prefix(
 }
 
 #[test]
-fn static_capture_argument_bound_precedes_request_allocation_and_shape_check() {
+fn static_capture_checks_selected_arity_above_the_former_limit() {
     let policy = crate::constant::test_constant_policy();
-    // COUNT has one installed logical channel. This source intentionally has
-    // invalid arity; the boundary checks do not claim a wide installed overload.
-    let near = source(true, MAX_CALL_EFFECT_ARGUMENTS);
-    let control = Control::default();
-    assert!(matches!(
-        capture_aggregate_logical_request(&near, policy, &control),
-        Err(AggregateRequestCaptureError::InvalidSource(_))
-    ));
-    assert_eq!(control.trace.into_inner().unwrap(), vec![0, 1]);
-    let over = source(true, MAX_CALL_EFFECT_ARGUMENTS + 1);
-    let control = Control::default();
-    assert!(matches!(
-        capture_aggregate_logical_request(&over, policy, &control),
-        Err(AggregateRequestCaptureError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-    assert_eq!(control.trace.into_inner().unwrap(), vec![0]);
+    for count in [4_096, 4_097] {
+        // COUNT still requires its original exact single-channel signature.
+        let source = source(true, count);
+        let control = Control::default();
+        assert!(matches!(
+            capture_aggregate_logical_request(&source, policy, &control),
+            Err(AggregateRequestCaptureError::InvalidSource(_))
+        ));
+        assert_eq!(control.trace.into_inner().unwrap(), vec![0, 1]);
+    }
 }

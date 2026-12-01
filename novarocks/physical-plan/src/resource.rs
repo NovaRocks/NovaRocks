@@ -131,7 +131,6 @@ impl CutResourcePreflight {
         )?);
         Ok(())
     }
-    #[cfg(test)]
     pub(crate) fn add_filter_in(
         &mut self,
         filter: &RuntimeFilter,
@@ -168,13 +167,11 @@ impl CutResourcePreflight {
         &mut self,
         fragment: &Fragment,
         pools: &crate::ConstantPools,
-        limits: crate::PlanLimits,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), crate::ConstantReferenceError> {
         add_unpivot_source_usage(
             fragment,
             pools,
-            limits,
             &mut self.usage,
             crate::constants::ConstantValidationMode::Plain,
             work,
@@ -185,13 +182,11 @@ impl CutResourcePreflight {
         &mut self,
         fragment: &Fragment,
         pools: &crate::ConstantPools,
-        limits: crate::PlanLimits,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), crate::ConstantReferenceError> {
         add_unpivot_source_usage(
             fragment,
             pools,
-            limits,
             &mut self.usage,
             crate::constants::ConstantValidationMode::Caller,
             work,
@@ -210,6 +205,7 @@ impl CutResourcePreflight {
         add_distribution_usage(distribution, &mut self.usage);
     }
 
+    #[cfg(test)]
     pub(crate) fn add_filter(
         &mut self,
         filter: &RuntimeFilter,
@@ -371,6 +367,7 @@ fn plan_usage(plan: &PhysicalPlan, errors: &mut ValidationContext) -> ResourceUs
         Err(never) => match never {},
     }
 }
+#[cfg(test)]
 fn add_runtime_filter_usage(
     filter: &RuntimeFilter,
     path: &str,
@@ -618,14 +615,7 @@ fn validate_plan_resources_core(
         let mut fragment_usage = fragment_usage(fragment, errors);
         work.flush()?;
         let before = fragment_usage;
-        add_unpivot_source_usage(
-            fragment,
-            plan.constants(),
-            crate::PlanLimits::FROZEN,
-            &mut fragment_usage,
-            mode,
-            work,
-        )?;
+        add_unpivot_source_usage(fragment, plan.constants(), &mut fragment_usage, mode, work)?;
         validate_usage(
             "constants.fragment.resources",
             fragment_usage,
@@ -653,7 +643,6 @@ fn validate_plan_resources_core(
 fn add_unpivot_source_usage(
     fragment: &Fragment,
     pools: &crate::ConstantPools,
-    limits: crate::PlanLimits,
     usage: &mut ResourceUsage,
     mode: crate::constants::ConstantValidationMode,
     work: &mut CompileCheckpoints<'_>,
@@ -663,43 +652,24 @@ fn add_unpivot_source_usage(
     }
     let resource =
         || crate::ConstantReferenceError::Control(CompileControlError::ResourceExhausted);
-    let mut previous = None;
-    let mut node_items = 0_usize;
-    let mut node_bytes = 0_u64;
     crate::constants::visit_unpivot_constants_observed(
         fragment,
         work,
-        |node, constant, output, work| {
+        |_, constant, output, work| {
             if crate::constants::collection_reference(constant).is_none() {
                 return Ok(());
             }
-            if previous != Some(node) {
-                previous = Some(node);
-                node_items = 0;
-                node_bytes = 0;
-            }
-            let item_bound = limits
-                .unpivot_collection_items
-                .checked_sub(node_items)
-                .ok_or_else(resource)?
-                .min(
-                    usage
-                        .max_items
-                        .checked_sub(usage.items)
-                        .ok_or_else(resource)?,
-                );
-            let byte_bound = (crate::MAX_UNPIVOT_LITERAL_BYTES as u64)
-                .checked_sub(node_bytes)
-                .ok_or_else(resource)?
-                .min(
-                    u64::try_from(
-                        usage
-                            .max_bytes
-                            .checked_sub(usage.bytes)
-                            .ok_or_else(resource)?,
-                    )
-                    .map_err(|_| resource())?,
-                );
+            let item_bound = usage
+                .max_items
+                .checked_sub(usage.items)
+                .ok_or_else(resource)?;
+            let byte_bound = u64::try_from(
+                usage
+                    .max_bytes
+                    .checked_sub(usage.bytes)
+                    .ok_or_else(resource)?,
+            )
+            .map_err(|_| resource())?;
             let selected = match mode {
                 crate::constants::ConstantValidationMode::Plain => {
                     crate::constants::unpivot_collection_usage_observed(
@@ -712,12 +682,6 @@ fn add_unpivot_source_usage(
                     )?
                 }
             };
-            node_items = node_items
-                .checked_add(selected.items)
-                .ok_or_else(resource)?;
-            node_bytes = node_bytes
-                .checked_add(selected.payload_bytes)
-                .ok_or_else(resource)?;
             // Preserve the original per-occurrence expansion invoice, even for
             // repeated addresses or alias pool keys. This conservative request
             // bound is separate from once-per-backing retained pool storage.
@@ -1778,21 +1742,11 @@ fn add_runtime_filter_usage_core<P: TypeValidationPolicy>(
     if usage.exhausted() {
         return Ok(());
     }
-    add_runtime_filter_coverage_usage(
-        &filter.availability_coverage,
-        &format!("{path}.availability_coverage"),
-        usage,
-        errors,
-    );
+    add_runtime_filter_coverage_usage(&filter.availability_coverage, usage);
     if usage.exhausted() {
         return Ok(());
     }
-    add_runtime_filter_coverage_usage(
-        &filter.terminal_coverage,
-        &format!("{path}.terminal_coverage"),
-        usage,
-        errors,
-    );
+    add_runtime_filter_coverage_usage(&filter.terminal_coverage, usage);
     usage.add_item_counts([
         filter.equality_witnesses.len(),
         filter.producers.len(),
@@ -1826,27 +1780,8 @@ fn add_runtime_filter_usage_core<P: TypeValidationPolicy>(
     Ok(())
 }
 
-fn add_runtime_filter_coverage_usage(
-    coverage: &RuntimeFilterCoverage,
-    path: &str,
-    usage: &mut ResourceUsage,
-    errors: &mut ValidationContext,
-) {
-    if usage.exhausted() {
-        return;
-    }
+fn add_runtime_filter_coverage_usage(coverage: &RuntimeFilterCoverage, usage: &mut ResourceUsage) {
     usage.add_items(coverage.nodes.len());
-    if coverage.nodes.len() > errors.limits().runtime_filter_coverage_nodes {
-        errors.push(ValidationError::resource_limit(
-            path,
-            format!(
-                "contains more than {} arena nodes",
-                errors.limits().runtime_filter_coverage_nodes
-            ),
-        ));
-        return;
-    }
-    let mut child_references = 0_usize;
     for node in &coverage.nodes {
         if usage.exhausted() {
             return;
@@ -1854,20 +1789,9 @@ fn add_runtime_filter_coverage_usage(
         if let RuntimeFilterCoverageNode::AllOf { children }
         | RuntimeFilterCoverageNode::AnyOf { children } = node
         {
-            child_references = child_references.saturating_add(children.len());
-            if child_references > errors.limits().runtime_filter_coverage_nodes {
-                errors.push(ValidationError::resource_limit(
-                    path,
-                    format!(
-                        "contains more than {} child references",
-                        errors.limits().runtime_filter_coverage_nodes
-                    ),
-                ));
-                return;
-            }
+            usage.add_items(children.len());
         }
     }
-    usage.add_items(child_references);
 }
 
 fn add_properties_usage(properties: &crate::PhysicalProperties, usage: &mut ResourceUsage) {

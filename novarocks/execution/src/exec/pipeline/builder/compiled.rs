@@ -532,6 +532,7 @@ pub(crate) fn build_compiled_pipeline_graph(
         1,
         0,
         novarocks_spi::connector::ENGINE_OUTPUT_POLICY.max_rows,
+        None,
     )
     .map(|(graph, _preparation)| graph)
 }
@@ -556,6 +557,7 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
     local_exchange_bytes_per_driver: usize,
     local_exchange_max_rows: i64,
     output_batch_rows: std::num::NonZeroU32,
+    preparation: Option<&dyn novarocks_type_contract::PureCompileControl>,
 ) -> ExecutionResult<(
     PipelineGraph,
     crate::exec::operators::logical_change_summary::SummaryAuthorAssemblyObligation,
@@ -576,6 +578,7 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
     writer_bindings.validate(program)?;
     validate_compiled_runtime_filter_bindings(program, runtime_filter_session.as_ref())?;
     let mut ctx = PipelineBuildContext {
+        preparation,
         runtime_filter_execution: PipelineRuntimeFilterExecution {
             session: runtime_filter_session,
         },
@@ -588,6 +591,9 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
             )?,
         task_tracker,
         next_pipeline_id: 0,
+        pipeline_storage: Vec::new(),
+        profile_program: Arc::clone(program),
+        profile_node: None,
         pipeline_dop: pipeline_dop.max(1),
         operator_buffer_chunks: 1,
         local_exchange_buffer_mem_limit_per_driver: local_exchange_bytes_per_driver,
@@ -607,12 +613,12 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
             Arc::clone(program),
             Arc::clone(&error),
         )?;
-        build.pipeline.factories.push(Box::new(factory));
+        ctx.add_factory(&mut build.pipeline, Box::new(factory))?;
     }
     match root_sink_dop {
         None => {}
         // The frozen profile places the root sink on one driver.
-        Some(1) => build = gather_to_one(build, &mut ctx, ROOT_SINK_LOCAL_EXCHANGE_NODE_ID),
+        Some(1) => build = gather_to_one(build, &mut ctx, ROOT_SINK_LOCAL_EXCHANGE_NODE_ID)?,
         Some(other) => {
             return Err(program_failure(
                 FragmentBindingErrorKind::InvalidAssignment,
@@ -621,10 +627,8 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
         }
     }
     build.pipeline.needs_sink = true;
-    let root_id = build.pipeline.id;
-    let mut pipelines = vec![build.pipeline];
-    pipelines.append(&mut build.extra_pipelines);
-    Ok((PipelineGraph { pipelines, root_id }, ctx.summary_authors))
+    let graph = ctx.finish_pipelines(build)?;
+    Ok((graph, ctx.summary_authors))
 }
 
 /// Keeps the compiler's physical diagnostic sources through driver creation.
@@ -679,7 +683,7 @@ enum LinearPipelineStep<'a> {
 fn build_node(
     program: &Arc<LocalProgram>,
     mut id: ProgramNodeId,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
 ) -> ExecutionResult<PipelineBuildResult> {
@@ -688,6 +692,7 @@ fn build_node(
     // order without one Rust call frame per operator.
     let mut pending = Vec::new();
     let mut build = loop {
+        ctx.checkpoint()?;
         let node = program.graph().nodes().get(id.index()).ok_or_else(|| {
             program_failure(
                 FragmentBindingErrorKind::MissingAssignment,
@@ -741,59 +746,39 @@ fn build_node(
         id = input;
     };
     for step in pending.into_iter().rev() {
-        let input_pipeline_id = build.pipeline.id;
-        let input_factories = build.pipeline.factories.len();
-        let input_extra_pipelines = build.extra_pipelines.len();
-        let id = match step {
+        ctx.checkpoint()?;
+        match step {
             LinearPipelineStep::Project(id) => {
-                build
-                    .pipeline
-                    .factories
-                    .push(Box::new(CompiledProjectProcessorFactory::try_new(
-                        Arc::clone(program),
-                        id,
-                        Arc::clone(error),
-                    )?));
-                id
+                let factory = CompiledProjectProcessorFactory::try_new(
+                    Arc::clone(program),
+                    id,
+                    Arc::clone(error),
+                )?;
+                ctx.with_profile(id, |ctx| {
+                    ctx.add_factory(&mut build.pipeline, Box::new(factory))
+                })?;
             }
             LinearPipelineStep::Aggregate(id, ordered, factory) => {
-                build = finish_linear_aggregate(program, id, ctx, ordered, factory, build)?;
-                id
+                build = ctx.with_profile(id, |ctx| {
+                    finish_linear_aggregate(program, id, ctx, ordered, factory, build)
+                })?;
             }
-        };
-        let node = &program.graph().nodes()[id.index()];
-        // An aggregate can append a sink to its input and make a new
-        // pipeline. Both tails belong to this node. Earlier factories have
-        // already received their provenance and are left in place.
-        for pipeline in std::iter::once(&mut build.pipeline)
-            .chain(build.extra_pipelines[input_extra_pipelines..].iter_mut())
-        {
-            let start = if pipeline.id == input_pipeline_id {
-                input_factories
-            } else {
-                0
-            };
-            let factories = pipeline.factories.split_off(start);
-            pipeline.factories.extend(
-                factories
-                    .into_iter()
-                    .map(|factory| with_compiled_profile(factory, node)),
-            );
         }
     }
     Ok(build)
 }
 
+#[recursive::recursive]
 fn build_recursive_node(
     program: &Arc<LocalProgram>,
     id: ProgramNodeId,
     node: &novarocks_local_program::ProgramNode,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
 ) -> ExecutionResult<PipelineBuildResult> {
     let node_id = display_id(id)?;
-    let mut build = match node.kind() {
+    ctx.with_profile(id, |ctx| match node.kind() {
         ProgramNodeKind::SystemRelation { .. } => {
             let source: Box<dyn OperatorFactory> = Box::new(
                 system_relation_source::CompiledSystemRelationSourceFactory::try_new(
@@ -802,10 +787,10 @@ fn build_recursive_node(
                     Arc::clone(error),
                 )?,
             );
-            let pipeline = new_source_pipeline_with_dop(ctx, source, 1);
+            let pipeline = new_source_pipeline_with_dop(ctx, source, 1)?;
             Ok(PipelineBuildResult {
                 pipeline,
-                extra_pipelines: Vec::new(),
+                extra_pipelines: PipelineSequence::default(),
                 stream: StreamDesc::any(1),
             })
         }
@@ -816,23 +801,23 @@ fn build_recursive_node(
                     id,
                     Arc::clone(error),
                 )?);
-            let pipeline = new_source_pipeline_with_dop(ctx, source, 1);
+            let pipeline = new_source_pipeline_with_dop(ctx, source, 1)?;
             Ok(PipelineBuildResult {
                 pipeline,
-                extra_pipelines: Vec::new(),
+                extra_pipelines: PipelineSequence::default(),
                 stream: StreamDesc::any(1),
             })
         }
         ProgramNodeKind::GenerateSeries { input, .. } => {
             let mut build = build_node(program, *input, ctx, error, ordered)?;
-            build.pipeline.factories.push(Box::new(
+            ctx.add_factory(&mut build.pipeline, Box::new(
                 CompiledGenerateSeriesProcessorFactory::try_new(
                     Arc::clone(program),
                     id,
                     Arc::clone(error),
                     ctx.output_batch_rows,
                 )?,
-            ));
+            ))?;
             Ok(build)
         }
         ProgramNodeKind::Project { .. } | ProgramNodeKind::Aggregate { .. } => {
@@ -840,14 +825,11 @@ fn build_recursive_node(
         }
         ProgramNodeKind::Filter { input, .. } => {
             let mut build = build_node(program, *input, ctx, error, ordered)?;
-            build
-                .pipeline
-                .factories
-                .push(Box::new(CompiledFilterProcessorFactory::try_new(
+            ctx.add_factory(&mut build.pipeline, Box::new(CompiledFilterProcessorFactory::try_new(
                     Arc::clone(program),
                     id,
                     Arc::clone(error),
-                )?));
+                )?))?;
             Ok(build)
         }
         ProgramNodeKind::Scan {
@@ -970,20 +952,20 @@ fn build_recursive_node(
                     runtime_filters,
                 ))
             };
-            let pipeline = new_source_pipeline_with_dop(ctx, source, 1);
+            let pipeline = new_source_pipeline_with_dop(ctx, source, 1)?;
             let mut build = PipelineBuildResult {
                 pipeline,
-                extra_pipelines: Vec::new(),
+                extra_pipelines: PipelineSequence::default(),
                 stream: StreamDesc::any(1),
             };
             let target_dop = ctx.pipeline_dop.max(1);
             if target_dop > 1 {
-                build = hand_off_to_dop(build, ctx, node_id, target_dop);
+                build = hand_off_to_dop(build, ctx, node_id, target_dop)?;
             }
             // The residual filters every downstream driver's rows; a scan
             // without one hands its rows on as read.
             if let Some(residual) = residual {
-                build.pipeline.factories.push(Box::new(residual));
+                ctx.add_factory(&mut build.pipeline, Box::new(residual))?;
             }
             Ok(build)
         }
@@ -1060,10 +1042,10 @@ fn build_recursive_node(
             };
             let source: Box<dyn OperatorFactory> = Box::new(source);
             // Every driver pulls from the one instance-wide receiver.
-            let pipeline = new_source_pipeline(ctx, source);
+            let pipeline = new_source_pipeline(ctx, source)?;
             Ok(PipelineBuildResult {
                 pipeline,
-                extra_pipelines: Vec::new(),
+                extra_pipelines: PipelineSequence::default(),
                 stream: StreamDesc::any(ctx.pipeline_dop),
             })
         }
@@ -1073,13 +1055,10 @@ fn build_recursive_node(
             offset,
         } => {
             let build = build_node(program, *input, ctx, error, ordered)?;
-            let mut build = gather_to_one(build, ctx, node_id);
-            build
-                .pipeline
-                .factories
-                .push(Box::new(LimitProcessorFactory::new(
+            let mut build = gather_to_one(build, ctx, node_id)?;
+            ctx.add_factory(&mut build.pipeline, Box::new(LimitProcessorFactory::new(
                     node_id, *limit, *offset,
-                )));
+                )))?;
             build.stream = StreamDesc::single();
             Ok(build)
         }
@@ -1099,8 +1078,8 @@ fn build_recursive_node(
             let factory =
                 CompiledSortProcessorFactory::try_new(Arc::clone(program), id, Arc::clone(error))?;
             let build = build_node(program, *input, ctx, error, ordered)?;
-            let mut build = gather_to_one(build, ctx, node_id);
-            build.pipeline.factories.push(Box::new(factory));
+            let mut build = gather_to_one(build, ctx, node_id)?;
+            ctx.add_factory(&mut build.pipeline, Box::new(factory))?;
             build.stream = StreamDesc::single();
             Ok(build)
         }
@@ -1117,8 +1096,8 @@ fn build_recursive_node(
                 Arc::clone(error),
             )?;
             let build = build_node(program, *input, ctx, error, ordered)?;
-            let mut build = gather_to_one(build, ctx, node_id);
-            build.pipeline.factories.push(Box::new(factory));
+            let mut build = gather_to_one(build, ctx, node_id)?;
+            ctx.add_factory(&mut build.pipeline, Box::new(factory))?;
             build.stream = StreamDesc::single();
             Ok(build)
         }
@@ -1132,8 +1111,8 @@ fn build_recursive_node(
                 ctx.output_batch_rows,
             )?;
             let build = build_node(program, *input, ctx, error, ordered)?;
-            let mut build = gather_to_one(build, ctx, node_id);
-            build.pipeline.factories.push(Box::new(factory));
+            let mut build = gather_to_one(build, ctx, node_id)?;
+            ctx.add_factory(&mut build.pipeline, Box::new(factory))?;
             build.stream = StreamDesc::single();
             Ok(build)
         }
@@ -1170,11 +1149,11 @@ fn build_recursive_node(
             let build = build_node(program, *input, ctx, error, ordered)?;
             let partitions = ctx.pipeline_dop as usize;
             let mut build = if matches!(mode, AssertRowsMode::PerKeyAtMostOne { .. }) {
-                shuffle_compiled_typed_keys(build, ctx, node_id, keys, applies, partitions)
+                shuffle_compiled_typed_keys(build, ctx, node_id, keys, applies, partitions)?
             } else {
-                gather_to_one(build, ctx, node_id)
+                gather_to_one(build, ctx, node_id)?
             };
-            build.pipeline.factories.push(Box::new(factory));
+            ctx.add_factory(&mut build.pipeline, Box::new(factory))?;
             build.stream = if matches!(mode, AssertRowsMode::PerKeyAtMostOne { .. }) {
                 StreamDesc::any(build.pipeline.dop)
             } else {
@@ -1185,7 +1164,7 @@ fn build_recursive_node(
         ProgramNodeKind::Repeat { input, .. } => {
             let factory = CompiledRepeatProcessorFactory::try_new(program, id)?;
             let mut build = build_node(program, *input, ctx, error, ordered)?;
-            build.pipeline.factories.push(Box::new(factory));
+            ctx.add_factory(&mut build.pipeline, Box::new(factory))?;
             build.stream = StreamDesc::any(build.pipeline.dop);
             Ok(build)
         }
@@ -1239,7 +1218,7 @@ fn build_recursive_node(
                     })
                     .collect::<ExecutionResult<Vec<_>>>()?;
                 let node = &program.graph().nodes()[id.index()];
-                build.pipeline.factories.push(Box::new(
+                ctx.add_factory(&mut build.pipeline, Box::new(
                     crate::exec::operators::StatisticsMaterializerFactory::try_new_compiled(
                         Arc::clone(program),
                         *value_output_slot_id,
@@ -1253,16 +1232,13 @@ fn build_recursive_node(
                         *max_output_rows,
                         *max_output_bytes,
                     )?,
-                ));
+                ))?;
             } else {
-                build
-                    .pipeline
-                    .factories
-                    .push(Box::new(CompiledUnpivotProcessorFactory::try_new(
+                ctx.add_factory(&mut build.pipeline, Box::new(CompiledUnpivotProcessorFactory::try_new(
                         Arc::clone(program),
                         id,
                         Arc::clone(error),
-                    )?));
+                    )?))?;
             }
             build.stream = StreamDesc::any(build.pipeline.dop);
             Ok(build)
@@ -1313,7 +1289,7 @@ fn build_recursive_node(
                     ordinal(effects.slot).map(|index| (index, Arc::clone(&effects.accepted)))
                 })
                 .transpose()?;
-            build.pipeline.factories.push(Box::new(
+            ctx.add_factory(&mut build.pipeline, Box::new(
                 crate::exec::operators::write_layout_key::WriteLayoutProjectionFactory::attach(
                     output_layout.clone(),
                     evaluator,
@@ -1321,7 +1297,7 @@ fn build_recursive_node(
                     effects,
                     writers,
                 ),
-            ));
+            ))?;
             Ok(build)
         }
         ProgramNodeKind::ContentApply(spec) => {
@@ -1349,7 +1325,7 @@ fn build_recursive_node(
                 Arc::clone(error),
             )?;
             let mut build = build_node(program, *input, ctx, error, ordered)?;
-            build.pipeline.factories.push(Box::new(factory));
+            ctx.add_factory(&mut build.pipeline, Box::new(factory))?;
             build.stream = StreamDesc::any(build.pipeline.dop);
             Ok(build)
         }
@@ -1364,7 +1340,7 @@ fn build_recursive_node(
                 ctx.output_batch_rows,
             )?;
             let mut build = build_node(program, *input, ctx, error, ordered)?;
-            build.pipeline.factories.push(Box::new(factory));
+            ctx.add_factory(&mut build.pipeline, Box::new(factory))?;
             Ok(build)
         }
         ProgramNodeKind::TableWriter { input, .. } => {
@@ -1389,15 +1365,13 @@ fn build_recursive_node(
                 id.index()
             ),
         )),
-    }?;
-    profile_created_factories(&mut build, node);
-    Ok(build)
+    })
 }
 
 fn finish_linear_aggregate(
     program: &Arc<LocalProgram>,
     id: ProgramNodeId,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     ordered: Option<&CompiledOrderedFilterContext>,
     mut factory: CompiledAggregateProcessorFactory,
     mut build: PipelineBuildResult,
@@ -1423,7 +1397,7 @@ fn finish_linear_aggregate(
     if factory.requires_local_update_stages() && build.pipeline.dop > 1 {
         let partition_slots = factory.local_group_partition_slots();
         let (partial, final_stage) = factory.into_local_update_stages()?;
-        build.pipeline.factories.push(Box::new(partial));
+        ctx.add_factory(&mut build.pipeline, Box::new(partial))?;
         let layout = program.graph().nodes()[id.index()].output_layout();
         build = place_compiled_aggregate_groups(build, ctx, node_id, layout, partition_slots)?;
         factory = final_stage;
@@ -1461,7 +1435,7 @@ fn finish_linear_aggregate(
         // The completed aggregate publishes its own output layout.
         build.stream = StreamDesc::any(build.pipeline.dop);
     } else if complete {
-        build = gather_to_one(build, ctx, node_id);
+        build = gather_to_one(build, ctx, node_id)?;
     } else {
         build.stream = StreamDesc::any(build.pipeline.dop);
     }
@@ -1486,25 +1460,25 @@ fn finish_linear_aggregate(
             &ordered.control,
         )?;
     }
-    build.pipeline.factories.push(Box::new(factory));
+    ctx.add_factory(&mut build.pipeline, Box::new(factory))?;
     Ok(build)
 }
 
 fn place_compiled_aggregate_groups(
     build: PipelineBuildResult,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     node_id: i32,
     layout: &novarocks_local_program::StaticLayout,
     slots: Vec<novarocks_types::SlotId>,
 ) -> ExecutionResult<PipelineBuildResult> {
     if slots.is_empty() {
-        return Ok(gather_to_one(build, ctx, node_id));
+        return gather_to_one(build, ctx, node_id);
     }
     let partitions = build.pipeline.dop as usize;
     let keys = frozen_routing_keys(layout, &slots)?;
     use novarocks_type_contract::PartitionHashAlgorithm;
     let algorithm = PartitionHashAlgorithm::for_grouping_value_types(keys.iter().map(|(_, ty)| ty));
-    Ok(match algorithm {
+    match algorithm {
         PartitionHashAlgorithm::NativeVariantGroupingV1 => shuffle_local_partition(
             build,
             ctx,
@@ -1517,23 +1491,10 @@ fn place_compiled_aggregate_groups(
             shuffle_compiled_map_group_keys(build, ctx, node_id, keys, partitions)
         }
         _ => shuffle_compiled_group_input_slots(build, ctx, node_id, slots, partitions),
-    })
-}
-
-fn profile_created_factories(
-    build: &mut PipelineBuildResult,
-    node: &novarocks_local_program::ProgramNode,
-) {
-    for pipeline in std::iter::once(&mut build.pipeline).chain(build.extra_pipelines.iter_mut()) {
-        pipeline.factories = pipeline
-            .factories
-            .drain(..)
-            .map(|factory| with_compiled_profile(factory, node))
-            .collect();
     }
 }
 
-fn with_compiled_profile(
+pub(super) fn with_compiled_profile(
     factory: Box<dyn OperatorFactory>,
     node: &novarocks_local_program::ProgramNode,
 ) -> Box<dyn OperatorFactory> {
@@ -1564,7 +1525,7 @@ fn build_position_shards(
         &[novarocks_local_program::ProgramPositionShardInput],
         &[novarocks_types::SlotId; 9],
     ),
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
 ) -> ExecutionResult<PipelineBuildResult> {
@@ -1589,7 +1550,10 @@ fn build_position_shards(
     if key.nullable() {
         return Err(invalid("Position shard file key must be required"));
     }
-    let mut builds = Vec::with_capacity(inputs.len());
+    let mut builds = Vec::new();
+    builds
+        .try_reserve_exact(inputs.len())
+        .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
     let mut producers = 0usize;
     for input in inputs {
         let child = nodes
@@ -1633,28 +1597,31 @@ fn build_position_shards(
         ctx.local_exchange_buffer_mem_limit_per_driver,
         ctx.local_exchange_max_buffered_rows,
     );
-    let mut extra_pipelines = Vec::new();
+    let mut extra_pipelines = PipelineSequence::default();
     for mut build in builds {
-        build
-            .pipeline
-            .factories
-            .push(Box::new(LocalExchangeSinkFactory::new(
+        ctx.add_factory(
+            &mut build.pipeline,
+            Box::new(LocalExchangeSinkFactory::new(
                 node_id,
                 Arc::clone(&exchanger),
-            )));
+            )),
+        )?;
         build.pipeline.needs_sink = false;
-        extra_pipelines.push(build.pipeline);
-        extra_pipelines.append(&mut build.extra_pipelines);
+        ctx.push_pipeline(&mut extra_pipelines, build.pipeline)?;
+        ctx.append_pipelines(&mut extra_pipelines, build.extra_pipelines);
     }
     let source = Box::new(LocalExchangeSourceFactory::new(
         node_id, partitions, exchanger,
     ));
-    let mut pipeline = new_source_pipeline_with_dop(ctx, source, dop);
-    pipeline.factories.push(Box::new(PositionShardFactory::new(
-        output.clone(),
-        Arc::clone(error),
-        dop,
-    )));
+    let mut pipeline = new_source_pipeline_with_dop(ctx, source, dop)?;
+    ctx.add_factory(
+        &mut pipeline,
+        Box::new(PositionShardFactory::new(
+            output.clone(),
+            Arc::clone(error),
+            dop,
+        )),
+    )?;
     Ok(PipelineBuildResult {
         pipeline,
         extra_pipelines,
@@ -1672,33 +1639,46 @@ fn build_union_all(
     id: ProgramNodeId,
     node_id: i32,
     inputs: &[ProgramNodeId],
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
 ) -> ExecutionResult<PipelineBuildResult> {
-    validate_set_branches(program, id, inputs, "UnionAll")?;
-    let mut builds = Vec::with_capacity(inputs.len());
+    validate_set_branches(program, id, inputs, "UnionAll", ctx.preparation)?;
+    let mut builds = Vec::new();
+    builds
+        .try_reserve_exact(inputs.len())
+        .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
     let mut producers = 0usize;
     for input in inputs {
         let child = build_node(program, *input, ctx, error, ordered)?;
-        producers =
-            producers.saturating_add(usize::try_from(child.pipeline.dop.max(1)).unwrap_or(1));
+        let dop = usize::try_from(child.pipeline.dop)
+            .ok()
+            .filter(|dop| *dop > 0)
+            .ok_or_else(|| {
+                program_failure(
+                    FragmentBindingErrorKind::InvalidAssignment,
+                    "UnionAll producer DOP is invalid",
+                )
+            })?;
+        producers = producers
+            .checked_add(dop)
+            .ok_or(novarocks_functions::KernelFailure::ResourceExhausted)?;
         builds.push(child);
     }
     let state = UnionAllSharedState::new(producers, node_id);
-    let mut extra_pipelines = Vec::new();
+    let mut extra_pipelines = PipelineSequence::default();
     for mut child in builds {
-        child
-            .pipeline
-            .factories
-            .push(Box::new(UnionAllSinkFactory::new(state.clone(), node_id)));
+        ctx.add_factory(
+            &mut child.pipeline,
+            Box::new(UnionAllSinkFactory::new(state.clone(), node_id)),
+        )?;
         child.pipeline.needs_sink = false;
-        extra_pipelines.push(child.pipeline);
-        extra_pipelines.append(&mut child.extra_pipelines);
+        ctx.push_pipeline(&mut extra_pipelines, child.pipeline)?;
+        ctx.append_pipelines(&mut extra_pipelines, child.extra_pipelines);
     }
     // The shared queue has one consumer; one driver drains it.
     let source: Box<dyn OperatorFactory> = Box::new(UnionAllSourceFactory::new(state, node_id));
-    let pipeline = new_source_pipeline_with_dop(ctx, source, 1);
+    let pipeline = new_source_pipeline_with_dop(ctx, source, 1)?;
     Ok(PipelineBuildResult {
         pipeline,
         extra_pipelines,
@@ -1713,6 +1693,7 @@ fn validate_set_branches(
     id: ProgramNodeId,
     inputs: &[ProgramNodeId],
     family: &str,
+    preparation: Option<&dyn novarocks_type_contract::PureCompileControl>,
 ) -> ExecutionResult<()> {
     let nodes = program.graph().nodes();
     let layout = nodes
@@ -1734,6 +1715,7 @@ fn validate_set_branches(
         ));
     }
     for (ordinal, input) in inputs.iter().enumerate() {
+        observe_preparation(preparation)?;
         let branch = nodes.get(input.index()).ok_or_else(|| {
             program_failure(
                 FragmentBindingErrorKind::MissingAssignment,

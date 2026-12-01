@@ -29,9 +29,8 @@ use novarocks_functions::{
 };
 use novarocks_type_contract::{
     ArgumentControl, CompileCheckpoints, CompileControlError, CompilePhase, ControlShape,
-    EffectContractError, ExpressionUseId, FunctionArgumentType, FunctionKind,
-    MAX_CONTROL_DEFINITIONS, MAX_CONTROL_DEPTH, OperatorFunction, PureCompileControl,
-    ValueTypeError,
+    EffectContractError, ExpressionUseId, FunctionArgumentType, FunctionKind, MAX_CONTROL_DEPTH,
+    OperatorFunction, PureCompileControl, ValueTypeError,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -528,11 +527,15 @@ pub(crate) fn lower_core<H>(
     control: &dyn PureCompileControl,
     work: &mut CompileCheckpoints<'_>,
     mut creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    uses_synchronous_reentry: bool,
 ) -> Result<LoweredExpressions, ExprCompileFailure<H>> {
     let source = unit;
     let count = unit.definitions().len();
-    if count > MAX_CONTROL_DEFINITIONS {
-        return Err(ExprCompileError::Invalid("expression definition limit exceeded").into());
+    if uses_synchronous_reentry
+        && unit.control_flow().physical_use_depth()
+            > novarocks_type_contract::MAX_EXPANDED_CONTROL_DEPTH
+    {
+        return Err(ExprCompileError::Invalid("expression occurrence depth exceeded").into());
     }
     let mut ids: BTreeMap<ExprId, CompiledExprId> = BTreeMap::new();
     let mut nodes: Vec<StaticExprNode> = Vec::new();
@@ -600,14 +603,16 @@ pub(crate) fn lower_core<H>(
                     if !active.insert(child) {
                         return Err(ExprCompileError::Invalid("cyclic physical expression").into());
                     }
-                    source_depth += usize::from(!expansions.shares_source_position(id, child));
-                    if source_depth > MAX_CONTROL_DEPTH
-                        || stack.len() >= novarocks_type_contract::MAX_EXPANDED_CONTROL_DEPTH
-                    {
-                        return Err(ExprCompileError::Invalid(
-                            "expression dependency depth exceeded",
-                        )
-                        .into());
+                    if uses_synchronous_reentry {
+                        source_depth += usize::from(!expansions.shares_source_position(id, child));
+                        if source_depth > MAX_CONTROL_DEPTH
+                            || stack.len() >= novarocks_type_contract::MAX_EXPANDED_CONTROL_DEPTH
+                        {
+                            return Err(ExprCompileError::Invalid(
+                                "expression dependency depth exceeded",
+                            )
+                            .into());
+                        }
                     }
                     stack.push((child, 0));
                 }
@@ -803,7 +808,7 @@ pub(crate) fn lower_core<H>(
             ids.insert(id, CompiledExprId::new(nodes.len() - 1));
             active.remove(&id);
             stack.pop();
-            if let Some(&(parent, _)) = stack.last() {
+            if uses_synchronous_reentry && let Some(&(parent, _)) = stack.last() {
                 source_depth -= usize::from(!expansions.shares_source_position(parent, id));
             }
             work.step()?;
@@ -817,8 +822,12 @@ pub(crate) fn lower_core<H>(
         .map(|owner| owner.storage_lifetime())
         .unwrap_or_else(novarocks_type_contract::ValueTypeStorageLifetime::pure);
     let arena = Arc::new(
-        ImmutableExpressions::try_new_for_lowering(nodes, &source_positions, control)?
-            .with_storage_lifetime(storage),
+        ImmutableExpressions::try_new_for_lowering(
+            nodes,
+            uses_synchronous_reentry.then_some(source_positions.as_slice()),
+            control,
+        )?
+        .with_storage_lifetime(storage),
     );
     work.flush()?;
     let types = crate::creation::publish_argument_types(
@@ -998,9 +1007,6 @@ pub(crate) fn prepare_core<H, F: novarocks_type_contract::ValueSchemaCreationFac
                 }
                 _ => None,
             };
-            if group_type.is_none() && args.len() > novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
-                return Err(CompileControlError::ResourceExhausted.into());
-            }
             if function.kind != FunctionKind::Scalar {
                 return Err(ExprCompileError::UnsupportedExpression(id).into());
             }

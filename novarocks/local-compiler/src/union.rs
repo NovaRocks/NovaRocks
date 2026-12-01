@@ -22,11 +22,9 @@
 //! not a host allocation grant or a model of Arrow's internal copy behavior.
 
 use crate::{FragmentCompileError, assert_rows::reserve_vec, channels::UnionChannelBranch};
-use novarocks_expression::MAX_STATIC_EXPRESSIONS;
 use novarocks_local_program::{
-    DiagnosticSourceNodeId, MAX_PROGRAM_NODES, MAX_PROGRAM_TYPED_CHANNELS,
-    ProgramChannelLayoutRole, ProgramChannelSite, ProgramNode, ProgramNodeId, ProgramNodeKind,
-    ProgramRootRef, SetOpKind, StaticLayout,
+    DiagnosticSourceNodeId, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNode,
+    ProgramNodeId, ProgramNodeKind, ProgramRootRef, SetOpKind, StaticLayout,
 };
 use novarocks_physical_plan::{FragmentPackage, NodeKind, PhysicalNode, SetOperationKind};
 use novarocks_type_contract::{
@@ -104,21 +102,18 @@ fn lower_core_with_creation<H>(
         ))
         .into());
     }
-    // Bound this leaf's real expanded contributions before traversing inner
-    // mappings or reserving outputs. The final owners also admit global totals.
+    // Check the layouts of the normalization output and references before
+    // traversing the original ordered mappings.
     let node_count = branches
         .len()
         .checked_add(1)
-        .filter(|&count| count <= MAX_PROGRAM_NODES)
         .ok_or(CompileControlError::ResourceExhausted)?;
     let expression_count = branches
         .len()
         .checked_mul(width)
-        .filter(|&count| count <= MAX_STATIC_EXPRESSIONS)
         .ok_or(CompileControlError::ResourceExhausted)?;
     let channel_count = node_count
         .checked_mul(width)
-        .filter(|&count| count <= MAX_PROGRAM_TYPED_CHANNELS)
         .ok_or(CompileControlError::ResourceExhausted)?;
     Layout::array::<ProgramNode>(node_count).map_err(|_| CompileControlError::ResourceExhausted)?;
     Layout::array::<ProgramRootRef>(expression_count)

@@ -118,7 +118,7 @@ pub(super) fn build_hash_join(
     node_id: i32,
     probe: ProgramNodeId,
     build: ProgramNodeId,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
 ) -> ExecutionResult<PipelineBuildResult> {
@@ -146,9 +146,9 @@ pub(super) fn build_hash_join(
     let producers = compiled_join_producers(program, id, &plan, ctx, build_build.pipeline.dop)?;
     let mut probe_build = probe_build;
     if let Some(consumers) = consumers {
-        probe_build.pipeline.factories.push(Box::new(
+        ctx.add_factory(&mut probe_build.pipeline, Box::new(
             crate::exec::operators::runtime_filter::NativeRuntimeFilterProcessorFactory::new_compiled(node_id, consumers)
-        ));
+        ))?;
     }
     assemble(
         program,
@@ -169,7 +169,7 @@ pub(super) fn build_nested_loop_join(
     node_id: i32,
     probe: ProgramNodeId,
     build: ProgramNodeId,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
 ) -> ExecutionResult<PipelineBuildResult> {
@@ -210,7 +210,7 @@ fn assemble(
     node_id: i32,
     mut probe: PipelineBuildResult,
     mut input: PipelineBuildResult,
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     error: &Arc<RuntimeErrorState>,
     hash: Option<Arc<CompiledHashJoinPlan>>,
     producers: Option<Arc<NativeRuntimeFilterProducerFactory>>,
@@ -248,22 +248,22 @@ fn assemble(
             CompiledJoinFrame::new_nested_loop(program.clone(), id, participants, handoff.clone())?
         }
     });
-    input
-        .pipeline
-        .factories
-        .push(Box::new(CompiledJoinInputSinkFactory::new(
+    ctx.add_factory(
+        &mut input.pipeline,
+        Box::new(CompiledJoinInputSinkFactory::new(
             declaration.clone(),
             error.clone(),
             producers,
-        )));
+        )),
+    )?;
     input.pipeline.needs_sink = false;
-    probe
-        .pipeline
-        .factories
-        .push(Box::new(CompiledJoinProbeProcessorFactory::new(
+    ctx.add_factory(
+        &mut probe.pipeline,
+        Box::new(CompiledJoinProbeProcessorFactory::new(
             declaration.clone(),
             error.clone(),
-        )));
+        )),
+    )?;
     let mut finalize = new_source_pipeline_with_dop(
         ctx,
         Box::new(CompiledJoinFinalizeSourceFactory::new(
@@ -271,25 +271,21 @@ fn assemble(
             error.clone(),
         )),
         i32::try_from(f.get()).expect("F came from installed i32 DOP"),
-    );
-    finalize.factories.push(Box::new(NoopSinkFactory::new()));
+    )?;
+    ctx.add_factory(&mut finalize, Box::new(NoopSinkFactory::new()))?;
     finalize.needs_sink = false;
-    let mut extra = Vec::new();
-    extra.append(&mut probe.extra_pipelines);
-    extra.append(&mut input.extra_pipelines);
-    extra.push(input.pipeline);
-    extra.push(finalize);
+    let mut extra = probe.extra_pipelines;
+    ctx.append_pipelines(&mut extra, input.extra_pipelines);
+    ctx.push_pipeline(&mut extra, input.pipeline)?;
+    ctx.push_pipeline(&mut extra, finalize)?;
     let output_dop = probe.pipeline.dop;
     if let Some(handoff) = handoff {
-        probe
-            .pipeline
-            .factories
-            .push(Box::new(LocalExchangeSinkFactory::new(
-                node_id,
-                handoff.clone(),
-            )));
+        ctx.add_factory(
+            &mut probe.pipeline,
+            Box::new(LocalExchangeSinkFactory::new(node_id, handoff.clone())),
+        )?;
         probe.pipeline.needs_sink = false;
-        extra.push(probe.pipeline);
+        ctx.push_pipeline(&mut extra, probe.pipeline)?;
         let mut tail = new_source_pipeline_with_dop(
             ctx,
             Box::new(CompiledJoinTailSourceFactory::new(
@@ -297,18 +293,18 @@ fn assemble(
                 error.clone(),
             )),
             i32::try_from(t).expect("T came from installed i32 DOP"),
-        );
-        tail.factories.push(Box::new(LocalExchangeSinkFactory::new(
-            node_id,
-            handoff.clone(),
-        )));
+        )?;
+        ctx.add_factory(
+            &mut tail,
+            Box::new(LocalExchangeSinkFactory::new(node_id, handoff.clone())),
+        )?;
         tail.needs_sink = false;
-        extra.push(tail);
+        ctx.push_pipeline(&mut extra, tail)?;
         let output = new_source_pipeline_with_dop(
             ctx,
             Box::new(LocalExchangeSourceFactory::new(node_id, 1, handoff)),
             output_dop,
-        );
+        )?;
         Ok(PipelineBuildResult {
             pipeline: output,
             extra_pipelines: extra,

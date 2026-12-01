@@ -24,9 +24,18 @@ pub(crate) mod scalar;
 use crate::optimizer::OptimizedOperatorNode;
 use crate::planner::physical::PhysicalPlanNode;
 
+#[cfg(test)]
 pub(crate) fn to_physical_plan(
     optimized: &OptimizedOperatorNode,
 ) -> Result<PhysicalPlanNode, String> {
-    id_binding::verify_optimized_tree_id_binding(optimized)?;
-    physical::materialize_physical_plan(optimized)
+    to_physical_plan_observed(optimized, crate::optimizer::test_optimizer_control())
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn to_physical_plan_observed(
+    optimized: &OptimizedOperatorNode,
+    control: &dyn novarocks_type_contract::PureCompileControl,
+) -> Result<PhysicalPlanNode, crate::compiler::SqlCompileError> {
+    id_binding::verify_optimized_tree_id_binding_observed(optimized, control)?;
+    physical::materialize_physical_plan_observed(optimized, control)
 }

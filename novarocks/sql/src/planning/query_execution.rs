@@ -142,12 +142,10 @@ impl FrozenConnectorScanPlan {
         mut self,
         occurrence: novarocks_physical_plan::ProviderReadOccurrenceId,
     ) -> Result<crate::planner::physical::PhysicalPlanNode, String> {
-        let crate::planner::physical::PhysicalPlanKind::Scan(scan) = self.0.kind else {
+        let crate::planner::physical::PhysicalPlanKind::Scan(scan) = &mut self.0.kind else {
             unreachable!("frozen connector scan plan is constructed as one scan")
         };
-        self.0.kind = crate::planner::physical::PhysicalPlanKind::Scan(
-            scan.finalize_provider_read_occurrence(occurrence)?,
-        );
+        scan.bind_provider_read_occurrence(occurrence)?;
         Ok(self.0)
     }
 }

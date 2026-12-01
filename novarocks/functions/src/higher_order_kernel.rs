@@ -354,6 +354,14 @@ pub trait HigherOrderKernelInstance: Send {
     ) -> Result<Box<dyn HigherOrderCall<'input> + 'call>, KernelFailure> {
         Err(invalid("higher-order kernel has no staged invocation"))
     }
+    fn begin_resumable(
+        &mut self,
+        _input: HigherOrderCallInput<'_, '_>,
+        _allocator: &Arc<dyn AggregateStateAllocator>,
+        _control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn ResumableHigherOrderCall>, KernelFailure> {
+        Err(invalid("higher-order kernel has no resumable invocation"))
+    }
     #[cfg(test)]
     fn evaluate<'input>(
         &mut self,

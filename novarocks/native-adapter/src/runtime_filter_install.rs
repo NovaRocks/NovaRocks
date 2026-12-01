@@ -1295,48 +1295,62 @@ fn decode_coverage(
     wire: Option<&filter::RuntimeFilterCoverage>,
     path: FieldPath,
 ) -> CodecResult<BackendCoverage> {
+    use filter::runtime_filter_coverage_node::Kind;
+    use novarocks_worker::runtime_filter::domain::{BackendCoverageError, BackendCoverageNode};
+
+    fn children(
+        raw: &filter::RuntimeFilterCoverageChildren,
+        path: FieldPath,
+    ) -> CodecResult<Box<[u32]>> {
+        let mut indices = Vec::new();
+        indices
+            .try_reserve_exact(raw.child_indices.len())
+            .map_err(|error| codec_error(path, ProtocolErrorKind::Capacity, error.to_string()))?;
+        indices.extend_from_slice(&raw.child_indices);
+        Ok(indices.into_boxed_slice())
+    }
+
     let wire = wire.ok_or_else(|| missing(path.clone(), "coverage is required"))?;
-    let coverage = match wire
-        .kind
-        .as_ref()
-        .ok_or_else(|| missing(path.clone().field("kind"), "coverage kind is required"))?
-    {
-        filter::runtime_filter_coverage::Kind::LeafWitnessId(raw) => {
-            reject_zero(
-                u64::from(*raw),
-                path.clone().field("leaf_witness_id"),
-                "coverage witness id",
-            )?;
-            BackendCoverage::witness(BackendCoverageWitnessId::new(*raw))
+    let mut nodes = Vec::new();
+    nodes.try_reserve_exact(wire.nodes.len()).map_err(|error| {
+        codec_error(
+            path.clone().field("nodes"),
+            ProtocolErrorKind::Capacity,
+            error.to_string(),
+        )
+    })?;
+    for (index, raw) in wire.nodes.iter().enumerate() {
+        let item_path = path.clone().field("nodes").index(index);
+        let kind = raw.kind.as_ref().ok_or_else(|| {
+            missing(
+                item_path.clone().field("kind"),
+                "coverage node kind is required",
+            )
+        })?;
+        nodes.push(match kind {
+            Kind::LeafWitnessId(raw) => {
+                reject_zero(
+                    u64::from(*raw),
+                    item_path.field("leaf_witness_id"),
+                    "coverage witness id",
+                )?;
+                BackendCoverageNode::Witness(BackendCoverageWitnessId::new(*raw))
+            }
+            Kind::AllOf(raw) => {
+                BackendCoverageNode::AllOf(children(raw, item_path.field("all_of"))?)
+            }
+            Kind::AnyOf(raw) => {
+                BackendCoverageNode::AnyOf(children(raw, item_path.field("any_of"))?)
+            }
+        });
+    }
+    BackendCoverage::try_new(nodes.into_boxed_slice(), wire.root).map_err(|error| match error {
+        BackendCoverageError::ResourceExhausted => {
+            codec_error(path, ProtocolErrorKind::Capacity, error.to_string())
         }
-        filter::runtime_filter_coverage::Kind::AllOf(all) => BackendCoverage::all_of(
-            all.children
-                .iter()
-                .enumerate()
-                .map(|(index, child)| {
-                    decode_coverage(
-                        Some(child),
-                        path.clone().field("all_of").field("children").index(index),
-                    )
-                })
-                .collect::<CodecResult<Vec<_>>>()?,
-        )
-        .map_err(|error| invalid(path.clone(), error.to_string()))?,
-        filter::runtime_filter_coverage::Kind::AnyOf(any) => BackendCoverage::any_of(
-            any.children
-                .iter()
-                .enumerate()
-                .map(|(index, child)| {
-                    decode_coverage(
-                        Some(child),
-                        path.clone().field("any_of").field("children").index(index),
-                    )
-                })
-                .collect::<CodecResult<Vec<_>>>()?,
-        )
-        .map_err(|error| invalid(path.clone(), error.to_string()))?,
-    };
-    Ok(coverage)
+        BackendCoverageError::DuplicateWitness => duplicate(path, error.to_string()),
+        _ => invalid(path, error.to_string()),
+    })
 }
 
 fn decode_materialization_policy(

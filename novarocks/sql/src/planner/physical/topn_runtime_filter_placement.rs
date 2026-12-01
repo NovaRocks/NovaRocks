@@ -122,6 +122,7 @@ pub(super) fn place_aggregate_topn_runtime_filters_with_policy(
     }
 }
 
+#[recursive::recursive]
 fn collect_topn_candidates(
     node: &PhysicalPlanNode,
     path: &mut Vec<usize>,
@@ -267,6 +268,7 @@ fn prove_topn_placement(
     })
 }
 
+#[recursive::recursive]
 fn trace_exact_source_probes(
     node: &PhysicalPlanNode,
     probe_expr: &TypedExpr,
@@ -1577,7 +1579,7 @@ mod tests {
                 output_columns: child.output_columns.clone(),
             }),
             children: vec![child.clone()],
-            output_columns: child.output_columns,
+            output_columns: child.output_columns.clone(),
             stats: stats(),
             probe_runtime_filters: Vec::new(),
         }

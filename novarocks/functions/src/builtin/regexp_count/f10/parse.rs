@@ -23,6 +23,7 @@ use crate::KernelFailure;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_input::EvaluationCheckpoints;
 use allocator_api2::vec::Vec as HostVec;
+use std::num::NonZeroUsize;
 
 #[cfg(test)]
 mod tests;
@@ -64,10 +65,24 @@ pub(super) enum ClassTerm {
     Space { negated: bool },
 }
 
-pub(super) struct Parsed<'p> {
+/// Bounds in the original pattern. Keep the original two-word capture table
+/// representation while allowing its backing to be held separately.
+#[derive(Clone, Copy)]
+pub(super) struct CaptureName {
+    start: usize,
+    len: NonZeroUsize,
+}
+
+impl CaptureName {
+    pub(super) fn text(self, pattern: &str) -> &str {
+        &pattern[self.start..self.start + self.len.get()]
+    }
+}
+
+pub(super) struct Parsed {
     pub(super) nodes: HostVec<Node, HostAggregateAllocator>,
     pub(super) terms: HostVec<ClassTerm, HostAggregateAllocator>,
-    pub(super) names: HostVec<Option<&'p str>, HostAggregateAllocator>,
+    pub(super) names: HostVec<Option<CaptureName>, HostAggregateAllocator>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -76,15 +91,16 @@ pub(super) enum PatternRejection {
     Capability(&'static str),
 }
 
-pub(super) fn parse<'p>(
-    pattern: &'p str,
+pub(super) fn parse(
+    pattern: &str,
     allocator: &HostAggregateAllocator,
     work: &mut EvaluationCheckpoints<'_>,
-) -> Result<Result<Parsed<'p>, PatternRejection>, KernelFailure> {
+) -> Result<Result<Parsed, PatternRejection>, KernelFailure> {
     work.flush()?;
     let mut names = HostVec::new_in(allocator.clone());
     push_observed(&mut names, None, work)?;
     let parser = Parser {
+        pattern,
         input: Cursor { remaining: pattern },
         parsed: Parsed {
             nodes: HostVec::new_in(allocator.clone()),
@@ -153,10 +169,6 @@ impl<'p> Cursor<'p> {
         self.next(work)?;
         Ok(true)
     }
-
-    fn before(self, end: Self) -> &'p str {
-        &self.remaining[..self.remaining.len() - end.remaining.len()]
-    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -181,8 +193,9 @@ struct Frame {
 }
 
 struct Parser<'p, 'w, 'c> {
+    pattern: &'p str,
     input: Cursor<'p>,
-    parsed: Parsed<'p>,
+    parsed: Parsed,
     groups: HostVec<Frame, HostAggregateAllocator>,
     classes: HostVec<tokens::Class, HostAggregateAllocator>,
     frame: Frame,
@@ -191,8 +204,8 @@ struct Parser<'p, 'w, 'c> {
     work: &'w mut EvaluationCheckpoints<'c>,
 }
 
-impl<'p> Parser<'p, '_, '_> {
-    fn run(mut self) -> ParseResult<Result<Parsed<'p>, PatternRejection>> {
+impl Parser<'_, '_, '_> {
+    fn run(mut self) -> ParseResult<Result<Parsed, PatternRejection>> {
         while let Some(ch) = self.next()? {
             match ch {
                 '#' if self.frame.mode.extended => self.line_comment()?,
@@ -427,8 +440,9 @@ impl<'p> Parser<'p, '_, '_> {
         }
     }
 
-    fn capture_group(&mut self, name: Option<&'p str>) -> ParseResult<usize> {
+    fn capture_group(&mut self, name: Option<CaptureName>) -> ParseResult<usize> {
         if let Some(name) = name {
+            let name = name.text(self.pattern);
             let Some(first) = name.chars().next() else {
                 return Err(ParseFailure::Data("empty regexp capture name"));
             };
@@ -455,13 +469,16 @@ impl<'p> Parser<'p, '_, '_> {
         Ok(ordinal)
     }
 
-    fn group_name(&mut self, delimiter: char) -> ParseResult<&'p str> {
-        let start = self.input;
+    fn group_name(&mut self, delimiter: char) -> ParseResult<CaptureName> {
+        let start = self.pattern.len() - self.input.remaining.len();
         loop {
-            let end = self.input;
+            let end = self.pattern.len() - self.input.remaining.len();
             match self.next()? {
-                Some(ch) if ch == delimiter && start.remaining.len() > end.remaining.len() => {
-                    return Ok(start.before(end));
+                Some(ch) if ch == delimiter && start < end => {
+                    return Ok(CaptureName {
+                        start,
+                        len: NonZeroUsize::new(end - start).expect("nonempty capture name"),
+                    });
                 }
                 Some(ch) if ch != delimiter => (),
                 _ => {
@@ -477,6 +494,7 @@ impl<'p> Parser<'p, '_, '_> {
         for candidate in &self.parsed.names {
             self.work.step()?;
             let Some(candidate) = candidate else { continue };
+            let candidate = candidate.text(self.pattern);
             if candidate.len() != name.len() {
                 continue;
             }

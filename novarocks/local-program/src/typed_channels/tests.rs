@@ -744,14 +744,10 @@ fn typed_channel_entry_and_positive_work_preserve_control_categories() {
     }
 }
 #[test]
-fn schema_channel_positions_use_an_independent_checked_definition_budget() {
-    let mut count = MAX_PROGRAM_TYPED_CHANNELS - 1;
+fn schema_channel_positions_use_checked_actual_lengths() {
+    let mut count = 4 * 1024 * 1024;
     add_count(&mut count, 1).unwrap();
-    assert_eq!(count, MAX_PROGRAM_TYPED_CHANNELS);
-    assert_eq!(
-        add_count(&mut count, 1),
-        Err(ProgramChannelTypeError::TooManyChannels)
-    );
+    assert_eq!(count, 4 * 1024 * 1024 + 1);
     let mut overflow = usize::MAX;
     assert_eq!(
         add_count(&mut overflow, 1),

@@ -403,7 +403,7 @@ pub fn prepare_compiled_task(
     submission: CompiledTaskSubmission,
     context: LocalTaskPrepareContext,
 ) -> Result<PreparedTaskExecution, LocalTaskLaunchError> {
-    prepare_compiled_task_in(submission, context, None)
+    prepare_compiled_task_in(submission, context, None, None)
 }
 
 pub fn prepare_compiled_task_with_metadata_host(
@@ -411,7 +411,20 @@ pub fn prepare_compiled_task_with_metadata_host(
     context: LocalTaskPrepareContext,
     host: &mut dyn crate::runtime::preparation_metadata::CompiledSchemaPreparationScope,
 ) -> Result<PreparedTaskExecution, LocalTaskLaunchError> {
-    prepare_compiled_task_in(submission, context, Some(host))
+    prepare_compiled_task_in(submission, context, Some(host), None)
+}
+
+/// Borrow the exact Task preparation control only until the dormant execution
+/// is constructed. The prepared Task never retains the preparation loan.
+pub fn prepare_compiled_task_controlled(
+    submission: CompiledTaskSubmission,
+    context: LocalTaskPrepareContext,
+    schema_preparation: Option<
+        &mut dyn crate::runtime::preparation_metadata::CompiledSchemaPreparationScope,
+    >,
+    control: &dyn novarocks_type_contract::PureCompileControl,
+) -> Result<PreparedTaskExecution, LocalTaskLaunchError> {
+    prepare_compiled_task_in(submission, context, schema_preparation, Some(control))
 }
 
 fn prepare_compiled_task_in(
@@ -420,6 +433,7 @@ fn prepare_compiled_task_in(
     schema_preparation: Option<
         &mut dyn crate::runtime::preparation_metadata::CompiledSchemaPreparationScope,
     >,
+    control: Option<&dyn novarocks_type_contract::PureCompileControl>,
 ) -> Result<PreparedTaskExecution, LocalTaskLaunchError> {
     // Validate the complete Task capability binding before acquiring a sink,
     // opening a result session or allowing any execution capture to attach.
@@ -705,6 +719,7 @@ fn prepare_compiled_task_in(
             Arc::clone(&runtime_state),
             Arc::clone(&context.event_sink),
             schema_preparation,
+            control,
         )
     })();
     match prepare_result {

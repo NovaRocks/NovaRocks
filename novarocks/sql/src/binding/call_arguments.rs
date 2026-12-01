@@ -21,7 +21,7 @@ use std::alloc::Layout;
 
 use novarocks_functions::{
     ConstantValidation, FunctionArgument, FunctionBindingError, FunctionBindingRequest,
-    FunctionResultType, MAX_CALL_EFFECT_ARGUMENTS,
+    FunctionResultType,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
@@ -230,9 +230,6 @@ fn capture_call_arguments_with<I: IntoIterator>(
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
     let result = (|| {
         let selected_count = binding.resolved().selected.argument_types.len();
-        if selected_count > MAX_CALL_EFFECT_ARGUMENTS {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         let exact_logical = binding.resolved().logical_argument_count == logical_argument_count
             && logical_argument_count <= selected_count;
         work.step()?;

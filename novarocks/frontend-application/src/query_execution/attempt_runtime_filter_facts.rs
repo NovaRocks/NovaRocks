@@ -30,7 +30,9 @@ use novarocks_physical_plan::{
     RuntimeFilterProducerTarget as PhysicalProducerTarget,
 };
 use novarocks_plan_codec::{PhysicalEncodeError, runtime_filter_comparator_digest};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_type_contract::{
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) enum AttemptRuntimeFilterLogicalDomainFacts {
@@ -135,8 +137,8 @@ pub(crate) struct AttemptRuntimeFilterChannelFacts {
     pub channel_id: u32,
     pub logical_domain: AttemptRuntimeFilterLogicalDomainFacts,
     pub lifecycle: AttemptRuntimeFilterLifecycleFacts,
-    pub availability_coverage: AttemptRuntimeFilterCoverageFacts,
-    pub terminal_coverage: AttemptRuntimeFilterCoverageFacts,
+    pub availability_coverage: RuntimeFilterCoverage,
+    pub terminal_coverage: RuntimeFilterCoverage,
     pub reduction: AttemptRuntimeFilterReductionFacts,
     pub allowed_contribution_kinds: Vec<AttemptRuntimeFilterContributionKind>,
     pub required_consumer_capabilities: Vec<AttemptRuntimeFilterArtifactCapability>,
@@ -146,12 +148,6 @@ pub(crate) struct AttemptRuntimeFilterChannelFacts {
 pub(crate) enum AttemptRuntimeFilterLifecycleFacts {
     CompleteOnce,
     MonotonicUpdates,
-}
-#[derive(Clone, Debug)]
-pub(crate) enum AttemptRuntimeFilterCoverageFacts {
-    LeafWitnessId(u32),
-    AllOf(Vec<AttemptRuntimeFilterCoverageFacts>),
-    AnyOf(Vec<AttemptRuntimeFilterCoverageFacts>),
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AttemptRuntimeFilterPolicyFacts {
@@ -195,10 +191,16 @@ impl AttemptRuntimeFilterFacts {
         plan: &PhysicalPlan,
         control: &dyn PureCompileControl,
     ) -> Result<Self, PhysicalEncodeError> {
-        let mut channels = Vec::with_capacity(plan.runtime_filters().len());
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Encode)?;
+        let mut channels = Vec::new();
+        channels
+            .try_reserve_exact(plan.runtime_filters().len())
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
         for filter in plan.runtime_filters().values() {
-            channels.push(completed_channel(filter)?);
+            work.step()?;
+            channels.push(completed_channel(filter, &mut work)?);
         }
+        work.finish()?;
         let mut deployment_bindings = Vec::new();
         for binding in novarocks_physical_plan::runtime_filter_bindings(plan)
             .map_err(|error| error.to_string())?
@@ -274,7 +276,10 @@ fn wire_node_id(node: u32) -> Result<i32, String> {
     i32::try_from(node).map_err(|_| format!("runtime filter node {node} exceeds the wire identity"))
 }
 
-fn completed_channel(filter: &RuntimeFilter) -> Result<AttemptRuntimeFilterChannelFacts, String> {
+fn completed_channel(
+    filter: &RuntimeFilter,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<AttemptRuntimeFilterChannelFacts, PhysicalEncodeError> {
     use novarocks_physical_plan::{
         RuntimeFilterDomain, RuntimeFilterLifecycle, RuntimeFilterNullSemantics,
     };
@@ -336,8 +341,8 @@ fn completed_channel(filter: &RuntimeFilter) -> Result<AttemptRuntimeFilterChann
                 AttemptRuntimeFilterLifecycleFacts::MonotonicUpdates
             }
         },
-        availability_coverage: coverage_tree(&filter.availability_coverage)?,
-        terminal_coverage: coverage_tree(&filter.terminal_coverage)?,
+        availability_coverage: copy_coverage(&filter.availability_coverage, work)?,
+        terminal_coverage: copy_coverage(&filter.terminal_coverage, work)?,
         reduction: completed_reduction(filter)?,
         allowed_contribution_kinds: completed_contribution_kinds(filter),
         required_consumer_capabilities: completed_consumer_capabilities(filter),
@@ -457,55 +462,49 @@ fn completed_reduction(
     })
 }
 
-/// Expand one coverage arena into the tree its consumer reads.
-///
-/// The arena is bounded and non-recursive, and every composite child precedes
-/// its parent, so this walk terminates without a visited set.
-fn coverage_tree(
-    coverage: &RuntimeFilterCoverage,
-) -> Result<AttemptRuntimeFilterCoverageFacts, String> {
-    fn expand(
-        coverage: &RuntimeFilterCoverage,
-        index: u32,
-    ) -> Result<AttemptRuntimeFilterCoverageFacts, String> {
-        let node = coverage
-            .nodes
-            .get(index as usize)
-            .ok_or_else(|| format!("runtime filter coverage names absent node {index}"))?;
-        Ok(match node {
-            RuntimeFilterCoverageNode::Witness(witness) => {
-                AttemptRuntimeFilterCoverageFacts::LeafWitnessId(witness.get())
-            }
-            RuntimeFilterCoverageNode::AllOf { children } => AttemptRuntimeFilterCoverageFacts::AllOf(
-                children
-                    .iter()
-                    .map(|child| {
-                        if *child >= index {
-                            return Err(format!(
-                                "runtime filter coverage node {index} names child {child} that does not precede it"
-                            ));
-                        }
-                        expand(coverage, *child)
-                    })
-                    .collect::<Result<Vec<_>, String>>()?,
-            ),
-            RuntimeFilterCoverageNode::AnyOf { children } => AttemptRuntimeFilterCoverageFacts::AnyOf(
-                children
-                    .iter()
-                    .map(|child| {
-                        if *child >= index {
-                            return Err(format!(
-                                "runtime filter coverage node {index} names child {child} that does not precede it"
-                            ));
-                        }
-                        expand(coverage, *child)
-                    })
-                    .collect::<Result<Vec<_>, String>>()?,
-            ),
-        })
+/// Copy a sealed plan's exact arena under the original preparation control.
+fn copy_coverage(
+    source: &RuntimeFilterCoverage,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<RuntimeFilterCoverage, CompileControlError> {
+    fn copy_children(
+        children: &[u32],
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Box<[u32]>, CompileControlError> {
+        let mut copied = Vec::new();
+        copied
+            .try_reserve_exact(children.len())
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
+        for &child in children {
+            work.step()?;
+            copied.push(child);
+        }
+        Ok(copied.into_boxed_slice())
     }
 
-    expand(coverage, coverage.root)
+    let mut nodes = Vec::new();
+    nodes
+        .try_reserve_exact(source.nodes.len())
+        .map_err(|_| CompileControlError::ResourceExhausted)?;
+    for node in &source.nodes {
+        work.step()?;
+        nodes.push(match node {
+            RuntimeFilterCoverageNode::Witness(witness) => {
+                RuntimeFilterCoverageNode::Witness(*witness)
+            }
+            RuntimeFilterCoverageNode::AllOf { children } => RuntimeFilterCoverageNode::AllOf {
+                children: copy_children(children, work)?,
+            },
+            RuntimeFilterCoverageNode::AnyOf { children } => RuntimeFilterCoverageNode::AnyOf {
+                children: copy_children(children, work)?,
+            },
+        });
+    }
+    work.flush()?;
+    Ok(RuntimeFilterCoverage {
+        nodes: nodes.into_boxed_slice(),
+        root: source.root,
+    })
 }
 
 fn completed_producer_role(
@@ -1062,9 +1061,8 @@ mod tests {
         assert_eq!(feedback_scan_type, Some(ty));
     }
 
-    /// Coverage is carried as an arena and read as a tree.
     #[test]
-    fn coverage_expands_from_its_arena_in_the_order_it_was_written() {
+    fn coverage_keeps_the_original_node_table_and_both_witnesses() {
         let coverage = RuntimeFilterCoverage {
             nodes: Box::from([
                 RuntimeFilterCoverageNode::Witness(RuntimeFilterWitnessId::new(4)),
@@ -1075,35 +1073,9 @@ mod tests {
             ]),
             root: 2,
         };
-        let tree = coverage_tree(&coverage).expect("children precede their parent");
-        let AttemptRuntimeFilterCoverageFacts::AnyOf(children) = tree else {
-            panic!("the root is an any-of");
-        };
-        assert_eq!(children.len(), 2);
-        assert!(matches!(
-            children[0],
-            AttemptRuntimeFilterCoverageFacts::LeafWitnessId(4)
-        ));
-        assert!(matches!(
-            children[1],
-            AttemptRuntimeFilterCoverageFacts::LeafWitnessId(5)
-        ));
-    }
-
-    /// A composite that names a node at or after itself is refused rather
-    /// than walked, because walking it need not terminate.
-    #[test]
-    fn coverage_that_names_a_child_after_its_parent_is_refused() {
-        let coverage = RuntimeFilterCoverage {
-            nodes: Box::from([
-                RuntimeFilterCoverageNode::AllOf {
-                    children: Box::from([1]),
-                },
-                RuntimeFilterCoverageNode::Witness(RuntimeFilterWitnessId::new(6)),
-            ]),
-            root: 0,
-        };
-        let error = coverage_tree(&coverage).expect_err("a forward child is not walkable");
-        assert!(error.contains("does not precede it"), "{error}");
+        let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode).unwrap();
+        assert_eq!(copy_coverage(&coverage, &mut work).unwrap(), coverage);
+        work.finish().unwrap();
     }
 }

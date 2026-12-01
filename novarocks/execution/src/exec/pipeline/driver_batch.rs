@@ -225,20 +225,39 @@ pub(super) struct BatchOwner {
     count: usize,
 }
 impl DriverBatch {
+    #[cfg(test)]
     pub(crate) fn new(tasks: Vec<DriverRunner>) -> Self {
+        Self::try_new(tasks).unwrap()
+    }
+
+    pub(crate) fn try_new(tasks: Vec<DriverRunner>) -> crate::runtime::task::ExecutionResult<Self> {
         let count = tasks.len();
-        Self {
+        let mut loaned = Vec::new();
+        let mut retirement_done = Vec::new();
+        let mut slots = Vec::new();
+        // Reserve every backing before any runner enters its manually held
+        // slot. An allocation refusal drops the still-owned prepared prefix.
+        loaned
+            .try_reserve_exact(count)
+            .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
+        retirement_done
+            .try_reserve_exact(count)
+            .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
+        slots
+            .try_reserve_exact(count)
+            .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
+        loaned.resize(count, false);
+        retirement_done.resize(count, false);
+        slots.extend(tasks.into_iter().map(|runner| Some(Slot::new(runner))));
+        Ok(Self {
             inner: Arc::new(BatchOwner {
                 state: Mutex::new(State {
-                    loaned: vec![false; count],
+                    loaned,
                     drain_started: false,
-                    retirement_done: vec![false; count],
+                    retirement_done,
                     retirement_unresolved: false,
                     busy: 0,
-                    slots: tasks
-                        .into_iter()
-                        .map(|runner| Some(Slot::new(runner)))
-                        .collect(),
+                    slots,
                     metadata: std::array::from_fn(|_| Some(Phase::new())),
                     initial_failure: None,
                     metadata_complete: false,
@@ -249,7 +268,7 @@ impl DriverBatch {
                 count,
             }),
             drop_drain: true,
-        }
+        })
     }
     pub(crate) fn len(&self) -> usize {
         self.inner.count
@@ -503,17 +522,38 @@ impl DriverBatch {
         drop(state);
         self.inner.release_if_finished();
     }
-    pub(crate) fn drain(&self, shutdown_failure: bool) {
-        self.inner.pin();
-        self.mark_metadata_complete();
+    fn begin_drain(&self) -> bool {
         {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.drain_started {
-                return;
-            }
             // One original batch owns one continuation, including a repeated
             // convenience-handle Drop after an explicit refusal drain.
-            state.drain_started = true;
+            if std::mem::replace(&mut state.drain_started, true) {
+                return false;
+            }
+            state.metadata_complete = true;
+        }
+        self.inner.pin();
+        true
+    }
+
+    pub(crate) fn drain_after_stop(&self) {
+        if !self.begin_drain() {
+            return;
+        }
+        if self.inner.count != 0 {
+            // Foreign retirement may block. The preparation caller keeps
+            // its original continuation while the reaper advances this batch.
+            rejected_driver_reaper().enqueue_entry(ReaperEntry::Batch {
+                owner: self.inner.clone(),
+                shutdown_failure: false,
+            });
+        }
+        self.inner.release_if_finished();
+    }
+
+    pub(crate) fn drain(&self, shutdown_failure: bool) {
+        if !self.begin_drain() {
+            return;
         }
         if self.inner.poll_batch(shutdown_failure) == Poll::Pending {
             rejected_driver_reaper().enqueue_entry(ReaperEntry::Batch {

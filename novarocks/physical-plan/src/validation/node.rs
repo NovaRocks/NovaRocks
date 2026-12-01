@@ -2751,17 +2751,7 @@ pub(crate) fn validate_unpivot(
     if spec.mappings.is_empty() {
         errors.push(ValidationError::new(path, "unpivot requires mappings"));
     }
-    if !validate_unpivot_resource_limits(
-        fragment,
-        spec.mappings.len(),
-        spec.mappings
-            .iter()
-            .map(|mapping| mapping.constants.as_ref()),
-        spec.max_output_rows,
-        spec.max_output_bytes,
-        path,
-        errors,
-    ) {
+    if !validate_unpivot_batch_bounds(spec.max_output_rows, spec.max_output_bytes, path, errors) {
         return;
     }
     let child_values = indexes
@@ -2895,17 +2885,7 @@ pub(crate) fn validate_writer_grouped_unpivot(
             "writer grouped Unpivot requires final aggregates and mappings",
         ));
     }
-    if !validate_unpivot_resource_limits(
-        fragment,
-        spec.mappings.len(),
-        spec.mappings
-            .iter()
-            .map(|mapping| mapping.constants.as_ref()),
-        spec.max_output_rows,
-        spec.max_output_bytes,
-        path,
-        errors,
-    ) {
+    if !validate_unpivot_batch_bounds(spec.max_output_rows, spec.max_output_bytes, path, errors) {
         return;
     }
 
@@ -3150,48 +3130,18 @@ pub(crate) fn validate_writer_grouped_unpivot(
     }
 }
 
-pub(crate) fn validate_unpivot_resource_limits<'a>(
-    _fragment: &Fragment,
-    mapping_count: usize,
-    constants: impl IntoIterator<Item = &'a [crate::UnpivotConstant]>,
+fn validate_unpivot_batch_bounds(
     max_output_rows: u64,
     max_output_bytes: u64,
     path: &str,
     errors: &mut ValidationContext,
 ) -> bool {
-    if max_output_rows == 0
-        || max_output_bytes == 0
-        || max_output_rows > MAX_UNPIVOT_OUTPUT_ROWS
-        || max_output_bytes > MAX_UNPIVOT_OUTPUT_BYTES
-    {
+    if max_output_rows == 0 || max_output_bytes == 0 {
         errors.push(ValidationError::new(
             path,
-            "unpivot row/byte bounds are zero or exceed the contract maximum",
+            "unpivot row/byte bounds are zero",
         ));
         return false;
-    }
-    if mapping_count > errors.limits().unpivot_mappings {
-        errors.push(ValidationError::resource_limit(
-            path,
-            "unpivot mapping count exceeds the contract maximum",
-        ));
-        return false;
-    }
-
-    let mut constant_count = 0_usize;
-    for constants in constants {
-        constant_count = match constant_count.checked_add(constants.len()) {
-            Some(count) if count <= errors.limits().unpivot_constants => count,
-            _ => {
-                errors.push(ValidationError::resource_limit(
-                    path,
-                    "unpivot constant count exceeds the contract maximum",
-                ));
-                return false;
-            }
-        };
-        // Scalar and collection payloads belong to the checked pools. Their
-        // actual item/byte checks run at mandatory observed publication.
     }
     true
 }

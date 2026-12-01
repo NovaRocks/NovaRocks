@@ -248,7 +248,7 @@ impl RegexpMatch<'_, '_> {
             for (group, candidate) in self.names.iter().enumerate().skip(1) {
                 work.step()?;
                 if let Some(candidate) = candidate
-                    && equal_name(candidate.as_bytes(), name, work)?
+                    && equal_name(candidate.text(self.pattern).as_bytes(), name, work)?
                 {
                     return Ok((group, end));
                 }

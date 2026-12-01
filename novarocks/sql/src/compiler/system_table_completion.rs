@@ -187,6 +187,7 @@ fn total_literal_like(
 
 /// Retain only terms that may reject snapshot rows before the original Filter.
 #[recursive::recursive]
+#[recursive::recursive]
 fn collect_filter_prefix(
     expression: &TypedExpr,
     predicates: &mut Vec<Predicate>,
@@ -226,6 +227,7 @@ pub(super) fn collect(
     materialize: bool,
     effects: &ScalarEffectQuery<'_>,
 ) -> Result<(PhysicalPlanNode, Box<[SystemTableSnapshotNeed]>), SqlCompileError> {
+    #[recursive::recursive]
     fn walk(
         plan: &mut PhysicalPlanNode,
         mut predicates: Vec<Predicate>,
@@ -488,6 +490,7 @@ pub(crate) fn install(
     if expected.len() != snapshots.len() {
         return Err("system table snapshot coverage is incomplete".into());
     }
+    #[recursive::recursive]
     fn walk(
         plan: &mut PhysicalPlanNode,
         snapshots: &mut BTreeMap<

@@ -487,6 +487,183 @@ fn package_and_extraction_keep_typed_control_failures_before_and_during_validati
 }
 
 #[test]
+fn package_extraction_preserves_cancellation_after_the_first_cut_is_derived() {
+    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+
+    #[derive(Default)]
+    struct Trace {
+        calls: std::sync::Mutex<Vec<(CompilePhase, u32)>>,
+        refusal: Option<(usize, CompileControlError)>,
+    }
+    impl PureCompileControl for Trace {
+        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            let mut calls = self.calls.lock().unwrap();
+            let ordinal = calls.len();
+            calls.push((phase, units));
+            if let Some((at, cause)) = &self.refusal
+                && ordinal == *at
+            {
+                return Err(cause.clone());
+            }
+            Ok(())
+        }
+    }
+
+    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let source_id = FragmentId::new(81);
+    let destination_id = FragmentId::new(82);
+    let edge_id = EdgeId::new(94);
+    let (source, source_value) = literal_fragment(
+        source_id,
+        FragmentSink::Stream { edge: edge_id },
+        false,
+        &mut constants,
+    );
+    let mut destination = FragmentBuilder::new(destination_id);
+    let node = destination.reserve_node_id().unwrap();
+    let value_type = ty(DataType::Int64, false);
+    let destination_value = destination
+        .add_value(
+            value_type.clone(),
+            ValueOrigin::ExchangeImport {
+                edge: edge_id,
+                source_value,
+            },
+        )
+        .unwrap();
+    let mapping = [(source_value, destination_value)];
+    destination
+        .insert_node_unchecked(PhysicalNode {
+            expressions: None,
+            id: node,
+            inputs: Box::default(),
+            required_inputs: Box::default(),
+            output_properties: unconstrained(),
+            output: OutputPort {
+                node,
+                columns: Box::from([destination_value]),
+            },
+            kind: NodeKind::ExchangeSource {
+                edge: edge_id,
+                imports: Box::from(mapping),
+            },
+        })
+        .unwrap();
+    let destination = destination
+        .finish_fixture_definition(
+            node,
+            FragmentSink::Noop,
+            dop(),
+            crate::StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    let mut builder = PlanBuilder::new(version());
+    builder.add_fragment(source).unwrap();
+    builder.add_fragment(destination).unwrap();
+    builder
+        .add_edge(Edge {
+            id: edge_id,
+            kind: EdgeKind::Stream,
+            role: crate::OutputRole::Relational,
+            delivery: crate::DeliveryRequirement::DemandDriven,
+            source: EdgeSource {
+                port: crate::FragmentOutputPort::Root,
+                fragment: source_id,
+                projection: Box::from([source_value]),
+            },
+            destination: EdgeDestination {
+                fragment: destination_id,
+                node,
+                receive_mapping: Box::from(mapping),
+            },
+            partitioning: EdgePartitioning {
+                source: Distribution::Unconstrained,
+                source_multiplicity: RowMultiplicity::SingleCopy,
+                destination: Distribution::Unconstrained,
+                destination_multiplicity: RowMultiplicity::SingleCopy,
+                routing_only: Box::default(),
+            },
+        })
+        .unwrap();
+    let plan = crate::tests::constant_fixture::publish_plan(builder, &constants).unwrap();
+    let pruning = fixture_pruning_tables(&plan);
+    let extract = |control: &dyn PureCompileControl| {
+        extract_fragment_packages_input_derived(
+            &plan,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &pruning,
+            PlanLimits::FROZEN,
+            control,
+        )
+    };
+
+    let cut_control = Trace::default();
+    crate::validation::derive_fragment_cuts_observed(&plan, &cut_control)
+        .ok()
+        .unwrap();
+    let cut_calls = cut_control.calls.into_inner().unwrap();
+    // A checkpoint completes each private fragment cut, followed by the
+    // final control tail. Fail on the first of those two fragment boundaries.
+    let first_cut = cut_calls.len() - 3;
+    assert!(cut_calls[first_cut].1 > 0);
+    let baseline = Trace::default();
+    extract(&baseline).unwrap();
+    let full_calls = baseline.calls.into_inner().unwrap();
+    let cut_start = full_calls
+        .windows(cut_calls.len())
+        .position(|window| window == cut_calls)
+        .unwrap();
+    let refuse_at = cut_start + first_cut;
+    for cause in [
+        CompileControlError::Cancelled,
+        CompileControlError::DeadlineExceeded,
+        CompileControlError::from_domain(LayoutResourceError::Arithmetic),
+    ] {
+        let refused = Trace {
+            refusal: Some((refuse_at, cause.clone())),
+            ..Trace::default()
+        };
+        assert_eq!(
+            extract(&refused).unwrap_err(),
+            FragmentPackageExtractionError::Control(cause)
+        );
+        assert_eq!(*refused.calls.lock().unwrap(), full_calls[..=refuse_at]);
+    }
+
+    let packages = extract(&Control).unwrap();
+    assert_eq!(
+        packages.keys().copied().collect::<Vec<_>>(),
+        [source_id, destination_id]
+    );
+    let outbound = &packages[&source_id].cuts().outbound;
+    let inbound = &packages[&destination_id].cuts().inbound;
+    assert_eq!((outbound.len(), inbound.len()), (1, 1));
+    assert_eq!(outbound[0].edge, edge_id);
+    assert_eq!(
+        outbound[0].projection.as_ref(),
+        &[CutValue {
+            value: source_value,
+            ty: value_type.clone()
+        }]
+    );
+    let expected = CutImport {
+        source: CutValue {
+            value: source_value,
+            ty: value_type,
+        },
+        destination: destination_value,
+    };
+    assert_eq!(
+        outbound[0].destination_imports.as_ref(),
+        std::slice::from_ref(&expected)
+    );
+    assert_eq!(inbound[0].edge, edge_id);
+    assert_eq!(inbound[0].source_fragment, source_id);
+    assert_eq!(inbound[0].imports.as_ref(), &[expected]);
+}
+
+#[test]
 fn package_control_checks_correspondence_without_claiming_literal_content_identity() {
     let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
     let (original, _) = literal_fragment(

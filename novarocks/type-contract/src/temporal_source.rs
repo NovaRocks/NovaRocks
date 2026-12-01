@@ -81,10 +81,26 @@ impl TemporalSourceFacts {
             | Self::SecondsRoundtrip { cast_chain } => cast_chain,
         }
     }
-    pub fn validate(&self) -> Result<(), TemporalSourceError> {
-        if self.cast_chain().len() > crate::MAX_CONTROL_DEPTH {
-            return Err(TemporalSourceError::TooDeep);
+    pub fn exactly_equals_observed<E>(
+        &self,
+        other: &Self,
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let chain = self.cast_chain();
+        let other_chain = other.cast_chain();
+        if self.shape() != other.shape() || chain.len() != other_chain.len() {
+            return Ok(false);
         }
+        for (actual, expected) in chain.iter().zip(other_chain) {
+            observe()?;
+            if actual != expected {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn validate(&self) -> Result<(), TemporalSourceError> {
         if matches!(
             self,
             Self::SecondsCastString { .. } | Self::SecondsCastOther { .. }
@@ -174,28 +190,33 @@ impl<D: PartialEq> TemporalSourcePlan<D> {
         &self,
         definitions: &TemporalSourceDefinitions<D>,
     ) -> Result<(), TemporalSourceError> {
-        self.validate_structure()?;
-        if self.facts != definitions.facts
-            || self.sources.len() != self.facts.shape().source_count()
+        self.validate_observed(definitions, || Ok::<(), std::convert::Infallible>(()))
+            .unwrap()
+    }
+
+    pub fn validate_observed<E>(
+        &self,
+        definitions: &TemporalSourceDefinitions<D>,
+        observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<Result<(), TemporalSourceError>, E> {
+        if let Err(error) = self.validate_structure() {
+            return Ok(Err(error));
+        }
+        if !self
+            .facts
+            .exactly_equals_observed(&definitions.facts, observe)?
             || self.sources.len() != definitions.definitions.len()
         {
-            return Err(TemporalSourceError::WrongCount);
+            return Ok(Err(TemporalSourceError::WrongCount));
         }
-        let roles = self.facts.shape().roles();
-        for (i, source) in self.sources.iter().enumerate() {
-            if Some(source.role) != roles[i] {
-                return Err(TemporalSourceError::WrongRole);
-            }
-            if source.definition != definitions.definitions[i] {
-                return Err(TemporalSourceError::WrongDefinition);
-            }
-            if self.sources[..i]
-                .iter()
-                .any(|other| other.use_id == source.use_id)
-            {
-                return Err(TemporalSourceError::SharedOccurrence);
-            }
+        if self
+            .sources
+            .iter()
+            .map(|source| &source.definition)
+            .ne(&*definitions.definitions)
+        {
+            return Ok(Err(TemporalSourceError::WrongDefinition));
         }
-        Ok(())
+        Ok(Ok(()))
     }
 }

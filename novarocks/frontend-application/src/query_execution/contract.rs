@@ -301,7 +301,9 @@ impl DistributedQueryError {
             ),
         }
     }
-    fn from_compile_control(error: novarocks_type_contract::CompileControlError) -> Self {
+    pub(crate) fn from_compile_control(
+        error: novarocks_type_contract::CompileControlError,
+    ) -> Self {
         let mut failure = match &error {
             novarocks_type_contract::CompileControlError::Source(source) => {
                 Self::from_source(DistributedQueryErrorKind::ContractViolation, source.clone())

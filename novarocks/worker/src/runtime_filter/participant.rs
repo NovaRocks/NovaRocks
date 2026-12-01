@@ -31,13 +31,14 @@ use novarocks_memory::{Account, PreparedPublication, WorkPublicationError};
 use novarocks_memory_failure::WorkPublicationFailure;
 use novarocks_types::UniqueId;
 
-use crate::RuntimeFilterContractError;
+use crate::{RuntimeFilterContractError, RuntimeFilterContractErrorCode};
 
 use super::domain::{
-    BackendChannelIdentity, BackendConsumerSubscriptionIdentity, BackendFrontendFeedbackSink,
-    BackendIngressDedupe, BackendIngressResult, BackendMaterializedDeliverySink,
-    BackendParticipantInstall, BackendRuntimeFilterEvent, BackendRuntimeFilterEventObserver,
-    BackendRuntimeFilterSession,
+    BackendChannelIdentity, BackendConsumerSubscriptionIdentity, BackendCoverageError,
+    BackendFrontendFeedbackSink, BackendIngressDedupe, BackendIngressResult,
+    BackendMaterializedDeliverySink, BackendParticipantInstall, BackendRuntimeFilterEvent,
+    BackendRuntimeFilterEventObserver, BackendRuntimeFilterSession,
+    BackendRuntimeFilterSessionError,
 };
 use super::execution_session::{
     RuntimeFilterParticipantOutbound, WorkerRuntimeFilterExecutionSession,
@@ -221,7 +222,15 @@ impl WorkerRuntimeFilterParticipant {
                     channel.clone(),
                     Arc::clone(&events),
                 )
-                .map_err(|error| RuntimeFilterContractError::invalid_contract(error.to_string()))?
+                .map_err(|error| match error {
+                    BackendRuntimeFilterSessionError::Coverage(
+                        BackendCoverageError::ResourceExhausted,
+                    ) => RuntimeFilterContractError::new(
+                        RuntimeFilterContractErrorCode::CoverageCapacity,
+                        "runtime filter coverage progress allocation exhausted",
+                    ),
+                    other => RuntimeFilterContractError::invalid_contract(other.to_string()),
+                })?
                 .with_memory_delivery(memory_delivery.clone()),
             );
             for binding_id in channel.producers().keys() {

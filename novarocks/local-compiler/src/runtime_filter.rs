@@ -988,27 +988,6 @@ impl PlannedRuntimeFilters {
         Ok(sites.into_boxed_slice())
     }
 
-    /// The number of compiler-authored consumer key definitions and roots.
-    pub(crate) fn consumer_count(&self) -> Result<usize, FragmentCompileError> {
-        let mut count = 0usize;
-        for consumers in self.consumers.values() {
-            count = count
-                .checked_add(consumers.len())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-        }
-        Ok(count)
-    }
-
-    pub(crate) fn join_consumer_count(&self) -> Result<usize, FragmentCompileError> {
-        let mut count = 0usize;
-        for consumers in self.join_consumers.values() {
-            count = count
-                .checked_add(consumers.len())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-        }
-        Ok(count)
-    }
-
     /// Every scan consumer's key read: the planned slot and channel of the
     /// scan output occurrence it keys, typed exactly as that occurrence.
     pub(crate) fn consumer_keys<H>(

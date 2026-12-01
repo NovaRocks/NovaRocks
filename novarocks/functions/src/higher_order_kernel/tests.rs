@@ -579,25 +579,28 @@ impl HigherOrderKernelInstance for Instance {
         allocator: &Arc<dyn AggregateStateAllocator>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<Box<dyn HigherOrderCall<'input> + 'call>, KernelFailure> {
-        let [first, second] = input.arguments() else {
-            panic!("fixture requires two ordinary arguments");
-        };
-        let selection = input.selection();
-        let sources = [Arc::clone(first.array()), Arc::clone(second.array())];
-        let mut batch = LambdaBodyBatchBuilder::try_new(allocator, &sources, selection.len())?;
-        for (parent, row) in selection.iter().enumerate() {
-            batch.push(
-                parent,
-                &[first.value_row(parent, row), second.value_row(parent, row)],
-            )?;
-        }
-        control.checkpoint(0)?;
+        let batch = Self::staged_batch(input, allocator, control)?;
         Ok(Box::new(StagedFixture {
             instance: self,
-            selection,
-            batch: Some(batch.finish()),
+            selection: input.selection(),
+            batch: Some(batch),
         }))
     }
+
+    fn begin_resumable(
+        &mut self,
+        input: HigherOrderCallInput<'_, '_>,
+        allocator: &Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn ResumableHigherOrderCall>, KernelFailure> {
+        let batch = Self::staged_batch(input, allocator, control)?;
+        Ok(Box::new(ResumableFixture {
+            config: Arc::clone(&self.config),
+            retained: self.retained,
+            batch: Some(batch),
+        }))
+    }
+
     fn evaluate<'input>(
         &mut self,
         input: HigherOrderCallInput<'_, 'input>,
@@ -796,6 +799,29 @@ impl HigherOrderKernelInstance for Instance {
     }
 }
 
+impl Instance {
+    fn staged_batch(
+        input: HigherOrderCallInput<'_, '_>,
+        allocator: &Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<LambdaBodyBatch, KernelFailure> {
+        let [first, second] = input.arguments() else {
+            panic!("fixture requires two ordinary arguments");
+        };
+        let selection = input.selection();
+        let sources = [Arc::clone(first.array()), Arc::clone(second.array())];
+        let mut batch = LambdaBodyBatchBuilder::try_new(allocator, &sources, selection.len())?;
+        for (parent, row) in selection.iter().enumerate() {
+            batch.push(
+                parent,
+                &[first.value_row(parent, row), second.value_row(parent, row)],
+            )?;
+        }
+        control.checkpoint(0)?;
+        Ok(batch.finish())
+    }
+}
+
 struct StagedFixture<'call, 'input> {
     instance: &'call mut Instance,
     selection: Selection<'input>,
@@ -808,40 +834,72 @@ impl<'input> HigherOrderCall<'input> for StagedFixture<'_, 'input> {
         completed: Option<LambdaBodyBatchOutput<'input>>,
         _control: &dyn KernelEvaluationControl,
     ) -> Result<HigherOrderStep<'input>, KernelFailure> {
-        self.instance
-            .config
-            .evaluations
-            .fetch_add(1, Ordering::Relaxed);
-        let Some(completed) = completed else {
-            return Ok(HigherOrderStep::Request(self.batch.take().unwrap()));
-        };
-        let evidence = (0..completed.errors().len())
-            .map(|index| completed.required_parent_error(index).map(Option::unwrap))
-            .collect::<Result<Box<[_]>, _>>()?;
-        let errors = evidence
-            .iter()
-            .map(|error| {
-                if matches!(self.instance.config.mode, Mode::WrongDiagnostic) {
-                    RowDataError::new(error.error().selected_ordinal(), error.error().message())
-                } else {
-                    error.error().clone()
-                }
-            })
-            .collect();
-        let output = SelectedValues::try_new(
+        fixture_step(
+            &self.instance.config,
+            &mut self.batch,
             self.selection,
-            completed.values().data_type(),
-            Arc::clone(completed.values()),
-            errors,
-        )?;
-        Ok(HigherOrderStep::Complete(HigherOrderOutput::new(
-            output, evidence,
-        )))
+            completed,
+        )
     }
 
     fn instance_retained_bytes(&self) -> usize {
         self.instance.retained_bytes()
     }
+}
+
+struct ResumableFixture {
+    config: Arc<Config>,
+    retained: usize,
+    batch: Option<LambdaBodyBatch>,
+}
+
+impl ResumableHigherOrderCall for ResumableFixture {
+    fn advance<'input>(
+        &mut self,
+        selection: Selection<'input>,
+        completed: Option<LambdaBodyBatchOutput<'input>>,
+        _control: &dyn KernelEvaluationControl,
+    ) -> Result<HigherOrderStep<'input>, KernelFailure> {
+        fixture_step(&self.config, &mut self.batch, selection, completed)
+    }
+
+    fn instance_retained_bytes(&self) -> usize {
+        self.retained
+    }
+}
+
+fn fixture_step<'input>(
+    config: &Config,
+    batch: &mut Option<LambdaBodyBatch>,
+    selection: Selection<'input>,
+    completed: Option<LambdaBodyBatchOutput<'input>>,
+) -> Result<HigherOrderStep<'input>, KernelFailure> {
+    config.evaluations.fetch_add(1, Ordering::Relaxed);
+    let Some(completed) = completed else {
+        return Ok(HigherOrderStep::Request(batch.take().unwrap()));
+    };
+    let evidence = (0..completed.errors().len())
+        .map(|index| completed.required_parent_error(index).map(Option::unwrap))
+        .collect::<Result<Box<[_]>, _>>()?;
+    let errors = evidence
+        .iter()
+        .map(|error| {
+            if matches!(config.mode, Mode::WrongDiagnostic) {
+                RowDataError::new(error.error().selected_ordinal(), error.error().message())
+            } else {
+                error.error().clone()
+            }
+        })
+        .collect();
+    let output = SelectedValues::try_new(
+        selection,
+        completed.values().data_type(),
+        Arc::clone(completed.values()),
+        errors,
+    )?;
+    Ok(HigherOrderStep::Complete(HigherOrderOutput::new(
+        output, evidence,
+    )))
 }
 
 fn heap_host() -> Arc<dyn AggregateStateAllocator> {
@@ -1015,6 +1073,187 @@ fn staged_higher_order_dropped_request_closes_without_any_body_or_resumption() {
     assert_eq!(owner.config.evaluations.load(Ordering::Relaxed), 1);
     assert_eq!(body.entered.load(Ordering::Relaxed), 0);
 }
+
+fn owned_request(
+    invocation: &mut ResumableHigherOrderInvocation,
+    control: &RuntimeControl,
+) -> OwnedLambdaBodyRequestObligation {
+    let ResumableHigherOrderStep::Request(request) = invocation.advance(control).unwrap() else {
+        panic!("expected a body batch");
+    };
+    request
+}
+
+#[test]
+fn resumable_higher_order_moves_sparse_rows_and_reuses_only_a_completed_instance() {
+    let owner = Owner::new(EvaluationDemand::Value);
+    let (instance, body) = instantiate(&owner);
+    let control = RuntimeControl::default();
+    let heap = heap_host();
+    let columns = columns(false);
+    let arguments = values_args(&columns);
+    let mut invocation = {
+        let rows = [1, 3];
+        let outer = Selection::try_sparse(5, &rows).unwrap();
+        instance
+            .begin_resumable(outer, &arguments, &heap, &control)
+            .unwrap()
+    };
+    let request = owned_request(&mut invocation, &control);
+    let demand = request.demand(&control).unwrap();
+    assert!(Arc::ptr_eq(demand.contract(), body.contract()));
+    assert_eq!(request.batch().parent_ordinals(), &[0, 1]);
+    assert_eq!(request.batch().parameter_position(0, 0), Some(1));
+    assert_eq!(request.row_map().parent_row(1), Some(3));
+    let body_error = RowDataError::new(1, "original body error");
+    let response = request
+        .complete(
+            body.contract(),
+            Arc::new(Int64Array::from(vec![Some(11), None])),
+            Box::new([body_error.clone()]),
+            &control,
+        )
+        .unwrap();
+    invocation.resume(response, &control).unwrap();
+    let ResumableHigherOrderStep::Complete(output) = invocation.advance(&control).unwrap() else {
+        panic!("expected checked kernel output");
+    };
+    let (instance, values, errors) = output.into_parts();
+    assert_eq!(
+        values
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0),
+        11
+    );
+    assert!(same_row_error(&body_error, &errors[0]));
+    assert!(matches!(
+        invocation.advance(&control),
+        Err(KernelFailure::InstanceFailed)
+    ));
+
+    let empty = Selection::try_sparse(5, &[]).unwrap();
+    let mut empty = instance
+        .begin_resumable(empty, &arguments, &heap, &control)
+        .unwrap();
+    let ResumableHigherOrderStep::Complete(output) = empty.advance(&control).unwrap() else {
+        panic!("empty sparse selection requested a body");
+    };
+    let (instance, values, errors) = output.into_parts();
+    assert!(values.is_empty() && errors.is_empty());
+    assert_eq!(owner.config.evaluations.load(Ordering::Relaxed), 2);
+    assert_eq!(owner.config.drops.load(Ordering::Relaxed), 0);
+    drop(instance);
+    assert_eq!(owner.config.drops.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn resumable_higher_order_rejects_an_equal_batch_from_the_same_compiled_body() {
+    let owner = Owner::new(EvaluationDemand::Value);
+    let prepared = owner.fresh().into_prepared();
+    let body = Arc::clone(prepared.body_contract());
+    let control = RuntimeControl::default();
+    let heap = heap_host();
+    let columns = columns(false);
+    let arguments = values_args(&columns);
+    let outer = Selection::try_sparse(5, &[1, 3]).unwrap();
+    let begin = || {
+        HigherOrderEvaluationInstance::instantiate(prepared.clone(), &control)
+            .unwrap()
+            .begin_resumable(outer, &arguments, &heap, &control)
+            .unwrap()
+    };
+    let mut first = begin();
+    let mut second = begin();
+    let first_request = owned_request(&mut first, &control);
+    let second_request = owned_request(&mut second, &control);
+    assert_eq!(
+        first_request.batch().parent_ordinals(),
+        second_request.batch().parent_ordinals()
+    );
+    assert!(Arc::ptr_eq(
+        first_request.demand(&control).unwrap().contract(),
+        &body
+    ));
+    let response = first_request
+        .complete(
+            &body,
+            Arc::new(Int64Array::from(vec![11, 12])),
+            Box::default(),
+            &control,
+        )
+        .unwrap();
+    assert!(matches!(
+        second.resume(response, &control),
+        Err(KernelFailure::InvalidProgram(_))
+    ));
+    assert_eq!(owner.config.drops.load(Ordering::Relaxed), 1);
+    let response = {
+        second_request.demand(&control).unwrap();
+        second_request
+            .complete(
+                &body,
+                Arc::new(Int64Array::from(vec![11, 12])),
+                Box::default(),
+                &control,
+            )
+            .unwrap()
+    };
+    assert!(matches!(
+        second.resume(response, &control),
+        Err(KernelFailure::InstanceFailed)
+    ));
+    assert!(matches!(
+        first.advance(&control),
+        Err(KernelFailure::InstanceFailed)
+    ));
+    assert_eq!(owner.config.evaluations.load(Ordering::Relaxed), 2);
+    assert_eq!(owner.config.drops.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn resumable_higher_order_closes_once_on_drop_or_the_first_body_refusal() {
+    let control = RuntimeControl::default();
+    let columns = columns(false);
+    let arguments = values_args(&columns);
+    let outer = Selection::try_sparse(5, &[1, 3]).unwrap();
+    let heap = heap_host();
+    for failure in [
+        None,
+        Some(KernelFailure::Cancelled),
+        Some(KernelFailure::ResourceExhausted),
+    ] {
+        let owner = Owner::new(EvaluationDemand::Value);
+        let (instance, body) = instantiate(&owner);
+        let mut invocation = instance
+            .begin_resumable(outer, &arguments, &heap, &control)
+            .unwrap();
+        let request = owned_request(&mut invocation, &control);
+        if let Some(failure) = failure {
+            let refusing = RuntimeControl {
+                failure: Some(failure.clone()),
+                ..Default::default()
+            };
+            assert!(matches!(request.demand(&refusing), Err(cause) if cause == failure));
+            let foreign = Arc::new((**body.contract()).clone());
+            assert!(matches!(
+                request.complete(&foreign, Arc::new(Int64Array::from(vec![11, 12])), Box::default(), &control),
+                Err(cause) if cause == failure
+            ));
+        } else {
+            drop(request);
+        }
+        assert_eq!(owner.config.drops.load(Ordering::Relaxed), 1);
+        assert!(matches!(
+            invocation.advance(&control),
+            Err(KernelFailure::InstanceFailed)
+        ));
+        assert_eq!(owner.config.evaluations.load(Ordering::Relaxed), 1);
+        assert_eq!(owner.config.drops.load(Ordering::Relaxed), 1);
+    }
+}
+
 fn columns(negative: bool) -> [ArrayRef; 4] {
     [
         Arc::new(Int64Array::from(vec![

@@ -82,7 +82,6 @@ pub use program::{
     AggregateTopNFilter, AnalyticOutputColumn, AssertRowsMode, ChangeEventOutputExpr,
     ChangeEventSpec, FilterConsumerAtExpr, FilterConsumerAtJoinKey, FilterProducerAtExpr,
     JoinDistributionMode, JoinType, LocalProgramError, LocalProgramGraph, LocalSortMode,
-    MAX_PROGRAM_EXPANDED_OCCURRENCES, MAX_PROGRAM_NODES, MAX_RECURSIVE_PIPELINE_BUILD_DEPTH,
     NestedLoopJoinType, PartitionRank, ProgramAssertionApplicability, ProgramCompileError,
     ProgramContentApply, ProgramContentApplyTarget, ProgramJoinCondition, ProgramJoinKey,
     ProgramNode, ProgramNodeKind, ProgramPositionShardInput, ProgramScanSource,
@@ -112,7 +111,6 @@ pub use runtime_filter::{
     temporal_order_key_type_bytes, visit_filter_key_type, visit_ordered_filter_key_type,
 };
 pub use sink::{
-    MAX_STATIC_SINK_BRANCHES, MAX_STATIC_SINK_COLUMNS, MAX_STATIC_SINK_EXPRESSIONS,
     ProgramOutputRole, ProgramWriteLayoutPreference, SinkCompileError, StaticMulticastBranch,
     StaticMulticastInput, StaticRetainedOutput, StaticRouterRoute, StaticSinkError,
     StaticSinkProgram, StaticStreamBranch, StaticStreamContract, StaticStreamRouting,

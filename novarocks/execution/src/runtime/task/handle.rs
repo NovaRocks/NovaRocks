@@ -1630,6 +1630,7 @@ mod owner_tests {
             novarocks_functions::KernelFailure::DeadlineExceeded.into();
         control.set_error(original.clone());
         let running = super::PreparedTaskExecution::try_drain_stopped(&mut slot).unwrap();
+        assert_eq!(running.submitted_driver_count(), 0);
         assert!(slot.is_none());
         let fact = running.join();
         let LocalTaskOutcome::Failed(failure) = fact.outcome() else {
@@ -2882,7 +2883,8 @@ impl PreparedTaskExecution {
             ));
         }
         let dormant = slot.take().expect("the checked original dormant owner");
-        Ok(dormant.start())
+        Ok(dormant
+            .start_with(crate::exec::pipeline::executor::PreparedPipelineStart::StoppedCleanup))
     }
     /// Transfer the same physical registrations to the task's inbound-close
     /// owner before installation. Without this explicit transfer the fragment
@@ -2897,28 +2899,37 @@ impl PreparedTaskExecution {
         self.prepared.submitted_driver_count()
     }
 
+    /// Borrow the actual scheduler storage reserved in the independent Work
+    /// publication, solely to observe the final refund in component tests.
+    #[cfg(novarocks_dev_controls)]
+    pub fn retain_scheduler_for_test(&self) -> (Arc<dyn std::any::Any + Send + Sync>, Option<u64>) {
+        self.prepared.retain_scheduler_for_test()
+    }
+
     pub fn start(self) -> RunningTaskExecution {
+        use crate::exec::pipeline::executor::PreparedPipelineStart;
         #[cfg(test)]
-        let initial_failure = self.start_failure.map(|failure| {
-            super::ExecutionFailure::from(novarocks_functions::KernelFailure::Internal(
+        if let Some(failure) = self.start_failure {
+            let cause = novarocks_functions::KernelFailure::Internal(
                 novarocks_functions::KernelDiagnostic::new(failure.detail()),
-            ))
-        });
-        #[cfg(not(test))]
-        let initial_failure = None;
-        self.start_with_initial_failure(initial_failure)
+            );
+            return self.start_with(PreparedPipelineStart::InitialFailure(cause.into()));
+        }
+        self.start_with(PreparedPipelineStart::Ordinary)
     }
 
     /// Enter the running lifecycle with a terminal execution failure already latched.
     ///
     /// Drivers are still submitted and drained through the normal terminal-fact path.
     pub fn start_failed(self, error: impl Into<super::ExecutionFailure>) -> RunningTaskExecution {
-        self.start_with_initial_failure(Some(error.into()))
+        self.start_with(
+            crate::exec::pipeline::executor::PreparedPipelineStart::InitialFailure(error.into()),
+        )
     }
 
-    fn start_with_initial_failure(
+    fn start_with(
         self,
-        initial_failure: Option<super::ExecutionFailure>,
+        start: crate::exec::pipeline::executor::PreparedPipelineStart,
     ) -> RunningTaskExecution {
         let Self {
             prepared,
@@ -2982,10 +2993,7 @@ impl PreparedTaskExecution {
         prepared
             .bind_resources_finisher(&mut role)
             .expect("one resource owner per dormant fragment");
-        let pipeline = match initial_failure {
-            Some(error) => prepared.start_failed(error),
-            None => prepared.start(),
-        };
+        let pipeline = prepared.start_with(start);
         RunningTaskExecution {
             inner: Arc::new(RunningTaskInner {
                 pipeline,
@@ -3343,7 +3351,7 @@ impl Drop for RunningTaskInner {
 pub(super) mod compiled_prepare;
 pub use compiled_prepare::{
     CompiledTaskSubmission, CompiledWriterBindings, compiled_sink_kind, prepare_compiled_task,
-    prepare_compiled_task_with_metadata_host,
+    prepare_compiled_task_controlled, prepare_compiled_task_with_metadata_host,
 };
 
 #[cfg(test)]

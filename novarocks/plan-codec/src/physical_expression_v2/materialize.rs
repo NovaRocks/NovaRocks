@@ -289,7 +289,6 @@ fn preflight(
     expressions: &DecodedExpressions<'_, '_, '_>,
     functions: &MaterializedFunctionBindings<'_, '_>,
     aggregates: &MaterializedAggregateBindings<'_, '_, '_>,
-    plan_limits: &p::PlanLimits,
     admission: &mut Admission<'_, '_>,
     w: &mut CompileCheckpoints<'_>,
 ) -> Result<(Facts, usize), Error> {
@@ -310,8 +309,6 @@ fn preflight(
         }
     }
     let n = expressions.source_count();
-    // Count and the original Fragment limit are known before any output walk.
-    cap(n, plan_limits.fragment_expressions)?;
     let refs = expressions.facts().expression_reference_count;
     if let Some(limits) = limits {
         cap(refs, limits.max_expression_references)?;
@@ -490,7 +487,6 @@ pub fn prepare_expression_materialization<'loan, 'headers, 'wire, 'control>(
     expressions: &'loan DecodedExpressions<'headers, 'wire, 'control>,
     functions: &'loan MaterializedFunctionBindings<'headers, 'wire>,
     aggregates: &'loan MaterializedAggregateBindings<'loan, 'headers, 'wire>,
-    plan_limits: &'loan p::PlanLimits,
     source_retained_bytes: usize,
     limits: Limits,
 ) -> Result<PreparedExpressionMaterialization<'loan, 'headers, 'wire, 'control>, Error> {
@@ -500,23 +496,15 @@ pub fn prepare_expression_materialization<'loan, 'headers, 'wire, 'control>(
         source: source_retained_bytes,
         limits: Some(limits),
     };
-    let result = prepare_core(
-        expressions,
-        functions,
-        aggregates,
-        plan_limits,
-        &mut admission,
-        &mut w,
-    );
+    let result = prepare_core(expressions, functions, aggregates, &mut admission, &mut w);
     finish(w, result)
 }
 /// Passing None derives a checked owned-layout model from the original
-/// namespaces. The fragment expression limit and caller admission still apply.
+/// namespaces. Actual resource admission still applies.
 pub fn prepare_expression_materialization_in<'loan, 'headers, 'wire, 'control>(
     expressions: &'loan DecodedExpressions<'headers, 'wire, 'control>,
     functions: &'loan MaterializedFunctionBindings<'headers, 'wire>,
     aggregates: &'loan MaterializedAggregateBindings<'loan, 'headers, 'wire>,
-    plan_limits: &'loan p::PlanLimits,
     source_retained_bytes: usize,
     limits: impl Into<Option<Limits>>,
     admit: &mut Admit<'_>,
@@ -528,35 +516,19 @@ pub fn prepare_expression_materialization_in<'loan, 'headers, 'wire, 'control>(
         source: source_retained_bytes,
         limits: limits.into(),
     };
-    prepare_core(
-        expressions,
-        functions,
-        aggregates,
-        plan_limits,
-        &mut admission,
-        w,
-    )
+    prepare_core(expressions, functions, aggregates, &mut admission, w)
 }
 fn prepare_core<'loan, 'headers, 'wire, 'control>(
     expressions: &'loan DecodedExpressions<'headers, 'wire, 'control>,
     functions: &'loan MaterializedFunctionBindings<'headers, 'wire>,
     aggregates: &'loan MaterializedAggregateBindings<'loan, 'headers, 'wire>,
-    plan_limits: &'loan p::PlanLimits,
     admission: &mut Admission<'_, '_>,
     w: &mut CompileCheckpoints<'_>,
 ) -> Result<PreparedExpressionMaterialization<'loan, 'headers, 'wire, 'control>, Error> {
     let source_retained_bytes = admission.source;
     let limits = admission.limits;
-    preflight(
-        expressions,
-        functions,
-        aggregates,
-        plan_limits,
-        admission,
-        w,
-    )
-    .map(
-        |(facts, retained_bytes)| PreparedExpressionMaterialization {
+    preflight(expressions, functions, aggregates, admission, w).map(|(facts, retained_bytes)| {
+        PreparedExpressionMaterialization {
             expressions,
             functions,
             aggregates,
@@ -564,8 +536,8 @@ fn prepare_core<'loan, 'headers, 'wire, 'control>(
             limits,
             source_invoice: source_retained_bytes,
             retained_bytes,
-        },
-    )
+        }
+    })
 }
 
 fn clone_type(

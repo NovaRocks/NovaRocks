@@ -21,7 +21,7 @@ use std::alloc::Layout;
 
 use novarocks_functions::{
     ConstantValidation, FunctionArgument, FunctionBindingError, FunctionBindingRequest,
-    FunctionResultType, MAX_CALL_EFFECT_ARGUMENTS,
+    FunctionResultType,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionKind, PureCompileControl,
@@ -137,11 +137,6 @@ pub(crate) fn capture_aggregate_logical_request(
             .len()
             .checked_add(order_by.len())
             .ok_or(CompileControlError::ResourceExhausted)?;
-        if count > MAX_CALL_EFFECT_ARGUMENTS
-            || binding.resolved().selected.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-        {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         let resolved = binding.resolved();
         if resolved.kind != FunctionKind::Aggregate
             || resolved.logical_argument_count != arguments.len()

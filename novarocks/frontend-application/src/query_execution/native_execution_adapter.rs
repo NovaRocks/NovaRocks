@@ -2352,7 +2352,7 @@ impl ProductionManifestAttemptProjection {
             Arc::clone(&feedback),
             self.runtime.split_initial_wait_cap,
             connector_context,
-            cancellation,
+            cancellation.clone(),
             self.runtime.data_runtime.clone(),
             metadata_preparation,
             &mut self.pending_credential_source,
@@ -2419,8 +2419,13 @@ impl ProductionManifestAttemptProjection {
             FrontendRuntimeFilterDeploymentCompilerConfig::from_query_lifecycle(
                 self.options.runtime_filter_lifecycle(),
                 self.runtime.runtime_filter_worker_count.get(),
+                self.runtime
+                    .transport_budget()
+                    .message_limits()
+                    .ordinary_request_max_bytes,
             )
             .map_err(projection_failure)?,
+            &cancellation,
         )
         .map_err(projection_failure)?;
         let feedback_declaration = deployment.feedback_declaration().clone();

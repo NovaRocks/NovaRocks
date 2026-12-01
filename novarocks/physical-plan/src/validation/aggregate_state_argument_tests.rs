@@ -201,18 +201,16 @@ fn state_contract_preserves_nested_semantics_and_charges_actual_type_work() {
     let mut b = a.clone();
     let nullable = argument(&b).with_nullable(true).unwrap();
     set_argument(&mut b, nullable);
-    let mut wide_budget = SemanticTraceWorkBudget { remaining: 1 << 20 };
+    let mut wide_budget = SemanticTraceWorkBudget::with_remaining(1 << 20);
     assert!(aggregate_bindings_match(&a, &b, &mut wide_budget));
     let charged = (1 << 20) - wide_budget.remaining;
     assert!(
         charged > 960,
         "actual semantic fields/names and physical layout were observed"
     );
-    let mut short_budget = SemanticTraceWorkBudget {
-        remaining: charged - 1,
-    };
+    let mut short_budget = SemanticTraceWorkBudget::with_remaining(charged - 1);
     assert!(!aggregate_bindings_match(&a, &b, &mut short_budget));
-    let mut exact_budget = SemanticTraceWorkBudget { remaining: charged };
+    let mut exact_budget = SemanticTraceWorkBudget::with_remaining(charged);
     assert!(aggregate_bindings_match(&a, &b, &mut exact_budget));
     assert_eq!(exact_budget.remaining, 0);
     for (index, field) in fields.iter().enumerate() {

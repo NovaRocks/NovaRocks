@@ -164,7 +164,6 @@ pub enum LocalProgramCompileError {
     Channels(crate::ProgramChannelTypeError),
     Sink(crate::StaticSinkError),
     InvalidExpression,
-    TooManyDefinitions,
 }
 impl From<crate::StaticSinkError> for LocalProgramCompileError {
     fn from(cause: crate::StaticSinkError) -> Self {
@@ -217,9 +216,6 @@ impl fmt::Display for LocalProgramCompileError {
             Self::Calls(error) => error.fmt(f),
             Self::Channels(error) => error.fmt(f),
             Self::Sink(error) => error.fmt(f),
-            Self::TooManyDefinitions => {
-                f.write_str("compiled unit table exceeds the shared definition limit")
-            }
             Self::InvalidExpression => {
                 f.write_str("local expression root is absent from its program unit")
             }
@@ -263,8 +259,7 @@ impl std::error::Error for LocalProgramCompileError {
             Self::Calls(error) => Some(error),
             Self::Channels(error) => Some(error),
             Self::Sink(error) => Some(error),
-            Self::TooManyDefinitions
-            | Self::InvalidExpression
+            Self::InvalidExpression
             | Self::MissingSink
             | Self::ExchangeInputMismatch(_)
             | Self::DuplicateExchangeReceiver(_)
@@ -381,7 +376,6 @@ impl LocalProgram {
         if graph.sink().is_none() {
             return Err(LocalProgramCompileError::MissingSink.into());
         }
-        validate_unit_definitions(&units, &mut work)?;
         for node in graph.nodes() {
             node.kind().try_for_each_expression(|reference, demand| {
                 work.step()?;
@@ -528,23 +522,6 @@ impl LocalProgram {
     pub fn state_template(&self, site: ProgramCallSite) -> Option<ProgramStateTemplate<'_>> {
         self.calls.calls().get(&site).map(|c| c.state_template())
     }
-}
-
-/// Unit table positions are definitions even when their Arc is shared.
-fn validate_unit_definitions(
-    units: &[std::sync::Arc<novarocks_expression::CompiledExprSet>],
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), LocalProgramCompileError> {
-    let mut definitions = 0usize;
-    for unit in units {
-        work.step()?;
-        definitions = definitions
-            .checked_add(unit.definitions().nodes().len())
-            .filter(|count| *count <= novarocks_expression::MAX_STATIC_EXPRESSIONS)
-            .ok_or(LocalProgramCompileError::TooManyDefinitions)?;
-    }
-    work.flush()?;
-    Ok(())
 }
 
 /// One compiled-only source address family: which nodes it addresses, which

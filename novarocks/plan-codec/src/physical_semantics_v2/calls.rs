@@ -407,17 +407,12 @@ fn decode_null_positions<P: CallProjection>(
         }
         return Ok(decode_null(input.null_behavior)?);
     }
-    validate_strict_position_count(positions.len())?;
     if positions.is_empty() {
         return Err(E::InvalidShape("positional null behavior has no strict ordinal").into());
     }
     let mut output = resources.reserve(positions.len(), work)?;
     for &ordinal in positions {
-        if ordinal as usize >= novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS
-            || output.last().is_some_and(|previous| *previous >= ordinal)
-        {
-            return Err(E::InvalidShape("invalid strict argument ordinal").into());
-        }
+        validate_strict_position(output.last().copied(), ordinal)?;
         output.push(ordinal);
         work.step().map_err(E::from)?;
     }
@@ -426,9 +421,11 @@ fn decode_null_positions<P: CallProjection>(
     ))
 }
 
-fn validate_strict_position_count(count: usize) -> Result<(), E> {
-    if count > novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
-        return Err(E::InvalidShape("too many strict argument ordinals"));
+fn validate_strict_position(previous: Option<u32>, ordinal: u32) -> Result<(), E> {
+    // The original logical arity is a uint32, so even the smallest arity
+    // containing this zero-based ordinal must be representable.
+    if ordinal.checked_add(1).is_none() || previous.is_some_and(|previous| previous >= ordinal) {
+        return Err(E::InvalidShape("invalid strict argument ordinal"));
     }
     Ok(())
 }
@@ -443,8 +440,16 @@ fn encode_effects<P: CallProjection>(
         environment.push(encode_reference(reference, work)?);
     }
     let positions = value.null_behavior.strict_positions();
+    if matches!(
+        value.null_behavior,
+        FunctionNullBehavior::StrictPositions(_)
+    ) && positions.is_empty()
+    {
+        return Err(E::InvalidShape("positional null behavior has no strict ordinal").into());
+    }
     let mut strict_argument_ordinals = resources.reserve(positions.len(), work)?;
     for &ordinal in positions {
+        validate_strict_position(strict_argument_ordinals.last().copied(), ordinal)?;
         strict_argument_ordinals.push(ordinal);
         work.step().map_err(E::from)?;
     }
@@ -696,7 +701,6 @@ fn encode_calls_core(
     // Guard the cumulative component footprint before output allocation.
     for call in input.entries().values() {
         let strict = call.effects.null_behavior.strict_positions().len();
-        validate_strict_position_count(strict)?;
         count = count_dynamic_items(
             count_references(count, call.effects.environment.len())?,
             strict,
@@ -771,7 +775,6 @@ fn prepare_decode_calls_prefix(
             .as_ref()
             .ok_or(E::InvalidShape("missing call effects"))?;
         let strict = effects.strict_argument_ordinals.len();
-        validate_strict_position_count(strict)?;
         count = count_dynamic_items(count_references(count, effects.environment.len())?, strict)?;
         resources.items(strict)?;
         resources.buffers::<u32>(strict, 2)?;
@@ -1041,16 +1044,10 @@ pub(crate) fn encode_expression_claims_in(
     resources.buffers::<wire::ExpressionCallClaim>(unit.claims().len(), 1)?;
     for call in unit.claims().values() {
         if let Some(source) = &call.temporal_source {
-            count = count_references(
-                count,
-                source
-                    .facts
-                    .cast_chain()
-                    .len()
-                    .checked_add(source.sources.len())
-                    .ok_or(E::InvalidShape("temporal source footprint overflow"))?,
-            )?;
-            resources.items(source.sources.len() + source.facts.cast_chain().len())?;
+            let items =
+                temporal_source_items(source.facts.cast_chain().len(), source.sources.len())?;
+            count = count_dynamic_items(count, items)?;
+            resources.items(items)?;
             resources.buffers::<wire::TemporalSourceOccurrence>(source.sources.len(), 1)?;
             resources.buffers::<i32>(source.facts.cast_chain().len(), 1)?;
             resources.known::<novarocks_type_contract::TemporalSourceOccurrence<
@@ -1061,7 +1058,6 @@ pub(crate) fn encode_expression_claims_in(
             )?;
         }
         let strict = call.effects.null_behavior.strict_positions().len();
-        validate_strict_position_count(strict)?;
         count = count_dynamic_items(
             count_references(count, call.effects.environment.len())?,
             strict,
@@ -1096,8 +1092,9 @@ fn prepare_expression_claims_decode(
             .ok_or(E::InvalidShape("missing scalar effects"))?;
         if let Some(source) = &call.temporal_source {
             validate_wire_source_extent(source)?;
-            count = count_references(count, source.cast_chain.len() + source.sources.len())?;
-            resources.items(source.sources.len() + source.cast_chain.len())?;
+            let items = temporal_source_items(source.cast_chain.len(), source.sources.len())?;
+            count = count_dynamic_items(count, items)?;
+            resources.items(items)?;
             resources.buffers::<novarocks_type_contract::TemporalSourceOccurrence<
                 novarocks_physical_plan::ExprId,
             >>(source.sources.len(), 2)?;
@@ -1107,7 +1104,6 @@ fn prepare_expression_claims_decode(
             resources.known::<i32>(source.cast_chain.capacity())?;
         }
         let strict = effects.strict_argument_ordinals.len();
-        validate_strict_position_count(strict)?;
         count = count_dynamic_items(count_references(count, effects.environment.len())?, strict)?;
         resources.items(strict)?;
         resources.buffers::<u32>(strict, 2)?;
@@ -1187,14 +1183,18 @@ pub(crate) fn decode_expression_claims_in<H>(
 mod tests;
 
 fn validate_wire_source_extent(source: &wire::TemporalSourcePlan) -> Result<(), E> {
-    if source.sources.len() > 3
-        || source.cast_chain.len() > novarocks_type_contract::MAX_CONTROL_DEPTH
-    {
+    if source.sources.len() > 3 {
         return Err(E::InvalidShape(
             "temporal source component exceeds exact bounds",
         ));
     }
     Ok(())
+}
+
+fn temporal_source_items(casts: usize, sources: usize) -> Result<usize, E> {
+    casts
+        .checked_add(sources)
+        .ok_or(E::InvalidShape("temporal source footprint overflow"))
 }
 fn encode_temporal_source<P: CallProjection>(
     source: &novarocks_type_contract::TemporalSourcePlan<novarocks_physical_plan::ExprId>,

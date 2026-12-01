@@ -21,7 +21,7 @@
 use std::{alloc::Layout, collections::BTreeMap};
 
 use novarocks_constant_contract::ConstantValue;
-use novarocks_functions::{FunctionArgument, FunctionBindingRequest, MAX_CALL_EFFECT_ARGUMENTS};
+use novarocks_functions::{FunctionArgument, FunctionBindingRequest};
 use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
 use {
     novarocks_expression_contract::PhysicalCallRequest,
@@ -326,9 +326,6 @@ fn transfer_request(
     ) -> Result<ConstantReference, ContractLoweringError>,
 ) -> Result<PhysicalCallRequest, ContractLoweringError> {
     let count = request.arguments.len();
-    if count > MAX_CALL_EFFECT_ARGUMENTS {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let logical_count_fits = request.logical_argument_count <= count;
     work.step()?;
     if !logical_count_fits {

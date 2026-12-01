@@ -224,7 +224,7 @@ impl AggregateCallContract {
             }
             let channels = &call.selected().argument_types;
             let logical = call.logical_argument_count();
-            if logical > channels.len() || order_keys.len() > crate::MAX_CALL_EFFECT_ARGUMENTS {
+            if logical > channels.len() {
                 return Err(invalid("aggregate logical/order channel shape differs"));
             }
             for channel in channels {

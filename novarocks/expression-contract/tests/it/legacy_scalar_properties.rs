@@ -179,8 +179,10 @@ fn wide_connective_is_width_while_below_arity_two_has_no_meaning() {
 }
 
 #[test]
-fn original_257_cast_semantic_depth_is_a_resource_refusal_before_control_expansion() {
-    use novarocks_failure_contract::{FailureClass, FailureProjection};
+fn type_only_call_validates_a_deep_static_definition_chain_without_expanding_it() {
+    use novarocks_type_contract::{
+        ArgumentControl, CompileCheckpoints, CompilePhase, ControlShape,
+    };
     let mut builder = BoundExprSetBuilder::new(UnitLimits {
         expression_semantic_depth: 256,
     });
@@ -188,7 +190,7 @@ fn original_257_cast_semantic_depth_is_a_resource_refusal_before_control_expansi
     let mut definition = builder
         .add(None, integer(false), ExprKind::Constant(reference))
         .unwrap();
-    for _ in 1..=256 {
+    for _ in 1..256 {
         definition = builder
             .add(
                 None,
@@ -201,11 +203,52 @@ fn original_257_cast_semantic_depth_is_a_resource_refusal_before_control_expansi
             )
             .unwrap();
     }
-    builder
-        .root(definition, EvaluationDemand::Value, RootScope::AllPorts)
+    let consumer = function(
+        "fixture/unit/deep-type-only",
+        vec![FunctionArgumentType::Value(integer(false))],
+        integer(false),
+    );
+    let original_request = request(&consumer);
+    let root = builder
+        .add(
+            None,
+            integer(false),
+            ExprKind::FunctionCall {
+                function: consumer,
+                args: Box::from([definition]),
+            },
+        )
         .unwrap();
-    let error = no_calls(builder, vec![], &Control::good()).unwrap_err();
-    assert_eq!(error.failure_fact().class(), FailureClass::Resource);
-    assert!(error.to_string().contains("semantic depth"));
+    builder.request(root, original_request.clone()).unwrap();
+    builder
+        .definition_control(
+            root,
+            DefinitionControl {
+                shape: ControlShape::TypeOnly,
+                temporal_sources: None,
+            },
+        )
+        .unwrap();
+    builder
+        .root(root, EvaluationDemand::Value, RootScope::AllPorts)
+        .unwrap();
+    let control = Control::good();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let sealed = builder.seal(vec![], &mut work).unwrap();
+    let unit = with_call_claims(sealed, ArgumentControl::TypeOnly, &mut work).unwrap();
+    work.finish().unwrap();
+
+    assert_eq!(unit.definitions().len(), 257);
+    assert_eq!(unit.requests()[&root], original_request);
+    assert_eq!(unit.control_flow().physical_use_depth(), 1);
+    assert_eq!(unit.control_flow().use_reference_count(), 1);
+    let occurrence = &unit.control_flow().uses()[&unit.root_use(RootOrdinal::new(0)).unwrap()];
+    assert_eq!(occurrence.definition, root);
+    assert!(occurrence.arguments.is_empty());
+    for (ordinal, node) in unit.definitions().iter().enumerate().skip(1).take(255) {
+        assert!(
+            matches!(node.kind, ExprKind::Cast { expr, .. } if expr.get() as usize == ordinal-1)
+        );
+    }
     drop(pools);
 }

@@ -1215,22 +1215,24 @@ fn nested_union_all_preserves_normalization_projects_across_the_old_expanded_dep
     // owner despite the three local pieces per union.
     assert_eq!(program.provenance().cost_owners().count(), 63);
 
-    let (deeper_source, deeper_unions) = nested_union_package(32);
-    assert_eq!(deeper_source.fragment().nodes().len(), 65);
-    assert_eq!(deeper_unions.len(), 32);
-    // The 65-node path has 32 normalization Projects, which the pipeline
-    // builder visits on its worklist. Only the Union and Values frames nest.
-    let deeper_program = compile_package(&deeper_source, &functions, &Control).unwrap();
-    assert_eq!(deeper_program.graph().nodes().len(), 129);
-    assert_eq!(
-        deeper_program
-            .graph()
-            .nodes()
-            .iter()
-            .filter(|node| matches!(node.kind(), ProgramNodeKind::Project { .. }))
-            .count(),
-        64
-    );
+    for layers in [32, 63, 64] {
+        let (source, unions) = nested_union_package(layers);
+        assert_eq!(source.fragment().nodes().len(), 2 * layers + 1);
+        assert_eq!(unions.len(), layers);
+        // Only the Union and Values calls nest. The normalization Projects
+        // use the pipeline builder's worklist.
+        let program = compile_package(&source, &functions, &Control).unwrap();
+        assert_eq!(program.graph().nodes().len(), 4 * layers + 1);
+        assert_eq!(
+            program
+                .graph()
+                .nodes()
+                .iter()
+                .filter(|node| matches!(node.kind(), ProgramNodeKind::Project { .. }))
+                .count(),
+            2 * layers
+        );
+    }
 }
 
 pub(super) fn fixture_width(width: usize) -> Fixture {

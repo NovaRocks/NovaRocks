@@ -21,8 +21,7 @@ use std::sync::Arc;
 
 use novarocks_functions::{
     AggregateKernelPhase, AggregatePreparationOptions, ConstantValidation, FunctionBindingError,
-    FunctionBindingRequest, FunctionBindingSelection, MAX_CALL_EFFECT_ARGUMENTS,
-    PureCallPreparation, ScopedRelationalEffects,
+    FunctionBindingRequest, FunctionBindingSelection, PureCallPreparation, ScopedRelationalEffects,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, DecimalOverflowPolicy, FunctionKind,
@@ -316,11 +315,6 @@ fn checked_request_shape_observed(
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), PhysicalWriterRequestError> {
-    if request.arguments.len() > MAX_CALL_EFFECT_ARGUMENTS
-        || source.binding.function.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-    {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let matching = request.logical_argument_count == 1
         && request.arguments.len() == 1
         && source.binding.logical_argument_count == 1

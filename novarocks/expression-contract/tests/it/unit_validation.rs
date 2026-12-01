@@ -417,75 +417,7 @@ fn lambda_parameter_requires_its_real_lexical_owner_and_root_cannot_enter_a_lamb
     assert!(no_calls(builder, vec![], &Control::good()).is_err());
 }
 #[test]
-fn semantic_depth_keeps_resource_class_and_truth_only_keeps_boolean_contract() {
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 3,
-    });
-    let (pools, reference) = null_source(&boolean(true));
-    let mut id = builder
-        .add(None, boolean(true), ExprKind::Constant(reference))
-        .unwrap();
-    for _ in 0..3 {
-        id = builder
-            .add(
-                None,
-                boolean(false),
-                ExprKind::IsNull {
-                    negated: true,
-                    expr: id,
-                },
-            )
-            .unwrap();
-    }
-    builder
-        .root(id, EvaluationDemand::Value, RootScope::AllPorts)
-        .unwrap();
-    assert_eq!(
-        no_calls(builder, vec![], &Control::good())
-            .unwrap_err()
-            .failure_fact()
-            .class(),
-        FailureClass::Resource
-    );
-    drop(pools);
-    // A previously sealed unit must still obey the enclosing deployment's
-    // stricter semantic limit through the same unit validation author.
-    let mut fresh = BoundExprSetBuilder::new(limits());
-    let (source, reference) = null_source(&boolean(true));
-    let mut id = fresh
-        .add(None, boolean(true), ExprKind::Constant(reference))
-        .unwrap();
-    for _ in 0..2 {
-        id = fresh
-            .add(
-                None,
-                boolean(false),
-                ExprKind::IsNull {
-                    negated: true,
-                    expr: id,
-                },
-            )
-            .unwrap();
-    }
-    fresh
-        .root(id, EvaluationDemand::Value, RootScope::AllPorts)
-        .unwrap();
-    let unit = no_calls(fresh, vec![], &Control::good()).unwrap();
-    let control = Control::good();
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    assert_eq!(
-        unit.validate_structure_in(
-            UnitLimits {
-                expression_semantic_depth: 2
-            },
-            &mut work
-        )
-        .unwrap_err()
-        .failure_fact()
-        .class(),
-        FailureClass::Resource
-    );
-    drop(source);
+fn truth_only_keeps_its_physical_boolean_contract() {
     let mut builder = BoundExprSetBuilder::new(limits());
     let (pools, reference) = i64_source(1);
     let id = builder

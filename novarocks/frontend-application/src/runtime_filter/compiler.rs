@@ -4,7 +4,7 @@
 //! those facts into the participant-local native install DTOs; it never calls
 //! a Core runtime-filter compiler or reconstructs a SQL graph.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::query_execution::artifact::RuntimeFilterScheduledView;
 use crate::query_execution::contract::{
@@ -17,7 +17,10 @@ use crate::query_execution::preparation::runtime_filter_view::{
     RuntimeFilterDeploymentLifecycleFacts, RuntimeFilterLateApplyGranularity,
 };
 use novarocks_proto_models::{common, filter, plan};
+use novarocks_query_application::api::CancellationView;
+use novarocks_type_contract::CompileControlError;
 use novarocks_types::{BackendProcessId, UniqueId};
+use prost::Message;
 use sha2::{Digest, Sha256};
 
 use super::install_encoder::{
@@ -40,22 +43,26 @@ use crate::query_execution::attempt_runtime_filter_facts::feedback_value_type_su
 pub(crate) struct FrontendRuntimeFilterDeploymentCompilerConfig {
     lifecycle: FrontendRuntimeFilterLifecycle,
     runtime_worker_count: usize,
+    request_max_bytes: usize,
 }
 
 impl FrontendRuntimeFilterDeploymentCompilerConfig {
     pub(crate) const fn new(
         lifecycle: FrontendRuntimeFilterLifecycle,
         runtime_worker_count: usize,
+        request_max_bytes: usize,
     ) -> Self {
         Self {
             lifecycle,
             runtime_worker_count,
+            request_max_bytes,
         }
     }
 
     pub(crate) fn from_query_lifecycle(
         lifecycle: RuntimeFilterLifecycleView,
         runtime_worker_count: usize,
+        request_max_bytes: usize,
     ) -> Result<Self, DistributedQueryError> {
         let delivery_expire_ms =
             u64::try_from(lifecycle.delivery_expire().as_millis()).map_err(|_| {
@@ -66,7 +73,7 @@ impl FrontendRuntimeFilterDeploymentCompilerConfig {
                 compilation_error("runtime filter query expiry exceeds wire milliseconds")
             })?;
         FrontendRuntimeFilterLifecycle::for_query(delivery_expire_ms, query_expire_ms)
-            .map(|lifecycle| Self::new(lifecycle, runtime_worker_count))
+            .map(|lifecycle| Self::new(lifecycle, runtime_worker_count, request_max_bytes))
             .map_err(|error| compilation_error(error.to_string()))
     }
 }
@@ -83,9 +90,11 @@ fn compilation_error(message: impl Into<String>) -> DistributedQueryError {
 pub(crate) fn compile_scheduled_runtime_filter_deployment(
     view: RuntimeFilterScheduledView<'_>,
     config: FrontendRuntimeFilterDeploymentCompilerConfig,
+    cancellation: &CancellationView,
 ) -> Result<EncodedRuntimeFilterDeployment, DistributedQueryError> {
+    check_deployment_control(cancellation)?;
     if view.clone().has_runtime_filter_channels() {
-        return compile_nonempty_deployment(view, config);
+        return compile_nonempty_deployment(view, config, cancellation);
     }
 
     let deployment = FrontendRuntimeFilterDeployment::new(
@@ -102,6 +111,41 @@ pub(crate) fn compile_scheduled_runtime_filter_deployment(
         &deployment,
         FrontendRuntimeFilterFeedbackDeclaration::default(),
     )
+}
+
+fn check_deployment_control(cancellation: &CancellationView) -> Result<(), DistributedQueryError> {
+    use novarocks_workload_control::CancellationReason;
+    let Some(reason) = cancellation.reason() else {
+        return Ok(());
+    };
+    let cause = match reason {
+        CancellationReason::DeadlineExceeded
+        | CancellationReason::FrontendDrainDeadlineExceeded => {
+            CompileControlError::DeadlineExceeded
+        }
+        _ => CompileControlError::Cancelled,
+    };
+    Err(DistributedQueryError::from_compile_control(cause))
+}
+
+fn resource_exhausted() -> DistributedQueryError {
+    DistributedQueryError::from_compile_control(CompileControlError::ResourceExhausted)
+}
+
+struct ParticipantMessageLowerBounds {
+    bytes: HashMap<u32, usize>,
+    request_max_bytes: usize,
+}
+
+impl ParticipantMessageLowerBounds {
+    fn charge(&mut self, participant: u32, bytes: usize) -> Result<(), DistributedQueryError> {
+        let current = self.bytes.entry(participant).or_default();
+        *current = current
+            .checked_add(bytes)
+            .filter(|total| *total <= self.request_max_bytes)
+            .ok_or_else(resource_exhausted)?;
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -190,6 +234,26 @@ struct RoleChannel {
     consumers: BTreeMap<u32, BTreeSet<u32>>,
     aggregator: Option<u32>,
     routes: Vec<Route>,
+    inbound: BTreeMap<u32, Vec<usize>>,
+    outbound: BTreeMap<u32, Vec<usize>>,
+}
+
+impl RoleChannel {
+    fn inbound_routes(&self, participant: u32) -> impl Iterator<Item = &Route> {
+        self.inbound
+            .get(&participant)
+            .into_iter()
+            .flatten()
+            .map(|&index| &self.routes[index])
+    }
+
+    fn outbound_routes(&self, participant: u32) -> impl Iterator<Item = &Route> {
+        self.outbound
+            .get(&participant)
+            .into_iter()
+            .flatten()
+            .map(|&index| &self.routes[index])
+    }
 }
 
 type Instances = BTreeMap<(u32, u32, u32), BTreeSet<UniqueId>>;
@@ -205,10 +269,13 @@ struct DeploymentInput {
 }
 
 impl DeploymentInput {
-    fn from_sealed(view: RuntimeFilterScheduledView<'_>) -> Result<Self, DistributedQueryError> {
+    fn from_sealed(
+        view: RuntimeFilterScheduledView<'_>,
+        cancellation: &CancellationView,
+    ) -> Result<Self, DistributedQueryError> {
         let topology = sealed_topology(view.clone())?;
         let facts = view.deployment_facts();
-        let (channels, policies) = materialize_channels(facts)?;
+        let (channels, policies) = materialize_channels(facts, cancellation)?;
         let (bindings, instances) = materialize_bindings(facts, &channels, &topology)?;
         Ok(Self {
             topology,
@@ -223,18 +290,29 @@ impl DeploymentInput {
 fn compile_nonempty_deployment(
     view: RuntimeFilterScheduledView<'_>,
     config: FrontendRuntimeFilterDeploymentCompilerConfig,
+    cancellation: &CancellationView,
 ) -> Result<EncodedRuntimeFilterDeployment, DistributedQueryError> {
-    let input = DeploymentInput::from_sealed(view.clone())?;
+    let input = DeploymentInput::from_sealed(view.clone(), cancellation)?;
     if input.channels.is_empty() {
         return Err(compilation_error(
             "runtime filter nonempty handoff has no channel facts",
         ));
     }
+    let mut minima = ParticipantMessageLowerBounds {
+        bytes: HashMap::new(),
+        request_max_bytes: config.request_max_bytes,
+    };
+    minima
+        .bytes
+        .try_reserve(input.topology.len())
+        .map_err(|_| resource_exhausted())?;
     let roles = build_roles(
         &input.channels,
         &input.bindings,
         &input.instances,
         input.topology.len(),
+        &mut minima,
+        cancellation,
     )?;
     let feedback =
         compile_feedback_declaration(&input.channels, &input.bindings, &roles, &input.topology)?;
@@ -249,11 +327,31 @@ fn compile_nonempty_deployment(
     )
     .map_err(|error| compilation_error(error.to_string()))?;
 
-    let mut participants = Vec::with_capacity(input.topology.len());
+    let mut participating_channels = BTreeMap::<u32, Vec<u32>>::new();
+    for (&channel_id, role) in &roles {
+        for participant in role.producers.keys().chain(
+            role.consumers
+                .keys()
+                .filter(|id| !role.producers.contains_key(*id)),
+        ) {
+            check_deployment_control(cancellation)?;
+            let owned = participating_channels.entry(*participant).or_default();
+            owned.try_reserve(1).map_err(|_| resource_exhausted())?;
+            owned.push(channel_id);
+        }
+    }
+    let mut participants = Vec::new();
+    participants
+        .try_reserve_exact(input.topology.len())
+        .map_err(|_| resource_exhausted())?;
     for &backend_idx in input.topology.keys() {
+        check_deployment_control(cancellation)?;
         let participant_id = participant_id(backend_idx)?;
         let install = participant_install(
             participant_id,
+            participating_channels
+                .get(&participant_id)
+                .map_or(&[], Vec::as_slice),
             &input.channels,
             &input.bindings,
             &input.instances,
@@ -261,7 +359,11 @@ fn compile_nonempty_deployment(
             &input.topology,
             deployment_policy,
             &feedback.publications,
+            cancellation,
         )?;
+        if install.encoded_len() > config.request_max_bytes {
+            return Err(resource_exhausted());
+        }
         // A backend can host a task whose fragment has no filter binding. That
         // is a participant with no local role, not a participant without work:
         // it still establishes a query context, and its install is explicitly
@@ -357,10 +459,12 @@ fn sealed_topology(
 
 fn materialize_channels(
     facts: RuntimeFilterDeploymentFactsView<'_>,
+    cancellation: &CancellationView,
 ) -> Result<(BTreeMap<u32, ChannelSpec>, Vec<RuntimeFilterChannelPolicy>), DistributedQueryError> {
     let mut channels = BTreeMap::new();
     let mut policies = Vec::new();
     for fact in facts.channels() {
+        check_deployment_control(cancellation)?;
         let channel_id = require_nonzero(fact.channel_id(), "channel id")?;
         let encoded_domain = semantic_encoder::encode_logical_domain(fact.logical_domain())?;
         let logical_domain = filter::RuntimeFilterLogicalDomain {
@@ -377,8 +481,8 @@ fn materialize_channels(
                 filter::RuntimeFilterLifecycle::MonotonicUpdates as i32
             }
         };
-        let availability_coverage = coverage(fact.availability_coverage())?;
-        let terminal_coverage = coverage(fact.terminal_coverage())?;
+        let availability_coverage = coverage(fact.availability_coverage(), cancellation)?;
+        let terminal_coverage = coverage(fact.terminal_coverage(), cancellation)?;
         let reduction = encoded_domain.encode_reduction(fact.reduction())?;
         let contribution_kinds = unique_contribution_kinds(fact.allowed_contribution_kinds())?;
         let required_capabilities = unique_capabilities(fact.required_consumer_capabilities())?;
@@ -583,19 +687,25 @@ fn build_roles(
     bindings: &BTreeMap<u32, BindingSpec>,
     instances: &Instances,
     replica_redundancy: usize,
+    minima: &mut ParticipantMessageLowerBounds,
+    cancellation: &CancellationView,
 ) -> Result<BTreeMap<u32, RoleChannel>, DistributedQueryError> {
     let mut all = BTreeMap::new();
     let mut next_edge = 1u32;
     for (&channel_id, channel) in channels {
+        check_deployment_control(cancellation)?;
         let mut role = RoleChannel::default();
         for binding in bindings
             .values()
             .filter(|binding| binding.channel_id == channel_id)
         {
+            check_deployment_control(cancellation)?;
             let participants = instances
-                .keys()
-                .filter(|(c, b, _)| *c == channel_id && *b == binding.binding_id)
-                .map(|(_, _, participant)| *participant)
+                .range(
+                    (channel_id, binding.binding_id, 0)
+                        ..=(channel_id, binding.binding_id, u32::MAX),
+                )
+                .map(|((_, _, participant), _)| *participant)
                 .collect::<BTreeSet<_>>();
             match binding.role {
                 BindingRole::Producer { .. } => {
@@ -616,6 +726,19 @@ fn build_roles(
                 }
             }
         }
+        let coverage_bytes = channel
+            .availability_coverage
+            .encoded_len()
+            .checked_add(channel.terminal_coverage.encoded_len())
+            .ok_or_else(resource_exhausted)?;
+        for participant in role.producers.keys().chain(
+            role.consumers
+                .keys()
+                .filter(|id| !role.producers.contains_key(*id)),
+        ) {
+            check_deployment_control(cancellation)?;
+            minima.charge(*participant, coverage_bytes)?;
+        }
         let producer_participants = role.producers.keys().copied().collect::<BTreeSet<_>>();
         let consumer_participants = role.consumers.keys().copied().collect::<BTreeSet<_>>();
         if producer_participants == consumer_participants && producer_participants.len() == 1 {
@@ -631,14 +754,19 @@ fn build_roles(
                     binding.channel_id == channel_id
                         && matches!(binding.role, BindingRole::Consumer { .. })
                 }) {
-                    role.routes.push(Route {
-                        edge_id: allocate_edge(&mut next_edge)?,
-                        kind: RouteKind::Direct,
-                        from_participant: participant,
-                        from_binding: producer.binding_id,
-                        to_participant: participant,
-                        to_binding: consumer.binding_id,
-                    });
+                    push_deployment_route(
+                        &mut role.routes,
+                        Route {
+                            edge_id: allocate_edge(&mut next_edge)?,
+                            kind: RouteKind::Direct,
+                            from_participant: participant,
+                            from_binding: producer.binding_id,
+                            to_participant: participant,
+                            to_binding: consumer.binding_id,
+                        },
+                        minima,
+                        cancellation,
+                    )?;
                 }
             }
         } else if coverage_is_any_of(&channel.availability_coverage) {
@@ -670,14 +798,19 @@ fn build_roles(
                                     .then_some(*participant)
                             })
                         {
-                            role.routes.push(Route {
-                                edge_id: allocate_edge(&mut next_edge)?,
-                                kind: RouteKind::Direct,
-                                from_participant: *sender,
-                                from_binding: producer.binding_id,
-                                to_participant: participant,
-                                to_binding: consumer.binding_id,
-                            });
+                            push_deployment_route(
+                                &mut role.routes,
+                                Route {
+                                    edge_id: allocate_edge(&mut next_edge)?,
+                                    kind: RouteKind::Direct,
+                                    from_participant: *sender,
+                                    from_binding: producer.binding_id,
+                                    to_participant: participant,
+                                    to_binding: consumer.binding_id,
+                                },
+                                minima,
+                                cancellation,
+                            )?;
                         }
                     }
                 }
@@ -698,14 +831,19 @@ fn build_roles(
                         .contains(&producer.binding_id)
                         .then_some(*participant)
                 }) {
-                    role.routes.push(Route {
-                        edge_id: allocate_edge(&mut next_edge)?,
-                        kind: RouteKind::ToAggregator,
-                        from_participant: participant,
-                        from_binding: producer.binding_id,
-                        to_participant: aggregator,
-                        to_binding: producer.binding_id,
-                    });
+                    push_deployment_route(
+                        &mut role.routes,
+                        Route {
+                            edge_id: allocate_edge(&mut next_edge)?,
+                            kind: RouteKind::ToAggregator,
+                            from_participant: participant,
+                            from_binding: producer.binding_id,
+                            to_participant: aggregator,
+                            to_binding: producer.binding_id,
+                        },
+                        minima,
+                        cancellation,
+                    )?;
                 }
             }
             for consumer in bindings.values().filter(|binding| {
@@ -717,20 +855,51 @@ fn build_roles(
                         .contains(&consumer.binding_id)
                         .then_some(*participant)
                 }) {
-                    role.routes.push(Route {
-                        edge_id: allocate_edge(&mut next_edge)?,
-                        kind: RouteKind::FromAggregator,
-                        from_participant: aggregator,
-                        from_binding: consumer.binding_id,
-                        to_participant: participant,
-                        to_binding: consumer.binding_id,
-                    });
+                    push_deployment_route(
+                        &mut role.routes,
+                        Route {
+                            edge_id: allocate_edge(&mut next_edge)?,
+                            kind: RouteKind::FromAggregator,
+                            from_participant: aggregator,
+                            from_binding: consumer.binding_id,
+                            to_participant: participant,
+                            to_binding: consumer.binding_id,
+                        },
+                        minima,
+                        cancellation,
+                    )?;
                 }
             }
+        }
+        for (index, route) in role.routes.iter().enumerate() {
+            check_deployment_control(cancellation)?;
+            let incoming = role.inbound.entry(route.to_participant).or_default();
+            let outgoing = role.outbound.entry(route.from_participant).or_default();
+            incoming.try_reserve(1).map_err(|_| resource_exhausted())?;
+            outgoing.try_reserve(1).map_err(|_| resource_exhausted())?;
+            incoming.push(index);
+            outgoing.push(index);
         }
         all.insert(channel_id, role);
     }
     Ok(all)
+}
+
+fn push_deployment_route(
+    routes: &mut Vec<Route>,
+    route: Route,
+    minima: &mut ParticipantMessageLowerBounds,
+    cancellation: &CancellationView,
+) -> Result<(), DistributedQueryError> {
+    check_deployment_control(cancellation)?;
+    // Every route appears as an inbound and an outbound message. Each copy
+    // contains the nonzero uint32 route ID, which takes at least its tag and
+    // one value byte. The exact enclosing request size stays with TaskCodec.
+    minima.charge(route.from_participant, 2)?;
+    minima.charge(route.to_participant, 2)?;
+    routes.try_reserve(1).map_err(|_| resource_exhausted())?;
+    routes.push(route);
+    Ok(())
 }
 
 /// Project the sealed deployment into one immutable FE declaration and the
@@ -899,8 +1068,8 @@ fn feedback_publishers(
     let Some(role) = role else {
         return Ok(None);
     };
-    match channel.terminal_coverage.kind.as_ref() {
-        Some(filter::runtime_filter_coverage::Kind::AllOf(_)) => {
+    match coverage_root(&channel.terminal_coverage) {
+        Some(filter::runtime_filter_coverage_node::Kind::AllOf(_)) => {
             if content_demand && role.aggregator.is_none() {
                 let mut producers = role.producers.keys().copied();
                 if let (Some(source), None) = (producers.next(), producers.next())
@@ -930,7 +1099,7 @@ fn feedback_publishers(
                 vec![aggregator],
             )))
         }
-        Some(filter::runtime_filter_coverage::Kind::AnyOf(_)) => {
+        Some(filter::runtime_filter_coverage_node::Kind::AnyOf(_)) => {
             if role.aggregator.is_some() {
                 return Ok(None);
             }
@@ -950,12 +1119,13 @@ fn feedback_publishers(
                 publishers,
             )))
         }
-        Some(filter::runtime_filter_coverage::Kind::LeafWitnessId(_)) | None => Ok(None),
+        Some(filter::runtime_filter_coverage_node::Kind::LeafWitnessId(_)) | None => Ok(None),
     }
 }
 
 fn participant_install(
     participant: u32,
+    participating_channels: &[u32],
     channels: &BTreeMap<u32, ChannelSpec>,
     bindings: &BTreeMap<u32, BindingSpec>,
     instances: &Instances,
@@ -963,44 +1133,40 @@ fn participant_install(
     topology: &BTreeMap<usize, ParticipantTopology>,
     deployment_policy: FrontendRuntimeFilterDeploymentPolicy,
     publications: &BTreeMap<(u32, u32), filter::RuntimeFilterFrontendFeedbackPublication>,
+    cancellation: &CancellationView,
 ) -> Result<filter::RuntimeFilterParticipantInstall, DistributedQueryError> {
     let mut core_channels = Vec::new();
     let mut routing_channels = Vec::new();
-    for (&channel_id, channel) in channels {
+    core_channels
+        .try_reserve_exact(participating_channels.len())
+        .map_err(|_| resource_exhausted())?;
+    routing_channels
+        .try_reserve_exact(participating_channels.len())
+        .map_err(|_| resource_exhausted())?;
+    for &channel_id in participating_channels {
+        check_deployment_control(cancellation)?;
+        let channel = &channels[&channel_id];
         let role = roles
             .get(&channel_id)
             .expect("every channel has a role graph");
-        let local_producers = role
-            .producers
-            .get(&participant)
-            .cloned()
-            .unwrap_or_default();
-        let local_consumers = role
-            .consumers
-            .get(&participant)
-            .cloned()
-            .unwrap_or_default();
-        let has_aggregator = role.aggregator == Some(participant);
-        if !local_producers.is_empty() || !local_consumers.is_empty() || has_aggregator {
-            core_channels.push(core_channel(
-                participant,
-                channel,
-                bindings,
-                instances,
-                role,
-                deployment_policy,
-                publications.get(&(participant, channel_id)),
-            )?);
-        }
-        if !local_producers.is_empty() || !local_consumers.is_empty() || has_aggregator {
-            routing_channels.push(routing_channel(
-                participant,
-                channel_id,
-                instances,
-                role,
-                topology,
-            )?);
-        }
+        core_channels.push(core_channel(
+            participant,
+            channel,
+            bindings,
+            instances,
+            role,
+            deployment_policy,
+            publications.get(&(participant, channel_id)),
+            cancellation,
+        )?);
+        routing_channels.push(routing_channel(
+            participant,
+            channel_id,
+            instances,
+            role,
+            topology,
+            cancellation,
+        )?);
     }
     Ok(filter::RuntimeFilterParticipantInstall {
         core_channels,
@@ -1016,6 +1182,7 @@ fn core_channel(
     role: &RoleChannel,
     policy: FrontendRuntimeFilterDeploymentPolicy,
     frontend_feedback_publication: Option<&filter::RuntimeFilterFrontendFeedbackPublication>,
+    cancellation: &CancellationView,
 ) -> Result<filter::RuntimeFilterChannelDeployment, DistributedQueryError> {
     let mut producer_ids = role
         .producers
@@ -1027,6 +1194,7 @@ fn core_channel(
     }
     let mut producers = Vec::new();
     for binding_id in producer_ids {
+        check_deployment_control(cancellation)?;
         let binding = bindings
             .get(&binding_id)
             .expect("role bindings come from sealed bindings");
@@ -1074,6 +1242,7 @@ fn core_channel(
         ),
     > = BTreeMap::new();
     for binding_id in role.consumers.get(&participant).into_iter().flatten() {
+        check_deployment_control(cancellation)?;
         let binding = bindings
             .get(binding_id)
             .expect("role bindings come from sealed bindings");
@@ -1097,11 +1266,9 @@ fn core_channel(
             )));
         }
         let route_ids = role
-            .routes
-            .iter()
+            .inbound_routes(participant)
             .filter(|route| {
-                route.to_participant == participant
-                    && route.to_binding == *binding_id
+                route.to_binding == *binding_id
                     && matches!(route.kind, RouteKind::Direct | RouteKind::FromAggregator)
             })
             .map(|route| route.edge_id)
@@ -1120,11 +1287,11 @@ fn core_channel(
             route_edge_ids: route_ids.iter().copied().collect(),
             expected_tasks: expected.into_iter().map(unique_id_wire).collect(),
         });
-        for route in role.routes.iter().filter(|route| {
+        for route in role.outbound_routes(participant).filter(|route| {
             route.to_binding == *binding_id
-                && route.from_participant == participant
                 && matches!(route.kind, RouteKind::Direct | RouteKind::FromAggregator)
         }) {
+            check_deployment_control(cancellation)?;
             let owner = if matches!(route.kind, RouteKind::Direct) {
                 filter::RuntimeFilterOutboundMaterializationOwner::DirectSource as i32
             } else {
@@ -1146,10 +1313,11 @@ fn core_channel(
     // distributed direct route those roles can be disjoint, so derive the final
     // coverage from the sealed outbound routing facts rather than the local
     // consumer projection above.
-    for route in role.routes.iter().filter(|route| {
-        route.from_participant == participant
-            && matches!(route.kind, RouteKind::Direct | RouteKind::FromAggregator)
-    }) {
+    for route in role
+        .outbound_routes(participant)
+        .filter(|route| matches!(route.kind, RouteKind::Direct | RouteKind::FromAggregator))
+    {
+        check_deployment_control(cancellation)?;
         let binding = bindings
             .get(&route.to_binding)
             .expect("role bindings come from sealed bindings");
@@ -1228,6 +1396,7 @@ fn routing_channel(
     instances: &Instances,
     role: &RoleChannel,
     topology: &BTreeMap<usize, ParticipantTopology>,
+    cancellation: &CancellationView,
 ) -> Result<filter::RuntimeFilterChannelRoutingView, DistributedQueryError> {
     let mut local_roles = BTreeSet::new();
     local_roles.extend(
@@ -1255,31 +1424,34 @@ fn routing_channel(
         )));
     }
     let mut producer_instances = BTreeMap::new();
-    for ((channel, binding, producer), expected) in instances {
-        if *channel != channel_id {
-            continue;
-        }
+    for ((_, binding, producer), expected) in
+        instances.range((channel_id, 0, 0)..=(channel_id, u32::MAX, u32::MAX))
+    {
+        check_deployment_control(cancellation)?;
         if role
             .producers
             .get(producer)
             .is_some_and(|bindings| bindings.contains(binding))
         {
             for instance in expected {
+                check_deployment_control(cancellation)?;
                 producer_instances.insert((*binding, *instance), *producer);
             }
         }
     }
     let inbound_edges = role
-        .routes
-        .iter()
-        .filter(|route| route.to_participant == participant)
-        .map(|route| routing_edge(route, false, topology))
+        .inbound_routes(participant)
+        .map(|route| {
+            check_deployment_control(cancellation)?;
+            routing_edge(route, false, topology)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let outbound_edges = role
-        .routes
-        .iter()
-        .filter(|route| route.from_participant == participant)
-        .map(|route| routing_edge(route, true, topology))
+        .outbound_routes(participant)
+        .map(|route| {
+            check_deployment_control(cancellation)?;
+            routing_edge(route, true, topology)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(filter::RuntimeFilterChannelRoutingView {
         channel_id,
@@ -1364,77 +1536,83 @@ fn routing_edge(
 }
 
 fn coverage(
-    value: RuntimeFilterCoverageFacts,
+    value: &RuntimeFilterCoverageFacts,
+    cancellation: &CancellationView,
 ) -> Result<filter::RuntimeFilterCoverage, DistributedQueryError> {
-    use filter::runtime_filter_coverage::Kind;
-    let kind = match value {
-        RuntimeFilterCoverageFacts::LeafWitnessId(id) => {
-            Kind::LeafWitnessId(require_nonzero(id, "coverage witness id")?)
+    use filter::runtime_filter_coverage_node::Kind;
+    use novarocks_physical_plan::RuntimeFilterCoverageNode;
+
+    fn child_indices(
+        children: &[u32],
+        cancellation: &CancellationView,
+    ) -> Result<filter::RuntimeFilterCoverageChildren, DistributedQueryError> {
+        let mut child_indices = Vec::new();
+        child_indices
+            .try_reserve_exact(children.len())
+            .map_err(|_| resource_exhausted())?;
+        for &child in children {
+            check_deployment_control(cancellation)?;
+            child_indices.push(child);
         }
-        RuntimeFilterCoverageFacts::AllOf(children) => {
-            if children.is_empty() {
-                return Err(compilation_error(
-                    "runtime filter AllOf coverage must be nonempty",
-                ));
+        Ok(filter::RuntimeFilterCoverageChildren { child_indices })
+    }
+
+    let mut nodes = Vec::new();
+    nodes
+        .try_reserve_exact(value.nodes.len())
+        .map_err(|_| resource_exhausted())?;
+    for node in &value.nodes {
+        check_deployment_control(cancellation)?;
+        let kind = match node {
+            RuntimeFilterCoverageNode::Witness(id) => {
+                Kind::LeafWitnessId(require_nonzero(id.get(), "coverage witness id")?)
             }
-            Kind::AllOf(filter::RuntimeFilterCoverageAllOf {
-                children: children
-                    .into_iter()
-                    .map(coverage)
-                    .collect::<Result<_, _>>()?,
-            })
-        }
-        RuntimeFilterCoverageFacts::AnyOf(children) => {
-            if children.is_empty() {
-                return Err(compilation_error(
-                    "runtime filter AnyOf coverage must be nonempty",
-                ));
+            RuntimeFilterCoverageNode::AllOf { children } => {
+                Kind::AllOf(child_indices(children, cancellation)?)
             }
-            Kind::AnyOf(filter::RuntimeFilterCoverageAnyOf {
-                children: children
-                    .into_iter()
-                    .map(coverage)
-                    .collect::<Result<_, _>>()?,
-            })
-        }
-    };
-    Ok(filter::RuntimeFilterCoverage { kind: Some(kind) })
+            RuntimeFilterCoverageNode::AnyOf { children } => {
+                Kind::AnyOf(child_indices(children, cancellation)?)
+            }
+        };
+        nodes.push(filter::RuntimeFilterCoverageNode { kind: Some(kind) });
+    }
+    Ok(filter::RuntimeFilterCoverage {
+        nodes,
+        root: value.root,
+    })
 }
 
 fn coverage_leaves(
     coverage: &filter::RuntimeFilterCoverage,
     output: &mut BTreeSet<u32>,
 ) -> Result<(), DistributedQueryError> {
-    match coverage
-        .kind
-        .as_ref()
-        .ok_or_else(|| compilation_error("runtime filter coverage is missing its kind"))?
-    {
-        filter::runtime_filter_coverage::Kind::LeafWitnessId(id) => {
-            if !output.insert(require_nonzero(*id, "coverage witness id")?) {
-                return Err(compilation_error(format!(
-                    "runtime filter coverage repeats witness {id}"
-                )));
-            }
-        }
-        filter::runtime_filter_coverage::Kind::AllOf(all) => {
-            for child in &all.children {
-                coverage_leaves(child, output)?;
-            }
-        }
-        filter::runtime_filter_coverage::Kind::AnyOf(any) => {
-            for child in &any.children {
-                coverage_leaves(child, output)?;
-            }
+    use filter::runtime_filter_coverage_node::Kind;
+    for node in &coverage.nodes {
+        let kind = node
+            .kind
+            .as_ref()
+            .ok_or_else(|| compilation_error("runtime filter coverage is missing its kind"))?;
+        if let Kind::LeafWitnessId(id) = kind
+            && !output.insert(require_nonzero(*id, "coverage witness id")?)
+        {
+            return Err(compilation_error(format!(
+                "runtime filter coverage repeats witness {id}"
+            )));
         }
     }
     Ok(())
 }
 
+fn coverage_root(
+    coverage: &filter::RuntimeFilterCoverage,
+) -> Option<&filter::runtime_filter_coverage_node::Kind> {
+    coverage.nodes.get(coverage.root as usize)?.kind.as_ref()
+}
+
 fn coverage_is_any_of(coverage: &filter::RuntimeFilterCoverage) -> bool {
     matches!(
-        coverage.kind,
-        Some(filter::runtime_filter_coverage::Kind::AnyOf(_))
+        coverage_root(coverage),
+        Some(filter::runtime_filter_coverage_node::Kind::AnyOf(_))
     )
 }
 
@@ -1696,6 +1874,24 @@ fn allocate_edge(next: &mut u32) -> Result<u32, DistributedQueryError> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn placement_lower_bound_applies_to_each_exact_participants_request() {
+        let mut bounds = ParticipantMessageLowerBounds {
+            bytes: HashMap::new(),
+            request_max_bytes: 32,
+        };
+        bounds.charge(2, 30).unwrap();
+        bounds.charge(7, 32).unwrap();
+        bounds.charge(2, 2).unwrap();
+        let error = bounds.charge(2, 1).unwrap_err();
+        assert_eq!(
+            error.compile_control_error(),
+            Some(CompileControlError::ResourceExhausted),
+        );
+        assert_eq!(bounds.bytes[&2], 32);
+        assert_eq!(bounds.bytes[&7], 32);
+    }
+
     fn membership_channel(membership_schema_digest: Option<[u8; 32]>) -> ChannelSpec {
         ChannelSpec {
             channel_id: 7,
@@ -1724,16 +1920,23 @@ mod tests {
     #[test]
     fn content_demand_authorizes_direct_feedback_only_for_its_full_local_coverage() {
         use filter::{
-            RuntimeFilterCoverage, RuntimeFilterCoverageAllOf, runtime_filter_coverage::Kind,
+            RuntimeFilterCoverage, RuntimeFilterCoverageChildren, RuntimeFilterCoverageNode,
+            runtime_filter_coverage_node::Kind,
         };
 
         let mut channel = membership_channel(Some([9; 32]));
         channel.terminal_coverage = RuntimeFilterCoverage {
-            kind: Some(Kind::AllOf(RuntimeFilterCoverageAllOf {
-                children: vec![RuntimeFilterCoverage {
+            nodes: vec![
+                RuntimeFilterCoverageNode {
                     kind: Some(Kind::LeafWitnessId(7)),
-                }],
-            })),
+                },
+                RuntimeFilterCoverageNode {
+                    kind: Some(Kind::AllOf(RuntimeFilterCoverageChildren {
+                        child_indices: vec![0],
+                    })),
+                },
+            ],
+            root: 1,
         };
         let mut role = RoleChannel::default();
         role.producers.insert(1, BTreeSet::from([7]));

@@ -919,6 +919,78 @@ fn non_topological_dense_definitions_compile_to_exact_source_mapping() {
     assert_eq!(Some(*actual), p.compiled_definition(child));
 }
 
+#[test]
+fn deep_ordinary_control_compiles_and_evaluates_on_explicit_frames() {
+    use arrow::array::{BooleanArray, RecordBatch, RecordBatchOptions};
+    use novarocks_expression::testkit::{PassThroughCallHost, frame_fixtures};
+    use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
+
+    let (pools, _) = checked_pool();
+    let mut builder = builder();
+    let mut root = constant(&mut builder, 1);
+    for _ in 0..1_024 {
+        root = builder
+            .add(
+                None,
+                boolean(false),
+                ExprKind::IsNull {
+                    expr: root,
+                    negated: false,
+                },
+            )
+            .unwrap();
+    }
+    builder
+        .root(root, EvaluationDemand::Value, RootScope::AllPorts)
+        .unwrap();
+    let unit = finish(builder, vec![]);
+    let compiled = compile(
+        &unit,
+        &pools,
+        &SemanticParameters::default(),
+        ScopeLayouts {
+            ports: &[],
+            all_ports: None,
+        },
+        &Control::good(),
+    )
+    .unwrap();
+    assert_eq!(compiled.definitions().nodes().len(), 1_025);
+
+    let mut evaluator = CompiledExpressionInstance::try_new(
+        compiled,
+        RootOrdinal::new(0),
+        &frame_fixtures::Control,
+    )
+    .unwrap();
+    let input = RecordBatch::try_new_with_options(
+        Arc::new(Schema::empty()),
+        vec![],
+        &RecordBatchOptions::new().with_row_count(Some(1)),
+    )
+    .unwrap();
+    let all = Selection::all(1);
+    let result = evaluator
+        .evaluate(
+            EvaluationInput::Batch {
+                batch: &input,
+                source: None,
+            },
+            ScalarInvocationScope::new(all, all),
+            ScalarInvocationActivation::Activated,
+            &frame_fixtures::Control,
+            &mut PassThroughCallHost,
+        )
+        .unwrap();
+    assert!(result.errors().is_empty());
+    let values = result
+        .values()
+        .as_any()
+        .downcast_ref::<BooleanArray>()
+        .unwrap();
+    assert_eq!(values.iter().collect::<Vec<_>>(), [Some(false)]);
+}
+
 fn scalar_catalogue() -> PureEngineFunctionCatalog {
     let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
     let mut b = EngineFunctionCatalogBuilder::new();
@@ -3194,7 +3266,7 @@ fn sparse_non_dfs_nested_shared_calls_keep_actual_edges_claims_and_compile_prefi
     );
     let pools = ConstantPools::empty();
     let request =
-        materialize_call_request_observed(&sealed.requests()[&rand], &pools, &mut work, 0).unwrap();
+        materialize_call_request_observed(&sealed.requests()[&rand], &pools, &mut work).unwrap();
     let bound = catalog
         .metadata()
         .resolve_bound_user("rand", FunctionKind::Scalar, request.request(), &c)

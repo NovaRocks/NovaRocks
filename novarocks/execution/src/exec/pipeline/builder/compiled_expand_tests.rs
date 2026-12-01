@@ -425,6 +425,10 @@ fn map_pool() -> ConstantPool {
 /// `Values(id, v1, v2) -> Unpivot -> Result` with outputs
 /// `(id, value, label, codes, attrs)` and a two-row output budget.
 pub(crate) fn unpivot_program() -> Arc<LocalProgram> {
+    unpivot_program_with_mappings(2, 2)
+}
+
+fn unpivot_program_with_mappings(mapping_count: usize, max_output_rows: u64) -> Arc<LocalProgram> {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
 
     let mut builder =
@@ -470,29 +474,32 @@ pub(crate) fn unpivot_program() -> Arc<LocalProgram> {
     .collect::<Vec<_>>();
     let (lists, maps) = (ConstantPoolId::new(1), ConstantPoolId::new(2));
     let reference = |pool, ordinal| ConstantReference { pool, ordinal };
+    let mappings = [
+        UnpivotValueMapping {
+            input: columns[1],
+            constants: Box::from([
+                UnpivotConstant::Scalar(labels[0]),
+                UnpivotConstant::Int32List(reference(lists, 1)),
+                UnpivotConstant::Utf8Map(reference(maps, 1)),
+            ]),
+        },
+        UnpivotValueMapping {
+            input: columns[2],
+            constants: Box::from([
+                UnpivotConstant::Scalar(labels[1]),
+                UnpivotConstant::Int32List(reference(lists, 2)),
+                UnpivotConstant::Utf8Map(reference(maps, 2)),
+            ]),
+        },
+    ];
     let spec = UnpivotSpec {
         passthrough: Box::from([(columns[0], outputs[0])]),
         value_output: outputs[1],
         literal_outputs: Box::from([outputs[2], outputs[3], outputs[4]]),
-        mappings: Box::from([
-            UnpivotValueMapping {
-                input: columns[1],
-                constants: Box::from([
-                    UnpivotConstant::Scalar(labels[0]),
-                    UnpivotConstant::Int32List(reference(lists, 1)),
-                    UnpivotConstant::Utf8Map(reference(maps, 1)),
-                ]),
-            },
-            UnpivotValueMapping {
-                input: columns[2],
-                constants: Box::from([
-                    UnpivotConstant::Scalar(labels[1]),
-                    UnpivotConstant::Int32List(reference(lists, 2)),
-                    UnpivotConstant::Utf8Map(reference(maps, 2)),
-                ]),
-            },
-        ]),
-        max_output_rows: 2,
+        mappings: (0..mapping_count)
+            .map(|index| mappings[index % mappings.len()].clone())
+            .collect(),
+        max_output_rows,
         max_output_bytes: 1 << 20,
     };
     let passthrough = [(columns[0], outputs[0])].into_iter().collect();
@@ -600,6 +607,44 @@ fn compiled_unpivot_expands_every_mapping_within_the_frozen_row_budget() {
     rows.sort();
     expected.sort();
     assert_eq!(rows, expected);
+}
+
+#[test]
+fn wide_compiled_unpivot_preserves_repeated_mappings_across_actual_output_batches() {
+    let program = unpivot_program_with_mappings(4_097, 4_096);
+    let chunks = run(&program);
+    assert!(chunks.len() > 1);
+    assert!(
+        chunks
+            .iter()
+            .all(|chunk| !chunk.is_empty() && chunk.len() <= 4_096)
+    );
+    let mut actual = unpivot_rows(&chunks);
+    let mut expected = Vec::new();
+    for (id, first, second) in UNPIVOT_ROWS {
+        for index in 0..4_097 {
+            expected.push(if index % 2 == 0 {
+                (
+                    id,
+                    first,
+                    "first".into(),
+                    vec![7, 8],
+                    vec![("a".into(), "x".into())],
+                )
+            } else {
+                (
+                    id,
+                    Some(second),
+                    "second".into(),
+                    vec![9],
+                    vec![("b".into(), "y".into()), ("c".into(), "z".into())],
+                )
+            });
+        }
+    }
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
 }
 
 #[test]

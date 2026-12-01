@@ -114,6 +114,37 @@ fn edge_partition(
     }
 }
 
+fn stream_cuts(
+    kind: DataStreamPartitionType,
+    value: ValueId,
+    ty: &novarocks_functions::FunctionValueType,
+) -> FragmentCuts {
+    FragmentCuts {
+        outbound: Box::from([OutboundFragmentCut {
+            edge: EdgeId::new(1),
+            kind: EdgeKind::Stream,
+            destination_fragment: FragmentId::new(8),
+            destination_node: NodeId::new(11),
+            projection: Box::from([CutValue {
+                value,
+                ty: ty.clone(),
+            }]),
+            destination_imports: Box::from([CutImport {
+                source: CutValue {
+                    value,
+                    ty: ty.clone(),
+                },
+                destination: ValueId::new(0),
+            }]),
+            partitioning: edge_partition(kind, value, ValueId::new(0)),
+            source_port: novarocks_physical_plan::FragmentOutputPort::Root,
+            delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
+            payload: novarocks_physical_plan::ExchangePayloadContract::Relational,
+        }]),
+        ..FragmentCuts::default()
+    }
+}
+
 fn finish(
     mut builder: FragmentBuilder,
     root: NodeId,
@@ -254,6 +285,65 @@ impl Body {
         body.set_dop(dop);
         body
     }
+    pub(crate) fn union_preparation(branches: u32, dop: u32) -> Self {
+        let mut builder = FragmentBuilder::new(FragmentId::new(7));
+        let root = NodeId::new(branches);
+        let mut children = Vec::new();
+        let mut mappings = Vec::<Box<[ValueId]>>::new();
+        for index in 0..branches {
+            let child = NodeId::new(index);
+            builder
+                .add_values(child, Box::default(), Box::default())
+                .unwrap();
+            children.push(child);
+            mappings.push(Box::default());
+        }
+        builder
+            .add_row_consuming(
+                root,
+                children.into_boxed_slice(),
+                RequiredInputs::Singleton,
+                Distribution::Singleton,
+                Box::default(),
+                NodeKind::SetOp {
+                    kind: SetOperationKind::UnionAll,
+                    input_mappings: mappings.into_boxed_slice(),
+                },
+            )
+            .unwrap();
+        let edge = EdgeId::new(1);
+        let cuts = FragmentCuts {
+            outbound: Box::from([OutboundFragmentCut {
+                edge,
+                kind: EdgeKind::Stream,
+                destination_fragment: FragmentId::new(8),
+                destination_node: NodeId::new(11),
+                projection: Box::default(),
+                destination_imports: Box::default(),
+                partitioning: EdgePartitioning {
+                    source: Distribution::Singleton,
+                    source_multiplicity: RowMultiplicity::SingleCopy,
+                    destination: Distribution::Singleton,
+                    destination_multiplicity: RowMultiplicity::SingleCopy,
+                    routing_only: Box::default(),
+                },
+                source_port: FragmentOutputPort::Root,
+                delivery: DeliveryRequirement::DemandDriven,
+                payload: ExchangePayloadContract::Relational,
+            }]),
+            ..FragmentCuts::default()
+        };
+        let mut body = finish(
+            builder,
+            root,
+            FragmentSink::Stream { edge },
+            dop,
+            ConstantPools::empty(),
+            cuts,
+        );
+        body.assignment.sink_edge_ids = vec![edge.get()];
+        body
+    }
     pub(crate) fn with_sink(dop: u32, sink: BodySink, edge_ids: Vec<u32>) -> Self {
         let mut builder = FragmentBuilder::new(FragmentId::new(7));
         let root = NodeId::new(10);
@@ -270,34 +360,14 @@ impl Body {
         builder
             .add_values(root, Box::default(), Box::from([value]))
             .unwrap();
-        let mut cuts = FragmentCuts::default();
-        let sink = match sink {
-            BodySink::Result => FragmentSink::Result,
-            BodySink::Stream(kind) => {
-                let edge = EdgeId::new(1);
-                cuts.outbound = Box::from([OutboundFragmentCut {
-                    edge,
-                    kind: EdgeKind::Stream,
-                    destination_fragment: FragmentId::new(8),
-                    destination_node: NodeId::new(11),
-                    projection: Box::from([CutValue {
-                        value,
-                        ty: ty.clone(),
-                    }]),
-                    destination_imports: Box::from([CutImport {
-                        source: CutValue {
-                            value,
-                            ty: ty.clone(),
-                        },
-                        destination: ValueId::new(0),
-                    }]),
-                    partitioning: edge_partition(kind, value, ValueId::new(0)),
-                    source_port: novarocks_physical_plan::FragmentOutputPort::Root,
-                    delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
-                    payload: novarocks_physical_plan::ExchangePayloadContract::Relational,
-                }]);
-                FragmentSink::Stream { edge }
-            }
+        let (sink, cuts) = match sink {
+            BodySink::Result => (FragmentSink::Result, FragmentCuts::default()),
+            BodySink::Stream(kind) => (
+                FragmentSink::Stream {
+                    edge: EdgeId::new(1),
+                },
+                stream_cuts(kind, value, &ty),
+            ),
         };
         let mut body = finish(builder, root, sink, dop, ConstantPools::empty(), cuts);
         body.assignment.sink_edge_ids = edge_ids;

@@ -23,10 +23,11 @@ use crate::{ExprId, ExprKind, ExprNode};
 use arrow_schema::DataType;
 use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
 use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, MAX_CONTROL_DEPTH, TemporalCastKind,
-    TemporalSourceDefinitions, TemporalSourceFacts, TemporalSourceKind,
+    CompileCheckpoints, CompileControlError, TemporalCastKind, TemporalSourceDefinitions,
+    TemporalSourceFacts, TemporalSourceKind,
 };
 use std::alloc::Layout;
+use std::collections::BTreeSet;
 #[derive(Debug)]
 pub enum TemporalSourceProjectionError {
     Control(CompileControlError),
@@ -84,19 +85,45 @@ fn dtype<'source>(
         .ty
         .data_type())
 }
-fn cast_kind<'source>(
-    definition: &impl Fn(ExprId) -> Option<&'source ExprNode>,
-    target: &DataType,
-    child: ExprId,
-) -> Result<TemporalCastKind, TemporalSourceProjectionError> {
-    Ok(if matches!(target, DataType::Time64(_)) {
-        if matches!(dtype(definition, child)?, DataType::Timestamp(_, _)) {
-            TemporalCastKind::TimeFromDatetime
-        } else {
-            TemporalCastKind::Time
-        }
-    } else {
+fn cast_kind(target: &DataType, source: &DataType) -> TemporalCastKind {
+    if !matches!(target, DataType::Time64(_)) {
         TemporalCastKind::Ordinary
+    } else if matches!(source, DataType::Timestamp(_, _)) {
+        TemporalCastKind::TimeFromDatetime
+    } else {
+        TemporalCastKind::Time
+    }
+}
+
+/// Carry the authenticated facts into the original unit's output scope.
+pub(crate) fn retain_temporal_facts<H>(
+    facts: &TemporalSourceFacts,
+    creation: &mut UnitValidationCreation<'_, H>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<TemporalSourceFacts, UnitAllocationFailure<H>> {
+    let source = facts.cast_chain();
+    let mut casts = Vec::new();
+    creation.reserve_retained(&mut casts, source.len(), work)?;
+    for &cast in source {
+        casts.push(cast);
+        work.step()?;
+    }
+    let cast_chain = creation.boxed_retained(casts, work)?;
+    Ok(match facts {
+        TemporalSourceFacts::FormatOrdinary => TemporalSourceFacts::FormatOrdinary,
+        TemporalSourceFacts::FormatUtf8Override => TemporalSourceFacts::FormatUtf8Override,
+        TemporalSourceFacts::SecondsDirect { .. } => {
+            TemporalSourceFacts::SecondsDirect { cast_chain }
+        }
+        TemporalSourceFacts::SecondsCastString { .. } => {
+            TemporalSourceFacts::SecondsCastString { cast_chain }
+        }
+        TemporalSourceFacts::SecondsCastOther { .. } => {
+            TemporalSourceFacts::SecondsCastOther { cast_chain }
+        }
+        TemporalSourceFacts::SecondsRoundtrip { .. } => {
+            TemporalSourceFacts::SecondsRoundtrip { cast_chain }
+        }
     })
 }
 fn own_definitions<H>(
@@ -123,30 +150,16 @@ fn own_definitions<H>(
     work.flush()?;
     Ok(out)
 }
-fn own_cast_chain<H>(
-    source: &[TemporalCastKind],
+fn finish_cast_chain<H>(
+    casts: Vec<TemporalCastKind>,
     creation: &mut UnitValidationCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Box<[TemporalCastKind]>, TemporalSourceConstructionFailure<H>> {
     work.flush()?;
-    let mut out = Vec::new();
-    creation.request(
-        Layout::array::<TemporalCastKind>(source.len())
-            .map_err(|_| LayoutResourceError::Arithmetic)?,
-        work,
-    )?;
-    out.try_reserve_exact(source.len())
-        .map_err(|_| CompileControlError::ResourceExhausted)?;
+    creation.before_boxed_trim(&casts, work)?;
+    let casts = casts.into_boxed_slice();
     work.flush()?;
-    for kind in source {
-        out.push(*kind);
-        work.step()?;
-    }
-    work.flush()?;
-    creation.before_boxed_trim(&out, work)?;
-    let out = out.into_boxed_slice();
-    work.flush()?;
-    Ok(out)
+    Ok(casts)
 }
 pub fn temporal_source_definitions_observed(
     kind: TemporalSourceKind,
@@ -227,16 +240,47 @@ fn temporal_source_core<'source, H>(
         )
         .into());
     }
+    let definition = |id| definition(id).filter(|node| node.id == id);
     let normal = args[0];
     let node = definition(normal).ok_or(TemporalSourceProjectionError::Invalid(
         "temporal normal definition is absent",
     ))?;
     work.step()?;
+    let mut deepest = normal;
+    let mut deepest_node = node;
+    let mut immediate = None;
+    let mut active_casts = BTreeSet::new();
+    let mut casts = Vec::new();
+    while let ExprKind::Cast { expr, target, .. } = &deepest_node.kind {
+        if !creation.set_insert(&mut active_casts, deepest, work)? {
+            return Err(TemporalSourceProjectionError::Invalid(
+                "temporal cast definitions contain a cycle",
+            )
+            .into());
+        }
+        let next = definition(*expr).ok_or(TemporalSourceProjectionError::Invalid(
+            "temporal cast definition is absent",
+        ))?;
+        if kind == TemporalSourceKind::TimeToSec {
+            let cast = cast_kind(target, next.ty.data_type());
+            creation.reserve_push(&mut casts, work)?;
+            casts.push(cast);
+        }
+        work.step()?;
+        immediate.get_or_insert(*expr);
+        deepest = *expr;
+        deepest_node = next;
+    }
     if kind == TemporalSourceKind::TimeFormat {
+        definition(args[1]).ok_or(TemporalSourceProjectionError::Invalid(
+            "temporal format definition is absent",
+        ))?;
+        work.step()?;
         let (facts, defs) = if let ExprKind::Cast { expr, target, .. } = &node.kind {
-            let ordinary = cast_kind(&definition, target, *expr)? == TemporalCastKind::Ordinary;
+            let source = dtype(&definition, *expr)?;
+            let ordinary = cast_kind(target, source) == TemporalCastKind::Ordinary;
             work.step()?;
-            if ordinary && matches!(dtype(&definition, *expr)?, DataType::Utf8) {
+            if ordinary && matches!(source, DataType::Utf8) {
                 (
                     TemporalSourceFacts::FormatUtf8Override,
                     Some([*expr, normal, args[1]]),
@@ -254,36 +298,7 @@ fn temporal_source_core<'source, H>(
         };
         return Ok(TemporalSourceDefinitions { facts, definitions });
     }
-    let mut deepest = normal;
-    let mut immediate = None;
-    // Fixed stack scratch bounds graph inspection without an allocator growth
-    // strategy. Only the exact immutable trace is copied once at publication.
-    let mut casts = [TemporalCastKind::Ordinary; MAX_CONTROL_DEPTH];
-    let mut cast_count = 0usize;
-    while let ExprKind::Cast { expr, target, .. } = &definition(deepest)
-        .ok_or(TemporalSourceProjectionError::Invalid(
-            "temporal cast definition is absent",
-        ))?
-        .kind
-    {
-        if cast_count == MAX_CONTROL_DEPTH {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
-        let kind = cast_kind(&definition, target, *expr)?;
-        work.step()?;
-        if immediate.is_none() {
-            immediate = Some(*expr)
-        }
-        casts[cast_count] = kind;
-        cast_count += 1;
-        deepest = *expr;
-    }
-    if let ExprKind::FunctionCall { function, args } = &definition(deepest)
-        .ok_or(TemporalSourceProjectionError::Invalid(
-            "temporal deepest definition is absent",
-        ))?
-        .kind
-    {
+    if let ExprKind::FunctionCall { function, args } = &deepest_node.kind {
         work.flush()?;
         for _ in function.function_id.as_str().bytes() {
             work.step()?;
@@ -296,43 +311,48 @@ fn temporal_source_core<'source, H>(
         })? == "sec_to_time";
         work.flush()?;
         if is_sec && args.len() == 1 {
+            let seconds = args[0];
+            if seconds == deepest || active_casts.contains(&seconds) {
+                return Err(TemporalSourceProjectionError::Invalid(
+                    "temporal cast definitions contain a cycle",
+                )
+                .into());
+            }
+            definition(seconds).ok_or(TemporalSourceProjectionError::Invalid(
+                "temporal roundtrip definition is absent",
+            ))?;
+            work.step()?;
             work.flush()?;
             let facts = TemporalSourceFacts::SecondsRoundtrip {
-                cast_chain: own_cast_chain(&casts[..cast_count], creation, work)?,
+                cast_chain: finish_cast_chain(casts, creation, work)?,
             };
-            let definitions = own_definitions(&[args[0]], creation, work)?;
+            let definitions = own_definitions(&[seconds], creation, work)?;
             work.flush()?;
             return Ok(TemporalSourceDefinitions { facts, definitions });
         }
     }
-    let (facts, defs) =
-        if matches!(dtype(&definition, normal)?, DataType::Utf8) || immediate.is_none() {
+    let cast_chain = finish_cast_chain(casts, creation, work)?;
+    let (facts, defs) = if matches!(node.ty.data_type(), DataType::Utf8) || immediate.is_none() {
+        (
+            TemporalSourceFacts::SecondsDirect { cast_chain },
+            ([normal, normal, normal], 1),
+        )
+    } else {
+        let immediate = immediate.ok_or(TemporalSourceProjectionError::Invalid(
+            "temporal cast source is absent",
+        ))?;
+        if matches!(dtype(&definition, immediate)?, DataType::Utf8) {
             (
-                TemporalSourceFacts::SecondsDirect {
-                    cast_chain: own_cast_chain(&casts[..cast_count], creation, work)?,
-                },
-                ([normal, normal, normal], 1),
+                TemporalSourceFacts::SecondsCastString { cast_chain },
+                ([normal, immediate, immediate], 2),
             )
         } else {
-            let immediate = immediate.ok_or(TemporalSourceProjectionError::Invalid(
-                "temporal cast source is absent",
-            ))?;
-            if matches!(dtype(&definition, immediate)?, DataType::Utf8) {
-                (
-                    TemporalSourceFacts::SecondsCastString {
-                        cast_chain: own_cast_chain(&casts[..cast_count], creation, work)?,
-                    },
-                    ([normal, immediate, immediate], 2),
-                )
-            } else {
-                (
-                    TemporalSourceFacts::SecondsCastOther {
-                        cast_chain: own_cast_chain(&casts[..cast_count], creation, work)?,
-                    },
-                    ([normal, immediate, deepest], 3),
-                )
-            }
-        };
+            (
+                TemporalSourceFacts::SecondsCastOther { cast_chain },
+                ([normal, immediate, deepest], 3),
+            )
+        }
+    };
     work.flush()?;
     let definitions = own_definitions(&defs.0[..defs.1], creation, work)?;
     work.flush()?;

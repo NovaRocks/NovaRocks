@@ -189,6 +189,7 @@ fn lower(
         control,
         &mut work,
         None,
+        false,
     )
     .map_err(ExprCompileFailure::into_pure);
     finish(result, &mut work)

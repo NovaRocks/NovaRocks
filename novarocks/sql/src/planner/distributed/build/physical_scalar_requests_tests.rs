@@ -713,14 +713,15 @@ fn scalar_requests_reject_wrong_kind_shape_missing_argument_and_excess_before_ex
     let ExprKind::FunctionCall { args, .. } = &mut oversized.kind else {
         unreachable!()
     };
-    *args = vec![ExprId::new(u32::MAX); MAX_CALL_EFFECT_ARGUMENTS + 1].into_boxed_slice();
+    *args = vec![ExprId::new(u32::MAX); 4_097].into_boxed_slice();
     let control = Control::default();
     let oversized_fixture = RequestFixture::new(&expressions, oversized.clone());
     assert!(matches!(
         invoke(&oversized_fixture, &ConstantPools::empty(), &control),
-        Err(PhysicalScalarRequestError::TooManyArguments)
+        Err(PhysicalScalarRequestError::InvalidSource(
+            "physical scalar argument count differs from its selected signature"
+        ))
     ));
-    assert_eq!(control.trace(), vec![(PHASE, 0), (PHASE, 1)]);
     for source in [&ordinary, &non_scalar, &mismatch, &missing, &oversized] {
         let fixture = RequestFixture::new(&expressions, source.clone());
         prefixes(&fixture, &ConstantPools::empty(), false, false);
@@ -932,7 +933,7 @@ fn scalar_requests_every_small_source_and_installed_owner_callback_preserves_ori
 }
 
 #[test]
-fn scalar_requests_wide_actual_values_and_exact_4096_boundary_preserve_count_and_source_order() {
+fn scalar_requests_wide_actual_values_preserve_count_and_source_order() {
     let catalog = build_builtin_engine_function_catalog().unwrap();
     let text = ty(DataType::Utf8, true);
     let nodes: Vec<_> = (0..320)
@@ -973,19 +974,48 @@ fn scalar_requests_wide_actual_values_and_exact_4096_boundary_preserve_count_and
     // Each actual Value leaf flushes. These sampled callbacks do not presume a
     // 256-unit callback; the lambda test isolates that real owned loop.
     prefixes(&fixture, &pools, true, true);
-    assert_eq!(MAX_CALL_EFFECT_ARGUMENTS, 4096);
-    let mut boundary = source;
-    let ExprKind::FunctionCall { function, args } = &mut boundary.kind else {
-        unreachable!()
-    };
-    function.argument_types = novarocks_type_contract::TypedFactSlice::from_pure_boxed(
-        vec![FunctionArgumentType::Value(text); 4096].into_boxed_slice(),
-    );
-    *args = vec![ExprId::new(319); 4096].into_boxed_slice();
-    let boundary_fixture = RequestFixture::new(&expressions, boundary);
-    let authored = invoke(&boundary_fixture, &pools, &Control::default()).unwrap();
-    assert_eq!(authored.request().logical_argument_count, 4096);
-    assert_eq!(authored.request().arguments.len(), 4096);
-    // The boundary test is the static adapter's exact limit, not full owner
-    // specialization of a fabricated 4096-channel selected signature.
+    for count in [4_096, 4_097] {
+        let mut ids = vec![318; count];
+        ids[count - 2..].copy_from_slice(&[316, 314]);
+        let types = vec![text.clone(); count];
+        let source = call(binding(&catalog, "coalesce", &types), &ids);
+        let fixture = RequestFixture::new(&expressions, source);
+        let control = Control::default();
+        let authored = invoke(&fixture, &pools, &control).unwrap();
+        assert_eq!(authored.request().logical_argument_count, count);
+        assert_eq!(authored.request().arguments.len(), count);
+        for (argument, id) in authored.request().arguments.iter().zip(ids) {
+            let FunctionArgument::Value {
+                value_type,
+                constant,
+            } = argument
+            else {
+                panic!("original COALESCE value argument");
+            };
+            assert_eq!(value_type, &fixture.argument(ExprId::new(id)).ty);
+            assert!(constant.is_none());
+        }
+        catalog
+            .validate_frozen_selection(
+                &authored.function.function_id,
+                FunctionKind::Scalar,
+                &authored.selected,
+                authored.request(),
+                &Control::default(),
+            )
+            .unwrap();
+        let baseline = control.trace();
+        let failure = baseline.len() / 2;
+        let refusing = Control {
+            refusal: Some((failure, CompileControlError::Cancelled)),
+            ..Control::default()
+        };
+        assert!(matches!(
+            invoke(&fixture, &pools, &refusing),
+            Err(PhysicalScalarRequestError::Control(
+                CompileControlError::Cancelled
+            ))
+        ));
+        assert_eq!(refusing.trace(), baseline[..=failure]);
+    }
 }

@@ -788,6 +788,7 @@ fn try_run_single(
         state,
         Arc::new(NoopTaskEventSink),
         None,
+        None,
     )
     .map_err(|error| error.cause().clone())?;
     prepared.start().join()?;

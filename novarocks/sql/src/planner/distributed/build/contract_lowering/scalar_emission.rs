@@ -1613,9 +1613,6 @@ pub(super) fn reserve_call_channels(
     work: &mut CompileCheckpoints<'_>,
     count: usize,
 ) -> Result<Vec<LoweredOperationalChannel>, ContractLoweringError> {
-    if count > novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     reserve_ordered_channels(work, count)
 }
 

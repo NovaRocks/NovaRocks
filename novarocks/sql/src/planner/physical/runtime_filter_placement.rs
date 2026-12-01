@@ -180,6 +180,7 @@ pub(crate) fn rf_sides_for_join(
     }
 }
 
+#[recursive::recursive]
 fn collect_typed_expr_column_ids(expr: &TypedExpr, out: &mut Vec<ColumnId>) {
     match &expr.kind {
         ExprKind::ColumnRef { column_id, .. } => {
@@ -579,6 +580,7 @@ fn place_probe(node: &mut PhysicalPlanNode, filter_id: i32, members: &[TypedExpr
     true
 }
 
+#[recursive::recursive]
 fn direct_column_id(expr: &TypedExpr) -> Option<ColumnId> {
     match &expr.kind {
         ExprKind::ColumnRef { column_id, .. } => Some(*column_id),
@@ -719,6 +721,7 @@ fn can_prune_before(
     }
 }
 
+#[recursive::recursive]
 fn push_probe_down(
     node: &mut PhysicalPlanNode,
     filter_id: i32,
@@ -868,6 +871,7 @@ fn place_runtime_filters_with_policy(
     Ok(())
 }
 
+#[recursive::recursive]
 fn tree_has_no_runtime_filters(node: &PhysicalPlanNode) -> bool {
     if !node.probe_runtime_filters.is_empty() {
         return false;
@@ -905,6 +909,7 @@ fn place_node_with_effects(
     })
 }
 
+#[recursive::recursive]
 fn walk_plan_mut(
     node: &mut PhysicalPlanNode,
     visit: &mut impl FnMut(&mut PhysicalPlanNode) -> Result<(), SqlCompileError>,

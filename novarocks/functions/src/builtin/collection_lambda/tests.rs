@@ -37,8 +37,8 @@ use super::*;
 use crate::{
     AggregateStateAllocator, CallArgumentUses, DataFailureReason, EvaluatedArgument,
     HigherOrderEvaluationInstance, HigherOrderEvaluationStep, HigherOrderPreparationOptions,
-    KernelEvaluationControl, LambdaBodyBatch, RowDataError, ScopedExpressionEffects,
-    SelectedValues, Selection, UnaccountedAggregateStateAllocator,
+    KernelEvaluationControl, LambdaBodyBatch, ResumableHigherOrderStep, RowDataError,
+    ScopedExpressionEffects, SelectedValues, Selection, UnaccountedAggregateStateAllocator,
     opaque_memory::{OpaqueAllocationHost, OpaqueRetainedCharge},
 };
 
@@ -799,6 +799,76 @@ fn comparator_batches_across_parents_and_keeps_ties_stable() {
     assert_eq!(trial.batches[0], [(0, vec![0, 1]), (1, vec![129, 130])]);
     assert!(trial.batches.iter().all(|batch| batch.len() == 2));
     trial.check_release();
+}
+
+#[test]
+fn resumable_higher_order_kernel_keeps_sparse_collection_order_and_releases_real_backing() {
+    let input = list([row([3, 1, 2]), row([7]), row([8, 4, 6])]);
+    let outer = Selection::try_sparse(3, &[0, 2]).unwrap();
+    let arguments = [EvaluatedArgument::Column(&input)];
+    for (name, result, expected) in [
+        (
+            "filter",
+            DataType::Boolean,
+            list([row([2]), row([8, 4, 6])]),
+        ),
+        (
+            "array_sort",
+            DataType::Int32,
+            list([row([1, 2, 3]), row([4, 6, 8])]),
+        ),
+    ] {
+        let ledger = Arc::new(Ledger::default());
+        let allocator: Arc<dyn AggregateStateAllocator> = ledger.clone();
+        let kernel = prepared(
+            name,
+            &input,
+            FunctionValueType::new(result, false),
+            ExpressionEffects::PURE_VALUE,
+        );
+        let body = Arc::clone(kernel.body_contract());
+        let mut invocation = HigherOrderEvaluationInstance::instantiate(kernel, &Control)
+            .unwrap()
+            .begin_resumable(outer, &arguments, &allocator, &Control)
+            .unwrap();
+        let mut batches = 0;
+        let output = loop {
+            let request = match invocation.advance(&Control).unwrap() {
+                ResumableHigherOrderStep::Request(request) => request,
+                ResumableHigherOrderStep::Complete(output) => break output,
+            };
+            batches += 1;
+            let demand = request.demand(&Control).unwrap();
+            assert!(Arc::ptr_eq(&body, demand.contract()));
+            let batch = demand.batch();
+            for (row, &parent) in batch.parent_ordinals().iter().enumerate() {
+                assert_eq!(request.row_map().parent_row(row), outer.row(parent));
+            }
+            let rows = 0..batch.parent_ordinals().len();
+            let values: ArrayRef = if name == "filter" {
+                Arc::new(BooleanArray::from_iter(
+                    rows.map(|row| value(batch, 0, row).map(|value| value % 2 == 0)),
+                ))
+            } else {
+                Arc::new(Int32Array::from_iter_values(rows.map(|row| {
+                    value(batch, 0, row).cmp(&value(batch, 1, row)) as i32
+                })))
+            };
+            let response = request
+                .complete(&body, values, Box::default(), &Control)
+                .unwrap();
+            invocation.resume(response, &Control).unwrap();
+        };
+        let (instance, values, errors) = output.into_parts();
+        if name == "array_sort" {
+            assert!(batches > 1);
+        }
+        assert_eq!(&*values, &*expected);
+        assert!(errors.is_empty());
+        assert!(ledger.live.load(Ordering::Relaxed) > 0);
+        drop((instance, values));
+        assert_eq!(ledger.live.load(Ordering::Relaxed), 0);
+    }
 }
 
 #[test]

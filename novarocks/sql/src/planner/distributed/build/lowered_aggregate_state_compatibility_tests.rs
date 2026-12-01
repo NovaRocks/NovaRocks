@@ -610,7 +610,7 @@ fn replace_final_logical_source(plan: &mut PhysicalPlanNode, name: &str, ty: Val
         vec![],
         values(vec![input], vec![]),
     );
-    let PhysicalPlanKind::HashAggregate(replacement) = replacement.kind else {
+    let PhysicalPlanKind::HashAggregate(replacement) = &replacement.kind else {
         unreachable!()
     };
     let PhysicalPlanKind::HashAggregate(spec) = &mut plan.kind else {

@@ -42,6 +42,7 @@ use novarocks_type_contract::{CompilePhase, PureCompileControl};
 /// created wrapping the recursive extraction with the enforcer's child props.
 /// Otherwise, the winner's physical expression is used directly with children
 /// extracted according to the child properties recorded by search.
+#[recursive::recursive]
 pub(crate) fn extract_best(
     memo: &mut Memo,
     root_group: GroupId,

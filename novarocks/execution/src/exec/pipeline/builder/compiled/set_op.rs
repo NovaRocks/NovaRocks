@@ -35,7 +35,7 @@ pub(super) fn build_set_op(
     node_id: i32,
     kind: SetOpKind,
     inputs: &[ProgramNodeId],
-    ctx: &mut PipelineBuildContext,
+    ctx: &mut PipelineBuildContext<'_>,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
 ) -> ExecutionResult<PipelineBuildResult> {
@@ -43,7 +43,7 @@ pub(super) fn build_set_op(
         SetOpKind::Intersect => "Intersect",
         SetOpKind::Except => "Except",
     };
-    validate_set_branches(program, id, inputs, family)?;
+    validate_set_branches(program, id, inputs, family, ctx.preparation)?;
     let output = program.graph().nodes()[id.index()].output_layout();
     if output.slots().is_empty() {
         return Err(program_failure(
@@ -52,7 +52,10 @@ pub(super) fn build_set_op(
         ));
     }
 
-    let mut branches = Vec::with_capacity(inputs.len());
+    let mut branches = Vec::new();
+    branches
+        .try_reserve_exact(inputs.len())
+        .map_err(|_| novarocks_functions::KernelFailure::ResourceExhausted)?;
     for input in inputs {
         let child = build_node(program, *input, ctx, error, ordered)?;
         let positions = installed_positions(child.pipeline.dop)?;
@@ -85,34 +88,30 @@ pub(super) fn build_set_op(
         handoff.clone(),
     ));
 
-    let mut extra_pipelines = Vec::new();
-    build
-        .pipeline
-        .factories
-        .push(Box::new(SetOpInputFactory::build(
-            declaration.clone(),
-            error.clone(),
-        )));
+    let mut extra_pipelines = build.extra_pipelines;
+    ctx.add_factory(
+        &mut build.pipeline,
+        Box::new(SetOpInputFactory::build(declaration.clone(), error.clone())),
+    )?;
     build.pipeline.needs_sink = false;
-    extra_pipelines.append(&mut build.extra_pipelines);
-    extra_pipelines.push(build.pipeline);
+    ctx.push_pipeline(&mut extra_pipelines, build.pipeline)?;
 
     let mut offset = 0;
     for (lane, (mut probe, positions)) in branches.into_iter().enumerate() {
-        probe
-            .pipeline
-            .factories
-            .push(Box::new(SetOpInputFactory::probe(
+        ctx.add_factory(
+            &mut probe.pipeline,
+            Box::new(SetOpInputFactory::probe(
                 declaration.clone(),
                 error.clone(),
                 lane,
                 offset,
                 positions,
-            )));
+            )),
+        )?;
         offset += positions;
         probe.pipeline.needs_sink = false;
-        extra_pipelines.append(&mut probe.extra_pipelines);
-        extra_pipelines.push(probe.pipeline);
+        ctx.append_pipelines(&mut extra_pipelines, probe.extra_pipelines);
+        ctx.push_pipeline(&mut extra_pipelines, probe.pipeline)?;
     }
 
     let mut finalize = new_source_pipeline_with_dop(
@@ -122,28 +121,28 @@ pub(super) fn build_set_op(
             error.clone(),
         )),
         dop,
-    );
-    finalize.factories.push(Box::new(NoopSinkFactory::new()));
+    )?;
+    ctx.add_factory(&mut finalize, Box::new(NoopSinkFactory::new()))?;
     finalize.needs_sink = false;
-    extra_pipelines.push(finalize);
+    ctx.push_pipeline(&mut extra_pipelines, finalize)?;
 
     let mut tail = new_source_pipeline_with_dop(
         ctx,
         Box::new(SetOpTailFactory::new(declaration, error.clone())),
         dop,
-    );
-    tail.factories.push(Box::new(LocalExchangeSinkFactory::new(
-        node_id,
-        handoff.clone(),
-    )));
+    )?;
+    ctx.add_factory(
+        &mut tail,
+        Box::new(LocalExchangeSinkFactory::new(node_id, handoff.clone())),
+    )?;
     tail.needs_sink = false;
-    extra_pipelines.push(tail);
+    ctx.push_pipeline(&mut extra_pipelines, tail)?;
 
     let pipeline = new_source_pipeline_with_dop(
         ctx,
         Box::new(LocalExchangeSourceFactory::new(node_id, 1, handoff)),
         dop,
-    );
+    )?;
     Ok(PipelineBuildResult {
         pipeline,
         extra_pipelines,

@@ -49,25 +49,27 @@ impl ChangeStreamWriterCutRef<'_> {
     }
 }
 
-pub(crate) fn change_stream_writer_cut_ref<'a>(
+pub(crate) fn change_stream_writer_cut_ref_observed<'a, E>(
     route: &'a ChangeStreamRoute,
     edge: &'a Edge,
-) -> Option<ChangeStreamWriterCutRef<'a>> {
-    if route.input_mapping.len() != edge.destination.receive_mapping.len()
-        || !route
-            .input_mapping
-            .iter()
-            .zip(&edge.destination.receive_mapping)
-            .all(|((_, source), (mapped, _))| source == mapped)
-    {
-        return None;
+    mut step: impl FnMut() -> Result<(), E>,
+) -> Result<Option<ChangeStreamWriterCutRef<'a>>, E> {
+    let mapping = &edge.destination.receive_mapping;
+    if route.input_mapping.len() != mapping.len() {
+        return Ok(None);
     }
-    Some(ChangeStreamWriterCutRef {
+    for ((_, source), (mapped, _)) in route.input_mapping.iter().zip(mapping) {
+        step()?;
+        if source != mapped {
+            return Ok(None);
+        }
+    }
+    Ok(Some(ChangeStreamWriterCutRef {
         route_id: route.route_id,
         write_target_ordinal: route.write_target_ordinal,
         route,
         edge,
-    })
+    }))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -104,34 +106,48 @@ pub struct WriterResultCutFieldRef<'a> {
     pub role: WriterRelationFieldRole,
 }
 
-pub(crate) fn writer_result_cut_ref<'a>(
+pub(crate) fn writer_result_cut_ref_observed<'a, E>(
     plan: &'a PhysicalPlan,
     edge: &'a Edge,
-) -> Option<WriterResultCutRef<'a>> {
+    mut step: impl FnMut() -> Result<(), E>,
+) -> Result<Option<WriterResultCutRef<'a>>, E> {
     if edge.kind != EdgeKind::Stream {
-        return None;
+        return Ok(None);
     }
-    let source = plan.fragments().get(&edge.source.fragment)?;
-    let root = source.nodes().get(&source.root())?;
-    let NodeKind::TableWriter { target } = &root.kind else {
-        return None;
+    let Some(source) = plan.fragments().get(&edge.source.fragment) else {
+        return Ok(None);
     };
+    let Some(root) = source.nodes().get(&source.root()) else {
+        return Ok(None);
+    };
+    let NodeKind::TableWriter { target } = &root.kind else {
+        return Ok(None);
+    };
+    let columns = &root.output.columns;
+    let projection = &edge.source.projection;
+    let mapping = &edge.destination.receive_mapping;
     if !matches!(source.sink(), FragmentSink::Stream { edge: sink_edge } if *sink_edge == edge.id)
-        || target.output_schema.fields.len() != edge.destination.receive_mapping.len()
-        || root.output.columns.as_ref() != edge.source.projection.as_ref()
-        || !target
-            .output_schema
-            .fields
-            .iter()
-            .zip(&edge.destination.receive_mapping)
-            .all(|(field, (mapped, _))| field.value == *mapped)
+        || target.output_schema.fields.len() != mapping.len()
+        || columns.len() != projection.len()
     {
-        return None;
+        return Ok(None);
     }
-    Some(WriterResultCutRef {
+    for (column, source) in columns.iter().zip(projection) {
+        step()?;
+        if column != source {
+            return Ok(None);
+        }
+    }
+    for (field, (mapped, _)) in target.output_schema.fields.iter().zip(mapping) {
+        step()?;
+        if field.value != *mapped {
+            return Ok(None);
+        }
+    }
+    Ok(Some(WriterResultCutRef {
         write_target_ordinal: target.write_target_ordinal,
         schema_revision: target.output_schema.revision,
         target,
         edge,
-    })
+    }))
 }

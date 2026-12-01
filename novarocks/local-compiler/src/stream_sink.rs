@@ -127,9 +127,6 @@ pub(crate) fn plan_multicast_output<'a, H>(
     {
         return Err(FragmentCompileError::Invalid("multicast output cut coverage differs").into());
     }
-    if edges.len() > MAX_STATIC_SINK_BRANCHES {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let mut by_edge = BTreeMap::new();
     for cut in package.cuts().outbound.iter() {
         before_tree_insert::<EdgeId, &OutboundFragmentCut, H>(
@@ -189,9 +186,6 @@ pub(crate) fn plan_multicast_output<'a, H>(
             &cut.payload,
             &cut.partitioning,
         )?;
-        if cut.projection.len() > MAX_STATIC_SINK_COLUMNS {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         let retains = cut.kind.cte_delivery_mode() == Some(CteDeliveryMode::Retained);
         has_retained |= retains;
         let mut used = BTreeMap::<ValueId, usize>::new();
@@ -231,9 +225,6 @@ pub(crate) fn plan_multicast_output<'a, H>(
                     .len()
                     .checked_add(result.alias_sources.len())
                     .ok_or(CompileControlError::ResourceExhausted)?;
-                if alias_ordinal >= novarocks_type_contract::MAX_CONTROL_DEFINITIONS {
-                    return Err(CompileControlError::ResourceExhausted.into());
-                }
                 before_vec_push(&result.alias_sources, borrow_scope(&mut temporary), work)?;
                 result.alias_sources.push(source);
                 before_vec_push(ordinals, borrow_scope(&mut temporary), work)?;
@@ -490,28 +481,6 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
             (router_cuts.as_slice(), Some((*effect, routes)))
         }
     };
-    if cuts.len() > MAX_STATIC_SINK_BRANCHES {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
-    // Preserve the original combined sink-read bound before creating any unit.
-    let mut definitions = 0usize;
-    for cut in cuts {
-        let count = match &cut.partitioning.source {
-            Distribution::ConditionalKey { keys, .. } => keys.len().checked_add(1),
-            Distribution::Hash { keys, .. } | Distribution::BucketShuffle { keys, .. } => {
-                Some(keys.len())
-            }
-            _ => Some(0),
-        }
-        .ok_or(CompileControlError::ResourceExhausted)?;
-        definitions = definitions
-            .checked_add(count)
-            .ok_or(CompileControlError::ResourceExhausted)?;
-        work.step()?;
-    }
-    if definitions > novarocks_expression::MAX_STATIC_EXPRESSIONS {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     if router.is_some() {
         reserve_vec(&mut router_routes, cuts.len(), work)?;
     }

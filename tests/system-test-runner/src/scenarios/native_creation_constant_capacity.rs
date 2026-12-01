@@ -43,7 +43,7 @@ use crate::{
 use super::{REQUIRED_BACKENDS, creation_merge, require_three_backends};
 
 #[path = "native_creation_constant_markers.rs"]
-mod task_markers;
+pub(in crate::scenarios::native_creation) mod task_markers;
 
 pub(in crate::scenarios) const DEFAULT_STATIC: &str = "native-creation/default-static-values";
 pub(in crate::scenarios) const DEFAULT_FOLD: &str = "native-creation/default-optional-fold";

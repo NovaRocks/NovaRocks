@@ -62,21 +62,10 @@ pub struct PlanLimits {
     /// predicate stays shallow here.
     pub expression_semantic_depth: usize,
 
-    /// Arena nodes in one runtime-filter coverage set.
-    pub runtime_filter_coverage_nodes: usize,
-    /// Nesting depth of one runtime-filter coverage set.
-    pub runtime_filter_coverage_depth: usize,
     /// Steps one runtime-filter lineage walk may take.
     pub runtime_filter_lineage_steps: usize,
     /// Endpoints one runtime filter may name.
     pub runtime_filter_endpoints: usize,
-
-    /// Mappings in one unpivot node.
-    pub unpivot_mappings: usize,
-    /// Constants in one unpivot node.
-    pub unpivot_constants: usize,
-    /// Items in one unpivot constant collection.
-    pub unpivot_collection_items: usize,
 }
 
 impl PlanLimits {
@@ -94,14 +83,8 @@ impl PlanLimits {
         fragment_expressions: 262_144,
         expression_semantic_depth: 256,
 
-        runtime_filter_coverage_nodes: 16_384,
-        runtime_filter_coverage_depth: 256,
         runtime_filter_lineage_steps: 4_096,
         runtime_filter_endpoints: 4_096,
-
-        unpivot_mappings: 4_096,
-        unpivot_constants: 16_384,
-        unpivot_collection_items: 4_096,
     };
 }
 

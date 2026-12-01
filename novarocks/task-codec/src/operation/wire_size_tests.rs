@@ -273,6 +273,101 @@ fn all_three_participation_domain_advances_match_their_original_codec() {
 }
 
 #[test]
+fn flat_coverage_keeps_both_full_wire_envelopes_and_original_fingerprint_domains() {
+    use crate::domain::DecodedParticipationDomain;
+    use filter::runtime_filter_coverage_node::Kind;
+
+    let node = |kind| filter::RuntimeFilterCoverageNode { kind: Some(kind) };
+    let children = |child_indices| filter::RuntimeFilterCoverageChildren { child_indices };
+    let mut nodes = vec![
+        node(Kind::LeafWitnessId(19)),
+        node(Kind::LeafWitnessId(23)),
+        node(Kind::AnyOf(children(vec![0, 1]))),
+    ];
+    for child in 2..4_098 {
+        nodes.push(node(Kind::AllOf(children(vec![child]))));
+    }
+    let coverage = filter::RuntimeFilterCoverage { nodes, root: 4_098 };
+    let wire = novarocks::RuntimeFilterContribution {
+        participant_id: 4,
+        install: Some(filter::RuntimeFilterParticipantInstall {
+            core_channels: vec![filter::RuntimeFilterChannelDeployment {
+                channel_id: 7,
+                availability_coverage: Some(coverage.clone()),
+                terminal_coverage: Some(coverage),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (participation, _) = pair(1);
+    let establish = establish_request(
+        participation,
+        Arc::new(WireContent::new(ESTABLISH_CATALOG_DOMAIN_TAG, catalog(128))),
+        Arc::new(WireContent::new(ESTABLISH_FILTER_DOMAIN_TAG, wire.clone())),
+        Arc::new(WireContent::new(
+            ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+            novarocks::QueryOptions {
+                pipeline_dop: 2,
+                ..Default::default()
+            },
+        )),
+        credential(128, true),
+        1_000,
+    );
+    let advance_domain = ParticipationDomainUpdate::SharedDynamicFilter {
+        version: DomainVersion::new(2).unwrap(),
+        payload: Arc::new(WireContent::new(
+            b"novarocks.task_execution.shared_dynamic_filter.v1",
+            wire.clone(),
+        )),
+    };
+    let domain_dto = crate::domain::encode_neutral_participation_domain(
+        &advance_domain,
+        FieldPath::root("domain"),
+    )
+    .unwrap();
+    let advance =
+        AdvanceParticipationDomain::new(TaskOperationId::new_v7(), participation, advance_domain);
+    let mut fingerprints = Vec::new();
+    for (invoice, operation) in [
+        (size::establish(&establish), encoded_establish(&establish)),
+        (
+            size::advance(&advance),
+            encode_advance_participation_domain(&advance, domain_dto),
+        ),
+    ] {
+        let batch = encode_operation_batch(vec![operation], TransportBudget::DEFAULT).unwrap();
+        let bytes = batch.encode_to_vec();
+        assert_eq!(size::batch_item(invoice.unwrap()).unwrap(), bytes.len());
+        let decoded = novarocks::ApplyTaskOperationsRequest::decode(bytes.as_slice()).unwrap();
+        assert_eq!(decoded.encode_to_vec(), bytes);
+        let item = decode_operation(&decoded.operations[0], FieldPath::root("operation")).unwrap();
+        fingerprints.push(match item {
+            DecodedOperation::UpdateParticipation(
+                command @ DecodedUpdateParticipation::Establish(_),
+            ) => {
+                let DecodedUpdateParticipation::Establish(request) = &command else {
+                    unreachable!()
+                };
+                assert_eq!(request.initial_runtime_filter(), &wire);
+                establish.initial_runtime_filter().fingerprint()
+            }
+            DecodedOperation::UpdateParticipation(DecodedUpdateParticipation::AdvanceDomain {
+                domain: DecodedParticipationDomain::SharedDynamicFilter { content, .. },
+                ..
+            }) => {
+                assert_eq!(content.wire(), &wire);
+                content.fingerprint()
+            }
+            actual => panic!("unexpected operation {actual:?}"),
+        });
+    }
+    assert_ne!(fingerprints[0], fingerprints[1]);
+}
+
+#[test]
 fn update_all_four_domains_and_control_close_match_original_projection() {
     for bound in [1u32, 127, 128, 16383, 16384] {
         let (_, identity) = pair(bound);

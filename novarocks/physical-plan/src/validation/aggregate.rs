@@ -17,7 +17,9 @@
 
 use super::*;
 
+use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::{
     AggregatePhase, Distribution, Fragment, FragmentId, NodeId, NodeKind, PhysicalPlan,
@@ -86,7 +88,15 @@ fn json_group_representative_update_matches(
     has_json.then_some(())
 }
 
-pub(crate) fn validate_aggregate_sequences(plan: &PhysicalPlan, errors: &mut ValidationContext) {
+/// Visit each final's proof only after the containing graph is checked. Each
+/// explored path either consumes a distinct Partial or terminates the proof
+/// at its first refusal. A DAG path has at most the original number of node
+/// and edge occurrences, limiting the visited prefix even under reconvergence.
+pub(crate) fn validate_aggregate_sequences_in(
+    plan: &PhysicalPlan,
+    errors: &mut ValidationContext,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
     type CallRef = (FragmentId, NodeId, crate::AggregateCallId);
 
     #[derive(Default)]
@@ -98,13 +108,17 @@ pub(crate) fn validate_aggregate_sequences(plan: &PhysicalPlan, errors: &mut Val
 
     let mut sequences: BTreeMap<crate::AggregateSequenceId, SequenceMembers> = BTreeMap::new();
     let mut calls_by_ref = BTreeMap::new();
-    let mut trace_budget = SemanticTraceWorkBudget::new(errors.limits());
+    let mut json_budget = SemanticTraceWorkBudget::new(errors.limits());
+    let mut trace_budget = SemanticTraceWorkBudget::unbounded(work);
     for fragment in plan.fragments().values() {
+        trace_budget.visit()?;
         for node in fragment.nodes().values() {
+            trace_budget.visit()?;
             let Some((group_by, calls)) = node.kind.aggregate_contract() else {
                 continue;
             };
             for call in calls {
+                trace_budget.visit()?;
                 if call.binding.function.function_id.as_str() == JSON_GROUP_REPRESENTATIVE_ID
                     && call.binding.phase.consumes_logical_arguments()
                     && json_group_representative_update_matches(
@@ -113,7 +127,7 @@ pub(crate) fn validate_aggregate_sequences(plan: &PhysicalPlan, errors: &mut Val
                         node.id,
                         group_by,
                         call,
-                        &mut trace_budget,
+                        &mut json_budget,
                     )
                     .is_none()
                 {
@@ -144,6 +158,7 @@ pub(crate) fn validate_aggregate_sequences(plan: &PhysicalPlan, errors: &mut Val
 
     let mut trace_indexes = SemanticTraceIndexes::default();
     for (sequence, members) in sequences {
+        trace_budget.visit()?;
         let path = format!("aggregate_sequences[{}]", sequence.get());
         if members.finals.len() != 1 {
             errors.push(ValidationError::new(
@@ -166,8 +181,13 @@ pub(crate) fn validate_aggregate_sequences(plan: &PhysicalPlan, errors: &mut Val
         let NodeKind::Aggregate { group_by, .. } = &final_node.kind else {
             continue;
         };
-        let Some(values) =
-            aggregate_state_inputs(final_fragment, final_node.id, group_by, final_call)
+        let Some(values) = aggregate_state_inputs_in(
+            final_fragment,
+            final_node.id,
+            group_by,
+            final_call,
+            &mut trace_budget,
+        )?
         else {
             errors.push(ValidationError::new(
                 &path,
@@ -178,20 +198,19 @@ pub(crate) fn validate_aggregate_sequences(plan: &PhysicalPlan, errors: &mut Val
         let Some(input) = final_node.inputs.first().copied() else {
             continue;
         };
-        let partial_shape = members.partials.iter().find_map(|call_ref| {
-            calls_by_ref.get(call_ref).map(|(_, _, call)| {
-                (
-                    call.distinct,
-                    call.order_by
-                        .iter()
-                        .map(|item| (item.direction, item.null_ordering))
-                        .collect::<Vec<_>>(),
-                )
-            })
-        });
-        let Some(partial_shape) = partial_shape else {
+        let Some((_, _, partial)) = members
+            .partials
+            .iter()
+            .find_map(|reference| calls_by_ref.get(reference))
+        else {
             continue;
         };
+        let partial_shape = (
+            partial.distinct,
+            trace_collect(partial.order_by.iter(), &mut trace_budget, |item| {
+                (item.direction, item.null_ordering)
+            })?,
+        );
         let mut matched_partials = BTreeSet::new();
         let mut matched_intermediates = BTreeSet::new();
         let valid = trace_aggregate_sequence_inputs(
@@ -205,45 +224,129 @@ pub(crate) fn validate_aggregate_sequences(plan: &PhysicalPlan, errors: &mut Val
             &mut matched_intermediates,
             &mut trace_budget,
             &mut trace_indexes,
-        );
-        if !valid
-            || matched_partials != members.partials
-            || matched_intermediates != members.intermediates
-        {
+        )?;
+        let complete = valid
+            && trace_members_match(&matched_partials, &members.partials, &mut trace_budget)?
+            && trace_members_match(
+                &matched_intermediates,
+                &members.intermediates,
+                &mut trace_budget,
+            )?;
+        trace_budget.flush()?;
+        if !complete {
             errors.push(ValidationError::new(
                 &path,
                 "aggregate state paths do not reduce exactly into their matching final",
             ));
         }
     }
+    trace_budget.flush()
 }
 
-pub(crate) fn aggregate_state_inputs(
+fn trace_members_match<T: Ord>(
+    matched: &BTreeSet<T>,
+    declared: &BTreeSet<T>,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<bool, CompileControlError> {
+    if matched.len() != declared.len() {
+        return Ok(false);
+    }
+    for (matched, declared) in matched.iter().zip(declared) {
+        trace.visit()?;
+        if matched != declared {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn aggregate_state_inputs_in(
     fragment: &Fragment,
     node: NodeId,
     group_by: &[(RootOrdinal, ValueId)],
     call: &crate::AggregateCall,
-) -> Option<Vec<ValueId>> {
-    let mut values = group_by
-        .iter()
-        .map(|(expression, _)| crate::expression_value(fragment, node, *expression))
-        .collect::<Option<Vec<_>>>()?;
+    budget: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<Option<Vec<ValueId>>, CompileControlError> {
     if call.arguments.len() != 1 || !call.order_by.is_empty() {
-        return None;
+        return Ok(None);
     }
-    values.push(crate::expression_value(fragment, node, call.arguments[0])?);
-    Some(values)
+    let mut values = Vec::new();
+    let count = group_by
+        .len()
+        .checked_add(1)
+        .ok_or(CompileControlError::ResourceExhausted)?;
+    values
+        .try_reserve_exact(count)
+        .map_err(|_| CompileControlError::ResourceExhausted)?;
+    let inputs = group_by
+        .iter()
+        .map(|(expression, _)| *expression)
+        .chain(call.arguments.iter().copied());
+    for expression in inputs {
+        budget.visit()?;
+        let Some(value) = crate::expression_value(fragment, node, expression) else {
+            return Ok(None);
+        };
+        values.push(value);
+    }
+    Ok(Some(values))
 }
 
-pub(crate) fn aggregate_outputs(
-    group_by: &[(RootOrdinal, ValueId)],
-    call: &crate::AggregateCall,
-) -> Vec<ValueId> {
-    group_by
-        .iter()
-        .map(|(_, output)| *output)
-        .chain(std::iter::once(call.output))
-        .collect()
+fn trace_collect<I: ExactSizeIterator, T>(
+    items: I,
+    budget: &mut SemanticTraceWorkBudget<'_, '_>,
+    mut project: impl FnMut(I::Item) -> T,
+) -> Result<Vec<T>, CompileControlError> {
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(items.len())
+        .map_err(|_| CompileControlError::ResourceExhausted)?;
+    for item in items {
+        budget.visit()?;
+        result.push(project(item));
+    }
+    Ok(result)
+}
+
+fn push_trace<T>(pending: &mut Vec<T>, state: T) -> Result<(), CompileControlError> {
+    pending
+        .try_reserve(1)
+        .map_err(|_| CompileControlError::ResourceExhausted)?;
+    pending.push(state);
+    Ok(())
+}
+
+type AggregateTraceStates = BTreeMap<(FragmentId, NodeId, usize, u64), Vec<Vec<ValueId>>>;
+
+fn record_aggregate_state(
+    visited: &mut AggregateTraceStates,
+    (fragment, node): (FragmentId, NodeId),
+    values: &[ValueId],
+    budget: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<bool, CompileControlError> {
+    // Keep tree comparisons fixed-width. A matching digest selects candidates
+    // only. Compare each exact ordered key cooperatively, including collisions.
+    let mut hasher = DefaultHasher::new();
+    for value in values {
+        budget.visit()?;
+        value.hash(&mut hasher);
+    }
+    let candidates = visited
+        .entry((fragment, node, values.len(), hasher.finish()))
+        .or_default();
+    'candidates: for candidate in candidates.iter() {
+        budget.visit()?;
+        for (actual, expected) in candidate.iter().zip(values) {
+            budget.visit()?;
+            if actual != expected {
+                continue 'candidates;
+            }
+        }
+        return Ok(false);
+    }
+    let key = trace_collect(values.iter().copied(), budget, |value| value)?;
+    push_trace(candidates, key)?;
+    Ok(true)
 }
 
 /// Whether the groups a producing phase emits reduce into the groups the
@@ -259,43 +362,55 @@ fn aggregate_outputs_reduce_into(
     produced: &[ValueId],
     expected: &[ValueId],
     exact_representative: bool,
-) -> bool {
+    budget: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<bool, CompileControlError> {
     if exact_representative {
-        return produced == expected;
+        if produced.len() != expected.len() {
+            return Ok(false);
+        }
+        for (actual, required) in produced.iter().zip(expected) {
+            budget.visit()?;
+            if actual != required {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
     }
     let (Some((produced_state, produced_keys)), Some((expected_state, expected_keys))) =
         (produced.split_last(), expected.split_last())
     else {
-        return false;
+        return Ok(false);
     };
-    produced_state == expected_state && expected_keys.iter().all(|key| produced_keys.contains(key))
+    if produced_state != expected_state {
+        return Ok(false);
+    }
+    let mut keys = BTreeSet::new();
+    for key in produced_keys {
+        budget.visit()?;
+        keys.insert(*key);
+    }
+    for key in expected_keys {
+        budget.visit()?;
+        if !keys.contains(key) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[test]
 fn json_group_representative_requires_every_ordered_state_key() {
     let [first, second, state, wrong_state] = [1, 2, 3, 4].map(ValueId::new);
     let produced = [first, second, state];
-    assert!(aggregate_outputs_reduce_into(&produced, &produced, true));
-    assert!(!aggregate_outputs_reduce_into(
-        &produced,
-        &[second, first, state],
-        true
-    ));
-    assert!(!aggregate_outputs_reduce_into(
-        &produced,
-        &[first, state],
-        true
-    ));
-    assert!(!aggregate_outputs_reduce_into(
-        &produced,
-        &[first, second, wrong_state],
-        true
-    ));
-    assert!(aggregate_outputs_reduce_into(
-        &produced,
-        &[first, state],
-        false
-    ));
+    let mut budget = SemanticTraceWorkBudget::with_remaining(1024);
+    let mut matches = |expected: &[ValueId], exact| {
+        aggregate_outputs_reduce_into(&produced, expected, exact, &mut budget).unwrap()
+    };
+    assert!(matches(&produced, true));
+    assert!(!matches(&[second, first, state], true));
+    assert!(!matches(&[first, state], true));
+    assert!(!matches(&[first, second, wrong_state], true));
+    assert!(matches(&[first, state], false));
 }
 
 // This comparison consumes the original owner's state argument contract;
@@ -430,10 +545,11 @@ fn aggregate_bindings_match_with(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn aggregate_bindings_match(
     expected: &crate::AggregateBinding,
     actual: &crate::AggregateBinding,
-    budget: &mut SemanticTraceWorkBudget,
+    budget: &mut SemanticTraceWorkBudget<'_, '_>,
 ) -> bool {
     aggregate_bindings_match_with(expected, actual, &mut |units| {
         if budget.charge(units) {
@@ -602,11 +718,12 @@ fn aggregate_topn_grouped_parent_matches_with(
     Ok(true)
 }
 
+#[cfg(test)]
 pub(crate) fn aggregate_topn_grouped_parent_matches(
     fragment: &Fragment,
     aggregate: &crate::PhysicalNode,
     topn: &crate::PhysicalNode,
-    budget: &mut SemanticTraceWorkBudget,
+    budget: &mut SemanticTraceWorkBudget<'_, '_>,
 ) -> bool {
     aggregate_topn_grouped_parent_matches_with(fragment, aggregate, topn, &mut |units| {
         if budget.charge(units) {
@@ -616,6 +733,35 @@ pub(crate) fn aggregate_topn_grouped_parent_matches(
         }
     })
     .unwrap_or(false)
+}
+
+pub(crate) fn aggregate_topn_grouped_parent_matches_in(
+    fragment: &Fragment,
+    aggregate: &crate::PhysicalNode,
+    topn: &crate::PhysicalNode,
+    budget: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<bool, CompileControlError> {
+    let result =
+        aggregate_topn_grouped_parent_matches_with(fragment, aggregate, topn, &mut |units| {
+            if !budget.charge(units) {
+                return Err(StateSignatureComparisonError::WorkExhausted);
+            }
+            for _ in 0..units {
+                budget
+                    .visit()
+                    .map_err(StateSignatureComparisonError::Control)?;
+            }
+            Ok(())
+        });
+    budget.flush()?;
+    match result {
+        Ok(matches) => Ok(matches),
+        Err(StateSignatureComparisonError::Control(cause)) => Err(cause),
+        Err(
+            StateSignatureComparisonError::WorkExhausted
+            | StateSignatureComparisonError::InvalidType,
+        ) => Ok(false),
+    }
 }
 
 /// Use the original state/type comparison and the SQL author's control. The
@@ -651,7 +797,7 @@ pub fn aggregate_topn_grouped_parent_matches_observed(
     }
 }
 
-pub(crate) fn trace_aggregate_sequence_inputs(
+fn trace_aggregate_sequence_inputs(
     plan: &PhysicalPlan,
     sequence: crate::AggregateSequenceId,
     start: (FragmentId, NodeId),
@@ -660,22 +806,26 @@ pub(crate) fn trace_aggregate_sequence_inputs(
     partial_shape: &(bool, Vec<(crate::SortDirection, crate::NullOrdering)>),
     matched_partials: &mut BTreeSet<(FragmentId, NodeId, crate::AggregateCallId)>,
     matched_intermediates: &mut BTreeSet<(FragmentId, NodeId, crate::AggregateCallId)>,
-    trace_budget: &mut SemanticTraceWorkBudget,
+    trace_budget: &mut SemanticTraceWorkBudget<'_, '_>,
     trace_indexes: &mut SemanticTraceIndexes,
-) -> bool {
+) -> Result<bool, CompileControlError> {
+    // Both graph owners have verified acyclicity. Depth-first traversal can
+    // finish at most one path per declared partial before the first mismatch
+    // or duplicate. Every popped path prefix belongs to one of those paths
+    // or to the final failing path. Keep all exact state keys so a repeated
+    // contribution still rejects, including a repeated intermediate.
     let mut pending = vec![(start, initial_values)];
-    let mut visited = BTreeSet::new();
+    let mut visited = AggregateTraceStates::new();
     while let Some((node_ref, expected_values)) = pending.pop() {
-        if !trace_budget.charge(expected_values.len().saturating_add(1))
-            || !visited.insert((node_ref.0, node_ref.1, expected_values.clone()))
-        {
-            return false;
+        trace_budget.visit()?;
+        if !record_aggregate_state(&mut visited, node_ref, &expected_values, trace_budget)? {
+            return Ok(false);
         }
         let Some(fragment) = plan.fragments().get(&node_ref.0) else {
-            return false;
+            return Ok(false);
         };
         let Some(node) = fragment.nodes().get(&node_ref.1) else {
-            return false;
+            return Ok(false);
         };
         match &node.kind {
             NodeKind::Aggregate {
@@ -696,7 +846,7 @@ pub(crate) fn trace_aggregate_sequence_inputs(
                     }
                 ) && partial_shape.0
                 {
-                    return false;
+                    return Ok(false);
                 }
                 let Some(call) = trace_indexes.aggregate_sequence_call(
                     fragment.id(),
@@ -704,59 +854,93 @@ pub(crate) fn trace_aggregate_sequence_inputs(
                     calls,
                     sequence,
                     trace_budget,
-                ) else {
-                    return false;
+                )?
+                else {
+                    return Ok(false);
                 };
-                if !aggregate_bindings_match(expected_binding, &call.binding, trace_budget)
-                    || !aggregate_outputs_reduce_into(
-                        &aggregate_outputs(group_by, call),
-                        &expected_values,
-                        expected_binding.function.function_id.as_str()
-                            == JSON_GROUP_REPRESENTATIVE_ID,
-                    )
-                {
-                    return false;
+                let same_binding =
+                    aggregate_bindings_match_with(expected_binding, &call.binding, &mut |units| {
+                        for _ in 0..units {
+                            trace_budget
+                                .visit()
+                                .map_err(StateSignatureComparisonError::Control)?;
+                        }
+                        Ok(())
+                    });
+                let same_binding = match same_binding {
+                    Ok(matches) => matches,
+                    Err(StateSignatureComparisonError::Control(cause)) => return Err(cause),
+                    Err(StateSignatureComparisonError::WorkExhausted) => {
+                        return Err(CompileControlError::ResourceExhausted);
+                    }
+                    Err(StateSignatureComparisonError::InvalidType) => false,
+                };
+                if !same_binding {
+                    return Ok(false);
+                }
+                let mut outputs =
+                    trace_collect(group_by.iter(), trace_budget, |(_, output)| *output)?;
+                outputs
+                    .try_reserve(1)
+                    .map_err(|_| CompileControlError::ResourceExhausted)?;
+                outputs.push(call.output);
+                if !aggregate_outputs_reduce_into(
+                    &outputs,
+                    &expected_values,
+                    expected_binding.function.function_id.as_str() == JSON_GROUP_REPRESENTATIVE_ID,
+                    trace_budget,
+                )? {
+                    return Ok(false);
                 }
                 let call_ref = (fragment.id(), node.id, call.id);
                 match call.binding.phase {
                     AggregatePhase::Partial { .. } => {
-                        let shape = (
-                            call.distinct,
-                            call.order_by
-                                .iter()
-                                .map(|item| (item.direction, item.null_ordering))
-                                .collect::<Vec<_>>(),
-                        );
-                        if shape != *partial_shape || !matched_partials.insert(call_ref) {
-                            return false;
+                        if call.distinct != partial_shape.0
+                            || call.order_by.len() != partial_shape.1.len()
+                        {
+                            return Ok(false);
+                        }
+                        for (item, shape) in call.order_by.iter().zip(&partial_shape.1) {
+                            trace_budget.visit()?;
+                            if (item.direction, item.null_ordering) != *shape {
+                                return Ok(false);
+                            }
+                        }
+                        if !matched_partials.insert(call_ref) {
+                            return Ok(false);
                         }
                     }
                     AggregatePhase::Intermediate { .. } => {
                         if !matched_intermediates.insert(call_ref) {
-                            return false;
+                            return Ok(false);
                         }
-                        let Some(values) =
-                            aggregate_state_inputs(fragment, node.id, group_by, call)
+                        let Some(values) = aggregate_state_inputs_in(
+                            fragment,
+                            node.id,
+                            group_by,
+                            call,
+                            trace_budget,
+                        )?
                         else {
-                            return false;
+                            return Ok(false);
                         };
                         let Some(input) = node.inputs.first().copied() else {
-                            return false;
+                            return Ok(false);
                         };
-                        pending.push(((fragment.id(), input), values));
+                        push_trace(&mut pending, ((fragment.id(), input), values))?;
                     }
-                    AggregatePhase::Single | AggregatePhase::Final { .. } => return false,
+                    AggregatePhase::Single | AggregatePhase::Final { .. } => return Ok(false),
                 }
             }
             NodeKind::ExchangeSource { edge, .. } => {
                 let Some(edge) = plan.edges().get(edge) else {
-                    return false;
+                    return Ok(false);
                 };
                 if edge.kind != crate::EdgeKind::Stream
                     || edge.destination.fragment != node_ref.0
                     || edge.destination.node != node_ref.1
                 {
-                    return false;
+                    return Ok(false);
                 }
                 let Some(values) = trace_indexes.map_edge_values(
                     edge.id,
@@ -764,20 +948,21 @@ pub(crate) fn trace_aggregate_sequence_inputs(
                     &expected_values,
                     false,
                     trace_budget,
-                ) else {
-                    return false;
+                )?
+                else {
+                    return Ok(false);
                 };
                 let Some(source) = plan.fragments().get(&edge.source.fragment) else {
-                    return false;
+                    return Ok(false);
                 };
-                pending.push(((source.id(), source.root()), values));
+                push_trace(&mut pending, ((source.id(), source.root()), values))?;
             }
             NodeKind::Project { expressions } => {
                 let Some(input) = node.inputs.first().copied() else {
-                    return false;
+                    return Ok(false);
                 };
                 let Some(child) = fragment.nodes().get(&input) else {
-                    return false;
+                    return Ok(false);
                 };
                 let Some(values) = trace_indexes.map_project_values(
                     fragment,
@@ -786,10 +971,11 @@ pub(crate) fn trace_aggregate_sequence_inputs(
                     expressions,
                     &expected_values,
                     trace_budget,
-                ) else {
-                    return false;
+                )?
+                else {
+                    return Ok(false);
                 };
-                pending.push(((fragment.id(), input), values));
+                push_trace(&mut pending, ((fragment.id(), input), values))?;
             }
             // Only Rows preserves state identity. The separate TopN sequence
             // proves Complete input whenever this row budget ranks groups.
@@ -800,20 +986,21 @@ pub(crate) fn trace_aggregate_sequence_inputs(
                 ..
             } => {
                 let Some(input) = node.inputs.first().copied() else {
-                    return false;
+                    return Ok(false);
                 };
-                pending.push(((fragment.id(), input), expected_values));
+                push_trace(&mut pending, ((fragment.id(), input), expected_values))?;
             }
             NodeKind::SetOp {
                 kind: crate::SetOperationKind::UnionAll,
                 input_mappings,
             } => {
                 if node.inputs.len() != input_mappings.len() || node.inputs.is_empty() {
-                    return false;
+                    return Ok(false);
                 }
                 for (input_ordinal, (input, mapping)) in
                     node.inputs.iter().zip(input_mappings).enumerate()
                 {
+                    trace_budget.visit()?;
                     let Some(mapped) = trace_indexes.map_union_values(
                         fragment.id(),
                         node.id,
@@ -823,25 +1010,124 @@ pub(crate) fn trace_aggregate_sequence_inputs(
                         &expected_values,
                         false,
                         trace_budget,
-                    ) else {
-                        return false;
+                    )?
+                    else {
+                        return Ok(false);
                     };
-                    pending.push(((fragment.id(), *input), mapped));
+                    push_trace(&mut pending, ((fragment.id(), *input), mapped))?;
                 }
             }
-            _ => return false,
+            _ => return Ok(false),
         }
     }
-    true
+    Ok(true)
 }
 
-pub(crate) fn validate_topn_reductions(plan: &PhysicalPlan, errors: &mut ValidationContext) {
-    type NodeRef = (FragmentId, NodeId);
+type TopNNodeRef = (FragmentId, NodeId);
 
-    let mut partials: BTreeMap<crate::TopNSequenceId, BTreeSet<NodeRef>> = BTreeMap::new();
-    let mut finals: BTreeMap<crate::TopNSequenceId, Vec<NodeRef>> = BTreeMap::new();
+struct TopNTraceParent {
+    node: TopNNodeRef,
+    sequence: Option<crate::TopNSequenceId>,
+}
+
+fn topn_trace_parents(
+    plan: &PhysicalPlan,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<BTreeMap<TopNNodeRef, Vec<TopNTraceParent>>, CompileControlError> {
+    let mut parents = BTreeMap::new();
     for fragment in plan.fragments().values() {
+        trace.visit()?;
         for node in fragment.nodes().values() {
+            trace.visit()?;
+            let parent = (fragment.id(), node.id);
+            let mut add_parent = |child, sequence| {
+                trace.visit()?;
+                push_trace(
+                    parents.entry(child).or_default(),
+                    TopNTraceParent {
+                        node: parent,
+                        sequence,
+                    },
+                )
+            };
+            match &node.kind {
+                NodeKind::Project { .. } | NodeKind::Aggregate { .. } => {
+                    if let Some(input) = node.inputs.first() {
+                        add_parent((fragment.id(), *input), None)?;
+                    }
+                }
+                NodeKind::TopN {
+                    phase: crate::TopNPhase::Partial { sequence },
+                    ..
+                } => {
+                    if let Some(input) = node.inputs.first() {
+                        add_parent((fragment.id(), *input), Some(*sequence))?;
+                    }
+                }
+                NodeKind::SetOp {
+                    kind: crate::SetOperationKind::UnionAll,
+                    ..
+                } => {
+                    for input in &node.inputs {
+                        add_parent((fragment.id(), *input), None)?;
+                    }
+                }
+                NodeKind::ExchangeSource { edge, .. } => {
+                    if let Some(edge) = plan.edges().get(edge)
+                        && edge.kind == crate::EdgeKind::Stream
+                        && edge.destination.fragment == fragment.id()
+                        && edge.destination.node == node.id
+                        && let Some(source) = plan.fragments().get(&edge.source.fragment)
+                    {
+                        add_parent((source.id(), source.root()), None)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    trace.flush()?;
+    Ok(parents)
+}
+
+fn topn_member_ancestors(
+    sequence: crate::TopNSequenceId,
+    partials: &BTreeSet<TopNNodeRef>,
+    parents: &BTreeMap<TopNNodeRef, Vec<TopNTraceParent>>,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<BTreeSet<TopNNodeRef>, CompileControlError> {
+    let mut pending = trace_collect(partials.iter().copied(), trace, |node| node)?;
+    let mut ancestors = BTreeSet::new();
+    while let Some(node) = pending.pop() {
+        trace.visit()?;
+        if !ancestors.insert(node) {
+            continue;
+        }
+        if let Some(parents) = parents.get(&node) {
+            for parent in parents {
+                trace.visit()?;
+                if parent.sequence.is_none_or(|other| other == sequence) {
+                    push_trace(&mut pending, parent.node)?;
+                }
+            }
+        }
+    }
+    trace.flush()?;
+    Ok(ancestors)
+}
+
+pub(crate) fn validate_topn_reductions_in(
+    plan: &PhysicalPlan,
+    errors: &mut ValidationContext,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    let mut partials: BTreeMap<crate::TopNSequenceId, BTreeSet<TopNNodeRef>> = BTreeMap::new();
+    let mut finals: BTreeMap<crate::TopNSequenceId, Vec<TopNNodeRef>> = BTreeMap::new();
+    let mut trace_budget = SemanticTraceWorkBudget::observed(errors.limits(), work);
+    for fragment in plan.fragments().values() {
+        trace_budget.visit()?;
+        for node in fragment.nodes().values() {
+            trace_budget.visit()?;
             if let NodeKind::TopN { phase, .. } = &node.kind {
                 match *phase {
                     crate::TopNPhase::Single => {}
@@ -862,16 +1148,18 @@ pub(crate) fn validate_topn_reductions(plan: &PhysicalPlan, errors: &mut Validat
         }
     }
 
-    let sequences = partials
-        .keys()
-        .chain(finals.keys())
-        .copied()
-        .collect::<BTreeSet<_>>();
-    let mut trace_budget = SemanticTraceWorkBudget::new(errors.limits());
+    let mut sequences = BTreeSet::new();
+    for sequence in partials.keys().chain(finals.keys()) {
+        trace_budget.visit()?;
+        sequences.insert(*sequence);
+    }
     let mut trace_indexes = SemanticTraceIndexes::default();
+    let mut trace_parents = None;
+    let empty_partials = BTreeSet::new();
     for sequence in sequences {
+        trace_budget.visit()?;
         let sequence_path = format!("topn_sequences[{}]", sequence.get());
-        let expected_partials = partials.get(&sequence).cloned().unwrap_or_default();
+        let expected_partials = partials.get(&sequence).unwrap_or(&empty_partials);
         let sequence_finals = finals.get(&sequence).map(Vec::as_slice).unwrap_or_default();
         if sequence_finals.len() != 1 {
             errors.push(ValidationError::new(
@@ -914,6 +1202,22 @@ pub(crate) fn validate_topn_reductions(plan: &PhysicalPlan, errors: &mut Validat
         let Some(input) = final_node.inputs.first().copied() else {
             continue;
         };
+        // One member cannot reach itself in the checked DAG. Otherwise use
+        // structural reachability only to decide where proof is still needed.
+        // The forward trace still checks each candidate's exact path and keys.
+        let member_ancestors = if expected_partials.len() == 1 {
+            BTreeSet::new()
+        } else {
+            if trace_parents.is_none() {
+                trace_parents = Some(topn_trace_parents(plan, &mut trace_budget)?);
+            }
+            topn_member_ancestors(
+                sequence,
+                expected_partials,
+                trace_parents.as_ref().expect("parent index checked above"),
+                &mut trace_budget,
+            )?
+        };
         let mut matched = BTreeSet::new();
         let all_paths_match = trace_topn_reduction_inputs(
             plan,
@@ -921,17 +1225,22 @@ pub(crate) fn validate_topn_reductions(plan: &PhysicalPlan, errors: &mut Validat
             (final_fragment_id, input),
             expected_ordering,
             required_partial_limit,
+            &member_ancestors,
             &mut matched,
             &mut trace_budget,
             &mut trace_indexes,
-        );
-        if !all_paths_match || matched != expected_partials {
+        )?;
+        let complete =
+            all_paths_match && trace_members_match(&matched, expected_partials, &mut trace_budget)?;
+        trace_budget.flush()?;
+        if !complete {
             errors.push(ValidationError::new(
                 &sequence_path,
                 "TopN partial paths do not reduce exactly into their matching final",
             ));
         }
     }
+    trace_budget.flush()
 }
 
 /// What one path of a TopN reduction trace has established so far.
@@ -950,16 +1259,34 @@ struct Traced {
     comparator: Option<crate::OrderedComparisonAlgorithm>,
 }
 
-pub(crate) fn trace_topn_reduction_inputs(
+fn trace_orderings_match(
+    actual: &[crate::OrderingKey],
+    expected: &[crate::OrderingKey],
+    budget: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<bool, CompileControlError> {
+    if actual.len() != expected.len() {
+        return Ok(false);
+    }
+    for (left, right) in actual.iter().zip(expected) {
+        budget.visit()?;
+        if left != right {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn trace_topn_reduction_inputs(
     plan: &PhysicalPlan,
     sequence: crate::TopNSequenceId,
     start: (FragmentId, NodeId),
     initial_ordering: Vec<crate::OrderingKey>,
     required_partial_limit: u64,
+    member_ancestors: &BTreeSet<TopNNodeRef>,
     matched: &mut BTreeSet<(FragmentId, NodeId)>,
-    trace_budget: &mut SemanticTraceWorkBudget,
+    trace_budget: &mut SemanticTraceWorkBudget<'_, '_>,
     trace_indexes: &mut SemanticTraceIndexes,
-) -> bool {
+) -> Result<bool, CompileControlError> {
     // A matched member does not discharge its input obligations. Grouped
     // reductions must reach the full producing grouping; ordinary row budgets
     // in a grouping sequence require Complete before encountering another
@@ -968,20 +1295,23 @@ pub(crate) fn trace_topn_reduction_inputs(
     let mut pending = vec![(start, initial_ordering, Traced::default())];
     let mut visited = BTreeSet::new();
     while let Some((node_ref, expected_ordering, traced)) = pending.pop() {
-        if !trace_budget.charge(expected_ordering.len().saturating_add(1))
-            || !visited.insert((node_ref.0, node_ref.1, expected_ordering.clone(), traced))
-        {
-            return false;
+        trace_budget.visit()?;
+        if !trace_budget.charge(expected_ordering.len().saturating_add(1)) {
+            return Ok(false);
+        }
+        let proof_key = trace_collect(expected_ordering.iter(), trace_budget, |key| *key)?;
+        if !visited.insert((node_ref.0, node_ref.1, proof_key, traced)) {
+            return Ok(false);
         }
         macro_rules! dead_end {
             () => {{
                 if traced.key_contract_pending {
-                    return false;
+                    return Ok(false);
                 }
                 if traced.reduced {
                     continue;
                 } else {
-                    return false;
+                    return Ok(false);
                 }
             }};
         }
@@ -1009,46 +1339,52 @@ pub(crate) fn trace_topn_reduction_inputs(
                         None
                     };
                 if grouped_comparator.is_some() && traced.row_unique_pending {
-                    return false;
+                    return Ok(false);
                 }
                 if traced
                     .comparator
                     .zip(grouped_comparator)
                     .is_some_and(|(a, b)| a != b)
                 {
-                    return false;
+                    return Ok(false);
                 }
                 if *partial_sequence != sequence
                     || *offset != 0
                     || *limit != required_partial_limit
-                    || node.output_properties.ordering.as_ref() != expected_ordering.as_slice()
+                    || !trace_orderings_match(
+                        &node.output_properties.ordering,
+                        &expected_ordering,
+                        trace_budget,
+                    )?
                 {
                     dead_end!();
                 }
                 if !matched.insert(node_ref) {
                     dead_end!();
                 }
-                // A reduction can be staged more than once -- one partial
-                // prunes before an aggregate and another after it -- so the
-                // walk carries on into what this one read.
                 if let Some(input) = node.inputs.first().copied() {
-                    pending.push((
-                        (fragment.id(), input),
-                        expected_ordering,
-                        Traced {
-                            reduced: true,
-                            duplicate_states_covered: matches!(
-                                reduction,
-                                crate::TopNReduction::GroupedStates { .. }
-                            ),
-                            row_unique_pending: matches!(reduction, crate::TopNReduction::Rows)
-                                && traced.by_grouping,
-                            comparator: grouped_comparator.or(traced.comparator),
-                            key_contract_pending: traced.by_grouping
-                                || matches!(reduction, crate::TopNReduction::GroupedStates { .. }),
-                            ..traced
-                        },
-                    ));
+                    let input = (fragment.id(), input);
+                    let next = Traced {
+                        reduced: true,
+                        duplicate_states_covered: grouped_comparator.is_some(),
+                        row_unique_pending: grouped_comparator.is_none() && traced.by_grouping,
+                        comparator: grouped_comparator.or(traced.comparator),
+                        key_contract_pending: traced.by_grouping || grouped_comparator.is_some(),
+                        ..traced
+                    };
+                    // An exact ordinary Rows budget is terminal once its
+                    // input obligations are discharged and no lower member
+                    // of this sequence can require another exact proof.
+                    if grouped_comparator.is_none()
+                        && !traced.key_contract_pending
+                        && !traced.row_unique_pending
+                        && !next.key_contract_pending
+                        && !next.row_unique_pending
+                        && !member_ancestors.contains(&input)
+                    {
+                        continue;
+                    }
+                    push_trace(&mut pending, (input, expected_ordering, next))?;
                 }
             }
             NodeKind::ExchangeSource { edge, .. } => {
@@ -1074,28 +1410,26 @@ pub(crate) fn trace_topn_reduction_inputs(
                 let Some(mapped_values) = trace_indexes.map_edge_values(
                     edge.id,
                     &edge.destination.receive_mapping,
-                    &expected_ordering
-                        .iter()
-                        .map(|key| key.value)
-                        .collect::<Vec<_>>(),
+                    &trace_collect(expected_ordering.iter(), trace_budget, |key| key.value)?,
                     true,
                     trace_budget,
-                ) else {
+                )?
+                else {
                     dead_end!();
                 };
-                let mapped = expected_ordering
-                    .iter()
-                    .zip(mapped_values)
-                    .map(|(key, value)| crate::OrderingKey {
+                let mapped = trace_collect(
+                    expected_ordering.iter().zip(mapped_values),
+                    trace_budget,
+                    |(key, value)| crate::OrderingKey {
                         value,
                         direction: key.direction,
                         null_ordering: key.null_ordering,
-                    })
-                    .collect();
+                    },
+                )?;
                 let Some(source) = plan.fragments().get(&edge.source.fragment) else {
                     dead_end!();
                 };
-                pending.push(((source.id(), source.root()), mapped, traced));
+                push_trace(&mut pending, ((source.id(), source.root()), mapped, traced))?;
             }
             NodeKind::Project { expressions } => {
                 let Some(input) = node.inputs.first().copied() else {
@@ -1104,10 +1438,8 @@ pub(crate) fn trace_topn_reduction_inputs(
                 let Some(child) = fragment.nodes().get(&input) else {
                     dead_end!();
                 };
-                let expected_values = expected_ordering
-                    .iter()
-                    .map(|key| key.value)
-                    .collect::<Vec<_>>();
+                let expected_values =
+                    trace_collect(expected_ordering.iter(), trace_budget, |key| key.value)?;
                 let Some(values) = trace_indexes.map_project_values(
                     fragment,
                     node,
@@ -1115,19 +1447,20 @@ pub(crate) fn trace_topn_reduction_inputs(
                     expressions,
                     &expected_values,
                     trace_budget,
-                ) else {
+                )?
+                else {
                     dead_end!();
                 };
-                let ordering = expected_ordering
-                    .iter()
-                    .zip(values)
-                    .map(|(key, value)| crate::OrderingKey {
+                let ordering = trace_collect(
+                    expected_ordering.iter().zip(values),
+                    trace_budget,
+                    |(key, value)| crate::OrderingKey {
                         value,
                         direction: key.direction,
                         null_ordering: key.null_ordering,
-                    })
-                    .collect();
-                pending.push(((fragment.id(), input), ordering, traced));
+                    },
+                )?;
+                push_trace(&mut pending, ((fragment.id(), input), ordering, traced))?;
             }
             // A Partial may repeat a group at any local DOP. Only a key
             // budget consumer can retain/merge all such contributions. A
@@ -1136,29 +1469,39 @@ pub(crate) fn trace_topn_reduction_inputs(
                 group_by, grouping, ..
             } => {
                 if traced.row_unique_pending && *grouping != crate::AggregateGrouping::Complete {
-                    return false;
+                    return Ok(false);
                 }
                 if *grouping == crate::AggregateGrouping::Partial
                     && !traced.duplicate_states_covered
                 {
-                    return false;
+                    return Ok(false);
                 }
                 if group_by.len() != expected_ordering.len() {
                     if traced.key_contract_pending {
-                        return false;
+                        return Ok(false);
                     }
                     dead_end!();
                 }
                 let Some(input) = node.inputs.first().copied() else {
                     dead_end!();
                 };
-                let mut mapped = Vec::with_capacity(expected_ordering.len());
+                let mut mapped = Vec::new();
+                mapped
+                    .try_reserve_exact(expected_ordering.len())
+                    .map_err(|_| CompileControlError::ResourceExhausted)?;
                 for key in &expected_ordering {
-                    let Some((expression, _)) =
-                        group_by.iter().find(|(_, output)| *output == key.value)
-                    else {
+                    trace_budget.visit()?;
+                    let mut group = None;
+                    for (expression, output) in group_by {
+                        trace_budget.visit()?;
+                        if *output == key.value {
+                            group = Some(expression);
+                            break;
+                        }
+                    }
+                    let Some(expression) = group else {
                         if traced.key_contract_pending {
-                            return false;
+                            return Ok(false);
                         }
                         dead_end!();
                     };
@@ -1167,7 +1510,7 @@ pub(crate) fn trace_topn_reduction_inputs(
                         .and_then(|expression| expression.kind.input_value())
                     else {
                         if traced.key_contract_pending {
-                            return false;
+                            return Ok(false);
                         }
                         dead_end!();
                     };
@@ -1180,18 +1523,21 @@ pub(crate) fn trace_topn_reduction_inputs(
                 if !trace_budget.charge(mapped.len().saturating_add(1)) {
                     dead_end!();
                 }
-                pending.push((
-                    (fragment.id(), input),
-                    mapped,
-                    Traced {
-                        by_grouping: true,
-                        duplicate_states_covered: traced.duplicate_states_covered
-                            || *grouping == crate::AggregateGrouping::Complete,
-                        key_contract_pending: false,
-                        row_unique_pending: false,
-                        ..traced
-                    },
-                ));
+                push_trace(
+                    &mut pending,
+                    (
+                        (fragment.id(), input),
+                        mapped,
+                        Traced {
+                            by_grouping: true,
+                            duplicate_states_covered: traced.duplicate_states_covered
+                                || *grouping == crate::AggregateGrouping::Complete,
+                            key_contract_pending: false,
+                            row_unique_pending: false,
+                            ..traced
+                        },
+                    ),
+                )?;
             }
             NodeKind::SetOp {
                 kind: crate::SetOperationKind::UnionAll,
@@ -1199,18 +1545,17 @@ pub(crate) fn trace_topn_reduction_inputs(
             } => {
                 // Branch-local uniqueness does not prove disjoint union keys.
                 if traced.row_unique_pending {
-                    return false;
+                    return Ok(false);
                 }
                 if node.inputs.len() != input_mappings.len() || node.inputs.is_empty() {
                     dead_end!();
                 }
-                let expected_values = expected_ordering
-                    .iter()
-                    .map(|key| key.value)
-                    .collect::<Vec<_>>();
+                let expected_values =
+                    trace_collect(expected_ordering.iter(), trace_budget, |key| key.value)?;
                 for (input_ordinal, (input, mapping)) in
                     node.inputs.iter().zip(input_mappings).enumerate()
                 {
+                    trace_budget.visit()?;
                     let mapped_values = trace_indexes.map_union_values(
                         fragment.id(),
                         node.id,
@@ -1220,26 +1565,26 @@ pub(crate) fn trace_topn_reduction_inputs(
                         &expected_values,
                         true,
                         trace_budget,
-                    );
+                    )?;
                     let Some(mapped_values) = mapped_values else {
                         dead_end!();
                     };
-                    let mapped = expected_ordering
-                        .iter()
-                        .zip(mapped_values)
-                        .map(|(key, value)| crate::OrderingKey {
+                    let mapped = trace_collect(
+                        expected_ordering.iter().zip(mapped_values),
+                        trace_budget,
+                        |(key, value)| crate::OrderingKey {
                             value,
                             direction: key.direction,
                             null_ordering: key.null_ordering,
-                        })
-                        .collect();
-                    pending.push(((fragment.id(), *input), mapped, traced));
+                        },
+                    )?;
+                    push_trace(&mut pending, ((fragment.id(), *input), mapped, traced))?;
                 }
             }
             _ => dead_end!(),
         }
     }
-    true
+    Ok(true)
 }
 
 #[cfg(test)]

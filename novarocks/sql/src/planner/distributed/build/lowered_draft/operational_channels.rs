@@ -20,9 +20,7 @@
 
 use std::{alloc::Layout, sync::Arc};
 
-use novarocks_functions::{
-    ConstantError, ConstantValue, FunctionArgument, MAX_CALL_EFFECT_ARGUMENTS,
-};
+use novarocks_functions::{ConstantError, ConstantValue, FunctionArgument};
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
     ValueTypeError,
@@ -337,12 +335,6 @@ impl Projection<'_> {
                 "operational IN channels differ from their original source extent",
             );
         }
-        if count > MAX_CALL_EFFECT_ARGUMENTS
-            || self.arguments.len() > MAX_CALL_EFFECT_ARGUMENTS
-            || self.captured.arguments.len() > MAX_CALL_EFFECT_ARGUMENTS
-        {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         Layout::array::<FunctionArgument>(count)
             .map_err(|_| CompileControlError::ResourceExhausted)?;
         let exact = count == self.arguments.len() && count == self.captured.arguments.len();
@@ -547,11 +539,6 @@ impl Projection<'_> {
                 "Lambda role refers to a non-Lambda expression",
             ));
         };
-        if parameter_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-            || original_parameters.len() > MAX_CALL_EFFECT_ARGUMENTS
-        {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         Layout::array::<FunctionValueType>(parameter_types.len())
             .map_err(|_| CompileControlError::ResourceExhausted)?;
         let same_count = parameter_types.len() == original_parameters.len();

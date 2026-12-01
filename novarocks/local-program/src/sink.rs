@@ -182,20 +182,13 @@ pub struct StaticStreamContract {
     pub routing: StaticStreamRouting,
 }
 
-pub const MAX_STATIC_SINK_BRANCHES: usize = 4_096;
-pub const MAX_STATIC_SINK_COLUMNS: usize = 4_096;
-pub const MAX_STATIC_SINK_EXPRESSIONS: usize = 4_096;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StaticSinkError {
     InvalidDestinationNode,
     DuplicateOutputColumn,
-    TooManyColumns,
-    TooManyExpressions,
     InvalidPartitionExpressions,
     InvalidExpression,
     EmptyBranches,
-    TooManyBranches,
     SplitArityMismatch,
     InvalidRouter,
     InvalidSummaryLayout,
@@ -322,12 +315,6 @@ impl StaticStreamBranch {
     ) -> Result<Self, StaticSinkError> {
         if dest_node_id < 0 {
             return Err(StaticSinkError::InvalidDestinationNode);
-        }
-        if partition_exprs.len() > MAX_STATIC_SINK_EXPRESSIONS {
-            return Err(StaticSinkError::TooManyExpressions);
-        }
-        if output_columns.len() > MAX_STATIC_SINK_COLUMNS {
-            return Err(StaticSinkError::TooManyColumns);
         }
         if !partition_type.requires_exprs() && !partition_exprs.is_empty() {
             return Err(StaticSinkError::InvalidPartitionExpressions);
@@ -697,11 +684,6 @@ fn validate_branches_core<E: From<StaticSinkError>>(
     if empty {
         return Err(StaticSinkError::EmptyBranches.into());
     }
-    let too_many = branches.len() > MAX_STATIC_SINK_BRANCHES;
-    observe()?;
-    if too_many {
-        return Err(StaticSinkError::TooManyBranches.into());
-    }
     for branch in branches {
         if branch.multicast().is_some() != multicast {
             return Err(StaticSinkError::InvalidMulticast.into());
@@ -836,6 +818,31 @@ mod tests {
         assert_eq!(split.branches().len(), 2);
         assert_eq!(split.branches()[0].limit(), Some(7));
         assert!(split.fanout());
+    }
+
+    #[test]
+    fn stream_branch_retains_actual_columns_and_expression_occurrences_above_old_limit() {
+        let units = fixture_units();
+        let columns = (1..=4_097).map(SlotId::new).collect::<Vec<_>>();
+        let expressions = vec![crate::test_support::root(0, 0); columns.len()];
+        let branch = StaticStreamBranch::try_new(
+            9,
+            DataStreamPartitionType::HashPartitioned,
+            expressions.clone(),
+            columns.clone(),
+            None,
+            crate::StaticStreamContract {
+                role: crate::ProgramOutputRole::Relational,
+                delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                routing: crate::StaticStreamRouting::Ordinary,
+            },
+        )
+        .unwrap();
+        let sink = StaticSinkProgram::try_data_stream(branch, &units).unwrap();
+        sink.validate_for_compile(&units, &Control::new(None))
+            .unwrap();
+        assert_eq!(sink.branches()[0].output_columns(), columns);
+        assert_eq!(sink.branches()[0].partition_exprs(), expressions);
     }
 
     #[test]
@@ -995,9 +1002,9 @@ mod tests {
         )
         .unwrap();
         let trace = assert_refusal_at_each_checkpoint(&sink);
-        // Two branch-count checks, 320 completed branches, one arity check,
+        // One branch-presence check, 320 completed branches, one arity check,
         // and 320 actual split-reference checks, without a per-branch reset.
-        assert_eq!(trace, [0, 256, 256, 131]);
+        assert_eq!(trace, [0, 256, 256, 130]);
         assert!(sink.fanout());
         assert!(
             sink.branches()
@@ -1037,7 +1044,7 @@ mod tests {
                     fanout: false,
                 },
                 StaticSinkError::SplitArityMismatch,
-                4,
+                3,
             ),
             (
                 StaticSinkProgram::DataStream {
@@ -1106,26 +1113,16 @@ mod tests {
             [SlotId::new(9), SlotId::new(3)]
         );
         assert_eq!(sink.branches()[0].limit(), Some(-1));
-        let max = StaticSinkProgram::MultiCastDataStream {
-            branches: (1..=MAX_STATIC_SINK_BRANCHES)
-                .map(|edge| multicast_branch(branch_empty(), edge as u32))
+        let wide = StaticSinkProgram::MultiCastDataStream {
+            branches: (1..=4_097)
+                .map(|edge| multicast_branch(branch_empty(), edge))
                 .collect(),
             retained: None,
         };
-        max.validate_for_compile(&source, &Control::new(None))
+        wide.validate_for_compile(&source, &Control::new(None))
             .unwrap();
-        let over = StaticSinkProgram::MultiCastDataStream {
-            branches: vec![branch_empty(); MAX_STATIC_SINK_BRANCHES + 1].into(),
-            retained: None,
-        };
-        assert_eq!(
-            over.validate(&source),
-            Err(StaticSinkError::TooManyBranches)
-        );
-        assert_eq!(
-            over.validate_for_compile(&source, &Control::new(None)),
-            Err(SinkCompileError::Sink(StaticSinkError::TooManyBranches))
-        );
+        wide.validate(&source).unwrap();
+        assert_eq!(wide.branches().len(), 4_097);
     }
     fn multicast_branch(branch: StaticStreamBranch, edge: u32) -> StaticStreamBranch {
         branch.with_multicast(

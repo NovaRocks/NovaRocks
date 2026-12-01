@@ -34,10 +34,13 @@ use novarocks_failure_contract::{
 use novarocks_function_contract::kernel_failure::{
     INVALID_FUNCTION_ARGUMENT, UNSUPPORTED_REGEXP_PATTERN,
 };
+use novarocks_type_contract::ORDERED_REGEXP_PATTERN_ORDINAL;
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::{panic::AssertUnwindSafe, ptr::NonNull};
 
 use super::rows::RegexpValueFailure;
+
+const FIRST_LATE_ARGUMENT: usize = ORDERED_REGEXP_PATTERN_ORDINAL + 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RegexpOperation {
@@ -113,6 +116,8 @@ impl PreparedRegexp {
         work.finish()?;
         Ok(RegexpBatch {
             operation: self.operation,
+            argument_count: self.call.logical_argument_count(),
+            pending: None,
             programs: None,
             output,
             allocator,
@@ -120,17 +125,26 @@ impl PreparedRegexp {
     }
 }
 
-/// The pattern text is borrowed from the already evaluated pattern argument.
+/// The batch keeps its row output and admitted pattern backing across a late
+/// argument. No borrowed row, allocator scope or control is suspended.
 pub struct RegexpBatch<'p> {
     operation: RegexpOperation,
+    argument_count: usize,
+    pending: Option<PendingRow>,
     programs: Option<PatternPrograms<'p>>,
     output: Output,
     allocator: Arc<dyn AggregateStateAllocator>,
 }
 
+struct PendingRow {
+    selected_ordinal: usize,
+    next_argument: usize,
+}
+
 pub struct RegexpRow<'g, 'p> {
     operation: RegexpOperation,
-    program: &'g Program<'p>,
+    pattern: &'g PatternSource<'p>,
+    program: &'g Program,
     output: &'g mut Output,
     allocator: &'g Arc<dyn AggregateStateAllocator>,
 }
@@ -142,16 +156,115 @@ impl<'p> RegexpBatch<'p> {
         ordinal: usize,
         control: &dyn KernelEvaluationControl,
     ) -> Result<Result<RegexpRow<'_, 'p>, RowDataError>, KernelFailure> {
+        self.require_no_pending_row()?;
+        self.pattern_row(PatternSource::Borrowed(text), ordinal, control)
+    }
+
+    /// Start a row only after the source and pattern cells both have values.
+    /// Keep the original Arrow owner and complete pattern compilation before
+    /// publishing the first late argument request.
+    pub fn admit_row_pattern(
+        &mut self,
+        array: &ArrayRef,
+        index: usize,
+        selected_ordinal: usize,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Result<(), RowDataError>, KernelFailure> {
+        self.require_no_pending_row()?;
+        let source = PatternSource::checked_cell(array, index)?;
+        if let Err(error) = self.pattern_row(source, selected_ordinal, control)? {
+            return Ok(Err(error));
+        }
+        self.pending = Some(PendingRow {
+            selected_ordinal,
+            next_argument: FIRST_LATE_ARGUMENT,
+        });
+        Ok(Ok(()))
+    }
+
+    /// The next original argument ordinal for this row, if still required.
+    pub fn next_late_argument(&self) -> Option<usize> {
+        let next = self.pending.as_ref()?.next_argument;
+        (next < self.argument_count).then_some(next)
+    }
+
+    /// Record a successful late value. The caller keeps its original value
+    /// carrier alive until finish_row reads it with the other row operands.
+    pub fn accept_late_argument(&mut self, ordinal: usize) -> Result<(), KernelFailure> {
+        if self.next_late_argument() != Some(ordinal) {
+            return Err(invalid("ordered regexp late argument arrived out of order"));
+        }
+        self.pending
+            .as_mut()
+            .expect("requested regexp row")
+            .next_argument += 1;
+        Ok(())
+    }
+
+    /// A late NULL or row error ends this row and suppresses later arguments.
+    pub fn skip_row(&mut self, control: &dyn KernelEvaluationControl) -> Result<(), KernelFailure> {
+        if self.pending.take().is_none() {
+            return Err(invalid("ordered regexp has no admitted row to skip"));
+        }
+        self.null(control)
+    }
+
+    /// Finish the exact admitted row. The pattern program is reused directly
+    /// without compiling or re-observing the memo on return from a child.
+    pub fn finish_row(
+        &mut self,
+        source: &str,
+        late: &[RegexpArgument<'_>],
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Option<RowDataError>, KernelFailure> {
+        let pending = self
+            .pending
+            .take()
+            .ok_or_else(|| invalid("ordered regexp has no admitted row to finish"))?;
+        if pending.next_argument != self.argument_count
+            || late.len() != self.argument_count - FIRST_LATE_ARGUMENT
+        {
+            return Err(invalid("ordered regexp row is missing late arguments"));
+        }
+        let (pattern, program) = self
+            .programs
+            .as_ref()
+            .and_then(PatternPrograms::last)
+            .ok_or_else(|| invalid("ordered regexp lost its admitted pattern"))?;
+        RegexpRow {
+            operation: self.operation,
+            pattern,
+            program,
+            output: &mut self.output,
+            allocator: &self.allocator,
+        }
+        .evaluate(pending.selected_ordinal, source, late, control)
+    }
+
+    fn require_no_pending_row(&self) -> Result<(), KernelFailure> {
+        if self.pending.is_some() {
+            return Err(invalid("ordered regexp still has an admitted row"));
+        }
+        Ok(())
+    }
+
+    fn pattern_row(
+        &mut self,
+        source: PatternSource<'p>,
+        ordinal: usize,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Result<RegexpRow<'_, 'p>, RowDataError>, KernelFailure> {
         let mut work = EvaluationCheckpoints::new(control);
         let programs = match &mut self.programs {
             Some(programs) => programs,
             slot @ None => slot.insert(PatternPrograms::try_new(Arc::clone(&self.allocator))?),
         };
-        match programs.get(text, &mut work)? {
-            Ok(program) => {
+        match programs.get(source, &mut work)? {
+            Ok((pattern, program)) => {
                 work.finish()?;
                 Ok(Ok(RegexpRow {
                     operation: self.operation,
+                    pattern,
                     program,
                     output: &mut self.output,
                     allocator: &self.allocator,
@@ -168,12 +281,14 @@ impl<'p> RegexpBatch<'p> {
     }
 
     pub fn null(&mut self, control: &dyn KernelEvaluationControl) -> Result<(), KernelFailure> {
+        self.require_no_pending_row()?;
         let mut work = EvaluationCheckpoints::new(control);
         let result = self.output.null(&mut work);
         work.finish_result(result)
     }
 
     pub fn finish(self, control: &dyn KernelEvaluationControl) -> Result<ArrayRef, KernelFailure> {
+        self.require_no_pending_row()?;
         control.checkpoint(0)?;
         let mut work = EvaluationCheckpoints::new(control);
         if let Output::Text(Strings::View { builder, charge }) = self.output {
@@ -211,8 +326,12 @@ impl RegexpRow<'_, '_> {
     ) -> Result<Option<RowDataError>, KernelFailure> {
         let mut work = EvaluationCheckpoints::new(control);
         let result = (|| {
-            let mut search =
-                RegexpSearch::try_new(self.program, Arc::clone(self.allocator), &mut work)?;
+            let mut search = RegexpSearch::try_new(
+                self.program,
+                self.pattern.as_ref(),
+                Arc::clone(self.allocator),
+                &mut work,
+            )?;
             match self
                 .output
                 .append(self.operation, source, late, &mut search, &mut work)
@@ -678,6 +797,193 @@ mod view_tests {
     use arrow_array::{Array, StringViewArray};
     use arrow_schema::Field;
 
+    fn resumable_batch(
+        operation: RegexpOperation,
+        argument_count: usize,
+        result: &DataType,
+        allocator: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> RegexpBatch<'static> {
+        let mut work = EvaluationCheckpoints::new(control);
+        let output = Output::try_new(result, Arc::clone(&allocator), &mut work).unwrap();
+        work.finish().unwrap();
+        RegexpBatch {
+            operation,
+            argument_count,
+            pending: None,
+            programs: None,
+            output,
+            allocator,
+        }
+    }
+
+    #[test]
+    fn regexp_resumed_named_capture_retains_the_original_pattern_owner() {
+        let control = super::super::tests::Control::default();
+        for view in [false, true] {
+            let host = Host::with_limit(1 << 20);
+            let pattern = "^界(?<letter>a+)(b)?";
+            let array: ArrayRef = if view {
+                Arc::new(StringViewArray::from(vec!["prefix", "unused", pattern]))
+            } else {
+                Arc::new(StringArray::from(vec!["prefix", "unused", pattern]))
+            };
+            let array = array.slice(1, 2);
+            let original = Arc::downgrade(&array);
+            let mut batch = resumable_batch(
+                RegexpOperation::Replace,
+                3,
+                &DataType::Utf8,
+                host.clone(),
+                &control,
+            );
+            batch
+                .admit_row_pattern(&array, 1, 0, &control)
+                .unwrap()
+                .unwrap();
+            drop(array);
+            assert!(original.upgrade().is_some());
+            assert_eq!(batch.next_late_argument(), Some(2));
+
+            // A nested late argument can fill and turn over its own memo on
+            // the same original Work while this row remains suspended.
+            let nested_patterns: ArrayRef = Arc::new(StringArray::from(
+                (0..70).map(|row| format!("p{row}")).collect::<Vec<_>>(),
+            ));
+            let mut nested = resumable_batch(
+                RegexpOperation::Count,
+                2,
+                &DataType::Int64,
+                host.clone(),
+                &control,
+            );
+            for row in 0..nested_patterns.len() {
+                nested
+                    .admit_row_pattern(&nested_patterns, row, row, &control)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(nested.next_late_argument(), None);
+                assert!(nested.finish_row("", &[], &control).unwrap().is_none());
+            }
+            drop(nested.finish(&control).unwrap());
+            assert!(original.upgrade().is_some());
+            batch.accept_late_argument(2).unwrap();
+            assert_eq!(batch.next_late_argument(), None);
+            assert!(
+                batch
+                    .finish_row("界aabc", &[RegexpArgument::Text("${letter}!$2")], &control)
+                    .unwrap()
+                    .is_none()
+            );
+            let output = batch.finish(&control).unwrap();
+            assert_eq!(
+                output
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .unwrap()
+                    .value(0),
+                "aa!bc"
+            );
+            assert!(original.upgrade().is_none());
+            drop(output);
+            host.released();
+        }
+    }
+
+    #[test]
+    fn regexp_refused_pattern_admission_exposes_no_late_argument_or_retained_source() {
+        let host = Host::with_limit(1 << 20);
+        let control = super::super::tests::Control::default();
+        let array: ArrayRef = Arc::new(StringArray::from(vec!["(?<valid>a)"]));
+        let original = Arc::downgrade(&array);
+        let mut batch = resumable_batch(
+            RegexpOperation::Replace,
+            3,
+            &DataType::Utf8,
+            host.clone(),
+            &control,
+        );
+        host.arm_allocation(0, KernelFailure::DeadlineExceeded);
+        assert!(matches!(
+            batch.admit_row_pattern(&array, 0, 0, &control),
+            Err(KernelFailure::DeadlineExceeded)
+        ));
+        assert_eq!(batch.next_late_argument(), None);
+        drop(array);
+        assert!(original.upgrade().is_none());
+        drop(batch);
+        host.released();
+    }
+
+    #[test]
+    fn regexp_resumption_requests_late_arguments_in_order_and_skips_failed_rows() {
+        let host = Host::with_limit(1 << 20);
+        let control = super::super::tests::Control::default();
+        let patterns: ArrayRef = Arc::new(StringArray::from(vec!["a", "(", "(?i)a"]));
+        let make = || {
+            resumable_batch(
+                RegexpOperation::Position,
+                4,
+                &DataType::Int32,
+                host.clone(),
+                &control,
+            )
+        };
+        let mut batch = make();
+        batch
+            .admit_row_pattern(&patterns, 0, 0, &control)
+            .unwrap()
+            .unwrap();
+        assert!(batch.accept_late_argument(3).is_err());
+        assert_eq!(batch.next_late_argument(), Some(2));
+        batch.skip_row(&control).unwrap();
+        assert_eq!(batch.next_late_argument(), None);
+
+        let error = batch
+            .admit_row_pattern(&patterns, 1, 1, &control)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.selected_ordinal(), 1);
+        assert_eq!(batch.next_late_argument(), None);
+        batch.null(&control).unwrap();
+
+        batch
+            .admit_row_pattern(&patterns, 0, 2, &control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch.next_late_argument(), Some(2));
+        batch.accept_late_argument(2).unwrap();
+        assert_eq!(batch.next_late_argument(), Some(3));
+        batch.accept_late_argument(3).unwrap();
+        assert!(
+            batch
+                .finish_row(
+                    "aaa",
+                    &[RegexpArgument::Integer(2), RegexpArgument::Integer(2)],
+                    &control
+                )
+                .unwrap()
+                .is_none()
+        );
+        let output = batch.finish(&control).unwrap();
+        let values = output.as_any().downcast_ref::<Int32Array>().unwrap();
+        assert_eq!(values.iter().collect::<Vec<_>>(), [None, None, Some(3)]);
+        drop(output);
+        host.released();
+
+        let mut refused = make();
+        let unsupported = refused
+            .admit_row_pattern(&patterns, 2, 0, &control)
+            .unwrap_err();
+        assert_eq!(
+            unsupported.failure_fact().reason(),
+            UNSUPPORTED_REGEXP_PATTERN
+        );
+        assert_eq!(refused.next_late_argument(), None);
+        drop(refused);
+        host.released();
+    }
+
     #[test]
     fn regexp_selected_view_results_rollback_failed_replacement_and_preserve_list_children() {
         let host = Host::with_limit(1 << 20);
@@ -685,8 +991,13 @@ mod view_tests {
         let control = super::super::tests::Control::default();
         let mut work = EvaluationCheckpoints::new(&control);
         let mut programs = PatternPrograms::try_new(allocation.clone()).unwrap();
-        let program = programs.get("(a)?b", &mut work).unwrap().unwrap();
-        let mut search = RegexpSearch::try_new(program, allocation.clone(), &mut work).unwrap();
+        let (pattern, program) = programs
+            .get(PatternSource::Borrowed("(a)?b"), &mut work)
+            .unwrap()
+            .unwrap();
+        let mut search =
+            RegexpSearch::try_new(program, pattern.as_ref(), allocation.clone(), &mut work)
+                .unwrap();
         let stock = Arc::new(OpaqueRetainedCharge::try_new(allocation.clone()).unwrap());
 
         let mut text = Output::try_new(&DataType::Utf8View, allocation.clone(), &mut work).unwrap();

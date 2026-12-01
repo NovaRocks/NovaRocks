@@ -35,7 +35,8 @@ mod transport;
 pub const MAX_RUNTIME_FILTER_PRODUCER_PARTITIONS_PER_INSTANCE: u32 = 16_384;
 
 pub use coverage::{
-    BackendCoverage, BackendCoverageProgress, BackendCoverageState, BackendCoverageWitnessId,
+    BackendCoverage, BackendCoverageError, BackendCoverageNode, BackendCoverageProgress,
+    BackendCoverageState, BackendCoverageWitnessId,
 };
 pub(crate) use dedupe::BackendDeliveryPreparation;
 pub use dedupe::{BackendDeliveryAdmission, BackendIngressDedupe};
@@ -64,6 +65,7 @@ pub use routing::{
     BackendRouteRole, BackendRoutingChannel, BackendRoutingEdge, BackendRoutingError,
     BackendRoutingShard,
 };
+pub(super) use session::BackendRuntimeFilterSessionError;
 pub use session::{
     BackendFrontendFeedbackOutcome, BackendFrontendFeedbackSink, BackendMaterializedDelivery,
     BackendMaterializedDeliverySink, BackendRuntimeFilterSession,

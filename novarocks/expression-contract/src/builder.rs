@@ -59,7 +59,6 @@ fn pure_source_error(
 }
 
 pub struct BoundExprSetBuilder {
-    limits: UnitLimits,
     definitions: Vec<Option<ExprNode>>,
     roots: Vec<ExprRoot>,
     controls: BTreeMap<ExprId, DefinitionControl>,
@@ -68,9 +67,8 @@ pub struct BoundExprSetBuilder {
     storage: ValueTypeStorageLifetime,
 }
 impl BoundExprSetBuilder {
-    pub fn new(limits: UnitLimits) -> Self {
+    pub fn new(_limits: UnitLimits) -> Self {
         Self {
-            limits,
             definitions: Vec::new(),
             roots: Vec::new(),
             controls: BTreeMap::new(),
@@ -126,9 +124,6 @@ impl BoundExprSetBuilder {
         Ok(id)
     }
     fn next_definition_id(&self) -> Result<ExprId, UnitError> {
-        if self.definitions.len() == novarocks_type_contract::MAX_CONTROL_DEFINITIONS {
-            return Err(novarocks_type_contract::ExpressionControlFlowError::TooManyItems.into());
-        }
         Ok(ExprId::new(
             u32::try_from(self.definitions.len())
                 .map_err(|_| CompileControlError::ResourceExhausted)?,
@@ -413,7 +408,6 @@ impl BoundExprSetBuilder {
             &definitions,
             &self.roots,
             &expansions,
-            self.limits,
             creation,
             work,
         )
@@ -422,7 +416,6 @@ impl BoundExprSetBuilder {
             &definitions,
             &self.roots,
             &self.controls,
-            &expansions,
             creation,
             work,
         )

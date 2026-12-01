@@ -624,6 +624,8 @@ pub(crate) struct EventScheduler {
     shutdown: AtomicBool,
     next_block_epoch: AtomicU64,
     deadline_generation: AtomicU64,
+    #[cfg(novarocks_dev_controls)]
+    prepared_work_commitment: OnceLock<u64>,
     #[cfg(test)]
     dispatch_invocations: AtomicU64,
 }
@@ -638,6 +640,8 @@ impl EventScheduler {
             shutdown: AtomicBool::new(false),
             next_block_epoch: AtomicU64::new(0),
             deadline_generation: AtomicU64::new(0),
+            #[cfg(novarocks_dev_controls)]
+            prepared_work_commitment: OnceLock::new(),
             #[cfg(test)]
             dispatch_invocations: AtomicU64::new(0),
         }
@@ -656,6 +660,18 @@ impl EventScheduler {
         reschedule.queue.try_reserve_exact(count)?;
         reschedule.pending.try_reserve(count)?;
         reschedule.deadlines.try_reserve(count)
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn record_prepared_work_commitment(&self, committed: u64) {
+        self.prepared_work_commitment
+            .set(committed)
+            .expect("one scheduler Work publication during preparation");
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn prepared_work_commitment(&self) -> Option<u64> {
+        self.prepared_work_commitment.get().copied()
     }
 
     pub(crate) fn attach_executor(

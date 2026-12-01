@@ -946,8 +946,8 @@ fn optimize_to_physical(
         ),
     }?;
     control.check()?;
-    let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized)
-        .map_err(SqlCompileError::Compilation)?;
+    let physical =
+        crate::planner::optimizer_bridge::to_physical_plan_observed(&optimized, control)?;
     root_semantics
         .domains(&physical.output_columns)
         .map_err(SqlCompileError::Compilation)?;
@@ -1096,7 +1096,7 @@ pub(crate) fn collect_provider_needs(
 }
 
 fn collect_provider_needs_with_next(
-    plan: PhysicalPlanNode,
+    mut plan: PhysicalPlanNode,
     mut next_need_ordinal: u32,
     offer_predicates: bool,
     row_mutation_match: Option<crate::binding::SqlTableBindingId>,
@@ -1117,94 +1117,74 @@ fn collect_provider_needs_with_next(
         }
     }
 
+    #[recursive::recursive]
     fn walk(
-        plan: PhysicalPlanNode,
+        plan: &mut PhysicalPlanNode,
         next_need_ordinal: &mut u32,
         occurrence_allocator: &mut ProviderReadOccurrenceAllocator,
         needs: &mut Vec<ProviderReadNeed>,
         row_mutation_match: Option<crate::binding::SqlTableBindingId>,
         predicate_effects: Option<&crate::analysis::scalar_effects::ScalarEffectQuery<'_>>,
         work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
-    ) -> Result<PhysicalPlanNode, SqlCompileError> {
+    ) -> Result<(), SqlCompileError> {
         work.step()?;
-        let PhysicalPlanNode {
-            kind,
-            children,
-            output_columns,
-            stats,
-            probe_runtime_filters,
-        } = plan;
-        let children = children
-            .into_iter()
-            .map(|child| {
-                walk(
-                    child,
-                    next_need_ordinal,
-                    occurrence_allocator,
-                    needs,
-                    row_mutation_match,
-                    predicate_effects,
+        for child in &mut plan.children {
+            walk(
+                child,
+                next_need_ordinal,
+                occurrence_allocator,
+                needs,
+                row_mutation_match,
+                predicate_effects,
+                work,
+            )?;
+        }
+        if let crate::planner::physical::PhysicalPlanKind::Scan(scan) = &mut plan.kind {
+            let ScanSource::Sql(source) = &scan.table.source;
+            let id = CompileNeedId::new(*next_need_ordinal);
+            *next_need_ordinal = next_need_ordinal.checked_add(1).ok_or_else(|| {
+                SqlCompileError::Compilation(
+                    "provider completion need identity overflow".to_string(),
+                )
+            })?;
+            let occurrence = occurrence_allocator.mint()?;
+            let relation = provider_relation_need_from_sql_scan(
+                id,
+                novarocks_types::naming::TableIdentity::new(
+                    &source.table.catalog,
+                    &source.table.namespace,
+                    &source.table.table,
+                ),
+                &source.kind,
+            )
+            .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
+            let (columns, predicate_columns) = provider_columns(&plan.output_columns, scan, work)?;
+            let predicates = if let Some(effects) = predicate_effects {
+                lower_provider_predicates(
+                    scan,
+                    &predicate_columns,
+                    row_mutation_match == Some(source.binding),
+                    effects,
                     work,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let kind = match kind {
-            crate::planner::physical::PhysicalPlanKind::Scan(scan) => {
-                let ScanSource::Sql(source) = &scan.table.source;
-                let id = CompileNeedId::new(*next_need_ordinal);
-                *next_need_ordinal = next_need_ordinal.checked_add(1).ok_or_else(|| {
-                    SqlCompileError::Compilation(
-                        "provider completion need identity overflow".to_string(),
-                    )
-                })?;
-                let occurrence = occurrence_allocator.mint()?;
-                let relation = provider_relation_need_from_sql_scan(
-                    id,
-                    novarocks_types::naming::TableIdentity::new(
-                        &source.table.catalog,
-                        &source.table.namespace,
-                        &source.table.table,
-                    ),
-                    &source.kind,
-                )
-                .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
-                let (columns, predicate_columns) = provider_columns(&output_columns, &scan, work)?;
-                let predicates = if let Some(effects) = predicate_effects {
-                    lower_provider_predicates(
-                        &scan,
-                        &predicate_columns,
-                        row_mutation_match == Some(source.binding),
-                        effects,
-                        work,
-                    )?
-                } else {
-                    Box::default()
-                };
-                let need = ProviderReadNeed::try_new(
-                    id,
-                    occurrence,
-                    source.binding,
-                    relation,
-                    columns,
-                    predicates,
-                    None,
-                )
-                .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
-                needs.push(need);
-                crate::planner::physical::PhysicalPlanKind::Scan(
-                    scan.finalize_provider_read_occurrence(occurrence)
-                        .map_err(SqlCompileError::Compilation)?,
-                )
-            }
-            kind => kind,
-        };
-        Ok(PhysicalPlanNode {
-            kind,
-            children,
-            output_columns,
-            stats,
-            probe_runtime_filters,
-        })
+                )?
+            } else {
+                Box::default()
+            };
+            let need = ProviderReadNeed::try_new(
+                id,
+                occurrence,
+                source.binding,
+                relation,
+                columns,
+                predicates,
+                None,
+            )
+            .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
+            needs.push(need);
+            scan.bind_provider_read_occurrence(occurrence)
+                .map_err(SqlCompileError::Compilation)?;
+        }
+        Ok(())
     }
 
     let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
@@ -1213,8 +1193,8 @@ fn collect_provider_needs_with_next(
     )?;
     let mut needs = Vec::new();
     let mut occurrence_allocator = ProviderReadOccurrenceAllocator::default();
-    let plan = walk(
-        plan,
+    walk(
+        &mut plan,
         &mut next_need_ordinal,
         &mut occurrence_allocator,
         &mut needs,

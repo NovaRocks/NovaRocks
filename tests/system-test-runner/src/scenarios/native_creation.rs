@@ -62,6 +62,9 @@ use super::query_lifecycle::{
 #[path = "native_creation_constant_capacity.rs"]
 pub(super) mod constant_capacity;
 
+#[path = "native_creation_plan_structure.rs"]
+pub(super) mod plan_structure;
+
 #[path = "raw_creation_controls.rs"]
 mod raw_creation_controls;
 
@@ -90,6 +93,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(NormalCloseRetainedAdmission { byte_corpus: false }),
         Box::new(NormalCloseRetainedAdmission { byte_corpus: true }),
         Box::new(AcceptedPreparationControlRaces),
+        Box::new(plan_structure::PlanStructure::default()),
     ];
     scenarios.extend(constant_capacity::scenarios());
     scenarios

@@ -583,7 +583,7 @@ fn candidate_group_members_use_the_original_request_creator_and_storage_hold() {
         let (mut scope, hold) = Scope::new(ScopeKind::Temporary, events.clone(), refusal);
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
         let actual =
-            materialize_call_request_with_creator_in(&source, &pools, &mut scope, &mut work, 2);
+            materialize_call_request_with_creator_in(&source, &pools, &mut scope, &mut work);
         drop(scope);
         let events = events.lock().unwrap();
         assert_eq!(events.len(), 2);
@@ -740,19 +740,23 @@ fn escaping_static_and_wide_diagnostics_keep_only_the_original_retained_storage(
     }
 }
 #[test]
-fn source_header_refusal_precedes_every_creator_callback() {
+fn invalid_dense_definition_order_refuses_before_temporary_creation() {
     let unit = call_unit(false);
     let mut input = parts(&unit);
-    input.definitions =
-        vec![input.definitions[0].clone(); MAX_CONTROL_DEFINITIONS + 1].into_boxed_slice();
+    input.definitions[0].id = ExprId::new(u32::MAX);
     let events = Arc::new(Mutex::new(Vec::new()));
     let (mut temporary, _) = Scope::new(ScopeKind::Temporary, events.clone(), Some(0));
-    let (mut retained, _) = Scope::new(ScopeKind::Retained, events.clone(), Some(0));
+    let (mut retained, _) = Scope::new(ScopeKind::Retained, events.clone(), None);
     let error = read(input, &mut temporary, &mut retained, &Control::good()).unwrap_err();
+    assert!(matches!(&error, UnitConstructionFailure::Owner(_)));
+    assert!(error.to_string().contains("definition IDs must be dense"));
     assert!(
-        matches!(&error, UnitConstructionFailure::Owner(e) if matches!(e.cause(), UnitError::Flow(ExpressionControlFlowError::TooManyItems)))
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|event| event.scope == ScopeKind::Retained)
     );
-    assert!(events.lock().unwrap().is_empty());
 }
 #[test]
 fn single_original_scope_serves_scratch_and_diagnostic_without_a_second_identity() {
@@ -1324,5 +1328,154 @@ fn original_source_buffers_borrow_actual_growth_and_keep_each_creator_and_contro
             drop(scope);
             assert!(source.upgrade().is_none());
         }
+    }
+}
+
+#[test]
+fn wide_conjunction_requests_cover_actual_ordered_arrays_and_amortized_fan_in() {
+    for width in [1024, 2048] {
+        let mut builder = BoundExprSetBuilder::new(limits());
+        let value = ValueId::new(9);
+        let nullable_boolean = boolean(true);
+        let leaf = builder
+            .add(None, nullable_boolean.clone(), ExprKind::input(value))
+            .unwrap();
+        let definition = builder
+            .add(
+                None,
+                nullable_boolean.clone(),
+                ExprKind::Conjunction {
+                    args: vec![leaf; width].into_boxed_slice(),
+                },
+            )
+            .unwrap();
+        builder
+            .root(definition, EvaluationDemand::TruthOnly, RootScope::Port(0))
+            .unwrap();
+        let unit = no_calls(
+            builder,
+            vec![ExprPort {
+                values: Box::from([(value, nullable_boolean)]),
+            }],
+            &Control::good(),
+        )
+        .unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let (mut temporary, temporary_hold) =
+            Scope::new(ScopeKind::Temporary, events.clone(), None);
+        let (mut retained, retained_hold) = Scope::new(ScopeKind::Retained, events.clone(), None);
+        let good = Control::good();
+        let mut work = CompileCheckpoints::try_new(&good, CompilePhase::Decode).unwrap();
+        let mut observed = Vec::new();
+        let received = BoundExprSet::try_from_parts_with_creator_observed_in(
+            parts(&unit),
+            limits(),
+            &mut temporary,
+            &mut retained,
+            &mut |request| {
+                observed.push(request);
+                Ok(())
+            },
+            &mut work,
+        )
+        .unwrap();
+        work.finish().unwrap();
+        let trace = events.lock().unwrap().clone();
+        assert_eq!(trace.len(), observed.len());
+        for (event, recorded) in trace.iter().zip(observed) {
+            let (scope, request) = match recorded {
+                UnitConstructionRequest::Exact { storage, layout } => {
+                    (storage, Request::Exact(layout.size(), layout.align()))
+                }
+                UnitConstructionRequest::Opaque { storage, facts } => {
+                    (storage, Request::Opaque(facts.request_bytes_upper_bound))
+                }
+            };
+            assert_eq!(event.request, request);
+            assert_eq!(
+                event.scope == ScopeKind::Temporary,
+                scope == UnitConstructionStorage::Temporary
+            );
+        }
+        let root =
+            &received.control_flow().uses()[&received.root_use(RootOrdinal::new(0)).unwrap()];
+        for (ordinal, id) in root.arguments.iter().enumerate() {
+            assert_eq!(
+                *id,
+                ExpressionUseId::new(u32::try_from(ordinal + 1).unwrap())
+            );
+            assert_eq!(received.control_flow().uses()[id].definition, leaf);
+        }
+        assert_eq!(root.arguments.len(), width);
+        assert_eq!(received.control_flow().use_reference_count(), 1 + 2 * width);
+
+        // The forward list, visibility worklist and received argument list each
+        // reserve exactly the input width. The reverse list holds one identity
+        // and a role per reference and grows like ordinary Vec::push.
+        let element = Layout::new::<ExprId>();
+        let mut expected = vec![Layout::array::<ExprId>(width).unwrap().size(); 3];
+        let mut parents: Vec<(ExprId, u8)> = Vec::new();
+        for _ in 0..width {
+            let before = parents.capacity();
+            parents.push((leaf, 0));
+            if parents.capacity() != before {
+                expected.push(
+                    Layout::array::<(ExprId, u8)>(parents.capacity())
+                        .unwrap()
+                        .size(),
+                );
+            }
+        }
+        let wide_layout_floor = 64 * element.size();
+        expected.retain(|&bytes| bytes >= wide_layout_floor);
+        expected.sort_unstable();
+        let exact_bytes = trace
+            .iter()
+            .filter_map(|event| match (&event.scope, &event.request) {
+                (ScopeKind::Temporary, Request::Exact(bytes, _)) => Some(*bytes),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut actual: Vec<_> = exact_bytes
+            .iter()
+            .copied()
+            .filter(|&bytes| bytes >= wide_layout_floor)
+            .collect();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+        println!(
+            "width={width} temporary_exact_requests={} temporary_exact_bytes={}",
+            exact_bytes.len(),
+            exact_bytes.iter().sum::<usize>()
+        );
+        drop(temporary);
+        drop(retained);
+        assert!(temporary_hold.upgrade().is_none());
+        assert!(retained_hold.upgrade().is_none());
+        drop(received);
+
+        let stop = trace.iter().position(|event| {
+            matches!(event.request, Request::Exact(bytes, _) if bytes >= width * element.size())
+        }).unwrap();
+        let failed = Arc::new(Mutex::new(Vec::new()));
+        let (mut temporary, temporary_hold) =
+            Scope::new(ScopeKind::Temporary, failed.clone(), Some(stop));
+        let (mut retained, retained_hold) =
+            Scope::new(ScopeKind::Retained, failed.clone(), Some(stop));
+        let error = read(
+            parts(&unit),
+            &mut temporary,
+            &mut retained,
+            &Control::good(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, UnitConstructionFailure::Creator(HostRefusal(index)) if index == stop)
+        );
+        assert_eq!(*failed.lock().unwrap(), trace[..=stop]);
+        drop(temporary);
+        drop(retained);
+        assert!(temporary_hold.upgrade().is_none());
+        assert!(retained_hold.upgrade().is_none());
     }
 }

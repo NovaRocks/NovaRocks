@@ -1014,9 +1014,8 @@ fn window_and_table_actual_capture_recording_preserve_every_lowering_control_pre
 }
 
 #[test]
-fn aggregate_window_argument_limit_refuses_before_any_channel_emission() {
-    // Deliberately overlong selected/emission metadata exercises admission;
-    // it is not an installed call selection or a source capability certificate.
+fn aggregate_window_argument_count_preserves_wide_original_ordering_channels() {
+    const ORDERING_KEYS: usize = 4_097;
     let key = SortItem {
         expr: integer(11),
         asc: true,
@@ -1027,7 +1026,7 @@ fn aggregate_window_argument_limit_refuses_before_any_channel_emission() {
     resolved.selected.argument_types = novarocks_type_contract::TypedFactSlice::from_pure_boxed(
         vec![
             FunctionArgumentType::Value(ValueType::new(DataType::Int64, false));
-            novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS + 1
+            ORDERING_KEYS + 1
         ]
         .into_boxed_slice(),
     );
@@ -1042,33 +1041,36 @@ fn aggregate_window_argument_limit_refuses_before_any_channel_emission() {
     let window = &mut payload.window_exprs[0];
     window.binding = binding.clone();
     window.aggregate_binding = Some(binding);
-    window.function_order_by = vec![key; novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS];
+    window.function_order_by = vec![key; ORDERING_KEYS];
+    window.function_order_by[ORDERING_KEYS - 1] = SortItem {
+        expr: integer(99),
+        asc: false,
+        nulls_first: true,
+    };
     let control = Control::default();
-    let mut visitor = ContractLoweringVisitor::new(
-        version(),
-        dop(),
-        None,
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+    let captured = crate::binding::capture_logical_call_arguments(
+        &window.binding,
+        window.args.len(),
+        window
+            .args
+            .iter()
+            .chain(window.function_order_by.iter().map(|key| &key.expr)),
         policy(),
         &control,
     )
     .unwrap();
-    assert!(matches!(
-        visitor.lower_window_call(NodeId::new(99), window, &BTreeMap::new()),
-        Err(ContractLoweringError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-    assert!(visitor.call_sources.expression_entries.is_empty());
-    assert!(visitor.call_sources.window_entries.is_empty());
-    assert!(
-        visitor.fragments[&ROOT_FRAGMENT_ID]
-            .construction_unit(NodeId::new(99))
-            .is_none_or(|unit| unit.is_empty())
-    );
-    assert_eq!(
-        control.trace().last(),
-        Some(&(CompilePhase::FunctionSpecialization, 0))
-    );
+    let request = captured.request();
+    assert_eq!(request.logical_argument_count, 1);
+    assert_eq!(request.arguments.len(), ORDERING_KEYS + 1);
+    let novarocks_functions::FunctionArgument::Value {
+        value_type,
+        constant: Some(last),
+    } = &request.arguments[ORDERING_KEYS]
+    else {
+        panic!("last original ordering constant");
+    };
+    assert_eq!(value_type, &ValueType::new(DataType::Int64, false));
+    assert_eq!(last.try_i64().unwrap(), Some(99));
+    assert!(!window.function_order_by[ORDERING_KEYS - 1].asc);
+    assert!(window.function_order_by[ORDERING_KEYS - 1].nulls_first);
 }

@@ -21,8 +21,8 @@ use std::{alloc::Layout, sync::Arc};
 
 use novarocks_functions::{
     AggregateKernelPhase, AggregateOrderKey, AggregatePreparationOptions, ConstantValidation,
-    FunctionArgument, FunctionBindingRequest, FunctionBindingSelection, MAX_CALL_EFFECT_ARGUMENTS,
-    PureCallPreparation, ScopedRelationalEffects,
+    FunctionArgument, FunctionBindingRequest, FunctionBindingSelection, PureCallPreparation,
+    ScopedRelationalEffects,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionKind,
@@ -222,11 +222,6 @@ pub(crate) fn author_physical_aggregate_update_request_observed<'a>(
         .len()
         .checked_add(source.order_by.len())
         .ok_or(CompileControlError::ResourceExhausted)?;
-    if count > MAX_CALL_EFFECT_ARGUMENTS
-        || source.binding.function.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-    {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let logical = usize::try_from(source.binding.logical_argument_count)
         .map_err(|_| CompileControlError::ResourceExhausted)?;
     let exact_count =
@@ -358,12 +353,6 @@ pub(crate) fn author_physical_aggregate_update_request_from_journal_observed<'so
         .len()
         .checked_add(source.order_by.len())
         .ok_or(CompileControlError::ResourceExhausted)?;
-    if count > MAX_CALL_EFFECT_ARGUMENTS
-        || request.arguments.len() > MAX_CALL_EFFECT_ARGUMENTS
-        || source.binding.function.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-    {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let matching = request.logical_argument_count == source.arguments.len()
         && request.arguments.len() == count
         && source.binding.function.argument_types.len() == count;
@@ -762,11 +751,6 @@ pub(crate) fn selected_binding_correspondence_observed(
     use novarocks_functions::FunctionResultType;
     let resolved = captured.binding().resolved();
     let function = &binding.function;
-    if selected.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-        || function.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-    {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let identity = resolved.function_id == function.function_id
         && resolved.kind == FunctionKind::Aggregate
         && function.kind == FunctionKind::Aggregate
