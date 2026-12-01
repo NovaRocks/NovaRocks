@@ -79,11 +79,6 @@ pub(crate) fn query_rewrite_pipeline() -> RewritePipeline {
             rules::predicate_pushdown_rules(),
         ),
         RewriteStage::new(
-            "VariantPathPushdown",
-            RewritePhase::StructuralRewrite,
-            rules::variant_path_pushdown_rules(),
-        ),
-        RewriteStage::new(
             "RankingWindowPredicatePushdown",
             RewritePhase::StructuralRewrite,
             rules::ranking_window_predicate_pushdown::ranking_window_predicate_pushdown_rules(),
@@ -163,7 +158,6 @@ mod tests {
                 "PredicatePushdownPostJoin",
                 "PredicateMoveAround",
                 "PredicatePushdownAfterMoveAround",
-                "VariantPathPushdown",
                 "RankingWindowPredicatePushdown",
                 "AggregatePushdown",
                 "TagRequiredColumns",
@@ -226,7 +220,6 @@ mod tests {
                 "ScalarApplyToJoin",
                 "TagRequiredColumns",
                 "UnionDistinctToAggregate",
-                "VariantPathPushdown",
             ]
         );
     }
@@ -261,7 +254,6 @@ mod tests {
         assert!(is_known_rewrite_rule_name("AggregatePushdown"));
         assert!(is_known_rewrite_rule_name("PushDownPredicateProject"));
         assert!(is_known_rewrite_rule_name("TagRequiredColumns"));
-        assert!(is_known_rewrite_rule_name("VariantPathPushdown"));
         assert!(!is_known_rewrite_rule_name("PushFilterThroughProject"));
         assert!(is_known_rewrite_rule_name("DeriveJoinNotNullPredicate"));
         assert!(is_known_rewrite_rule_name("JoinPredicateMoveAround"));

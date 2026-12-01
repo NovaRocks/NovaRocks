@@ -44,7 +44,7 @@ use crate::planner::optimizer_bridge::scalar::intern_typed;
 
 /// Normalize the original groups once, before splitting and deriving physical
 /// properties. The public columns retain their original complete declarations.
-// Design: ADR-0286 (docs/adr/ADR-0286-json-relations-use-canonical-keys-and-original-representatives.md)
+// Design: ADR-0288 (docs/adr/ADR-0288-json-relations-use-canonical-keys-and-original-representatives.md)
 pub(crate) fn prepare_json_grouping(
     memo: &mut Memo,
     stats_input: &crate::optimizer::stats_input::OptimizerStatsInput,

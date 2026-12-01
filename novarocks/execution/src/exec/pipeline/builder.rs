@@ -90,6 +90,13 @@ pub struct PipelinePlan {
     pub needs_sink: bool,
 }
 
+/// A complete output pipeline with the actual width chosen by its author.
+pub(crate) struct IndependentSinkPipeline {
+    pub(crate) dop: std::num::NonZeroUsize,
+    pub(crate) source: Box<dyn OperatorFactory>,
+    pub(crate) sink: Box<dyn OperatorFactory>,
+}
+
 /// Pipeline graph with factories, dependencies, and stream edges for one fragment.
 pub struct PipelineGraph {
     pub pipelines: Vec<PipelinePlan>,
@@ -97,13 +104,14 @@ pub struct PipelineGraph {
 }
 
 impl PipelineGraph {
-    /// Add a complete independent summary pipeline to this Task's graph.
-    /// Its single driver joins the same batch and completion owner.
-    pub(crate) fn append_summary_pipeline(
+    /// Add independent outputs to the original Task completion group.
+    pub(crate) fn append_output_pipelines(
         &mut self,
-        source: Box<dyn OperatorFactory>,
-        sink: Box<dyn OperatorFactory>,
+        outputs: Vec<IndependentSinkPipeline>,
     ) -> ExecutionResult<()> {
+        if outputs.is_empty() {
+            return Ok(());
+        }
         let mut ids = std::collections::BTreeSet::new();
         if self
             .pipelines
@@ -116,18 +124,27 @@ impl PipelineGraph {
                 "compiled pipeline identities do not define one original root",
             ));
         }
-        let id = ids.last().and_then(|id| id.checked_add(1)).ok_or_else(|| {
-            program_failure(
-                crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
-                "compiled summary pipeline identity is exhausted",
-            )
-        })?;
-        self.pipelines.push(PipelinePlan {
-            id,
-            factories: vec![source, sink],
-            dop: 1,
-            needs_sink: false,
-        });
+        let mut id = *ids.last().expect("an original pipeline root was checked");
+        for output in outputs {
+            id = id.checked_add(1).ok_or_else(|| {
+                program_failure(
+                    crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+                    "compiled output pipeline identity is exhausted",
+                )
+            })?;
+            let dop = i32::try_from(output.dop.get()).map_err(|_| {
+                program_failure(
+                    crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+                    "compiled output pipeline width exceeds i32",
+                )
+            })?;
+            self.pipelines.push(PipelinePlan {
+                id,
+                factories: vec![output.source, output.sink],
+                dop,
+                needs_sink: false,
+            });
+        }
         Ok(())
     }
 }

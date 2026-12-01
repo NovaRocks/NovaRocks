@@ -436,7 +436,6 @@ mod plan_tests {
             columns: vec![],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: Some(crate::planner::payload::MvRewriteSelection::unverified(
                 "mv_orders_rollup".to_string(),
             )),

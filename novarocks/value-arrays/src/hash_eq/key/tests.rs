@@ -317,6 +317,7 @@ fn forced_candidate_collision_verifies_the_actual_typed_key() {
         work: &mut work,
         allocator: &Global,
         json: None,
+        compare_variant: &mut unsupported_variant_comparison,
     };
     assert_eq!(
         compare.lookup(probe, &map, &index).unwrap(),
@@ -652,4 +653,101 @@ fn map_match_scratch_and_wide_leaf_checks_preserve_original_failures() {
         Err(ValueFailure::Caller("cancel wide comparison"))
     ));
     assert_eq!(blocks, 2);
+}
+
+#[test]
+fn explicit_variant_leaf_keeps_nested_nulls_and_matchability_distinct() {
+    use crate::variant::{Primitive, ValueKind as VariantKind};
+    use arrow_array::LargeBinaryArray;
+
+    let storage = ValueTypeStorageLifetime::pure();
+    let item = ValueTypeRef::try_new(
+        ValueKind::Nominal(ValueLogicalType::Variant),
+        true,
+        storage.clone(),
+    )
+    .unwrap();
+    let declaration = ValueTypeRef::try_new(ValueKind::List(item), false, storage.clone()).unwrap();
+    let first = [4, 0, 0, 0, 1, 0, 0, 0];
+    let second = [4, 0, 0, 0, 1, 0, 0, 4];
+    let children: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
+        Some(first.as_slice()),
+        None,
+        Some(second.as_slice()),
+        Some(second.as_slice()),
+    ]));
+    let field = Arc::new(Field::new("item", DataType::LargeBinary, true));
+    let input: ArrayRef = Arc::new(ListArray::new(
+        field,
+        OffsetBuffer::from_lengths([1, 1, 1, 1]),
+        children,
+        None,
+    ));
+    let declaration = FunctionValueType::try_from_value(
+        declaration,
+        ValueLayout::try_new(input.data_type(), storage).unwrap(),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        PreparedKeyOperations::prepare_observed(&declaration, KeyRelation::Identical, &mut work),
+        Err(KeyPreparationFailure::Unsupported(
+            UnsupportedKeyType::Variant
+        )),
+    ));
+    let operation = PreparedKeyOperations::prepare_with_variant_leaves_observed(
+        &declaration,
+        KeyRelation::Equal,
+        true,
+        &mut work,
+    )
+    .unwrap();
+    let input = operation
+        .bind_observed(&input, KeyRows::All, &mut work)
+        .unwrap();
+    let mut equal = |a: VariantRef<'_>, b: VariantRef<'_>, _: &mut Work<'_, Infallible>| {
+        Ok(
+            matches!(a.value().kind(), VariantKind::Primitive(Primitive::Null))
+                && matches!(b.value().kind(), VariantKind::Primitive(Primitive::Null)),
+        )
+    };
+    assert_eq!(
+        operation
+            .compare_in_with_variant(&input, &input, (0, 1), &Global, &mut work, &mut equal)
+            .unwrap(),
+        KeyComparison::Unknown,
+    );
+    assert_eq!(
+        operation
+            .compare_in_with_variant(&input, &input, (2, 3), &Global, &mut work, &mut equal)
+            .unwrap(),
+        KeyComparison::False,
+    );
+    let mut hash = |value: VariantRef<'_>, _: &mut Work<'_, Infallible>| {
+        Ok(KeyHash {
+            hash: 17,
+            matchable: matches!(
+                value.value().kind(),
+                VariantKind::Primitive(Primitive::Null)
+            ),
+        })
+    };
+    assert!(
+        operation
+            .hash_with_variant(&input, 0, &mut work, &mut hash)
+            .unwrap()
+            .matchable
+    );
+    assert!(
+        operation
+            .hash_with_variant(&input, 1, &mut work, &mut hash)
+            .unwrap()
+            .matchable
+    );
+    assert!(
+        !operation
+            .hash_with_variant(&input, 2, &mut work, &mut hash)
+            .unwrap()
+            .matchable
+    );
 }

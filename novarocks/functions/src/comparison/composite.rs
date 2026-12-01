@@ -28,7 +28,9 @@ use novarocks_type_contract::{
 };
 use novarocks_value_arrays::{
     ValueFailure,
-    hash_eq::{BoundKeyArray, KeyPreparationFailure, KeyRows, PreparedKeyOperations},
+    hash_eq::{
+        BoundKeyArray, JsonKeyStorage, KeyPreparationFailure, KeyRows, PreparedKeyOperations,
+    },
 };
 
 use super::{ComparisonPrepareError, checked_address};
@@ -130,7 +132,11 @@ impl PreparedCompositeComparisonRecipe {
     }
 
     pub fn uses_typed_key_relation(ty: &FunctionValueType) -> bool {
-        ty.logical_type() == ValueLogicalType::Json || Self::is_composite(ty)
+        Self::is_composite(ty)
+            || matches!(
+                ty.logical_type(),
+                ValueLogicalType::Json | ValueLogicalType::Variant
+            )
     }
 
     pub(crate) fn uses_integer_array_equality(
@@ -193,9 +199,11 @@ impl PreparedCompositeComparisonRecipe {
                 facts.may_raise_row_error = false;
             }
             let mut prepare = |ty| {
-                PreparedKeyOperations::prepare_with_json_observed(ty, relation, &mut |units| {
-                    observe_compile(&mut work, units)
-                })
+                PreparedKeyOperations::prepare_with_json_and_variant_leaves_observed(
+                    ty,
+                    relation,
+                    &mut |units| observe_compile(&mut work, units),
+                )
                 .map_err(|failure| match failure {
                     KeyPreparationFailure::Caller(error) => error.into(),
                     KeyPreparationFailure::Unsupported(_) => ComparisonPrepareError::Unsupported,
@@ -283,7 +291,7 @@ impl PreparedCompositeComparisonRecipe {
     }
 
     /// The caller supplies one demanded pair and excludes inherited row errors.
-    /// A key scope supplies JSON keys and MAP scratch within the caller's batch.
+    /// The key scope owns JSON keys and provides the original allocator for MAP and Variant scratch.
     #[allow(clippy::too_many_arguments)]
     pub fn compare_rows(
         &self,
@@ -306,30 +314,27 @@ impl PreparedCompositeComparisonRecipe {
             work.flush()?;
             let mut observe = |units| observe_evaluation(&mut work, units);
             let comparison = if let Some(scope) = scope {
-                let result = if let Some(json) = &mut scope.json {
-                    self.left_keys.compare_with_json_in_observed(
+                let allocator = scope.allocator;
+                self.left_keys
+                    .compare_in_with_json_and_variant(
                         &left,
                         &right,
                         (l, r),
-                        scope.allocator,
-                        json,
+                        allocator,
+                        scope
+                            .json
+                            .as_mut()
+                            .map(|json| json as &mut dyn JsonKeyStorage<KernelFailure>),
                         &mut observe,
+                        &mut |left, right, work| {
+                            crate::variant_value::relation::equal_in(left, right, allocator, work)
+                        },
                     )
-                } else {
-                    self.left_keys.compare_in_observed(
-                        &left,
-                        &right,
-                        (l, r),
-                        scope.allocator,
-                        &mut observe,
-                    )
-                };
-                result.map_err(|cause| {
-                    scope
-                        .allocator
-                        .take_recorded_failure()
-                        .unwrap_or_else(|| value_failure(cause))
-                })?
+                    .map_err(|cause| {
+                        allocator
+                            .take_recorded_failure()
+                            .unwrap_or_else(|| value_failure(cause))
+                    })?
             } else {
                 if self.left_keys.has_json_leaves() {
                     return Err(invalid(
@@ -400,6 +405,10 @@ fn comparison_facts<E>(
                 requires_allocator: true,
             }
         }
+        ValueKind::Nominal(ValueLogicalType::Variant) => ComparisonFacts {
+            requires_allocator: true,
+            ..root
+        },
         _ => root,
     })
 }

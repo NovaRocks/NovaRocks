@@ -223,8 +223,17 @@ fn kernel(types: &[FunctionValueType], phase: AggregateKernelPhase) -> CountDist
     let PreparedPureKernel::Aggregate(handle) = prepared.prepared() else {
         panic!("aggregate handle")
     };
+    let contract = handle.contract().clone();
+    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        &Compile,
+        CompilePhase::FunctionSpecialization,
+    )
+    .unwrap();
+    let variant_keys = validate_contract(&contract, &mut work).unwrap();
+    work.finish().unwrap();
     CountDistinctKernel {
-        contract: handle.contract().clone(),
+        contract,
+        variant_keys,
     }
 }
 fn ty(data_type: DataType) -> FunctionValueType {
@@ -354,7 +363,7 @@ fn failed(kernel: &CountDistinctKernel, state: &CountState, host: &Host, initial
     metadata_only(host, initial);
     assert_eq!(
         kernel.retained_bytes(state),
-        state.values.allocator.metadata_bytes()
+        state.values.allocator().metadata_bytes()
     );
     assert!(matches!(
         kernel.build_final(std::iter::once(state), &Control::default()),
@@ -399,7 +408,7 @@ fn count_actual_metadata_constructor_refusal_and_every_control_point_preserve_se
         .unwrap();
     let initial = probe.snapshot();
     assert_eq!(initial.live.len(), 1);
-    assert_eq!(initial.bytes, state.values.allocator.metadata_bytes());
+    assert_eq!(initial.bytes, state.values.allocator().metadata_bytes());
     let checkpoints = control.trace.lock().unwrap().len();
     assert!(checkpoints > 0);
     drop(state);
@@ -494,9 +503,10 @@ fn count_actual_hash_reserve_precedes_key_reserve_and_duplicate_insert_never_cha
     assert_eq!(operation.len(), 2);
     assert!(operation[0].size() > 3);
     assert_eq!(operation[1].size(), 3);
-    state
-        .values
-        .insert_with_work(b"abc", &mut ScalarWork::new(None))
+    let CountValues::Binary(set) = &mut state.values else {
+        panic!("expected the ordinary byte-set profile");
+    };
+    set.insert_with_work(b"abc", &mut ScalarWork::new(None))
         .unwrap();
     assert_eq!(
         host.snapshot(),
@@ -799,4 +809,195 @@ fn count_every_actual_update_merge_serialize_and_final_checkpoint_preserves_seve
             }
         }
     }
+}
+
+fn variant_type() -> FunctionValueType {
+    FunctionValueType::try_with_logical_type(DataType::LargeBinary, true, ValueLogicalType::Variant)
+        .unwrap()
+}
+
+fn variant_row(encoded_value: Option<&[u8]>) -> ArrayRef {
+    let value = encoded_value.map(|value| {
+        let size = u32::try_from(value.len() + 3).unwrap();
+        let mut bytes = size.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&[1, 0, 0]);
+        bytes.extend_from_slice(value);
+        bytes
+    });
+    Arc::new(arrow_array::LargeBinaryArray::from_iter([value.as_deref()]))
+}
+
+fn variant_nans() -> Vec<u8> {
+    let mut value = vec![7 << 2];
+    value.extend_from_slice(&f64::NAN.to_le_bytes());
+    value
+}
+
+#[test]
+fn count_variant_distinct_partial_merge_counts_sql_and_embedded_nulls_separately() {
+    let partial = kernel(&[variant_type()], AggregateKernelPhase::Partial);
+    let final_kernel = kernel(&[variant_type()], AggregateKernelPhase::Final);
+    assert_eq!(
+        partial.contract.state_format().as_str(),
+        VARIANT_STATE_FORMAT
+    );
+    assert_eq!(
+        partial.contract.state_format(),
+        final_kernel.contract.state_format()
+    );
+
+    let host = Arc::new(Host::default());
+    let mut left = new_state(&partial, host.clone());
+    let mut right = new_state(&partial, host.clone());
+    let control = Control::default();
+    let nan = variant_nans();
+    let int = [3 << 2, 1];
+    let decimal = [8 << 2, 1, 10, 0, 0, 0];
+    for (state, inputs) in [
+        (
+            &mut left,
+            [Some(int.as_slice()), Some(nan.as_slice()), None],
+        ),
+        (
+            &mut right,
+            [
+                Some(decimal.as_slice()),
+                Some(nan.as_slice()),
+                Some(&[0][..]),
+            ],
+        ),
+    ] {
+        for input in inputs {
+            update(&partial, state, &[variant_row(input)], &control).unwrap();
+        }
+    }
+    let mut result = new_state(&final_kernel, host.clone());
+    for state in [&left, &right] {
+        let intermediate = partial
+            .build_intermediate(std::iter::once(state), &control)
+            .unwrap();
+        merge(&final_kernel, &mut result, &intermediate, &control).unwrap();
+    }
+    let array = final_kernel
+        .build_final(std::iter::once(&result), &control)
+        .unwrap();
+    assert_eq!(
+        array
+            .as_any()
+            .downcast_ref::<arrow_array::Int64Array>()
+            .unwrap()
+            .value(0),
+        4
+    );
+    drop((left, right, result));
+    released(&host);
+}
+
+#[test]
+fn count_variant_distinct_host_refusal_and_foreign_merge_keep_original_failure() {
+    let single = kernel(&[variant_type()], AggregateKernelPhase::Single);
+    let host = Arc::new(Host::default());
+    let mut state = new_state(&single, host.clone());
+    let snapshot = host.snapshot();
+    let refused = KernelFailure::Operational(KernelDiagnostic::new("Variant key host refused"));
+    host.arm(snapshot.attempts, 0, refused.clone());
+    let control = Control::default();
+    let one = variant_row(Some(&[3 << 2, 1]));
+    assert_eq!(update(&single, &mut state, &[one], &control), Err(refused));
+    failed(&single, &state, &host, &snapshot);
+    drop(state);
+    released(&host);
+
+    let final_kernel = kernel(&[variant_type()], AggregateKernelPhase::Final);
+    let host = Arc::new(Host::default());
+    let mut state = new_state(&final_kernel, host.clone());
+    let snapshot = host.snapshot();
+    let old = wire(&[b"one"], b"");
+    let cause = merge(&final_kernel, &mut state, &old, &control).unwrap_err();
+    use novarocks_failure_contract::FailureProjection;
+    assert_eq!(
+        cause.failure_fact(),
+        DataFailureReason::InvalidEncoding.failure_fact()
+    );
+    failed(&final_kernel, &state, &host, &snapshot);
+    drop(state);
+    released(&host);
+}
+
+#[test]
+fn count_variant_distinct_keeps_nested_sql_null_and_variant_null_separate() {
+    use arrow_array::ListArray;
+    use arrow_buffer::OffsetBuffer;
+
+    let list_type = super::super::signature::declared_list(&variant_type(), true).unwrap();
+    let DataType::List(item) = list_type.data_type() else {
+        panic!("expected Variant list");
+    };
+    let kernel = kernel(&[list_type.clone()], AggregateKernelPhase::Single);
+    assert_eq!(
+        kernel.contract.state_format().as_str(),
+        VARIANT_STATE_FORMAT
+    );
+    let host = Arc::new(Host::default());
+    let mut state = new_state(&kernel, host.clone());
+    let control = Control::default();
+    let nan = variant_nans();
+    for value in [None, None, Some(&[0][..]), Some(&nan), Some(&nan)] {
+        let array: ArrayRef = Arc::new(ListArray::new(
+            item.clone(),
+            OffsetBuffer::new(vec![0_i32, 1].into()),
+            variant_row(value),
+            None,
+        ));
+        update(&kernel, &mut state, &[array], &control).unwrap();
+    }
+    let actual = kernel
+        .build_final(std::iter::once(&state), &control)
+        .unwrap();
+    assert_eq!(
+        actual
+            .as_any()
+            .downcast_ref::<arrow_array::Int64Array>()
+            .unwrap()
+            .value(0),
+        4
+    );
+    drop(state);
+    released(&host);
+}
+
+#[test]
+fn count_variant_distinct_signature_refuses_cross_profile_binding() {
+    let catalog = super::super::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let source = FunctionArgument::Value {
+        value_type: variant_type(),
+        constant: None,
+    };
+    let legacy_source = FunctionArgument::Value {
+        value_type: ty(DataType::Binary),
+        constant: None,
+    };
+    let function_id = FunctionId::try_new("builtin.aggregate/multi_distinct_count/v1").unwrap();
+    let try_bind = |argument, identity| {
+        catalog.resolve_bound_trusted_at_overload(
+            &function_id,
+            FunctionKind::Aggregate,
+            &FunctionOverloadId::try_new(identity).unwrap(),
+            FunctionBindingRequest {
+                arguments: std::slice::from_ref(argument),
+                logical_argument_count: 1,
+                expected_result_type: None,
+            },
+            &Compile,
+        )
+    };
+    let variant = try_bind(&source, VARIANT_OVERLOAD).unwrap();
+    let ordinary = try_bind(&legacy_source, LEGACY_OVERLOAD).unwrap();
+    let variant = variant.selected.aggregate.unwrap();
+    let ordinary = ordinary.selected.aggregate.unwrap();
+    assert_eq!(variant.intermediate_type, ordinary.intermediate_type);
+    assert_eq!(variant.state_format.as_str(), VARIANT_STATE_FORMAT);
+    assert_eq!(ordinary.state_format.as_str(), LEGACY_STATE_FORMAT);
+    assert!(try_bind(&source, LEGACY_OVERLOAD).is_err());
+    assert!(try_bind(&legacy_source, VARIANT_OVERLOAD).is_err());
 }

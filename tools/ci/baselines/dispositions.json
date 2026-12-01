@@ -142,16 +142,6 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:cte/cte_multi_alias",
-      "failure": {
-        "class": "error_code",
-        "code": "UnsupportedCompiledShape"
-      },
-      "reason": "Native baseline f4bd895533 reaches UnsupportedCompiledShape at step 2. Independent declared-schema SQL replays identify StructuralWaitCycle (domain 11, reason 14) for the shared-input shapes in steps 2 through 4. Restore their progress and verify the complete original native case and cleanup.",
-      "owner": "UEA-5E B4c",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:cte/cte_recursive",
       "failure": {
         "class": "error_code",
@@ -182,26 +172,6 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:iceberg-compatibility/java_variant_shredded_read",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.scalar/variant_typeof/(any)->utf8;strict;legacy` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B7d, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 2 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-shared-02/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion.",
-      "owner": "UEA-5E B7d",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-compatibility/java_variant_unshredded_read",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.scalar/variant_typeof/(any)->utf8;strict;legacy` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B7d, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 2 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-shared-02/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion.",
-      "owner": "UEA-5E B7d",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:iceberg-ddl/catalog_complex_type",
       "failure": {
         "class": "error_code",
@@ -222,22 +192,12 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:iceberg-dml/variant_get",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.scalar/try_variant_get/dynamic-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B7d, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 3; 10 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-dml-oracle-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion.",
-      "owner": "UEA-5E B7d",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:iceberg-dml/variant_insert",
       "failure": {
         "class": "error_code",
         "code": "sql.analyze.unavailable_implementation"
       },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.scalar/variant_typeof/(any)->utf8;strict;legacy` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B7d, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 4; 3 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-dml-oracle-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion.",
+      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.scalar/variant_typeof/(any)->utf8;strict;legacy` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B7d, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 4; 3 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-dml-oracle-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. F5 replaced the Variant oracle. The current native case first refuses the independent JSON overload `builtin.scalar/get_json_string/(any,utf8)->utf8;strict;legacy` at step 5. That refusal belongs to 7B3F-F11, and matching the broad error code does not satisfy the original case.",
       "owner": "UEA-5E B7d",
       "expires": "2026-12-15"
     },
@@ -692,42 +652,12 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:optimizer/oq1c_cte_receive_column_remap",
-      "failure": {
-        "class": "error_code",
-        "code": "UnsupportedCompiledShape"
-      },
-      "reason": "Native baseline f4bd895533 reaches UnsupportedCompiledShape at the first shared-input join (step 5). Independent declared-schema SQL replay with absent statistics identifies StructuralWaitCycle (domain 11, reason 14). Restore progress for the shared input and verify the full original result, EXPLAIN oracles and cleanup.",
-      "owner": "UEA-5E B4c",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:optimizer/variant_path_pushdown",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "Missing installed pure implementation for builtin.scalar/variant_get/dynamic-v1; owner B7; remove after capability repair and native verification",
-      "owner": "B7",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:runtime-filter/runtime_filter_multi_columns",
       "failure": {
         "class": "error_code",
         "code": "UnsupportedCompiledShape"
       },
       "reason": "The historical B3 full-case run reaches step 32 and reports StructuralWaitCycle (domain 11, reason 14) before BE execution. Its record retains 80 required, 30 executed passing and 50 unexecuted suffix oracles. Evidence: B3 plan v5 P08/P10 and p13-rf-multicolumns-original-source-diagnostic-evidence-01/sql.results.jsonl. Native baseline f4bd895533 and the B4b candidate fail earlier at step 1, statement 5, when the setup assigns bigint sequence output to varchar. This entry does not cover that analysis error. B4c owns the historical shared-input suffix. Remove only after the complete native case and cleanup pass.",
-      "owner": "UEA-5E B4c",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:runtime-filter/runtime_filter_partition_crash",
-      "failure": {
-        "class": "error_code",
-        "code": "UnsupportedCompiledShape"
-      },
-      "reason": "Native baseline f4bd895533 reaches UnsupportedCompiledShape at step 1. Independent replay of the all-inline query over the same SQL compiler identifies StructuralWaitCycle (domain 11, reason 14) for its shared input. Restore progress and verify the complete original native query and cleanup.",
       "owner": "UEA-5E B4c",
       "expires": "2026-12-15"
     },

@@ -371,9 +371,9 @@ fn record_flat_bits_sparse_ids_and_original_unlabelled_logical_field_roundtrip()
     assert!(actual.is_null(2));
     assert_eq!(actual.value(3).to_bits(), bits[3]);
     let array: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
-        Some(b"\x01\x42\x01".as_slice()),
+        Some(b"\x02\x42\x01".as_slice()),
         None,
-        Some(b"\x01\x20".as_slice()),
+        Some(b"\x02\x20".as_slice()),
     ]));
     let field = Arc::new(
         Field::new("json", DataType::LargeBinary, true).with_metadata(HashMap::from([(
@@ -612,7 +612,7 @@ fn record_field_value_pairs_keep_the_type_table_authoritative() {
             .is_err()
         );
     }
-    let array: ArrayRef = Arc::new(LargeBinaryArray::from(vec![b"\x01\x20".as_slice()]));
+    let array: ArrayRef = Arc::new(LargeBinaryArray::from(vec![b"\x02\x20".as_slice()]));
     let field = Arc::new(
         Field::new("json", DataType::LargeBinary, true)
             .with_metadata(HashMap::from([(NR_LOGICAL_TYPE_KEY.into(), "json".into())])),

@@ -90,7 +90,9 @@ pub(super) fn gather(
         };
         let output = if is_fixed(spec.types()[column].data_type()) {
             Column::Fixed(gather_fixed(source, read.len(), binding, &construction)?)
-        } else if let Some(layout) = ByteLayout::from_data_type(spec.types()[column].data_type()) {
+        } else if !spec.uses_variant(column)
+            && let Some(layout) = ByteLayout::from_data_type(spec.types()[column].data_type())
+        {
             let layout = if layout.is_utf8() {
                 ByteLayout::Utf8View
             } else {

@@ -663,7 +663,6 @@ mod tests {
             columns: vec![],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         });
         let expr = MExpr {
@@ -808,7 +807,6 @@ mod tests {
                 columns: vec![],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             children: vec![],
@@ -830,7 +828,6 @@ mod tests {
                 columns: vec![],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             children: vec![],
@@ -901,6 +898,7 @@ mod tests {
             .expect("logical props should have been installed");
         let mut column = crate::optimizer::statistics::ColumnStatistic::unknown();
         column.average_row_size = row_width;
+        column.reported_width_source = None;
         column.confidence = confidence;
         props.column_statistics.insert(ColumnId(10_000), column);
     }
@@ -1022,7 +1020,6 @@ mod tests {
                 columns: vec![],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             children: vec![],
@@ -1314,7 +1311,6 @@ mod tests {
             columns: vec![],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         });
         let expr = MExpr {
@@ -1840,7 +1836,6 @@ mod tests {
                 columns: vec![],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             children: vec![],
@@ -1938,7 +1933,6 @@ mod cascaded_derivation_tests {
             columns: vec![],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         })
     }

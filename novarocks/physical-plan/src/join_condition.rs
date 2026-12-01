@@ -124,7 +124,7 @@ pub enum JsonJoinKeySource {
 
 pub fn json_join_key_source(fragment: &Fragment, value: ValueId) -> Option<JsonJoinKeySource> {
     let value = fragment.values().get(&value)?;
-    if !JoinKeyMatch::JsonCanonical.supports_value_type(&value.ty, false) {
+    if !JoinKeyMatch::JsonCanonical.supports_typed(&value.ty, false) {
         return None;
     }
     match value.origin {

@@ -60,6 +60,8 @@ pub enum HashSource {
     ShuffleJoin,
     MapGrouping,
     MapSet,
+    VariantJoin,
+    VariantGrouping,
 }
 
 impl HashSource {
@@ -70,6 +72,8 @@ impl HashSource {
         match self {
             Self::ShuffleAgg | Self::ShuffleJoin => PartitionHashAlgorithm::NativeExchangeV1,
             Self::MapGrouping | Self::MapSet => PartitionHashAlgorithm::NativeExchangeV2,
+            Self::VariantJoin => PartitionHashAlgorithm::NativeVariantV1,
+            Self::VariantGrouping => PartitionHashAlgorithm::NativeVariantGroupingV1,
         }
     }
 }

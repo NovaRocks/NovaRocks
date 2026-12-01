@@ -1,5 +1,5 @@
 ---
-id: ADR-0286
+id: ADR-0288
 title: "JSON relations use canonical keys and original representatives"
 domain: [join-execution, sql-compiler]
 status: active

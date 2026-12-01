@@ -291,6 +291,7 @@ struct Pending {
     hash: u64,
     table: u64,
     next: Option<usize>,
+    independent: bool,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Match {
@@ -1311,10 +1312,26 @@ impl KeyIndex {
             for (row, value) in pending.iter().enumerate() {
                 checkpoint_at(row, &checkpoint)?;
                 let handle = self.classes.len();
-                let next = self
-                    .directory
-                    .find(value.table, |old| old.full == value.hash)
-                    .map(|old| old.head);
+                let mut next = None;
+                if !value.independent {
+                    if let Some(entry) = self
+                        .directory
+                        .find_mut(value.table, |old| old.full == value.hash)
+                    {
+                        next = Some(entry.head);
+                        entry.head = handle;
+                    } else {
+                        self.directory.insert_unique(
+                            value.table,
+                            Directory {
+                                full: value.hash,
+                                table: value.table,
+                                head: handle,
+                            },
+                            |entry| entry.table,
+                        );
+                    }
+                }
                 self.classes.push(Class {
                     key: StoredKey {
                         batch: batch_id,
@@ -1322,22 +1339,6 @@ impl KeyIndex {
                     },
                     next,
                 });
-                if let Some(entry) = self
-                    .directory
-                    .find_mut(value.table, |old| old.full == value.hash)
-                {
-                    entry.head = handle;
-                } else {
-                    self.directory.insert_unique(
-                        value.table,
-                        Directory {
-                            full: value.hash,
-                            table: value.table,
-                            head: handle,
-                        },
-                        |entry| entry.table,
-                    );
-                }
                 if let Some(new_keys) = &mut new_keys {
                     new_keys.push(NewKey {
                         occurrence: value.occurrence,
@@ -1380,7 +1381,7 @@ impl Chunk {
             let hash = hashes.hash(occurrence)?;
             full.push(hash);
             table_hashes.push(layout.table_hash(hash));
-            valid.push(u8::from(hashes.participates(occurrence)?));
+            valid.push(hashes.matchability(occurrence)?);
         }
         Ok(Self {
             occurrences,
@@ -1398,7 +1399,7 @@ impl Chunk {
         let mut output = vector(owner, self.rows.len())?;
         for (i, &valid) in self.valid.iter().enumerate() {
             checkpoint_at(i, checkpoint)?;
-            output.push(if valid != 0 {
+            output.push(if valid != super::local_hash::EXCLUDED {
                 Match::Miss
             } else {
                 Match::Unmatchable
@@ -1429,6 +1430,7 @@ fn probe_chains(
     for (probe, value) in output.iter().enumerate() {
         checkpoint_at(probe, checkpoint)?;
         if *value == Match::Miss
+            && chunk.valid[probe] == super::local_hash::MATCHABLE
             && let Some(entry) = directory.find(chunk.table_hashes[probe], |entry| {
                 entry.full == chunk.hashes[probe]
             })
@@ -1492,14 +1494,19 @@ fn deduplicate_chunk(
     checkpoint: &dyn Fn() -> ExecutionResult<()>,
 ) -> ExecutionResult<()> {
     let mut remaining = vector(owner, output.len())?;
-    for (i, value) in output.iter().enumerate() {
+    let mut representatives = vector(owner, output.len())?;
+    for (i, value) in output.iter_mut().enumerate() {
         checkpoint_at(i, checkpoint)?;
         if *value == Match::Miss {
-            remaining.push(i);
+            if chunk.valid[i] == super::local_hash::INDEPENDENT {
+                *value = Match::Temporary(representatives.len());
+                representatives.push(i);
+            } else {
+                remaining.push(i);
+            }
         }
     }
     super::prepared::sort_by_key(&mut remaining, owner, checkpoint, |i| (chunk.hashes[i], i))?;
-    let mut representatives = vector(owner, remaining.len())?;
     let mut next = vector(owner, remaining.len())?;
     let mut probes = vector(owner, remaining.len())?;
     let mut rep_ids = vector(owner, remaining.len())?;
@@ -1570,31 +1577,38 @@ fn deduplicate_chunk(
             return Err(invariant(ValueViolation::Layout));
         }
         reserve_state(pending, 1, checkpoint)?;
-        if directory.find(table, |entry| entry.full == hash).is_none() {
-            reserve_directory(directory, 1, checkpoint)?;
+        let independent = chunk.valid[probe] == super::local_hash::INDEPENDENT;
+        let mut previous = None;
+        if !independent {
+            if directory.find(table, |entry| entry.full == hash).is_none() {
+                reserve_directory(directory, 1, checkpoint)?;
+            }
+            previous = directory
+                .find(table, |entry| entry.full == hash)
+                .map(|entry| entry.head);
         }
-        let previous = directory
-            .find(table, |entry| entry.full == hash)
-            .map(|entry| entry.head);
         pending.push(Pending {
             row: chunk.rows[probe],
             occurrence: chunk.occurrences[probe],
             hash,
             table,
             next: previous,
+            independent,
         });
-        if let Some(entry) = directory.find_mut(table, |entry| entry.full == hash) {
-            entry.head = handle;
-        } else {
-            directory.insert_unique(
-                table,
-                Directory {
-                    full: hash,
+        if !independent {
+            if let Some(entry) = directory.find_mut(table, |entry| entry.full == hash) {
+                entry.head = handle;
+            } else {
+                directory.insert_unique(
                     table,
-                    head: handle,
-                },
-                |entry| entry.table,
-            );
+                    Directory {
+                        full: hash,
+                        table,
+                        head: handle,
+                    },
+                    |entry| entry.table,
+                );
+            }
         }
         assigned[temp] = base
             .checked_add(handle)

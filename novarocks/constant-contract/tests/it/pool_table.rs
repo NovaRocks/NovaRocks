@@ -380,7 +380,7 @@ fn source_type_requires_exact_nullable_nested_metadata_and_nominal_identity() {
             ConstantPoolId::new(2),
             pool(
                 Arc::new(arrow_array::LargeBinaryArray::from(vec![
-                    b"\x01\x20".as_slice(),
+                    b"\x02\x20".as_slice(),
                 ])),
                 json.clone(),
                 Arc::new(json.try_to_field("literal").unwrap()),

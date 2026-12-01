@@ -32,7 +32,7 @@ pub(super) fn validate_node_unit_in(
         node.id.get()
     );
     let mut referenced = BTreeSet::new();
-    let visited = crate::node_roots::visit_node_roots(fragment, node, work, |required, work| {
+    crate::node_roots::visit_node_roots(node, work, |required, work| {
         work.step()?;
         if !referenced.insert(required.root) {
             errors.push(ValidationError::new(
@@ -71,20 +71,7 @@ pub(super) fn validate_node_unit_in(
             ));
         }
         Ok(())
-    });
-    match visited {
-        Err(crate::node_roots::NodeRootError::Control(error)) => return Err(error),
-        Err(crate::node_roots::NodeRootError::InvalidScanDerived(value)) => {
-            errors.push(ValidationError::new(
-                &path,
-                format!(
-                    "scan derived value {} has no root owned by this scan",
-                    value.get()
-                ),
-            ))
-        }
-        Ok(()) => {}
-    }
+    })?;
     // A provider guarantee is a metadata reference, not an additional runtime
     // field occurrence. Exact guarantees need not be residuals; a guarantee
     // may also name the same root an existing residual evaluates. Cover and

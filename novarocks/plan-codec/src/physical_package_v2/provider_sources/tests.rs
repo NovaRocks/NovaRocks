@@ -215,7 +215,6 @@ pub(in crate::physical_package_v2) fn checked_read(metadata: bool) -> p::Fragmen
                         relation: Box::new(relation),
                         provider_outputs: Box::from([(column, value)]),
                         residuals: Box::default(),
-                        derived_values: Box::default(),
                     },
                 },
             )]),

@@ -574,7 +574,7 @@ mod typed_input_construction_tests {
         );
         let sibling: ArrayRef = Arc::new(Int32Array::from(vec![7, 8]));
         let document: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
-            Some(&[1, 0x80, 1, 0][..]),
+            Some(&[2, 0x80, 1, 0][..]),
             None,
         ]));
         let fields = vec![

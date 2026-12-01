@@ -123,8 +123,8 @@ fn native_json_cast_publishes_the_exact_view_with_original_text_and_try_errors()
     let input: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
         Some(encoded_values.value(0)),
         Some(encoded_values.value(1)),
-        Some(&[1, 0x20][..]),       // JSON null
-        Some(&[1, 0x60, 1, 0][..]), // JSON array
+        Some(&[json_value::VERSION, 0x20][..]), // JSON null
+        Some(&[json_value::VERSION, 0x60, 1, 0][..]), // JSON array
         None,
     ]));
     drop(encoded);
@@ -159,10 +159,10 @@ fn native_json_cast_publishes_the_exact_view_with_original_text_and_try_errors()
 fn json_null_and_own_row_errors_have_separate_cast_outcomes() {
     let host: Arc<dyn AggregateStateAllocator> = Arc::new(Host::default());
     let rows: Vec<Option<&[u8]>> = vec![
-        Some(&[1, 0x20]),       // JSON null
-        Some(&[1, 0x42, 1]),    // BOOLEAN true
-        Some(&[1, 0x60, 1, 0]), // empty ARRAY
-        None,                   // SQL null
+        Some(&[json_value::VERSION, 0x20]),       // JSON null
+        Some(&[json_value::VERSION, 0x42, 1]),    // BOOLEAN true
+        Some(&[json_value::VERSION, 0x60, 1, 0]), // empty ARRAY
+        None,                                     // SQL null
     ];
     let source: ArrayRef = Arc::new(LargeBinaryArray::from(rows));
     let target = FunctionValueType::new(DataType::Int32, true);

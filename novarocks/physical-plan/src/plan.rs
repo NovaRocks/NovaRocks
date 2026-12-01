@@ -939,7 +939,6 @@ pub enum NodeKind {
         /// contain an `Exact` provider guarantee when deliberate rechecking is
         /// required, and may contain predicates that were never pushed down.
         residuals: Box<[RootOrdinal]>,
-        derived_values: Box<[ValueId]>,
     },
     /// Retains rows for which every predicate holds.
     ///
@@ -1085,8 +1084,7 @@ impl NodeKind {
             _ => None,
         }
     }
-    /// Ordered root references stored directly in this node kind. Scan-derived
-    /// roots are separately carried by their exact ValueOrigin declarations.
+    /// Ordered root references stored directly in this node kind.
     /// Metadata guarantee references do not request another runtime evaluation.
     pub fn root_references(&self, output: &mut Vec<RootOrdinal>) {
         match self {
@@ -1367,11 +1365,103 @@ impl Fragment {
     }
 }
 
+/// Producer-side delivery of one exact relational CTE output.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CteDeliveryMode {
+    Coupled,
+    Retained,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EdgeKind {
     Stream,
-    CteMulticast,
+    CteMulticast(CteDeliveryMode),
     ChangeStreamRouter,
+}
+
+impl EdgeKind {
+    pub const fn cte_delivery_mode(self) -> Option<CteDeliveryMode> {
+        match self {
+            Self::CteMulticast(mode) => Some(mode),
+            Self::Stream | Self::ChangeStreamRouter => None,
+        }
+    }
+}
+
+/// The original root occurrence positions of one CTE producer. A repeated
+/// projection uses the next original occurrence, then aliases the first one.
+/// Partition references always use that first occurrence.
+pub struct CteRootOccurrences {
+    root_width: usize,
+    positions: BTreeMap<ValueId, Vec<usize>>,
+}
+
+impl CteRootOccurrences {
+    pub fn build_observed(
+        root_values: &[ValueId],
+        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    ) -> Result<Self, novarocks_type_contract::CompileControlError> {
+        let mut positions = BTreeMap::<ValueId, Vec<usize>>::new();
+        for (ordinal, &value) in root_values.iter().enumerate() {
+            work.step()?;
+            positions.entry(value).or_default().push(ordinal);
+        }
+        Ok(Self {
+            positions,
+            root_width: root_values.len(),
+        })
+    }
+
+    /// Resolve the backing for one output occurrence. The local compiler's
+    /// index can already include synthesized aliases beyond the original root.
+    pub fn input_ordinal(
+        positions: &[usize],
+        occurrence: usize,
+        root_width: usize,
+    ) -> Option<usize> {
+        positions
+            .get(occurrence)
+            .filter(|&&ordinal| ordinal < root_width)
+            .or_else(|| positions.first())
+            .copied()
+    }
+
+    /// Return the exact original input union of one projected edge. An empty
+    /// set is a row-cardinality-only output. A missing input is an invalid edge.
+    pub fn dependency_ordinals_observed(
+        &self,
+        projection: &[ValueId],
+        partitioning: &EdgePartitioning,
+        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    ) -> Result<Option<BTreeSet<usize>>, novarocks_type_contract::CompileControlError> {
+        let mut dependencies = BTreeSet::new();
+        let mut used = BTreeMap::<ValueId, usize>::new();
+        for &value in projection {
+            work.step()?;
+            let occurrence = used.entry(value).or_default();
+            let Some(position) = self.input(value, *occurrence) else {
+                return Ok(None);
+            };
+            dependencies.insert(position);
+            *occurrence += 1;
+        }
+        for value in partitioning
+            .source
+            .value_references()
+            .chain(partitioning.routing_only.iter().map(|(source, _)| *source))
+        {
+            work.step()?;
+            let Some(position) = self.input(value, 0) else {
+                return Ok(None);
+            };
+            dependencies.insert(position);
+        }
+        Ok(Some(dependencies))
+    }
+
+    fn input(&self, value: ValueId, occurrence: usize) -> Option<usize> {
+        Self::input_ordinal(self.positions.get(&value)?, occurrence, self.root_width)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1419,6 +1509,20 @@ pub struct EdgePartitioning {
 }
 
 impl EdgePartitioning {
+    /// The frozen, routable subset admitted for a demand-driven CTE edge.
+    pub fn supports_cte_multicast(&self) -> bool {
+        use novarocks_type_contract::PartitionHashAlgorithm as Hash;
+        self.source_multiplicity == RowMultiplicity::SingleCopy
+            && self.routing_only.is_empty()
+            && (matches!(
+                self.source,
+                Distribution::Singleton | Distribution::RoundRobin | Distribution::Broadcast
+            ) || matches!(&self.source, Distribution::Hash { keys, scheme }
+                    if !keys.is_empty()
+                        && (scheme.definition.algorithm.is_ordinary_exchange()
+                            || scheme.definition.algorithm == Hash::NativeHierarchicalV1)))
+    }
+
     pub fn destination_output_distribution(&self) -> Distribution {
         if self.routing_only.is_empty() {
             self.destination.clone()

@@ -63,6 +63,7 @@ pub fn field_representation(
 
 #[derive(Debug)]
 pub enum ValueError {
+    Variant(crate::variant::VariantError),
     Layout(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
     Invariant(ValueViolation),
     Representation(RepresentationFacts),
@@ -91,6 +92,7 @@ impl fmt::Display for ValueError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Layout(source) => source.fmt(f),
+            Self::Variant(source) => source.fmt(f),
             Self::Invariant(violation) => write!(f, "value array contract violated: {violation:?}"),
             Self::Representation(facts) => write!(
                 f,
@@ -108,6 +110,7 @@ impl Error for ValueError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Layout(source) => Some(source),
+            Self::Variant(source) => Some(source),
             Self::Allocation { source, .. } => Some(source),
             Self::Allocator { source, .. } => Some(source),
             Self::Arrow(source) => Some(source),
@@ -119,6 +122,7 @@ impl FailureProjection for ValueError {
     fn failure_fact(&self) -> FailureFact {
         let (class, code) = match self {
             Self::Layout(source) => return source.failure_fact(),
+            Self::Variant(source) => return source.failure_fact(),
             Self::Invariant(violation) => (FailureClass::Invariant, *violation as u16),
             Self::Representation(_) => (FailureClass::Representation, 1),
             Self::Allocation { .. } | Self::Allocator { .. } => (FailureClass::Resource, 2),

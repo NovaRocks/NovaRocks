@@ -48,6 +48,10 @@ impl Length {
 enum CountDistinctFailure {
     Contract(BoundedDetail),
     Malformed,
+    CountOverflow {
+        current: i64,
+        added: i64,
+    },
     Cardinality {
         required: usize,
         source: TryFromIntError,
@@ -63,6 +67,12 @@ impl fmt::Display for CountDistinctFailure {
         match self {
             Self::Contract(detail) => detail.fmt(f),
             Self::Malformed => f.write_str("invalid distinct set encoding"),
+            Self::CountOverflow { current, added } => {
+                write!(
+                    f,
+                    "COUNT DISTINCT cardinality {current} + {added} exceeds Int64"
+                )
+            }
             Self::Cardinality { required, .. } => {
                 write!(f, "COUNT DISTINCT cardinality {required} exceeds Int64")
             }
@@ -89,7 +99,9 @@ impl FailureProjection for CountDistinctFailure {
                 FailureReason::new(domain::KERNEL, NonZeroU16::new(339).unwrap()),
             ),
             Self::Malformed => crate::DataFailureReason::InvalidEncoding.failure_fact(),
-            Self::Cardinality { .. } => crate::DataFailureReason::NumericOutOfRange.failure_fact(),
+            Self::Cardinality { .. } | Self::CountOverflow { .. } => {
+                crate::DataFailureReason::NumericOutOfRange.failure_fact()
+            }
             Self::Format { kind, required, .. } => FailureFact::new(
                 FailureClass::Representation,
                 FailureReason::new(domain::KERNEL, NonZeroU16::new(338).unwrap()),
@@ -122,6 +134,12 @@ pub(super) fn contract(detail: impl fmt::Display) -> KernelFailure {
 pub(super) fn malformed() -> KernelFailure {
     KernelFailure::from_domain(CountDistinctFailure::Malformed)
 }
+pub(super) fn checked_count_add(current: i64, added: i64) -> Result<i64, KernelFailure> {
+    current.checked_add(added).ok_or_else(|| {
+        KernelFailure::from_domain(CountDistinctFailure::CountOverflow { current, added })
+    })
+}
+
 pub(super) fn cardinality(required: usize) -> Result<i64, KernelFailure> {
     i64::try_from(required).map_err(|source| {
         KernelFailure::from_domain(CountDistinctFailure::Cardinality { required, source })

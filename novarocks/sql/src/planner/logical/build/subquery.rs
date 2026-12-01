@@ -202,7 +202,7 @@ pub(super) fn wrap_scalar_applies(
             )?;
             current = LogicalPlanNode::new(
                 LogicalPlanKind::Join(LogicalJoinNode {
-                    naa_author: None,
+                    naa_author: mark.naa_author.map(Box::new),
                     join_type: JoinKind::LeftMark {
                         mark: spec.output_column.column_id,
                     },

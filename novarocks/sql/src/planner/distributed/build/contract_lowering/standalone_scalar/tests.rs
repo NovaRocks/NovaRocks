@@ -144,7 +144,7 @@ fn standalone_original_brands_definition_journal_and_canonical_sources_are_exact
         .values_mut()
         .next()
         .unwrap();
-    assert!(!foreign.belongs_to(entry.captured.captured()));
+    assert!(!foreign.belongs_to(&entry.captured));
     entry.canonical_operational = Some(foreign);
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let result =

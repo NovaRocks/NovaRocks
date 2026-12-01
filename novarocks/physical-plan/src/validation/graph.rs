@@ -382,7 +382,7 @@ pub(crate) fn import_origin_matches(
 ) -> bool {
     match (kind, origin) {
         (
-            crate::EdgeKind::CteMulticast,
+            crate::EdgeKind::CteMulticast(_),
             ValueOrigin::CteImport {
                 edge: value_edge,
                 producer_fragment,
@@ -782,6 +782,18 @@ pub(crate) fn validate_edge(
         ));
         return;
     };
+    if let Some(mode) = edge.kind.cte_delivery_mode()
+        && (edge.source.port != crate::FragmentOutputPort::Root
+            || edge.role != crate::OutputRole::Relational
+            || edge.delivery != crate::DeliveryRequirement::DemandDriven
+            || mode == crate::CteDeliveryMode::Retained
+                && !edge.partitioning.supports_cte_multicast())
+    {
+        errors.push(ValidationError::new(
+            &path,
+            "CTE delivery requires a demand-driven relational multicast root edge",
+        ));
+    }
     if edge.source.fragment == edge.destination.fragment {
         errors.push(ValidationError::new(
             &path,
@@ -1387,7 +1399,7 @@ pub(crate) fn validate_router_partitioning(
 pub(crate) fn edge_kind_matches_sink(sink: &FragmentSink, kind: crate::EdgeKind) -> bool {
     match sink {
         FragmentSink::Stream { .. } => kind == crate::EdgeKind::Stream,
-        FragmentSink::Multicast { .. } => kind == crate::EdgeKind::CteMulticast,
+        FragmentSink::Multicast { .. } => kind.cte_delivery_mode().is_some(),
         FragmentSink::Router { .. } => kind == crate::EdgeKind::ChangeStreamRouter,
         FragmentSink::Result | FragmentSink::RootResult(_) | FragmentSink::Noop => false,
     }
@@ -1845,7 +1857,7 @@ pub(crate) fn validate_cross_fragment_value_origins(
                     producer_value,
                 } => match plan.edges().get(&edge) {
                     Some(edge_contract)
-                        if edge_contract.kind == crate::EdgeKind::CteMulticast
+                        if edge_contract.kind.cte_delivery_mode().is_some()
                             && edge_contract.source.fragment == producer_fragment
                             && edge_contract.destination.fragment == fragment.id()
                             && receive_mappings.get(&edge).is_some_and(|mapping| {

@@ -31,7 +31,7 @@ grep -E '^IRU9_(SHREDDED_OK|FIXTURE_COMPLETE)' "$receipt_dir/run.log"
 -- query 2
 -- @expect_error_tier=drift
 -- @expect_error=Iceberg Variant writes are not supported
-INSERT INTO ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} VALUES ROW(9,json_parse('1'));
+INSERT INTO ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} VALUES ROW(9,CAST(JSON '1' AS VARIANT));
 
 -- query 3
 -- @expect_error_tier=drift
@@ -108,7 +108,8 @@ COMMENT ON COLUMN ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0}.n
 COMMENT ON COLUMN ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0}.v IS 'external Variant remains readable';
 
 -- query 16
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- A same-type declaration is a no-op under the Provider schema contract.
+-- @skip_result_check=true
 ALTER TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} ALTER COLUMN v SET DATA TYPE VARIANT;
 
 -- query 17

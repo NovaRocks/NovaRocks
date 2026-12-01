@@ -160,12 +160,11 @@ impl PreparedDeleteWrite {
                 .await;
             }
         };
-        crate::query_execution::compiler::prepare_query_as_iceberg_write_with_write_session_and_constants_async(
+        crate::query_execution::compiler::prepare_query_as_iceberg_write_with_write_session_async(
             &self.state,
             Some(&self.target.catalog),
             &self.target.namespace,
             &self.delete_query,
-            None,
             sql_write_input,
             Arc::clone(&self.table_bindings),
             query_options,
@@ -176,7 +175,8 @@ impl PreparedDeleteWrite {
             self.match_read.as_slice(),
             provider_source,
             crate::query_execution::completion_facts::SystemTableSourcePolicy::Mutation,
-        ).await
+        )
+        .await
     }
 }
 

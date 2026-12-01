@@ -267,7 +267,6 @@ fn selected_cv_scan_and_join_consume_bound_source_statistics() {
         columns: vec![output.clone()],
         predicates: vec![predicate],
         required_columns: None,
-        variant_columns: vec![],
         mv_rewritten_from: None,
     };
     for op in [
@@ -354,8 +353,8 @@ fn selected_cv_numeric_width_scale_and_nominal_domain_share_values_reader() {
         ),
         (
             Arc::new(LargeBinaryArray::from(vec![
-                b"\x01\x46\x64".as_slice(),
-                b"\x01\x46\x07".as_slice(),
+                b"\x02\x46\x64".as_slice(),
+                b"\x02\x46\x07".as_slice(),
             ])),
             ValueLogicalType::Json,
             None,

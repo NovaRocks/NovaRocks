@@ -494,7 +494,7 @@ impl<'a> AnalyzerContext<'a> {
                 if composite
                     && !json_query_references_outer_scope(&resolved_sub, &inner_scope, scope)
                 {
-                    self.rewrite_composite_in_value_form(
+                    self.rewrite_in_as_relation_mark(
                         select,
                         resolved_sub,
                         lhs,
@@ -1896,10 +1896,16 @@ impl<'a> AnalyzerContext<'a> {
 
         let single_composite = lhs_typed_list.len() == 1
             && has_composite_comparison(&lhs_typed.value_type, &sub_output_col.value_type);
-        if single_composite
+        let single_variant_mark = value_form
+            && lhs_typed_list.len() == 1
+            && lhs_typed.value_type.logical_type()
+                == novarocks_type_contract::ValueLogicalType::Variant
+            && sub_output_col.value_type.logical_type()
+                == novarocks_type_contract::ValueLogicalType::Variant;
+        if (single_composite || single_variant_mark)
             && !json_query_references_outer_scope(&resolved_sub, &inner_scope, scope)
         {
-            return self.rewrite_composite_in_value_form(
+            return self.rewrite_in_as_relation_mark(
                 select,
                 resolved_sub,
                 lhs_typed,
@@ -2552,7 +2558,7 @@ impl<'a> AnalyzerContext<'a> {
     /// Every actual candidate row participates in the same ordinary equality
     /// as an explicit pairwise comparison.
     // Design: ADR-0255 (docs/adr/ADR-0255-collection-calls-and-relational-sequence.md)
-    fn rewrite_composite_in_value_form(
+    fn rewrite_in_as_relation_mark(
         &self,
         select: &mut ResolvedSelect,
         source: ResolvedQuery,
@@ -2562,14 +2568,17 @@ impl<'a> AnalyzerContext<'a> {
         span: novarocks_parser::Span,
     ) -> Result<(), AnalyzeError> {
         use crate::analysis::RelationMarkSpec;
-        use novarocks_type_contract::{FunctionValueType, OperatorFunction};
+        use novarocks_type_contract::{FunctionValueType, OperatorFunction, ValueLogicalType};
 
         let clause = locate_scalar_placeholder_clause(select, sq_id).ok_or_else(|| {
             AnalyzeError::unsupported_query_shape(
-                "composite IN requires a clause-owned insertion point",
+                "relation IN requires a clause-owned insertion point",
                 span,
             )
         })?;
+        let rhs = &source.output_columns[0];
+        let scalar_variant = lhs.value_type.logical_type() == ValueLogicalType::Variant
+            && rhs.value_type.logical_type() == ValueLogicalType::Variant;
         let (guard, mut demand_projections) =
             self.mark_demand(select, clause, sq_id, span, EvaluationDemand::Value, false)?;
         let (lhs, demand_column) = match guard {
@@ -2579,7 +2588,6 @@ impl<'a> AnalyzerContext<'a> {
             }
             None => (lhs, None),
         };
-        let rhs = &source.output_columns[0];
         let probe_name = format!("__in_probe_{sq_id}");
         let probe_type = lhs.value_type.clone();
         let probe_id = self.alloc_column_id(None, probe_name.clone(), probe_type.clone());
@@ -2611,10 +2619,16 @@ impl<'a> AnalyzerContext<'a> {
             },
             span,
         )?;
-        let predicate = demand_column.map_or_else(
-            || equality.clone(),
-            |guard| mark_demand_case(guard, equality.clone(), bool_literal(false)),
-        );
+        let naa_author = (scalar_variant && demand_column.is_none()).then(|| {
+            crate::common::naa::NaaAuthorFacts {
+                comparison: equality.clone(),
+                eligibility: None,
+            }
+        });
+        let predicate = match demand_column {
+            Some(guard) => mark_demand_case(guard, equality, bool_literal(false)),
+            None => equality,
+        };
         let value_type = FunctionValueType::new(DataType::Boolean, true);
         let mark = self.alloc_column_id(None, format!("__in_mark_{sq_id}"), value_type.clone());
         let output = JoinKind::LeftMark { mark }
@@ -2638,6 +2652,7 @@ impl<'a> AnalyzerContext<'a> {
                 probe_column,
                 demand_projections,
                 predicate,
+                naa_author,
             }),
             subquery_id: sq_id,
             clause,
@@ -2652,7 +2667,7 @@ impl<'a> AnalyzerContext<'a> {
             inner: source,
             correlation_column_ids: Vec::new(),
             need_check_max_rows: false,
-            subquery_text: "composite IN".to_owned(),
+            subquery_text: "relation IN".to_owned(),
         });
         Self::replace_placeholder_in_filter(&mut select.filter, sq_id, &replacement);
         Self::replace_placeholder_in_filter(&mut select.having, sq_id, &replacement);
@@ -6289,6 +6304,63 @@ mod tests {
         collect_column_ids_in_expr(&mark.predicate, &mut columns);
         assert!(columns.contains(&mark.probe_column.column_id));
         assert!(columns.contains(&build.column_id));
+    }
+
+    #[test]
+    fn scalar_variant_in_mark_keeps_the_original_build_projection() {
+        let catalog = crate::catalog::memory::PlannerMemoryCatalog::default();
+        for (sql, hash_membership) in [
+            (
+                concat!(
+                    "SELECT CAST(a AS VARIANT) NOT IN (SELECT CAST(1 AS VARIANT)) ",
+                    "FROM (VALUES (1), (2)) t(a)"
+                ),
+                true,
+            ),
+            (
+                concat!(
+                    "SELECT CASE WHEN a > 0 THEN ",
+                    "CAST(a AS VARIANT) IN (SELECT CAST(1 AS VARIANT)) ELSE false END ",
+                    "FROM (VALUES (1), (2)) t(a)"
+                ),
+                false,
+            ),
+        ] {
+            let query = novarocks_parser::parser::parse_query(sql).unwrap();
+            let (resolved, _, _) = super::super::analyze_with_function_catalog(
+                &query,
+                &catalog,
+                "default",
+                crate::functions::builtin_sql_function_catalog(),
+                crate::constant::test_constant_policy(),
+                &crate::compiler::SqlCompileControl::unbounded(),
+            )
+            .unwrap();
+            let QueryBody::Select(select) = resolved.body else {
+                panic!("expected SELECT");
+            };
+            let [spec] = select.apply_specs.as_slice() else {
+                panic!("expected one clause-owned Variant mark");
+            };
+            let mark = spec.relation_mark.as_ref().expect("Variant relation mark");
+            assert_eq!(mark.naa_author.is_some(), hash_membership);
+            let [build] = spec.inner.output_columns.as_slice() else {
+                panic!("the unmodified build must have one output");
+            };
+            let comparison = if hash_membership {
+                &mark.predicate
+            } else {
+                let ExprKind::Case { when_then, .. } = &mark.predicate.kind else {
+                    panic!("the Variant comparison must remain guarded");
+                };
+                assert_eq!(when_then.len(), 1);
+                &when_then[0].1
+            };
+            let mut columns = Vec::new();
+            collect_column_ids_in_expr(comparison, &mut columns);
+            assert!(columns.contains(&build.column_id));
+            assert!(columns.contains(&mark.probe_column.column_id));
+        }
     }
 
     #[test]

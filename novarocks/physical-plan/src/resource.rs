@@ -1271,14 +1271,9 @@ fn add_node_usage_core<P: TypeValidationPolicy>(
             relation,
             provider_outputs,
             residuals,
-            derived_values,
             ..
         } => {
-            usage.add_item_counts([
-                provider_outputs.len(),
-                residuals.len(),
-                derived_values.len(),
-            ]);
+            usage.add_item_counts([provider_outputs.len(), residuals.len()]);
             for (column, _) in provider_outputs {
                 if usage.exhausted() {
                     return Ok(());

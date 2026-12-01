@@ -576,6 +576,8 @@ enum PartitionHashAlgorithm {
   PARTITION_HASH_ALGORITHM_NATIVE_BUCKET_CRC32_V1 = 2;
   PARTITION_HASH_ALGORITHM_NATIVE_HIERARCHICAL_V1 = 3;
   PARTITION_HASH_ALGORITHM_NATIVE_EXCHANGE_V2 = 4;
+  PARTITION_HASH_ALGORITHM_NATIVE_VARIANT_V1 = 5;
+  PARTITION_HASH_ALGORITHM_NATIVE_VARIANT_GROUPING_V1 = 6;
 }
 enum BucketLayoutAlgorithm {
   BUCKET_LAYOUT_ALGORITHM_UNSPECIFIED = 0;
@@ -684,7 +686,8 @@ message ScanNode {
   reserved 5;
   reserved "residual_expr_ids";
   repeated uint32 residual_roots = 7;
-  repeated uint32 derived_value_ids = 6;
+  reserved 6;
+  reserved "derived_value_ids";
 }
 message ProviderOutput {
   optional uint32 column_payload_id = 1;
@@ -732,7 +735,8 @@ enum JoinKeyMatch {
   JOIN_KEY_MATCH_UNSPECIFIED = 0;
   JOIN_KEY_MATCH_GROUPING = 1;
   JOIN_KEY_MATCH_IEEE_FLOAT = 2;
-  JOIN_KEY_MATCH_JSON_CANONICAL = 3;
+  JOIN_KEY_MATCH_VARIANT_V1 = 3;
+  JOIN_KEY_MATCH_JSON_CANONICAL = 4;
 }
 message OrdinaryHashJoinCondition {
   repeated JoinKey keys = 1;
@@ -1216,6 +1220,11 @@ enum EdgeKind {
   EDGE_KIND_CTE_MULTICAST = 2;
   EDGE_KIND_CHANGE_STREAM_ROUTER = 3;
 }
+enum CteDeliveryMode {
+  CTE_DELIVERY_MODE_UNSPECIFIED = 0;
+  CTE_DELIVERY_MODE_COUPLED = 1;
+  CTE_DELIVERY_MODE_RETAINED = 2;
+}
 message EdgePartitioning {
   Distribution source = 1;
   RowMultiplicity source_multiplicity = 2;
@@ -1284,6 +1293,7 @@ message InboundFragmentCut {
   }
   DeliveryRequirement delivery = 12;
   FragmentOutputPort source_port = 13;
+  optional CteDeliveryMode cte_delivery_mode = 17;
 }
 message OutboundFragmentCut {
   reserved 12;
@@ -1307,6 +1317,7 @@ message OutboundFragmentCut {
   // The destination ExchangeSource node of this edge: the sender's routing
   // address. Symmetric with InboundFragmentCut.destination_node_id.
   optional uint32 destination_node_id = 9;
+  optional CteDeliveryMode cte_delivery_mode = 17;
 }
 
 // Runtime-filter remote endpoints are immutable contract facts, not remote

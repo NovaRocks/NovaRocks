@@ -73,6 +73,7 @@ pub enum KeyLeaf {
     Json,
     Character(CharacterType),
     FixedBytes,
+    Variant,
     Temporal(TemporalType),
 }
 
@@ -133,7 +134,18 @@ impl KeyRelation {
         ty: &ValueTypeRef,
         observe: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<(), UnsupportedKeyType>, E> {
-        validate_relation_type_observed(ty, false, observe).map(|result| result.map(|_| ()))
+        validate_relation_type_observed(ty, false, false, observe).map(|result| result.map(|_| ()))
+    }
+
+    /// Admit Variant value leaves while retaining the original MAP key domain.
+    pub fn validate_with_variant_leaves_observed<E>(
+        self,
+        ty: &ValueTypeRef,
+        variant_leaves: bool,
+        observe: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Result<(), UnsupportedKeyType>, E> {
+        validate_relation_type_observed(ty, false, variant_leaves, observe)
+            .map(|result| result.map(|_| ()))
     }
 
     /// Admit JSON leaves in value positions and report whether one is present.
@@ -143,33 +155,45 @@ impl KeyRelation {
         ty: &ValueTypeRef,
         observe: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<bool, UnsupportedKeyType>, E> {
-        validate_relation_type_observed(ty, true, observe)
+        validate_relation_type_observed(ty, true, false, observe)
+    }
+
+    /// SQL comparison has independent authors for JSON and Variant value leaves.
+    pub fn validate_with_json_and_variant_leaves_observed<E>(
+        self,
+        ty: &ValueTypeRef,
+        observe: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Result<bool, UnsupportedKeyType>, E> {
+        validate_relation_type_observed(ty, true, true, observe)
     }
 }
 
 fn validate_relation_type_observed<E>(
     ty: &ValueTypeRef,
     admits_json: bool,
+    admits_variant: bool,
     mut observe: impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Result<bool, UnsupportedKeyType>, E> {
     fn visit<E>(
         ty: &ValueTypeRef,
         admits_json: bool,
+        admits_variant: bool,
         observe: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<bool, UnsupportedKeyType>, E> {
         observe(1)?;
         match key_leaf_in_relation(ty, admits_json) {
             Ok(Some(leaf)) => return Ok(Ok(leaf == KeyLeaf::Json)),
+            Err(UnsupportedKeyType::Variant) if admits_variant => return Ok(Ok(false)),
             Err(error) => return Ok(Err(error)),
             Ok(None) => {}
         }
         let mut has_json = false;
         for index in 0..ty.child_count() {
-            let child_admits_json =
-                admits_json && !(index == 0 && matches!(ty.kind(), ValueKind::Map { .. }));
+            let map_key = index == 0 && matches!(ty.kind(), ValueKind::Map { .. });
             let result = visit(
                 ty.child_type_at(index).expect("declared child"),
-                child_admits_json,
+                admits_json && !map_key,
+                admits_variant && !map_key,
                 observe,
             )?;
             match result {
@@ -180,7 +204,7 @@ fn validate_relation_type_observed<E>(
         Ok(Ok(has_json))
     }
 
-    visit(ty, admits_json, &mut observe)
+    visit(ty, admits_json, admits_variant, &mut observe)
 }
 
 /// Compare the complete value domains consumed by an already selected
@@ -310,6 +334,7 @@ pub enum JoinKeyMatch {
     IeeeFloat,
     /// Ordinary equality between two explicitly prepared JSON keys.
     JsonCanonical,
+    VariantV1,
 }
 
 pub const JSON_CANONICAL_VIEW_FUNCTION_ID: &str = "builtin.scalar/__json_canonical_key_view/v1";
@@ -322,7 +347,10 @@ impl JoinKeyMatch {
         null_safe: bool,
     ) -> bool {
         match self {
-            Self::Grouping => domain != ValueLogicalType::Json,
+            Self::Grouping => !matches!(domain, ValueLogicalType::Json | ValueLogicalType::Variant),
+            Self::VariantV1 => {
+                domain == ValueLogicalType::Variant && carrier == &DataType::LargeBinary
+            }
             Self::IeeeFloat => {
                 !null_safe
                     && domain == crate::ValueLogicalType::Physical
@@ -336,9 +364,27 @@ impl JoinKeyMatch {
         }
     }
 
-    pub fn supports_value_type(self, ty: &crate::FunctionValueType, null_safe: bool) -> bool {
-        self.supports(ty.data_type(), ty.logical_type(), null_safe)
-            && !ty.value_type().contains_json_leaf()
+    pub fn supports_typed(self, input: &crate::FunctionValueType, null_safe: bool) -> bool {
+        self.supports(input.data_type(), input.logical_type(), null_safe)
+            && (self != Self::Grouping
+                || (!input.value_type().contains_json_leaf()
+                    && !crate::contains_variant(input.value_type())))
+    }
+
+    pub const fn supports_null_aware(self) -> bool {
+        matches!(self, Self::Grouping | Self::VariantV1)
+    }
+
+    /// A scalar hash mark needs exact true matches and a separate SQL NULL fact.
+    pub fn supports_hash_mark(self, input: &crate::FunctionValueType) -> bool {
+        match self {
+            Self::Grouping => {
+                input.data_type() == &DataType::Binary
+                    && input.logical_type() == ValueLogicalType::Physical
+            }
+            Self::VariantV1 => self.supports_typed(input, false),
+            Self::IeeeFloat | Self::JsonCanonical => false,
+        }
     }
 }
 
@@ -415,6 +461,29 @@ mod tests {
     use arrow_schema::DataType;
 
     use super::OrderedComparisonAlgorithm;
+
+    #[test]
+    fn hash_mark_requires_the_signed_scalar_key_domain() {
+        use super::JoinKeyMatch;
+        use crate::{FunctionValueType, ValueLogicalType};
+
+        let binary = FunctionValueType::new(DataType::Binary, true);
+        let large_binary = FunctionValueType::new(DataType::LargeBinary, true);
+        let variant = FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            ValueLogicalType::Variant,
+        )
+        .unwrap();
+        assert!(JoinKeyMatch::Grouping.supports_hash_mark(&binary));
+        assert!(!JoinKeyMatch::Grouping.supports_hash_mark(&variant));
+        assert!(JoinKeyMatch::VariantV1.supports_hash_mark(&variant));
+        assert!(!JoinKeyMatch::VariantV1.supports_hash_mark(&large_binary));
+        assert!(
+            !JoinKeyMatch::IeeeFloat
+                .supports_hash_mark(&FunctionValueType::new(DataType::Float64, true))
+        );
+    }
 
     #[test]
     fn complete_key_capability_keeps_known_unsupported_nominal_domains() {

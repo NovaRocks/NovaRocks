@@ -181,41 +181,13 @@ impl LogicalRewriteRule for PruneScanColumns {
             ids
         };
 
-        // A retained derived VARIANT value is computed by the engine from its
-        // exact source value. Keep that source in the physical scan contract;
-        // the synthetic output itself must never be requested from the provider.
-        let retained_synthetic = node
-            .variant_columns
-            .iter()
-            .filter(|descriptor| {
-                needed.contains(&descriptor.synthetic_column_id())
-                    || pred_col_ids.contains(&descriptor.synthetic_column_id())
-            })
-            .map(|descriptor| descriptor.synthetic_column_id())
-            .collect::<HashSet<_>>();
-        let all_synthetic = node
-            .variant_columns
-            .iter()
-            .map(|descriptor| descriptor.synthetic_column_id())
-            .collect::<HashSet<_>>();
-        let variant_sources = node
-            .variant_columns
-            .iter()
-            .filter(|descriptor| retained_synthetic.contains(&descriptor.synthetic_column_id()))
-            .map(|descriptor| descriptor.source_column_id())
-            .collect::<HashSet<_>>();
         let required_columns = node
             .columns
             .iter()
             .filter(|column| {
-                if all_synthetic.contains(&column.column_id) {
-                    retained_synthetic.contains(&column.column_id)
-                } else {
-                    needed.contains(&column.column_id)
-                        || pred_col_ids.contains(&column.column_id)
-                        || column.is_internal
-                        || variant_sources.contains(&column.column_id)
-                }
+                needed.contains(&column.column_id)
+                    || pred_col_ids.contains(&column.column_id)
+                    || column.is_internal
             })
             .map(|column| column.column_id)
             .collect::<Vec<_>>();
@@ -227,27 +199,14 @@ impl LogicalRewriteRule for PruneScanColumns {
         // the old behaviour, which read the whole relation to count it.
         let required_columns = if required_columns.is_empty() {
             node.columns
-                .iter()
-                .find(|column| !all_synthetic.contains(&column.column_id))
+                .first()
                 .map(|column| vec![column.column_id])
                 .unwrap_or_default()
         } else {
             required_columns
         };
 
-        let column_count = node.columns.len();
-        node.columns.retain(|column| {
-            !all_synthetic.contains(&column.column_id)
-                || retained_synthetic.contains(&column.column_id)
-        });
-        let variant_count = node.variant_columns.len();
-        node.variant_columns
-            .retain(|descriptor| retained_synthetic.contains(&descriptor.synthetic_column_id()));
-
-        let unchanged = node.required_columns.as_ref() == Some(&required_columns)
-            && node.columns.len() == column_count
-            && node.variant_columns.len() == variant_count;
-
+        let unchanged = node.required_columns.as_ref() == Some(&required_columns);
         if unchanged {
             return Ok(RewriteResult::Unchanged);
         }
@@ -264,9 +223,9 @@ impl LogicalRewriteRule for PruneScanColumns {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::{ExprKind, LiteralValue, OutputColumn, TypedExpr};
+    use crate::analysis::OutputColumn;
     use crate::column_id::ColumnId;
-    use crate::optimizer::operator::{Operator, ScanOp, ScanVariantColumn};
+    use crate::optimizer::operator::{Operator, ScanOp};
     use crate::optimizer::opt_expr::OptExpr;
     use crate::optimizer::rewrite::context::{RewriteConsumer, RewriteContext};
     use crate::optimizer::scalar::{self, ScalarArena, ScalarNode};
@@ -315,7 +274,6 @@ mod tests {
                 .collect(),
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }
     }
@@ -497,133 +455,6 @@ mod tests {
             !req_set.contains(&id_b),
             "ordinary unrequested column is pruned"
         );
-    }
-
-    #[test]
-    fn prune_scan_keeps_source_for_retained_variant_derivation() {
-        let source_id = ColumnId::new_for_test(1);
-        let synthetic_id = ColumnId::new_for_test(2);
-        let mut scan = make_scan(&[("payload", source_id)]);
-        scan.table.columns[0].data_type = DataType::LargeBinary;
-        scan.table.columns[0].nullable = true;
-        scan.columns[0].value_type =
-            novarocks_type_contract::FunctionValueType::try_with_logical_type(
-                DataType::LargeBinary,
-                scan.columns[0].value_type.nullable(),
-                scan.columns[0].value_type.logical_type(),
-            )
-            .unwrap();
-        scan.columns[0].value_type = scan.columns[0].value_type.with_nullable(true).unwrap();
-        let source = TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: source_id,
-                qualifier: None,
-                column: "payload".to_string(),
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(
-                DataType::LargeBinary,
-                true,
-            ),
-        };
-        let path = TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::String("$.id".to_string())),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
-        };
-        let requested_type = TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::String("bigint".to_string())),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
-        };
-        let args = [source, path, requested_type];
-        scan.columns.push(OutputColumn {
-            column_id: synthetic_id,
-            name: "__nr_var_payload_0".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
-
-            is_internal: true,
-        });
-        scan.variant_columns.push(ScanVariantColumn::test_fixture(
-            source_id,
-            "payload".to_string(),
-            synthetic_id,
-            "__nr_var_payload_0".to_string(),
-            "$.id".to_string(),
-            DataType::Int64,
-            "bigint".to_string(),
-            true,
-            args[0].value_type.clone(),
-        ));
-
-        let rule = PruneScanColumns;
-        let mut ctx = ctx_with_arena();
-        let result = rule
-            .apply(
-                scan_expr(scan, Some(HashSet::from([synthetic_id]))),
-                &mut ctx,
-            )
-            .unwrap();
-        let RewriteResult::Changed(changed) = result else {
-            panic!("expected Changed");
-        };
-        let Operator::LogicalScan(pruned) = changed.op else {
-            panic!("expected Scan");
-        };
-        assert_eq!(
-            pruned.required_columns.unwrap(),
-            vec![source_id, synthetic_id]
-        );
-    }
-
-    #[test]
-    fn prune_scan_removes_an_unused_variant_output_and_its_descriptor() {
-        let source_id = ColumnId::new_for_test(1);
-        let synthetic_id = ColumnId::new_for_test(2);
-        let mut scan = make_scan(&[("payload", source_id)]);
-        scan.columns.push(OutputColumn {
-            column_id: synthetic_id,
-            name: "__nr_var_payload_0".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
-
-            is_internal: true,
-        });
-        scan.variant_columns.push(ScanVariantColumn::test_fixture(
-            source_id,
-            "payload".to_string(),
-            synthetic_id,
-            "__nr_var_payload_0".to_string(),
-            "$.id".to_string(),
-            DataType::Int64,
-            "bigint".to_string(),
-            true,
-            scan.columns[0].value_type.clone(),
-        ));
-
-        let rule = PruneScanColumns;
-        let mut ctx = ctx_with_arena();
-        let result = rule
-            .apply(scan_expr(scan, Some(HashSet::new())), &mut ctx)
-            .expect("unused VARIANT pruning must succeed");
-        let RewriteResult::Changed(changed) = result else {
-            panic!("expected Changed");
-        };
-        let Operator::LogicalScan(pruned) = changed.op else {
-            panic!("expected Scan");
-        };
-        assert_eq!(
-            pruned
-                .columns
-                .iter()
-                .map(|column| column.column_id)
-                .collect::<Vec<_>>(),
-            vec![source_id]
-        );
-        // The synthetic output and its descriptor are gone; the source column
-        // stays, and is what the read now names.
-        assert_eq!(
-            pruned.required_columns.as_deref(),
-            Some(&[source_id][..]),
-            "a read that needs no value still names one column"
-        );
-        assert!(pruned.variant_columns.is_empty());
     }
 
     #[test]

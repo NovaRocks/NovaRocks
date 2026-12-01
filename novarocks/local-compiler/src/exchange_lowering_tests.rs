@@ -343,7 +343,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: EDGE,
         kind: if multicast {
-            EdgeKind::CteMulticast
+            EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled)
         } else {
             EdgeKind::Stream
         },

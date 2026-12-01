@@ -769,6 +769,7 @@ pub(crate) struct RelationMarkSpec {
     pub probe_column: AnalyzedOutputField,
     pub demand_projections: Vec<AnalyzedProjectItem>,
     pub predicate: TypedExpr,
+    pub naa_author: Option<crate::common::naa::NaaAuthorFacts<TypedExpr>>,
 }
 
 /// The original bindings for both materialized keys and their equality.

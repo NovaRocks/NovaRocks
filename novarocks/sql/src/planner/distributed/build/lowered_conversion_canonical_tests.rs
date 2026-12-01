@@ -235,7 +235,7 @@ fn canonical_conversion_raw_lambda_uses_original_lexical_scope_and_none_request(
         .as_ref()
         .expect("scoped conversion canonical receipt")
         .selected();
-    assert_selection(entry.captured.captured(), selected, source);
+    assert_selection(&entry.captured, selected, source);
     assert_eq!(key_node, NodeId::new(73));
     assert_eq!(source.lambda_scope, Some(lambda));
     assert_eq!(entry.lambda_scope, Some(lambda));

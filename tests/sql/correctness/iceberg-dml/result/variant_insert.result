@@ -5,12 +5,12 @@ IRU9_EMPTY_INT_OK rows=0 snapshot=absent id=optional-int v=optional-variant
 IRU9_FIXTURE_COMPLETE
 
 -- query 4
--- legacy
-object_kind	array_kind	variant_null_kind	sql_null_kind	variant_is_sql_null	sql_is_null
-Object	Array	Null	NULL	0	1
+-- types	varchar	varchar	boolean	boolean	boolean	boolean
+object_value	array_value	embedded_null	sql_null_value	variant_is_sql_null	sql_is_null
+{"a":1}	[10,20,30]	true	NULL	false	true
 
 -- query 5
--- legacy
+-- types	varchar
 b
 x
 

@@ -330,7 +330,7 @@ fn long_view(index: u32, prefix: u8) -> u128 {
 #[test]
 fn source_attributes_never_reauthor_complete_type_and_timezone_presence_is_exact() {
     let array: ArrayRef = Arc::new(arrow_array::LargeBinaryArray::from(vec![
-        b"\x01\x20".as_slice(),
+        b"\x02\x20".as_slice(),
     ]));
     let input = resource_input(array.as_ref(), 0);
     let plain = Field::new("source", DataType::LargeBinary, true);

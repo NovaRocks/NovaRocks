@@ -958,8 +958,8 @@ fn explicit_unknown_arrays_keep_json_nominal_and_text_converts_through_its_autho
         let expected = list(
             &target,
             Arc::new(LargeBinaryArray::from(vec![
-                Some(&b"\x01\x44\x08not json"[..]),
-                Some(&b"\x01\x44\x04null"[..]),
+                Some(&b"\x02\x44\x08not json"[..]),
+                Some(&b"\x02\x44\x04null"[..]),
                 None,
             ])),
             &[0, 3],
@@ -1005,19 +1005,19 @@ fn json_array_conversion_keeps_json_and_sql_null_separate_from_owned_failures() 
     let input = list(
         &source,
         Arc::new(LargeBinaryArray::from(vec![
-            Some(&b"\x01\x50\x00\x00\x00\x00\x00\x00\x59\x40"[..]),
-            Some(&b"\x01\x52\x04\x01\x02\xe8\x03"[..]),
-            Some(&b"\x01\x20"[..]),
-            Some(&b"\x01\x44\x04text"[..]),
+            Some(&b"\x02\x50\x00\x00\x00\x00\x00\x00\x59\x40"[..]),
+            Some(&b"\x02\x52\x04\x01\x02\xe8\x03"[..]),
+            Some(&b"\x02\x20"[..]),
+            Some(&b"\x02\x44\x04text"[..]),
             None,
-            Some(&b"\x01\x80\x01\x00"[..]),
+            Some(&b"\x02\x80\x01\x00"[..]),
         ])),
         &[0, 5, 6],
         None,
     );
-    let damaged = list(
+    let unrecognized_version = list(
         &source,
-        Arc::new(LargeBinaryArray::from(vec![Some(&b"\x02\x20"[..])])),
+        Arc::new(LargeBinaryArray::from(vec![Some(&b"\x03\x20"[..])])),
         &[0, 1],
         None,
     );
@@ -1054,7 +1054,7 @@ fn json_array_conversion_keeps_json_and_sql_null_separate_from_owned_failures() 
             Arc::new(crate::source_custody_direct_tests::Host::default());
         let error = recipe
             .evaluate_selected_scoped(
-                EvaluatedArgument::Column(&damaged),
+                EvaluatedArgument::Column(&unrecognized_version),
                 Selection::all(1),
                 &[],
                 &Control::default(),
@@ -1091,8 +1091,8 @@ fn explicit_json_text_guards_distinguish_json_null_from_required_string_encoding
     let json_input = list(
         &required_json,
         Arc::new(LargeBinaryArray::from(vec![
-            Some(&b"\x01\x20"[..]),
-            Some(&b"\x01\x44\x01x"[..]),
+            Some(&b"\x02\x20"[..]),
+            Some(&b"\x02\x44\x01x"[..]),
         ])),
         &[0, 2],
         None,
@@ -1154,8 +1154,8 @@ fn explicit_json_text_guards_distinguish_json_null_from_required_string_encoding
         let expected = list(
             &required_json,
             Arc::new(LargeBinaryArray::from(vec![
-                Some(&b"\x01\x44\x04null"[..]),
-                Some(&b"\x01\x44\x03bad"[..]),
+                Some(&b"\x02\x44\x04null"[..]),
+                Some(&b"\x02\x44\x03bad"[..]),
             ])),
             &[0, 2],
             None,

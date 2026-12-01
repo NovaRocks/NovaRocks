@@ -1159,33 +1159,19 @@ fn register_mv_state_fns(m: &mut HashMap<String, Vec<Signature>>) {
 }
 
 // ---------------------------------------------------------------------------
-// JSON / variant functions.
+// JSON functions.
 // ---------------------------------------------------------------------------
 
 fn register_json_fns(m: &mut HashMap<String, Vec<Signature>>) {
-    // Every accessor reads one document at one path. The document's carrier
-    // is a provider detail -- a JSON string or a packed VARIANT -- so that
-    // position constrains nothing and the path is text. Declaring both as one
-    // repeated type variable, as this group used to, asserted that a document
-    // and its path share a type.
+    // Accessors preserve the original JSON or textual document declaration.
+    // Its carrier can differ from the path's text carrier.
     let accessors: &[(&[&str], TypeSpec)] = &[
-        (
-            &["get_json_bool", "get_variant_bool", "json_exists"],
-            TypeSpec::Boolean,
-        ),
-        (&["get_json_int", "get_variant_int"], TypeSpec::Int64),
-        (
-            &["get_json_double", "get_variant_double"],
-            TypeSpec::Float64,
-        ),
+        (&["get_json_bool", "json_exists"], TypeSpec::Boolean),
+        (&["get_json_int"], TypeSpec::Int64),
+        (&["get_json_double"], TypeSpec::Float64),
         (&["json_length"], TypeSpec::Int64),
         (
-            &[
-                "json_extract",
-                "get_json_string",
-                "get_variant_string",
-                "get_json_object",
-            ],
+            &["json_extract", "get_json_string", "get_json_object"],
             TypeSpec::Utf8,
         ),
     ];
@@ -1210,7 +1196,7 @@ fn register_json_fns(m: &mut HashMap<String, Vec<Signature>>) {
     }
 
     // One document in, one answer out.
-    for name in ["to_json", "variant_typeof", "json_keys"] {
+    for name in ["to_json", "json_keys"] {
         add(
             m,
             name,
@@ -1238,6 +1224,20 @@ fn register_json_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // ---------------------------------------------------------------------------
 
 fn register_misc_fns(m: &mut HashMap<String, Vec<Signature>>) {
+    use crate::variant_value::access::{IS_NULL, SUBSCRIPT};
+    add(
+        m,
+        IS_NULL,
+        Signature::new(vec![TypeSpec::Variant], TypeSpec::Boolean),
+    );
+    for key in [TypeSpec::Utf8, TypeSpec::Int64] {
+        add(
+            m,
+            SUBSCRIPT,
+            Signature::new(vec![TypeSpec::Variant, key], TypeSpec::Variant)
+                .with_argument_coercion(),
+        );
+    }
     add(m, "version", Signature::new(vec![], TypeSpec::Utf8));
     add(m, "uuid", Signature::new(vec![], TypeSpec::Uuid));
     add(

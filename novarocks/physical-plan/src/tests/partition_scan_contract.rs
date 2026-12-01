@@ -207,7 +207,6 @@ fn finish_scan(relation: Relation) -> Result<Fragment, ValidationErrors> {
                 relation: Box::new(relation),
                 provider_outputs: Box::from([(column, value)]),
                 residuals: Box::default(),
-                derived_values: Box::default(),
             },
         })
         .unwrap();
@@ -282,7 +281,6 @@ fn finish_plan_with_partition_distributions(
                     relation: Box::new(relation),
                     provider_outputs: Box::from([(column, value)]),
                     residuals: Box::default(),
-                    derived_values: Box::default(),
                 },
             })
             .unwrap();

@@ -151,7 +151,7 @@ fn place_hash_join_key(
     Ok((left.value_type().kind() == right.value_type().kind()
         && left.data_type() == right.data_type()
         && left.logical_type() == right.logical_type()
-        && eq.match_relation.supports_value_type(left, eq.null_safe)
+        && eq.match_relation.supports_typed(left, eq.null_safe)
         && hash_join_key_type_is_supported(left.data_type()))
     .then_some(eq))
 }
@@ -197,16 +197,22 @@ fn comparison_key(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarHashJoinE
     {
         return None;
     };
-    let match_relation = match (operator, arena.data_type(left)) {
-        (OperatorFunction::Equal, DataType::Float32 | DataType::Float64) => JoinKeyMatch::IeeeFloat,
-        (OperatorFunction::Equal, DataType::LargeBinary)
-            if [left, right].into_iter().all(|operand| {
-                let ty = arena.value_type(operand);
-                ty.logical_type() == ValueLogicalType::Json
-                    && *ty.data_type() == DataType::LargeBinary
-            }) =>
+    let match_relation = match (selected_left.logical_type(), selected_right.logical_type()) {
+        (ValueLogicalType::Variant, ValueLogicalType::Variant) => JoinKeyMatch::VariantV1,
+        (ValueLogicalType::Json, ValueLogicalType::Json)
+            if operator == OperatorFunction::Equal
+                && selected_left.data_type() == &DataType::LargeBinary
+                && selected_right.data_type() == &DataType::LargeBinary =>
         {
             JoinKeyMatch::JsonCanonical
+        }
+        _ if operator == OperatorFunction::Equal
+            && matches!(
+                selected_left.data_type(),
+                DataType::Float32 | DataType::Float64
+            ) =>
+        {
+            JoinKeyMatch::IeeeFloat
         }
         _ => JoinKeyMatch::Grouping,
     };
@@ -386,9 +392,6 @@ impl Rule for ScanToPhysical {
                 columns: op.columns.clone(),
                 predicates: op.predicates.clone(),
                 required_columns: op.required_columns.clone(),
-                // Propagated from the logical scan. Populated by
-                // `VariantPathPushdown`; empty otherwise.
-                variant_columns: op.variant_columns.clone(),
                 // Propagated from the logical scan so that MvRewrite-injected
                 // scans carry the annotation through to the physical plan.
                 mv_rewritten_from: op.mv_rewritten_from.clone(),

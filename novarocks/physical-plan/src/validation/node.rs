@@ -412,11 +412,9 @@ pub(crate) fn validate_node_output_closure(
     }
     let exact = match &node.kind {
         NodeKind::Scan {
-            provider_outputs,
-            derived_values,
-            ..
+            provider_outputs, ..
         } => {
-            validate_scan_output_coverage(node, provider_outputs, derived_values, path, errors);
+            validate_scan_output_coverage(node, provider_outputs, path, errors);
             None
         }
         NodeKind::Filter { .. }
@@ -556,7 +554,6 @@ pub(crate) fn validate_node_output_closure(
 pub(crate) fn validate_scan_output_coverage(
     node: &PhysicalNode,
     provider_outputs: &[(ProviderColumnReference, ValueId)],
-    derived_values: &[ValueId],
     path: &str,
     errors: &mut ValidationContext,
 ) {
@@ -564,14 +561,13 @@ pub(crate) fn validate_scan_output_coverage(
         &provider_outputs
             .iter()
             .map(|(_, value)| *value)
-            .chain(derived_values.iter().copied())
             .collect::<Vec<_>>(),
     );
     let actual = ValuePortIndex::new(&node.output.columns);
     if actual.occurrences != expected.occurrences {
         errors.push(ValidationError::new(
             path,
-            "scan output port does not exactly cover its provider and derived value occurrences",
+            "scan output port does not exactly cover its provider value occurrences",
         ));
     }
 }
@@ -845,7 +841,6 @@ pub(crate) fn validate_node_semantics(
             relation,
             provider_outputs,
             residuals,
-            derived_values,
             ..
         } => {
             validate_relation(fragment, node, relation, path, errors);
@@ -873,17 +868,6 @@ pub(crate) fn validate_node_semantics(
                     Some(_) => errors.push(ValidationError::new(
                         path,
                         "provider output value has inconsistent type or origin",
-                    )),
-                    None => require_value(fragment, *value, path, errors),
-                }
-            }
-            for value in derived_values {
-                match fragment.values().get(value) {
-                    Some(definition) if matches!(definition.origin, ValueOrigin::Expr { node: owner, .. } if owner == node.id) =>
-                        {}
-                    Some(_) => errors.push(ValidationError::new(
-                        path,
-                        "derived scan value does not have this scan as its expression owner",
                     )),
                     None => require_value(fragment, *value, path, errors),
                 }
@@ -966,14 +950,12 @@ pub(crate) fn validate_node_semantics(
                                 fragment
                                     .root_expression(node.id, *id)
                                     .is_some_and(|expression| {
-                                        *expression.ty.data_type() == DataType::Binary
-                                        && expression.ty.logical_type()
-                                            == novarocks_type_contract::ValueLogicalType::Physical
+                                        key.match_relation.supports_hash_mark(&expression.ty)
                                     })
                             })
                     });
                 if !supported {
-                    errors.push(ValidationError::new(path, "left mark hash join requires one null-aware Binary key, a right build and singleton or broadcast placement"));
+                    errors.push(ValidationError::new(path, "left mark hash join requires one supported null-aware key, a right build and singleton or broadcast placement"));
                 }
             }
             let keys = condition.keys();
@@ -1020,13 +1002,13 @@ pub(crate) fn validate_node_semantics(
                 ));
             }
             if condition.is_null_aware()
-                && keys.iter().any(|key| {
-                    key.match_relation != novarocks_type_contract::JoinKeyMatch::Grouping
-                })
+                && keys
+                    .iter()
+                    .any(|key| !key.match_relation.supports_null_aware())
             {
                 errors.push(ValidationError::new(
                     path,
-                    "NULL-aware membership value keys require grouping equality",
+                    "NULL-aware membership value keys require a supported match relation",
                 ));
             }
             let mut json_key_positions = [BTreeSet::new(), BTreeSet::new()];
@@ -1044,10 +1026,7 @@ pub(crate) fn validate_node_semantics(
                             "hash join key pair does not have one exact execution data type",
                         ));
                     }
-                    if !key
-                        .match_relation
-                        .supports_value_type(&left.ty, key.null_safe)
-                    {
+                    if !key.match_relation.supports_typed(&left.ty, key.null_safe) {
                         errors.push(ValidationError::new(
                             path,
                             "hash join key match relation does not admit its frozen type or NULL mode",
@@ -1090,6 +1069,9 @@ pub(crate) fn validate_node_semantics(
                     .iter()
                     .map(|key| crate::join_key_source_value(fragment, node.id, key.right))
                     .collect::<Option<Vec<_>>>();
+                let has_variant_key = keys.iter().any(|key| {
+                    key.match_relation == novarocks_type_contract::JoinKeyMatch::VariantV1
+                });
                 let compatible = match (
                     distribution,
                     &node.required_inputs[0],
@@ -1116,7 +1098,15 @@ pub(crate) fn validate_node_semantics(
                             ..
                         },
                     ) => {
-                        left_scheme == right_scheme
+                        let algorithm = left_scheme.definition.algorithm;
+                        let signed = if has_variant_key {
+                            algorithm
+                                == novarocks_type_contract::PartitionHashAlgorithm::NativeVariantV1
+                        } else {
+                            !algorithm.is_variant()
+                        };
+                        signed
+                            && left_scheme == right_scheme
                             && left_keys.as_deref() == Some(left.as_ref())
                             && right_keys.as_deref() == Some(right.as_ref())
                     }
@@ -1141,7 +1131,8 @@ pub(crate) fn validate_node_semantics(
                             ..
                         },
                     ) => {
-                        left_scheme == right_scheme
+                        !has_variant_key
+                            && left_scheme == right_scheme
                             && left_keys.as_deref() == Some(left.as_ref())
                             && right_keys.as_deref() == Some(right.as_ref())
                     }

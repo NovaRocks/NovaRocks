@@ -4387,9 +4387,9 @@ mod terminal_signal_tests {
                     .collect::<DictionaryArray<Int32Type>>(),
             );
             let json: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
-                Some(&[1, 0x80, 1, 0][..]),
+                Some(&[2, 0x80, 1, 0][..]),
                 None,
-                Some(&[1, 0x80, 1, 0][..]),
+                Some(&[2, 0x80, 1, 0][..]),
             ]));
             let slots = [
                 (1, "payload", &text, ValueKind::String),

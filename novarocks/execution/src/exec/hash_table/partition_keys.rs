@@ -19,7 +19,9 @@
 //! column combination and canonical numeric domains, never byte decoding or a
 //! second byte hash. Ordinary exchange keeps its original partition mapping.
 
-use std::{alloc::Layout, mem::size_of, ops::Range};
+use std::{alloc::Layout, cell::RefCell, mem::size_of, ops::Range, ptr::NonNull};
+
+use allocator_api2::alloc::{AllocError, Allocator, Global};
 
 use arrow::array::{
     Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
@@ -28,13 +30,16 @@ use arrow::array::{
     TimestampNanosecondArray, TimestampSecondArray,
 };
 use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+use novarocks_type_contract::{FunctionValueType, KeyRelation, ValueTypeStorageLifetime};
 use novarocks_value_arrays::{
     ByteLayout, ValueError, ValueFailure, ValueViolation,
     access::ByteSource,
     control::ValueStructure,
     decode::{DecodedBytes, PreparedTemporalArray, ValueConversionContext},
-    hash_eq::{ByteHashAlgorithm, NullHash, hash_row_observed},
+    hash_eq::{
+        ByteHashAlgorithm, KeyPreparationFailure, KeyRows, NullHash, PreparedKeyOperations,
+        hash_row_observed,
+    },
     hydrate::{HydrateOptions, HydrateProjection},
     reachability::ReachableRows,
 };
@@ -94,11 +99,16 @@ impl InputConstructionOwner for SourceKeyOwner<'_> {
 
 pub(crate) struct TupleHashBatch {
     hashes: Vec<Option<u64>>,
+    matchable: Option<Vec<bool>>,
     _storage: ValueTypeStorageLifetime,
 }
 impl TupleHashBatch {
     pub(crate) fn as_slice(&self) -> &[Option<u64>] {
         &self.hashes
+    }
+
+    pub(crate) fn is_matchable(&self, row: usize) -> bool {
+        self.matchable.as_ref().is_none_or(|rows| rows[row])
     }
 }
 
@@ -162,6 +172,116 @@ pub(crate) fn native_exchange_v2_hashes_observed(
     checkpoint: &dyn Fn() -> ExecutionResult<()>,
 ) -> ExecutionResult<TupleHashBatch> {
     tuple_hashes_observed::<true>(arrays, key_types, selected, conversions, owner, checkpoint)
+}
+
+/// Caller-owned growth for the semantic Variant cursor. The hash author
+/// advances actual selected values; this preserves a refusal from their Work.
+#[derive(Clone, Copy)]
+struct VariantHashAllocator<'a> {
+    owner: &'a dyn InputConstructionOwner,
+    refusal: &'a RefCell<Option<ConstructionFailure>>,
+}
+
+// SAFETY: every returned block comes from Global; clones release it through
+// the same allocator. Growth uses Allocator's allocate/copy/release sequence.
+unsafe impl Allocator for VariantHashAllocator<'_> {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        if let Err(cause) = self.owner.request(layout) {
+            *self.refusal.borrow_mut() = Some(cause);
+            return Err(AllocError);
+        }
+        Global.allocate(layout)
+    }
+
+    unsafe fn deallocate(&self, pointer: NonNull<u8>, layout: Layout) {
+        // SAFETY: this trait implementation allocates through Global.
+        unsafe { Global.deallocate(pointer, layout) };
+    }
+}
+
+/// The two Variant algorithms use the same typed hash. Placement owns the
+/// consumer-specific policy for an independent occurrence.
+pub(crate) fn variant_tuple_hashes_observed(
+    arrays: &[ArrayRef],
+    key_types: &[FunctionValueType],
+    selected: &ReachableRows<'_>,
+    _conversions: &mut ValueConversionContext,
+    owner: &dyn InputConstructionOwner,
+    checkpoint: &dyn Fn() -> ExecutionResult<()>,
+) -> ExecutionResult<TupleHashBatch> {
+    checkpoint()?;
+    if arrays.is_empty()
+        || arrays.len() != key_types.len()
+        || arrays.iter().any(|array| array.len() != selected.len())
+    {
+        return Err(invariant(ValueViolation::Layout));
+    }
+    let mut hashes = allocate_partition_vector::<Option<u64>>(owner, selected.len())?;
+    hashes.resize(selected.len(), None);
+    let mut matchable = allocate_partition_vector::<bool>(owner, selected.len())?;
+    matchable.resize(selected.len(), true);
+    let mut work = |_| checkpoint();
+    let refusal = RefCell::new(None);
+    let allocator = VariantHashAllocator {
+        owner,
+        refusal: &refusal,
+    };
+    let mut hash_leaf =
+        |variant: novarocks_value_arrays::variant::VariantRef<'_>,
+         work: &mut novarocks_value_arrays::control::Work<'_, ExecutionFailure>| {
+            let result = novarocks_functions::variant_value::relation::hash_in(
+                variant, BYTE_HASH, &allocator, work,
+            );
+            match refusal.borrow_mut().take() {
+                Some(cause) => Err(ValueFailure::Caller(cause.into())),
+                None => result,
+            }
+        };
+    for (array, ty) in arrays.iter().zip(key_types) {
+        let ops = PreparedKeyOperations::prepare_with_variant_leaves_observed(
+            ty,
+            KeyRelation::Equal,
+            true,
+            &mut work,
+        )
+        .map_err(|error| match error {
+            KeyPreparationFailure::Unsupported(_) => invariant(ValueViolation::Layout),
+            KeyPreparationFailure::Caller(cause) => cause,
+        })?;
+        let bound = ops
+            .bind_observed(array, KeyRows::All, &mut work)
+            .map_err(original_failure)?;
+        selected
+            .for_each(&mut |row| {
+                let key = ops
+                    .hash_with_variant(&bound, row, &mut work, &mut hash_leaf)
+                    .map_err(original_failure)?;
+                hashes[row] = Some(combine(hashes[row].unwrap_or(FNV_SEED), key.hash));
+                matchable[row] &= key.matchable;
+                checkpoint()
+            })
+            .map_err(original_failure)?;
+    }
+    Ok(TupleHashBatch {
+        hashes,
+        matchable: Some(matchable),
+        _storage: owner.storage_lifetime(),
+    })
+}
+
+fn allocate_partition_vector<T>(
+    owner: &dyn InputConstructionOwner,
+    rows: usize,
+) -> ExecutionResult<Vec<T>> {
+    request::<T>(owner, rows)?;
+    let mut values = Vec::new();
+    values.try_reserve_exact(rows).map_err(|source| {
+        ExecutionFailure::from_domain(ValueError::Allocation {
+            requested: rows.saturating_mul(size_of::<T>()),
+            source,
+        })
+    })?;
+    Ok(values)
 }
 
 fn tuple_hashes_observed<const UNORDERED_MAP: bool>(
@@ -239,6 +359,7 @@ fn tuple_hashes_observed<const UNORDERED_MAP: bool>(
     checkpoint()?;
     Ok(TupleHashBatch {
         hashes,
+        matchable: None,
         _storage: storage,
     })
 }
@@ -1287,6 +1408,41 @@ pub(crate) fn typed_encoded_tuple_fixture(
 }
 
 #[cfg(test)]
+pub(crate) fn variant_partition_fixture() -> (ArrayRef, FunctionValueType) {
+    use arrow::array::LargeBinaryArray;
+    use novarocks_type_contract::ValueLogicalType;
+
+    fn serialized(value: &[u8]) -> Vec<u8> {
+        let mut framed = ((3 + value.len()) as u32).to_le_bytes().to_vec();
+        framed.extend_from_slice(&[1, 0, 0]);
+        framed.extend_from_slice(value);
+        framed
+    }
+    let integer = serialized(&[3 << 2, 1]);
+    let decimal = serialized(&[8 << 2, 1, 10, 0, 0, 0]);
+    let mut nan = vec![7 << 2];
+    nan.extend_from_slice(&f64::NAN.to_le_bytes());
+    let nan = serialized(&nan);
+    let null = serialized(&[0]);
+    (
+        std::sync::Arc::new(LargeBinaryArray::from(vec![
+            Some(integer.as_slice()),
+            Some(decimal.as_slice()),
+            Some(nan.as_slice()),
+            Some(nan.as_slice()),
+            None,
+            Some(null.as_slice()),
+        ])),
+        FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            ValueLogicalType::Variant,
+        )
+        .unwrap(),
+    )
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::runtime::mem_tracker::MemTracker;
@@ -1314,6 +1470,40 @@ mod tests {
         let schema = factory.create_compiled_chunk_schema(&declaration).unwrap();
         factory.begin_typed_construction(&schema).unwrap()
     }
+    #[test]
+    fn both_variant_placement_levels_share_exact_typed_keys() {
+        use novarocks_type_contract::PartitionHashDomain;
+
+        let (array, ty) = variant_partition_fixture();
+        let owner = owner();
+        let batch = variant_tuple_hashes_observed(
+            &[array],
+            &[ty],
+            &ReachableRows::all(6),
+            &mut ValueConversionContext::default(),
+            owner.as_ref(),
+            &|| Ok(()),
+        )
+        .unwrap();
+        let hashes = batch.as_slice();
+        for domain in [
+            PartitionHashDomain::InstanceV1,
+            PartitionHashDomain::DriverV1,
+        ] {
+            assert_eq!(
+                domain.mix(hashes[0].unwrap()),
+                domain.mix(hashes[1].unwrap())
+            );
+        }
+        assert!(batch.is_matchable(0));
+        assert!(batch.is_matchable(1));
+        assert!(!batch.is_matchable(2));
+        assert!(!batch.is_matchable(3));
+        assert!(batch.is_matchable(4));
+        assert!(batch.is_matchable(5));
+        assert_ne!(hashes[4], hashes[5]);
+    }
+
     fn hashes(array: ArrayRef, ty: FunctionValueType, selected: &[usize]) -> Vec<Option<u64>> {
         let len = array.len();
         let owner = owner();

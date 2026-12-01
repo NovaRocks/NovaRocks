@@ -204,7 +204,7 @@ impl OwnedCanonicalColumn {
     ) -> ExecutionResult<Self> {
         match input.spec.equalities()[column] {
             KeyEquality::IeeeFloat => Err(invariant(ValueViolation::Carrier)),
-            KeyEquality::SqlGrouping(_) => {
+            KeyEquality::SqlGrouping(_) | KeyEquality::Variant(_) => {
                 Self::copy_with_policy::<false>(input, column, rows, owner, host, control, target)
             }
             KeyEquality::ResultContent => {
@@ -230,7 +230,8 @@ impl OwnedCanonicalColumn {
             .get(column)
             .ok_or_else(|| invariant(ValueViolation::Bounds))?;
         if super::prepared::is_fixed(signed.data_type())
-            || ByteLayout::from_data_type(signed.data_type()).is_some()
+            || (ByteLayout::from_data_type(signed.data_type()).is_some()
+                && !input.spec.uses_variant(column))
         {
             return Err(invariant(ValueViolation::Carrier));
         }
@@ -382,9 +383,10 @@ impl OwnedCanonicalColumn {
         }
         match self.spec.equalities()[column] {
             KeyEquality::IeeeFloat => Err(invariant(ValueViolation::Carrier)),
-            KeyEquality::SqlGrouping(_) => self.compare_with_policy::<false>(
-                input, column, input_rows, owned_rows, output, checkpoint,
-            ),
+            KeyEquality::SqlGrouping(_) | KeyEquality::Variant(_) => self
+                .compare_with_policy::<false>(
+                    input, column, input_rows, owned_rows, output, checkpoint,
+                ),
             KeyEquality::ResultContent => self.compare_with_policy::<true>(
                 input, column, input_rows, owned_rows, output, checkpoint,
             ),
@@ -436,7 +438,7 @@ impl OwnedCanonicalColumn {
                     return Err(invariant(ValueViolation::Bounds));
                 }
                 let comparison = canonical_component_forms(encoded.value(stored.row))?.0;
-                if input.uses_unordered_map(column)? {
+                if input.spec.uses_variant(column) || input.uses_unordered_map(column)? {
                     u8::from(
                         input.component_equals::<CONTENT>(column, row, comparison, checkpoint)?,
                     )

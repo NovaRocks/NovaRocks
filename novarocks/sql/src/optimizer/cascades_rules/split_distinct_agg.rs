@@ -679,12 +679,10 @@ fn apply_four_phase(
 
     // GLOBAL: scalar; aggregates all MERGES.
     //
-    // Correctness note: when the preserved distinct aggregate is count(distinct x),
-    // the physical expression becomes multi_distinct_count with is_merge_agg=true,
-    // which merges bitmap states across DISTINCT_LOCAL instances. This is correct
-    // because DISTINCT_GLOBAL partitions data by x, guaranteeing each DISTINCT_LOCAL
-    // instance sees a disjoint subset of distinct x values. Bitmap union over
-    // disjoint sets is equivalent to sum of partial counts.
+    // Preserve the selected count DISTINCT state through the scalar rollup.
+    // DISTINCT_GLOBAL has already reduced matchable keys across destinations.
+    // The Variant state also carries each independent occurrence through
+    // DISTINCT_LOCAL and adds its count during the final merge.
     let global_merge = vec![true; phase_aggs.len()];
     let global_aggregate_columns = aggregate_output_columns(
         &memo.scalars,
@@ -778,7 +776,6 @@ mod tests {
                 columns: vec![],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             children: vec![],

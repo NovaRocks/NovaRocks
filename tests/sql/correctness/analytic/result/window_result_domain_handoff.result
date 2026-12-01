@@ -1,17 +1,17 @@
 -- query 3
--- legacy
+-- types	integer	bigint	bigint
 id	first_variant	next_variant
 1	1	2
 2	1	NULL
 
 -- query 4
--- legacy
+-- types	integer	json
 id	next_json
-1	{"a": 2}
+1	{"a":2}
 2	{}
 
 -- query 5
--- legacy
+-- types	integer
 id
 1
 2

@@ -14,17 +14,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Wire tags and byte ranges for native JSON v1. Item reads are shallow and
+//! Wire tags and byte ranges for native JSON. Item reads are shallow and
 //! allocate nothing. Functions owns the interpretation and validation of
 //! scalar values and container members.
 
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 pub const NULL: u8 = 1 << 5;
 pub const SCALAR: u8 = 2 << 5;
 pub const ARRAY: u8 = 3 << 5;
 pub const OBJECT: u8 = 4 << 5;
 pub const INDEX_ARRAY: u8 = 5 << 5;
 pub const INDEX_OBJECT: u8 = 6 << 5;
+/// A number with a canonical numeric item and a separate JSON token.
+pub const PRESENTED_NUMBER: u8 = 7 << 5;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FrameError {
@@ -56,6 +58,12 @@ pub fn split_item(bytes: &[u8]) -> Result<(&[u8], &[u8]), FrameError> {
     let (&tag, mut payload) = bytes.split_first().ok_or(FrameError::Extent)?;
     match tag {
         NULL => {}
+        PRESENTED_NUMBER => {
+            // The function owner validates the enclosed numeric item and
+            // verifies the token against it, without recursive tag parsing.
+            take_blob(&mut payload)?;
+            take_blob(&mut payload)?;
+        }
         tag if tag & 0xe1 == SCALAR => match (tag >> 1) & 15 {
             1 | 3 => take(&mut payload, 1)?,
             2 => take_blob(&mut payload)?,
