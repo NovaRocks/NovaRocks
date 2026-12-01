@@ -408,7 +408,7 @@ impl PreparedListing {
             );
             let mut observer = Observer::start(&preparation_root, &producer_freeze)?;
             let catalog_sql = if role_local {
-                launch = fixture.role_local_static_launch(root, "cl_normal", &observer.uri, 3)?;
+                launch = fixture.static_launch(root, "cl_normal", &observer.uri)?;
                 "USE cl_normal.information_schema".to_owned()
             } else {
                 launch

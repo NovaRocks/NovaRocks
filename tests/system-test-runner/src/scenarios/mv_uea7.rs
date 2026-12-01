@@ -131,35 +131,14 @@ impl ManagedMvRestFixture {
         catalog: &str,
         rest_uri: &str,
     ) -> Result<ScenarioLaunchConfig> {
-        self.static_launch_at(&scenario_root.join("catalogs.toml"), catalog, rest_uri)
+        self.static_launch_at(&scenario_root.join("managed-catalog"), catalog, rest_uri)
     }
 
     pub(super) fn static_launch_at(
         &self,
-        snapshot_path: &Path,
+        declaration_root: &Path,
         catalog: &str,
         rest_uri: &str,
-    ) -> Result<ScenarioLaunchConfig> {
-        let endpoints = self.rest.endpoints();
-        let catalog = preconfigured_rest_catalog(
-            catalog,
-            rest_uri,
-            &endpoints.rest_warehouse,
-            &endpoints.minio_endpoint,
-            (CREDENTIAL_NAME, CREDENTIAL_GENERATION),
-            BTreeMap::new(),
-        )?;
-        let mut launch = self.role_config();
-        install_static_catalogs_at(snapshot_path, &mut launch, &[catalog])?;
-        Ok(launch)
-    }
-
-    pub(super) fn role_local_static_launch(
-        &self,
-        scenario_root: &Path,
-        name: &str,
-        rest_uri: &str,
-        backend_count: usize,
     ) -> Result<ScenarioLaunchConfig> {
         use novarocks_cluster_harness::preconfigured_catalog::{
             PreparedRoleCatalogDirectory, RoleCatalogFixture,
@@ -188,33 +167,19 @@ impl ManagedMvRestFixture {
             ),
         ]);
         let definitions = [RoleCatalogFixture {
-            name: name.to_owned(),
+            name: catalog.to_owned(),
             properties,
             extension: None,
             trino_compatible: true,
         }];
         let mut launch = self.role_config();
-        let fe = PreparedRoleCatalogDirectory::prepare(
-            &scenario_root.join("role-catalog-fe"),
-            &definitions,
-        )?;
+        std::fs::create_dir(declaration_root).context("create managed REST role input root")?;
+        let fe = PreparedRoleCatalogDirectory::prepare(&declaration_root.join("fe"), &definitions)?;
+        let be = PreparedRoleCatalogDirectory::prepare(&declaration_root.join("be"), &definitions)?;
         launch.config_overlay.fe = Some(fe.overlay()?);
         launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
-        launch.config_overlay.be = None;
-        for index in 0..backend_count {
-            let be = PreparedRoleCatalogDirectory::prepare(
-                &scenario_root.join(format!("role-catalog-be-{index}")),
-                &definitions,
-            )?;
-            launch
-                .config_overlay
-                .be_by_index
-                .insert(index, be.overlay()?);
-            launch
-                .config_overlay
-                .be_catalog_roots
-                .insert(index, be.root().to_owned());
-        }
+        launch.config_overlay.be = Some(be.overlay()?);
+        launch.config_overlay.be_catalog_root = Some(be.root().to_owned());
         Ok(launch)
     }
 

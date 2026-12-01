@@ -945,6 +945,7 @@ pub struct CrossProcessConfigOverlay {
     pub be_by_index: BTreeMap<usize, String>,
     /// Prepared fixture roots for the role TOMLs and their catalog sidecars.
     pub fe_catalog_root: Option<PathBuf>,
+    pub be_catalog_root: Option<PathBuf>,
     pub be_catalog_roots: BTreeMap<usize, PathBuf>,
 }
 
@@ -4274,7 +4275,8 @@ impl CrossProcessCluster {
                 config_overlay
                     .be_catalog_roots
                     .get(&i)
-                    .map(PathBuf::as_path),
+                    .map(PathBuf::as_path)
+                    .or(config_overlay.be_catalog_root.as_deref()),
                 &format!("be_{i}.toml"),
             )?;
             let rendered = render(ClusterProcessRole::Be, i)?;

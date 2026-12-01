@@ -103,7 +103,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
         let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "mv-external")?;
         let launch = rest.static_launch_at(
-            &scenario_root.join("catalog-snapshot.toml"),
+            &scenario_root.join("catalog-snapshot"),
             Self::CATALOG,
             proxy.entry.uri(),
         )?;
@@ -680,7 +680,7 @@ impl Scenario for MvConcurrentExternalRefresh {
         let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "actor-a")?;
         let mut launch = rest.static_launch_at(
-            &scenario_root.join("actor-a-catalog.toml"),
+            &scenario_root.join("actor-a-catalog"),
             "system_mv_concurrent",
             proxy.entry.uri(),
         )?;
@@ -743,7 +743,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                 "actor-b",
             )?;
             let input = rest.static_launch_at(
-                &context.scenario_root().join("actor-b-catalog.toml"),
+                &context.scenario_root().join("actor-b-catalog"),
                 CATALOG,
                 peer.entry.uri(),
             )?;
@@ -3714,7 +3714,7 @@ impl MvRewriteBindingBarrier {
             let rest = fixture.rest.rest_uri().to_owned();
             let proxy = PublicationCatalogFixture::start(rest.clone())?;
             let input = fixture.rest.static_launch_at(
-                &root.join("rewrite-peer-catalog.toml"),
+                &root.join("rewrite-peer-catalog"),
                 CATALOG,
                 proxy.uri(),
             )?;
@@ -4867,7 +4867,7 @@ impl Scenario for MvLegacyInterpretationRebuild {
         };
 
         let preconfigured = fixture.static_launch_at(
-            &scenario_root.join("legacy-candidate-catalog.toml"),
+            &scenario_root.join("legacy-candidate-catalog"),
             "system_mv_legacy_interpretation",
             fixture.rest_uri(),
         )?;
@@ -5772,7 +5772,7 @@ impl Scenario for MvLakePublicationRestartRebuild {
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
         let fixture = ManagedMvRestFixture::start_unbound(scenario_root)?;
         let launch = fixture.static_launch_at(
-            &scenario_root.join("lake-publication-catalog.toml"),
+            &scenario_root.join("lake-publication-catalog"),
             "system_mv_lake_rebuild",
             fixture.rest_uri(),
         )?;

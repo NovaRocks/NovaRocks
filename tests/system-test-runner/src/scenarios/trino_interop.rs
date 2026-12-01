@@ -11,13 +11,11 @@ use crate::scenario::{
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::fixture_run::{RunBudget, RunStorageScope};
-use novarocks_cluster_harness::preconfigured_catalog::PreconfiguredCatalog;
+use novarocks_cluster_harness::preconfigured_catalog::{
+    PreparedRoleCatalogDirectory, RoleCatalogFixture,
+};
 use novarocks_cluster_harness::reference_inputs::{ReferenceInput, ResolvedReference};
 use novarocks_cluster_harness::resource_registration::{Registration, register};
-use novarocks_spi::connector::{
-    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
-    CredentialConsumerRole, NodeLocalCredentialReference, StaticCredentialReference,
-};
 use novarocks_test_support::ManagedCommand;
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -85,28 +83,22 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 
 fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaunchConfig> {
     let mut launch = ScenarioLaunchConfig::default();
-    let (fe, be) = (
-        &mut launch.child_environment.fe,
-        &mut launch.child_environment.be,
-    );
-    let overlay = &mut launch.config_overlay;
-    let mut bindings = Vec::new();
-    for (config_env, file, purpose, role, role_overlay, environment) in [
+    let mut storage_kind = None;
+    let mut s3_properties = std::collections::BTreeMap::new();
+    let mut extension = std::collections::BTreeMap::new();
+    let mut scopes = std::collections::BTreeMap::new();
+    for (config_env, file, purpose, environment) in [
         (
             "NOVAROCKS_FE_CONFIG",
             "fe.toml",
-            CatalogCredentialPurpose::ObjectStoreMetadata,
-            CredentialConsumerRole::Frontend,
-            &mut overlay.fe,
-            fe,
+            "metadata",
+            &mut launch.child_environment.fe,
         ),
         (
             "NOVAROCKS_BE_CONFIG",
             "be.toml",
-            CatalogCredentialPurpose::ObjectStoreData,
-            CredentialConsumerRole::Backend,
-            &mut overlay.be,
-            be,
+            "data",
+            &mut launch.child_environment.be,
         ),
     ] {
         let config = PathBuf::from(
@@ -137,40 +129,54 @@ fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaun
                 .with_context(|| format!("published {config_env} credential is missing {key}"))
         };
         ensure!(
-            field("purpose")?
-                == match role {
-                    CredentialConsumerRole::Frontend => "object-store-metadata",
-                    _ => "object-store-data",
-                },
+            field("purpose")? == format!("object-store-{purpose}"),
             "published {config_env} fixture credential has the wrong role"
         );
-        let name = field("name")?;
-        let generation = field("generation")?;
-        let mode = match field("kind")? {
+        let kind = field("kind")?;
+        ensure!(
+            storage_kind.as_deref().is_none_or(|first| first == kind),
+            "published interop roles disagree on fixture storage kind"
+        );
+        storage_kind = Some(kind.to_owned());
+        match kind {
             "s3" => {
-                for variable in S3_CREDENTIAL_ENV {
+                for (property, variable) in ["s3.aws-access-key", "s3.aws-secret-key"]
+                    .into_iter()
+                    .zip(S3_CREDENTIAL_ENV)
+                {
                     let value = std::env::var(variable)
                         .with_context(|| format!("missing published fixture {variable}"))?;
                     ensure!(!value.is_empty(), "empty published fixture {variable}");
                     environment.insert(variable.to_owned(), value);
+                    s3_properties.insert(property.to_owned(), format!("${{ENV:{variable}}}"));
                 }
-                CatalogCredentialMode::Static(StaticCredentialReference::try_new(name, generation)?)
             }
-            "aliyun-ecs-ram-role" => CatalogCredentialMode::NodeLocal(
-                NodeLocalCredentialReference::try_new(name, generation)?,
-            ),
+            "aliyun-ecs-ram-role" => {
+                let role = field("role_name")?;
+                environment.insert("NOVA_OSS_ROLE_NAME".into(), role.into());
+                extension.insert("s3.credential-source".into(), kind.into());
+                extension.insert("s3.role-name".into(), "${ENV:NOVA_OSS_ROLE_NAME}".into());
+                let filename = format!("ecs-{purpose}.json");
+                extension.insert(
+                    format!("s3.{purpose}.scope-prefixes-file"),
+                    filename.clone(),
+                );
+                let prefixes = credential
+                    .get("scope_prefixes")
+                    .and_then(toml::Value::as_array)
+                    .context("published interop ECS fixture scope is missing")?
+                    .iter()
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .map(str::to_owned)
+                            .context("invalid interop ECS fixture prefix")
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                scopes.insert(filename, prefixes);
+            }
             _ => anyhow::bail!("published {config_env} has an unsupported fixture credential kind"),
-        };
-        bindings.push(CatalogCredentialBinding::try_new(purpose, role, mode)?);
-        // Keep the harness-owned topology and state store from the original System config.
-        let connector = toml::Table::from_iter([(
-            "credentials".into(),
-            toml::Value::Array(credentials.clone()),
-        )]);
-        *role_overlay = Some(toml::to_string(&toml::Table::from_iter([(
-            "connector".into(),
-            toml::Value::Table(connector),
-        )]))?);
+        }
     }
     let sql_config = fs::read_to_string(publication.with_file_name("sql-test.toml"))?
         .parse::<toml::Table>()
@@ -179,15 +185,18 @@ fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaun
         .get("env")
         .and_then(toml::Value::as_table)
         .context("published interop SQL fixture configuration has no environment inputs")?;
-    let mut properties = [("iceberg.catalog.type".into(), "rest".into())]
-        .into_iter()
-        .collect::<std::collections::BTreeMap<String, String>>();
+    let mut properties = std::collections::BTreeMap::from([
+        ("connector.name".into(), "iceberg".into()),
+        ("iceberg.catalog.type".into(), "rest".into()),
+        ("fs.s3.enabled".into(), "true".into()),
+    ]);
+    properties.extend(s3_properties);
     for (property, input) in [
-        ("uri", "iceberg_rest_uri"),
-        ("warehouse", "iceberg_rest_warehouse"),
-        ("aws.s3.endpoint", "oss_endpoint"),
-        ("aws.s3.region", "oss_region"),
-        ("aws.s3.enable_path_style_access", "oss_path_style"),
+        ("iceberg.rest-catalog.uri", "iceberg_rest_uri"),
+        ("iceberg.rest-catalog.warehouse", "iceberg_rest_warehouse"),
+        ("s3.endpoint", "oss_endpoint"),
+        ("s3.region", "oss_region"),
+        ("s3.path-style-access", "oss_path_style"),
     ] {
         let value = inputs
             .get(input)
@@ -196,8 +205,26 @@ fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaun
             .with_context(|| format!("published interop SQL fixture omitted {input}"))?;
         properties.insert(property.into(), value.into());
     }
-    let catalog = PreconfiguredCatalog::new(CATALOG, "iceberg", properties, bindings)?;
-    super::mv_uea7::install_static_catalogs(root, &mut launch, &[catalog])?;
+    let catalogs = [RoleCatalogFixture {
+        name: CATALOG.to_owned(),
+        properties,
+        extension: (!extension.is_empty()).then_some(extension),
+        trino_compatible: true,
+    }];
+    let fe = PreparedRoleCatalogDirectory::prepare_with_scope_files(
+        &root.join("role-catalog-fe"),
+        &catalogs,
+        &scopes,
+    )?;
+    let be = PreparedRoleCatalogDirectory::prepare_with_scope_files(
+        &root.join("role-catalog-be"),
+        &catalogs,
+        &scopes,
+    )?;
+    launch.config_overlay.fe = Some(fe.overlay()?);
+    launch.config_overlay.be = Some(be.overlay()?);
+    launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
+    launch.config_overlay.be_catalog_root = Some(be.root().to_owned());
     Ok(launch)
 }
 
