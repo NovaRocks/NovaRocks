@@ -288,7 +288,7 @@ fn node_units_keep_local_zero_distinct_ports_source_pool_and_repeated_outputs() 
     );
 }
 #[test]
-fn unit_root_wire_presence_and_fragment_root_header_boundary_remain_explicit() {
+fn unit_root_wire_presence_is_independent_of_the_fragment_root_total() {
     let package = pair();
     let encoded = encode_fragment_package(&package, &Control).unwrap();
     let model = FragmentDecodeResourceModel::try_new(&Control).unwrap();
@@ -352,23 +352,17 @@ fn unit_root_wire_presence_and_fragment_root_header_boundary_remain_explicit() {
             &PackageDecodeLimits::FROZEN,
             &Control,
         );
-        if count < novarocks_type_contract::MAX_CONTROL_USE_REFERENCES {
-            assert!(matches!(
-                result,
-                Err(PackageDecodeError::Expression(novarocks_plan_codec::physical_expression_v2::ExpressionCodecError::InvalidShape("unit root definition is absent")))
-            ));
-        } else {
-            assert!(matches!(
-                result,
+        assert!(
+            matches!(
+                &result,
                 Err(PackageDecodeError::Expression(
-                    novarocks_plan_codec::physical_expression_v2::ExpressionCodecError::Unit(
-                        novarocks_expression_contract::UnitError::Flow(
-                            novarocks_type_contract::ExpressionControlFlowError::TooManyItems
-                        )
+                    novarocks_plan_codec::physical_expression_v2::ExpressionCodecError::InvalidShape(
+                        "unit root definition is absent"
                     )
                 ))
-            ));
-        }
+            ),
+            "{count} declared roots: {result:?}"
+        );
     }
 }
 
