@@ -381,8 +381,13 @@ impl PreparedReadManifestList {
             .flatten();
         let mut admitted_backing = None;
         let (retention, owned_bytes) = if let Some(context) = governed {
-            let owned = crate::manifest::target_query::descriptor_bytes(list.entries().iter())
-                .map_err(raw_read_failure)?;
+            let owned = if actual_context.is_some() {
+                owned_backing::manifest_list_bytes(list.entries())
+                    .map_err(|_| allocation_error())?
+            } else {
+                crate::manifest::target_query::descriptor_bytes(list.entries().iter())
+                    .map_err(raw_read_failure)?
+            };
             let header = novarocks_type_contract::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<Self>(),
             )
@@ -550,8 +555,7 @@ async fn load_candidate_manifest_list(
     drop(bytes);
     drop(raw);
     context.check_active().map_err(original)?;
-    let live = crate::manifest::target_query::descriptor_bytes(list.entries().iter())
-        .map_err(|error| scan_resource_error(error.to_string()))?;
+    let live = owned_backing::manifest_list_bytes(list.entries())?;
     let backing = context.reserve_metadata_backing(live).map_err(original)?;
     Ok((list, backing))
 }

@@ -21,7 +21,8 @@ use crate::delete_semantics::{
     CanonicalScalar, DeleteKind, FieldMetrics, RawDeleteFile, TypedPartition,
 };
 use crate::iceberg::spec::{
-    DataFile, Datum, Literal, ManifestEntry, ManifestEntryRef, PrimitiveLiteral, Struct,
+    DataFile, Datum, Literal, ManifestEntry, ManifestEntryRef, ManifestFile, PrimitiveLiteral,
+    Struct,
 };
 use crate::read_model::IcebergDataFileMetadata;
 use crate::scan_model::IcebergColumnStats;
@@ -29,7 +30,9 @@ use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorMetadataBacking, ConnectorOperationControl,
     ConnectorRequestContext,
 };
-use novarocks_type_contract::owned_resources::{hashmap::fresh_table_layout, layout::arc_layout};
+use novarocks_type_contract::owned_resources::{
+    hashmap::fresh_table_layout, layout::arc_layout, vec::original_resize_growth,
+};
 use std::alloc::Layout;
 use std::fmt::{self, Write};
 
@@ -263,6 +266,28 @@ pub(super) fn array_bytes<T>(capacity: usize) -> Result<u64, ReadFailure> {
         .map_err(|_| overflow())
 }
 
+fn avro_sequence_capacity<T>(len: usize) -> Result<usize, ReadFailure> {
+    if len == 0 {
+        return Ok(0);
+    }
+    let minimum = original_resize_growth::<T>(0, 0, 1)
+        .map_err(|_| overflow())?
+        .requested_capacity;
+    len.max(minimum)
+        .checked_next_power_of_two()
+        .ok_or_else(overflow)
+}
+
+pub(super) fn manifest_list_bytes(entries: &[ManifestFile]) -> Result<u64, ReadFailure> {
+    // The locked SDK exposes only the slice. Its Avro sequence visitor pushes
+    // without a size hint, and its fallible conversion can reuse that allocation.
+    // The public descriptor is at least as large as each versioned serde record.
+    let descriptors =
+        crate::manifest::target_query::descriptor_bytes(entries.iter()).map_err(|_| overflow())?;
+    let spare = avro_sequence_capacity::<ManifestFile>(entries.len())? - entries.len();
+    add(descriptors, array_bytes::<ManifestFile>(spare)?)
+}
+
 fn arc_array_bytes<T>(len: usize) -> Result<u64, ReadFailure> {
     let elements = Layout::array::<T>(len).map_err(|_| overflow())?;
     Ok(arc_layout(elements).map_err(|_| overflow())?.size() as u64)
@@ -303,10 +328,21 @@ pub(super) fn partition_bytes(value: &Struct) -> Result<u64, ReadFailure> {
 }
 
 pub(super) fn data_file_bytes(file: &DataFile) -> Result<u64, ReadFailure> {
-    // The pinned Avro serde visitor copies strings and reserves the exact-size
-    // sequence hint for offsets and ID vectors. The raw file conversion moves
-    // these values and copies key metadata from its byte buffer into a Vec.
-    let mut total = partition_bytes(file.partition())?;
+    // The pinned Avro serde visitor copies strings. Its sequence visitor
+    // supplies no size hint, so bound the spare capacity of moved offset and ID
+    // vectors. The raw file conversion copies key metadata into a Vec.
+    let partition = file.partition();
+    let fields = partition.fields().len();
+    // The raw record uses a (String, RawLiteralEnum) sequence. Two Vec
+    // headers hold its largest variant and a third covers the discriminant
+    // and padding. During conversion the SDK can reuse those record slots.
+    type RawPartitionSlot = (String, [Vec<()>; 3]);
+    let raw_slots = avro_sequence_capacity::<RawPartitionSlot>(fields)?;
+    let typed_slots = avro_sequence_capacity::<Option<Literal>>(fields)?;
+    let field_bytes = array_bytes::<RawPartitionSlot>(raw_slots)?
+        .max(array_bytes::<Option<Literal>>(typed_slots)?);
+    let fixed_fields = array_bytes::<Option<Literal>>(fields)?;
+    let mut total = add(partition_bytes(partition)?, field_bytes - fixed_fields)?;
     total = add(total, file.file_path().len() as u64)?;
     total = add(
         total,
@@ -315,11 +351,15 @@ pub(super) fn data_file_bytes(file: &DataFile) -> Result<u64, ReadFailure> {
     total = add(total, file.key_metadata().map_or(0, <[u8]>::len) as u64)?;
     total = add(
         total,
-        array_bytes::<i64>(file.split_offsets().map_or(0, <[i64]>::len))?,
+        array_bytes::<i64>(avro_sequence_capacity::<i64>(
+            file.split_offsets().map_or(0, <[i64]>::len),
+        )?)?,
     )?;
     total = add(
         total,
-        array_bytes::<i32>(file.equality_ids().as_ref().map_or(0, Vec::len))?,
+        array_bytes::<i32>(avro_sequence_capacity::<i32>(
+            file.equality_ids().as_ref().map_or(0, Vec::len),
+        )?)?,
     )?;
     for map in [
         file.column_sizes(),
