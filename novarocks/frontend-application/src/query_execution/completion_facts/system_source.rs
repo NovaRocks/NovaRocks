@@ -43,7 +43,10 @@ use crate::system_tables::{
 use crate::wake::NotifyWake;
 use novarocks_mv_application::{
     freshness::{MvSourceObservation, MvSourceState},
-    persistence::codec::BindingOccurrence,
+    persistence::{
+        codec::{BindingDependency, BindingDocument, BindingOccurrence},
+        exact_revision::restore_persisted_object,
+    },
 };
 use novarocks_query_application::{
     api::StatementNativeHealthFailure,
@@ -54,14 +57,13 @@ use novarocks_query_application::{
 };
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorOperationControl,
-    ConnectorTableIdentity, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
-    ConnectorTableObjectSelector, ConnectorTableResolution, DiscoveredColumn, DiscoveredRelation,
+    ConnectorTableIdentity, ConnectorTableObjectId, DiscoveredColumn, DiscoveredRelation,
     DiscoveryProjection, DiscoveryRelationKind, ProviderMetadataCpuPort,
 };
 use novarocks_sql::compiler::{SqlCompileError, SystemTableSnapshotFact, SystemTableSnapshotNeed};
 use novarocks_sql::system_table::{SystemTableKeyConstraint, SystemTableKeyValues};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     pin::Pin,
     sync::Mutex,
@@ -589,6 +591,17 @@ fn lake_inventory_closed() -> SystemTableError {
     SystemTableError::Internal("original system MV inventory is closed".into())
 }
 
+fn unavailable_view_inventory_item(kind: ConnectorErrorKind) -> bool {
+    matches!(
+        kind,
+        ConnectorErrorKind::CorruptData
+            | ConnectorErrorKind::NotFound
+            | ConnectorErrorKind::Unsupported
+            | ConnectorErrorKind::PermissionDenied
+            | ConnectorErrorKind::Unavailable
+    )
+}
+
 #[async_trait]
 impl OwnedMvInventory for LakeMvInventory {
     async fn next(&mut self) -> Result<Option<InventoryRow>, SystemTableError> {
@@ -718,16 +731,7 @@ impl OwnedMvInventory for LakeMvInventory {
             let public = match observed {
                 Ok(Some(public)) => public,
                 Ok(None) => continue,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        ConnectorErrorKind::CorruptData
-                            | ConnectorErrorKind::NotFound
-                            | ConnectorErrorKind::Unsupported
-                            | ConnectorErrorKind::PermissionDenied
-                            | ConnectorErrorKind::Unavailable
-                    ) =>
-                {
+                Err(error) if unavailable_view_inventory_item(error.kind()) => {
                     tracing::debug!(%error, "Public view classification is unavailable during MV inventory");
                     continue;
                 }
@@ -743,55 +747,121 @@ impl OwnedMvInventory for LakeMvInventory {
     }
 }
 
-impl FrontendSystemTableFacts {
-    async fn capture_named_table(
-        &self,
-        pin: &PinnedCatalogListing,
-        schema: &str,
-        table: &str,
-    ) -> Result<Option<ConnectorTableObjectBinding>, SystemTableError> {
-        use crate::mv::domain::staged_create::CaptureFailure;
+type UpstreamViewStorage = BTreeMap<[u8; 16], BTreeMap<String, ConnectorTableObjectId>>;
 
-        let result = self
-            .capture
-            .capture(
-                pin.pin(),
-                &self.factory()?,
-                ConnectorTableObjectCaptureRequest {
-                    table: ConnectorTableIdentity {
-                        instance_id: pin.pin().binding().descriptor().instance_id.clone(),
-                        namespace: schema.into(),
-                        table: table.into(),
-                    },
-                    resolution: ConnectorTableResolution::StrictBaseTable,
-                    selector: ConnectorTableObjectSelector::Current,
-                    context: self.scope.connector_context.clone(),
-                },
-            )
-            .await;
-        match result {
-            Ok(binding) => Ok(Some(binding)),
-            Err(CaptureFailure::Provider(error))
-                if error.kind() == ConnectorErrorKind::NotFound =>
-            {
-                Ok(None)
-            }
-            Err(CaptureFailure::Provider(error)) => Err(error.into()),
-            Err(CaptureFailure::Admission(error)) => Err(work_error(error)),
+// Source occurrences locate physical scans. The nested-view dependencies
+// identify which public objects are eligible for the inventory projection.
+fn upstream_view_storage(
+    binding: &BindingDocument,
+) -> Result<BTreeMap<(String, String), UpstreamViewStorage>, SystemTableError> {
+    let mut occurrences = BTreeMap::<_, Vec<_>>::new();
+    for occurrence in &binding.occurrences {
+        occurrences
+            .entry(&occurrence.object_id)
+            .or_default()
+            .push(occurrence);
+    }
+    let mut namespaces: BTreeMap<_, UpstreamViewStorage> = BTreeMap::new();
+    for dependency in &binding.dependencies {
+        let BindingDependency::NestedMvView {
+            view_uuid,
+            object_id,
+            ..
+        } = dependency
+        else {
+            continue;
+        };
+        let Some(sources) = occurrences.get(object_id) else {
+            continue;
+        };
+        let object = restore_persisted_object(object_id)
+            .map_err(|error| SystemTableError::Internal(error.to_string()))?;
+        for occurrence in sources {
+            namespaces
+                .entry((
+                    occurrence.catalog_at_binding.clone(),
+                    occurrence.namespace_at_binding.clone(),
+                ))
+                .or_default()
+                .entry(*view_uuid)
+                .or_default()
+                .insert(occurrence.relation_at_binding.clone(), object.clone());
         }
     }
+    Ok(namespaces)
+}
 
-    fn project_mv_view(
+impl FrontendSystemTableFacts {
+    async fn upstream_names_in_namespace(
         &self,
-        pin: &PinnedCatalogListing,
-        binding: &ConnectorTableObjectBinding,
-    ) -> Result<Option<novarocks_spi::connector::KeyedDocumentView>, SystemTableError> {
-        crate::mv::domain::lake_rebuild::named_document_view(
+        catalog: &str,
+        schema: &str,
+        mut expected: UpstreamViewStorage,
+        names: &mut BTreeSet<String>,
+    ) -> Result<(), SystemTableError> {
+        let pin = self.pin(catalog)?;
+        let context = crate::connector::context_for_planning_pin_typed(
             pin.pin(),
-            &binding.metadata,
-            self.scope.connector_context.clone(),
-        )
-        .map_err(system_mv_document_error)
+            self.scope
+                .connector_context
+                .clone()
+                .with_metadata_cpu(self.metadata_cpu(catalog, &pin)?),
+        )?;
+        let mut views = PublicMvViewCursor::new(schema, &context);
+        while !expected.is_empty() {
+            let identity = match views.next(pin.pin(), &context).await {
+                Ok(Some(identity)) => identity,
+                Ok(None) => return Ok(()),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ConnectorErrorKind::Unsupported | ConnectorErrorKind::NotFound
+                    ) =>
+                {
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let public = match observe_public_view(pin.pin(), identity, context.clone(), None).await
+            {
+                Ok(Some(public)) => public,
+                Ok(None) => continue,
+                Err(error) if unavailable_view_inventory_item(error.kind()) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let ConnectorObjectKind::MaterializedView { storage_table } = &public.kind else {
+                continue;
+            };
+            let Some(object) = expected
+                .get(&public.version.uuid)
+                .and_then(|objects| objects.get(storage_table.name.as_ref()))
+            else {
+                continue;
+            };
+            if public.metadata.is_err()
+                || storage_table.catalog.is_some()
+                || !matches!(storage_table.namespace.as_ref(), [name] if name.as_ref() == schema)
+            {
+                continue;
+            }
+            match observe_public_view_storage(pin.pin(), &public, context.clone(), None).await {
+                Ok(NamedViewStorage::Managed { documents, .. })
+                    if &documents.object_id == object =>
+                {
+                    names.insert(format!("{catalog}.{schema}.{}", public.identity.view));
+                    expected.remove(&public.version.uuid);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    let error = system_mv_document_error(error);
+                    if !matches!(&error, SystemTableError::Provider(error) if unavailable_view_inventory_item(error.kind()))
+                    {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1459,44 +1529,21 @@ impl StatementSystemTableSource for FrontendSystemTableFacts {
 
     async fn upstream_materialized_views(
         &self,
-        occurrences: &[BindingOccurrence],
+        binding: &BindingDocument,
         _: &ConnectorRequestContext,
     ) -> Result<Vec<String>, SystemTableError> {
         let source = self.self_ref.clone();
-        let occurrences = occurrences.to_vec();
+        let namespaces = upstream_view_storage(binding)?;
         self.install(Box::pin(async move {
             let result = async {
-                use novarocks_mv_application::persistence::exact_revision::restore_persisted_object;
                 let source = source.upgrade().ok_or_else(lake_inventory_closed)?;
-                let mut names = Vec::new();
-                let mut seen = std::collections::BTreeSet::new();
-                for occurrence in &occurrences {
-                    let target = (
-                        &occurrence.catalog_at_binding,
-                        &occurrence.namespace_at_binding,
-                        &occurrence.relation_at_binding,
-                    );
-                    if !seen.insert(target) {
-                        continue;
-                    }
-                    let pin = source.pin(target.0)?;
-                    if pin.pin().binding().descriptor().provider_id.as_str() != "iceberg" {
-                        continue;
-                    }
-                    let Some(binding) =
-                        source.capture_named_table(&pin, target.1, target.2).await?
-                    else {
-                        continue;
-                    };
-                    let expected = restore_persisted_object(&occurrence.object_id)
-                        .map_err(|error| SystemTableError::Internal(error.to_string()))?;
-                    if expected == binding.object_id
-                        && source.project_mv_view(&pin, &binding)?.is_some()
-                    {
-                        names.push(format!("{}.{}.{}", target.0, target.1, target.2));
-                    }
+                let mut names = BTreeSet::new();
+                for ((catalog, schema), expected) in namespaces {
+                    source
+                        .upstream_names_in_namespace(&catalog, &schema, expected, &mut names)
+                        .await?;
                 }
-                Ok(names)
+                Ok(names.into_iter().collect())
             }
             .await;
             Response::Names(result)

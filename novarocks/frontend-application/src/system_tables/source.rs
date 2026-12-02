@@ -19,7 +19,9 @@
 use arrow::record_batch::RecordBatch;
 use async_trait::async_trait;
 use novarocks_mv_application::freshness::MvSourceObservation;
-use novarocks_mv_application::persistence::codec::{BindingOccurrence, PublicationInput};
+use novarocks_mv_application::persistence::codec::{
+    BindingDocument, BindingOccurrence, PublicationInput,
+};
 use novarocks_mv_application::readiness::MvListedManageability;
 use novarocks_query_application::system_tables::{SystemTableError, SystemTableSnapshot};
 use novarocks_query_application::view::LocalViewSnapshot;
@@ -305,7 +307,7 @@ pub(crate) trait StatementSystemTableSource: Send + Sync {
     }
     async fn upstream_materialized_views(
         &self,
-        occurrences: &[BindingOccurrence],
+        binding: &BindingDocument,
         context: &ConnectorRequestContext,
     ) -> Result<Vec<String>, SystemTableError>;
     async fn current_sources(

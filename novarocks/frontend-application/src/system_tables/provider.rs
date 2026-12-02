@@ -353,10 +353,7 @@ impl SystemTableProvider for FrontendSystemTableProvider {
                     let upstream = if request.requires(8) {
                         Some(
                             self.source
-                                .upstream_materialized_views(
-                                    &projection.binding().occurrences,
-                                    request.context,
-                                )
+                                .upstream_materialized_views(projection.binding(), request.context)
                                 .await?,
                         )
                     } else {

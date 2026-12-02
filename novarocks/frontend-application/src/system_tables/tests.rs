@@ -25,7 +25,9 @@ use arrow::{
 };
 use async_trait::async_trait;
 use novarocks_mv_application::freshness::{MvSourceObservation, MvSourceState};
-use novarocks_mv_application::persistence::codec::{BindingOccurrence, PublicationInput};
+use novarocks_mv_application::persistence::codec::{
+    BindingDocument, BindingOccurrence, PublicationInput,
+};
 use novarocks_mv_application::persistence::identity::{NativeDataVersion, ObjectIdentity};
 use novarocks_query_application::{
     system_tables::{
@@ -241,7 +243,7 @@ impl StatementSystemTableSource for Source {
     }
     async fn upstream_materialized_views(
         &self,
-        _: &[BindingOccurrence],
+        _: &BindingDocument,
         _: &ConnectorRequestContext,
     ) -> Result<Vec<String>, SystemTableError> {
         self.call("dependencies");
