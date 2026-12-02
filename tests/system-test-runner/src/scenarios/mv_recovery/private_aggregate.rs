@@ -30,7 +30,7 @@ mod scoped_extrema;
 use super::*;
 use crate::scenarios::mv_uea7_documents::wire::{
     AGGREGATE_STATE_RECORD, RECORD, ROOT, Version, aggregate_state_evidence,
-    aggregate_state_update, proto_fields, record,
+    aggregate_state_update, binding_view_anchor, proto_fields, record,
 };
 use novarocks_cluster_harness::s3_write_fault::{S3Operation, S3WriteEvent};
 use serde_json::Value;
@@ -407,6 +407,7 @@ fn verify_cold_store(
                     serde_json::to_vec_pretty(&serde_json::json!({
                         "erased_store": erase_store, "state_table": state, "state_uuid": uuid,
                         "state_snapshot": t, "result_snapshot": s, "source_snapshot": source,
+                        "t_generation": aggregate_generation(&ahead, t, distinct_fixture::uuid(&source_table)?)?,
                         "catalog_requests": requests, "tasks_before_nochange": before,
                         "tasks_after_nochange": after, "resume_pages": terminal.pages, "nochange_pages": noop.pages,
                         "original_object_requests": original_trace, "successor_object_requests": successor,
@@ -1248,6 +1249,17 @@ pub(super) fn state_window(
     Ok((evidence.from.map(|from| from[0]), evidence.to[0]))
 }
 
+fn aggregate_generation(metadata: &Value, snapshot: i64, source_uuid: &str) -> Result<Value> {
+    let evidence = aggregate_state_evidence(
+        state_record_frame(metadata, snapshot)?,
+        &[(0, source_uuid.as_bytes())],
+    )?;
+    Ok(serde_json::json!({
+        "format": evidence.format,
+        "reset_operation_id": evidence.reset_operation_id,
+    }))
+}
+
 fn require_no_change_object_io(events: &[S3WriteEvent], storage: [&Value; 3]) -> Result<()> {
     let prefixes = storage.map(data_path);
     let [source, state, result] = prefixes;
@@ -1324,8 +1336,14 @@ pub(in crate::scenarios) fn state_binding(storage: &Value) -> Result<(String, St
             .as_str()
             .context("S binding version is absent")?,
     )?;
-    ensure!(version.id == root && version.identity()? == root && version.format.version == 3);
-    let nested = proto_fields(&version.bytes()?)?
+    let body = version.bytes()?;
+    ensure!(
+        version.id == root
+            && version.identity()? == root
+            && matches!(version.format.version, 3 | 4)
+            && (version.format.version == 4) == binding_view_anchor(&body)?.is_some()
+    );
+    let nested = proto_fields(&body)?
         .into_iter()
         .find(|(tag, _)| *tag == 7)
         .context("binding has no private T")?

@@ -124,7 +124,7 @@ fn remaining(deadline: Instant) -> Result<Duration> {
 
 fn projected_endpoint(endpoint: IcebergViewFixtureEndpoint) -> Result<String> {
     let (env_key, publication_key) = match endpoint {
-        IcebergViewFixtureEndpoint::Rest => ("NOVAROCKS_ICEBERG_REST_URI", "iceberg_rest"),
+        IcebergViewFixtureEndpoint::Rest => ("NOVAROCKS_ICEBERG_REST_STOCK_URI", "iceberg_rest"),
         IcebergViewFixtureEndpoint::RestMv => ("NOVAROCKS_ICEBERG_REST_MV_URI", "iceberg_rest_mv"),
     };
     let uri = std::env::var(env_key)

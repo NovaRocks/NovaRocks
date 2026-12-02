@@ -313,6 +313,8 @@ pub(in crate::scenarios) const AGGREGATE_STATE_RECORD: &str =
     "novarocks.doc.v2.record.novarocks.mv.aggregate-state~aggregate-state";
 
 pub(in crate::scenarios) struct AggregateStateEvidence {
+    pub format: u8,
+    pub reset_operation_id: Option<[u8; 16]>,
     pub update: u8,
     pub from: Option<Vec<i64>>,
     pub to: Vec<i64>,
@@ -334,7 +336,19 @@ pub(in crate::scenarios) fn aggregate_state_evidence(
         "incremental T record has no original From vector"
     );
     let to = aggregate_endpoints(document_field(&fields, 8)?, occurrences)?;
-    Ok(AggregateStateEvidence { update, from, to })
+    let format = document_field(&fields, 1)?[0];
+    let reset_operation_id = fields
+        .iter()
+        .find(|(tag, _)| *tag == 9)
+        .map(|(_, value)| value.as_slice().try_into())
+        .transpose()?;
+    Ok(AggregateStateEvidence {
+        format,
+        reset_operation_id,
+        update,
+        from,
+        to,
+    })
 }
 
 pub(in crate::scenarios) fn aggregate_state_update(frame: &str) -> Result<Vec<u8>> {
@@ -353,14 +367,19 @@ fn aggregate_state_fields(frame: &str) -> Result<Vec<(u64, Vec<u8>)>> {
             (6, 2, false),
             (7, 2, false),
             (8, 2, false),
+            (9, 2, false),
         ],
         &[1, 2, 4, 5, 6, 8],
     )?;
     let fields = proto_fields(&record.payload)?;
-    ensure!(
-        document_field(&fields, 1)? == [1],
-        "unknown T record format"
-    );
+    let format = document_field(&fields, 1)?;
+    ensure!(matches!(format, [1] | [2]), "unknown T record format");
+    if let Some((_, generation)) = fields.iter().find(|(tag, _)| *tag == 9) {
+        ensure!(
+            format == [2] && exact_record_identity(generation, 16),
+            "invalid T reset generation"
+        );
+    }
     ensure!(
         matches!(document_field(&fields, 4)?, [1] | [2]),
         "invalid T update"
@@ -835,15 +854,28 @@ impl Graph {
         ensure!(
             b.owner == "novarocks.mv"
                 && b.name == "binding"
-                && b.format
-                    == Format {
-                        owner: "novarocks.mv".into(),
-                        name: "binding".into(),
-                        version: 2
-                    },
+                && b.format.owner == "novarocks.mv"
+                && b.format.name == "binding"
+                && matches!(b.format.version, 2 | 4),
             "invalid B format"
         );
-        ensure!(b.refs.len() == 3, "B must reference D, L and M");
+        let bytes = b.bytes()?;
+        let anchor = binding_view_anchor(&bytes)?;
+        ensure!(
+            anchor.is_some() == (b.format.version == 4),
+            "B content and envelope versions disagree"
+        );
+        let b4_fields = proto_fields(&bytes)?;
+        let t = b4_fields.iter().find(|(tag, _)| *tag == 7);
+        ensure!(
+            b.refs.len()
+                == if anchor.is_some() {
+                    2 + usize::from(t.is_some())
+                } else {
+                    3
+                },
+            "B relationship set does not match its format"
+        );
         let find = |name: &str| -> Result<String> {
             Ok(b.refs
                 .iter()
@@ -852,29 +884,59 @@ impl Graph {
                 .id
                 .clone())
         };
-        let d = find("definition")?;
+        if let Some((_, state)) = t {
+            let layout = find("aggregate-layout")?;
+            let exact = self
+                .versions
+                .get(&layout)
+                .context("B names a missing aggregate layout")?;
+            let state = proto_fields(state)?;
+            let frame = proto_fields(required_proto(&state, 4)?)?;
+            ensure!(
+                exact.owner == "novarocks.mv.aggregate-state"
+                    && exact.name == "layout"
+                    && exact.refs.is_empty()
+                    && required_proto(&frame, 1)? == unhex(&layout)?
+                    && required_proto(&frame, 2)? == Sha256::digest(exact.bytes()?).as_slice(),
+                "B names a different aggregate layout than its document relationship"
+            );
+        }
+        let d = if let Some(anchor) = anchor {
+            hex(&anchor.definition_digest)
+        } else {
+            find("definition")?
+        };
         let l = find("interpretation")?;
         let m = find("mapping")?;
-        let dv = self
-            .versions
-            .get(&d)
-            .with_context(|| format!("novarocks.doc.v2.rev.{d}: missing D"))?;
         let lv = self
             .versions
             .get(&l)
             .with_context(|| format!("novarocks.doc.v2.rev.{l}: missing L"))?;
-        ensure!(
-            dv.owner == "novarocks.mv"
-                && dv.name == "definition"
-                && dv.refs.is_empty()
-                && dv.format
-                    == Format {
-                        owner: "novarocks.mv".into(),
-                        name: "definition".into(),
-                        version: 2
-                    },
-            "invalid D"
-        );
+        let mut relationships = Vec::new();
+        if anchor.is_none() {
+            let dv = self
+                .versions
+                .get(&d)
+                .with_context(|| format!("novarocks.doc.v2.rev.{d}: missing D"))?;
+            ensure!(
+                dv.owner == "novarocks.mv"
+                    && dv.name == "definition"
+                    && dv.refs.is_empty()
+                    && dv.format
+                        == Format {
+                            owner: "novarocks.mv".into(),
+                            name: "definition".into(),
+                            version: 2
+                        },
+                "invalid D"
+            );
+            validate_definition(&dv.bytes()?)?;
+            relationships.push(Reference {
+                rel: "definition".into(),
+                id: d.clone(),
+            });
+        }
+        let expected_l = if anchor.is_some() { 4 } else { 3 };
         ensure!(
             lv.owner == "novarocks.mv"
                 && lv.name == "interpretation"
@@ -882,48 +944,35 @@ impl Graph {
                     == Format {
                         owner: "novarocks.mv".into(),
                         name: "interpretation".into(),
-                        version: 3
+                        version: expected_l
                     }
-                && lv.refs
-                    == vec![Reference {
-                        rel: "definition".into(),
-                        id: d.clone()
-                    }],
+                && lv.refs == relationships,
             "invalid L"
         );
         let lbytes = lv.bytes()?;
-        idl_shape(
-            &lbytes,
-            &[
-                (1, 0, false),
-                (2, 2, false),
-                (4, 2, true),
-                (5, 2, true),
-                (6, 2, false),
-                (7, 2, true),
-                (8, 2, true),
-                (9, 2, false),
-            ],
-            &[1, 2, 4, 9],
-        )?;
+        let mut shape = vec![
+            (1, 0, false),
+            (4, 2, true),
+            (5, 2, true),
+            (6, 2, false),
+            (7, 2, true),
+            (8, 2, true),
+            (9, 2, false),
+        ];
+        let mut required = vec![1, 4, 9];
+        let anchor_tag = if expected_l == 4 { 10 } else { 2 };
+        shape.push((anchor_tag, 2, false));
+        required.push(anchor_tag);
+        idl_shape(&lbytes, &shape, &required)?;
         let fields = proto_fields(&lbytes)?;
         ensure!(
-            fields
-                .iter()
-                .find(|(n, _)| *n == 1)
-                .map(|(_, b)| b.as_slice())
-                == Some(&[3][..]),
-            "L content is not format3"
+            required_proto(&fields, 1)? == [expected_l as u8],
+            "L content version differs from its envelope"
         );
         ensure!(
-            fields
-                .iter()
-                .find(|(n, _)| *n == 2)
-                .map(|(_, b)| b.as_slice())
-                == Some(unhex(&d)?.as_slice()),
-            "L does not embed D semantic identity"
+            required_proto(&fields, anchor_tag)? == unhex(&d)?,
+            "L embeds a different definition identity than B"
         );
-        validate_definition(&dv.bytes()?)?;
         let mv = self
             .versions
             .get(&m)
@@ -940,7 +989,6 @@ impl Graph {
                     },
             "invalid M"
         );
-        let bytes = b.bytes()?;
         binding_bounds(&bytes)?;
         validate_mapping(&mv.bytes()?, &bytes)?;
         Ok((d, l, m))
@@ -964,7 +1012,8 @@ impl Graph {
                 "Native window oracle requires the exact Iceberg snapshot format declaration"
             );
         }
-        let (_, values) = publication_payload_parts(&p.payload, bounds.len(), &bounds)?;
+        let body = publication_same_layout(&bytes, &p.payload)?;
+        let (_, values) = publication_payload_parts(body, bounds.len(), &bounds)?;
         values
             .iter()
             .map(|value| decode_snapshot_watermark(value))
@@ -1001,8 +1050,10 @@ impl Graph {
     pub fn record_logical_rows(&self, p: &Record) -> Result<Option<u64>> {
         let b = p.binding.as_ref().context("MV publication missing B")?;
         self.closure(b)?;
-        let bounds = binding_bounds(&self.versions[b].bytes()?)?;
-        validate_payload(&p.payload, bounds.len(), &bounds)
+        let bytes = self.versions[b].bytes()?;
+        let bounds = binding_bounds(&bytes)?;
+        let body = publication_same_layout(&bytes, &p.payload)?;
+        validate_payload(body, bounds.len(), &bounds)
     }
 }
 /// Parse just protobuf wire fields, retaining scalar's canonical varint bytes.
@@ -1120,6 +1171,80 @@ fn validate_definition(d: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn required_proto(fields: &[(u64, Vec<u8>)], tag: u64) -> Result<&[u8]> {
+    fields
+        .iter()
+        .find_map(|(number, value)| (*number == tag).then_some(value.as_slice()))
+        .with_context(|| format!("missing protobuf tag {tag}"))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::scenarios) struct ViewBindingAnchor {
+    pub definition_digest: [u8; 32],
+    pub view_uuid: Option<[u8; 16]>,
+    pub reset_operation_id: Option<[u8; 16]>,
+}
+
+pub(in crate::scenarios) fn binding_view_anchor(bytes: &[u8]) -> Result<Option<ViewBindingAnchor>> {
+    let fields = proto_fields(bytes)?;
+    if required_proto(&fields, 1)? != [4] {
+        return Ok(None);
+    }
+    let view = required_proto(&fields, 8)?;
+    idl_shape(
+        view,
+        &[
+            (1, 2, false),
+            (2, 2, false),
+            (3, 2, false),
+            (4, 2, true),
+            (5, 2, true),
+        ],
+        &[1, 4, 5],
+    )?;
+    let facts = proto_fields(view)?;
+    let fixed = |tag| -> Result<Option<[u8; 16]>> {
+        facts
+            .iter()
+            .find(|(number, _)| *number == tag)
+            .map(|(_, bytes)| Ok(bytes.as_slice().try_into()?))
+            .transpose()
+    };
+    let anchor = ViewBindingAnchor {
+        definition_digest: required_proto(&facts, 1)?.try_into()?,
+        view_uuid: fixed(2)?,
+        reset_operation_id: fixed(3)?,
+    };
+    ensure!(
+        anchor.reset_operation_id.is_none() || anchor.view_uuid.is_some(),
+        "B4 reset record lacks V identity"
+    );
+    Ok(Some(anchor))
+}
+
+fn publication_same_layout<'a>(binding: &[u8], publication: &'a [u8]) -> Result<&'a [u8]> {
+    let fields = proto_fields(binding)?;
+    let has_state = fields.iter().any(|(tag, _)| *tag == 7);
+    if let Some(anchor) = binding_view_anchor(binding)? {
+        ensure!(anchor.view_uuid.is_some(), "P is missing its B4's V UUID");
+    }
+    let expected = if has_state { 2 } else { 1 };
+    ensure!(
+        publication.first() == Some(&expected),
+        "P wire format disagrees with its B"
+    );
+    if has_state {
+        let snapshot = publication
+            .get(1..9)
+            .context("aggregate P has no T snapshot")?;
+        ensure!(
+            i64::from_be_bytes(snapshot.try_into()?) > 0,
+            "aggregate P has an invalid T snapshot"
+        );
+    }
+    Ok(publication)
+}
+
 fn binding_descriptors(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
     idl_shape(
         bytes,
@@ -1129,11 +1254,19 @@ fn binding_descriptors(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
             (4, 2, true),
             (5, 2, true),
             (6, 2, false),
+            (7, 2, false),
+            (8, 2, false),
         ],
         &[1, 3, 4, 6],
     )?;
     let fields = proto_fields(bytes)?;
-    ensure!(fields.first() == Some(&(1, vec![2])), "B is not format2");
+    let version = required_proto(&fields, 1)?;
+    ensure!(
+        (version == [2] && fields.iter().all(|(tag, _)| *tag < 7))
+            || (version == [4] && binding_view_anchor(bytes)?.is_some()),
+        "B has an incompatible format"
+    );
+    let is_v4 = version == [4];
     fields
         .into_iter()
         .filter(|(n, _)| *n == 3)
@@ -1155,10 +1288,29 @@ fn binding_descriptors(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
                     (12, 2, false),
                     (13, 2, true),
                     (14, 2, false),
+                    (15, 2, false),
+                    (16, 2, false),
                 ],
                 &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14],
             )?;
-            let mut fields = proto_fields(&occurrence)?.into_iter();
+            let occurrence_fields = proto_fields(&occurrence)?;
+            for (tag, field) in &occurrence_fields {
+                ensure!(
+                    *tag < 15 || (is_v4 && !field.is_empty()),
+                    "B contains incompatible endpoint evidence"
+                );
+            }
+            if is_v4 {
+                let visibility = required_proto(&occurrence_fields, 16)?;
+                idl_shape(visibility, &[(1, 0, false), (2, 0, false)], &[])?;
+                let visible = proto_fields(visibility)?;
+                ensure!(
+                    matches!(visible.as_slice(), [(1, present)] if present == &[1])
+                        || matches!(visible.as_slice(), [(2, _)]),
+                    "B4 occurrence has ambiguous visibility"
+                );
+            }
+            let mut fields = occurrence_fields.into_iter();
             ensure!(
                 fields
                     .nth(6)
@@ -1290,11 +1442,16 @@ fn publication_payload_parts(
     count: usize,
     bounds: &[usize],
 ) -> Result<(Option<u64>, Vec<Vec<u8>>)> {
-    ensure!(bytes.len() >= 28 && bytes[0] == 1, "invalid P header");
-    let frozen = i64::from_be_bytes(bytes[17..25].try_into()?);
+    let base = match bytes.first() {
+        Some(1) => 0,
+        Some(2) => 8,
+        _ => bail!("invalid P header"),
+    };
+    ensure!(bytes.len() >= 28 + base, "invalid P header");
+    let frozen = i64::from_be_bytes(bytes[base + 17..base + 25].try_into()?);
     ensure!(frozen >= 0, "negative P frozen time");
-    let mut p = 26;
-    let logical_rows = match bytes[25] {
+    let mut p = base + 26;
+    let logical_rows = match bytes[base + 25] {
         0 => None,
         1 => {
             let value = bytes.get(p..p + 8).context("truncated P logical rows")?;
@@ -1383,6 +1540,18 @@ mod tests {
         let expected = [(0, LEFT), (1, RIGHT)];
         let original = frame(false, false);
         let result = aggregate_state_evidence(&original, &expected).unwrap();
+        assert_eq!(result.format, 1);
+        assert_eq!(result.reset_operation_id, None);
+        let mut reset = record(&original).unwrap().payload;
+        reset[1] = 2;
+        field(9, &[8; 16], &mut reset);
+        let encoded = |body: &[u8]| format!("2.{}.{}", hex([3; 32]), URL_SAFE_NO_PAD.encode(body));
+        let after_reset = aggregate_state_evidence(&encoded(&reset), &expected).unwrap();
+        assert_eq!(after_reset.format, 2);
+        assert_eq!(after_reset.reset_operation_id, Some([8; 16]));
+        assert_eq!(after_reset.to, [51, 52]);
+        reset[1] = 1;
+        assert!(aggregate_state_evidence(&encoded(&reset), &expected).is_err());
         assert_eq!(result.update, 1);
         assert_eq!(result.from.as_deref(), Some([41, 42].as_slice()));
         assert_eq!(result.to, [51, 52]);

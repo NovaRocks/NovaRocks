@@ -1230,6 +1230,42 @@ class IsolatedEntryTests(RendererCase):
         with self.assertRaises(runtime.RuntimeFailure):
             entry.render_isolated_stack(bom(), 'nr-isolated-rest-test', {'control': 0}, self.entry, config, profile='publication-hook', hook_image='exact')
 
+    def test_rest_mv_profile_routes_spark_without_installing_a_hook(self):
+        stock = self.isolated()
+        result = self.isolated('rest-mv')
+        entry.render_entry(result['context'], self.entry)
+        manifest = json.loads((self.entry / 'manifest.json').read_text())
+        self.assertEqual(manifest['runtime']['profile'], 'rest-mv')
+        self.assertIsNone(manifest['runtime']['control_uri'])
+        self.assertEqual(result['record']['images'], stock['record']['images'])
+        self.assertEqual(result['record']['service_ports'], stock['record']['service_ports'])
+        self.assertEqual(manifest['spark']['container_rest_uri'], 'http://rest-mv:8181')
+        defaults = (self.entry / 'spark-defaults.conf').read_text()
+        self.assertIn('spark.sql.catalog.ice_rest.uri http://rest-mv:8181', defaults)
+        self.assertIn('spark.sql.catalog.ice_rest.warehouse s3://warehouse/test-worktree/rest-mv', defaults)
+
+    def test_mv_hook_targets_only_storage_table_capable_service_and_spark(self):
+        stock = self.isolated()
+        original = entry.blocks(entry.sections((self.entry / 'compose.yml').read_text())['services'])
+        hook = self.isolated('publication-mv-hook')
+        entry.render_entry(hook['context'], self.entry)
+        manifest = json.loads((self.entry / 'manifest.json').read_text())
+        rendered = entry.blocks(entry.sections((self.entry / 'compose.yml').read_text())['services'])
+        self.assertEqual(manifest['runtime']['profile'], 'publication-mv-hook')
+        self.assertEqual(manifest['runtime']['control_uri'], 'http://127.0.0.1:23101')
+        self.assertEqual(rendered['rest'], original['rest'])
+        self.assertIn('TracingFileIO', rendered['rest-mv'])
+        self.assertIn('8182', rendered['rest-mv'])
+        self.assertEqual(hook['record']['images']['rest'], stock['record']['images']['rest'])
+        self.assertEqual(hook['record']['images']['rest-mv']['image_id'], 'publication:exact')
+        self.assertEqual(hook['record']['service_ports']['rest'], {'8181/tcp': 21101})
+        self.assertEqual(hook['record']['service_ports']['rest-mv'], {'8181/tcp': 24101, '8182/tcp': 23101})
+        self.assertEqual(manifest['iceberg_rest']['uri'], 'http://127.0.0.1:21101')
+        self.assertEqual(manifest['iceberg_rest_mv']['uri'], 'http://127.0.0.1:24101')
+        self.assertEqual(manifest['spark']['container_rest_uri'], 'http://rest-mv:8181')
+        self.assertIn('spark.sql.catalog.ice_rest.uri http://rest-mv:8181',
+                      (self.entry / 'spark-defaults.conf').read_text())
+
     def test_isolated_teardown_is_exact_and_survives_missing_workspace(self):
         result = self.isolated()
         entry.render_entry(result['context'], self.entry)

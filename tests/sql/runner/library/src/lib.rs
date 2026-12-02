@@ -2913,13 +2913,13 @@ fn run_successful_step_domain_oracles(
             evidence.record(step, "mv_rest_document_graph", false, serde_json::json!({}));
         }
         match graph_result {
-            Ok(summary) => {
-                let _ = writeln!(log, "    @mv_rest_document_graph PASS {summary}");
+            Ok(report) => {
+                let _ = writeln!(log, "    @mv_rest_document_graph PASS {}", report.summary);
                 let mutations = (|| -> anyhow::Result<String> {
                     let expectation = mv_rest_document_graph::parse_expectation(directive)?;
                     let (namespace, table, publications) = (
-                        expectation.namespace,
-                        expectation.table,
+                        &report.storage_namespace,
+                        &report.storage_table,
                         expectation.publications,
                     );
                     let control = ctx.publication_catalog_control.as_ref()
@@ -2927,9 +2927,9 @@ fn run_successful_step_domain_oracles(
                             "MV REST mutation oracle requires the runner-owned publication catalog proxy"
                         ))?;
                     let counts = control.mutation_counts(namespace, table);
-                    let expected_commits = expectation
-                        .table_commits
-                        .unwrap_or(publications + expectation.slot_changes + 1);
+                    let expected_commits = expectation.table_commits.unwrap_or(
+                        publications + expectation.slot_changes + expectation.storage_resets + 1,
+                    );
                     anyhow::ensure!(
                         counts.stage_create_forwarded == 1
                             && counts.stage_create_succeeded == 1
@@ -6998,11 +6998,19 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     namespace_catalogs.bind_fixture_storage(&fixture.rest_storage_binding())?;
                 }
                 let fixture_endpoints = if let Some(fixture) = isolated_rest_catalog.as_ref() {
-                    FixtureEndpoints::from_isolated(
+                    let endpoints = FixtureEndpoints::from_isolated(
                         fixture.endpoints(),
                         &fixture.static_s3_identity(),
                         fixture.runtime_env_file()?,
-                    )?
+                    )?;
+                    if selected_suites
+                        .iter()
+                        .any(|suite| isolated_rest_catalog_suite(suite))
+                    {
+                        endpoints.with_primary_rest_mv()
+                    } else {
+                        endpoints
+                    }
                 } else {
                     FixtureEndpoints::from_runner_config(&runner_config)?
                 };
@@ -7068,9 +7076,12 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         .as_ref()
                         .context("MV V11 requires a private REST Catalog")?;
                     let identity = fixture.runtime_identity()?;
+                    let service = fixture
+                        .publication_hook_service()
+                        .context("publication fixture has no hooked service")?;
                     let image = identity
                         .images
-                        .get("rest")
+                        .get(service)
                         .context("publication hook image identity is absent")?;
                     println!(
                         "  V11 post-requirements REST hook image={} id={}",
@@ -7097,6 +7108,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     .as_ref()
                     .map(publication_catalog::PublicationCatalogFixture::control)
                     .transpose()?;
+                if let Some(control) = &publication_catalog_control {
+                    let path = results_writer.publication_request_log(index + 1);
+                    control.begin_request_recording(&path)?;
+                    results_writer.write(serde_json::json!({
+                        "kind": "publication_rest_observations",
+                        "path": path,
+                    }))?;
+                }
                 let fixture_catalogs = (!selected_suites.is_empty())
                     .then(|| {
                         preconfigured_catalogs::FixtureCatalogs::prepare(
@@ -8297,7 +8316,7 @@ fn fixture_launch_batches(
 ) -> Result<Vec<FixtureLaunchBatch>> {
     #[derive(PartialEq, Eq)]
     enum DiscoveryDomain {
-        Shared { private: bool },
+        Shared { private: bool, mv_primary: bool },
         Publication(String),
     }
     let mut batches: Vec<(DiscoveryDomain, FixtureLaunchBatch)> = Vec::new();
@@ -8313,6 +8332,7 @@ fn fixture_launch_batches(
         } else {
             DiscoveryDomain::Shared {
                 private: private_rest,
+                mv_primary: isolated_rest_catalog_suite(suite),
             }
         };
         if let Some((_, batch)) = batches.iter_mut().find(|(key, _)| *key == domain) {
@@ -8390,16 +8410,36 @@ fn start_isolated_rest_catalog(
         )
     })?;
     println!("→ starting an isolated Iceberg REST catalog for this run");
-    let (fixture, control_uri) = IsolatedIcebergRestFixture::start_private_with_budget(
-        &scenario_root,
-        budget,
-        selected_suites
-            .iter()
-            .any(|suite| suite == "mv-publication-v11"),
-    )?;
+    let (fixture, control_uri) = if selected_suites
+        .iter()
+        .any(|suite| suite == "mv-publication-v11")
+    {
+        let (fixture, uri) = IsolatedIcebergRestFixture::start_with_mv_publication_hook(
+            &scenario_root,
+            Some(budget),
+        )?;
+        (fixture, Some(uri))
+    } else if selected_suites
+        .iter()
+        .any(|suite| isolated_rest_catalog_suite(suite))
+    {
+        (
+            IsolatedIcebergRestFixture::start_private_mv_with_budget(&scenario_root, budget)?,
+            None,
+        )
+    } else {
+        IsolatedIcebergRestFixture::start_private_with_budget(&scenario_root, budget, false)?
+    };
     println!(
         "  isolated REST catalog {} (compose project {})",
-        fixture.endpoints().rest_uri,
+        if selected_suites
+            .iter()
+            .any(|suite| isolated_rest_catalog_suite(suite))
+        {
+            &fixture.endpoints().rest_mv_uri
+        } else {
+            &fixture.endpoints().rest_uri
+        },
         fixture.endpoints().compose_project
     );
     Ok((Some(fixture), control_uri))
@@ -10986,6 +11026,33 @@ oss_sk = "private-secret"
                 "{isolated_suite}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn mv_positive_and_stock_rest_suites_use_distinct_fixture_batches() {
+        let config = crate::types::RunnerConfig::default();
+        let suites = [
+            "materialized-view",
+            "iceberg-rest",
+            "mv-rewrite",
+            "mv-publication-v11",
+            "lake-publication",
+        ]
+        .map(str::to_owned);
+        let batches = super::fixture_launch_batches(&config, &suites, &suites).unwrap();
+        let observed = batches
+            .iter()
+            .map(|batch| batch.suites.as_slice())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            observed,
+            [
+                &["materialized-view", "mv-rewrite"][..],
+                &["iceberg-rest"][..],
+                &["mv-publication-v11"][..],
+                &["lake-publication"][..],
+            ]
+        );
     }
 
     #[test]

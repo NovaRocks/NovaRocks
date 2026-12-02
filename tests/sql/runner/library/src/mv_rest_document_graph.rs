@@ -12,6 +12,7 @@ use novarocks_fs::FileCancellation;
 use serde_json::Value;
 
 use crate::fixture_object_store::FixtureObjectStore;
+mod view;
 mod wire;
 
 #[cfg(test)]
@@ -20,10 +21,12 @@ mod tests;
 pub(crate) struct GraphExpectation<'a> {
     pub(crate) namespace: &'a str,
     pub(crate) table: &'a str,
+    view: bool,
     pub(crate) publications: usize,
     pub(crate) table_commits: Option<usize>,
     pub(crate) failed_table_commits: usize,
     pub(crate) slot_changes: usize,
+    pub(crate) storage_resets: usize,
     full_refreshes: usize,
     external_replaces: usize,
     logical_rows: Option<u64>,
@@ -45,10 +48,16 @@ enum MarkerExpectation {
     InvalidDefinition(wire::MarkerScope),
 }
 
+pub(crate) struct GraphReport {
+    pub(crate) summary: String,
+    pub(crate) storage_namespace: String,
+    pub(crate) storage_table: String,
+}
+
 /// Read the product's own REST metadata while the runner-owned isolated
 /// catalog and native cluster are still alive. SQL result rows alone cannot
-/// prove the retained P -> B -> D/L/M graph or the absence of document files.
-pub(crate) fn assert_graph(suite: &str, directive: &str) -> Result<String> {
+/// prove the retained P -> B document graph or the current V -> S pointer or the absence of document files.
+pub(crate) fn assert_graph(suite: &str, directive: &str) -> Result<GraphReport> {
     ensure!(
         matches!(
             suite,
@@ -60,21 +69,31 @@ pub(crate) fn assert_graph(suite: &str, directive: &str) -> Result<String> {
     let (namespace, table) = (expectation.namespace, expectation.table);
     let rest =
         std::env::var("NOVAROCKS_ICEBERG_REST_URI").context("isolated REST URI is unavailable")?;
-    let url = format!(
-        "{}/v1/namespaces/{namespace}/tables/{table}",
-        rest.trim_end_matches('/')
-    );
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()?;
-    let response = client
-        .get(&url)
-        .send()
-        .with_context(|| format!("read exact MV REST metadata at {url}"))?
-        .error_for_status()
-        .with_context(|| format!("REST did not return MV metadata at {url}"))?;
-    let value: Value = response.json().context("decode MV REST metadata")?;
-    let summary = verify_graph(&value, &expectation)?;
+    let view_response = expectation
+        .view
+        .then(|| read_relation(&client, &rest, &[namespace], "views", table))
+        .transpose()?;
+    let view = view_response.as_ref().map(view::read).transpose()?;
+    let (storage_namespace, storage_table) = match &view {
+        Some(view) => (view.storage_namespace.as_slice(), view.storage_table),
+        None => (std::slice::from_ref(&namespace), table),
+    };
+    let value = read_relation(&client, &rest, storage_namespace, "tables", storage_table)?;
+    let summary = if let Some(view) = view.as_ref() {
+        let graph = verify_graph_bound_to_view(&value, &expectation, Some(view))?;
+        format!(
+            "{graph}; V={}@{} S={}.{}",
+            wire::hex(&view.uuid),
+            view.version,
+            view.storage_namespace.join("."),
+            view.storage_table
+        )
+    } else {
+        verify_graph(&value, &expectation)?
+    };
     if let Some(source) = expectation.source {
         let source_url = format!(
             "{}/v1/namespaces/{namespace}/tables/{source}",
@@ -92,7 +111,38 @@ pub(crate) fn assert_graph(suite: &str, directive: &str) -> Result<String> {
         &value["metadata"],
         expectation.publications == 0 && expectation.slot_changes == 0,
     )?;
-    Ok(summary)
+    Ok(GraphReport {
+        summary,
+        storage_namespace: storage_namespace.join("\u{1f}"),
+        storage_table: storage_table.to_owned(),
+    })
+}
+
+fn read_relation(
+    client: &reqwest::blocking::Client,
+    rest: &str,
+    namespace: &[&str],
+    collection: &str,
+    name: &str,
+) -> Result<Value> {
+    let mut url = reqwest::Url::parse(rest).context("invalid fixture REST base URI")?;
+    url.path_segments_mut()
+        .map_err(|()| anyhow::anyhow!("fixture REST base URI has no path segments"))?
+        .pop_if_empty()
+        .extend([
+            "v1",
+            "namespaces",
+            &namespace.join("\u{1f}"),
+            collection,
+            name,
+        ]);
+    Ok(client
+        .get(url.clone())
+        .send()
+        .with_context(|| format!("read exact MV REST metadata at {url}"))?
+        .error_for_status()
+        .with_context(|| format!("REST did not return MV metadata at {url}"))?
+        .json()?)
 }
 
 pub(crate) fn parse_expectation(directive: &str) -> Result<GraphExpectation<'_>> {
@@ -101,6 +151,7 @@ pub(crate) fn parse_expectation(directive: &str) -> Result<GraphExpectation<'_>>
         .context("@mv_rest_document_graph requires <namespace>.<table>,publications=<count>")?;
     let mut parameters = parameters.split(',');
     let count = parameters.next().context("missing publication count")?;
+    let mut view = false;
     let mut metadata_only_last = false;
     let mut full_refresh_last = false;
     let mut append_last = false;
@@ -112,6 +163,7 @@ pub(crate) fn parse_expectation(directive: &str) -> Result<GraphExpectation<'_>>
     let mut table_commits = None;
     let mut failed_table_commits = None;
     let mut slot_changes = None;
+    let mut storage_resets = None;
     let mut full_refreshes = None;
     let mut external_replaces = None;
     let mut logical_rows = None;
@@ -119,6 +171,7 @@ pub(crate) fn parse_expectation(directive: &str) -> Result<GraphExpectation<'_>>
     let mut delete_files_min = None;
     for parameter in parameters {
         match parameter {
+            "view=true" if !view => view = true,
             "metadata-only-last=true" if !metadata_only_last => metadata_only_last = true,
             "full-refresh-last=true" if !full_refresh_last => full_refresh_last = true,
             "append-last=true" if !append_last => append_last = true,
@@ -172,6 +225,13 @@ pub(crate) fn parse_expectation(directive: &str) -> Result<GraphExpectation<'_>>
                         .context("invalid slot-changes count")?,
                 );
             }
+            value if value.starts_with("storage-resets=") && storage_resets.is_none() => {
+                storage_resets = Some(
+                    value["storage-resets=".len()..]
+                        .parse::<usize>()
+                        .context("invalid storage-resets count")?,
+                );
+            }
             value if value.starts_with("full-refreshes=") && full_refreshes.is_none() => {
                 full_refreshes = Some(
                     value["full-refreshes=".len()..]
@@ -211,6 +271,11 @@ pub(crate) fn parse_expectation(directive: &str) -> Result<GraphExpectation<'_>>
         }
     }
     let slot_changes = slot_changes.unwrap_or_default();
+    let storage_resets = storage_resets.unwrap_or_default();
+    ensure!(
+        storage_resets == 0 || view,
+        "storage-resets requires view=true"
+    );
     let full_refreshes = full_refreshes.unwrap_or_default();
     let publications = count
         .parse::<usize>()
@@ -241,7 +306,7 @@ pub(crate) fn parse_expectation(directive: &str) -> Result<GraphExpectation<'_>>
         "last publication can have only one expected physical write shape"
     );
     ensure!(
-        table_commits.is_none_or(|commits| commits > publications + slot_changes),
+        table_commits.is_none_or(|commits| commits > publications + slot_changes + storage_resets),
         "table-commits cannot be less than CREATE plus publication and slot commits"
     );
     let (namespace, table) = target
@@ -257,10 +322,12 @@ pub(crate) fn parse_expectation(directive: &str) -> Result<GraphExpectation<'_>>
     Ok(GraphExpectation {
         namespace,
         table,
+        view,
         publications,
         table_commits,
         failed_table_commits: failed_table_commits.unwrap_or_default(),
         slot_changes,
+        storage_resets,
         full_refreshes,
         external_replaces: external_replaces.unwrap_or_default(),
         logical_rows,
@@ -393,11 +460,13 @@ fn binding_facts<'a>(
         .context("missing binding version")?;
     let decoded = wire::binding(&candidate.content)?;
     let binding = mv_document(properties, id, "binding", decoded.format_version())?;
+    let is_view = decoded.view.is_some();
+    ensure!(
+        binding.refs.len()
+            == if is_view { 2 } else { 3 } + usize::from(decoded.aggregate_state.is_some()),
+        "B does not have exactly the relationships required by its format"
+    );
     if let Some(state) = &decoded.aggregate_state {
-        ensure!(
-            binding.refs.len() == 4,
-            "B3 must reference exactly D/L/M and one private layout"
-        );
         ensure!(
             storage_uuid == Some(state.storage_uuid.as_str()),
             "B3 names a different REST storage object"
@@ -415,27 +484,37 @@ fn binding_facts<'a>(
             .get(revision)
             .context("B3 aggregate layout version is missing")?;
         wire::aggregate_layout(layout, state)?;
-    } else {
-        ensure!(binding.refs.len() == 3, "B must reference exactly D/L/M");
     }
-    let definition = binding
-        .refs
-        .get("definition")
-        .context("B lacks definition relationship")?;
     let interpretation = binding
         .refs
         .get("interpretation")
         .context("B lacks interpretation relationship")?;
-    let d = mv_document(properties, definition, "definition", 2)?;
-    ensure!(d.refs.is_empty(), "D has unexpected relationships");
-    let l = mv_document(properties, interpretation, "interpretation", 3)?;
+    let l = mv_document(
+        properties,
+        interpretation,
+        "interpretation",
+        if is_view { 4 } else { 3 },
+    )?;
+    let definition = if let Some(view) = &decoded.view {
+        ensure!(l.refs.is_empty(), "L4 has unexpected relationships");
+        wire::hex(&view.definition_digest)
+    } else {
+        let definition = binding
+            .refs
+            .get("definition")
+            .context("B lacks definition relationship")?;
+        let d = mv_document(properties, definition, "definition", 2)?;
+        ensure!(d.refs.is_empty(), "D has unexpected relationships");
+        ensure!(
+            l.refs.len() == 1 && l.refs.get("definition") == Some(definition),
+            "L has inconsistent definition relationship"
+        );
+        wire::definition(&d.content)?;
+        definition.clone()
+    };
     ensure!(
-        l.refs.len() == 1 && l.refs.get("definition") == Some(definition),
-        "L has inconsistent definition relationship"
-    );
-    ensure!(
-        wire::interpretation_definition(&l.content, decoded.aggregate_state.as_ref())?
-            == *definition,
+        wire::interpretation_definition(&l.content, decoded.aggregate_state.as_ref(), is_view)?
+            == definition,
         "L embeds another definition identity"
     );
     let mapping = binding
@@ -444,10 +523,9 @@ fn binding_facts<'a>(
         .context("B lacks mapping relationship")?;
     let m = mv_document(properties, mapping, "mapping", 1)?;
     ensure!(m.refs.is_empty(), "M has unexpected relationships");
-    wire::definition(&d.content)?;
     wire::mapping(&m.content, &decoded.outputs)?;
     Ok(BindingFacts {
-        definition: definition.clone(),
+        definition,
         interpretation: interpretation.clone(),
         decoded,
         mapping: m,
@@ -492,6 +570,14 @@ fn summary_number(summary: &Value, key: &str) -> Result<u64> {
         .with_context(|| format!("invalid summary {key}"))
 }
 fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<String> {
+    verify_graph_bound_to_view(response, expectation, None)
+}
+
+fn verify_graph_bound_to_view(
+    response: &Value,
+    expectation: &GraphExpectation<'_>,
+    view: Option<&view::View<'_>>,
+) -> Result<String> {
     let metadata = response
         .get("metadata")
         .context("REST response lacks metadata")?;
@@ -502,6 +588,23 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
         .context("MV has no binding root")?;
     let storage_uuid = metadata["table-uuid"].as_str();
     let current_binding = binding_facts(&properties, root, storage_uuid)?;
+    if let Some(view) = view {
+        let facts = current_binding
+            .decoded
+            .view
+            .as_ref()
+            .context("V points at S without a B4 root")?;
+        ensure!(
+            facts.definition_digest == view.digest
+                && facts.view_uuid.is_none_or(|uuid| uuid == view.uuid),
+            "S's current B4 disagrees with the public V"
+        );
+        ensure!(
+            facts.reset_operation_id.is_none() || facts.view_uuid.is_some(),
+            "S reset is missing its V UUID"
+        );
+        eprintln!("{}", current_binding.decoded.view_sources()?);
+    }
     if let Some(name) = expectation.decimal_mapping {
         verify_decimal_mapping(metadata, &current_binding, name)?;
     }
@@ -576,6 +679,9 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
     let mut slots = 0;
     let mut external_replaces = 0;
     let mut slot_ids = BTreeSet::new();
+    let mut reset_ids = BTreeSet::new();
+    let mut reset_operations = BTreeSet::new();
+    let mut generation = None;
     let mut interpretations = BTreeSet::new();
     let markers = wire::markers(&properties)?;
     let mut active_publication = None;
@@ -619,6 +725,46 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
             }
         }
         let frame = records.get(wire::PUBLICATION_KEY);
+        if let Some(reset) = records.get(wire::STORAGE_RESET_KEY) {
+            let view = view.context("storage reset has no independently observed V")?;
+            ensure!(
+                operation == "delete" && !files_changed && records.len() == 1,
+                "storage reset is not an exact zero-file delete without P"
+            );
+            for key in ["total-records", "total-data-files", "total-delete-files"] {
+                ensure!(
+                    summary_number(&snapshot["summary"], key)? == 0,
+                    "storage reset has nonzero {key}"
+                );
+            }
+            let reset = wire::record(reset)?;
+            ensure!(reset.payload.is_empty(), "storage reset body is not empty");
+            let binding = reset
+                .binding
+                .context("storage reset has no exact replacement B")?;
+            let facts = binding_facts(&properties, &binding, storage_uuid)?;
+            let reset = facts
+                .decoded
+                .view
+                .context("storage reset does not identify B4")?;
+            ensure!(
+                reset.view_uuid == Some(view.uuid),
+                "storage reset names another V UUID"
+            );
+            let operation = reset
+                .reset_operation_id
+                .context("storage reset B has no operation ID")?;
+            ensure!(
+                reset_operations.insert(operation),
+                "storage reset operation repeated"
+            );
+            reset_ids.insert(id);
+            generation = Some(operation);
+            if Some(id) == current {
+                ensure!(binding == *root, "current reset and S root differ");
+            }
+            continue;
+        }
         if let Some(retirement_frame) = records.get(wire::RETIREMENT_KEY) {
             let retirement = wire::retirement(retirement_frame)?;
             ensure!(frame.is_none(), "retired snapshot also carries P");
@@ -683,12 +829,29 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
                 &facts.decoded.formats,
                 facts.decoded.publication_layout(),
             )?;
-            ensure!(
-                facts.definition == current_binding.definition,
-                "historical P changed D unexpectedly"
-            );
+            if let Some(view) = view {
+                let historical = facts.decoded.view.as_ref().context("P lacks its B4")?;
+                ensure!(
+                    historical.view_uuid == Some(view.uuid),
+                    "publication does not name its actual V UUID"
+                );
+                if let Some(generation) = generation {
+                    ensure!(
+                        historical.reset_operation_id == Some(generation),
+                        "P references a different S reset generation"
+                    );
+                }
+            } else if facts.decoded.view.is_none() {
+                ensure!(
+                    facts.definition == current_binding.definition,
+                    "historical P changed D unexpectedly"
+                );
+            }
             interpretations.insert(facts.interpretation);
-            if !expectation.interpretation_changes && expectation.binding_changes.is_none() {
+            if !expectation.interpretation_changes
+                && expectation.binding_changes.is_none()
+                && expectation.storage_resets == 0
+            {
                 ensure!(
                     binding == *root,
                     "ordinary publications do not share one B/D/L/M"
@@ -728,6 +891,13 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
                     );
                 }
                 ensure!(binding == *root, "current P and root differ");
+                if let Some(view) = view {
+                    let current = facts.decoded.view.as_ref().context("current P lacks B4")?;
+                    ensure!(
+                        current.definition_digest == view.digest,
+                        "current P does not bind the observed V definition"
+                    );
+                }
                 if let Some(rows) = expectation.logical_rows {
                     ensure!(
                         p.rows == Some(rows),
@@ -822,11 +992,18 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
         expectation.external_replaces
     );
     ensure!(
+        reset_ids.len() == expectation.storage_resets,
+        "storage resets {}, expected {}",
+        reset_ids.len(),
+        expectation.storage_resets
+    );
+    ensure!(
         snapshots.len()
             == expectation.publications
                 + expectation.slot_changes
                 + expectation.full_refreshes
                 + expectation.external_replaces
+                + expectation.storage_resets
                 + retirements.len(),
         "retained snapshots differ from publications, slot changes, FULL deletes, external REPLACE and retirements"
     );
@@ -881,6 +1058,7 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
     );
     for slot in [configuration] {
         if let Some(writer) = slot.writer
+            && !reset_ids.contains(&writer)
             && let Some(snapshot) = by_id.get(&writer)
         {
             ensure!(
@@ -936,8 +1114,9 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
     let private_state = active_state_snapshot
         .map_or_else(String::new, |id| format!("; current private state={id}"));
     Ok(format!(
-        "{} publications, {slots} slot snapshots resolve current B/D/L/M; private-bytes={}; current={current:?}{private_state}; no document files",
+        "{} publications, {slots} slot snapshots and {} resets; private-bytes={}; current={current:?}{private_state}; no document files",
         publications.len(),
+        reset_ids.len(),
         properties.private_bytes
     ))
 }
@@ -957,7 +1136,9 @@ fn full_refresh_pairs(
             .context("snapshot lacks ID")?;
         let summary = &snapshot["summary"];
         if !summary[FULL_REFRESH_STAGE].is_null()
-            || (summary["operation"] == "delete" && summary[wire::PUBLICATION_KEY].is_null())
+            || (summary["operation"] == "delete"
+                && summary[wire::PUBLICATION_KEY].is_null()
+                && summary[wire::STORAGE_RESET_KEY].is_null())
         {
             ensure!(
                 summary["operation"] == "delete" && summary[wire::PUBLICATION_KEY].is_null(),

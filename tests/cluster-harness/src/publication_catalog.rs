@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::net::SocketAddr;
@@ -42,6 +42,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod wire;
+
+pub use wire::{
+    CatalogObjectName, CatalogResponseObject, CatalogWireAction, CatalogWireRequest,
+    CatalogWireTarget, PrivateTableName, PurgeQuery,
+};
 
 const MAX_PROXY_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PROXY_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
@@ -116,6 +123,8 @@ struct AppState {
 pub struct CatalogRequestObservation {
     pub request_id: u64,
     pub unix_nanos: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire: Option<CatalogWireRequest>,
     #[serde(flatten)]
     pub event: CatalogRequestEvent,
 }
@@ -133,14 +142,108 @@ pub enum CatalogRequestEvent {
     DownstreamResponse {
         status: u16,
     },
+    /// The decoded identity from a complete, successful downstream body.
+    DownstreamObject {
+        object: CatalogResponseObject,
+    },
+    /// The deliberate loss of a real downstream response, even if the client exited.
+    DownstreamResponseSuppressed {
+        status: u16,
+    },
     /// The constructed response returned through the original live handler.
     ClientResponse {
         status: u16,
     },
 }
 
+/// The exact DELETE exchange and its most recent completed load at forwarding time.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PurgeObservation {
+    pub request_id: u64,
+    pub target: CatalogObjectName,
+    pub query: PurgeQuery,
+    pub forwarded: bool,
+    pub preceding_load: Option<CatalogResponseObject>,
+    pub downstream_status: Option<u16>,
+    pub response_suppressed: bool,
+    pub client_response_status: Option<u16>,
+}
+
 /// Wire conditions and marker keys for a recognized MV commit. Raw payloads,
 /// query parameters and headers are never included in the recording.
+fn exact_purge_observations(
+    observations: Vec<CatalogRequestObservation>,
+    target: &CatalogObjectName,
+) -> Result<Vec<PurgeObservation>> {
+    let mut load_ids = BTreeSet::new();
+    let mut latest_load = None;
+    let mut purges = BTreeMap::new();
+    for observation in observations {
+        let id = observation.request_id;
+        if let CatalogRequestEvent::Received { .. } = observation.event {
+            let Some(wire) = observation.wire else {
+                continue;
+            };
+            if wire.target.namespace != target.namespace
+                || wire.target.name.as_deref() != Some(target.name.as_str())
+            {
+                continue;
+            }
+            match wire.target.action {
+                CatalogWireAction::LoadTable => {
+                    load_ids.insert(id);
+                }
+                CatalogWireAction::PurgeTable => {
+                    let query = wire
+                        .purge_query
+                        .context("purge observation is missing its query")?;
+                    purges.insert(
+                        id,
+                        PurgeObservation {
+                            request_id: id,
+                            target: target.clone(),
+                            query,
+                            forwarded: false,
+                            preceding_load: None,
+                            downstream_status: None,
+                            response_suppressed: false,
+                            client_response_status: None,
+                        },
+                    );
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if load_ids.contains(&id) {
+            if let CatalogRequestEvent::DownstreamObject { object } = observation.event {
+                latest_load = Some(object);
+            }
+            continue;
+        }
+        let Some(purge) = purges.get_mut(&id) else {
+            continue;
+        };
+        match observation.event {
+            CatalogRequestEvent::Forwarded => {
+                purge.forwarded = true;
+                purge.preceding_load = latest_load.clone();
+            }
+            CatalogRequestEvent::DownstreamResponse { status } => {
+                purge.downstream_status = Some(status)
+            }
+            CatalogRequestEvent::DownstreamResponseSuppressed { .. } => {
+                purge.response_suppressed = true
+            }
+            CatalogRequestEvent::ClientResponse { status } => {
+                purge.client_response_status = Some(status)
+            }
+            _ => {}
+        }
+    }
+    Ok(purges.into_values().collect())
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct MvCommitObservation {
     pub kinds: Vec<RetainedMvCommit>,
@@ -322,6 +425,8 @@ struct MatchedRequestObservation {
     table: Option<String>,
     entered_unix_nanos: Option<u64>,
     matched_unix_nanos: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wire: Option<CatalogWireRequest>,
 }
 
 fn observed_unix_nanos() -> Option<u64> {
@@ -408,6 +513,7 @@ struct ArmedNextFault {
     fault: PublicationFault,
     target: Option<ExactTableTarget>,
     retained_mv_commit: Option<RetainedMvCommit>,
+    wire_target: Option<CatalogWireTarget>,
     release: Arc<tokio::sync::Notify>,
     released: Arc<AtomicBool>,
 }
@@ -453,6 +559,8 @@ struct ArmNextFaultRequest {
     target: Option<ExactTableTarget>,
     #[serde(default)]
     retained_mv_commit: Option<RetainedMvCommit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wire_target: Option<CatalogWireTarget>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -479,7 +587,10 @@ impl PublicationCatalogFixture {
         let state = AppState {
             stopped: stopped_rx,
             downstream: downstream.trim_end_matches('/').to_string(),
-            client: reqwest::Client::builder().no_proxy().build()?,
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
             next_fault: Arc::clone(&next_fault),
             next_fault_sequence: Arc::new(AtomicU64::new(1)),
             mutations: Arc::clone(&mutations),
@@ -649,6 +760,10 @@ impl FixtureControl {
             .collect()
     }
 
+    pub fn purge_observations(&self, target: &CatalogObjectName) -> Result<Vec<PurgeObservation>> {
+        exact_purge_observations(self.request_observations()?, target)
+    }
+
     pub fn traffic_snapshot(&self) -> TrafficCounters {
         self.traffic.lock().expect("catalog traffic mutex").clone()
     }
@@ -723,17 +838,35 @@ impl FixtureControl {
         target: Option<ExactTableTarget>,
         retained_mv_commit: Option<RetainedMvCommit>,
     ) -> Result<FixtureFaultGuard> {
-        let action = parse_action(action)?;
-        let fault = parse_fault(fault)?;
+        self.arm(ArmNextFaultRequest {
+            action: parse_action(action)?,
+            fault: parse_fault(fault)?,
+            target,
+            retained_mv_commit,
+            wire_target: None,
+        })
+    }
+
+    pub fn arm_wire_target(
+        &self,
+        target: CatalogWireTarget,
+        fault: PublicationFault,
+    ) -> Result<FixtureFaultGuard> {
+        self.arm(ArmNextFaultRequest {
+            action: PublicationAction::CatalogMutation,
+            fault,
+            target: None,
+            retained_mv_commit: None,
+            wire_target: Some(target),
+        })
+    }
+
+    fn arm(&self, request: ArmNextFaultRequest) -> Result<FixtureFaultGuard> {
+        let fault = request.fault;
         let response: ArmNextFaultResponse = self
             .client
             .post(format!("{}/_fixture/publication-faults/next", self.uri))
-            .json(&ArmNextFaultRequest {
-                action,
-                fault,
-                target,
-                retained_mv_commit,
-            })
+            .json(&request)
             .send()
             .context("arm publication catalog next-action fault")?
             .error_for_status()
@@ -1064,7 +1197,7 @@ async fn arm_next_fault(
                     | PublicationFault::BeforeDispatchHoldForConcurrentShell
             )
     };
-    if (retain_through_exit && state.retained_requests.is_none())
+    let invalid_legacy_selector = (retain_through_exit && state.retained_requests.is_none())
         || (drop_conflict && request.retained_mv_commit != Some(RetainedMvCommit::AggregateState))
         || (exact_effect && !exact_effect_supported)
         || ((lost_response || retain_through_exit || exact_effect) && request.target.is_none())
@@ -1074,12 +1207,23 @@ async fn arm_next_fault(
                 || target.table.is_empty()
                 || target.namespace.contains('/')
                 || target.table.contains('/')
-        })
-    {
+        });
+    let invalid_selector = match &request.wire_target {
+        Some(target) => {
+            request.target.is_some()
+                || exact_effect
+                || request.action != PublicationAction::CatalogMutation
+                || !target.is_valid()
+                || !fault_supported_for_wire(target.action, request.fault)
+                || (retain_through_exit && state.retained_requests.is_none())
+        }
+        None => invalid_legacy_selector,
+    };
+    if invalid_selector {
         return wire_error(
             StatusCode::BAD_REQUEST,
             "fixture-target",
-            "invalid exact table fault target",
+            "invalid publication fault target",
         );
     }
     let arm_id = format!(
@@ -1100,11 +1244,39 @@ async fn arm_next_fault(
         fault: request.fault,
         target: request.target,
         retained_mv_commit: request.retained_mv_commit,
+        wire_target: request.wire_target,
         release: Arc::new(tokio::sync::Notify::new()),
         released: Arc::new(AtomicBool::new(false)),
     });
     record_fault_event_locked(&mut next, &arm_id, "armed");
     json_response(StatusCode::OK, json!({"arm_id": arm_id}))
+}
+
+fn fault_supported_for_wire(action: CatalogWireAction, fault: PublicationFault) -> bool {
+    let read_only = matches!(
+        action,
+        CatalogWireAction::NamespaceList
+            | CatalogWireAction::ListViews
+            | CatalogWireAction::ListTables
+            | CatalogWireAction::LoadView
+            | CatalogWireAction::LoadTable
+            | CatalogWireAction::HeadView
+    );
+    match fault {
+        PublicationFault::BeforeDispatch
+        | PublicationFault::BeforeDispatchForbidden
+        | PublicationFault::BeforeDispatchHoldForConcurrentShell => true,
+        PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+        | PublicationFault::AfterCommitBeforeResponse
+        | PublicationFault::AfterCommitHoldForFrontendKill => !read_only,
+        PublicationFault::IncompleteDiscovery => matches!(
+            action,
+            CatalogWireAction::NamespaceList
+                | CatalogWireAction::ListViews
+                | CatalogWireAction::ListTables
+        ),
+        _ => false,
+    }
 }
 
 async fn clear_next_fault(
@@ -1158,7 +1330,48 @@ async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
         Err(error) => return temporary_failure(error.to_string()),
     };
     let action = standard_catalog_action(&parts.method, parts.uri.path(), &bytes);
-    let request_id = record_catalog_request(&state, &parts, &bytes, action, entered_unix_nanos);
+    let observation = wire::observe(&parts.method, &parts.uri, &bytes);
+    let record_client_response =
+        observation.is_some() || action == Some(PublicationAction::TableCommit);
+    let request_id = record_catalog_request(
+        &state,
+        &parts,
+        &bytes,
+        action,
+        observation.clone(),
+        entered_unix_nanos,
+    );
+    let response = dispatch_catalog_request(
+        state.clone(),
+        parts,
+        bytes,
+        action,
+        observation,
+        request_id,
+        entered_unix_nanos,
+    )
+    .await;
+    if record_client_response {
+        record_catalog_event(
+            &state,
+            request_id,
+            CatalogRequestEvent::ClientResponse {
+                status: response.status().as_u16(),
+            },
+        );
+    }
+    response
+}
+
+async fn dispatch_catalog_request(
+    state: AppState,
+    parts: axum::http::request::Parts,
+    bytes: Bytes,
+    action: Option<PublicationAction>,
+    observation: Option<CatalogWireRequest>,
+    request_id: Option<u64>,
+    entered_unix_nanos: Option<u64>,
+) -> Response {
     if let Some(action) = action {
         match observe_scoped_lost_response(&state, action, parts.uri.path()) {
             Ok(true) => {
@@ -1188,25 +1401,23 @@ async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
             counts.table_load_while_commit_pending += 1;
         }
     }
-    let fault = match action {
-        Some(action) => match take_matching_fault(
-            &state,
-            action,
-            &parts.method,
-            parts.uri.path(),
-            &bytes,
-            entered_unix_nanos,
-        ) {
-            Ok(fault) => fault,
-            Err(_) => {
-                return wire_error(
-                    StatusCode::BAD_REQUEST,
-                    "fixture-target",
-                    "invalid encoded REST table target",
-                );
-            }
-        },
-        None => None,
+    let fault = match take_matching_fault(
+        &state,
+        action,
+        observation.as_ref(),
+        &parts.method,
+        parts.uri.path(),
+        &bytes,
+        entered_unix_nanos,
+    ) {
+        Ok(fault) => fault,
+        Err(_) => {
+            return wire_error(
+                StatusCode::BAD_REQUEST,
+                "fixture-target",
+                "invalid encoded REST table target",
+            );
+        }
     };
     if let Some(armed) = fault.as_ref()
         && armed.fault == PublicationFault::BeforeDispatch
@@ -1251,7 +1462,6 @@ async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
             .retained_requests
             .clone()
             .expect("validated retained request owner");
-        let state_for_reply = state.clone();
         let (result, response) = tokio::sync::oneshot::channel();
         let request = tokio::spawn(async move {
             let mut stopped = state.stopped.clone();
@@ -1269,32 +1479,11 @@ async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
             .lock()
             .expect("retained publication request ownership")
             .push(request);
-        let response = response
+        return response
             .await
             .unwrap_or_else(|_| temporary_failure("retained publication request did not return"));
-        record_commit_response(&state_for_reply, request_id, action, &response);
-        return response;
     }
-    let response = forward_request(&state, parts, bytes, mutation_target, fault, request_id).await;
-    record_commit_response(&state, request_id, action, &response);
-    response
-}
-
-fn record_commit_response(
-    state: &AppState,
-    request_id: Option<u64>,
-    action: Option<PublicationAction>,
-    response: &Response,
-) {
-    if action == Some(PublicationAction::TableCommit) {
-        record_catalog_event(
-            state,
-            request_id,
-            CatalogRequestEvent::ClientResponse {
-                status: response.status().as_u16(),
-            },
-        );
-    }
+    forward_request(&state, parts, bytes, mutation_target, fault, request_id).await
 }
 
 async fn forward_request(
@@ -1370,6 +1559,13 @@ async fn forward_request(
             && response.status() == StatusCode::CONFLICT
         {
             record_fault_event(state, armed, "conflict-response-dropped");
+            record_catalog_event(
+                state,
+                request_id,
+                CatalogRequestEvent::DownstreamResponseSuppressed {
+                    status: response.status().as_u16(),
+                },
+            );
             return temporary_failure(
                 "publication REST response was lost after downstream conflict",
             );
@@ -1395,6 +1591,14 @@ async fn forward_request(
                     &armed.arm_id,
                     "response-dropped-after-downstream-success",
                 );
+                drop(next);
+                record_catalog_event(
+                    state,
+                    request_id,
+                    CatalogRequestEvent::DownstreamResponseSuppressed {
+                        status: response.status().as_u16(),
+                    },
+                );
                 return temporary_failure(
                     "publication REST response was lost after downstream success",
                 );
@@ -1407,6 +1611,13 @@ async fn forward_request(
                     _ = stopped.changed() => {},
                 }
                 record_fault_event(state, &armed, "response-dropped-after-downstream-success");
+                record_catalog_event(
+                    state,
+                    request_id,
+                    CatalogRequestEvent::DownstreamResponseSuppressed {
+                        status: response.status().as_u16(),
+                    },
+                );
                 return temporary_failure("publication REST response released after frontend kill");
             }
             PublicationFault::IncompleteDiscovery => {
@@ -1663,7 +1874,8 @@ fn matches_exact_target(target: &ExactTableTarget, path: &str) -> Result<bool> {
 
 fn take_matching_fault(
     state: &AppState,
-    action: PublicationAction,
+    action: Option<PublicationAction>,
+    observation: Option<&CatalogWireRequest>,
     method: &Method,
     path: &str,
     body: &[u8],
@@ -1673,11 +1885,16 @@ fn take_matching_fault(
     let Some(armed) = next.armed.as_ref() else {
         return Ok(None);
     };
-    if armed.action != action {
+    if let Some(expected) = &armed.wire_target {
+        if !observation.is_some_and(|wire| wire.target == *expected) {
+            return Ok(None);
+        }
+    } else if Some(armed.action) != action {
         return Ok(None);
     }
-    if armed.fault == PublicationFault::BeforeDispatchHoldAcrossFrontendExit
-        && action == PublicationAction::CatalogMutation
+    if armed.wire_target.is_none()
+        && armed.fault == PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+        && action == Some(PublicationAction::CatalogMutation)
         && *method != Method::DELETE
     {
         return Ok(None);
@@ -1720,6 +1937,7 @@ fn take_matching_fault(
         table: target.map(|(_, table)| table.to_owned()),
         entered_unix_nanos,
         matched_unix_nanos,
+        wire: observation.cloned(),
     });
     Ok(Some(armed))
 }
@@ -1825,6 +2043,7 @@ fn record_catalog_request(
     parts: &axum::http::request::Parts,
     body: &[u8],
     action: Option<PublicationAction>,
+    wire: Option<CatalogWireRequest>,
     entered_unix_nanos: Option<u64>,
 ) -> Option<u64> {
     let mut recording = state
@@ -1842,6 +2061,7 @@ fn record_catalog_request(
     recording.append(&CatalogRequestObservation {
         request_id,
         unix_nanos: entered_unix_nanos,
+        wire,
         event: CatalogRequestEvent::Received {
             method: parts.method.as_str().to_owned(),
             path: parts.uri.path().to_owned(),
@@ -1864,6 +2084,7 @@ fn record_catalog_event(state: &AppState, request_id: Option<u64>, event: Catalo
             .append(&CatalogRequestObservation {
                 request_id,
                 unix_nanos: observed_unix_nanos(),
+                wire: None,
                 event,
             });
     }
@@ -2175,6 +2396,16 @@ async fn proxy_request(
             0,
         );
     }
+    if request_id.is_some()
+        && status.is_success()
+        && let Some(object) = wire::response_object(&bytes)
+    {
+        record_catalog_event(
+            state,
+            request_id,
+            CatalogRequestEvent::DownstreamObject { object },
+        );
+    }
     let response_body_bytes = bytes.len() as u64;
     (
         response_with_headers(status, headers, bytes),
@@ -2276,11 +2507,12 @@ mod tests {
 
     /// Consume the complete bounded request before the downstream fixture replies.
     /// TCP may split either headers or body across arbitrary reads.
-    fn consume_downstream_request(socket: &mut std::net::TcpStream) {
+    fn consume_downstream_request(socket: &mut std::net::TcpStream) -> String {
         use std::io::{BufRead, Read};
         let mut reader = std::io::BufReader::new(socket);
         let mut content_length = 0;
         let mut header_bytes = 0;
+        let mut request_line = None;
         loop {
             let mut line = String::new();
             let count = reader.read_line(&mut line).unwrap();
@@ -2290,6 +2522,10 @@ mod tests {
                 header_bytes <= 16 * 1024,
                 "Fixture request headers exceed their bound"
             );
+            if request_line.is_none() {
+                request_line = Some(line.trim_end().to_string());
+                continue;
+            }
             if line == "\r\n" {
                 break;
             }
@@ -2305,8 +2541,264 @@ mod tests {
         );
         let mut body = vec![0; content_length];
         reader.read_exact(&mut body).unwrap();
+        request_line.unwrap()
     }
     use super::*;
+
+    #[test]
+    fn exact_purge_records_real_receipt_separately_from_denial_and_client_loss() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let table_path = "/v1/namespaces/ns/tables/__novarocks_mv_storage_exact";
+        let uuid = "11111111-1111-1111-1111-111111111111";
+        let downstream = std::thread::spawn(move || {
+            for (expected, body) in [
+                (
+                    format!("GET {table_path} HTTP/1.1"),
+                    json!({
+                        "metadata":{"table-uuid":uuid},
+                        "metadata-location":"s3://fixture/table/metadata/current.json",
+                        "storage-credentials":[{"private-token":"reply-secret"}],
+                    })
+                    .to_string(),
+                ),
+                (format!("DELETE {table_path} HTTP/1.1"), String::new()),
+                (
+                    format!("DELETE {table_path}?purgeRequested=true HTTP/1.1"),
+                    String::new(),
+                ),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                assert_eq!(consume_downstream_request(&mut socket), expected);
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let artifacts = tempfile::tempdir().unwrap();
+        let mut fixture = PublicationCatalogFixture::start(format!("http://{address}")).unwrap();
+        let control = fixture.control().unwrap();
+        let recording = artifacts.path().join("requests.jsonl");
+        control.begin_request_recording(&recording).unwrap();
+        let raw = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let table_url = format!("{}{table_path}", fixture.uri());
+        assert!(raw.get(&table_url).send().unwrap().status().is_success());
+
+        let deny = control
+            .arm_wire_target(
+                CatalogWireTarget {
+                    action: CatalogWireAction::RenameView,
+                    namespace: vec!["ns".into()],
+                    name: Some("v".into()),
+                    destination: Some(CatalogObjectName {
+                        namespace: vec!["next".into()],
+                        name: "v".into(),
+                    }),
+                },
+                PublicationFault::BeforeDispatchForbidden,
+            )
+            .unwrap();
+        let rename = raw
+            .post(format!("{}/v1/views/rename", fixture.uri()))
+            .json(&json!({
+                "source":{"namespace":["ns"],"name":"v"},
+                "destination":{"namespace":["next"],"name":"v"},
+            }))
+            .send()
+            .unwrap();
+        assert_eq!(rename.status(), StatusCode::FORBIDDEN);
+        deny.finish().unwrap();
+
+        let purge = control
+            .arm_wire_target(
+                CatalogWireTarget {
+                    action: CatalogWireAction::PurgeTable,
+                    namespace: vec!["ns".into()],
+                    name: Some("__novarocks_mv_storage_exact".into()),
+                    destination: None,
+                },
+                PublicationFault::AfterCommitBeforeResponse,
+            )
+            .unwrap();
+        assert_eq!(
+            raw.delete(&table_url).send().unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            raw.delete(format!("{table_url}?purgeRequested=true"))
+                .send()
+                .unwrap()
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        purge.finish().unwrap();
+        downstream.join().unwrap();
+
+        let observations = control.request_observations().unwrap();
+        let phases = |id| {
+            observations
+                .iter()
+                .filter(|record| record.request_id == id)
+                .map(|record| &record.event)
+                .collect::<Vec<_>>()
+        };
+        assert!(matches!(phases(1).as_slice(),
+            [CatalogRequestEvent::Received { .. }, CatalogRequestEvent::Forwarded,
+             CatalogRequestEvent::DownstreamResponse { status: 200 },
+             CatalogRequestEvent::DownstreamObject { object },
+             CatalogRequestEvent::ClientResponse { status: 200 }]
+             if object.uuid == uuid && object.metadata_location.as_deref() == Some("s3://fixture/table/metadata/current.json")));
+        assert!(matches!(
+            phases(2).as_slice(),
+            [
+                CatalogRequestEvent::Received { .. },
+                CatalogRequestEvent::ClientResponse { status: 403 }
+            ]
+        ));
+        assert!(matches!(
+            phases(3).as_slice(),
+            [
+                CatalogRequestEvent::Received { .. },
+                CatalogRequestEvent::Forwarded,
+                CatalogRequestEvent::DownstreamResponse { status: 200 },
+                CatalogRequestEvent::ClientResponse { status: 200 }
+            ]
+        ));
+        assert!(matches!(
+            phases(4).as_slice(),
+            [
+                CatalogRequestEvent::Received { .. },
+                CatalogRequestEvent::Forwarded,
+                CatalogRequestEvent::DownstreamResponse { status: 200 },
+                CatalogRequestEvent::DownstreamResponseSuppressed { status: 200 },
+                CatalogRequestEvent::ClientResponse { status: 503 }
+            ]
+        ));
+        let purges = control
+            .purge_observations(&CatalogObjectName {
+                namespace: vec!["ns".into()],
+                name: "__novarocks_mv_storage_exact".into(),
+            })
+            .unwrap();
+        let [exact] = purges.as_slice() else {
+            panic!("expected exactly one purge: {purges:?}")
+        };
+        assert_eq!(exact.query, PurgeQuery::True);
+        assert!(exact.forwarded && exact.response_suppressed);
+        assert_eq!(exact.downstream_status, Some(200));
+        assert_eq!(exact.client_response_status, Some(503));
+        assert_eq!(
+            exact.preceding_load.as_ref().map(|load| load.uuid.as_str()),
+            Some(uuid)
+        );
+        let purge_record = observations
+            .iter()
+            .find(|record| record.request_id == 4)
+            .unwrap()
+            .wire
+            .as_ref()
+            .unwrap();
+        assert_eq!(purge_record.purge_query, Some(PurgeQuery::True));
+        assert!(
+            purge_record.required_uuid.is_none(),
+            "DELETE did not assert an object UUID on the wire"
+        );
+        assert!(
+            !std::fs::read_to_string(recording)
+                .unwrap()
+                .contains("reply-secret")
+        );
+        fixture.shutdown().unwrap();
+    }
+
+    #[test]
+    fn exact_view_request_can_be_released_after_its_client_has_exited() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let downstream = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            assert_eq!(
+                consume_downstream_request(&mut socket),
+                "DELETE /v1/namespaces/ns/views/v HTTP/1.1"
+            );
+            write!(
+                socket,
+                "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+        let artifacts = tempfile::tempdir().unwrap();
+        let mut fixture = PublicationCatalogFixture::start(format!("http://{address}")).unwrap();
+        let control = fixture.control().unwrap();
+        control
+            .begin_request_recording(&artifacts.path().join("requests.jsonl"))
+            .unwrap();
+        let mut retain = control
+            .arm_wire_target(
+                CatalogWireTarget {
+                    action: CatalogWireAction::DropView,
+                    namespace: vec!["ns".into()],
+                    name: Some("v".into()),
+                    destination: None,
+                },
+                PublicationFault::BeforeDispatchHoldAcrossFrontendExit,
+            )
+            .unwrap();
+        let response = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(500))
+            .build()
+            .unwrap()
+            .delete(format!("{}/v1/namespaces/ns/views/v", fixture.uri()))
+            .send();
+        assert!(response.unwrap_err().is_timeout());
+        retain
+            .wait_until_retained(Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(control.traffic_snapshot().requests, 0);
+        assert!(retain.release().unwrap());
+        downstream.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let observations = loop {
+            let observations = control.request_observations().unwrap();
+            if observations.iter().any(|record| {
+                matches!(
+                    record.event,
+                    CatalogRequestEvent::DownstreamResponse { status: 204 }
+                )
+            }) {
+                break observations;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(
+            observations
+                .iter()
+                .any(|record| record.event == CatalogRequestEvent::Forwarded)
+        );
+        assert!(
+            !observations
+                .iter()
+                .any(|record| matches!(record.event, CatalogRequestEvent::ClientResponse { .. }))
+        );
+        fixture.shutdown().unwrap();
+    }
 
     #[test]
     fn aggregate_publication_trace_projects_only_the_fixed_identity_and_ordered_endpoint_digest() {
@@ -2527,6 +3019,7 @@ mod tests {
                     fault: PublicationFault::AfterCommitBeforeResponse,
                     target: None,
                     retained_mv_commit: None,
+                    wire_target: None,
                     release: Arc::new(tokio::sync::Notify::new()),
                     released: Arc::new(AtomicBool::new(false)),
                 }),
@@ -2542,7 +3035,8 @@ mod tests {
         assert!(
             take_matching_fault(
                 &state,
-                PublicationAction::StageCreate,
+                Some(PublicationAction::StageCreate),
+                None,
                 &Method::POST,
                 "/v1/namespaces/ns/tables/t",
                 &[],
@@ -2553,7 +3047,8 @@ mod tests {
         );
         let consumed = take_matching_fault(
             &state,
-            PublicationAction::TableCommit,
+            Some(PublicationAction::TableCommit),
+            None,
             &Method::POST,
             "/v1/namespaces/ns/tables/t",
             &[],
@@ -2566,7 +3061,8 @@ mod tests {
         assert!(
             take_matching_fault(
                 &state,
-                PublicationAction::TableCommit,
+                Some(PublicationAction::TableCommit),
+                None,
                 &Method::POST,
                 "/v1/namespaces/ns/tables/t",
                 &[],
@@ -3127,7 +3623,7 @@ mod tests {
         assert_eq!(denied.status(), StatusCode::FORBIDDEN);
         deny.finish().unwrap();
         let observations = control.request_observations().unwrap();
-        assert_eq!(observations.len(), 7);
+        assert_eq!(observations.len(), 10);
         for (index, path) in [
             "/v1/namespaces/ns_a/tables/a_mv",
             "/v1/namespaces/ns_b/tables/z_source",
@@ -3136,7 +3632,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let offset = index * 3;
+            let offset = index * 4;
             let request_id = index as u64 + 1;
             let request = &observations[offset];
             assert_eq!(request.request_id, request_id);
@@ -3162,6 +3658,14 @@ mod tests {
                     CatalogRequestEvent::DownstreamResponse { status: 200 }
                 );
             }
+            let last = &observations[offset + if index < 2 { 3 } else { 1 }];
+            assert_eq!(last.request_id, request_id);
+            assert_eq!(
+                last.event,
+                CatalogRequestEvent::ClientResponse {
+                    status: if index < 2 { 200 } else { 403 },
+                }
+            );
         }
         let recorded = std::fs::read_to_string(observations_path).unwrap();
         for excluded in [
