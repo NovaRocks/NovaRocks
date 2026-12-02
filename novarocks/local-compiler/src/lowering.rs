@@ -1559,7 +1559,13 @@ fn lower_with_creation<
                 let child = *local_ids
                     .get(&node.inputs[0])
                     .ok_or(FragmentCompileError::Invalid("missing lowered child"))?;
-                let mut local_predicates = Vec::with_capacity(predicates.len());
+                let mut local_predicates = Vec::new();
+                crate::creation::reserve_vec(
+                    &mut local_predicates,
+                    predicates.len(),
+                    Some(creation),
+                    work,
+                )?;
                 for predicate in predicates {
                     local_predicates.push(expressions.root(source, *predicate)?);
                     work.step()?;

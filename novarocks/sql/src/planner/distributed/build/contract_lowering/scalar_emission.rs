@@ -182,7 +182,7 @@ fn reserve_scalar_growth<T>(
     Ok(())
 }
 
-fn reserve_scalar_items<T>(
+pub(super) fn reserve_scalar_items<T>(
     count: usize,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Vec<T>, CompileControlError> {

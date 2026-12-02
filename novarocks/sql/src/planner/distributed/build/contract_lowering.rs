@@ -8326,8 +8326,9 @@ impl<'a> ContractLoweringVisitor<'a> {
             crate::common::BooleanOp::And,
             &child.columns,
         )?;
-        let mut roots = Vec::with_capacity(predicates.len());
+        let mut roots = scalar_emission::reserve_scalar_items(predicates.len(), &mut self.work)?;
         for definition in predicates {
+            self.work.step()?;
             roots.push(self.root_definition(
                 node,
                 definition,
