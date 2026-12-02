@@ -122,6 +122,86 @@ fn append_literal_with_distribution(
     (node, value)
 }
 
+#[test]
+fn join_key_origin_follows_a_deep_sealed_cast_chain_on_the_same_stack() {
+    let mut builder = FragmentBuilder::new(FragmentId::new(99));
+    let input = builder.reserve_node_id().unwrap();
+    let value_type = ty(DataType::Int64, false);
+    let source = builder
+        .add_value(
+            value_type.clone(),
+            ValueOrigin::NodeOutput {
+                node: input,
+                output_ordinal: 0,
+            },
+        )
+        .unwrap();
+    builder
+        .add_values(input, Box::default(), Box::from([source]))
+        .unwrap();
+
+    let project = builder.reserve_node_id().unwrap();
+    let mut expression = builder
+        .define(project, value_type.clone(), ExprKind::input(source))
+        .unwrap();
+    for _ in 0..8_192 {
+        expression = builder
+            .define(
+                project,
+                value_type.clone(),
+                ExprKind::Cast {
+                    cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                    expr: expression,
+                    target: DataType::Int64,
+                },
+            )
+            .unwrap();
+    }
+    let root = builder.root_definition(
+        project,
+        expression,
+        novarocks_type_contract::EvaluationDemand::Value,
+        crate::RootScope::Port(0),
+    );
+    let output = builder
+        .add_value(
+            value_type,
+            ValueOrigin::Expr {
+                node: project,
+                root,
+            },
+        )
+        .unwrap();
+    builder
+        .add_project(
+            project,
+            input,
+            Box::from([(root, output)]),
+            Box::from([output]),
+        )
+        .unwrap();
+    crate::tests::unit_fixture::seal_pure_unit(&mut builder, project);
+    let fragment = builder
+        .finish_definition(
+            project,
+            FragmentSink::Noop,
+            dop(),
+            crate::StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            assert_eq!(
+                crate::join_key_source_value(&fragment, project, root),
+                Some(source)
+            )
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 fn finish_largeint_literal(
     value_type: ValueType,
     fixture_constants: &mut crate::tests::constant_fixture::ConstantFixture,

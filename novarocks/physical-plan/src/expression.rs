@@ -188,7 +188,9 @@ pub fn join_key_source_value(
     node: crate::NodeId,
     root: RootOrdinal,
 ) -> Option<crate::ValueId> {
-    fn read(unit: &crate::BoundExprSet, id: crate::ExprId) -> Option<crate::ValueId> {
+    let unit = fragment.unit(node)?;
+    let mut id = unit.root(root)?.definition;
+    loop {
         let definition = unit.definition(id)?;
         if let Some(value) = definition.kind.input_value() {
             return Some(value);
@@ -227,16 +229,14 @@ pub fn join_key_source_value(
                         arrow_schema::DataType::Utf8 | arrow_schema::DataType::Utf8View
                     );
                 if same_kind || signed_widening || unbounded_varchar {
-                    read(unit, *expr)
+                    id = *expr;
                 } else {
-                    None
+                    return None;
                 }
             }
-            _ => None,
+            _ => return None,
         }
     }
-    let unit = fragment.unit(node)?;
-    read(unit, unit.root(root)?.definition)
 }
 pub fn ordering_keys(
     fragment: &crate::Fragment,
