@@ -1030,9 +1030,20 @@ pub(super) fn interpretation_definition(
         );
         let target = proto(
             required(&fields, 9)?,
-            &[(1, 2), (2, 2), (3, 2), (4, 2), (5, 2)],
+            &[(1, 2), (2, 2), (3, 2), (4, 2), (5, 2), (6, 2)],
             &[4, 5],
         )?;
+        if is_view {
+            let sort_order = i64::from_le_bytes(
+                required(&target, 6)?
+                    .try_into()
+                    .context("view interpretation Iceberg sort order is not an i64")?,
+            );
+            ensure!(
+                sort_order >= 0,
+                "view interpretation has a negative Iceberg sort order"
+            );
+        }
         ensure!(
             required(&target, 1)? == state.storage_uuid.as_bytes(),
             "B3 interpretation names a different S object"
