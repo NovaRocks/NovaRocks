@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::catalog_manifest_pages::read_single_static_catalog;
+use super::connector::connector_control_plan::{self, Owner, READER, Spec};
+use super::connector::{observed_reader_catalog_versions, wait_for_backend_logs};
 use super::mv_uea7::{
     mv_public_error, mv_text_lines, require_preconfigured_catalog, require_three_backends,
     role_local_rest_catalog,
@@ -24,12 +26,14 @@ const CATALOG: &str = "role_rest_mv";
 const NAMESPACE: &str = "role_mv";
 const SOURCE: &str = "orders";
 const VIEW: &str = "order_totals";
+const DIRECT_READ: &str = "SELECT region, entries, total FROM order_totals ORDER BY region";
 const ACCESS_KEY_ENV: &str = "NOVA_TEST_ROLE_LOCAL_MV_ACCESS_KEY";
 const SECRET_KEY_ENV: &str = "NOVA_TEST_ROLE_LOCAL_MV_SECRET_KEY";
 
 #[derive(Default)]
 pub(super) struct RoleLocalRestMv {
     fixture: Mutex<Option<IsolatedIcebergRestFixture>>,
+    controls: Owner,
 }
 
 impl Scenario for RoleLocalRestMv {
@@ -51,6 +55,7 @@ impl Scenario for RoleLocalRestMv {
             "tests/cluster-harness/src/isolated_iceberg_rest.rs".into(),
             "tests/cluster-harness/src/preconfigured_catalog.rs".into(),
             "tests/system-test-runner/src/scenarios/catalog_manifest_pages.rs".into(),
+            "tests/system-test-runner/src/scenarios/connector_control_plan.rs".into(),
             "tests/system-test-runner/src/scenarios/mv_uea7.rs".into(),
             "tests/system-test-runner/src/scenarios/mv_uea7_documents.rs".into(),
             "tests/system-test-runner/src/scenarios/role_local_rest_mv.rs".into(),
@@ -134,6 +139,26 @@ impl Scenario for RoleLocalRestMv {
         Ok(launch)
     }
 
+    fn test_session_plan(
+        &self,
+        _: &ScenarioLaunchConfig,
+        _: &Path,
+        cluster_size: usize,
+        binary: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        self.controls
+            .freeze(
+                vec![Spec::observed(DIRECT_READ.into(), &[READER])],
+                false,
+                &[],
+                cluster_size,
+                binary,
+                deadline,
+            )
+            .map(Some)
+    }
+
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let rest = self
@@ -213,24 +238,29 @@ impl Scenario for RoleLocalRestMv {
         );
 
         session.execute("SET SESSION enable_materialized_view_rewrite = true")?;
-        let read = format!("SELECT region, entries, total FROM {VIEW} ORDER BY region");
-        let before = context.handle().launched_backend_topology()?;
-        let actual = session.execute(&read)?;
-        let after = context.handle().launched_backend_topology()?;
-        // Static placement admits the FE's exact catalog handle against live BE manifests.
+        let actual = connector_control_plan::query(
+            context,
+            &self.controls.take(0)?,
+            &mut session,
+            DIRECT_READ,
+        )?;
+        let reader_logs = wait_for_backend_logs(
+            context,
+            "observe the direct MV read opening an Iceberg reader on a BE",
+            |logs| !observed_reader_catalog_versions(logs, CATALOG).is_empty(),
+        )?;
+        let reader_versions = observed_reader_catalog_versions(&reader_logs, CATALOG);
+        let expected_version: String = common_binding
+            .version()
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         ensure!(
-            after.len() == before.len()
-                && after
-                    .iter()
-                    .zip(&before)
-                    .all(|(now, old)| now.process_id == old.process_id)
-                && after
-                    .iter()
-                    .zip(&before)
-                    .any(|(now, old)| now.scheduled_fragments > old.scheduled_fragments),
-            "direct read produced no native dispatch on the original backend roster"
+            reader_versions == [expected_version].into(),
+            "direct reader catalog versions differ from the verified BE manifest: {reader_versions:?}"
         );
-        let explained = session.execute(format!("EXPLAIN ANALYZE {read}"))?;
+        let explained = session.execute(format!("EXPLAIN ANALYZE {DIRECT_READ}"))?;
         let scan = format!("SCAN {NAMESPACE}.{storage}");
         ensure!(
             mv_text_lines(&explained)?
@@ -281,7 +311,7 @@ impl Scenario for RoleLocalRestMv {
                     "process": row.process_id,
                     "catalog_version_bytes": handle.version().as_bytes(),
                 })).collect::<Vec<_>>(),
-                "direct_read_native_dispatch_delta": after.iter().zip(&before).map(|(now, old)| now.scheduled_fragments.saturating_sub(old.scheduled_fragments)).collect::<Vec<_>>(),
+                "direct_read_reader_versions": reader_versions,
                 "queries": {"create": created.query_id, "refresh": refreshed.query_id, "direct": actual.query_id, "storage_scan": explained.query_id, "source_aggregate": oracle.query_id},
                 "storage": {"name": storage, "uuid": storage_uuid, "snapshot": snapshot},
                 "source_snapshot": endpoint,

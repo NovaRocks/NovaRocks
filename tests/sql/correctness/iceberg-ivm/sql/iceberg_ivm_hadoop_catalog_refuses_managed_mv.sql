@@ -39,7 +39,8 @@ INSERT INTO ice_hadoop.ns_${uuid0}.orders VALUES ROW('__rwm5_lineage_seed', 0);
 DELETE FROM ice_hadoop.ns_${uuid0}.orders WHERE region = '__rwm5_lineage_seed';
 
 -- query 2
--- @expect_error=application-document management requires an Iceberg REST catalog
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_error=Catalog does not support loading Iceberg views
 USE ice_hadoop.ns_${uuid0};
 CREATE MATERIALIZED VIEW agg_mv_${uuid0} AS SELECT region, SUM(amount) AS s
 FROM ice_hadoop.ns_${uuid0}.orders

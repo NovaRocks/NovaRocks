@@ -53,47 +53,82 @@ EXPLAIN REFRESH MATERIALIZED VIEW retired_mv;
 REFRESH MATERIALIZED VIEW retired_mv;
 
 -- query 5
--- The injected insertion never entered the target.
+-- The incomplete publication is ineligible. Reading V evaluates the current source.
 SELECT k FROM retired_mv ORDER BY k;
 
 -- query 6
+-- @result_contains=MV_APPLY_ORIGINAL_STORAGE_ROWS_OK
+shell: set -eu
+target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'retired_mv')"
+storage="${target##*/}"
+identity="$(curl --silent --show-error --max-time 15 --fail "$target" | python3 -c '
+import json, sys
+from uuid import UUID
+metadata = json.load(sys.stdin)["metadata"]
+snapshot = metadata["current-snapshot-id"]
+assert isinstance(snapshot, int) and snapshot > 0
+assert metadata["refs"]["main"]["snapshot-id"] == snapshot
+print(UUID(metadata["table-uuid"]), snapshot)
+')"
+table_uuid="${identity%% *}"
+snapshot="${identity#* }"
+script="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-apply-storage-XXXXXX.scala")"
+trap 'rm -f "$script"' EXIT
+cat >"$script" <<SPARK_SCALA
+try {
+  import org.apache.iceberg.spark.Spark3Util
+  val name = "ice_rest_mv.ns_${uuid0}.$storage"
+  val table = Spark3Util.loadIcebergTable(spark, name)
+  require(table.uuid().toString == "$table_uuid" && table.currentSnapshot().snapshotId().toString == "$snapshot")
+  val rows = spark.read.format("iceberg").option("snapshot-id", "$snapshot").load(name)
+    .select("k").collect().toVector.map { row =>
+      require(!row.isNullAt(0))
+      row.getLong(0)
+    }.sorted
+  require(rows == Vector(20L), rows.toString)
+  println("MV_APPLY_ORIGINAL_STORAGE_ROWS_OK")
+} catch { case error: Throwable => error.printStackTrace(); System.exit(1) }
+SPARK_SCALA
+"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$script"
+
+-- query 7
 -- @skip_result_check=true
 DELETE FROM source_rows WHERE rid = 3;
 
--- query 7
+-- query 8
 -- @expect_error=MV delete verification failed and the target requires an explicit rebuild
 REFRESH MATERIALIZED VIEW retired_mv;
 
--- query 8
+-- query 9
 -- @skip_result_check=true
 SET SESSION enable_materialized_view_rewrite = true;
 
--- query 9
+-- query 10
 -- @skip_result_check=true
 -- @result_not_contains=retired_mv
 EXPLAIN SELECT k FROM source_rows WHERE include_row;
 
--- query 10
+-- query 11
 -- @skip_result_check=true
 SET SESSION enable_materialized_view_rewrite = false;
 SET SESSION ice_rest.incremental_refresh_enabled = false;
 
--- query 11
+-- query 12
 -- @expect_error=requires an explicit rebuild
 REFRESH MATERIALIZED VIEW retired_mv;
 
--- query 12
+-- query 13
 -- @skip_result_check=true
 RESET SESSION ice_rest.incremental_refresh_enabled;
 DROP MATERIALIZED VIEW retired_mv;
 CREATE MATERIALIZED VIEW retired_mv AS SELECT k FROM source_rows WHERE include_row;
 REFRESH MATERIALIZED VIEW retired_mv;
 
--- query 13
+-- query 14
 -- @imv_equivalence_check=retired_mv
 SELECT k FROM retired_mv ORDER BY k;
 
--- query 14
+-- query 15
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS retired_mv;
