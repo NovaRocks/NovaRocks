@@ -144,19 +144,19 @@ fn evaluate(sql: &str, input: ArrayRef, expected: &[Option<bool>], truth: bool) 
 }
 
 #[test]
-fn between_actual_sql_roundtrip_preserves_the_original_bound_depth_boundary() {
+fn between_actual_sql_roundtrip_preserves_bound_occurrences_beyond_the_old_source_depth() {
     for (negated, explicit_not) in [(false, false), (true, false), (false, true)] {
-        check_bound_depth_boundary(negated, explicit_not);
+        for additional_depth in [0, 1] {
+            check_deep_bound(negated, explicit_not, additional_depth);
+        }
     }
 }
 
-fn check_bound_depth_boundary(negated: bool, explicit_not: bool) {
-    use novarocks_sql::compiler::{SqlCompileError, SqlCompileProgressError};
-
+fn check_deep_bound(negated: bool, explicit_not: bool, additional_depth: usize) {
     let fields = [Field::new("k", DataType::Int64, false)];
     let predicate = if negated { "NOT BETWEEN" } else { "BETWEEN" };
     let prefix = if explicit_not { "NOT " } else { "" };
-    let last_admitted = if explicit_not { 93 } else { 94 };
+    let previous_source_boundary = if explicit_not { 93 } else { 94 };
     for (probe, is_dynamic, lower_hit, upper_hit) in [
         (
             "k",
@@ -178,9 +178,11 @@ fn check_bound_depth_boundary(negated: bool, explicit_not: bool) {
                     "SELECT {prefix}({probe} {predicate} {low} AND {high}) AS in_range FROM fixture.source"
                 )
             };
-            let source = try_sql_source_with_declared_fields(&sql(last_admitted), &fields).unwrap_or_else(|error| {
-                panic!("previously admitted {prefix}{predicate} with probe {probe} and deep lower bound {deep_lower_bound} failed: {error:?}")
-            });
+            let nesting = previous_source_boundary + additional_depth;
+            let source = try_sql_source_with_declared_fields(&sql(nesting), &fields)
+                .unwrap_or_else(|error| {
+                    panic!("could not compile {prefix}{predicate} with probe {probe}, nesting {nesting} and deep lower bound {deep_lower_bound}: {error:?}")
+                });
             assert_eq!(comparison_count(&source), 2);
             let mut expanded_depth = 0;
             let mut bindings = 0;
@@ -205,7 +207,7 @@ fn check_bound_depth_boundary(negated: bool, explicit_not: bool) {
             assert_eq!(expansions, 1);
             assert_eq!(
                 expanded_depth,
-                97 + usize::from(is_dynamic) + usize::from(negated)
+                97 + additional_depth + usize::from(is_dynamic) + usize::from(negated)
             );
             eprintln!(
                 "{predicate} probe={probe}, explicit_not={explicit_not}, deep_lower_bound={deep_lower_bound}, authored_use_depth={expanded_depth}"
@@ -246,15 +248,6 @@ fn check_bound_depth_boundary(negated: bool, explicit_not: bool) {
                 actual.iter().collect::<Vec<_>>(),
                 wanted.map(|value| Some(value ^ (negated || explicit_not)))
             );
-
-            let Err(SqlCompileProgressError::Compile(SqlCompileError::CompilationSource(cause))) =
-                try_sql_source_with_declared_fields(&sql(last_admitted + 1), &fields)
-            else {
-                panic!(
-                    "the first source above the original control depth must fail during compilation"
-                );
-            };
-            assert_eq!(cause.detail(), "invalid expression control flow: TooDeep");
         }
     }
 }
