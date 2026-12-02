@@ -61,6 +61,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// A restarted FE must still see the same external catalog and object store.
 pub(super) struct ManagedMvRestFixture {
     rest: IsolatedIcebergRestFixture,
+    view_storage: bool,
     dynamic_catalog_sql: Option<String>,
     recording: Option<novarocks_cluster_harness::recording_rest_catalog::RecordingRestCatalog>,
 }
@@ -75,11 +76,25 @@ impl ManagedMvRestFixture {
         Ok((fixture, launch))
     }
 
+    pub(super) fn start_stock(
+        scenario_root: &Path,
+        catalog: &str,
+    ) -> Result<(Self, ScenarioLaunchConfig)> {
+        let fixture = Self::start_unbound_for_storage(scenario_root, false)?;
+        let launch = fixture.static_launch(scenario_root, catalog, fixture.rest_uri())?;
+        Ok((fixture, launch))
+    }
+
     pub(super) fn start_unbound(scenario_root: &Path) -> Result<Self> {
+        Self::start_unbound_for_storage(scenario_root, true)
+    }
+
+    fn start_unbound_for_storage(scenario_root: &Path, view_storage: bool) -> Result<Self> {
         let rest = IsolatedIcebergRestFixture::start(scenario_root)
             .context("start private Iceberg REST and MinIO fixture for managed MV")?;
         Ok(Self {
             rest,
+            view_storage,
             dynamic_catalog_sql: None,
             recording: None,
         })
@@ -93,6 +108,7 @@ impl ManagedMvRestFixture {
             IsolatedIcebergRestFixture::start_private_with_budget(scenario_root, budget, false)?;
         Ok(Self {
             rest,
+            view_storage: false,
             dynamic_catalog_sql: None,
             recording: None,
         })
@@ -123,8 +139,9 @@ impl ManagedMvRestFixture {
              \"aws.s3.endpoint\"='{}',\
              \"aws.s3.region\"='us-east-1',\
              \"aws.s3.enable_path_style_access\"='true')",
-            endpoints.rest_uri, endpoints.rest_warehouse, endpoints.minio_endpoint,
+            endpoints.rest_mv_uri, endpoints.rest_mv_warehouse, endpoints.minio_endpoint,
         );
+        fixture.view_storage = true;
         fixture.dynamic_catalog_sql = Some(dynamic_catalog_sql);
         let launch = fixture.historical_role_config();
         Ok((fixture, launch))
@@ -165,20 +182,31 @@ impl ManagedMvRestFixture {
         object_store_endpoint: &str,
     ) -> Result<ScenarioLaunchConfig> {
         let endpoints = self.rest.endpoints();
-        let definitions = [role_local_rest_catalog(
+        let warehouse = if self.view_storage {
+            &endpoints.rest_mv_warehouse
+        } else {
+            &endpoints.rest_warehouse
+        };
+        let mut definition = role_local_rest_catalog(
             catalog,
             rest_uri,
-            &endpoints.rest_warehouse,
+            warehouse,
             object_store_endpoint,
             (ACCESS_KEY_ENV, SECRET_KEY_ENV),
             BTreeMap::new(),
-        )];
+        );
+        definition.extension = self.view_storage.then(|| {
+            BTreeMap::from([(
+                "iceberg.rest.view-storage-table.enabled".into(),
+                "true".into(),
+            )])
+        });
         let mut launch = ScenarioLaunchConfig {
             child_environment: self.role_environment(),
             ..Default::default()
         };
         std::fs::create_dir(declaration_root).context("create managed REST role input root")?;
-        install_role_local_catalogs(declaration_root, &mut launch, &definitions)?;
+        install_role_local_catalogs(declaration_root, &mut launch, &[definition])?;
         Ok(launch)
     }
 
@@ -271,7 +299,12 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
     }
 
     pub(super) fn rest_uri(&self) -> &str {
-        &self.rest.endpoints().rest_uri
+        let endpoints = self.rest.endpoints();
+        if self.view_storage {
+            &endpoints.rest_mv_uri
+        } else {
+            &endpoints.rest_uri
+        }
     }
 
     pub(super) fn shutdown(&mut self) -> Result<()> {

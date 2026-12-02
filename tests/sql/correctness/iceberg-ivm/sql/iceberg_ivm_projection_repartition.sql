@@ -183,7 +183,7 @@ ALTER MATERIALIZED VIEW unsupported_repart_mv_${uuid0} SET PROPERTIES partitioni
 -- query 20
 -- @result_contains=MV_AGGREGATE_REPARTITION_COMMITTED
 shell: set -eu
-target='${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/agg_repart_mv_${uuid0}'
+target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'agg_repart_mv_${uuid0}')"
 metadata="$(mktemp)"
 trap 'rm -f "$metadata"' EXIT
 curl --silent --show-error --fail "$target" > "$metadata"

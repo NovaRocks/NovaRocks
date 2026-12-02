@@ -17,8 +17,8 @@
 
 use super::{
     MvContentEffect, MvNameGraceRestart, assert_content_refresh_explain,
-    assert_rest_snapshot_state_unchanged, assert_rows, connect, load_metadata,
-    prepare_content_effect_source, refresh, require_three_backends,
+    assert_rest_snapshot_state_unchanged, assert_rows, connect, current_mv_storage_name,
+    load_mv_storage_metadata, prepare_content_effect_source, refresh, require_three_backends,
 };
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
@@ -62,11 +62,12 @@ impl Scenario for MvPendingReleaseProof {
         };
         let mut conn = connect(context)?;
         prepare_content_effect_source(context, &mut conn, CATALOG)?;
-        let original = load_metadata(context, &rest, "ns", TARGET)?;
-        let before = control.mutation_counts("ns", TARGET);
+        let original = load_mv_storage_metadata(context, &rest, "ns", TARGET)?;
+        let storage = current_mv_storage_name(context, &rest, "ns", TARGET)?;
+        let before = control.mutation_counts("ns", &storage);
         let refusal = control.fault_mv_commit(
             "ns",
-            TARGET,
+            &storage,
             RetainedMvCommit::Publication,
             PublicationFault::BeforeDispatchForbidden,
         )?;
@@ -81,7 +82,7 @@ impl Scenario for MvPendingReleaseProof {
             "refused publication was forwarded: {}",
             refused.summary()
         );
-        let after = load_metadata(context, &rest, "ns", TARGET)?;
+        let after = load_mv_storage_metadata(context, &rest, "ns", TARGET)?;
         assert_rest_snapshot_state_unchanged(&original, &after)?;
         let properties = after["properties"]
             .as_object()
@@ -98,10 +99,10 @@ impl Scenario for MvPendingReleaseProof {
             !properties.keys().any(|key| key.starts_with(RELEASE_PREFIX)),
             "a local commit refusal emitted a shared PendingReleased"
         );
-        super::require_content_commit_count(before, control.mutation_counts("ns", TARGET), 1)?;
+        super::require_content_commit_count(before, control.mutation_counts("ns", &storage), 1)?;
         assert_content_refresh_explain(context, &mut conn, "StrictRecovery")?;
         refresh(context, &mut conn, TARGET)?;
-        let committed = load_metadata(context, &rest, "ns", TARGET)?;
+        let committed = load_mv_storage_metadata(context, &rest, "ns", TARGET)?;
         ensure!(
             committed["current-snapshot-id"] != original["current-snapshot-id"]
                 && committed["properties"].get(pending[0]).is_none(),

@@ -60,9 +60,8 @@ REFRESH MATERIALIZED VIEW mv_${uuid0};
 shell: set -eu
 tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-a11-tgt-fid-XXXXXX.sql")"
 trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-ALTER TABLE ice_rest.ns_${uuid0}.mv_${uuid0} DROP COLUMN amount;
-SPARK_SQL
+s_name="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'mv_${uuid0}' --name)"
+printf '%s\n' "ALTER TABLE ice_rest.ns_${uuid0}.$s_name DROP COLUMN amount;" > "$tmp_sql"
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 printf 'SPARK_SQL_OK\n'
 

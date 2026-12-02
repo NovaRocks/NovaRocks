@@ -78,7 +78,7 @@ fn publication(
     source: (Option<i64>, i64),
     previous: Option<&Publication>,
 ) -> Result<Publication> {
-    let visible = load_metadata(context, rest, "ns", RESULT)?;
+    let visible = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
     let s = window_snapshot(&visible)?;
     let state_meta = load_metadata(context, rest, "ns", state)?;
     let t = window_snapshot(&state_meta)?;
@@ -161,7 +161,8 @@ pub(super) fn verify(
         "publish first private sketch and visible result",
         REFRESH,
     )?;
-    let visible = load_metadata(context, rest, "ns", RESULT)?;
+    let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
+    let visible = load_metadata(context, rest, "ns", &storage)?;
     let result_uuid = uuid(&visible)?;
     let (state, state_uuid) = state_binding(&visible)?;
     let identities = (result_uuid, state_uuid.as_str(), uuid(&source_initial)?);
@@ -196,7 +197,7 @@ pub(super) fn verify(
         context.handle().fe_server_info_log()?,
     );
     let t_counts = proxy.mutation_counts("ns", &state);
-    let s_counts = proxy.mutation_counts("ns", RESULT);
+    let s_counts = proxy.mutation_counts("ns", &storage);
     execute(
         context,
         &mut sql,
@@ -204,7 +205,7 @@ pub(super) fn verify(
         REFRESH,
     )?;
     require_content_commit_count(t_counts, proxy.mutation_counts("ns", &state), 1)?;
-    require_content_commit_count(s_counts, proxy.mutation_counts("ns", RESULT), 1)?;
+    require_content_commit_count(s_counts, proxy.mutation_counts("ns", &storage), 1)?;
     let written = objects.events();
     let append_reads = data_requests(&written[before_reads..], &source_append, S3Operation::Get)?
         .into_iter()
@@ -283,7 +284,7 @@ pub(super) fn verify(
             && replacement.is_disjoint(&appended_files)
     );
     ensure!(
-        load_metadata(context, rest, "ns", RESULT)? == append.metadata
+        load_mv_storage_metadata(context, rest, "ns", RESULT)? == append.metadata
             && window_snapshot(&load_metadata(context, rest, "ns", &state)?)? == append.t,
         "source mutation advanced an existing publication"
     );
@@ -299,7 +300,7 @@ pub(super) fn verify(
             ensure!(peer.be_count() == 3);
             let before = peer.fe_server_info_log()?;
             let t_counts = proxy.mutation_counts("ns", &state);
-            let s_counts = proxy.mutation_counts("ns", RESULT);
+            let s_counts = proxy.mutation_counts("ns", &storage);
             execute(
                 context,
                 sql,
@@ -326,7 +327,7 @@ pub(super) fn verify(
                 "cold scoped repair lacked original authenticated Present: {resolution}"
             );
             require_content_commit_count(t_counts, proxy.mutation_counts("ns", &state), 1)?;
-            require_content_commit_count(s_counts, proxy.mutation_counts("ns", RESULT), 1)?;
+            require_content_commit_count(s_counts, proxy.mutation_counts("ns", &storage), 1)?;
             let events = objects.events();
             let reads = data_requests(&events, &source_fixed, S3Operation::Get)?
                 .into_iter()
@@ -356,6 +357,7 @@ pub(super) fn verify(
     let scala = include_str!("hll_conformance.scala")
         .replace("__SOURCE_UUID__", source_uuid)
         .replace("__STATE_UUID__", &state_uuid)
+        .replace("__RESULT_NAME__", &storage)
         .replace("__RESULT_UUID__", result_uuid)
         .replace("__STATE__", &state)
         .replace("__T0__", &initial.t.to_string())

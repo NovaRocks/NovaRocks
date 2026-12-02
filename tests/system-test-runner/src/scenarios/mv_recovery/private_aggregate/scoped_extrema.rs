@@ -63,6 +63,7 @@ impl Case {
 
 struct Initial {
     case: Case,
+    storage: String,
     state: String,
     state_uuid: String,
     result_uuid: String,
@@ -199,7 +200,8 @@ pub(super) fn verify(
             "publish the original extremum witnesses",
             &case.refresh(),
         )?;
-        let result = load_metadata(context, rest, "ns", case.result)?;
+        let storage = current_mv_storage_name(context, rest, "ns", case.result)?;
+        let result = load_metadata(context, rest, "ns", &storage)?;
         let s0 = window_snapshot(&result)?;
         let (state, state_uuid) = state_binding(&result)?;
         let t_before = load_metadata(context, rest, "ns", &state)?;
@@ -211,6 +213,7 @@ pub(super) fn verify(
         );
         initial.push(Initial {
             case,
+            storage,
             state,
             state_uuid,
             result_uuid: uuid(&result)?.to_owned(),
@@ -429,7 +432,7 @@ fn refresh(
     let before_log = context.handle().fe_server_info_log()?;
     let object_start = objects.events().len();
     let t_start = proxy.mutation_counts("ns", &initial.state);
-    let s_start = proxy.mutation_counts("ns", case.result);
+    let s_start = proxy.mutation_counts("ns", &initial.storage);
     let outcome = query(
         context,
         sql,
@@ -494,9 +497,9 @@ fn refresh(
         "actual native extrema execution did not prove the exact nonempty R: {plan} {resolution}"
     );
     require_content_commit_count(t_start, proxy.mutation_counts("ns", &initial.state), 1)?;
-    require_content_commit_count(s_start, proxy.mutation_counts("ns", case.result), 1)?;
+    require_content_commit_count(s_start, proxy.mutation_counts("ns", &initial.storage), 1)?;
     let t_after = load_metadata(context, rest, "ns", &initial.state)?;
-    let s_after = load_metadata(context, rest, "ns", case.result)?;
+    let s_after = load_metadata(context, rest, "ns", &initial.storage)?;
     let t = window_snapshot(&t_after)?;
     let s = window_snapshot(&s_after)?;
     require_parent(&t_after, t, initial.h)?;
@@ -567,6 +570,7 @@ fn independent_oracle(
     for item in published {
         let initial = &item.initial;
         let publication = Publication {
+            storage: &initial.storage,
             source_uuid,
             state: &initial.state,
             state_uuid: &initial.state_uuid,
@@ -582,7 +586,6 @@ fn independent_oracle(
             publication
                 .render(include_str!("scoped_extrema.scala"))?
                 .replace("__FUNCTION__", initial.case.function)
-                .replace("__RESULT_NAME__", initial.case.result)
                 .replace("__DV_TO__", &dv_to.to_string())
                 .replace("__REMOVE_HEAD__", &removed_head.to_string())
                 .replace("__OLD__", &initial.case.old_value.to_string())

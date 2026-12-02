@@ -132,39 +132,6 @@ pub(crate) fn ensure_no_external_iceberg_dependents_with_readiness(
     validate_no_external_dependents_for_scope(scope_catalog, scope_namespace, &edges)
 }
 
-pub(crate) async fn ensure_no_external_iceberg_dependents_original(
-    readiness: &MvReadinessPort,
-    original: Option<std::sync::Arc<dyn novarocks_state_store_api::StateStoreExecutionRequests>>,
-    scope_catalog: &str,
-    scope_namespace: &str,
-) -> Result<(), String> {
-    let source = original.map(|original| readiness.in_requests(original));
-    let projections = readiness
-        .cascade_scope_projections(source.as_ref())
-        .await
-        .map_err(|error| format!("load MV projections for cascade dependency check: {error}"))?;
-    let inventory = projections
-        .iter()
-        .map(|loaded| &loaded.projection)
-        .collect::<Vec<_>>();
-    let mut edges = Vec::with_capacity(projections.len());
-    for loaded in &projections {
-        let target = stored_keyed_definition_dependency_ref(&loaded.projection);
-        let dependencies = readiness
-            .cascade_scope_dependencies(source.as_ref(), loaded)
-            .await
-            .map_err(|error| {
-                format!("load MV dependencies for cascade dependency check: {error}")
-            })?;
-        let upstreams = classify_ready_dependency_occurrences(dependencies, &inventory)?
-            .into_iter()
-            .map(|dependency| dependency.upstream)
-            .collect();
-        edges.push((target, upstreams));
-    }
-    validate_no_external_dependents_for_scope(scope_catalog, Some(scope_namespace), &edges)
-}
-
 /// Classify each exact source occurrence against the caller's one ready
 /// inventory. A locator is not proof of MV identity, and repeated physical
 /// objects remain separate occurrence records throughout this conversion.

@@ -20,8 +20,10 @@ use novarocks_query_application::api::ExecutionFailurePresentation;
 
 use crate::diagnostics::{self, BoundedMessage};
 use novarocks_execution_contract::failure::connector_reason::{
-    ICEBERG_COMMIT_ERROR, ICEBERG_DUPLICATE_ROW_FIELD_NAME, ICEBERG_FILESYSTEM_ERROR,
-    ICEBERG_INVALID_METADATA, ICEBERG_TABLE_ALREADY_EXISTS,
+    DDL_CATALOG_NOT_FOUND, DDL_COLUMN_NOT_FOUND, DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND,
+    DDL_RELATION_ALREADY_EXISTS, DDL_RELATION_NOT_FOUND, ICEBERG_COMMIT_ERROR,
+    ICEBERG_DUPLICATE_ROW_FIELD_NAME, ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
+    ICEBERG_TABLE_ALREADY_EXISTS,
 };
 use novarocks_execution_contract::failure::{
     FailureClass, FailureEvidence, FailureProjection, domain,
@@ -648,7 +650,8 @@ fn service_error(
                 | Code::TableAlreadyExists
                 | Code::NoNodesAvailable
                 | Code::CatalogNotAvailable
-        ) || code.uses_iceberg_maintenance_detail()
+        ) || catalog_ddl_failure_code(input).is_some()
+            || code.uses_iceberg_maintenance_detail()
             || is_legacy_interval_key_collision(input)
         {
             let effect = StatementExternalEffectDisposition::combine(
@@ -758,6 +761,7 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
         );
     }
     if commit_failure_code(input).is_some()
+        || catalog_ddl_failure_code(input).is_some()
         || code.uses_iceberg_maintenance_detail()
         || matches!(
             code,
@@ -772,11 +776,32 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
     }
 }
 
+fn catalog_ddl_failure_code(input: &ExecutionFailureInput) -> Option<Code> {
+    let fact = input.fact();
+    if fact.class() != FailureClass::Data
+        || fact.evidence() != FailureEvidence::Originating
+        || !matches!(input.site(), ExecutionFailureSite::Coordinator)
+    {
+        return None;
+    }
+    match fact.reason() {
+        DDL_RELATION_NOT_FOUND => Some(Code::TableNotFound),
+        DDL_RELATION_ALREADY_EXISTS => Some(Code::TableAlreadyExists),
+        DDL_CATALOG_NOT_FOUND => Some(Code::CatalogNotFound),
+        DDL_COLUMN_NOT_FOUND => Some(Code::ColumnNotFound),
+        DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND => Some(Code::GenericUser),
+        _ => None,
+    }
+}
+
 fn execution_code(input: &ExecutionFailureInput) -> Code {
     if is_legacy_interval_key_collision(input) {
         return Code::NotSupported;
     }
     if let Some(code) = commit_failure_code(input) {
+        return code;
+    }
+    if let Some(code) = catalog_ddl_failure_code(input) {
         return code;
     }
     if open_partition_limit(input).is_some() {

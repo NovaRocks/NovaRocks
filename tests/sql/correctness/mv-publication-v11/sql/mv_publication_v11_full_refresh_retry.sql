@@ -52,7 +52,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('west', 20);
 -- exact parent and publishes all rows from the original source.
 -- @skip_result_check=true
 -- @publication_service_hold=ns_${uuid0}.target_mv
--- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "DELETE FROM ice_rest.ns_${uuid0}.target_mv WHERE k = 'east';" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
+-- @publication_catalog_concurrent_shell=set -eu; s_name=$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'target_mv' --name); tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "DELETE FROM ice_rest.ns_${uuid0}.$s_name WHERE k = 'east';" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 USE ice_rest.ns_${uuid0};
 SET SESSION "ice_rest".incremental_refresh_enabled = false;
 REFRESH MATERIALIZED VIEW target_mv;
@@ -63,9 +63,10 @@ shell: set -eu
 tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.scala")"
 trap 'rm -f "$tmp_scala"' EXIT
 cat "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$tmp_scala"
-cat >> "$tmp_scala" <<'SPARK_SCALA'
+s_name=$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'target_mv' --name)
+sed "s/__NR_PRIVATE_RESULT__/$s_name/" >> "$tmp_scala" <<'SPARK_SCALA'
 Iru5SparkCommitInterop.checked("MV_FULL_REBASED") {
-  val qualified = "ice_rest.ns_${uuid0}.target_mv"
+  val qualified = "ice_rest.ns_${uuid0}.__NR_PRIVATE_RESULT__"
   val table = Iru5SparkCommitInterop.table(spark, qualified)
   val current = table.currentSnapshot()
   val rebuiltDelete = table.snapshot(current.parentId())
@@ -101,20 +102,21 @@ SET SESSION "ice_rest".incremental_refresh_enabled = false;
 shell: set -eu
 tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-retry-limit-XXXXXX.sql")"
 trap 'rm -f "$tmp_sql"' EXIT
-printf '%s\n' "ALTER TABLE ice_rest.ns_${uuid0}.refusal_mv SET TBLPROPERTIES ('commit.retry.num-retries'='0');" > "$tmp_sql"
+s_name=$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'refusal_mv' --name)
+printf '%s\n' "ALTER TABLE ice_rest.ns_${uuid0}.$s_name SET TBLPROPERTIES ('commit.retry.num-retries'='0');" > "$tmp_sql"
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 printf '%s\n' MV_RETRY_LIMIT_SET
 
 -- query 11
 -- @result_contains=MV_OCC_BASELINE
 shell: set -eu
-curl --silent --show-error --fail '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/refusal_mv' \
+curl --silent --show-error --fail "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'refusal_mv')" \
   | python3 -c 'import json, sys; json.dump(json.load(sys.stdin)["metadata"], open(sys.argv[1], "w")); print("MV_OCC_BASELINE")' "${TMPDIR:-/tmp}/novarocks-mv-no-retry-${uuid0}.json"
 
 -- query 12
 -- @db=ice_rest.ns_${uuid0}
 -- @publication_service_hold=ns_${uuid0}.refusal_mv
--- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "INSERT INTO ice_rest.ns_${uuid0}.refusal_mv (k, v) VALUES ('external', -1);" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
+-- @publication_catalog_concurrent_shell=set -eu; s_name=$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'refusal_mv' --name); tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "INSERT INTO ice_rest.ns_${uuid0}.$s_name (k, v) VALUES ('external', -1);" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @expect_trino_error=TRANSACTION_CONFLICT,USER_ERROR
 -- @expect_error=Failed to commit the transaction during refresh materialized view:
 REFRESH MATERIALIZED VIEW refusal_mv;
@@ -124,7 +126,7 @@ REFRESH MATERIALIZED VIEW refusal_mv;
 shell: set -eu
 baseline="${TMPDIR:-/tmp}/novarocks-mv-no-retry-${uuid0}.json"
 trap 'rm -f "$baseline"' EXIT
-curl --silent --show-error --fail '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/refusal_mv' \
+curl --silent --show-error --fail "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'refusal_mv')" \
   | python3 -c '
 import json
 import sys
@@ -158,13 +160,13 @@ REFRESH MATERIALIZED VIEW repartition_mv;
 -- query 15
 -- @result_contains=MV_OCC_BASELINE
 shell: set -eu
-curl --silent --show-error --fail '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/repartition_mv' \
+curl --silent --show-error --fail "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'repartition_mv')" \
   | python3 -c 'import json, sys; json.dump(json.load(sys.stdin)["metadata"], open(sys.argv[1], "w")); print("MV_OCC_BASELINE")' "${TMPDIR:-/tmp}/novarocks-mv-repartition-${uuid0}.json"
 
 -- query 16
 -- @db=ice_rest.ns_${uuid0}
 -- @publication_service_hold=ns_${uuid0}.repartition_mv
--- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "DELETE FROM ice_rest.ns_${uuid0}.repartition_mv WHERE k = 'east';" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
+-- @publication_catalog_concurrent_shell=set -eu; s_name=$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'repartition_mv' --name); tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "DELETE FROM ice_rest.ns_${uuid0}.$s_name WHERE k = 'east';" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Failed to commit the transaction during refresh materialized view: Materialized view storage table changed during repartition
 ALTER MATERIALIZED VIEW repartition_mv SET PROPERTIES partitioning = ARRAY['truncate(k, 2)'];
@@ -174,7 +176,7 @@ ALTER MATERIALIZED VIEW repartition_mv SET PROPERTIES partitioning = ARRAY['trun
 shell: set -eu
 baseline="${TMPDIR:-/tmp}/novarocks-mv-repartition-${uuid0}.json"
 trap 'rm -f "$baseline"' EXIT
-curl --silent --show-error --fail '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/repartition_mv' \
+curl --silent --show-error --fail "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'repartition_mv')" \
   | python3 -c '
 import json
 import sys

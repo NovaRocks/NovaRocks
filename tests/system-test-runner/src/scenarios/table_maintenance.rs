@@ -57,7 +57,7 @@ impl Scenario for OptimizeTargetReplacement {
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
         // A private REST fixture admits the concurrent DROP/CREATE writer
         // while this statement is held before its original planning load.
-        let (rest, launch) = ManagedMvRestFixture::start(scenario_root, CATALOG)
+        let (rest, launch) = ManagedMvRestFixture::start_stock(scenario_root, CATALOG)
             .context("start private REST fixture for optimize target replacement")?;
         let mut fixture = self
             .fixture

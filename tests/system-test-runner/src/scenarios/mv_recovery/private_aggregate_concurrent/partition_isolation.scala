@@ -22,9 +22,9 @@ try {
   import org.apache.iceberg.spark.Spark3Util
   import scala.collection.JavaConverters._
 
-  val sourceName = "ice_rest.ns.aggregate_partition_source"
-  val resultName = "ice_rest.ns.aggregate_partition_isolated"
-  val stateName = "ice_rest.ns.__STATE__"
+  val sourceName = "ice_rest_mv.ns.aggregate_partition_source"
+  val resultName = "ice_rest_mv.ns.__RESULT_NAME__"
+  val stateName = "ice_rest_mv.ns.__STATE__"
   val state = Spark3Util.loadIcebergTable(spark, stateName)
   val source = Spark3Util.loadIcebergTable(spark, sourceName)
   val result = Spark3Util.loadIcebergTable(spark, resultName)

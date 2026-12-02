@@ -133,7 +133,8 @@ SELECT COUNT() AS row_count FROM rows_mv;
 shell: set -eu
 tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-result-rows-XXXXXX.scala")"
 trap 'rm -f "$tmp_scala"' EXIT
-cat > "$tmp_scala" <<'SPARK_SCALA'
+s_name="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'rows_mv' --name)"
+sed "s/__NR_PRIVATE_RESULT__/$s_name/" > "$tmp_scala" <<'SPARK_SCALA'
 try {
   import org.apache.iceberg.Snapshot
   import org.apache.iceberg.spark.Spark3Util
@@ -142,7 +143,7 @@ try {
   case class Blob(path: String, offset: Option[Long], size: Option[Long],
                   reference: Option[String], format: String, count: Long)
   case class DataFile(count: Long, deletes: Set[Blob])
-  val table = Spark3Util.loadIcebergTable(spark, "ice_rest.ns_${uuid0}.rows_mv")
+  val table = Spark3Util.loadIcebergTable(spark, "ice_rest.ns_${uuid0}.__NR_PRIVATE_RESULT__")
   def parent(snapshot: Snapshot): Snapshot =
     Option(snapshot.parentId()).flatMap(id => Option(table.snapshot(id.longValue())))
       .getOrElse(throw new IllegalStateException("Missing parent MV snapshot"))

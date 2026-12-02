@@ -206,20 +206,14 @@ async fn drop_namespace(
             ));
         }
     }
-    crate::mv::domain::dependency_resolver::ensure_no_external_iceberg_dependents_original(
-        input.executor.mv_readiness(),
-        requests,
-        namespace.instance_id.as_str(),
-        &namespace.namespace,
-    )
-    .await?;
+    let readiness = requests.map(|requests| input.executor.mv_readiness().in_requests(requests));
     for child in children {
         context
             .check_active()
             .map_err(command_error_from_connector)?;
         match child {
             IcebergCascadeChild::MaterializedView(view) => {
-                drop_public_view(input, *view, &context, effects).await?
+                drop_public_view(input, *view, &context, readiness.as_ref(), effects).await?
             }
             IcebergCascadeChild::View { identity, version } => {
                 let observed =
@@ -309,6 +303,7 @@ async fn drop_public_view(
     input: &Input,
     original: ConnectorCurrentView,
     context: &ConnectorRequestContext,
+    readiness: Option<&crate::mv::domain::readiness::MvReadinessExecution>,
     effects: &Mutex<Effects>,
 ) -> Result<(), CommandError> {
     let catalog = input
@@ -387,6 +382,17 @@ async fn drop_public_view(
         .map_err(public_storage_error)?
     {
         return Ok(());
+    }
+    if let Some(readiness) = readiness
+        && let Err(error) = readiness
+            .retire_public_storage_projection(
+                uuid::Uuid::now_v7(),
+                &storage.result,
+                &storage.object,
+            )
+            .await
+    {
+        tracing::warn!(table = ?storage.result, %error, "Iceberg CASCADE could not retire an MV storage projection");
     }
     let documents = input
         .pin

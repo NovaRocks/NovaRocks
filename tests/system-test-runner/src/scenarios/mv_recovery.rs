@@ -11,7 +11,7 @@ use super::mv_uea7::{
     mv_public_error, mv_response_needs_cancel, mv_response_with_cleanup, mv_rows, mv_text_lines,
     require_preconfigured_catalog,
 };
-use super::mv_uea7_documents::load_metadata;
+use super::mv_uea7_documents::{current_mv_storage_name, load_metadata, load_mv_storage_metadata};
 use super::native_sql_controls::SelectedStatement;
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{
@@ -21,8 +21,8 @@ use anyhow::{Context, Result, bail, ensure};
 use control_plan::FeLaunchIntent;
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::publication_catalog::{
-    FixtureControl, FixtureFaultGuard, MutationCounts, PublicationAction,
-    PublicationCatalogFixture, PublicationFault, RetainedMvCommit,
+    CatalogWireAction, CatalogWireTarget, FixtureControl, FixtureFaultGuard, MutationCounts,
+    PublicationAction, PublicationCatalogFixture, PublicationFault, RetainedMvCommit,
 };
 use novarocks_cluster_harness::s3_write_fault::S3WriteFault;
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
@@ -235,8 +235,9 @@ impl Scenario for MvExternallyTriggeredRefresh {
             &proxy,
             &self.withdrawal_faults,
         )?;
-        let initial = load_metadata(context, &rest, "ns", "orders_mv")?;
-        let counts = proxy.mutation_counts("ns", "orders_mv");
+        let initial = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
+        let orders_storage = current_mv_storage_name(context, &rest, "ns", "orders_mv")?;
+        let counts = proxy.mutation_counts("ns", &orders_storage);
         let created_tasks = |context: &mut ScenarioContext| -> Result<Vec<f64>> {
             let cluster = context.handle();
             (0..cluster.be_count())
@@ -267,11 +268,11 @@ impl Scenario for MvExternallyTriggeredRefresh {
             }))?,
         )?;
         ensure!(
-            counts == proxy.mutation_counts("ns", "orders_mv"),
+            counts == proxy.mutation_counts("ns", &orders_storage),
             "NoChange submitted an MV mutation"
         );
         ensure!(
-            initial == load_metadata(context, &rest, "ns", "orders_mv")?,
+            initial == load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?,
             "NoChange changed MV metadata"
         );
 
@@ -289,11 +290,11 @@ impl Scenario for MvExternallyTriggeredRefresh {
         );
         thread::sleep(idle_window);
         ensure!(
-            counts == proxy.mutation_counts("ns", "orders_mv"),
+            counts == proxy.mutation_counts("ns", &orders_storage),
             "the FE submitted autonomous MV changes"
         );
         ensure!(
-            initial == load_metadata(context, &rest, "ns", "orders_mv")?,
+            initial == load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?,
             "the FE changed MV metadata without a statement"
         );
 
@@ -348,14 +349,16 @@ impl Scenario for MvExternallyTriggeredRefresh {
                         CatalogRequestEvent::Received { path, .. }
                             if path.contains("/namespaces") =>
                         {
-                            path.ends_with("/namespaces/ns/tables/orders_mv")
+                            path.ends_with("/namespaces/ns/views/orders_mv")
+                                || path
+                                    .ends_with(&format!("/namespaces/ns/tables/{orders_storage}"))
                                 || path.ends_with("/namespaces/ns/tables/orders")
                         }
                         _ => true,
                     }),
                 "cold startup or point refresh touched an unrelated catalog path"
             );
-            let current = load_metadata(context, &rest, "ns", "orders_mv")?;
+            let current = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
             ensure!(
                 current["table-uuid"] == initial["table-uuid"],
                 "cold refresh replaced the target object"
@@ -395,8 +398,8 @@ impl Scenario for MvExternallyTriggeredRefresh {
             "advance the root source without updating its published MV",
             "INSERT INTO system_mv_external.ns.orders VALUES (5, 50)",
         )?;
-        let upstream = load_metadata(context, &rest, "ns", "orders_mv")?;
-        let upstream_commits = proxy.mutation_counts("ns", "orders_mv");
+        let upstream = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
+        let upstream_commits = proxy.mutation_counts("ns", &orders_storage);
         context.action("refresh two downstream targets independently from the same upstream P");
         let actors = ["downstream_mv", "downstream_peer_mv"].map(|target| {
             spawn_refresh(
@@ -411,11 +414,11 @@ impl Scenario for MvExternallyTriggeredRefresh {
             actor.recv_timeout(context.remaining("join a downstream REFRESH")?)??;
         }
         ensure!(
-            upstream == load_metadata(context, &rest, "ns", "orders_mv")?,
+            upstream == load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?,
             "downstream refresh changed the upstream publication"
         );
         ensure!(
-            upstream_commits == proxy.mutation_counts("ns", "orders_mv"),
+            upstream_commits == proxy.mutation_counts("ns", &orders_storage),
             "downstream refresh sent an upstream mutation"
         );
         for target in ["downstream_mv", "downstream_peer_mv"] {
@@ -434,14 +437,14 @@ impl Scenario for MvExternallyTriggeredRefresh {
                 &format!("{target}-published-upstream"),
             )?;
         }
-        let healthy = load_metadata(context, &rest, "ns", "downstream_mv")?;
+        let healthy = load_mv_storage_metadata(context, &rest, "ns", "downstream_mv")?;
         let invalid = conn
             .execute("ALTER MATERIALIZED VIEW system_mv_external.ns.downstream_mv EXECUTE rebuild")
             .expect_err("a healthy target has no rebuild obligation");
         let _ = mv_public_error(&invalid)?;
         ensure!(
-            healthy == load_metadata(context, &rest, "ns", "downstream_mv")?
-                && upstream_commits == proxy.mutation_counts("ns", "orders_mv"),
+            healthy == load_mv_storage_metadata(context, &rest, "ns", "downstream_mv")?
+                && upstream_commits == proxy.mutation_counts("ns", &orders_storage),
             "refusing rebuild changed the healthy target or its upstream"
         );
         let status = query(
@@ -539,9 +542,11 @@ fn verify_nested_rebuild(
         execute(context, conn, "prepare the independent nested rebuild", sql)?;
     }
     let root = load_metadata(context, rest, "ns", "rebuild_source")?;
-    let upstream = load_metadata(context, rest, "ns", UPSTREAM)?;
-    let upstream_commits = proxy.mutation_counts("ns", UPSTREAM);
-    let old_target = load_metadata(context, rest, "ns", TARGET)?;
+    let upstream_storage = current_mv_storage_name(context, rest, "ns", UPSTREAM)?;
+    let target_storage = current_mv_storage_name(context, rest, "ns", TARGET)?;
+    let upstream = load_metadata(context, rest, "ns", &upstream_storage)?;
+    let upstream_commits = proxy.mutation_counts("ns", &upstream_storage);
+    let old_target = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
     ensure!(
         Graph::from_metadata(&upstream)?.record_snapshot_watermarks(&window_record(&upstream)?)?
             != [Some(window_snapshot(&root)?)],
@@ -559,7 +564,7 @@ fn verify_nested_rebuild(
             .any(|(line,)| line == "MV refresh: ContentLocate"),
         "the test must obtain a real downstream ContentLocate obligation: {plan:?}"
     );
-    let hold = proxy.retain_mv_commit("ns", TARGET, RetainedMvCommit::Publication)?;
+    let hold = proxy.retain_mv_commit("ns", &target_storage, RetainedMvCommit::Publication)?;
     let original = spawn_refresh(
         context.sql_user().to_owned(),
         context.trino_port(),
@@ -568,7 +573,7 @@ fn verify_nested_rebuild(
         context.deadline(),
     );
     wait_for_retained_mv_commit(context, &original, &hold, "hold the downstream publication")?;
-    let marked = load_metadata(context, rest, "ns", TARGET)?;
+    let marked = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
     assert_rest_snapshot_state_unchanged(&old_target, &marked)?;
     ensure!(
         marked["properties"].as_object().is_some_and(|properties| {
@@ -585,12 +590,12 @@ fn verify_nested_rebuild(
         "restart with the downstream obligation still active",
     )?;
     let mut successor = connect(context)?;
-    let target_commits = proxy.mutation_counts("ns", TARGET);
+    let target_commits = proxy.mutation_counts("ns", &target_storage);
     let denied = forwarding.arm_next_for_table(
         PublicationAction::TableLoad.as_str(),
         PublicationFault::BeforeDispatchForbidden.as_str(),
         "ns",
-        UPSTREAM,
+        &upstream_storage,
     )?;
     let failure = successor
         .execute("ALTER MATERIALIZED VIEW system_mv_external.ns.rebuild_downstream EXECUTE rebuild")
@@ -601,10 +606,10 @@ fn verify_nested_rebuild(
             .finish()?
             .summary()
             .contains("forbidden-not-dispatched")
-            && marked == load_metadata(context, rest, "ns", TARGET)?
-            && upstream == load_metadata(context, rest, "ns", UPSTREAM)?
-            && target_commits == proxy.mutation_counts("ns", TARGET)
-            && upstream_commits == proxy.mutation_counts("ns", UPSTREAM),
+            && marked == load_mv_storage_metadata(context, rest, "ns", TARGET)?
+            && upstream == load_metadata(context, rest, "ns", &upstream_storage)?
+            && target_commits == proxy.mutation_counts("ns", &target_storage)
+            && upstream_commits == proxy.mutation_counts("ns", &upstream_storage),
         "unavailable upstream must refuse nested rebuild before either MV is changed"
     );
     execute(
@@ -613,7 +618,7 @@ fn verify_nested_rebuild(
         "rebuild only the downstream MV from the exact available upstream publication",
         "ALTER MATERIALIZED VIEW system_mv_external.ns.rebuild_downstream EXECUTE rebuild",
     )?;
-    let rebuilt = load_metadata(context, rest, "ns", TARGET)?;
+    let rebuilt = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
     let rebuilt_snapshot = window_snapshot(&rebuilt)?;
     ensure!(
         rebuilt["snapshots"]
@@ -636,9 +641,9 @@ fn verify_nested_rebuild(
         "the held old downstream publication did not encounter a conditional conflict"
     );
     ensure!(
-        rebuilt == load_metadata(context, rest, "ns", TARGET)?
-            && upstream == load_metadata(context, rest, "ns", UPSTREAM)?
-            && upstream_commits == proxy.mutation_counts("ns", UPSTREAM),
+        rebuilt == load_mv_storage_metadata(context, rest, "ns", TARGET)?
+            && upstream == load_metadata(context, rest, "ns", &upstream_storage)?
+            && upstream_commits == proxy.mutation_counts("ns", &upstream_storage),
         "the late request changed the rebuilt D or rebuild mutated upstream U"
     );
     require_window_watermark(
@@ -679,14 +684,15 @@ fn verify_repeated_no_change(
             sql,
         )?;
     }
-    let before = load_metadata(context, rest, "ns", TARGET)?;
-    let counts = proxy.mutation_counts("ns", TARGET);
+    let before = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
+    let storage = current_mv_storage_name(context, rest, "ns", TARGET)?;
+    let counts = proxy.mutation_counts("ns", &storage);
     let unchanged = conn.execute(REFRESH)?;
     ensure!(
         unchanged.update_count == Some(0)
             && unchanged.rows == [vec![TrinoValue::Integer(0)]]
-            && before == load_metadata(context, rest, "ns", TARGET)?
-            && counts == proxy.mutation_counts("ns", TARGET),
+            && before == load_mv_storage_metadata(context, rest, "ns", TARGET)?
+            && counts == proxy.mutation_counts("ns", &storage),
         "repeated identical occurrences did not yield a zero-commit refresh"
     );
     execute(
@@ -696,7 +702,7 @@ fn verify_repeated_no_change(
         "INSERT INTO system_mv_external.ns.other_source VALUES (102, NULL)",
     )?;
     let moved = conn.execute(REFRESH)?;
-    let metadata = load_metadata(context, rest, "ns", TARGET)?;
+    let metadata = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
     let graph = Graph::from_metadata(&metadata)?;
     let record = graph
         .snapshots
@@ -942,11 +948,12 @@ impl Scenario for MvConcurrentExternalRefresh {
                     .any(|(line,)| line == "MV refresh: AppendOnly"),
                 "the same-main race requires an append-only publication: {append_plan:?}"
             );
-            let before = load_metadata(context, &rest_uri, "ns", TARGET)?;
+            let before = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
+            let storage = current_mv_storage_name(context, &rest_uri, "ns", TARGET)?;
             let b_proxy = peer_proxy.entry.control()?;
-            let b_counts = b_proxy.mutation_counts("ns", TARGET);
+            let b_counts = b_proxy.mutation_counts("ns", &storage);
             let retained =
-                first_proxy.retain_mv_commit("ns", TARGET, RetainedMvCommit::Publication)?;
+                first_proxy.retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?;
             let a_refresh = spawn_refresh(
                 context.sql_user().to_owned(),
                 context.trino_port(),
@@ -977,9 +984,9 @@ impl Scenario for MvConcurrentExternalRefresh {
                 a_result?.is_err(),
                 "actor A accepted its stale fixed-main publication"
             );
-            let b_after = b_proxy.mutation_counts("ns", TARGET);
+            let b_after = b_proxy.mutation_counts("ns", &storage);
             require_content_commit_count(b_counts, b_after, 1)?;
-            let after = load_metadata(context, &rest_uri, "ns", TARGET)?;
+            let after = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
             ensure!(
                 before["table-uuid"] == after["table-uuid"]
                     && before["current-snapshot-id"] != after["current-snapshot-id"],
@@ -1040,7 +1047,8 @@ impl Scenario for MvConcurrentExternalRefresh {
                     .context("base has no X endpoint")?;
             let full = "SET SESSION system_mv_concurrent.incremental_refresh_enabled = false";
             b.execute(full)?;
-            let held = first_proxy.retain_mv_commit("ns", TARGET, RetainedMvCommit::Publication)?;
+            let held =
+                first_proxy.retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?;
             let user = context.sql_user().to_owned();
             let port = context.trino_port();
             let a_full = spawn_cancellable_sql_actor(move |cancellation| {
@@ -1063,7 +1071,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                 )?;
                 b.execute(REFRESH)
                     .context("publish Y while actor A retains X")?;
-                let y = load_metadata(context, &rest_uri, "ns", TARGET)?;
+                let y = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
                 let first = held.finish()?.summary();
                 Ok((y, first))
             })();
@@ -1071,7 +1079,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                 a_full.recv_timeout(context.remaining("join actor A after its full retry")?);
             let (y, first) = full_checks?;
             joined??;
-            let x = load_metadata(context, &rest_uri, "ns", TARGET)?;
+            let x = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
             let rebased = require_full_refresh_rebase(&x, &y)?;
             ensure!(
                 first.contains("downstream-conflict"),
@@ -1287,7 +1295,9 @@ fn verify_hot_named_observations(
     let producer_point = b.execute(format!(
         "{STATES} WHERE catalog_name = '{CATALOG}' AND schema_name = 'hot_point' AND name = 'new_mv'"
     ))?;
-    let metadata = load_metadata(context, rest, "hot_point", "new_mv")?;
+    let point_storage = current_mv_storage_name(context, rest, "hot_point", "new_mv")?;
+    let refresh_storage = current_mv_storage_name(context, rest, "hot_refresh", "new_mv")?;
+    let metadata = load_metadata(context, rest, "hot_point", &point_storage)?;
     ensure!(
         matches!(point.rows.as_slice(), [row] if matches!(row.as_slice(),
             [TrinoValue::Text(name), TrinoValue::Text(uuid), TrinoValue::Text(state), TrinoValue::Null]
@@ -1305,16 +1315,18 @@ fn verify_hot_named_observations(
             && path.contains("/namespaces")
         {
             let allowed = [
-                "/namespaces/hot_refresh/tables/new_mv",
-                "/namespaces/hot_refresh/tables/source",
-                "/namespaces/hot_point/tables/new_mv",
+                "/namespaces/hot_refresh/views/new_mv".to_owned(),
+                "/namespaces/hot_refresh/tables/source".to_owned(),
+                "/namespaces/hot_point/views/new_mv".to_owned(),
+                format!("/namespaces/hot_refresh/tables/{refresh_storage}"),
+                format!("/namespaces/hot_point/tables/{point_storage}"),
             ];
             ensure!(
-                allowed.iter().any(|suffix| path.ends_with(suffix)),
+                allowed.iter().any(|suffix| path.ends_with(suffix.as_str())),
                 "point operations accessed unrelated catalog path {path}"
             );
-            loaded_refresh |= method == "GET" && path.ends_with(allowed[0]);
-            loaded_point |= method == "GET" && path.ends_with(allowed[2]);
+            loaded_refresh |= method == "GET" && path.ends_with(&allowed[0]);
+            loaded_point |= method == "GET" && path.ends_with(&allowed[2]);
         }
     }
     ensure!(loaded_refresh && loaded_point, "missing exact point loads");
@@ -1325,11 +1337,9 @@ fn verify_hot_named_observations(
         "add a second MV in the explicitly listed scope",
         "CREATE MATERIALIZED VIEW system_mv_concurrent.hot_list.hidden_mv AS SELECT k FROM system_mv_concurrent.hot_list.source",
     )?;
-    let forbidden = proxy.arm_next_for_table(
-        PublicationAction::TableLoad.as_str(),
-        PublicationFault::BeforeDispatchForbidden.as_str(),
-        "hot_list",
-        "hidden_mv",
+    let forbidden = proxy.arm_wire_target(
+        named_view_target(CatalogWireAction::LoadView, "hot_list", "hidden_mv"),
+        PublicationFault::BeforeDispatchForbidden,
     )?;
     let offset = after.len();
     let listing = query(
@@ -1349,14 +1359,14 @@ fn verify_hot_named_observations(
     ensure!(
         requests[offset..].iter().any(|event| matches!(&event.event,
             CatalogRequestEvent::Received { method, path, .. }
-            if method == "GET" && path.ends_with("/namespaces/hot_list/tables")
+            if method == "GET" && path.ends_with("/namespaces/hot_list/views")
         )),
-        "explicit inventory did not perform the authorized table LIST"
+        "explicit inventory did not perform the authorized View LIST"
     );
     let listed_point = a.execute(format!(
         "{STATES} WHERE catalog_name = '{CATALOG}' AND schema_name = 'hot_list' AND name = 'new_mv'"
     ))?;
-    let metadata = load_metadata(context, rest, "hot_list", "new_mv")?;
+    let metadata = load_mv_storage_metadata(context, rest, "hot_list", "new_mv")?;
     ensure!(
         listing.rows == listed_point.rows
             && matches!(listing.rows.as_slice(), [row] if matches!(row.as_slice(),
@@ -1404,7 +1414,8 @@ fn verify_distinct_pending_rebuild(
     ] {
         execute(context, a, "prepare the two-Pending same-main race", sql)?;
     }
-    let before = load_metadata(context, rest, "ns", TARGET)?;
+    let before = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
+    let storage = current_mv_storage_name(context, rest, "ns", TARGET)?;
     let offsets = [
         first.0.request_observations()?.len(),
         second.0.request_observations()?.len(),
@@ -1413,10 +1424,10 @@ fn verify_distinct_pending_rebuild(
     let b_request;
     let a_marker = first
         .0
-        .retain_mv_commit("ns", TARGET, RetainedMvCommit::PendingMarker)?;
+        .retain_mv_commit("ns", &storage, RetainedMvCommit::PendingMarker)?;
     let b_marker = second
         .0
-        .retain_mv_commit("ns", TARGET, RetainedMvCommit::PendingMarker)?;
+        .retain_mv_commit("ns", &storage, RetainedMvCommit::PendingMarker)?;
     let deadline = context.deadline();
     a_request = spawn_refresh(
         context.sql_user().to_owned(),
@@ -1434,10 +1445,10 @@ fn verify_distinct_pending_rebuild(
     );
     let a_data = first
         .1
-        .retain_mv_commit("ns", TARGET, RetainedMvCommit::Publication)?;
+        .retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?;
     let b_data = second
         .1
-        .retain_mv_commit("ns", TARGET, RetainedMvCommit::Publication)?;
+        .retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?;
     wait_for_retained_mv_commit(context, &a_request, &a_marker, "hold actor A's own Pending")?;
     wait_for_retained_mv_commit(context, &b_request, &b_marker, "hold actor B's own Pending")?;
     let base_uuid = before["table-uuid"].as_str().context("missing S UUID")?;
@@ -1452,7 +1463,7 @@ fn verify_distinct_pending_rebuild(
                     path,
                     mv_commit: Some(commit),
                     ..
-                } if path.ends_with("/namespaces/ns/tables/distinct_mv")
+                } if path.ends_with(&format!("/namespaces/ns/tables/{storage}"))
                     && commit.kinds.contains(&RetainedMvCommit::PendingMarker) =>
                 {
                     Some(commit)
@@ -1472,7 +1483,7 @@ fn verify_distinct_pending_rebuild(
     }
     ensure!(expected.len() == 2, "actors reused a Pending identity");
     ensure!(
-        pending_keys(&load_metadata(context, rest, "ns", TARGET)?)?.is_empty(),
+        pending_keys(&load_mv_storage_metadata(context, rest, "ns", TARGET)?)?.is_empty(),
         "a marker appeared before both actors passed their original preparation"
     );
     for marker in [a_marker, b_marker] {
@@ -1485,7 +1496,7 @@ fn verify_distinct_pending_rebuild(
     }
     wait_for_retained_mv_commit(context, &a_request, &a_data, "hold actor A's own data")?;
     wait_for_retained_mv_commit(context, &b_request, &b_data, "hold actor B's own data")?;
-    let marked = load_metadata(context, rest, "ns", TARGET)?;
+    let marked = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
     assert_rest_snapshot_state_unchanged(&before, &marked)?;
     ensure!(
         pending_keys(&marked)? == expected,
@@ -1517,7 +1528,7 @@ fn verify_distinct_pending_rebuild(
         "ordinary REFRESH did not report the exact two-Pending condition"
     );
     ensure!(
-        load_metadata(context, rest, "ns", TARGET)? == marked,
+        load_mv_storage_metadata(context, rest, "ns", TARGET)? == marked,
         "ordinary REFRESH changed the two original obligations"
     );
     let rebuilt = query(
@@ -1538,7 +1549,7 @@ fn verify_distinct_pending_rebuild(
             && rebuilt.pages >= 2,
         "unexpected explicit rebuild completion: {rebuilt:?}"
     );
-    let after = load_metadata(context, rest, "ns", TARGET)?;
+    let after = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
     let after_head = after["current-snapshot-id"]
         .as_i64()
         .context("missing rebuilt S")?;
@@ -1570,7 +1581,7 @@ fn verify_distinct_pending_rebuild(
         "actor B reported success against a replaced main"
     );
     ensure!(
-        load_metadata(context, rest, "ns", TARGET)? == after,
+        load_mv_storage_metadata(context, rest, "ns", TARGET)? == after,
         "an original late request changed the rebuild's exact publication"
     );
     assert_rows(
@@ -1643,7 +1654,8 @@ fn verify_shared_pending_landing(
                 insert * 10
             ),
         )?;
-        let initial = load_metadata(context, rest, "ns", "shared_mv")?;
+        let storage = current_mv_storage_name(context, rest, "ns", "shared_mv")?;
+        let initial = load_metadata(context, rest, "ns", &storage)?;
         let actor_a;
         let cancel_a = name == "a-cancelled-before-data-dispatch";
         let mut prepare_hold = if cancel_a {
@@ -1659,7 +1671,7 @@ fn verify_shared_pending_landing(
         let held_a = if cancel_a {
             None
         } else {
-            Some(first.retain_mv_commit("ns", "shared_mv", RetainedMvCommit::Publication)?)
+            Some(first.retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?)
         };
         actor_a = spawn_refresh(
             context.sql_user().to_owned(),
@@ -1681,7 +1693,7 @@ fn verify_shared_pending_landing(
                 "wait for actor A before it can dispatch the original data",
             )?;
         }
-        let marked = load_metadata(context, rest, "ns", "shared_mv")?;
+        let marked = load_mv_storage_metadata(context, rest, "ns", "shared_mv")?;
         assert_rest_snapshot_state_unchanged(&initial, &marked)?;
         let original: Vec<_> = marked["properties"]
             .as_object()
@@ -1694,12 +1706,11 @@ fn verify_shared_pending_landing(
             original.len() == 1,
             "actor A must publish exactly one original Pending"
         );
-        let first_before = first.mutation_counts("ns", "shared_mv");
-        let second_before = second.mutation_counts("ns", "shared_mv");
+        let first_before = first.mutation_counts("ns", &storage);
+        let second_before = second.mutation_counts("ns", &storage);
         if cancel_a {
             let actor_b;
-            let held_b =
-                second.retain_mv_commit("ns", "shared_mv", RetainedMvCommit::Publication)?;
+            let held_b = second.retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?;
             actor_b = spawn_refresh(
                 peer_user.clone(),
                 peer_port,
@@ -1721,22 +1732,14 @@ fn verify_shared_pending_landing(
                     .is_err(),
                 "the cancelled original actor completed its data publication",
             );
-            require_content_commit_count(
-                first_before,
-                first.mutation_counts("ns", "shared_mv"),
-                0,
-            )?;
+            require_content_commit_count(first_before, first.mutation_counts("ns", &storage), 0)?;
             ensure!(
-                load_metadata(context, rest, "ns", "shared_mv")? == marked,
+                load_mv_storage_metadata(context, rest, "ns", "shared_mv")? == marked,
                 "the cancelled original changed the shared Pending before B landed",
             );
             held_b.finish()?;
             actor_b.recv_timeout(context.remaining("join actor B after A cancelled")?)??;
-            require_content_commit_count(
-                second_before,
-                second.mutation_counts("ns", "shared_mv"),
-                1,
-            )?;
+            require_content_commit_count(second_before, second.mutation_counts("ns", &storage), 1)?;
         } else if matches!(name, "b-read-refused" | "b-write-refused") {
             let fault = if name == "b-read-refused" {
                 second.arm_next_for_table(
@@ -1748,7 +1751,7 @@ fn verify_shared_pending_landing(
             } else {
                 second.fault_mv_commit(
                     "ns",
-                    "shared_mv",
+                    &storage,
                     RetainedMvCommit::Publication,
                     PublicationFault::BeforeDispatchForbidden,
                 )?
@@ -1759,25 +1762,16 @@ fn verify_shared_pending_landing(
             mv_public_error(&rejection)?;
             let evidence = fault.finish()?;
             ensure!(evidence.summary().contains("forbidden-not-dispatched"));
-            require_content_commit_count(
-                second_before,
-                second.mutation_counts("ns", "shared_mv"),
-                0,
-            )?;
+            require_content_commit_count(second_before, second.mutation_counts("ns", &storage), 0)?;
             ensure!(
-                load_metadata(context, rest, "ns", "shared_mv")? == marked,
+                load_mv_storage_metadata(context, rest, "ns", "shared_mv")? == marked,
                 "B's refusal changed the original actor's Pending",
             );
             held_a.expect("original publication held").finish()?;
             actor_a.recv_timeout(context.remaining("join actor A after B was refused")?)??;
-            require_content_commit_count(
-                first_before,
-                first.mutation_counts("ns", "shared_mv"),
-                1,
-            )?;
+            require_content_commit_count(first_before, first.mutation_counts("ns", &storage), 1)?;
         } else if name == "a-won" {
-            let held_b =
-                second.retain_mv_commit("ns", "shared_mv", RetainedMvCommit::Publication)?;
+            let held_b = second.retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?;
             let b_request = spawn_refresh(
                 peer_user.clone(),
                 peer_port,
@@ -1800,11 +1794,7 @@ fn verify_shared_pending_landing(
                     .is_err(),
                 "the second executor published after actor A consumed their common Pending"
             );
-            require_content_commit_count(
-                first_before,
-                first.mutation_counts("ns", "shared_mv"),
-                1,
-            )?;
+            require_content_commit_count(first_before, first.mutation_counts("ns", &storage), 1)?;
         } else {
             b.execute(REFRESH)
                 .context("actor B must replay the original live Pending")?;
@@ -1815,13 +1805,9 @@ fn verify_shared_pending_landing(
                     .is_err(),
                 "the first executor published after B consumed their common Pending"
             );
-            require_content_commit_count(
-                second_before,
-                second.mutation_counts("ns", "shared_mv"),
-                1,
-            )?;
+            require_content_commit_count(second_before, second.mutation_counts("ns", &storage), 1)?;
         }
-        let final_metadata = load_metadata(context, rest, "ns", "shared_mv")?;
+        let final_metadata = load_mv_storage_metadata(context, rest, "ns", "shared_mv")?;
         let new = final_metadata["current-snapshot-id"]
             .as_i64()
             .context("winning replay omitted S")?;
@@ -1895,9 +1881,10 @@ fn verify_cold_pending_replay(
             "INSERT INTO {CATALOG}.ns.shared_source VALUES ({add}, {}, 'cold replay')",
             add * 10,
         ))?;
-        let before = load_metadata(context, rest, "ns", TARGET)?;
+        let before = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
+        let storage = current_mv_storage_name(context, rest, "ns", TARGET)?;
         let (original, hold) = {
-            let hold = proxy.retain_mv_commit("ns", TARGET, RetainedMvCommit::Publication)?;
+            let hold = proxy.retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?;
             let original = spawn_refresh(
                 context.sql_user().to_owned(),
                 context.trino_port(),
@@ -1913,7 +1900,7 @@ fn verify_cold_pending_replay(
             &hold,
             "hold data before the cold restart",
         )?;
-        let pending = load_metadata(context, rest, "ns", TARGET)?;
+        let pending = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
         assert_rest_snapshot_state_unchanged(&before, &pending)?;
         let keys = pending["properties"]
             .as_object()
@@ -1955,13 +1942,14 @@ fn verify_cold_pending_replay(
                 .iter()
                 .all(|observation| match &observation.event {
                     CatalogRequestEvent::Received { path, .. } if path.contains("/namespaces") =>
-                        path.ends_with("/namespaces/ns/tables/shared_mv")
+                        path.ends_with("/namespaces/ns/views/shared_mv")
+                            || path.ends_with(&format!("/namespaces/ns/tables/{storage}"))
                             || path.ends_with("/namespaces/ns/tables/shared_source"),
                     _ => true,
                 }),
             "cold strict replay discovered an unrelated catalog target"
         );
-        let after = load_metadata(context, rest, "ns", TARGET)?;
+        let after = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
         let (snapshot, record) = current_content_publication(&after)?;
         ensure!(
             after["table-uuid"] == pending["table-uuid"]
@@ -2035,8 +2023,6 @@ impl Scenario for MvNameGraceRestart {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        use super::mv_uea7_documents::load_metadata;
-
         const CATALOG: &str = "system_mv_name_grace";
         const TARGET: &str = "orders_mv";
         const CREATE: &str = "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v2 FROM orders";
@@ -2061,12 +2047,10 @@ impl Scenario for MvNameGraceRestart {
             CREATE,
         )?;
         refresh(context, &mut conn, TARGET)?;
-        let dropped = load_metadata(context, &rest_uri, "ns", TARGET)?;
-        let dropped_response = proxy.arm_next_for_table(
-            PublicationAction::CatalogMutation.as_str(),
-            PublicationFault::AfterCommitBeforeResponse.as_str(),
-            "ns",
-            TARGET,
+        let dropped = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
+        let dropped_response = proxy.arm_wire_target(
+            named_view_target(CatalogWireAction::DropView, "ns", TARGET),
+            PublicationFault::AfterCommitBeforeResponse,
         )?;
         let outcome = conn.execute("DROP MATERIALIZED VIEW orders_mv");
         let evidence = dropped_response.finish()?;
@@ -2084,29 +2068,28 @@ impl Scenario for MvNameGraceRestart {
             "reuse the name immediately after the applied DROP lost its response",
             CREATE,
         )?;
-        let reissued = load_metadata(context, &rest_uri, "ns", TARGET)?;
+        let reissued = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
         ensure!(
             dropped["table-uuid"] != reissued["table-uuid"],
             "the immediate successor retained the dropped object's UUID",
         );
-        let counts = proxy.mutation_counts("ns", TARGET);
+        let reissued_storage = current_mv_storage_name(context, &rest_uri, "ns", TARGET)?;
+        let counts = proxy.mutation_counts("ns", &reissued_storage);
         let first_status = status(context, &mut conn, CATALOG, TARGET)?;
         let second_status = status(context, &mut conn, CATALOG, TARGET)?;
         ensure!(
             first_status == second_status
                 && property(&first_status, "UnsettledEffects")? == "0"
-                && counts == proxy.mutation_counts("ns", TARGET)
-                && reissued == load_metadata(context, &rest_uri, "ns", TARGET)?,
+                && counts == proxy.mutation_counts("ns", &reissued_storage)
+                && reissued == load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?,
             "status confused the removed object's effect with its successor or wrote to the lake",
         );
         refresh(context, &mut conn, TARGET)?;
-        let original = load_metadata(context, &rest_uri, "ns", TARGET)?;
+        let original = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
 
-        let fault = proxy.arm_next_for_table(
-            PublicationAction::CatalogMutation.as_str(),
-            PublicationFault::BeforeDispatchHoldAcrossFrontendExit.as_str(),
-            "ns",
-            TARGET,
+        let fault = proxy.arm_wire_target(
+            named_view_target(CatalogWireAction::DropView, "ns", TARGET),
+            PublicationFault::BeforeDispatchHoldAcrossFrontendExit,
         )?;
         let user = context.sql_user().to_owned();
         let port = context.trino_port();
@@ -2158,7 +2141,7 @@ impl Scenario for MvNameGraceRestart {
             &[(1, 10), (2, 20)],
             "read the original object",
         )?;
-        externally_drop_rest_table(context, &rest_uri, "ns", TARGET)?;
+        externally_drop_rest_view(context, &rest_uri, "ns", TARGET)?;
         execute(
             context,
             &mut conn,
@@ -2166,7 +2149,8 @@ impl Scenario for MvNameGraceRestart {
             CREATE,
         )?;
         refresh(context, &mut conn, TARGET)?;
-        let successor = load_metadata(context, &rest_uri, "ns", TARGET)?;
+        let successor_storage = current_mv_storage_name(context, &rest_uri, "ns", TARGET)?;
+        let successor = load_metadata(context, &rest_uri, "ns", &successor_storage)?;
         ensure!(
             original["table-uuid"] != successor["table-uuid"],
             "recreated object reused the old UUID"
@@ -2183,13 +2167,17 @@ impl Scenario for MvNameGraceRestart {
             .timeout(context.remaining("confirm the old DROP landed at REST")?)
             .build()?
             .get(format!(
-                "{}/v1/namespaces/ns/tables/{TARGET}",
+                "{}/v1/namespaces/ns/views/{TARGET}",
                 rest_uri.trim_end_matches('/')
             ))
             .send()?;
         ensure!(
             loaded.status() == reqwest::StatusCode::NOT_FOUND,
-            "first arrival of the original named DROP did not remove the successor"
+            "first arrival of the original named DROP did not remove the successor View"
+        );
+        ensure!(
+            successor == load_metadata(context, &rest_uri, "ns", &successor_storage)?,
+            "the retained View DROP changed the successor's separately owned storage"
         );
 
         Ok(())
@@ -2350,8 +2338,6 @@ impl Scenario for MvContentEffect {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        use super::mv_uea7_documents::load_metadata;
-
         const CATALOG: &str = "system_mv_name_grace";
         const TARGET: &str = "orders_mv";
         const READ: &str = "SELECT k1, v2 FROM orders_mv ORDER BY k1";
@@ -2387,7 +2373,7 @@ impl Scenario for MvContentEffect {
             assert_content_refresh_explain(context, &mut conn, "ContentLocate")?;
         }
 
-        let original = load_metadata(context, &rest_uri, "ns", TARGET)?;
+        let original = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
         if self.unknown {
             return observe_unknown_content_effect(
                 context, &mut conn, &rest_uri, &proxy, self.kind, &original,
@@ -2396,7 +2382,8 @@ impl Scenario for MvContentEffect {
         let original_snapshot = original["current-snapshot-id"]
             .as_i64()
             .context("the original visible MV has no Current snapshot")?;
-        let fault = proxy.retain_mv_commit("ns", TARGET, self.kind)?;
+        let storage = current_mv_storage_name(context, &rest_uri, "ns", TARGET)?;
+        let fault = proxy.retain_mv_commit("ns", &storage, self.kind)?;
         let deadline = context.deadline();
         let old_refresh = spawn_refresh(
             context.sql_user().to_owned(),
@@ -2447,7 +2434,7 @@ impl Scenario for MvContentEffect {
                 "read the successor publication",
             )?;
         }
-        let successor = load_metadata(context, &rest_uri, "ns", TARGET)?;
+        let successor = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
         let successor_snapshot = successor["current-snapshot-id"]
             .as_i64()
             .context("the replacement FE produced no Current snapshot")?;
@@ -2491,7 +2478,7 @@ impl Scenario for MvContentEffect {
                 && trace.matches("request-forwarded").count() == 1,
             "old publication did not encounter one actual conditional conflict: {trace}"
         );
-        let after_release = load_metadata(context, &rest_uri, "ns", TARGET)?;
+        let after_release = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
         assert_rest_snapshot_state_unchanged(&successor, &after_release)?;
         if self.kind == RetainedMvCommit::PendingMarker {
             let marker_properties = |metadata: &serde_json::Value| {
@@ -2643,11 +2630,12 @@ fn observe_unknown_content_effect(
     } else {
         PublicationFault::AfterCommitBeforeResponse
     };
-    let fault = proxy.fault_mv_commit("ns", TARGET, kind, response_fault)?;
+    let storage = current_mv_storage_name(context, rest_uri, "ns", TARGET)?;
+    let fault = proxy.fault_mv_commit("ns", &storage, kind, response_fault)?;
     context.action("drop the original MV response after its exact REST effect commits");
     let response = conn.execute(MvContentEffect::REFRESH);
     let evidence = fault.finish()?;
-    let committed = load_metadata(context, rest_uri, "ns", TARGET)?;
+    let committed = load_mv_storage_metadata(context, rest_uri, "ns", TARGET)?;
     let committed_snapshot = committed["current-snapshot-id"]
         .as_i64()
         .context("REST did not retain the current MV snapshot")?;
@@ -2754,7 +2742,7 @@ fn observe_unknown_content_effect(
                 .contains("requires an explicit rebuild"),
             "the next refresh did not confirm the original retirement: {next}"
         );
-        let after = load_metadata(context, rest_uri, "ns", TARGET)?;
+        let after = load_mv_storage_metadata(context, rest_uri, "ns", TARGET)?;
         assert_rest_snapshot_state_unchanged(&committed, &after)?;
         return require_local_content_effect_count(context, conn, "0");
     }
@@ -3007,7 +2995,8 @@ impl Scenario for MvContentPendingRecovery {
             let proxy = proxy
                 .as_ref()
                 .context("budget scenario has no REST recorder")?;
-            let before = proxy.mutation_counts("ns", Self::TARGET);
+            let storage = current_mv_storage_name(context, &rest_uri, "ns", Self::TARGET)?;
+            let before = proxy.mutation_counts("ns", &storage);
             let status_before = status(context, &mut conn, Self::CATALOG, Self::TARGET)?;
             let plan = query(
                 context,
@@ -3026,10 +3015,10 @@ impl Scenario for MvContentPendingRecovery {
                     }),
                 "a low deployment budget did not select its admitted complete fallback: {lines:?}"
             );
-            let after_explain = proxy.mutation_counts("ns", Self::TARGET);
+            let after_explain = proxy.mutation_counts("ns", &storage);
             refresh(context, &mut conn, Self::TARGET)?;
             require_no_change_refresh(context, &mut conn, Self::REFRESH)?;
-            let after_refresh = proxy.mutation_counts("ns", Self::TARGET);
+            let after_refresh = proxy.mutation_counts("ns", &storage);
             let status_after = status(context, &mut conn, Self::CATALOG, Self::TARGET)?;
             fs::write(
                 context
@@ -3136,7 +3125,7 @@ impl Scenario for MvContentPendingRecovery {
                 "change a storage property while the original content window is Pending",
                 "ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES gc_enabled = false",
             )?;
-            let changed = load_metadata(context, &rest_uri, "ns", Self::TARGET)?;
+            let changed = load_mv_storage_metadata(context, &rest_uri, "ns", Self::TARGET)?;
             let (key, value) = original_pending
                 .as_ref()
                 .context("original Pending marker")?;
@@ -3199,7 +3188,7 @@ impl Scenario for MvContentPendingRecovery {
             )?;
         }
         if self.mode == ContentRecoveryMode::SlotChange {
-            let metadata = load_metadata(context, &rest_uri, "ns", Self::TARGET)?;
+            let metadata = load_mv_storage_metadata(context, &rest_uri, "ns", Self::TARGET)?;
             ensure!(
                 metadata["properties"]["gc.enabled"] == "false",
                 "strict recovery did not retain the storage property change"
@@ -3452,23 +3441,20 @@ impl MvContentPendingRecovery {
             Self::CATALOG,
             Self::TARGET,
         )?;
-        let observed = load_metadata(context, rest_uri, "ns", Self::TARGET)?;
+        let observed = load_mv_storage_metadata(context, rest_uri, "ns", Self::TARGET)?;
         let (_, observed_record) = current_content_publication(&observed)?;
         ensure!(
             observed_record == record,
             "the replacement FE did not observe the exact committed ContentLocate publication"
         );
-        let before_no_change = proxy.mutation_counts("ns", Self::TARGET);
+        let storage = current_mv_storage_name(context, rest_uri, "ns", Self::TARGET)?;
+        let before_no_change = proxy.mutation_counts("ns", &storage);
         let completion = require_no_change_refresh(context, &mut conn, Self::REFRESH)?;
         ensure!(
-            load_metadata(context, rest_uri, "ns", Self::TARGET)? == observed,
+            load_mv_storage_metadata(context, rest_uri, "ns", Self::TARGET)? == observed,
             "an exact post-restart refresh changed the original publication"
         );
-        require_content_commit_count(
-            before_no_change,
-            proxy.mutation_counts("ns", Self::TARGET),
-            0,
-        )?;
+        require_content_commit_count(before_no_change, proxy.mutation_counts("ns", &storage), 0)?;
         assert_rows(
             context,
             &mut conn,
@@ -3533,9 +3519,10 @@ fn content_catalog_observation(
     proxy: &FixtureControl,
 ) -> Result<(serde_json::Value, MutationCounts)> {
     let target = MvContentPendingRecovery::TARGET;
+    let storage = current_mv_storage_name(context, rest_uri, "ns", target)?;
     Ok((
-        load_metadata(context, rest_uri, "ns", target)?,
-        proxy.mutation_counts("ns", target),
+        load_metadata(context, rest_uri, "ns", &storage)?,
+        proxy.mutation_counts("ns", &storage),
     ))
 }
 
@@ -3977,8 +3964,9 @@ impl MvRewriteBindingBarrier {
             let proxy = proxy.control()?;
             proxy.begin_request_recording(&root.join("rewrite-earlier-rest.jsonl"))?;
             let older_source = load_metadata(context, &rest, "ns", "orders")?;
+            let storage = current_mv_storage_name(context, &rest, "ns", TARGET)?;
             let (actor, earlier_write) = {
-                let hold = proxy.retain_mv_commit("ns", TARGET, RetainedMvCommit::Publication)?;
+                let hold = proxy.retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?;
                 let actor = spawn_cancellable_sql_actor(move |cancellation| {
                     let mut session = SqlSession::new(&user, port, deadline)?;
                     session.execute(FULL)?;
@@ -4000,7 +3988,7 @@ impl MvRewriteBindingBarrier {
             )?;
             conn.execute(FULL)?;
             refresh(context, &mut conn, TARGET)?;
-            let fresh = load_metadata(context, &rest, "ns", TARGET)?;
+            let fresh = load_mv_storage_metadata(context, &rest, "ns", TARGET)?;
             let newer_source = load_metadata(context, &rest, "ns", "orders")?;
             let read = self.query_sql();
             conn.execute("SET SESSION disable_optimizer_rules = 'PushDownPredicateScan'")?;
@@ -4040,7 +4028,7 @@ impl MvRewriteBindingBarrier {
                 let receipt = earlier_write.finish()?;
                 actor
                     .recv_timeout(context.remaining("join the peer earlier full replacement")?)??;
-                let current = load_metadata(context, &rest, "ns", TARGET)?;
+                let current = load_mv_storage_metadata(context, &rest, "ns", TARGET)?;
                 require_full_refresh_rebase(&current, &fresh)?;
                 ensure!(
                     receipt.summary().contains("downstream-conflict")
@@ -4115,7 +4103,7 @@ impl MvRewriteBindingBarrier {
                 PublicationAction::TableLoad.as_str(),
                 PublicationFault::BeforeDispatchForbidden.as_str(),
                 "ns",
-                TARGET,
+                &storage,
             )?;
             let fallback = mv_rows(&conn.execute(read)?)?;
             let denied = denied.finish()?;
@@ -4124,7 +4112,7 @@ impl MvRewriteBindingBarrier {
                 "an unavailable rewrite target changed the base query's result"
             );
 
-            externally_drop_rest_table(context, &rest, "ns", TARGET)?;
+            externally_drop_rest_view(context, &rest, "ns", TARGET)?;
             conn.execute("CREATE TABLE orders_projected_mv (k1 INTEGER, v2 BIGINT) WITH (format_version = 3)")?;
             conn.execute("INSERT INTO orders_projected_mv VALUES (901, 1)")?;
             let replacement = load_metadata(context, &rest, "ns", TARGET)?;
@@ -4444,7 +4432,9 @@ fn source_window_interleavings(
         let mv = format!("window_{label}_mv");
         create_window_fixture(context, conn, &source, &mv)?;
         refresh(context, conn, &mv)?;
-        let target_before = window_metadata(context, rest, &mv, &format!("{label}-target-before"))?;
+        let storage = current_mv_storage_name(context, rest, "ns", &mv)?;
+        let target_before =
+            window_metadata(context, rest, &storage, &format!("{label}-target-before"))?;
         execute(
             context,
             conn,
@@ -4533,8 +4523,12 @@ fn source_window_interleavings(
         })();
         let outcome = finish_source_hold(context, trigger, held, phase_result)?;
         require_window_failure(outcome, if label == "uuid" { 20 } else { 2 })?;
-        let target_after =
-            window_metadata(context, rest, &mv, &format!("{label}-target-after-failure"))?;
+        let target_after = window_metadata(
+            context,
+            rest,
+            &storage,
+            &format!("{label}-target-after-failure"),
+        )?;
         require_window_publication_unchanged(&target_before, &target_after)?;
         wait_window_target_cleanup(context, rest, &mv, &target_before, label)?;
         assert_rows(
@@ -4745,7 +4739,8 @@ fn require_window_watermark(
     expected: i64,
     label: &str,
 ) -> Result<()> {
-    let metadata = window_metadata(context, rest, mv, label)?;
+    let storage = current_mv_storage_name(context, rest, "ns", mv)?;
+    let metadata = window_metadata(context, rest, &storage, label)?;
     let graph = super::mv_uea7_documents::wire::Graph::from_metadata(&metadata)?;
     let record = window_record(&metadata)?;
     ensure!(
@@ -4782,9 +4777,15 @@ fn wait_window_target_cleanup(
         .as_object()
         .context("target has no original ref inventory")?;
     let mut observation = 0usize;
+    let storage = current_mv_storage_name(context, rest, "ns", mv)?;
     loop {
         context.remaining("observe actual failed-write target ref cleanup")?;
-        let after = window_metadata(context, rest, mv, &format!("{label}-cleanup-{observation}"))?;
+        let after = window_metadata(
+            context,
+            rest,
+            &storage,
+            &format!("{label}-cleanup-{observation}"),
+        )?;
         require_window_publication_unchanged(before, &after)?;
         let actual = after["refs"]
             .as_object()
@@ -4939,7 +4940,7 @@ impl Scenario for MvCurrentDependencyRecheck {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        use super::mv_uea7_documents::{commit_updates, load_metadata, wire::Graph};
+        use super::mv_uea7_documents::{commit_updates, wire::Graph};
 
         require_three_backends(context)?;
         let catalog = "system_mv_dependency_recheck";
@@ -4989,11 +4990,12 @@ impl Scenario for MvCurrentDependencyRecheck {
             ),
             "wait for BE computation before Current recheck",
         )?;
-        let before_injection = load_metadata(context, &rest_uri, "ns", "orders_mv")?;
+        let storage = current_mv_storage_name(context, &rest_uri, "ns", "orders_mv")?;
+        let before_injection = load_metadata(context, &rest_uri, "ns", &storage)?;
         let graph = Graph::from_metadata(&before_injection)?;
-        let missing_key = format!("novarocks.doc.v2.rev.{}", graph.definition);
+        let missing_key = format!("novarocks.doc.v2.rev.{}", graph.interpretation);
         context.action(format!(
-            "remove current definition version {missing_key} without changing main"
+            "remove current interpretation version {missing_key} without changing main"
         ));
         // This external metadata-only write leaves snapshot OCC satisfied so
         // the held refresh must reobserve its Current documents before commit.
@@ -5001,15 +5003,15 @@ impl Scenario for MvCurrentDependencyRecheck {
             context,
             &rest_uri,
             "ns",
-            "orders_mv",
+            &storage,
             &before_injection,
             vec![serde_json::json!({"action":"remove-properties","removals":[&missing_key]})],
-            "remove-current-definition",
+            "remove-current-interpretation",
         )?;
         assert_rest_snapshot_state_unchanged(&before_injection, &after_injection)
-            .context("external D removal changed the MV snapshot state")?;
+            .context("external interpretation removal changed the MV snapshot state")?;
         prepared.remove()?;
-        context.action("verify an externally changed D stops the old refresh before commit");
+        context.action("verify an externally changed L stops the old refresh before commit");
         match held_refresh.recv_timeout(context.remaining("receive stale MV refresh")?) {
             Ok(Err(error))
                 if format!("{error:#}")
@@ -5019,13 +5021,14 @@ impl Scenario for MvCurrentDependencyRecheck {
             Ok(Err(error)) => {
                 return Err(error).context("stale MV refresh failed for another reason");
             }
-            Ok(Ok(())) => bail!("stale MV refresh published after D changed"),
+            Ok(Ok(())) => bail!("stale MV refresh published after L changed"),
             Err(error) => bail!("stale MV refresh did not finish: {error}"),
         }
-        let after_rejection = load_metadata(context, &rest_uri, "ns", "orders_mv")?;
+        let after_rejection = load_mv_storage_metadata(context, &rest_uri, "ns", "orders_mv")?;
         assert_rest_snapshot_state_unchanged(&before_injection, &after_rejection)
             .context("rejected stale refresh changed the MV snapshot state")?;
-        context.action("Current D drift rejected with the MV snapshot state unchanged");
+        context
+            .action("Current interpretation drift rejected with the MV snapshot state unchanged");
         Ok(())
     }
 
@@ -5277,9 +5280,9 @@ impl Scenario for MvLegacyInterpretationRebuild {
             create,
         )?;
         refresh(context, &mut conn, "orders_mv")?;
-        let rebuilt = load_metadata(context, &rest_uri, "ns", "orders_mv")?;
+        let rebuilt = load_mv_storage_metadata(context, &rest_uri, "ns", "orders_mv")?;
         let graph = Graph::from_metadata(&rebuilt)?;
-        assert_keyed_mv_layout(&rebuilt, &graph, false)?;
+        assert_keyed_mv_layout(&rebuilt, &graph, (4, 4), false)?;
         ensure!(
             rebuilt["table-uuid"] != metadata["table-uuid"],
             "recreated MV did not publish a new table identity"
@@ -5843,8 +5846,12 @@ impl Scenario for MvBaseIdentityReplacement {
 
         use super::mv_uea7_documents::wire::{Graph, MANAGEMENT};
         let old_source = load_metadata(context, &rest_uri, "ns", "orders")?;
-        let old_target =
-            Graph::from_metadata(&load_metadata(context, &rest_uri, "ns", "orders_mv")?)?;
+        let old_target = Graph::from_metadata(&load_mv_storage_metadata(
+            context,
+            &rest_uri,
+            "ns",
+            "orders_mv",
+        )?)?;
         drop(conn);
 
         let replace = |context: &mut ScenarioContext, rows: &str| -> Result<SqlSession> {
@@ -5881,7 +5888,7 @@ impl Scenario for MvBaseIdentityReplacement {
             )?;
         }
         let source = load_metadata(context, &rest_uri, "ns", "orders")?;
-        let published_target = load_metadata(context, &rest_uri, "ns", "orders_mv")?;
+        let published_target = load_mv_storage_metadata(context, &rest_uri, "ns", "orders_mv")?;
         let target = Graph::from_metadata(&published_target)?;
         let record = target
             .snapshots
@@ -5933,7 +5940,7 @@ impl Scenario for MvBaseIdentityReplacement {
             &[(10, 100)],
             "read the replacement source without serving the old MV publication",
         )?;
-        let after_refusal = load_metadata(context, &rest_uri, "ns", "orders_mv")?;
+        let after_refusal = load_mv_storage_metadata(context, &rest_uri, "ns", "orders_mv")?;
         assert_rest_snapshot_state_unchanged(&published_target, &after_refusal)?;
         ensure!(
             after_refusal["table-uuid"] == published_target["table-uuid"]
@@ -5948,7 +5955,7 @@ impl Scenario for MvBaseIdentityReplacement {
             &[(10, 100)],
             "publish the replacement source only after an explicit refresh",
         )?;
-        let metadata = load_metadata(context, &rest_uri, "ns", "orders_mv")?;
+        let metadata = load_mv_storage_metadata(context, &rest_uri, "ns", "orders_mv")?;
         let (snapshot, record) = current_content_publication(&metadata)?;
         let full = Graph::from_metadata(&metadata)?;
         ensure!(
@@ -6058,9 +6065,9 @@ impl Scenario for MvLakePublicationRestartRebuild {
                 sql,
             )?;
         }
-        let initial = load_metadata(context, &rest, "ns", "orders_mv")?;
+        let initial = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
         let graph = super::mv_uea7_documents::wire::Graph::from_metadata(&initial)?;
-        assert_keyed_mv_layout(&initial, &graph, false)?;
+        assert_keyed_mv_layout(&initial, &graph, (4, 4), false)?;
         execute(
             context,
             &mut conn,
@@ -6083,9 +6090,9 @@ impl Scenario for MvLakePublicationRestartRebuild {
             "refresh the named target on the first business statement",
             "REFRESH MATERIALIZED VIEW system_mv_lake_rebuild.ns.orders_mv",
         )?;
-        let latest = load_metadata(context, &rest, "ns", "orders_mv")?;
+        let latest = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
         let latest_graph = super::mv_uea7_documents::wire::Graph::from_metadata(&latest)?;
-        assert_keyed_mv_layout(&latest, &latest_graph, false)?;
+        assert_keyed_mv_layout(&latest, &latest_graph, (4, 4), false)?;
         ensure!(
             initial["table-uuid"] == latest["table-uuid"]
                 && initial["current-snapshot-id"] != latest["current-snapshot-id"]
@@ -6204,6 +6211,37 @@ fn select_catalog_and_database(
     )
 }
 
+fn named_view_target(action: CatalogWireAction, namespace: &str, view: &str) -> CatalogWireTarget {
+    CatalogWireTarget {
+        action,
+        namespace: vec![namespace.to_owned()],
+        name: Some(view.to_owned()),
+        destination: None,
+    }
+}
+
+fn externally_drop_rest_view(
+    context: &mut ScenarioContext,
+    rest_uri: &str,
+    namespace: &str,
+    view: &str,
+) -> Result<()> {
+    let url = format!(
+        "{}/v1/namespaces/{namespace}/views/{view}",
+        rest_uri.trim_end_matches('/')
+    );
+    context.action("drop the named View through the private Iceberg REST catalog");
+    Client::builder()
+        .no_proxy()
+        .timeout(context.remaining("drop View through the external REST catalog")?)
+        .build()?
+        .delete(&url)
+        .send()?
+        .error_for_status()
+        .with_context(|| format!("REST catalog rejected View deletion at {url}"))?;
+    Ok(())
+}
+
 fn externally_drop_rest_table(
     context: &mut ScenarioContext,
     rest_uri: &str,
@@ -6252,7 +6290,7 @@ fn old_mv_uses_keyed_apply_layout(metadata: &serde_json::Value) -> Result<bool> 
             .get(&graph.interpretation)
             .context("old MV lacks the interpretation referenced by its binding")?;
         let has_apply_key = optional_protobuf_bytes_field(&interpretation.bytes()?, 6)?.is_some();
-        assert_keyed_mv_layout(metadata, &graph, has_apply_key)?;
+        assert_keyed_mv_layout(metadata, &graph, (2, 3), has_apply_key)?;
         return Ok(true);
     }
     assert_legacy_mv_generation(metadata)?;
@@ -6262,6 +6300,7 @@ fn old_mv_uses_keyed_apply_layout(metadata: &serde_json::Value) -> Result<bool> 
 fn assert_keyed_mv_layout(
     metadata: &serde_json::Value,
     graph: &super::mv_uea7_documents::wire::Graph,
+    (binding_format, interpretation_format): (u32, u32),
     expects_apply_key: bool,
 ) -> Result<()> {
     let interpretation = graph
@@ -6273,8 +6312,9 @@ fn assert_keyed_mv_layout(
         .get(&graph.binding)
         .context("keyed MV lacks its original binding")?;
     ensure!(
-        binding.format.version == 2 && interpretation.format.version == 3,
-        "keyed MV did not use the expected B2/L3 format"
+        binding.format.version == binding_format
+            && interpretation.format.version == interpretation_format,
+        "keyed MV did not use the expected B{binding_format}/L{interpretation_format} format"
     );
     let apply_key = optional_protobuf_bytes_field(&interpretation.bytes()?, 6)?;
     ensure!(

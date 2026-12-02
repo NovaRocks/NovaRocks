@@ -35,7 +35,9 @@ INSERT INTO system_base VALUES ROW(1, 10);
 CREATE MATERIALIZED VIEW system_mv AS SELECT k1, v2 FROM system_base;
 
 -- query 3
-SELECT name, freshness, last_fresh_time, comment, storage_table
+SELECT name, freshness, last_fresh_time, comment,
+       storage_catalog = catalog_name AND storage_schema = schema_name
+           AND substr(storage_table, 1, 23) = '__novarocks_mv_storage_' AS private_storage
 FROM system.metadata.materialized_views
 WHERE catalog_name = 'ice_rest'
   AND schema_name = '${case_db}' AND name = 'system_mv';

@@ -37,8 +37,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use novarocks_spi::connector::{
-    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorMutationOperationId,
-    ConnectorPropertyChange, ConnectorStorageTableIdentifier,
+    ConnectorError, ConnectorErrorKind, ConnectorMutationFailure, ConnectorMutationFailureKind,
+    ConnectorMutationOperationId, ConnectorPropertyChange, ConnectorStorageTableIdentifier,
 };
 use uuid::Uuid;
 
@@ -440,7 +440,14 @@ pub(crate) fn column_comment(
         .iter_mut()
         .filter(|field| field.name.eq_ignore_ascii_case(column));
     let target = matching.next().ok_or_else(|| {
-        invalid_replacement(format!("Iceberg view column {column} does not exist"))
+        use novarocks_failure_contract::connector_reason::CatalogDdlFailure;
+        ConnectorMutationFailure::from_connector(
+            ConnectorError::from_domain(
+                ConnectorErrorKind::InvalidRequest,
+                CatalogDdlFailure::ColumnNotFound(format!("Column does not exist: {column}")),
+            )
+            .with_public_failure_detail(),
+        )
     })?;
     if matching.next().is_some() {
         return Err(invalid_replacement(format!(

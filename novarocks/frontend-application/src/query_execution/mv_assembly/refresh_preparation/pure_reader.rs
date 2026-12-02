@@ -119,6 +119,14 @@ async fn prepare_refresh_inner(
     let repartition_transition = match repartition_fields {
         Some(fields) => {
             plan.contract.decision = ExecutableRefreshDecision::FirstRefresh;
+            let projection = refresh
+                .aggregate_state
+                .as_ref()
+                .map(|private| &private.result)
+                .or(refresh.nonaggregate_definition.as_ref())
+                .ok_or_else(|| {
+                    super::io_gate::contract_error("MV repartition lost its installed definition")
+                })?;
             Some(
                 prepare_managed_repartition_transition(
                     io,
@@ -127,6 +135,7 @@ async fn prepare_refresh_inner(
                     current_database,
                     fields,
                     &plan.contract,
+                    projection,
                     request.attempt.write_operation_id(),
                     retained_repartition_target.as_ref().ok_or_else(|| {
                         "MV repartition preparation lost its retained target binding".to_string()
@@ -251,6 +260,9 @@ async fn prepare_refresh_inner(
             }
         }
     } else {
+        let projection = refresh.nonaggregate_definition.as_ref().ok_or_else(|| {
+            super::io_gate::contract_error("MV refresh lost its installed definition")
+        })?;
         match plan.contract.decision {
             ExecutableRefreshDecision::SkipEmpty => PreparedMvRefreshWork::NoOp,
             ExecutableRefreshDecision::NoChange => PreparedMvRefreshWork::NoChange,
@@ -260,6 +272,7 @@ async fn prepare_refresh_inner(
                     &mut captured,
                     source,
                     &plan.contract,
+                    projection,
                     &request.attempt,
                     &observed_binding,
                     connector_context,
@@ -277,6 +290,7 @@ async fn prepare_refresh_inner(
                     current_database,
                     FirstRefreshTargetFacts {
                         contract: &plan.contract,
+                        projection,
                         canonical_query: &refresh.canonical_query,
                         base_table_object_ids: &base_table_object_ids,
                         repartition_transition: repartition_transition.as_ref(),
@@ -305,6 +319,7 @@ async fn prepare_refresh_inner(
                 &mut captured,
                 input,
                 &plan.contract,
+                projection,
                 &refresh.canonical_query,
                 &request.attempt,
                 refresh.can_incrementally_refresh,
@@ -347,6 +362,7 @@ async fn prepare_refresh_inner(
                         &mut captured,
                         source,
                         &plan.contract,
+                        projection,
                         &request.attempt,
                         &observed_binding,
                         connector_context,
@@ -582,6 +598,7 @@ async fn prepare_managed_repartition_transition(
     current_database: &str,
     fields: &MvRepartitionFields,
     contract: &RefreshPlanContract,
+    projection: &StoredKeyedMvProjection,
     operation_id: novarocks_spi::connector::ConnectorWriteOperationId,
     retained_target: &RetainedRepartitionTarget,
     connector_context: &novarocks_spi::connector::ConnectorRequestContext,
@@ -603,9 +620,8 @@ async fn prepare_managed_repartition_transition(
         )
         .into());
     }
-    let projection = io.definition(source, &target).await?;
     let interpretation = projection.facts.interpretation();
-    let query = canonical_mv_select_query(&projection)?;
+    let query = canonical_mv_select_query(projection)?;
     let legacy_branch_aggregate =
         !interpretation.branches.is_empty() && !interpretation.aggregates.is_empty();
     let private_branch_aggregate = projection.facts.binding().aggregate_state.is_some()
@@ -616,14 +632,14 @@ async fn prepare_managed_repartition_transition(
                 .to_string().into(),
         );
     }
-    let bindings = validate_projection_target(&projection, &retained_target.schema_validation)?;
+    let bindings = validate_projection_target(projection, &retained_target.schema_validation)?;
     select_repartition_shape(&RefreshCapabilities::from_canonical_facts(
         interpretation,
         &bindings,
         projection.facts.binding().occurrences.len(),
         definition_has_join(&query),
     )?)?;
-    validate_projection_target(&projection, &retained_target.schema_validation)?;
+    validate_projection_target(projection, &retained_target.schema_validation)?;
     let base_tables = contract_base_tables(contract);
     let occurrences = &projection.facts.binding().occurrences;
     if occurrences.len() != base_tables.len() {
@@ -852,6 +868,7 @@ fn bind_property_repartition_fields(
 
 struct FirstRefreshTargetFacts<'contract, 'objects, 'transition, 'retained, 'rebuild> {
     contract: &'contract RefreshPlanContract,
+    projection: &'contract StoredKeyedMvProjection,
     canonical_query: &'contract novarocks_parser::ast::Query,
     base_table_object_ids: &'objects BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
     repartition_transition: Option<&'transition PreparedManagedRepartitionTransition>,
@@ -874,6 +891,7 @@ async fn prepare_frontend_first_refresh_write(
 ) -> Result<(PreparedMvFirstRefreshWrite, AdmittedMvDataPublication), PreparationError> {
     let FirstRefreshTargetFacts {
         contract,
+        projection,
         canonical_query: query,
         base_table_object_ids,
         repartition_transition,
@@ -907,7 +925,6 @@ async fn prepare_frontend_first_refresh_write(
                 .into(),
         );
     }
-    let projection = io.definition(source, &target).await?;
     let refresh_query_source = projection.facts.definition().query.effective_sql.clone();
     let (effective_binding, effective_interpretation) = match rebuild {
         Some(rebuild) => (
@@ -923,7 +940,7 @@ async fn prepare_frontend_first_refresh_write(
         .admit(
             source,
             &planning_pin,
-            &projection,
+            projection,
             None,
             attempt.publication_id,
             &connector_context,
@@ -945,7 +962,7 @@ async fn prepare_frontend_first_refresh_write(
         &connector_context,
         contract,
         attempt,
-        &projection,
+        projection,
         &admitted_publication,
         &refresh_query_source,
         base_table_object_ids,
@@ -995,7 +1012,7 @@ async fn prepare_frontend_first_refresh_write(
                 exact,
             )?
         }
-        None => validate_projection_target(&projection, target_schema_validation)?,
+        None => validate_projection_target(projection, target_schema_validation)?,
     };
     let capabilities = RefreshCapabilities::from_canonical_facts(
         effective_interpretation,
@@ -1588,6 +1605,7 @@ async fn prepare_metadata_only_publication(
     captured: &mut CapturedPreparation,
     source: &IcebergMvCorePorts,
     contract: &RefreshPlanContract,
+    projection: &StoredKeyedMvProjection,
     attempt: &MvRefreshAttemptIdentity,
     observed_binding: &novarocks_spi::connector::ConnectorProviderBindingKey,
     connector_context: &novarocks_spi::connector::ConnectorRequestContext,
@@ -1608,7 +1626,6 @@ async fn prepare_metadata_only_publication(
         namespace: contract.target.database.clone(),
         table: contract.target.name.clone(),
     };
-    let projection = io.definition(source, &target).await?;
     let target_binding = captured.target.clone().ok_or_else(|| {
         PreparationError::user("MV metadata-only refresh lost its exact result storage")
     })?;
@@ -1618,7 +1635,7 @@ async fn prepare_metadata_only_publication(
         .admit(
             source,
             target_binding.planning_pin(),
-            &projection,
+            projection,
             None,
             attempt.publication_id,
             connector_context,
@@ -2088,6 +2105,7 @@ async fn prepare_frontend_incremental_write(
     captured: &mut CapturedPreparation,
     input: &MvRefreshPreparationInput,
     contract: &RefreshPlanContract,
+    installed: &StoredKeyedMvProjection,
     canonical_query: &novarocks_parser::ast::Query,
     attempt: &MvRefreshAttemptIdentity,
     can_incrementally_refresh: bool,
@@ -2111,13 +2129,12 @@ async fn prepare_frontend_incremental_write(
         namespace: contract.target.database.clone(),
         table: contract.target.name.clone(),
     };
-    let ready = io.definition(source, &target).await?;
     let (projection, recovery_management) = if let Some(fence) = replay {
-        let installed = ready.facts.source_revision();
-        if installed.target != original_current.view.table
-            || installed.target_object_id != original_current.view.object_id
-            || ready.facts.versions() != &original_current.versions
-            || ready
+        let installed_source = installed.facts.source_revision();
+        if installed_source.target != original_current.view.table
+            || installed_source.target_object_id != original_current.view.object_id
+            || installed.facts.versions() != &original_current.versions
+            || installed
                 .facts
                 .publication()
                 .is_some_and(|record| &record.publication_id != fence.publication())
@@ -2127,13 +2144,13 @@ async fn prepare_frontend_incremental_write(
         fence.verify(original_current)?;
         (
             StoredKeyedMvProjection {
-                mv_id: ready.mv_id,
+                mv_id: installed.mv_id,
                 facts: novarocks_mv_application::persistence::keyed_documents::MvKeyedDocumentProjection::try_from_current(original_current.clone())?,
             },
-            Some(ready),
+            Some(installed.clone()),
         )
     } else {
-        (ready, None)
+        (installed.clone(), None)
     };
 
     let interpretation = projection.facts.interpretation();

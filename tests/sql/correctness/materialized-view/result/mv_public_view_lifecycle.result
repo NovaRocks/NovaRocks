@@ -1,37 +1,37 @@
--- query 2
+-- query 3
 -- types	boolean	boolean	varchar
 private_storage	same_schema	comment
 true	true	report
 
--- query 4
+-- query 5
 -- types	bigint
 id
 1
 2
 
--- query 6
+-- query 7
 -- types	bigint
 id
 101
 102
 
--- query 8
+-- query 9
 -- types	bigint
 id
 1
 2
 
--- query 9
--- types	boolean	varchar	varchar
-retained_storage	name	comment
-true	lifecycle_report	original definition
-
 -- query 10
+-- types	varchar	varchar
+name	comment
+lifecycle_report	original definition
+
+-- query 12
 -- types	bigint
 hidden_backing_tables
 0
 
--- query 12
+-- query 14
 -- types	bigint
 public_views
 0

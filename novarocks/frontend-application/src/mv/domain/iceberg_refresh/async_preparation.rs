@@ -67,6 +67,9 @@ pub(crate) struct PlannedRequestedRefresh {
 
     pub(crate) original_current:
         novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+    /// The projection installed from this request's named Current. Private
+    /// aggregate work retains the same proof in its own result plan.
+    pub(crate) nonaggregate_definition: Option<StoredKeyedMvProjection>,
     pub(crate) rebuild: Option<RefreshRebuildBinding>,
     pub(crate) aggregate_state: Option<PlannedPrivateAggregateRefresh>,
 }
@@ -771,6 +774,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             can_incrementally_refresh: false,
             replay: Some(proof.fence),
             original_current: observed_current,
+            nonaggregate_definition: Some(mv_definition),
             rebuild: None,
             aggregate_state: None,
         });
@@ -876,6 +880,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             can_incrementally_refresh: false,
             replay: None,
             original_current: observed_current,
+            nonaggregate_definition: Some(mv_definition),
             aggregate_state: None,
             rebuild: Some(RefreshRebuildBinding {
                 candidate,
@@ -1117,6 +1122,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             can_incrementally_refresh: false,
             replay: None,
             original_current: rebuild_current,
+            nonaggregate_definition: Some(mv_definition),
             aggregate_state: None,
             rebuild: Some(RefreshRebuildBinding {
                 candidate,
@@ -1144,6 +1150,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         can_incrementally_refresh,
         replay: None,
         original_current: observed_current.clone(),
+        nonaggregate_definition: Some(mv_definition.clone()),
         rebuild: None,
         aggregate_state: None,
     };

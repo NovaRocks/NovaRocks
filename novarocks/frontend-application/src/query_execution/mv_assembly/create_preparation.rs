@@ -90,6 +90,7 @@ async fn prepare_create_inner(
             ConnectorErrorKind::Unsupported,
             "Catalog does not support loading Iceberg views",
         )
+        .with_public_failure_detail()
         .into());
     }
     let existing = io
@@ -143,6 +144,7 @@ async fn prepare_create_inner(
                     ConnectorErrorKind::Unsupported,
                     "Existing object is not a Materialized View",
                 )
+                .with_public_failure_detail()
                 .into());
             }
         }
@@ -162,6 +164,7 @@ async fn prepare_create_inner(
                     ConnectorErrorKind::Unsupported,
                     "Existing table is not a Materialized View",
                 )
+                .with_public_failure_detail()
                 .into());
             }
             Err(error) if error.kind() == ConnectorErrorKind::NotFound => {}
@@ -176,7 +179,9 @@ async fn prepare_create_inner(
     };
     if !supports_write || !capabilities.storage_table {
         return Err(ConnectorError::new(ConnectorErrorKind::Unsupported,
-            "Catalog does not support creating Iceberg materialized views with a storage-table identifier").into());
+            "Catalog does not support creating Iceberg materialized views with a storage-table identifier")
+            .with_public_failure_detail()
+            .into());
     }
     let canonical = crate::mv::domain::analysis::canonicalize_iceberg_mv_select_query(
         &input.statement.select_query,

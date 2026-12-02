@@ -195,36 +195,6 @@ impl MvReadinessPort {
         )
     }
 
-    pub(crate) async fn cascade_scope_projections(
-        &self,
-        source: Option<&MvReadinessExecution>,
-    ) -> Result<Vec<LoadedKeyedMvProjection>, MvRepositoryError> {
-        match source {
-            Some(source) => source.service.list_ready_projections().await,
-            None => self.service.list_ready_projections().await,
-        }
-    }
-
-    pub(crate) async fn cascade_scope_dependencies(
-        &self,
-        source: Option<&MvReadinessExecution>,
-        projection: &LoadedKeyedMvProjection,
-    ) -> Result<Vec<StoredMvDependency>, MvRepositoryError> {
-        match source {
-            Some(source) => {
-                source
-                    .service
-                    .list_ready_dependencies_by_downstream(projection)
-                    .await
-            }
-            None => {
-                self.service
-                    .list_ready_dependencies_by_downstream(projection)
-                    .await
-            }
-        }
-    }
-
     pub(crate) fn list_ready_projections(
         &self,
     ) -> Result<Vec<LoadedKeyedMvProjection>, MvRepositoryError> {
@@ -351,6 +321,7 @@ impl MvReadinessExecution {
             .query_admission(&canonical_mv_target(target))
             .await
     }
+    #[cfg(test)]
     pub(crate) async fn load_ready(
         &self,
         target: &MvTarget,
@@ -384,6 +355,25 @@ impl MvReadinessExecution {
     ) -> Result<MvKeyedProjectionInstallOutcome, MvProjectionError> {
         self.service
             .delete_after_provider_drop(operation, guard)
+            .await
+    }
+
+    pub(crate) async fn retire_public_storage_projection(
+        &self,
+        operation: Uuid,
+        storage: &novarocks_spi::connector::ConnectorTableIdentity,
+        object: &novarocks_spi::connector::ConnectorTableObjectId,
+    ) -> Result<(), MvProjectionError> {
+        self.service
+            .retire_public_storage_projection(
+                operation,
+                &novarocks_mv_application::product::MvTarget::from_parts(
+                    Some(storage.instance_id.as_str()),
+                    &storage.namespace,
+                    &storage.table,
+                ),
+                object,
+            )
             .await
     }
 }

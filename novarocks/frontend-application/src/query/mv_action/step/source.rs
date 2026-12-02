@@ -1562,7 +1562,7 @@ impl Body {
                 self.write = Some(self.input.activation.prepare_write_source(
                     OriginalMvWritePreparationRequest {
                         prepared: self.data.take().unwrap(),
-                        target: self.target.take().unwrap(),
+                        target: self.target.as_ref().unwrap().clone(),
                         planning: planning.clone(),
                         execution: self.execution.clone(),
                         context: self.context.clone(),

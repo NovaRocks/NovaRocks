@@ -52,7 +52,7 @@ ALTER MATERIALIZED VIEW pf_repart_mv_${uuid0} SET PROPERTIES partitioning = ARRA
 -- Capture the installed repartition before forcing the next full refresh.
 -- @result_contains=MV_REPARTITION_BASE_READY
 shell: set -eu
-target='${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/pf_repart_mv_${uuid0}'
+target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'pf_repart_mv_${uuid0}')"
 before="${TMPDIR:-/tmp}/rwm17a-repartition-${uuid0}.json"
 curl --silent --show-error --fail "$target" > "$before"
 python3 - "$before" <<'PYTHON'
@@ -88,7 +88,7 @@ ORDER BY id;
 -- query 7
 -- @result_contains=MV_FULL_AFTER_REPARTITION_OK
 shell: set -eu
-target='${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/pf_repart_mv_${uuid0}'
+target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'pf_repart_mv_${uuid0}')"
 before="${TMPDIR:-/tmp}/rwm17a-repartition-${uuid0}.json"
 after="$(mktemp "${TMPDIR:-/tmp}/rwm17a-repartition-after-XXXXXX.json")"
 trap 'rm -f "$after"' EXIT

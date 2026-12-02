@@ -17,8 +17,8 @@
 
 use super::{
     CATALOG, NAMESPACE, ScenarioContext, SqlSession, TestClusterOwner, WRITE_SESSION_MARKER,
-    control_plan, execute, load_metadata, publication_points, require_preconfigured_catalog,
-    select_catalog_and_namespace, state_binding, summary,
+    control_plan, current_mv_storage_name, execute, load_metadata, publication_points,
+    require_preconfigured_catalog, select_catalog_and_namespace, state_binding, summary,
 };
 use crate::scenarios::mv_uea7_documents::wire::{Version, proto_fields, record};
 use anyhow::{Context, Result, ensure};
@@ -61,6 +61,12 @@ struct StateWrite {
     pages: usize,
     update_count: Option<u64>,
     backend_task_deltas: Vec<f64>,
+}
+
+struct CreatedView {
+    name: String,
+    storage: Option<String>,
+    state: Option<String>,
 }
 
 #[derive(Serialize, Eq, PartialEq)]
@@ -211,7 +217,7 @@ fn publish_cases(
     rest: &str,
     variant: &'static str,
     source_snapshot: i64,
-    created: &mut Vec<(String, Option<String>)>,
+    created: &mut Vec<CreatedView>,
 ) -> Result<Vec<StateWrite>> {
     sql.execute("SET SESSION enable_materialized_view_rewrite = false")?;
     CASES
@@ -224,10 +230,17 @@ fn publish_cases(
                 "declare the native hash ownership fixture",
                 &format!("CREATE MATERIALIZED VIEW {result_table} AS {query}"),
             )?;
-            created.push((result_table.clone(), None));
-            let result = load_metadata(context, rest, NAMESPACE, &result_table)?;
+            created.push(CreatedView {
+                name: result_table.clone(),
+                storage: None,
+                state: None,
+            });
+            let created = created.last_mut().expect("the result just registered");
+            let storage = current_mv_storage_name(context, rest, NAMESPACE, &result_table)?;
+            created.storage = Some(storage.clone());
+            let result = load_metadata(context, rest, NAMESPACE, &storage)?;
             let (state_table, state_uuid) = state_binding(&result)?;
-            created.last_mut().expect("the result just registered").1 = Some(state_table.clone());
+            created.state = Some(state_table.clone());
             let suffix = state_table
                 .strip_prefix("__novarocks_mv_state_")
                 .context("hash T name does not use the exact private family")?;
@@ -263,7 +276,7 @@ fn publish_cases(
                 .as_str()
                 .context("state snapshot lacks its original native writer")?
                 .to_owned();
-            let publication = load_metadata(context, rest, NAMESPACE, &result_table)?;
+            let publication = load_metadata(context, rest, NAMESPACE, &storage)?;
             ensure!(state_binding(&publication)? == (state_table.clone(), state_uuid.clone()));
             let p_summary = summary(&publication, snapshot(&publication)?)?;
             if test_case == "global" {
@@ -378,19 +391,33 @@ fn remove_fixtures(
     context: &mut ScenarioContext,
     sql: &mut SqlSession,
     rest: &str,
-    created: Vec<(String, Option<String>)>,
+    created: Vec<CreatedView>,
     sources: Vec<&str>,
 ) -> Result<()> {
     let mut cleanup = Ok(());
-    for (result, state) in created.into_iter().rev() {
+    for CreatedView {
+        name,
+        storage,
+        state,
+    } in created.into_iter().rev()
+    {
         let dropped = execute(
             context,
             sql,
             "remove both result and owned hash state",
-            &format!("DROP MATERIALIZED VIEW {result}"),
+            &format!("DROP MATERIALIZED VIEW {name}"),
         );
         let absence = dropped.and_then(|()| {
-            for name in std::iter::once(&result).chain(state.as_ref()) {
+            let view = current_mv_storage_name(context, rest, NAMESPACE, &name)
+                .err()
+                .context("dropped hash View remains in the catalog")?;
+            ensure!(
+                view.downcast_ref::<reqwest::Error>()
+                    .and_then(reqwest::Error::status)
+                    == Some(reqwest::StatusCode::NOT_FOUND),
+                "could not prove View {name} is absent: {view:#}"
+            );
+            for name in storage.iter().chain(state.iter()) {
                 let error = match load_metadata(context, rest, NAMESPACE, name) {
                     Ok(_) => anyhow::bail!("dropped hash table {name} remains in the catalog"),
                     Err(error) => error,

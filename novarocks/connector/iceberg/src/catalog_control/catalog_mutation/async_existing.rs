@@ -492,6 +492,10 @@ async fn drop_table(
         Ok(seed) => seed,
         Err(error) => return Ok(known_uncommitted(error)),
     };
+    let exact_rest_purge = managed.is_some()
+        && *data_disposition == ConnectorDropTableDataDisposition::Purge
+        && provider.runtime().control_state().configuration().kind
+            == crate::catalog_config::IcebergCatalogKind::Rest;
     let prepared = provider
         .runtime()
         .resources()
@@ -529,7 +533,7 @@ async fn drop_table(
                 request.context.check_active()?;
                 // Preserve the original conservative capture rule. A failed load may
                 // leak objects; it never grants collection of an unidentified target.
-                let captured = match loaded {
+                let (captured, purge_uuid) = match loaded {
                     Ok(loaded) => {
                         validate_managed_drop_current(managed.as_ref(), &loaded)?;
                         let OriginalTable::Catalog(loaded) =
@@ -537,39 +541,63 @@ async fn drop_table(
                         else {
                             unreachable!("drop preparation retains its original catalog table")
                         };
-                        crate::catalog::CatalogDropTableReceipt {
-                            table_uuid: Some(Arc::from(loaded.metadata().uuid().to_string())),
-                            table_location: Some(Arc::from(loaded.metadata().location())),
-                            metadata_location: loaded.metadata_location().map(Arc::from),
-                            last_updated_ms: loaded.metadata().last_updated_ms(),
-                        }
+                        let metadata = loaded.metadata();
+                        (
+                            crate::catalog::CatalogDropTableReceipt {
+                                table_uuid: Some(Arc::from(metadata.uuid().to_string())),
+                                table_location: Some(Arc::from(metadata.location())),
+                                metadata_location: loaded.metadata_location().map(Arc::from),
+                                last_updated_ms: metadata.last_updated_ms(),
+                            },
+                            exact_rest_purge.then(|| metadata.uuid()),
+                        )
                     }
                     Err(error) if managed.is_some() => return Err(error.into()),
-                    Err(_) => crate::catalog::CatalogDropTableReceipt {
-                        table_uuid: None,
-                        table_location: None,
-                        metadata_location: None,
-                        last_updated_ms: 0,
-                    },
+                    Err(_) => (
+                        crate::catalog::CatalogDropTableReceipt {
+                            table_uuid: None,
+                            table_location: None,
+                            metadata_location: None,
+                            last_updated_ms: 0,
+                        },
+                        None,
+                    ),
+                };
+                let (publication, evidence_target) = match purge_uuid {
+                    Some(uuid) => (
+                        CatalogPublicationRequest::PurgeTable {
+                            table: target,
+                            uuid,
+                        },
+                        // A later absence cannot attribute this named REST DELETE.
+                        IcebergMutationEvidenceTarget::Unattributable {
+                            namespace,
+                            name,
+                            expected_uuid: Some(uuid),
+                        },
+                    ),
+                    None => (
+                        CatalogPublicationRequest::DropTable {
+                            table: target,
+                            no_op_if_missing: *policy == DropPolicy::NoOpIfMissing,
+                            purge: *data_disposition == ConnectorDropTableDataDisposition::Purge,
+                            capture: Some(captured.clone()),
+                        },
+                        IcebergMutationEvidenceTarget::Table {
+                            namespace,
+                            table: name,
+                            should_exist: false,
+                            before_uuid: captured.table_uuid.as_ref().map(ToString::to_string),
+                        },
+                    ),
                 };
                 let external = evidence(
                     provider,
                     request.operation_id,
                     request.operation.kind(),
-                    IcebergMutationEvidenceTarget::Table {
-                        namespace,
-                        table: name,
-                        should_exist: false,
-                        before_uuid: captured.table_uuid.as_ref().map(ToString::to_string),
-                    },
+                    evidence_target,
                 )?;
-                let frozen = CatalogPublicationRequest::DropTable {
-                    table: target,
-                    no_op_if_missing: *policy == DropPolicy::NoOpIfMissing,
-                    purge: *data_disposition == ConnectorDropTableDataDisposition::Purge,
-                    capture: Some(captured.clone()),
-                }
-                .freeze(request.operation_id.to_bytes())?;
+                let frozen = publication.freeze(request.operation_id.to_bytes())?;
                 Ok::<_, PreparationFailure>(Some((frozen, external, canonical, captured)))
             },
             |error| error.0.clone(),

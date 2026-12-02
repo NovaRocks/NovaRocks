@@ -400,6 +400,12 @@ impl MvDropProgressPort<MvKeyedProjectionDeleteGuard> for DropPort<'_> {
             if !self.source.applied() {
                 return Poll::Ready(Ok(()));
             }
+            if let Err(error) = self
+                .source
+                .select_existing_requests(self.store, self.duration)
+            {
+                tracing::warn!(detail = %error.message(), "MV DROP could not prepare projection retirement");
+            }
             return poll_phase(self.source, self.obligation, Phase::RetirePublicStorage, cx);
         }
         if !self.source.applied() {

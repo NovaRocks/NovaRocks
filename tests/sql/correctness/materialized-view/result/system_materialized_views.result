@@ -3,9 +3,9 @@
 catalog_name	schema_name	name	storage_catalog	storage_schema	storage_table	freshness	last_fresh_time	comment	definition
 
 -- query 3
--- types	varchar	varchar	timestamp(9) with time zone	varchar	varchar
-name	freshness	last_fresh_time	comment	storage_table
-system_mv	STALE	NULL	""	system_mv
+-- types	varchar	varchar	timestamp(9) with time zone	varchar	boolean
+name	freshness	last_fresh_time	comment	private_storage
+system_mv	STALE	NULL	NULL	true
 
 -- query 5
 -- types	varchar	varchar	timestamp(9) with time zone

@@ -110,6 +110,7 @@ struct Trace {
 struct Race {
     source: String,
     target: String,
+    storage: String,
     state: String,
     state_uuid: String,
     source_endpoint: i64,
@@ -181,7 +182,8 @@ impl Race {
                 &sql,
             )?;
         }
-        let result = load_metadata(context, rest, "ns", &target)?;
+        let storage = current_mv_storage_name(context, rest, "ns", &target)?;
+        let result = load_metadata(context, rest, "ns", &storage)?;
         let original_s = window_snapshot(&result)?;
         let (state, state_uuid) = state_binding(&result)?;
         let original_t = window_snapshot(&load_metadata(context, rest, "ns", &state)?)?;
@@ -190,6 +192,7 @@ impl Race {
         Ok(Self {
             source,
             target,
+            storage,
             state,
             state_uuid,
             source_endpoint,
@@ -327,7 +330,7 @@ fn verify_shifted_same_state_base(
     let held =
         advancing_a
             .proxy
-            .retain_mv_commit("ns", &race.target, RetainedMvCommit::Publication)?;
+            .retain_mv_commit("ns", &race.storage, RetainedMvCommit::Publication)?;
     a = advancing_a.start(&race.target, context);
     wait_for_retained_mv_commit(
         context,
@@ -339,7 +342,7 @@ fn verify_shifted_same_state_base(
     let t6 = window_snapshot(&ahead)?;
     ensure!(snapshot_parent(&ahead, t6)? == race.original_t);
     ensure!(
-        window_snapshot(&load_metadata(context, rest, "ns", &race.target)?)? == race.original_s
+        window_snapshot(&load_metadata(context, rest, "ns", &race.storage)?)? == race.original_s
     );
     execute(
         context,
@@ -358,13 +361,13 @@ fn verify_shifted_same_state_base(
     )??;
 
     let c_trace = later_b.trace(c_offset)?;
-    let c_result = load_metadata(context, rest, "ns", &race.target)?;
+    let c_result = load_metadata(context, rest, "ns", &race.storage)?;
     let c_s = window_snapshot(&c_result)?;
     ensure!(c_s != race.original_s && snapshot_parent(&c_result, c_s)? == race.original_s);
     ensure!(publication_points(summary(&c_result, c_s)?)? == (race.original_t, w10));
     ensure!(ahead == load_metadata(context, rest, "ns", &race.state)?);
     ensure!(count_commits(&c_trace, &race.state, RetainedMvCommit::AggregateState) == 0);
-    let (c_id, c_request) = one_commit(&c_trace, &race.target, RetainedMvCommit::Publication)?;
+    let (c_id, c_request) = one_commit(&c_trace, &race.storage, RetainedMvCommit::Publication)?;
     ensure!(
         response(&c_trace, c_id)? == 200
             && c_request.expected_main_snapshot == Some(race.original_s)
@@ -454,7 +457,7 @@ fn verify_shifted_same_state_base(
             None,
         )
     };
-    let (_, published) = one_commit(&b_trace, &race.target, RetainedMvCommit::Publication)?;
+    let (_, published) = one_commit(&b_trace, &race.storage, RetainedMvCommit::Publication)?;
     assert_publication_request(&published, &landed)?;
     write_json(
         context,
@@ -477,7 +480,7 @@ fn verify_shifted_same_state_base(
         let trace = later_b.trace(offset)?;
         ensure!(
             count_commits(&trace, &race.state, RetainedMvCommit::AggregateState) == 0
-                && count_commits(&trace, &race.target, RetainedMvCommit::Publication) == 0
+                && count_commits(&trace, &race.storage, RetainedMvCommit::Publication) == 0
         );
         write_json(
             context,
@@ -529,9 +532,10 @@ fn verify_compaction_race(
     race.source_endpoint = race.append(context, a, rest, 30)?;
     let a_offset = actor_a.offset()?;
     let original;
-    let held = actor_a
-        .proxy
-        .retain_mv_commit("ns", &race.target, RetainedMvCommit::Publication)?;
+    let held =
+        actor_a
+            .proxy
+            .retain_mv_commit("ns", &race.storage, RetainedMvCommit::Publication)?;
     original = actor_a.start(&race.target, context);
     wait_for_retained_mv_commit(
         context,
@@ -551,7 +555,7 @@ fn verify_compaction_race(
         request.new_main_snapshot == Some(old_head)
             && request.aggregate_state_update == Some(AggregateStateUpdate::Incremental)
     );
-    let s_before = load_metadata(context, rest, "ns", &race.target)?;
+    let s_before = load_metadata(context, rest, "ns", &race.storage)?;
     ensure!(window_snapshot(&s_before)? == race.original_s);
     context.handle().kill_fe()?;
     expect_refresh_failure_after_fe_exit(
@@ -579,7 +583,7 @@ fn verify_compaction_race(
             && snapshot_parent(&replacement, compacted)? == old_head
             && summary(&replacement, compacted)?["operation"] == "replace"
     );
-    ensure!(s_before == load_metadata(context, rest, "ns", &race.target)?);
+    ensure!(s_before == load_metadata(context, rest, "ns", &race.storage)?);
 
     let to = race.append(context, b, rest, 7)?;
     let b_offset = actor_b.offset()?;
@@ -608,12 +612,12 @@ fn verify_compaction_race(
             && request.aggregate_state_update == Some(AggregateStateUpdate::Incremental)
             && request.snapshot_record_sha256.get(STATE_RECORD) == Some(&published.t_record_sha256)
     );
-    let (_, publication) = one_commit(&b_trace, &race.target, RetainedMvCommit::Publication)?;
+    let (_, publication) = one_commit(&b_trace, &race.storage, RetainedMvCommit::Publication)?;
     assert_publication_request(&publication, &published)?;
 
     let late = held.finish()?;
     ensure!(late.summary().contains("downstream-conflict"));
-    let result_after = load_metadata(context, rest, "ns", &race.target)?;
+    let result_after = load_metadata(context, rest, "ns", &race.storage)?;
     let state_after = load_metadata(context, rest, "ns", &race.state)?;
     ensure!(
         window_snapshot(&result_after)? == published.s
@@ -635,7 +639,7 @@ fn verify_compaction_race(
         fixture,
         rewrite_oracle::CompactionOracle {
             state: &race.state,
-            result: &race.target,
+            result: &race.storage,
             old_state: old_head,
             compacted_state: compacted,
             applied_state: published.t,
@@ -730,7 +734,7 @@ fn verify_calibration(
         race.source_endpoint,
         (3, 60),
     )?;
-    let (_, commit) = one_commit(&trace, &race.target, RetainedMvCommit::Publication)?;
+    let (_, commit) = one_commit(&trace, &race.storage, RetainedMvCommit::Publication)?;
     assert_publication_request(&commit, &publication)?;
     ensure!(
         !trace
@@ -892,9 +896,9 @@ fn verify_unknown_race(
     let b_second = actor_b.trace(next_offset)?;
     let second = prove_publication(context, b, rest, &race, first.s, first.t, to, (4, 67))?;
     let (_, b_second_publication) =
-        one_commit(&b_second, &race.target, RetainedMvCommit::Publication)?;
+        one_commit(&b_second, &race.storage, RetainedMvCommit::Publication)?;
     assert_publication_request(&b_second_publication, &second)?;
-    let s = load_metadata(context, rest, "ns", &race.target)?;
+    let s = load_metadata(context, rest, "ns", &race.storage)?;
     let t = load_metadata(context, rest, "ns", &race.state)?;
     let unretained_s = snapshot_ids(&s)?
         .into_iter()
@@ -905,7 +909,7 @@ fn verify_unknown_race(
         context,
         rest,
         "ns",
-        &race.target,
+        &race.storage,
         &s,
         vec![json!({"action": "remove-snapshots", "snapshot-ids": unretained_s})],
         "prune-exact-s-references-before-state-ancestor-expiry",
@@ -1024,7 +1028,7 @@ fn verify_unknown_race(
         "the original unknown operation deleted its staged T output"
     );
     verify_retained_objects(&staged, object_exists)?;
-    ensure!(load_metadata(context, rest, "ns", &race.target)? == s_pruned);
+    ensure!(load_metadata(context, rest, "ns", &race.storage)? == s_pruned);
     ensure!(load_metadata(context, rest, "ns", &race.state)? == t_pruned);
     write_json(
         context,
@@ -1072,7 +1076,7 @@ fn verify_late_full(
     let original;
     let old = actor_a
         .proxy
-        .retain_mv_commit("ns", &race.target, RetainedMvCommit::Publication)?;
+        .retain_mv_commit("ns", &race.storage, RetainedMvCommit::Publication)?;
     let user = actor_a.user.clone();
     let port = actor_a.port;
     let deadline = context.deadline();
@@ -1092,7 +1096,7 @@ fn verify_late_full(
     let state_t6 = load_metadata(context, rest, "ns", &race.state)?;
     let t6 = window_snapshot(&state_t6)?;
     ensure!(
-        window_snapshot(&load_metadata(context, rest, "ns", &race.target)?)? == race.original_s
+        window_snapshot(&load_metadata(context, rest, "ns", &race.storage)?)? == race.original_s
     );
     let b_offset = actor_b.offset()?;
     b.execute(format!(
@@ -1117,7 +1121,7 @@ fn verify_late_full(
             "ALTER MATERIALIZED VIEW {} EXECUTE rebuild",
             qualified(&race.target)
         ))?;
-        let rebuilt = load_metadata(context, rest, "ns", &race.target)?;
+        let rebuilt = load_metadata(context, rest, "ns", &race.storage)?;
         let s = window_snapshot(&rebuilt)?;
         let (replacement, replacement_uuid) = state_binding(&rebuilt)?;
         ensure!(replacement != race.state && replacement_uuid != race.state_uuid);
@@ -1131,7 +1135,7 @@ fn verify_late_full(
         );
         let winner_trace = actor_b.trace(b_offset)?;
         let (request_id, request) =
-            one_commit(&winner_trace, &race.target, RetainedMvCommit::Publication)?;
+            one_commit(&winner_trace, &race.storage, RetainedMvCommit::Publication)?;
         ensure!(
             response(&winner_trace, request_id)? == 200
                 && request.expected_main_snapshot == Some(race.original_s)
@@ -1155,9 +1159,9 @@ fn verify_late_full(
             "join the stale full request bound to the removed T",
         )?;
         let old_trace = actor_a.trace(a_offset)?;
-        ensure!(count_commits(&old_trace, &race.target, RetainedMvCommit::Publication) == 1);
+        ensure!(count_commits(&old_trace, &race.storage, RetainedMvCommit::Publication) == 1);
         ensure!(
-            rebuilt == load_metadata(context, rest, "ns", &race.target)?
+            rebuilt == load_metadata(context, rest, "ns", &race.storage)?
                 && new_t == load_metadata(context, rest, "ns", &replacement)?
         );
         write_json(
@@ -1197,11 +1201,12 @@ fn verify_late_full(
             east: (4, 67),
         },
     )?;
-    let (_, first_request) = one_commit(&first_trace, &race.target, RetainedMvCommit::Publication)?;
+    let (_, first_request) =
+        one_commit(&first_trace, &race.storage, RetainedMvCommit::Publication)?;
     assert_publication_request(&first_request, &first)?;
 
     let historical_state = if matches!(variant, LateFullBasis::Expired) {
-        let s = load_metadata(context, rest, "ns", &race.target)?;
+        let s = load_metadata(context, rest, "ns", &race.storage)?;
         let old_results = snapshot_ids(&s)?
             .into_iter()
             .filter(|id| *id != first.s)
@@ -1210,7 +1215,7 @@ fn verify_late_full(
             context,
             rest,
             "ns",
-            &race.target,
+            &race.storage,
             &s,
             vec![json!({"action":"remove-snapshots","snapshot-ids":old_results})],
             "remove-old-s-before-late-full-expiry",
@@ -1256,7 +1261,7 @@ fn verify_late_full(
     let late_trace = actor_a.trace(a_offset)?;
     ensure!(
         count_commits(&late_trace, &race.state, RetainedMvCommit::AggregateState) == 1
-            && count_commits(&late_trace, &race.target, RetainedMvCommit::Publication) == 2
+            && count_commits(&late_trace, &race.storage, RetainedMvCommit::Publication) == 2
     );
     let rebased = late_trace
         .catalog
@@ -1265,7 +1270,7 @@ fn verify_late_full(
             CatalogRequestEvent::Received {
                 mv_commit: Some(request),
                 ..
-            } if is_commit(&event.event, &race.target, RetainedMvCommit::Publication)
+            } if is_commit(&event.event, &race.storage, RetainedMvCommit::Publication)
                 && request.expected_main_snapshot == Some(first.s) =>
             {
                 Some(request)
@@ -1295,7 +1300,8 @@ fn verify_late_full(
             east: (4, 67),
         },
     )?;
-    let (_, after_request) = one_commit(&after_trace, &race.target, RetainedMvCommit::Publication)?;
+    let (_, after_request) =
+        one_commit(&after_trace, &race.storage, RetainedMvCommit::Publication)?;
     assert_publication_request(&after_request, &after)?;
     ensure!(count_commits(&after_trace, &race.state, RetainedMvCommit::AggregateState) == 0);
     write_json(
@@ -1332,7 +1338,7 @@ fn verify_orphan_result_race(
     let held_a =
         actor_a
             .proxy
-            .retain_mv_commit("ns", &race.target, RetainedMvCommit::Publication)?;
+            .retain_mv_commit("ns", &race.storage, RetainedMvCommit::Publication)?;
     original = actor_a.start(&race.target, context);
     wait_for_retained_mv_commit(
         context,
@@ -1346,7 +1352,7 @@ fn verify_orphan_result_race(
             == race.original_t
     );
     ensure!(
-        window_snapshot(&load_metadata(context, rest, "ns", &race.target)?)? == race.original_s
+        window_snapshot(&load_metadata(context, rest, "ns", &race.storage)?)? == race.original_s
     );
     context.handle().kill_fe()?;
     expect_refresh_failure_after_fe_exit(
@@ -1359,7 +1365,7 @@ fn verify_orphan_result_race(
     let held_b =
         actor_b
             .proxy
-            .retain_mv_commit("ns", &race.target, RetainedMvCommit::Publication)?;
+            .retain_mv_commit("ns", &race.storage, RetainedMvCommit::Publication)?;
     successor = actor_b.start(&race.target, context);
     wait_for_retained_mv_commit(
         context,
@@ -1400,8 +1406,8 @@ fn verify_orphan_result_race(
         (3, 60),
     )?;
     ensure!(published.t == head);
-    let (_, a_s) = one_commit(&a_trace, &race.target, RetainedMvCommit::Publication)?;
-    let (_, b_s) = one_commit(&b_trace, &race.target, RetainedMvCommit::Publication)?;
+    let (_, a_s) = one_commit(&a_trace, &race.storage, RetainedMvCommit::Publication)?;
+    let (_, b_s) = one_commit(&b_trace, &race.storage, RetainedMvCommit::Publication)?;
     let a_p = a_s
         .aggregate_publication
         .as_ref()
@@ -1517,7 +1523,7 @@ fn prove_expected_publication(
         result_shape,
         east,
     } = expected;
-    let metadata = load_metadata(context, rest, "ns", &race.target)?;
+    let metadata = load_metadata(context, rest, "ns", &race.storage)?;
     let state = load_metadata(context, rest, "ns", &race.state)?;
     let s = window_snapshot(&metadata)?;
     let t = match historical_t {
@@ -1820,7 +1826,7 @@ fn prove_same_parent(
             && l.aggregate_state_update == Some(AggregateStateUpdate::Incremental)
             && w.snapshot_record_sha256.get(STATE_RECORD) == Some(&published.t_record_sha256)
     );
-    let (_, request) = one_commit(winner, &race.target, RetainedMvCommit::Publication)?;
+    let (_, request) = one_commit(winner, &race.storage, RetainedMvCommit::Publication)?;
     assert_publication_request(&request, published)?;
     Ok(())
 }
@@ -1850,9 +1856,9 @@ fn assert_publication_request(
 
 fn require_no_other_publication(race: &Race, original: &Trace) -> Result<()> {
     ensure!(
-        count_commits(original, &race.target, RetainedMvCommit::Publication) == 0
-            && count_commits(original, &race.target, RetainedMvCommit::PendingMarker) == 0
-            && count_commits(original, &race.target, RetainedMvCommit::Retirement) == 0,
+        count_commits(original, &race.storage, RetainedMvCommit::Publication) == 0
+            && count_commits(original, &race.storage, RetainedMvCommit::PendingMarker) == 0
+            && count_commits(original, &race.storage, RetainedMvCommit::Retirement) == 0,
         "the losing T request authorized an extra S, Pending or Invalid publication",
     );
     Ok(())

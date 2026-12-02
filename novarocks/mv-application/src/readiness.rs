@@ -145,6 +145,9 @@ impl From<MvDocumentError> for MvProjectionError {
         use novarocks_spi::connector::{ConnectorErrorKind as K, KeyedDocumentReadError};
         let message = error.to_string();
         match error {
+            MvDocumentError::NotMaterializedView => {
+                Self::new(MvProjectionErrorKind::Unsupported, message)
+            }
             MvDocumentError::KeyedStorage(legacy @ KeyedDocumentReadError::LegacyFormat { .. }) => {
                 Self::new(MvProjectionErrorKind::Unsupported, message)
                     .with_original_failure(SharedFailureCause::new(legacy))
@@ -975,6 +978,32 @@ impl MvKeyedReadinessExecution {
             },
         ))
     }
+    /// Remove the Accelerator row for the storage of a confirmed public DROP.
+    pub async fn retire_public_storage_projection(
+        &self,
+        operation: Uuid,
+        target: &MvTarget,
+        object: &novarocks_spi::connector::ConnectorTableObjectId,
+    ) -> Result<(), MvProjectionError> {
+        let order = self.runtime.projection_order(target.clone());
+        let mut cell = order.lock().await;
+        let current = self.repository.find_keyed_by_target(target).await?;
+        let Some(current) = current
+            .filter(|row| &row.projection.facts.source_revision().target_object_id == object)
+        else {
+            return Ok(());
+        };
+        cell.advance()?;
+        cell.supersede();
+        cell.installed = None;
+        self.runtime
+            .set_unavailable(target.clone(), "MV target was removed".into());
+        self.repository
+            .delete_keyed_projection(operation, current)
+            .await?;
+        Ok(())
+    }
+
     pub async fn delete_after_provider_drop(
         &self,
         operation: Uuid,

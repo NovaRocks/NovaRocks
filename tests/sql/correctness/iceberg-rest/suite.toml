@@ -18,7 +18,7 @@
 explicit_only = false
 fixture_catalogs = ["ice_rest"]
 
-fixture_case_catalogs = { iceberg_rest_view_materialized_view_guard = ["ice_rest_mv"] }
+fixture_case_catalogs = { iceberg_rest_view_materialized_view_guard = ["ice_rest_mv"], iceberg_rest_mv_target_catalog = ["ice_rest_mv"], iceberg_rest_mv_storage_capability_required = ["ice_rest_stock"], iceberg_rest_mv_ddl_errors = ["ice_rest_mv", "ice_rest_stock"] }
 
 [fixture_case_local_views]
 iceberg_rest_mv_target_catalog = [

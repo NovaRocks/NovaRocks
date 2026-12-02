@@ -138,7 +138,7 @@ impl ControlSource {
                     body.drop_readiness = Some(MvKeyedDropReadiness::AlreadyAbsent);
                     return Ok(());
                 }
-                return Err(connector(error));
+                return Err(super::public_drop::drop_mv_not_found(&self.target, None));
             }
             Err(error) => {
                 return Err({
@@ -175,10 +175,19 @@ impl ControlSource {
                 entrance
                     .check_name_isolation(&table)
                     .map_err(management_failure)?;
-                let first = entrance
+                let first = match entrance
                     .observe_named_drop(&documents, request.clone(), true)
                     .await
-                    .map_err(document)?;
+                {
+                    Ok(first) => first,
+                    Err(MvDocumentError::NotMaterializedView) => {
+                        return Err(super::public_drop::drop_mv_not_found(
+                            &self.target,
+                            Some(novarocks_spi::connector::ConnectorObjectKind::Table),
+                        ));
+                    }
+                    Err(error) => return Err(document(error)),
+                };
                 let cancellation = body.cancel.clone();
                 let mut waiting = Box::pin(
                     entrance

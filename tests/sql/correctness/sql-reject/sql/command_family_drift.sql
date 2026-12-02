@@ -19,7 +19,8 @@
 
 -- query 1
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE OR REPLACE MATERIALIZED VIEW reject_mv AS SELECT 1 AS id;
+-- @expect_error='CREATE OR REPLACE' and 'IF NOT EXISTS' clauses can not be used together
+CREATE OR REPLACE MATERIALIZED VIEW IF NOT EXISTS reject_mv AS SELECT 1 AS id;
 
 -- query 2
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
@@ -107,12 +108,12 @@ COMMENT ON TABLE reject_ice.reject_ns.t IS NULL;
 COMMENT ON VIEW reject_ice.reject_ns.v IS 'note';
 
 -- query 22
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-COMMENT ON MATERIALIZED VIEW reject_ice.reject_ns.mv IS 'note';
+-- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
+COMMENT ON MATERIALIZED VIEW reject_ice.reject_ns.mv 'note';
 
 -- query 23
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-COMMENT ON COLUMN reject_ice.reject_ns.t.id IS NULL;
+-- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
+COMMENT ON COLUMN reject_ice.reject_ns.t.id IS 42;
 
 -- query 24
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
@@ -163,8 +164,8 @@ CREATE MATERIALIZED VIEW reject_mv GRACE PERIOD INTERVAL '1' DAY AS SELECT 1 AS 
 CREATE MATERIALIZED VIEW reject_mv WHEN STALE FAIL AS SELECT 1 AS x;
 
 -- query 36
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE MATERIALIZED VIEW reject_mv COMMENT 'note' AS SELECT 1 AS x;
+-- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
+CREATE MATERIALIZED VIEW reject_mv COMMENT 42 AS SELECT 1 AS x;
 
 -- query 37
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR

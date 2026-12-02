@@ -1,0 +1,19 @@
+-- query 5
+-- types	bigint	bigint
+id	value
+1	10
+
+-- query 8
+-- types	bigint
+entries
+2
+
+-- query 11
+-- types	bigint
+entries
+2
+
+-- query 16
+-- types	bigint	bigint
+id	value
+2	20

@@ -907,6 +907,17 @@ fn connector(error: ConnectorError) -> MvProviderFailure {
     MvProviderFailure::new(MvProviderFailureKind::Unavailable, original.to_string())
         .with_original_failure(original.original_failure().unwrap().clone())
 }
+fn ddl_failure(
+    failure: novarocks_failure_contract::connector_reason::CatalogDdlFailure,
+) -> MvProviderFailure {
+    connector(
+        ConnectorError::from_domain(
+            novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+            failure,
+        )
+        .with_public_failure_detail(),
+    )
+}
 fn mutation(error: ConnectorMutationFailure) -> MvProviderFailure {
     match error.connector_source() {
         Some(source) => connector(source.clone()),

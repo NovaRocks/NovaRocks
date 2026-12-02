@@ -6,7 +6,16 @@ explicit_only = true
 heavy = { reason = "fixture", detail = "Requires private REST Catalog and MinIO, native 1FE+3BE and serial execution; covers MV document/storage recovery and operator continuation." }
 
 [impact]
-paths = ["novarocks/mv-application/**", "novarocks/frontend-application/src/mv/**", "docker/iceberg-rest/spark-sql.sh", "docker/iceberg-rest/spark-shell.sh"]
+paths = [
+    "novarocks/mv-application/**",
+    "novarocks/frontend-application/src/mv/**",
+    "docker/iceberg-rest/spark-sql.sh",
+    "docker/iceberg-rest/spark-shell.sh",
+    "tests/sql/fixtures/iceberg-delete-applicability/generate.scala",
+    "tests/sql/fixtures/mv-visible-content-encodings/name-mapping.scala",
+    "tests/sql/fixtures/mv-visible-content-encodings/run-name-mapping.sh",
+    "tests/sql/fixtures/mv_view_storage.py",
+]
 
 [reuse]
 scope = "suite"
@@ -16,6 +25,7 @@ scope = "suite"
 [fixture_case_catalogs]
 mv_actual_storage_mapping = ["ice_rest"]
 mv_definition_recovery = ["ice_rest"]
+mv_hidden_equality_key_visibility = ["ice_rest"]
 mv_storage_contract_configuration_only = ["ice_rest"]
 mv_storage_contract_create_location = ["ice_rest"]
 mv_storage_contract_empty_and_avg = ["ice_rest"]

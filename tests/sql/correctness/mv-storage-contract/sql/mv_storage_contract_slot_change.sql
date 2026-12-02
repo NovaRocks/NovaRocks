@@ -35,7 +35,7 @@ ALTER MATERIALIZED VIEW first_storage_mv SET PROPERTIES gc_enabled = false;
 -- query 7
 -- @result_contains=STORAGE_CONFIGURATION_BASELINE
 shell: set -eu
-curl --silent --show-error --fail '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/first_storage_mv' | python3 -c 'import json,sys; m=json.load(sys.stdin)["metadata"]; p=m["properties"]; assert p["gc.enabled"]=="false"; assert m.get("current-snapshot-id") in (None,-1); json.dump(p["novarocks.doc.v2.slot.novarocks.mv~configuration"],open(sys.argv[1],"w")); print("STORAGE_CONFIGURATION_BASELINE")' "${TMPDIR:-/tmp}/novarocks-slot-same-${uuid0}.json"
+curl --silent --show-error --fail "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'first_storage_mv')" | python3 -c 'import json,sys; m=json.load(sys.stdin)["metadata"]; p=m["properties"]; assert p["gc.enabled"]=="false"; assert m.get("current-snapshot-id") in (None,-1); json.dump(p["novarocks.doc.v2.slot.novarocks.mv~configuration"],open(sys.argv[1],"w")); print("STORAGE_CONFIGURATION_BASELINE")' "${TMPDIR:-/tmp}/novarocks-slot-same-${uuid0}.json"
 
 -- query 8
 -- @skip_result_check=true
@@ -44,7 +44,7 @@ ALTER MATERIALIZED VIEW first_storage_mv SET PROPERTIES gc_enabled = false;
 -- query 9
 -- @result_contains=STORAGE_CONFIGURATION_UNCHANGED
 shell: set -eu
-curl --silent --show-error --fail '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/first_storage_mv' | python3 -c 'import json,sys; m=json.load(sys.stdin)["metadata"]; p=m["properties"]; assert p["gc.enabled"]=="false"; assert m.get("current-snapshot-id") in (None,-1); assert p["novarocks.doc.v2.slot.novarocks.mv~configuration"]==json.load(open(sys.argv[1])); print("STORAGE_CONFIGURATION_UNCHANGED")' "${TMPDIR:-/tmp}/novarocks-slot-same-${uuid0}.json"
+curl --silent --show-error --fail "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'first_storage_mv')" | python3 -c 'import json,sys; m=json.load(sys.stdin)["metadata"]; p=m["properties"]; assert p["gc.enabled"]=="false"; assert m.get("current-snapshot-id") in (None,-1); assert p["novarocks.doc.v2.slot.novarocks.mv~configuration"]==json.load(open(sys.argv[1])); print("STORAGE_CONFIGURATION_UNCHANGED")' "${TMPDIR:-/tmp}/novarocks-slot-same-${uuid0}.json"
 rm -f "${TMPDIR:-/tmp}/novarocks-slot-same-${uuid0}.json"
 
 -- query 10
@@ -67,7 +67,7 @@ REFRESH MATERIALIZED VIEW racing_storage_mv;
 shell: set -eu
 rest="${NOVAROCKS_ICEBERG_REST_URI:?missing direct fixture endpoint}"
 base="${TMPDIR:-/tmp}/novarocks-slot-before-${uuid0}.json"
-curl --silent --show-error --fail "$rest/v1/namespaces/ns_${uuid0}/tables/racing_storage_mv" \
+curl --silent --show-error --fail "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "$rest" 'ns_${uuid0}' 'racing_storage_mv')" \
   | python3 -c '
 import json
 import sys
@@ -108,7 +108,7 @@ print("SLOT_BEFORE_SAVED")
 -- Pause the metadata-only SET after preparation while the external main advances.
 -- @skip_result_check=true
 -- @publication_catalog_fault=table-commit,before-requirement-check-hold-for-concurrent-shell
--- @publication_catalog_concurrent_shell=base="${TMPDIR:-/tmp}/novarocks-slot-before-${uuid0}.json"; curl --silent --show-error --fail --request POST --header 'Content-Type: application/json' --data-binary "@$base.request" "${NOVAROCKS_ICEBERG_REST_URI:?missing direct fixture endpoint}/v1/namespaces/ns_${uuid0}/tables/racing_storage_mv" > /dev/null
+-- @publication_catalog_concurrent_shell=base="${TMPDIR:-/tmp}/novarocks-slot-before-${uuid0}.json"; curl --silent --show-error --fail --request POST --header 'Content-Type: application/json' --data-binary "@$base.request" "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${NOVAROCKS_ICEBERG_REST_URI:?missing direct fixture endpoint}" 'ns_${uuid0}' 'racing_storage_mv')" > /dev/null
 USE ice_rest.ns_${uuid0};
 ALTER MATERIALIZED VIEW racing_storage_mv SET PROPERTIES gc_enabled = false;
 
@@ -118,7 +118,7 @@ shell: set -eu
 rest="${NOVAROCKS_ICEBERG_REST_URI:?missing direct fixture endpoint}"
 base="${TMPDIR:-/tmp}/novarocks-slot-before-${uuid0}.json"
 trap 'rm -f "$base" "$base.request"' EXIT
-curl --silent --show-error --fail "$rest/v1/namespaces/ns_${uuid0}/tables/racing_storage_mv" \
+curl --silent --show-error --fail "$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "$rest" 'ns_${uuid0}' 'racing_storage_mv')" \
   | python3 -c '
 import json
 import sys

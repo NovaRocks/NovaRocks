@@ -28,6 +28,7 @@ const PARTITION_COST: &str = "Aggregate partition replacement scan bytes:";
 struct PhysicalScope {
     state: String,
     state_uuid: String,
+    storage: String,
     result_uuid: String,
     original_state: i64,
     leading_state: i64,
@@ -77,7 +78,9 @@ pub(super) fn verify(
         )?;
     }
     peer.execute("SET SESSION enable_materialized_view_rewrite = false")?;
-    let s8 = load_metadata(context, rest, "ns", ISOLATED)?;
+    let storage = current_mv_storage_name(context, rest, "ns", ISOLATED)?;
+    let crossing_storage = current_mv_storage_name(context, rest, "ns", CROSSING)?;
+    let s8 = load_metadata(context, rest, "ns", &storage)?;
     let s8_id = window_snapshot(&s8)?;
     let original_source = load_metadata(context, rest, "ns", SOURCE)?;
     let source_uuid = original_source["table-uuid"]
@@ -88,7 +91,7 @@ pub(super) fn verify(
     let baseline_state = load_metadata(context, rest, "ns", &state)?;
     let t5 = window_snapshot(&baseline_state)?;
     ensure!(publication_points(summary(&s8, s8_id)?)? == (t5, w8));
-    let crossing_before = load_metadata(context, rest, "ns", CROSSING)?;
+    let crossing_before = load_metadata(context, rest, "ns", &crossing_storage)?;
     let crossing_before_s = window_snapshot(&crossing_before)?;
     let (crossing_before_t, crossing_before_source) =
         publication_points(summary(&crossing_before, crossing_before_s)?)?;
@@ -116,7 +119,7 @@ pub(super) fn verify(
     let a_offset = a.offset()?;
     let held = a
         .proxy
-        .retain_mv_commit("ns", ISOLATED, RetainedMvCommit::Publication)?;
+        .retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?;
     let original = a.start(ISOLATED, context);
     wait_for_retained_mv_commit(
         context,
@@ -130,14 +133,14 @@ pub(super) fn verify(
     ensure!(state_window(&leading_state, t6, source_uuid)? == (Some(w8), w9));
     let original_a = a.trace(a_offset)?;
     require_state_commit(&original_a, &state, &state_uuid, t5, t6)?;
-    let (_, a_publication) = one_commit(&original_a, ISOLATED, RetainedMvCommit::Publication)?;
+    let (_, a_publication) = one_commit(&original_a, &storage, RetainedMvCommit::Publication)?;
     ensure!(
         a_publication.expected_main_snapshot == Some(s8_id)
             && a_publication
                 .aggregate_publication
                 .is_some_and(|p| p.state_snapshot == t6)
     );
-    ensure!(load_metadata(context, rest, "ns", ISOLATED)? == s8);
+    ensure!(load_metadata(context, rest, "ns", &storage)? == s8);
     context.handle().kill_fe()?;
     expect_refresh_failure_after_fe_exit(context, original, "reap A after its east-only T update")?;
 
@@ -151,7 +154,7 @@ pub(super) fn verify(
     let w10 = window_snapshot(&source_after)?;
     ensure!(
         snapshot_parent(&source_after, w10)? == w9
-            && load_metadata(context, rest, "ns", ISOLATED)? == s8
+            && load_metadata(context, rest, "ns", &storage)? == s8
     );
     let b_plan = explain(peer, &isolated)?;
     ensure!(
@@ -189,7 +192,7 @@ pub(super) fn verify(
     let b_trace = b.trace(b_offset)?;
     let applied_state = load_metadata(context, rest, "ns", &state)?;
     let t7 = window_snapshot(&applied_state)?;
-    let applied_result = load_metadata(context, rest, "ns", ISOLATED)?;
+    let applied_result = load_metadata(context, rest, "ns", &storage)?;
     let s9 = window_snapshot(&applied_result)?;
     ensure!(
         applied_state["table-uuid"] == leading_state["table-uuid"]
@@ -202,7 +205,7 @@ pub(super) fn verify(
             && state_binding(&applied_result)? == (state.clone(), state_uuid.clone())
     );
     require_state_commit(&b_trace, &state, &state_uuid, t6, t7)?;
-    let (s_request, published) = one_commit(&b_trace, ISOLATED, RetainedMvCommit::Publication)?;
+    let (s_request, published) = one_commit(&b_trace, &storage, RetainedMvCommit::Publication)?;
     let request_publication = published
         .aggregate_publication
         .as_ref()
@@ -222,7 +225,7 @@ pub(super) fn verify(
     );
     let late = held.finish()?;
     ensure!(late.summary().contains("downstream-conflict"));
-    ensure!(load_metadata(context, rest, "ns", ISOLATED)? == applied_result);
+    ensure!(load_metadata(context, rest, "ns", &storage)? == applied_result);
     let final_visible = vec![result_row("east", COLD_ROWS + 1, cold_total + 7)];
     require_grouped_result(context, peer, w10, &final_visible)?;
 
@@ -242,7 +245,7 @@ pub(super) fn verify(
             && strict_replay_marker_field(&actual_crossing, "partition_bytes") == Some("None")
     );
     let crossing_trace = b.trace(crossing_offset)?;
-    let cross_after = load_metadata(context, rest, "ns", CROSSING)?;
+    let cross_after = load_metadata(context, rest, "ns", &crossing_storage)?;
     let cross_id = window_snapshot(&cross_after)?;
     ensure!(publication_points(summary(&cross_after, cross_id)?)?.1 == w10);
     let observed_crossing = query(
@@ -272,6 +275,7 @@ pub(super) fn verify(
     let proof = PhysicalScope {
         state,
         state_uuid,
+        storage,
         result_uuid: applied_result["table-uuid"]
             .as_str()
             .context("S has no UUID")?
@@ -452,6 +456,7 @@ fn verify_physical_scope(
     let source = include_str!("partition_isolation.scala")
         .replace("__STATE__", &point.state)
         .replace("__STATE_UUID__", &point.state_uuid)
+        .replace("__RESULT_NAME__", &point.storage)
         .replace("__RESULT_UUID__", &point.result_uuid)
         .replace("__T5__", &point.original_state.to_string())
         .replace("__T6__", &point.leading_state.to_string())

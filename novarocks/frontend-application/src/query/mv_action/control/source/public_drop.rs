@@ -38,6 +38,33 @@ pub(crate) struct PublicDropStorage {
     aggregate_state: Option<AggregateStateBinding>,
 }
 
+pub(super) fn drop_mv_not_found(
+    target: &MvTarget,
+    kind: Option<ConnectorObjectKind>,
+) -> MvProviderFailure {
+    use novarocks_failure_contract::connector_reason::CatalogDdlFailure;
+    let name = format!(
+        "{}.{}.{}",
+        target.catalog().expect("resolved DROP catalog"),
+        target.namespace(),
+        target.name()
+    );
+    let message = format!("Materialized view '{name}' does not exist");
+    let message = match kind {
+        Some(ConnectorObjectKind::Table) => {
+            format!("{message}, but a table with that name exists. Did you mean DROP TABLE {name}?")
+        }
+        Some(ConnectorObjectKind::View) => {
+            format!("{message}, but a view with that name exists. Did you mean DROP VIEW {name}?")
+        }
+        None => message,
+        Some(ConnectorObjectKind::MaterializedView { .. }) => {
+            unreachable!("the DROP target is a materialized view")
+        }
+    };
+    ddl_failure(CatalogDdlFailure::DropMaterializedViewNotFound(message))
+}
+
 impl ControlSource {
     pub(super) async fn prepare_public_drop(
         &self,
@@ -86,18 +113,7 @@ impl ControlSource {
             return Ok(false);
         };
         if !matches!(view.kind, ConnectorObjectKind::MaterializedView { .. }) {
-            let target = format!(
-                "{}.{}.{}",
-                identity.instance_id.as_str(),
-                identity.namespace,
-                identity.view
-            );
-            return Err(connector(ConnectorError::new(
-                ConnectorErrorKind::NotFound,
-                format!(
-                    "Materialized View '{target}' does not exist, but a view with that name exists. Did you mean DROP VIEW {target}?"
-                ),
-            )));
+            return Err(drop_mv_not_found(&self.target, Some(view.kind)));
         }
         let catalog = planning
             .binding()
@@ -173,6 +189,19 @@ impl ControlSource {
             Err(error) => {
                 tracing::warn!(view = ?drop.view.identity, detail = %error.message(), "MV DROP could not verify the public name before private cleanup");
                 return;
+            }
+        }
+        if self.requests.selected() {
+            let readiness = body
+                .input
+                .ports
+                .readiness()
+                .in_requests(self.requests.clone());
+            if let Err(error) = readiness
+                .retire_public_storage_projection(self.operation, &storage.result, &storage.object)
+                .await
+            {
+                tracing::warn!(table = ?storage.result, %error, "MV DROP could not retire its storage projection");
             }
         }
         let documents = match planning.derive_document_storage_lease() {

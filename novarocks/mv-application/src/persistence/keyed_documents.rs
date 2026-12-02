@@ -1020,12 +1020,10 @@ pub(crate) fn named_drop_identity(
     {
         return contract("MV DROP keyed catalog or current metadata scope mismatch");
     }
-    let root = view.roots.get(MV_DOCUMENT_OWNER).ok_or_else(|| {
-        ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
-            "The named table is not an identified materialized view",
-        )
-    })?;
+    let root = view
+        .roots
+        .get(MV_DOCUMENT_OWNER)
+        .ok_or(MvDocumentError::NotMaterializedView)?;
     if root.dangling {
         return contract("MV binding root is dangling");
     }
@@ -2514,7 +2512,7 @@ pub(crate) mod tests {
         view.roots.clear();
         assert!(matches!(
             named_drop_identity(&view, catalog),
-            Err(MvDocumentError::Connector(error)) if error.kind() == ConnectorErrorKind::Unsupported
+            Err(MvDocumentError::NotMaterializedView)
         ));
     }
 

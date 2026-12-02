@@ -21,10 +21,10 @@ try {
   import org.apache.spark.sql.functions.{col, countDistinct}
   import scala.collection.JavaConverters._
 
-  val leftName = "ice_rest.ns.aggregate_empty_join_left"
-  val rightName = "ice_rest.ns.aggregate_empty_join_right"
-  val stateName = "ice_rest.ns.__STATE__"
-  val resultName = "ice_rest.ns.aggregate_empty_join_mv"
+  val leftName = "ice_rest_mv.ns.aggregate_empty_join_left"
+  val rightName = "ice_rest_mv.ns.aggregate_empty_join_right"
+  val stateName = "ice_rest_mv.ns.__STATE__"
+  val resultName = "ice_rest_mv.ns.__RESULT_NAME__"
   val left = Spark3Util.loadIcebergTable(spark, leftName)
   val right = Spark3Util.loadIcebergTable(spark, rightName)
   val state = Spark3Util.loadIcebergTable(spark, stateName)

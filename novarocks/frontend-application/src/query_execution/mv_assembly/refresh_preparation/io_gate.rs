@@ -52,7 +52,6 @@ use novarocks_mv_application::management::{
 use novarocks_mv_application::persistence::keyed_documents::{
     MvKeyedDocumentProjection, MvKeyedObservedCurrentDocuments, StoredKeyedMvProjection,
 };
-use novarocks_mv_application::state_store_repository::keyed::LoadedKeyedMvProjection;
 use novarocks_spi::connector::document_storage::{
     ConnectorDocumentStorage, KeyedDocumentObservationRequest,
 };
@@ -74,10 +73,6 @@ enum Request {
         observed: Box<crate::mv::domain::lake_rebuild::NamedCurrent>,
         mutation_planning: Option<ConnectorControlPlanningPin>,
         context: ConnectorRequestContext,
-    },
-    LoadReady {
-        source: IcebergMvCorePorts,
-        target: novarocks_sql::planning::mv::SqlMvTarget,
     },
     ObserveCurrent {
         documents: ConnectorDocumentStorage,
@@ -176,7 +171,6 @@ enum Request {
 enum Response {
     AcquirePublicMvMutation(Result<PublicMvMutationObligation, MvApplicationError>),
     InstallNamedCurrent(Box<Result<StoredKeyedMvProjection, MvApplicationError>>),
-    LoadReady(Box<Result<Option<LoadedKeyedMvProjection>, MvApplicationError>>),
     ObserveCurrent(Box<Result<MvKeyedObservedCurrentDocuments, MvApplicationError>>),
     ObserveFull(
         Box<
@@ -728,14 +722,6 @@ impl MvRefreshPreparationIo {
                         .await;
                         Response::InstallNamedCurrent(Box::new(result))
                     }
-                    Request::LoadReady { source, target } => {
-                        let view = source
-                            .readiness()
-                            .in_requests(Arc::clone(&services.requests));
-                        Response::LoadReady(Box::new(
-                            view.load_ready(&target).await.map_err(repository_error),
-                        ))
-                    }
                     Request::ObserveCurrent {
                         documents,
                         request,
@@ -1279,46 +1265,6 @@ impl MvRefreshPreparationIo {
         }
     }
 
-    pub(crate) async fn load_ready(
-        &self,
-        source: &IcebergMvCorePorts,
-        target: novarocks_sql::planning::mv::SqlMvTarget,
-    ) -> Result<Option<LoadedKeyedMvProjection>, MvApplicationError> {
-        let Response::LoadReady(result) = self
-            .exchange(Request::LoadReady {
-                source: source.clone(),
-                target,
-            })
-            .await
-        else {
-            panic!("MV readiness response changed kind")
-        };
-        *result
-    }
-    pub(crate) async fn definition(
-        &self,
-        source: &IcebergMvCorePorts,
-        target: &crate::mv::domain::refresh::target::IcebergMvTarget,
-    ) -> Result<StoredKeyedMvProjection, MvApplicationError> {
-        let resolved = novarocks_sql::planning::mv::SqlMvTarget {
-            catalog: Some(target.catalog.clone()),
-            database: target.namespace.clone(),
-            name: target.table.clone(),
-        };
-        if source.readiness().is_retired_mv(&resolved) {
-            return Err(provider_error(ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
-                "Retired MV persistence format supports DROP only",
-            )));
-        }
-        let ready = self.load_ready(source, resolved).await?;
-        ready.map(|v| v.projection).ok_or_else(|| {
-            contract_error(format!(
-                "iceberg materialized view {}.{}.{} has no MV definition",
-                target.catalog, target.namespace, target.table
-            ))
-        })
-    }
     pub(crate) async fn observe_current(
         &self,
         documents: &ConnectorDocumentStorage,
@@ -1767,6 +1713,7 @@ fn work_error_kind(
     }
 }
 
+#[cfg(test)]
 fn repository_error(
     error: novarocks_mv_application::repository::MvRepositoryError,
 ) -> MvApplicationError {

@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use novarocks_failure_contract::connector_reason::CatalogDdlFailure;
 
 impl ControlSource {
     pub(super) async fn prepare_public_view_ddl(
@@ -93,6 +94,39 @@ impl ControlSource {
                 let PublicMvDdl::CommentColumn { column, value } = action else {
                     unreachable!();
                 };
+                let qualified = format!(
+                    "{}.{}.{}",
+                    view.instance_id.as_str(),
+                    view.namespace,
+                    view.view
+                );
+                let table = crate::connector::schema_creation::load_frontend_table_async(
+                    planning.binding().metadata().as_ref(),
+                    ConnectorTableRequest {
+                        table: ConnectorTableIdentity {
+                            instance_id: view.instance_id.clone(),
+                            namespace: view.namespace.clone(),
+                            table: view.view.clone(),
+                        },
+                        context: context.clone(),
+                        resolution: ConnectorTableResolution::StrictBaseTable,
+                    },
+                )
+                .await
+                .map_err(|error| {
+                    if error.kind() == ConnectorErrorKind::NotFound {
+                        ddl_failure(CatalogDdlFailure::RelationNotFound(format!(
+                            "Table does not exist: {qualified}"
+                        )))
+                    } else {
+                        connector(error)
+                    }
+                })?;
+                if table.schema().field_with_name(column).is_err() {
+                    return Err(ddl_failure(CatalogDdlFailure::ColumnNotFound(format!(
+                        "Column does not exist: {column}"
+                    ))));
+                }
                 let value = value.as_ref().ok_or_else(|| {
                     connector(ConnectorError::new(
                         ConnectorErrorKind::Unsupported,
@@ -191,10 +225,9 @@ impl ControlSource {
                     };
                     format!(", but a {object} with that name exists. Did you mean {hint}?")
                 });
-                return Err(connector(ConnectorError::new(
-                    ConnectorErrorKind::NotFound,
-                    format!("{kind} '{qualified}' does not exist{suggestion}"),
-                )));
+                return Err(ddl_failure(CatalogDdlFailure::RelationNotFound(format!(
+                    "{kind} '{qualified}' does not exist{suggestion}"
+                ))));
             }
         };
         let catalog = planning
@@ -219,17 +252,99 @@ impl ControlSource {
         let operation = match action {
             PublicMvDdl::Rename { .. } => {
                 let target = destination.expect("qualified MV rename destination");
-                if target.instance_id != view.instance_id {
-                    return Err(connector(ConnectorError::new(
-                        ConnectorErrorKind::Unsupported,
-                        "Materialized View rename across catalogs is not supported",
+                let target_pin = if target.instance_id == view.instance_id {
+                    planning.clone()
+                } else {
+                    novarocks_spi::connector::ConnectorControlResolver::acquire_current(
+                        body.input.ports.connector_control(),
+                        &target.instance_id,
+                    )
+                    .map_err(|error| {
+                        if error.kind() == ConnectorErrorKind::NotFound {
+                            ddl_failure(CatalogDdlFailure::CatalogNotFound(format!(
+                                "Target catalog '{}' not found",
+                                target.instance_id.as_str()
+                            )))
+                        } else {
+                            connector(error)
+                        }
+                    })?
+                };
+                let target_context = crate::connector::context_for_planning_pin_typed(
+                    &target_pin,
+                    body.context.clone(),
+                )
+                .map_err(connector)?;
+                let existing_view = match target_pin.binding().view_metadata() {
+                    Some(capability) => capability
+                        .current_view(ConnectorViewRequest {
+                            view: target.clone(),
+                            context: target_context.clone(),
+                        })
+                        .await
+                        .map_err(connector)?,
+                    None => None,
+                };
+                let qualified = format!(
+                    "{}.{}.{}",
+                    target.instance_id.as_str(),
+                    target.namespace,
+                    target.view
+                );
+                if let Some(existing) = existing_view {
+                    let detail = match existing.kind {
+                        ConnectorObjectKind::MaterializedView { .. } => {
+                            format!("Target materialized view '{qualified}' already exists")
+                        }
+                        _ => format!(
+                            "Target materialized view '{qualified}' does not exist, but a view with that name exists."
+                        ),
+                    };
+                    return Err(ddl_failure(CatalogDdlFailure::RelationAlreadyExists(
+                        detail,
                     )));
                 }
+                match crate::connector::schema_creation::load_frontend_table_async(
+                    target_pin.binding().metadata().as_ref(),
+                    ConnectorTableRequest {
+                        table: ConnectorTableIdentity {
+                            instance_id: target.instance_id.clone(),
+                            namespace: target.namespace.clone(),
+                            table: target.view.clone(),
+                        },
+                        context: target_context,
+                        resolution: ConnectorTableResolution::StrictBaseTable,
+                    },
+                )
+                .await
+                {
+                    Ok(_) => {
+                        return Err(ddl_failure(CatalogDdlFailure::RelationAlreadyExists(
+                            format!(
+                                "Target materialized view '{qualified}' does not exist, but a table with that name exists."
+                            ),
+                        )));
+                    }
+                    Err(error) if error.kind() == ConnectorErrorKind::NotFound => {}
+                    Err(error) => return Err(connector(error)),
+                }
+                if target.instance_id != view.instance_id {
+                    return Err(connector(
+                        ConnectorError::new(
+                            ConnectorErrorKind::Unsupported,
+                            "Materialized View rename across catalogs is not supported",
+                        )
+                        .with_public_failure_detail(),
+                    ));
+                }
                 if target.namespace != view.namespace {
-                    return Err(connector(ConnectorError::new(
-                        ConnectorErrorKind::Unsupported,
-                        "Cross-schema materialized view renames are not supported",
-                    )));
+                    return Err(connector(
+                        ConnectorError::new(
+                            ConnectorErrorKind::Unsupported,
+                            "Cross-schema materialized view renames are not supported",
+                        )
+                        .with_public_failure_detail(),
+                    ));
                 }
                 ConnectorMaterializedViewMutation::Rename {
                     view,

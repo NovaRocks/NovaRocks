@@ -23,17 +23,17 @@ try {
   val targets = Seq(
     __STATE_TARGETS__
   )
-  require(Spark3Util.loadIcebergTable(spark, "ice_rest.ns.hash_source").uuid().toString == "__INPUT_UUID__",
+  require(Spark3Util.loadIcebergTable(spark, "ice_rest_mv.ns.hash_source").uuid().toString == "__INPUT_UUID__",
     "the independent reader opened a different source object")
   val source = spark.read.format("iceberg").option("snapshot-id", "__INPUT_SNAPSHOT__")
-    .load("ice_rest.ns.hash_source").select("k", "d").collect()
+    .load("ice_rest_mv.ns.hash_source").select("k", "d").collect()
   def bits(value: Double): Long = java.lang.Double.doubleToRawLongBits(value)
   val zerosFor21 = source.filter(row => !row.isNullAt(0) && row.getLong(0) == 21L && row.getDouble(1) == 0.0)
     .map(row => bits(row.getDouble(1))).toSet
   require(source.length == 7 && zerosFor21 == Set(0L, Long.MinValue) &&
     source.count(row => !row.isNullAt(1) && java.lang.Double.isNaN(row.getDouble(1))) == 2,
     "the pinned source did not contain the intended signed-zero and NaN values")
-  require(Spark3Util.loadIcebergTable(spark, "ice_rest.ns.hash_empty_source").currentSnapshot() == null,
+  require(Spark3Util.loadIcebergTable(spark, "ice_rest_mv.ns.hash_empty_source").currentSnapshot() == null,
     "the global group must come from a never-published input")
 
   // Frozen independently from the V1 definition. The external reader uses the
@@ -53,7 +53,7 @@ try {
     "global" -> Map("()" -> (0L, "cbf29ce484222325"))
   )
   val verified = targets.map { target =>
-    val qualified = s"ice_rest.ns.${target.table}"
+    val qualified = s"ice_rest_mv.ns.${target.table}"
     val table = Spark3Util.loadIcebergTable(spark, qualified)
     require(table.uuid().toString == target.uuid && table.currentSnapshot().snapshotId() == target.snapshot,
       s"the independent reader opened a different physical T for $target")

@@ -24,6 +24,7 @@ pub(super) struct Publication<'a> {
     pub(super) source_uuid: &'a str,
     pub(super) state: &'a str,
     pub(super) state_uuid: &'a str,
+    pub(super) storage: &'a str,
     pub(super) result_uuid: &'a str,
     pub(super) source_from: i64,
     pub(super) source_to: i64,
@@ -45,6 +46,7 @@ impl Publication<'_> {
             .replace("__SOURCE_UUID__", self.source_uuid)
             .replace("__STATE__", self.state)
             .replace("__STATE_UUID__", self.state_uuid)
+            .replace("__RESULT_NAME__", self.storage)
             .replace("__RESULT_UUID__", self.result_uuid)
             .replace("__SOURCE_FROM__", &self.source_from.to_string())
             .replace("__SOURCE_TO__", &self.source_to.to_string())

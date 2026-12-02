@@ -886,6 +886,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         can_incrementally_refresh: write == AggregateStateWrite::Incremental,
         replay: None,
         original_current: input.observed_current,
+        nonaggregate_definition: None,
         rebuild: None,
         aggregate_state: Some(PlannedPrivateAggregateRefresh {
             result: input.mv_definition,

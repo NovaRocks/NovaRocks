@@ -34,10 +34,28 @@ SELECT p, count(*) AS n, sum(id) AS id_sum FROM rwm13_mv_${uuid0}
 GROUP BY p ORDER BY p;
 
 -- query 3
-SELECT count(*) AS data_files FROM "rwm13_mv_${uuid0}$files" WHERE content = 0;
+-- @result_contains=AFFINITY_DATA_FILE_COUNT_OK
+shell: set -eu
+target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' '${case_db}' 'rwm13_mv_${uuid0}')"
+curl --silent --show-error --fail "$target" | python3 -c '
+import json, sys
+m = json.load(sys.stdin)["metadata"]
+current = next(s for s in m["snapshots"] if s["snapshot-id"] == m["current-snapshot-id"])
+assert int(current["summary"]["total-data-files"]) == 3, current["summary"]
+print("AFFINITY_DATA_FILE_COUNT_OK")
+'
 
 -- query 4
-SELECT count(*) AS partitions FROM "rwm13_mv_${uuid0}$partitions";
+-- @result_contains=AFFINITY_PARTITION_COUNT_OK
+shell: set -eu
+target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' '${case_db}' 'rwm13_mv_${uuid0}')"
+curl --silent --show-error --fail "$target" | python3 -c '
+import json, sys
+m = json.load(sys.stdin)["metadata"]
+current = next(s for s in m["snapshots"] if s["snapshot-id"] == m["current-snapshot-id"])
+assert int(current["summary"]["changed-partition-count"]) == 3, current["summary"]
+print("AFFINITY_PARTITION_COUNT_OK")
+'
 
 -- query 5
 -- @cleanup=true

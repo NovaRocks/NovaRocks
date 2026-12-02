@@ -17,7 +17,7 @@
 
 //! Connector-owned stable reasons projected across the native boundary.
 
-use crate::{FailureReason, domain};
+use crate::{FailureClass, FailureFact, FailureProjection, FailureReason, domain};
 use std::num::NonZeroU16;
 
 /// Iceberg exhausted the configured number of concurrently open partition writers.
@@ -75,3 +75,56 @@ pub const ICEBERG_TABLE_ALREADY_EXISTS: FailureReason =
 /// A new Iceberg struct declaration contains duplicate sibling names.
 pub const ICEBERG_DUPLICATE_ROW_FIELD_NAME: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(63).unwrap());
+
+/// A governed catalog DDL command resolved its name to the wrong kind or no object.
+pub const DDL_RELATION_NOT_FOUND: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(64).unwrap());
+/// A target relation already occupies the name required by the DDL command.
+pub const DDL_RELATION_ALREADY_EXISTS: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(65).unwrap());
+/// The target catalog is absent.
+pub const DDL_CATALOG_NOT_FOUND: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(66).unwrap());
+/// The target relation has no column of the specified name.
+pub const DDL_COLUMN_NOT_FOUND: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(67).unwrap());
+/// The named relation does not resolve to a materialized view for DROP.
+pub const DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(68).unwrap());
+
+#[derive(Debug)]
+pub enum CatalogDdlFailure {
+    RelationNotFound(String),
+    RelationAlreadyExists(String),
+    CatalogNotFound(String),
+    ColumnNotFound(String),
+    DropMaterializedViewNotFound(String),
+}
+
+impl std::fmt::Display for CatalogDdlFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let detail = match self {
+            Self::RelationNotFound(detail)
+            | Self::RelationAlreadyExists(detail)
+            | Self::CatalogNotFound(detail)
+            | Self::ColumnNotFound(detail)
+            | Self::DropMaterializedViewNotFound(detail) => detail,
+        };
+        formatter.write_str(detail)
+    }
+}
+
+impl std::error::Error for CatalogDdlFailure {}
+
+impl FailureProjection for CatalogDdlFailure {
+    fn failure_fact(&self) -> FailureFact {
+        let reason = match self {
+            Self::RelationNotFound(_) => DDL_RELATION_NOT_FOUND,
+            Self::RelationAlreadyExists(_) => DDL_RELATION_ALREADY_EXISTS,
+            Self::CatalogNotFound(_) => DDL_CATALOG_NOT_FOUND,
+            Self::ColumnNotFound(_) => DDL_COLUMN_NOT_FOUND,
+            Self::DropMaterializedViewNotFound(_) => DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND,
+        };
+        FailureFact::new(FailureClass::Data, reason)
+    }
+}

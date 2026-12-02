@@ -158,6 +158,7 @@ fn calibrate(
             .all(|path| positive_reads.contains(path.as_str()))
     );
     let (state, _) = create_result(context, conn, rest)?;
+    let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
     execute(
         context,
         conn,
@@ -186,7 +187,7 @@ fn calibrate(
         "calibration did not qualify the ordinary aggregate incremental strategy: {explain:?}"
     );
     let start = objects.events().len();
-    let s_count = proxy.mutation_counts("ns", RESULT);
+    let s_count = proxy.mutation_counts("ns", &storage);
     let t_count = proxy.mutation_counts("ns", &state);
     let result = query(
         context,
@@ -204,7 +205,7 @@ fn calibrate(
     let current_t = load_metadata(context, rest, "ns", &state)?;
     ensure!(state_update(&current_t, window_snapshot(&current_t)?)? == [1]);
     require_content_commit_count(t_count, proxy.mutation_counts("ns", &state), 1)?;
-    require_content_commit_count(s_count, proxy.mutation_counts("ns", RESULT), 1)?;
+    require_content_commit_count(s_count, proxy.mutation_counts("ns", &storage), 1)?;
     fs::write(
         context
             .scenario_root()
@@ -231,6 +232,7 @@ fn verify_cold_store(
     let (source_storage, historical_files) =
         seed_source(context, &mut conn, rest, objects, "west")?;
     let (state, uuid) = create_result(context, &mut conn, rest)?;
+    let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
 
     for (phase, add) in [("first-full", false), ("incremental", true)] {
         let phase = &cold_token(phase, erase_store);
@@ -248,12 +250,12 @@ fn verify_cold_store(
             ensure!(!files.is_empty() && files.is_disjoint(&historical_files));
             selected_delta = Some(files);
         }
-        let before_s = load_metadata(context, rest, "ns", RESULT)?;
+        let before_s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
         let before_t = load_metadata(context, rest, "ns", &state)?;
         let source_table = load_metadata(context, rest, "ns", "aggregate_orders")?;
         let source = window_snapshot(&source_table)?;
         let before_original_objects = objects.events().len();
-        let s_before_original = proxy.mutation_counts("ns", RESULT);
+        let s_before_original = proxy.mutation_counts("ns", &storage);
         let (trigger, original) =
             hold_original_refresh(context, phase, "aggregate-state-committed")?;
         let ahead = load_metadata(context, rest, "ns", &state)?;
@@ -269,8 +271,8 @@ fn verify_cold_store(
             "the original refresh selected a different T strategy"
         );
         ensure!(
-            before_s == load_metadata(context, rest, "ns", RESULT)?
-                && s_before_original == proxy.mutation_counts("ns", RESULT)
+            before_s == load_mv_storage_metadata(context, rest, "ns", RESULT)?
+                && s_before_original == proxy.mutation_counts("ns", &storage)
         );
         drop(conn);
         context.handle().kill_fe()?;
@@ -312,7 +314,7 @@ fn verify_cold_store(
             erase_store,
             |context, peer, conn, proxy, successor_objects| {
                 let t_before = proxy.mutation_counts("ns", &state);
-                let s_before = proxy.mutation_counts("ns", RESULT);
+                let s_before = proxy.mutation_counts("ns", &storage);
                 let terminal = query(
                     context,
                     conn,
@@ -327,7 +329,7 @@ fn verify_cold_store(
                     !data_requests(&successor, &ahead, S3Operation::Get)?.is_empty(),
                     "continued result publication did not read the confirmed T snapshot"
                 );
-                let result = load_metadata(context, rest, "ns", RESULT)?;
+                let result = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
                 let s = window_snapshot(&result)?;
                 let publication = summary(&result, s)?;
                 ensure!(publication_points(publication)? == (t, source));
@@ -347,7 +349,7 @@ fn verify_cold_store(
                         "continuation must replace only the changed visible east row"
                     );
                 }
-                require_content_commit_count(s_before, proxy.mutation_counts("ns", RESULT), 1)?;
+                require_content_commit_count(s_before, proxy.mutation_counts("ns", &storage), 1)?;
                 ensure!(
                     ahead == load_metadata(context, rest, "ns", &state)?
                         && t_before == proxy.mutation_counts("ns", &state),
@@ -383,7 +385,7 @@ fn verify_cold_store(
                 ensure!(read.rows == expected && oracle.rows == expected);
                 let before = task_counts(peer)?;
                 let before_t_mutations = proxy.mutation_counts("ns", &state);
-                let before_s_mutations = proxy.mutation_counts("ns", RESULT);
+                let before_s_mutations = proxy.mutation_counts("ns", &storage);
                 let noop_object_offset = successor_objects.events().len();
                 let noop = require_no_change_refresh(context, conn, REFRESH)?;
                 let no_change_strategy = require_strategy(peer, "NoChange")?;
@@ -396,9 +398,9 @@ fn verify_cold_store(
                 ensure!(
                     before == after
                         && before_t_mutations == proxy.mutation_counts("ns", &state)
-                        && before_s_mutations == proxy.mutation_counts("ns", RESULT)
+                        && before_s_mutations == proxy.mutation_counts("ns", &storage)
                         && ahead == load_metadata(context, rest, "ns", &state)?
-                        && result == load_metadata(context, rest, "ns", RESULT)?
+                        && result == load_mv_storage_metadata(context, rest, "ns", RESULT)?
                 );
                 fs::write(
                     context
@@ -479,7 +481,7 @@ fn create_result(
         "create the public result and private state",
         "CREATE MATERIALIZED VIEW system_mv_external.ns.aggregate_orders_mv AS SELECT region, COUNT(*) AS orders, SUM(amount) AS total FROM system_mv_external.ns.aggregate_orders GROUP BY region",
     )?;
-    let created = load_metadata(context, rest, "ns", RESULT)?;
+    let created = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
     let (state, uuid) = state_binding(&created)?;
     let initial_state = load_metadata(context, rest, "ns", &state)?;
     ensure!(
@@ -499,6 +501,7 @@ fn drop_case(
     rest: &str,
     state: &str,
 ) -> Result<()> {
+    let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
     execute(
         context,
         conn,
@@ -511,7 +514,7 @@ fn drop_case(
         "drop the isolated source",
         "DROP TABLE system_mv_external.ns.aggregate_orders",
     )?;
-    for table in [RESULT, state, "aggregate_orders"] {
+    for table in [storage.as_str(), state, "aggregate_orders"] {
         let refusal = load_metadata(context, rest, "ns", table)
             .err()
             .with_context(|| format!("table {table} is still reachable after DROP"))?;
@@ -568,7 +571,8 @@ fn verify_maintenance(
         MaintenanceCase::RewriteExpireDropProof,
     ] {
         let (state, state_uuid) = publish_case(context, &mut conn, rest, original_objects)?;
-        let before_s = load_metadata(context, rest, "ns", RESULT)?;
+        let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
+        let before_s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
         let before_t = window_snapshot(&load_metadata(context, rest, "ns", &state)?)?;
         execute(
             context,
@@ -581,7 +585,7 @@ fn verify_maintenance(
         let (trigger, original) =
             hold_original_refresh(context, &token, "aggregate-state-committed")?;
         let ahead = load_metadata(context, rest, "ns", &state)?;
-        ensure!(before_s == load_metadata(context, rest, "ns", RESULT)?);
+        ensure!(before_s == load_mv_storage_metadata(context, rest, "ns", RESULT)?);
         drop(conn);
         context.handle().kill_fe()?;
         expect_refresh_failure_after_fe_exit(
@@ -598,7 +602,7 @@ fn verify_maintenance(
             erase_store,
             |context, peer, conn, proxy, objects| {
                 let t_writes = proxy.mutation_counts("ns", &state);
-                let s_writes = proxy.mutation_counts("ns", RESULT);
+                let s_writes = proxy.mutation_counts("ns", &storage);
                 let response = query(
                     context,
                     conn,
@@ -608,7 +612,7 @@ fn verify_maintenance(
                 let trace = objects.events();
                 let reads = data_requests(&trace, &source, S3Operation::Get)?;
                 let new_t = load_metadata(context, rest, "ns", &state)?;
-                let new_s = load_metadata(context, rest, "ns", RESULT)?;
+                let new_s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
                 let new_state_head = window_snapshot(&new_t)?;
                 let needs_source = maintenance.requires_source_rebuild();
                 let strategy = require_strategy(
@@ -630,7 +634,7 @@ fn verify_maintenance(
                     proxy.mutation_counts("ns", &state),
                     usize::from(needs_source),
                 )?;
-                require_content_commit_count(s_writes, proxy.mutation_counts("ns", RESULT), 1)?;
+                require_content_commit_count(s_writes, proxy.mutation_counts("ns", &storage), 1)?;
                 let source_head = window_snapshot(&source)?;
                 ensure!(
                     publication_points(summary(&new_s, window_snapshot(&new_s)?)?)?
@@ -701,8 +705,9 @@ fn verify_pre_state_and_confirmed_result(
     ] {
         let committed = token == "after-result";
         let (state, _) = publish_case(context, &mut conn, rest, objects)?;
+        let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
         let state = state.as_str();
-        let before_s = load_metadata(context, rest, "ns", RESULT)?;
+        let before_s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
         let before_t = load_metadata(context, rest, "ns", state)?;
         let seed_offset = objects.events().len();
         execute(
@@ -715,7 +720,7 @@ fn verify_pre_state_and_confirmed_result(
         let expected_files = written_files(&objects.events()[seed_offset..], &source)?;
         let token = &cold_token(token, erase_store);
         let (trigger, original) = hold_original_refresh(context, token, phase)?;
-        let held_s = load_metadata(context, rest, "ns", RESULT)?;
+        let held_s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
         let held_t = load_metadata(context, rest, "ns", state)?;
         ensure!(
             (before_s != held_s) == committed && (before_t != held_t) == committed,
@@ -735,7 +740,7 @@ fn verify_pre_state_and_confirmed_result(
             token,
             erase_store,
             |context, peer, conn, proxy, objects| {
-                let s_count = proxy.mutation_counts("ns", RESULT);
+                let s_count = proxy.mutation_counts("ns", &storage);
                 let t_count = proxy.mutation_counts("ns", state);
                 let initial_tasks = task_counts(peer)?;
                 let object_start = objects.events().len();
@@ -761,13 +766,13 @@ fn verify_pre_state_and_confirmed_result(
                 let trace = objects.events();
                 let b_io = &trace[object_start..];
                 let read_files = data_requests(b_io, &source, S3Operation::Get)?;
-                let s = load_metadata(context, rest, "ns", RESULT)?;
+                let s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
                 let t = load_metadata(context, rest, "ns", state)?;
                 if committed {
                     ensure!(initial_tasks == final_tasks);
                     ensure!(s == held_s && t == held_t);
                     ensure!(
-                        s_count == proxy.mutation_counts("ns", RESULT)
+                        s_count == proxy.mutation_counts("ns", &storage)
                             && t_count == proxy.mutation_counts("ns", state),
                         "cold NoChange issued a catalog mutation"
                     );
@@ -785,7 +790,7 @@ fn verify_pre_state_and_confirmed_result(
                 }
                 require_content_commit_count(
                     s_count,
-                    proxy.mutation_counts("ns", RESULT),
+                    proxy.mutation_counts("ns", &storage),
                     usize::from(!committed),
                 )?;
                 require_content_commit_count(
@@ -857,7 +862,8 @@ fn verify_new_window(
         let token = cold_token(label, erase_store);
         let leading = label == "leading-plus-seven";
         let (state, _) = publish_case(context, &mut conn, rest, original_objects)?;
-        let before_result = load_metadata(context, rest, "ns", RESULT)?;
+        let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
+        let before_result = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
         let before_t = load_metadata(context, rest, "ns", &state)?;
         execute(
             context,
@@ -866,7 +872,7 @@ fn verify_new_window(
             "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 30)",
         )?;
         let (trigger, original) = hold_original_refresh(context, &token, gate)?;
-        let held_s = load_metadata(context, rest, "ns", RESULT)?;
+        let held_s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
         let held_t = load_metadata(context, rest, "ns", &state)?;
         ensure!((held_s == before_result) == leading && held_t != before_t);
         let held_t_id = window_snapshot(&held_t)?;
@@ -907,7 +913,7 @@ fn verify_new_window(
             &token,
             erase_store,
             |context, peer, conn, proxy, objects| {
-                let s_count = proxy.mutation_counts("ns", RESULT);
+                let s_count = proxy.mutation_counts("ns", &storage);
                 let t_count = proxy.mutation_counts("ns", &state);
                 let info_before = peer.fe_server_info_log()?;
                 let terminal = query(
@@ -926,9 +932,9 @@ fn verify_new_window(
                     read_paths == files,
                     "B source scan did not match the second-batch file set"
                 );
-                require_content_commit_count(s_count, proxy.mutation_counts("ns", RESULT), 1)?;
+                require_content_commit_count(s_count, proxy.mutation_counts("ns", &storage), 1)?;
                 require_content_commit_count(t_count, proxy.mutation_counts("ns", &state), 1)?;
-                let result = load_metadata(context, rest, "ns", RESULT)?;
+                let result = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
                 let current_t = load_metadata(context, rest, "ns", &state)?;
                 let new_t = window_snapshot(&current_t)?;
                 let endpoint = window_snapshot(&source)?;
@@ -1050,7 +1056,7 @@ fn verify_compacted_progress(
         "publish the net-zero source progress",
         REFRESH,
     )?;
-    let current = load_metadata(context, rest, "ns", RESULT)?;
+    let current = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
     let s10 = window_snapshot(&current)?;
     ensure!(publication_points(summary(&current, s10)?)? == (t5, w10));
     ensure!(window_snapshot(&load_metadata(context, rest, "ns", &state)?)? == t5);
@@ -1062,7 +1068,7 @@ fn verify_compacted_progress(
     let artifacts = context.scenario_root().join(format!("aggregate-{token}"));
     fs::create_dir_all(&artifacts)?;
     let replacement = spark_rewrite(context, fixture, "ns", &state, t5, &artifacts)?;
-    ensure!(load_metadata(context, rest, "ns", RESULT)? == current);
+    ensure!(load_mv_storage_metadata(context, rest, "ns", RESULT)? == current);
     let expired = commit_updates(
         context,
         rest,
@@ -1100,6 +1106,7 @@ fn prove_compacted_successor(
         COMPACTION_COLD_KEY, CompactionOracle, prove_positions,
     };
     let rest = fixture.rest_uri();
+    let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
     let (source, expected_files) = with_successor(
         context,
         fixture,
@@ -1127,7 +1134,7 @@ fn prove_compacted_successor(
         erase_store,
         |context, peer, conn, proxy, objects| {
             let t_count = proxy.mutation_counts("ns", state);
-            let s_count = proxy.mutation_counts("ns", RESULT);
+            let s_count = proxy.mutation_counts("ns", &storage);
             let terminal = query(
                 context,
                 conn,
@@ -1144,14 +1151,14 @@ fn prove_compacted_successor(
                     .eq(expected_files.iter().map(String::as_str))
             );
             require_content_commit_count(t_count, proxy.mutation_counts("ns", state), 1)?;
-            require_content_commit_count(s_count, proxy.mutation_counts("ns", RESULT), 1)?;
+            require_content_commit_count(s_count, proxy.mutation_counts("ns", &storage), 1)?;
             let t = load_metadata(context, rest, "ns", state)?;
             let t_head = window_snapshot(&t)?;
             ensure!(
                 state_update(&t, t_head)? == [1]
                     && state_window(&t, t_head, source_uuid)? == (Some(w10), w11)
             );
-            let s = load_metadata(context, rest, "ns", RESULT)?;
+            let s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
             let s_head = window_snapshot(&s)?;
             ensure!(publication_points(summary(&s, s_head)?)? == (t_head, w11));
             fs::write(
@@ -1167,7 +1174,7 @@ fn prove_compacted_successor(
                 fixture,
                 CompactionOracle {
                     state,
-                    result: RESULT,
+                    result: &storage,
                     old_state: t5,
                     compacted_state: replacement,
                     applied_state: t_head,
