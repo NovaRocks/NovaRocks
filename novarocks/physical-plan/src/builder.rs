@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use arrow_schema::DataType;
-use novarocks_type_contract::SemanticParameters;
+use novarocks_type_contract::{CompileCheckpoints, CompileControlError, SemanticParameters};
 
 use crate::{
     BoundExprSet, BoundExprSetBuilder, Edge, EdgeId, ExprKind, ExprNode, ExprPort, Fragment,
@@ -298,6 +298,51 @@ impl FragmentBuilder {
         limit: Option<u64>,
         offset: u64,
     ) -> Result<(), BuildError> {
+        self.add_limit_core(node, input, limit, offset, None)
+    }
+
+    pub fn add_limit_observed(
+        &mut self,
+        node: NodeId,
+        input: NodeId,
+        limit: Option<u64>,
+        offset: u64,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), BuildError> {
+        self.add_limit_core(node, input, limit, offset, Some(work))
+    }
+
+    fn add_limit_core(
+        &mut self,
+        node: NodeId,
+        input: NodeId,
+        limit: Option<u64>,
+        offset: u64,
+        mut work: Option<&mut CompileCheckpoints<'_>>,
+    ) -> Result<(), BuildError> {
+        fn copy_port<T: Copy>(
+            source: &[T],
+            work: &mut Option<&mut CompileCheckpoints<'_>>,
+        ) -> Result<Box<[T]>, BuildError> {
+            let mut result = Vec::new();
+            if let Some(work) = work.as_deref_mut() {
+                work.flush().map_err(BuildError::Control)?;
+            }
+            result
+                .try_reserve_exact(source.len())
+                .map_err(|_| BuildError::Control(CompileControlError::ResourceExhausted))?;
+            for &item in source {
+                if let Some(work) = work.as_deref_mut() {
+                    work.step().map_err(BuildError::Control)?;
+                }
+                result.push(item);
+            }
+            if let Some(work) = work.as_deref_mut() {
+                work.flush().map_err(BuildError::Control)?;
+            }
+            Ok(result.into_boxed_slice())
+        }
+
         let source = self
             .nodes
             .get(&input)
@@ -307,11 +352,11 @@ impl FragmentBuilder {
         {
             return Err(BuildError::LimitInputIsNotGlobal(node));
         }
-        let columns = source.output.columns.clone();
+        let columns = copy_port(&source.output.columns, &mut work)?;
         let output_properties = crate::PhysicalProperties {
             distribution: crate::Distribution::Singleton,
             row_multiplicity: crate::RowMultiplicity::SingleCopy,
-            ordering: source.output_properties.ordering.clone(),
+            ordering: copy_port(&source.output_properties.ordering, &mut work)?,
         };
         self.insert_node_unchecked(PhysicalNode {
             expressions: None,
@@ -1476,6 +1521,7 @@ impl PlanBuilder {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BuildError {
+    Control(CompileControlError),
     MissingLegacyMetadata(crate::MissingLegacyBindingMetadata),
     IdentitySpaceExhausted(&'static str),
     DuplicateFragment(FragmentId),
@@ -1565,6 +1611,7 @@ pub enum RequiredInputs {
 impl fmt::Display for BuildError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Control(error) => error.fmt(formatter),
             Self::MissingLegacyMetadata(error) => error.fmt(formatter),
             Self::IdentitySpaceExhausted(kind) => {
                 write!(formatter, "{kind} identity space exhausted")
@@ -1673,7 +1720,14 @@ impl fmt::Display for BuildError {
     }
 }
 
-impl std::error::Error for BuildError {}
+impl std::error::Error for BuildError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Control(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 #[cfg(test)]
 mod sparse_node_identity_tests {

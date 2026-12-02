@@ -152,6 +152,68 @@ fn empty_builder(node: u32) -> FragmentBuilder {
         .unwrap();
     builder
 }
+
+#[test]
+fn limit_port_copy_keeps_a_late_original_refusal_and_can_be_retried() {
+    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+
+    let input = NodeId::new(1);
+    let limit = NodeId::new(2);
+    let make = || {
+        let mut builder = FragmentBuilder::new(FragmentId::new(3));
+        let ty = ValueType::new(DataType::Int64, false);
+        let columns = (0..513)
+            .map(|output_ordinal| {
+                builder
+                    .add_value(
+                        ty.clone(),
+                        ValueOrigin::NodeOutput {
+                            node: input,
+                            output_ordinal,
+                        },
+                    )
+                    .unwrap()
+            })
+            .collect();
+        builder.add_values(input, Box::default(), columns).unwrap();
+        builder
+    };
+    let control = Control::default();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let mut expected = make();
+    expected
+        .add_limit_observed(limit, input, Some(1), 0, &mut work)
+        .unwrap();
+    work.finish().unwrap();
+    let trace = control.trace.into_inner().unwrap();
+    let stop = trace.iter().position(|(_, units)| *units == 1).unwrap();
+
+    let mut builder = make();
+    for cause in CAUSES.into_iter().chain([CompileControlError::from_domain(
+        LayoutResourceError::SourceModel,
+    )]) {
+        let control = Control {
+            refusal: Some((stop, cause.clone())),
+            ..Control::default()
+        };
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        assert_eq!(
+            builder.add_limit_observed(limit, input, Some(1), 0, &mut work),
+            Err(BuildError::Control(cause))
+        );
+        assert!(!builder.nodes.contains_key(&limit));
+        assert_eq!(*control.trace.lock().unwrap(), trace[..=stop]);
+    }
+    let control = Control::default();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    builder
+        .add_limit_observed(limit, input, Some(1), 0, &mut work)
+        .unwrap();
+    work.finish().unwrap();
+    assert_eq!(builder.nodes[&limit], expected.nodes[&limit]);
+    assert_eq!(control.trace.into_inner().unwrap(), trace);
+}
+
 fn finish(
     builder: FragmentBuilder,
     root: u32,

@@ -9022,11 +9022,13 @@ impl<'a> ContractLoweringVisitor<'a> {
         limit: Option<u64>,
         offset: u64,
     ) -> Result<LoweredNode, ContractLoweringError> {
-        let node = self.fragment_mut().reserve_node_id()?;
-        self.fragment_mut()
-            .add_limit(node, child.node, limit, offset)?;
-        let properties = self
-            .fragment_mut()
+        let fragment = self
+            .fragments
+            .get_mut(&self.current_fragment)
+            .expect("the current fragment is allocated before lowering");
+        let node = fragment.reserve_node_id()?;
+        fragment.add_limit_observed(node, child.node, limit, offset, &mut self.work)?;
+        let properties = fragment
             .node_output_properties(node)
             .expect("the limit was just inserted")
             .clone();
@@ -14420,7 +14422,10 @@ impl From<novarocks_expression_contract::UnitError> for ContractLoweringError {
 
 impl From<BuildError> for ContractLoweringError {
     fn from(error: BuildError) -> Self {
-        Self::Build(error)
+        match error {
+            BuildError::Control(cause) => Self::Control(cause),
+            error => Self::Build(error),
+        }
     }
 }
 
