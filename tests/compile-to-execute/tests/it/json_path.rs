@@ -321,14 +321,13 @@ fn json_path_scalar_entries_install_and_evaluate_in_the_normal_frame() {
     }
 }
 
+type PathRowFailure = (usize, novarocks_functions::DataFailureReason, String);
+
 fn evaluate_nested_path(
     expression: &str,
     documents: &[Option<&str>],
     path_calls: usize,
-) -> (
-    Vec<Option<i64>>,
-    Vec<(usize, novarocks_functions::DataFailureReason, String)>,
-) {
+) -> (Vec<Option<i64>>, Vec<PathRowFailure>) {
     let sql = format!("SELECT {expression} FROM t");
     let source = sql_source_with_declared_fields(&sql, &[Field::new("doc", DataType::Utf8, true)]);
     for program in compiler_results(&source, &installed_builtin_owner_catalogue()).into_values() {
