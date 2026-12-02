@@ -498,7 +498,7 @@ fn render_completed_profile(
                         |metrics| {
                             SqlExplainObservation::Available(
                                 SqlExplainOperatorMetrics::new(
-                                    metrics.output_rows,
+                                    metrics.reported_output_rows(),
                                     metrics.total_time_ns,
                                     metrics.peak_mem_bytes,
                                 )

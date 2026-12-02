@@ -28,7 +28,7 @@ use crate::exec::chunk::Chunk;
 use crate::exec::operators::runtime_filter::{
     CompiledRuntimeFilterConsumers, CompiledRuntimeFilterKeys, RuntimeFilterConsumerState,
 };
-use crate::runtime::profile::{OperatorProfiles, ProfileUnit};
+use crate::runtime::profile::{OperatorProfiles, ProfileUnit, SCAN_SOURCE_ROWS_READ};
 use crate::runtime::task::io::TaskEventSink;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 
@@ -38,7 +38,6 @@ use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 // for correctness.
 pub(super) const SCAN_CONJUNCT_INPUT_ROWS: &str = "ScanConjunctInputRows";
 pub(super) const SCAN_CONJUNCT_OUTPUT_ROWS: &str = "ScanConjunctOutputRows";
-const ROWS_READ: &str = "RowsRead";
 
 /// The filters a scan applies to what it read: its conjuncts, then live
 /// ordered runtime filters, then blocking runtime filters. A factory keeps
@@ -202,7 +201,7 @@ impl ScanOutputFilter {}
 pub(super) fn record_rows_read(profiles: Option<&OperatorProfiles>, rows: usize) {
     if let Some(profiles) = profiles {
         profiles.unique.counter_add(
-            ROWS_READ,
+            SCAN_SOURCE_ROWS_READ,
             ProfileUnit::Unit,
             i64::try_from(rows).unwrap_or(i64::MAX),
         );

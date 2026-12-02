@@ -17,7 +17,7 @@
 
 use novarocks_execution::runtime::profile::{
     ProfileNode, ProfileUnit, RUNTIME_FILTER_INPUT_ROWS, RUNTIME_FILTER_OUTPUT_ROWS,
-    RuntimeProfile, RuntimeProfileTree,
+    RuntimeProfile, RuntimeProfileTree, SCAN_SOURCE_ROWS_READ,
 };
 use std::collections::HashMap;
 
@@ -595,6 +595,7 @@ pub(crate) fn collect_native_scan_conjunct_apply_from_profile_trees(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ActualMetrics {
     pub(crate) output_rows: i64,
+    scan_source_rows: Option<i64>,
     pub(crate) total_time_ns: i64,
     pub(crate) peak_mem_bytes: i64,
     pub(crate) total_time_max_ns: i64,
@@ -610,6 +611,13 @@ pub(crate) struct ActualMetrics {
     pub(crate) dict_hydrated_rows: i64,
     pub(crate) dict_hydrated_columns: i64,
     pub(crate) dict_unsupported_columns: i64,
+}
+
+impl ActualMetrics {
+    pub(crate) fn reported_output_rows(&self) -> i64 {
+        // Local exchanges can relay the output of the same scan node.
+        self.scan_source_rows.unwrap_or(self.output_rows)
+    }
 }
 
 const COMMON_METRICS: &str = "CommonMetrics";
@@ -865,6 +873,14 @@ fn collect_native_tree_rec(node: &ProfileNode, actuals: &mut HashMap<i32, Actual
             .children
             .iter()
             .find(|child| child.name == UNIQUE_METRICS);
+        let scan_source_rows = node
+            .children
+            .iter()
+            .find(|child| child.name == OPERATOR_COUNTERS)
+            .and_then(|counters| native_observed_counter(counters, SCAN_SOURCE_ROWS_READ))
+            .or_else(|| {
+                unique.and_then(|counters| native_observed_counter(counters, SCAN_SOURCE_ROWS_READ))
+            });
         if let Some(common) = common {
             let (total_time_ns, total_time_min_ns, total_time_max_ns) =
                 native_counter_value_min_max(common, "OperatorTotalTime");
@@ -873,6 +889,7 @@ fn collect_native_tree_rec(node: &ProfileNode, actuals: &mut HashMap<i32, Actual
                 node_id,
                 ActualMetrics {
                     output_rows: native_counter(common, "PullRowNum"),
+                    scan_source_rows,
                     total_time_ns,
                     peak_mem_bytes: native_counter(common, "OperatorPeakMemoryUsage"),
                     total_time_max_ns,
@@ -902,11 +919,15 @@ fn collect_native_tree_rec(node: &ProfileNode, actuals: &mut HashMap<i32, Actual
 }
 
 fn native_counter(node: &ProfileNode, name: &str) -> i64 {
+    native_observed_counter(node, name).unwrap_or(0)
+}
+
+fn native_observed_counter(node: &ProfileNode, name: &str) -> Option<i64> {
     node.counters
         .iter()
         .filter(|counter| counter.name == name)
         .map(|counter| counter.value)
-        .fold(0_i64, i64::saturating_add)
+        .reduce(i64::saturating_add)
 }
 
 fn native_optional_counter(node: Option<&ProfileNode>, name: &str) -> i64 {
@@ -987,6 +1008,9 @@ fn merge_actual_metrics(
     let metrics = sanitize_operator_total_time(metrics);
     let entry = actuals.entry(node_id).or_default();
     entry.output_rows = entry.output_rows.saturating_add(metrics.output_rows);
+    if let Some(rows) = metrics.scan_source_rows {
+        entry.scan_source_rows = Some(entry.scan_source_rows.unwrap_or(0).saturating_add(rows));
+    }
     entry.peak_mem_bytes = entry.peak_mem_bytes.saturating_add(metrics.peak_mem_bytes);
     entry.dict_input_rows = entry
         .dict_input_rows
@@ -1069,7 +1093,7 @@ mod tests {
         collect_distributed_profile_summary_from_profile_trees, collect_per_fragment_actuals,
         collect_per_fragment_profile_summaries, merge_actual_metrics, native_counter,
     };
-    use novarocks_execution::runtime::profile::{ProfileUnit, Profiler};
+    use novarocks_execution::runtime::profile::{ProfileUnit, Profiler, SCAN_SOURCE_ROWS_READ};
     use novarocks_execution::task_execution::{
         FinalTaskInfo, OperatorStatistics, SafeDetail, TaskIdentity, TaskOutputFacts, TaskState,
         TaskStatus, TaskStatusVersion,
@@ -2096,6 +2120,32 @@ mod tests {
             ),
             Some("TypedConnectorMetrics: TypedConnectorPageSourcesOpened=2".to_owned()),
         );
+    }
+
+    #[test]
+    fn scan_rows_count_only_rows_reported_by_the_scan_source() {
+        use novarocks_execution::task_execution::status::OperatorCounter;
+
+        let fragment_id = FragmentId::new(7);
+        let mut builder = ProfileTerminalBuilder::new();
+        for (task, rows) in [(4, 1), (5, 2), (6, 0)] {
+            let scan = OperatorStatistics::new(3, SafeDetail::new("TypedConnectorScan").unwrap())
+                .with_output_rows(rows)
+                .with_counters(vec![OperatorCounter::new(
+                    SafeDetail::new(SCAN_SOURCE_ROWS_READ).unwrap(),
+                    rows as i64,
+                )]);
+            let relay = OperatorStatistics::new(3, SafeDetail::new("LocalExchangeSource").unwrap())
+                .with_output_rows(rows);
+            builder
+                .apply_task_operator_statistics(
+                    &finished_task_info(2, task, vec![scan, relay]),
+                    fragment_id,
+                )
+                .unwrap();
+        }
+        let actuals = collect_per_fragment_actuals(&builder.finish().into_profiles());
+        assert_eq!(actuals[&fragment_id][&3].reported_output_rows(), 3);
     }
 
     #[test]

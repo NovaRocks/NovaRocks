@@ -58,7 +58,7 @@ use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::shape::{Source, SourceKernel};
 use crate::exec::pipeline::step::{NextStep, StepResult, WaitFact, WaitReason};
 use crate::runtime::mem_tracker::MemTracker;
-use crate::runtime::profile::OperatorProfiles;
+use crate::runtime::profile::{OperatorProfiles, ProfileUnit, SCAN_SOURCE_ROWS_READ};
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::scan_stream_metrics::{ScanStreamPending, observe_scan_stream_pending};
 use crate::runtime::task::io::{NoopTaskEventSink, TaskEventSink};
@@ -592,6 +592,9 @@ impl OperatorLifecycle for StreamScanSourceOperator {
     }
 
     fn set_profiles(&mut self, profiles: OperatorProfiles) {
+        profiles
+            .unique
+            .counter_set(SCAN_SOURCE_ROWS_READ, ProfileUnit::Unit, 0);
         self.profiles = Some(profiles);
     }
 
