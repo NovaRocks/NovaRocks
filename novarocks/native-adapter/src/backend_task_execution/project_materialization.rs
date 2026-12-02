@@ -233,6 +233,32 @@ impl ProjectMetadataScope for ProjectMetadataHost<'_> {
                 SynchronousPreparationFailure::Host(error) => ProjectMetadataFailure::Host(error),
             })
     }
+
+    fn materialize_unpivot_collection<T, C>(
+        &mut self,
+        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        requests: impl FnOnce(
+            &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        ) -> Result<CompleteMetadataRequestFacts, C>,
+        body: impl FnOnce(&mut novarocks_type_contract::CompileCheckpoints<'_>) -> Result<T, C>,
+    ) -> Result<T, ProjectMetadataFailure<Self::HostError, C>>
+    where
+        C: From<novarocks_type_contract::CompileControlError>,
+    {
+        let requests = requests(work).map_err(ProjectMetadataFailure::Body)?;
+        work.flush()
+            .map_err(C::from)
+            .map_err(ProjectMetadataFailure::Body)?;
+        self.materialize_preparation(
+            requests,
+            "Unpivot collection request bound exceeds funding width",
+            || body(work),
+        )
+        .map_err(|failure| match failure {
+            SynchronousPreparationFailure::Body(original) => ProjectMetadataFailure::Body(original),
+            SynchronousPreparationFailure::Host(original) => ProjectMetadataFailure::Host(original),
+        })
+    }
 }
 
 /// Only the sealed native output can lend this exact immutable program.

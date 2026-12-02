@@ -44,7 +44,9 @@ impl FailureProjection for FragmentCompileError {
         match self {
             Self::ArrayProjection(source) => source.failure_fact(),
             Self::ProjectMetadataRequest(source) => source.failure_fact(),
-            Self::ProjectMetadataHost { error } | Self::Owner { error, .. } => error.failure_fact(),
+            Self::ProjectMetadataHost { error }
+            | Self::UnpivotCollectionHost { error }
+            | Self::Owner { error, .. } => error.failure_fact(),
             Self::Control(source) => source.failure_fact(),
             Self::Unsupported { .. } => FailureFact::new(
                 FailureClass::Unsupported,

@@ -22,8 +22,8 @@ use arrow_schema::{Field, FieldRef, Schema};
 use novarocks_local_program::{ProgramRootRef, StaticLayout};
 use novarocks_physical_plan::NodeId;
 use novarocks_type_contract::{
-    CompileCheckpoints, CompleteMetadataRequestFacts, FunctionValueType, MetadataRequestError,
-    TypedValueBinding,
+    CompileCheckpoints, CompileControlError, CompleteMetadataRequestFacts, FunctionValueType,
+    MetadataRequestError, TypedValueBinding,
     owned_resources::{layout, metadata_request::MetadataRequestSum, vec},
 };
 use novarocks_types::SlotId;
@@ -53,6 +53,21 @@ pub trait ProjectMetadataScope {
     where
         C: From<FragmentCompileError>,
         B: FnOnce() -> Result<ProjectMetadataOutput, C>;
+
+    /// A host that lends original preparation Work can admit a selected
+    /// collection's complete copy before consuming its original body.
+    /// Project-only observers retain direct collection construction.
+    fn materialize_unpivot_collection<T, C>(
+        &mut self,
+        work: &mut CompileCheckpoints<'_>,
+        _requests: impl FnOnce(&mut CompileCheckpoints<'_>) -> Result<CompleteMetadataRequestFacts, C>,
+        body: impl FnOnce(&mut CompileCheckpoints<'_>) -> Result<T, C>,
+    ) -> Result<T, ProjectMetadataFailure<Self::HostError, C>>
+    where
+        C: From<CompileControlError>,
+    {
+        body(work).map_err(ProjectMetadataFailure::Body)
+    }
 }
 pub(crate) struct DirectProjectMetadata;
 impl ProjectMetadataScope for DirectProjectMetadata {
@@ -74,6 +89,31 @@ pub(crate) enum ProjectMetadataMode<'a, H> {
     Funded(&'a mut H),
 }
 impl<H: ProjectMetadataScope> ProjectMetadataMode<'_, H> {
+    pub(crate) fn materialize_unpivot_collection<T, C>(
+        &mut self,
+        work: &mut CompileCheckpoints<'_>,
+        requests: impl FnOnce(&mut CompileCheckpoints<'_>) -> Result<CompleteMetadataRequestFacts, C>,
+        body: impl FnOnce(&mut CompileCheckpoints<'_>) -> Result<T, C>,
+    ) -> Result<T, C>
+    where
+        C: From<FragmentCompileError> + From<CompileControlError>,
+    {
+        match self {
+            Self::Direct => body(work),
+            Self::Funded(host) => host
+                .materialize_unpivot_collection(work, requests, body)
+                .map_err(|failure| match failure {
+                    ProjectMetadataFailure::Body(original) => original,
+                    ProjectMetadataFailure::Host(original) => {
+                        FragmentCompileError::UnpivotCollectionHost {
+                            error: novarocks_failure_contract::SharedFailureCause::new(original),
+                        }
+                        .into()
+                    }
+                }),
+        }
+    }
+
     pub(crate) fn materialize<C, B>(
         &mut self,
         facts: &ProjectOutputRequestFacts,

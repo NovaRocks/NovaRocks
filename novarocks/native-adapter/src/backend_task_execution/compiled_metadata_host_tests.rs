@@ -339,6 +339,305 @@ fn original_work_funds_zero_column_values_before_native_node_emission() {
     }
 }
 
+const UNPIVOT_MAP_ENTRIES: usize = 16_384;
+
+fn unpivot_map_text(index: usize) -> &'static str {
+    ["λ\0selected", "", "tail"][index % 3]
+}
+
+fn selected_unpivot_collections_package() -> Vec<u8> {
+    use arrow::array::{Array, Int32Builder, ListBuilder, MapBuilder, StringBuilder};
+    use arrow::datatypes::{DataType, Field};
+    use novarocks_physical_plan as plan;
+    use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
+    use novarocks_type_contract::FunctionValueType;
+    use prost::Message;
+    use std::collections::BTreeMap;
+
+    let mut list = ListBuilder::new(Int32Builder::new()).with_field(Arc::new(Field::new(
+        "item",
+        DataType::Int32,
+        false,
+    )));
+    list.values().append_value(999);
+    list.append(true);
+    list.values().append_slice(&[2, -7, 0]);
+    list.append(true);
+    let list = list.finish();
+    let mut map = MapBuilder::new(None, StringBuilder::new(), StringBuilder::new())
+        .with_keys_field(Arc::new(Field::new("key", DataType::Utf8, false)))
+        .with_values_field(Arc::new(Field::new("value", DataType::Utf8, false)));
+    map.keys().append_value("unused");
+    map.values().append_value("unused");
+    map.append(true).unwrap();
+    for index in 0..UNPIVOT_MAP_ENTRIES {
+        map.keys().append_value(format!("k{index:05}"));
+        map.values().append_value(unpivot_map_text(index));
+    }
+    map.append(true).unwrap();
+    let map = map.finish();
+
+    let list_ty = FunctionValueType::new(list.data_type().clone(), false);
+    let map_ty = FunctionValueType::new(map.data_type().clone(), false);
+    let mut constants = plan::ConstantPools::empty();
+    for (raw_id, ty, data) in [(7, &list_ty, list.to_data()), (9, &map_ty, map.to_data())] {
+        constants
+            .insert(
+                plan::ConstantPoolId::new(raw_id),
+                plan::ConstantPool::try_new(
+                    Arc::new(ty.try_to_field("selected-original").unwrap()),
+                    ty.clone(),
+                    data,
+                    novarocks_functions::ConstantValidation::INPUT_DERIVED,
+                    CompilePhase::Validate,
+                    &Control,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let fragment = plan::FragmentId::new(1);
+    let mut builder = plan::FragmentBuilder::new(fragment);
+    let source = builder.reserve_node_id().unwrap();
+    let unpivot = builder.reserve_node_id().unwrap();
+    let integer = FunctionValueType::new(DataType::Int64, false);
+    let input = builder
+        .add_value(
+            integer.clone(),
+            plan::ValueOrigin::NodeOutput {
+                node: source,
+                output_ordinal: 0,
+            },
+        )
+        .unwrap();
+    builder
+        .add_values(source, Box::default(), Box::from([input]))
+        .unwrap();
+    let types = [integer, list_ty, map_ty];
+    let output = types
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(ordinal, ty)| {
+            builder
+                .add_value(
+                    ty,
+                    plan::ValueOrigin::NodeOutput {
+                        node: unpivot,
+                        output_ordinal: ordinal as u32,
+                    },
+                )
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    builder
+        .add_row_rewriting(
+            unpivot,
+            source,
+            Some(&BTreeMap::new()),
+            output.clone().into_boxed_slice(),
+            plan::NodeKind::Unpivot {
+                spec: plan::UnpivotSpec {
+                    passthrough: Box::default(),
+                    value_output: output[0],
+                    literal_outputs: Box::from([output[1], output[2]]),
+                    mappings: Box::from([plan::UnpivotValueMapping {
+                        input,
+                        constants: Box::from([
+                            plan::UnpivotConstant::Int32List(plan::ConstantReference {
+                                pool: plan::ConstantPoolId::new(7),
+                                ordinal: 1,
+                            }),
+                            plan::UnpivotConstant::Utf8Map(plan::ConstantReference {
+                                pool: plan::ConstantPoolId::new(9),
+                                ordinal: 1,
+                            }),
+                        ]),
+                    }]),
+                    max_output_rows: 1_024,
+                    max_output_bytes: 1 << 20,
+                },
+            },
+        )
+        .unwrap();
+    let definition = builder
+        .finish_structure(
+            unpivot,
+            plan::FragmentSink::Result,
+            plan::PipelineDopDomain {
+                min: 1,
+                max: 1,
+                requires_power_of_two: false,
+            },
+            plan::PlanLimits::FROZEN,
+            &Control,
+            plan::StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    let mut builder = plan::PlanBuilder::new(plan::PlanVersionId::try_new([19; 16]).unwrap())
+        .with_constant_pools(constants);
+    builder.add_fragment(definition).unwrap();
+    let fields = output
+        .iter()
+        .copied()
+        .zip(types)
+        .enumerate()
+        .map(|(ordinal, (value, ty))| plan::ResultField {
+            domain: plan::ResultValueDomain::Plain,
+            name: format!("output_{ordinal}").into(),
+            alias: None,
+            value,
+            ty,
+        })
+        .collect();
+    builder
+        .set_result_port(plan::ResultPort {
+            scalar_schema: None,
+            fragment,
+            output: plan::OutputPort {
+                node: unpivot,
+                columns: output.into_boxed_slice(),
+            },
+            fields,
+        })
+        .unwrap();
+    let plan = builder.finish_observed(&Control).unwrap();
+    let pruning = BTreeMap::from([(
+        fragment,
+        plan::FrozenFragmentPruning::try_new(fragment, Vec::new(), &Control).unwrap(),
+    )]);
+    let packages = plan::extract_fragment_packages_input_derived(
+        &plan,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &pruning,
+        plan::PlanLimits::FROZEN,
+        &Control,
+    )
+    .unwrap();
+    encode_fragment_package(&packages[&fragment], &Control)
+        .unwrap()
+        .encode_to_vec()
+}
+
+#[test]
+fn original_work_funds_selected_unpivot_collections_before_copy() {
+    use novarocks_local_program::UnpivotConstant;
+    use novarocks_memory::{CapacityError, LimitDimension, attribution::ATTRIBUTION_TOKEN_BYTES};
+    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use std::alloc::Layout;
+
+    let bytes = selected_unpivot_collections_package();
+    let mut compiler = interpreter();
+    compiler.decode_limits = PackageDecodeLimits::FROZEN;
+    let mut quote =
+        std::mem::size_of::<(Arc<str>, Arc<str>)>() * UNPIVOT_MAP_ENTRIES + ATTRIBUTION_TOKEN_BYTES;
+    for index in 0..UNPIVOT_MAP_ENTRIES {
+        for bytes in [6, unpivot_map_text(index).len()] {
+            let text = Layout::array::<u8>(bytes).unwrap();
+            if bytes > 0 {
+                quote += bytes + ATTRIBUTION_TOKEN_BYTES;
+            }
+            quote += arc_layout(text).unwrap().size() + ATTRIBUTION_TOKEN_BYTES;
+        }
+    }
+    let quoted = u64::try_from(quote).unwrap();
+
+    for (limit, accepted) in [(64 << 20, true), (quoted - 1, false)] {
+        let authority = test_authority();
+        let work = authority
+            .create_governed_work(ExternalRef::NONE, std::num::NonZeroU64::new(limit).unwrap())
+            .unwrap();
+        let binding = query_binding(authority, work);
+        let owner = NativeNodePreparation::new(preparation_identity(&binding));
+        let loan = owner.loan();
+        let tracker = MemTracker::new_root("native selected Unpivot funding");
+        let mut types = super::super::TypeMaterializationJournal::default();
+        let mut projects = ProjectMetadataJournal::default();
+        let result = binding
+            .run_attributed(|| {
+                compile_native_package_with_funding_for_test(
+                    &compiler,
+                    &bytes,
+                    CompiledTaskOptions {
+                        pipeline_dop: NonZeroUsize::MIN,
+                    },
+                    Arc::clone(&tracker),
+                    &Control,
+                    &mut TypeMaterializationHost::new(&binding, &loan, &mut types),
+                    &mut ProjectMetadataHost::new(&binding, &loan, &mut projects),
+                )
+            })
+            .unwrap();
+        if accepted {
+            let program = result.unwrap();
+            let node = program
+                .program()
+                .graph()
+                .nodes()
+                .iter()
+                .find_map(|node| {
+                    if let ProgramNodeKind::Unpivot { value_mappings, .. } = node.kind() {
+                        Some(value_mappings)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            let [mapping] = node.as_slice() else {
+                panic!("expected exactly one original Unpivot mapping");
+            };
+            let [
+                UnpivotConstant::Int32List(list),
+                UnpivotConstant::Utf8Map(map),
+            ] = mapping.constants.as_slice()
+            else {
+                panic!("expected the original list then map");
+            };
+            assert_eq!(list.as_slice(), &[2, -7, 0]);
+            assert_eq!(map.len(), UNPIVOT_MAP_ENTRIES);
+            for (index, (key, value)) in map.iter().enumerate() {
+                assert_eq!(key.as_ref(), format!("k{index:05}"));
+                assert_eq!(value.as_ref(), unpivot_map_text(index));
+            }
+            assert!(binding.account().work_peak_committed_bytes().unwrap() >= quoted);
+            binding.check_publication().unwrap();
+            drop(program);
+        } else {
+            let error = result.unwrap_err();
+            let CompiledPackageError::Compile(FragmentCompileError::UnpivotCollectionHost {
+                error,
+            }) = error
+            else {
+                panic!("expected original selected collection Work refusal, got {error:?}");
+            };
+            let Some(PreparationMemoryRefusal::Capacity(CapacityError::QueryLimit(refusal))) =
+                error.downcast_ref::<PreparationMemoryRefusal>()
+            else {
+                panic!("expected the original typed Work capacity cause, got {error:?}");
+            };
+            assert_eq!(refusal.dimension, Some(LimitDimension::Work));
+            assert_eq!(refusal.request_account, binding.account().id());
+            assert_eq!(refusal.limit, limit);
+            assert_eq!(refusal.requested, quoted);
+        }
+        drop(loan);
+        drop(owner);
+        assert_eq!(tracker.current(), 0);
+        let work = binding.account();
+        let receipt = work.retire_after_owner_exit().unwrap();
+        assert_eq!(receipt.transferred_payload, 0);
+        assert!(work.is_retired());
+        assert_eq!(work.work_committed_bytes(), Some(0));
+        let authority = binding.authority();
+        assert!(
+            authority
+                .maintain(authority.maintenance_scan_bound().unwrap())
+                .complete
+        );
+    }
+}
+
 #[test]
 fn project_metadata_real_native_compile_and_schema_share_one_binding() {
     let binding = binding(64 << 20);

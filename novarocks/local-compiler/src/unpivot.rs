@@ -19,6 +19,8 @@
 //! Input representatives are supplied by the sole channel author. No runtime
 //! capability, constant re-admission, or formal allocation grant is created.
 
+use crate::project_metadata::{ProjectMetadataMode, ProjectMetadataScope};
+use novarocks_constant_contract::SelectedUtf8Map;
 use novarocks_expression_contract::ExprKind;
 use novarocks_functions::ConstantError;
 use novarocks_local_program::{
@@ -30,8 +32,9 @@ use novarocks_physical_plan::{
     UnpivotConstant as SourceConstant, ValueId,
 };
 use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
-    ValueSchemaCreation, ValueTypeError, owned_resources::layout::arc_layout,
+    CompileCheckpoints, CompileControlError, CompilePhase, CompleteMetadataRequestFacts,
+    FunctionValueType, PureCompileControl, ValueSchemaCreation, ValueTypeError,
+    owned_resources::{layout::arc_layout, metadata_request::MetadataRequestSum},
 };
 use novarocks_types::SlotId;
 use std::{alloc::Layout, collections::BTreeMap, error::Error, fmt, sync::Arc};
@@ -263,7 +266,7 @@ pub(crate) fn plan_unpivot_channels(
     })
 }
 
-pub(crate) fn lower_unpivot_with_creation<H>(
+pub(crate) fn lower_unpivot_with_creation<H, P: ProjectMetadataScope>(
     package: &FragmentPackage,
     node: &PhysicalNode,
     local: ProgramNodeId,
@@ -271,6 +274,7 @@ pub(crate) fn lower_unpivot_with_creation<H>(
     planned_slots: &[SlotId],
     control: &dyn PureCompileControl,
     creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    metadata: &mut ProjectMetadataMode<'_, P>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = lower_core_with_creation(
@@ -281,11 +285,12 @@ pub(crate) fn lower_unpivot_with_creation<H>(
         planned_slots,
         &mut work,
         creation,
+        metadata,
     );
     crate::creation::finish_attempt(result, work)
 }
 
-fn lower_core_with_creation<H>(
+fn lower_core_with_creation<H, P: ProjectMetadataScope>(
     package: &FragmentPackage,
     node: &PhysicalNode,
     local: ProgramNodeId,
@@ -293,6 +298,7 @@ fn lower_core_with_creation<H>(
     planned_slots: &[SlotId],
     work: &mut CompileCheckpoints<'_>,
     creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    metadata: &mut ProjectMetadataMode<'_, P>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     let fragment = package.fragment();
     let NodeKind::Unpivot { spec } = &node.kind else {
@@ -473,16 +479,30 @@ fn lower_core_with_creation<H>(
                     let selected = selected.ok_or(UnpivotLoweringError::Invalid(
                         "Unpivot Int32List source is NULL",
                     ))?;
-                    let mut copied = reserve_collection::<i32, H>(selected.len(), work, creation)?;
-                    for index in 0..selected.len() {
-                        let item = selected.item_observed(index, work)?;
-                        let item = item.ok_or(UnpivotLoweringError::Invalid(
-                            "Unpivot Int32List item is NULL",
-                        ))?;
-                        copied.push(item);
-                        work.step()?;
-                    }
-                    UnpivotConstant::Int32List(copied)
+                    metadata.materialize_unpivot_collection::<_, crate::FragmentCreationError<H>>(
+                        work,
+                        |_| {
+                            let mut requests = MetadataRequestSum::default();
+                            count_copy_request(
+                                &mut requests,
+                                collection_layout::<i32>(selected.len())?,
+                            )?;
+                            Ok(requests.facts())
+                        },
+                        |work| {
+                            let mut copied =
+                                reserve_collection::<i32, H>(selected.len(), work, creation)?;
+                            for index in 0..selected.len() {
+                                let item = selected.item_observed(index, work)?;
+                                let item = item.ok_or(UnpivotLoweringError::Invalid(
+                                    "Unpivot Int32List item is NULL",
+                                ))?;
+                                copied.push(item);
+                                work.step()?;
+                            }
+                            Ok(UnpivotConstant::Int32List(copied))
+                        },
+                    )?
                 }
                 SourceConstant::Utf8Map(reference) => {
                     let value = package
@@ -496,25 +516,26 @@ fn lower_core_with_creation<H>(
                     let selected = selected.ok_or(UnpivotLoweringError::Invalid(
                         "Unpivot Utf8Map source is NULL",
                     ))?;
-                    let mut copied = reserve_collection::<(Arc<str>, Arc<str>), H>(
-                        selected.len(),
+                    metadata.materialize_unpivot_collection::<_, crate::FragmentCreationError<H>>(
                         work,
-                        creation,
-                    )?;
-                    for index in 0..selected.len() {
-                        let (key, value) = selected.item_observed(index, work)?;
-                        let key = key
-                            .ok_or(UnpivotLoweringError::Invalid("Unpivot Utf8Map key is NULL"))?;
-                        let value = value.ok_or(UnpivotLoweringError::Invalid(
-                            "Unpivot Utf8Map value is NULL",
-                        ))?;
-                        copied.push((
-                            copy_text(key, work, creation)?,
-                            copy_text(value, work, creation)?,
-                        ));
-                        work.step()?;
-                    }
-                    UnpivotConstant::Utf8Map(copied)
+                        |work| utf8_map_requests(&selected, work),
+                        |work| {
+                            let mut copied = reserve_collection::<(Arc<str>, Arc<str>), H>(
+                                selected.len(),
+                                work,
+                                creation,
+                            )?;
+                            for index in 0..selected.len() {
+                                let (key, value) = map_entry(&selected, index, work)?;
+                                copied.push((
+                                    copy_text(key, work, creation)?,
+                                    copy_text(value, work, creation)?,
+                                ));
+                                work.step()?;
+                            }
+                            Ok(UnpivotConstant::Utf8Map(copied))
+                        },
+                    )?
                 }
             };
             constants.push(lowered);
@@ -610,12 +631,58 @@ fn special_source_domain(
     Ok(())
 }
 
+fn collection_layout<T>(len: usize) -> Result<Layout, CompileControlError> {
+    Layout::array::<T>(len).map_err(|_| CompileControlError::ResourceExhausted)
+}
+
+fn count_copy_request(
+    sum: &mut MetadataRequestSum,
+    layout: Layout,
+) -> Result<(), CompileControlError> {
+    sum.allocation(layout, 1)
+        .map_err(|_| CompileControlError::ResourceExhausted)
+}
+
+fn map_entry<'a>(
+    selected: &'a SelectedUtf8Map<'_>,
+    index: usize,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(&'a str, &'a str), UnpivotLoweringError> {
+    let (key, value) = selected.item_observed(index, work)?;
+    let key = key.ok_or(UnpivotLoweringError::Invalid("Unpivot Utf8Map key is NULL"))?;
+    let value = value.ok_or(UnpivotLoweringError::Invalid(
+        "Unpivot Utf8Map value is NULL",
+    ))?;
+    Ok((key, value))
+}
+
+fn utf8_map_requests<H>(
+    selected: &SelectedUtf8Map<'_>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<CompleteMetadataRequestFacts, crate::FragmentCreationError<H>> {
+    let mut sum = MetadataRequestSum::default();
+    count_copy_request(
+        &mut sum,
+        collection_layout::<(Arc<str>, Arc<str>)>(selected.len())?,
+    )?;
+    for index in 0..selected.len() {
+        let (key, value) = map_entry(selected, index, work)?;
+        for text in [key, value] {
+            let storage = collection_layout::<u8>(text.len())?;
+            count_copy_request(&mut sum, storage)?;
+            count_copy_request(&mut sum, arc_layout(storage)?)?;
+        }
+        work.step()?;
+    }
+    Ok(sum.facts())
+}
+
 fn reserve_collection<T, H>(
     len: usize,
     work: &mut CompileCheckpoints<'_>,
     creation: &mut ValueSchemaCreation<'_, H>,
 ) -> Result<Vec<T>, crate::FragmentCreationError<H>> {
-    let storage = Layout::array::<T>(len).map_err(|_| CompileControlError::ResourceExhausted)?;
+    let storage = collection_layout::<T>(len)?;
     crate::creation::request(storage, creation, work)?;
     let mut output = Vec::new();
     let reserved = output.try_reserve_exact(len);
@@ -628,8 +695,7 @@ fn copy_text<H>(
     work: &mut CompileCheckpoints<'_>,
     creation: &mut ValueSchemaCreation<'_, H>,
 ) -> Result<Arc<str>, crate::FragmentCreationError<H>> {
-    let storage =
-        Layout::array::<u8>(source.len()).map_err(|_| CompileControlError::ResourceExhausted)?;
+    let storage = collection_layout::<u8>(source.len())?;
     crate::creation::request(storage, creation, work)?;
     let mut copied = String::new();
     let reserved = copied.try_reserve_exact(source.len());

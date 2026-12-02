@@ -75,6 +75,9 @@ pub enum FragmentCompileError {
     ProjectMetadataHost {
         error: novarocks_failure_contract::SharedFailureCause,
     },
+    UnpivotCollectionHost {
+        error: novarocks_failure_contract::SharedFailureCause,
+    },
     Control(CompileControlError),
     Unsupported {
         node: Option<NodeId>,
@@ -88,7 +91,8 @@ pub enum FragmentCompileError {
 }
 impl FragmentCompileError {
     pub(crate) fn is_primary_construction(&self) -> bool {
-        matches!(self, Self::Owner { error, .. }
+        matches!(self, Self::UnpivotCollectionHost { .. })
+            || matches!(self, Self::Owner { error, .. }
             if error.downcast_ref::<ExpressionLoweringError>()
                 .is_some_and(ExpressionLoweringError::is_primary_construction))
     }
@@ -109,6 +113,7 @@ impl fmt::Display for FragmentCompileError {
         match self {
             Self::ProjectMetadataRequest(error) => write!(f, "Project metadata request: {error}"),
             Self::ProjectMetadataHost { error } => write!(f, "Project metadata host: {error}"),
+            Self::UnpivotCollectionHost { error } => write!(f, "Unpivot collection host: {error}"),
             Self::Control(error) => error.fmt(f),
             Self::ArrayProjection(error) => error.fmt(f),
             Self::Unsupported { node, feature } => {
@@ -123,7 +128,9 @@ impl Error for FragmentCompileError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::ProjectMetadataRequest(error) => Some(error),
-            Self::ProjectMetadataHost { error } => Some(error),
+            Self::ProjectMetadataHost { error } | Self::UnpivotCollectionHost { error } => {
+                Some(error)
+            }
             Self::Control(error) => Some(error),
             Self::ArrayProjection(error) => Some(error),
             Self::Owner { error, .. } => Some(error),
@@ -1611,6 +1618,7 @@ fn lower_with_creation<
                     &planned.slots,
                     work.control(),
                     creation,
+                    metadata,
                 )?
             }
             NodeKind::WriteLayoutKey {
