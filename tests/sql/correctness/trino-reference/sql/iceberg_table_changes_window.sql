@@ -84,9 +84,9 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-table-
 -- query 11
 -- @result_contains=TRC10_NOVA_HISTORICAL_OK
 SELECT IF(count(*) = 2 AND
-          count_if(order_key = 17 AND _change_type = 'paid'
+          count_if(order_key = 17 AND _change_type IS NULL
                    AND event_kind = 'insert' AND _change_version_id = 160) = 1 AND
-          count_if(order_key = 17 AND _change_type = 'paid'
+          count_if(order_key = 17 AND _change_type IS NULL
                    AND event_kind = 'delete' AND _change_version_id = 169) = 1,
           'TRC10_NOVA_HISTORICAL_OK', 'unexpected historical rows')
 FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', 104, 170))

@@ -26,11 +26,14 @@ use super::provider_mysql_actors::{
     provider_failure_receipt, record_cancelled_proxy_read, run_checks, unsigned_pairs,
     unsigned_rows,
 };
-use crate::actors::sql::{SqlSession, StatementFailure};
+use crate::actors::sql::{SqlSession, StatementFailure, TrinoValue, integer_column};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::CrossProcessChildEnvironment;
-use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3Proxy};
+use novarocks_cluster_harness::delayed_s3::{
+    DelayedS3Config, DelayedS3EventKind, DelayedS3HoldMode, DelayedS3Proxy, DelayedS3ReadHold,
+    DelayedS3ReadMatch,
+};
 use novarocks_cluster_harness::fixture_run::{RunBudget, canonical_s3};
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
@@ -39,12 +42,13 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Actual range/cancellation probes require object reads rather than cached pages.
 const ACCESS_KEY_ENV: &str = "NOVAROCKS_UEA4A2_S3_ACCESS_KEY_ID";
 const SECRET_KEY_ENV: &str = "NOVAROCKS_UEA4A2_S3_SECRET_ACCESS_KEY";
 const CATALOG: &str = "range_fixture";
+const SECOND_EVENT_CATALOG: &str = "range_event_right";
 const NAMESPACE: &str = "range_source";
 const TABLE: &str = "sample_data";
 const MULTI_ROWS: u64 = 768;
@@ -54,6 +58,7 @@ const SHORT_ROWS: u64 = 4096;
 struct LiveFixture {
     rest: IsolatedIcebergRestFixture,
     proxy: Option<DelayedS3Proxy>,
+    event_right_proxy: Option<DelayedS3Proxy>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -262,7 +267,11 @@ impl Scenario for RangeFunctional {
             IsolatedIcebergRestFixture::start_private_with_budget(scenario_root, budget, false)
                 .context("start private range fixture")?;
         // The runner can settle the private owner even if Spark or proxy setup fails.
-        let fixture = slot.insert(LiveFixture { rest, proxy: None });
+        let fixture = slot.insert(LiveFixture {
+            rest,
+            proxy: None,
+            event_right_proxy: None,
+        });
         let files = seed_source(&fixture.rest, scenario_root, budget, self.short)?;
         let proxy = DelayedS3Proxy::start(DelayedS3Config {
             downstream: fixture.rest.endpoints().minio_endpoint.clone(),
@@ -277,14 +286,33 @@ impl Scenario for RangeFunctional {
         }
         let proxy = fixture.proxy.insert(proxy);
         let endpoints = fixture.rest.endpoints();
-        let catalog = role_local_rest_catalog(
+        let mut catalogs = vec![role_local_rest_catalog(
             CATALOG,
             &endpoints.rest_uri,
             &endpoints.rest_warehouse,
             proxy.endpoint(),
             (ACCESS_KEY_ENV, SECRET_KEY_ENV),
             Default::default(),
-        );
+        )];
+        if !self.short {
+            // Each proxy owns one exact pending hold. Independent gates prove
+            // that B could not have produced its split before A was held.
+            let event_right =
+                fixture
+                    .event_right_proxy
+                    .insert(DelayedS3Proxy::start(DelayedS3Config {
+                        downstream: endpoints.minio_endpoint.clone(),
+                        delay: Duration::ZERO,
+                    })?);
+            catalogs.push(role_local_rest_catalog(
+                SECOND_EVENT_CATALOG,
+                &endpoints.rest_uri,
+                &endpoints.rest_warehouse,
+                event_right.endpoint(),
+                (ACCESS_KEY_ENV, SECRET_KEY_ENV),
+                Default::default(),
+            ));
+        }
         let identity = fixture.rest.static_s3_identity();
         let mut child = CrossProcessChildEnvironment::default();
         for role in [&mut child.fe, &mut child.be] {
@@ -306,7 +334,7 @@ impl Scenario for RangeFunctional {
                 .config_overlay
                 .set(RoleTarget::AllBe, RoleFile::Sidecar, key, "false");
         }
-        install_role_local_catalogs(scenario_root, &mut launch, &[catalog])?;
+        install_role_local_catalogs(scenario_root, &mut launch, &catalogs)?;
         Ok(launch)
     }
 
@@ -362,117 +390,23 @@ impl Scenario for RangeFunctional {
             "four multi-file clients each verified the independent ordered ID oracle and exited",
         );
 
-        let baseline = resource_baseline(context)?;
         let hold = proxy.hold_next_read_with_suffix(".parquet")?;
-        let held_scan = scan.clone();
-        let mut actor =
-            ProviderActor::spawn(context, "a4-held-read", move |connection, statements| {
-                Ok(statements
-                    .run(connection, held_scan)?
-                    .and_then(unsigned_rows))
-            })?;
-        let mut kill_actor = None;
-        let mut entered = false;
-        let operation = (|| -> Result<()> {
-            actor.wait_started(context.remaining("receive held read connection ID")?)?;
-            hold.wait_until_entered(
-                context
-                    .remaining("observe held Parquet read")?
-                    .min(Duration::from_secs(30)),
-            )?;
-            entered = true;
-            let original_query = actor.current_query()?;
-            kill_actor = Some(ProviderActor::spawn(
-                context,
-                "a4-held-kill",
-                move |_control, _statements| {
-                    original_query
-                        .cancel()
-                        .context("cancel held multi-file Iceberg read")
-                },
-            )?);
-            kill_actor
-                .as_mut()
-                .expect("control actor installed")
-                .receive(
-                    context
-                        .remaining("await held read KILL QUERY")?
-                        .min(Duration::from_secs(10)),
-                )?;
-            hold.release();
-            hold.wait_until_cancelled_read_exited(
-                context
-                    .remaining("drain held Parquet read")?
-                    .min(Duration::from_secs(30)),
-            )?;
-            let result = actor.receive(context.remaining("await cancelled Iceberg read")?)?;
-            let error = result
-                .err()
-                .context("held Iceberg read unexpectedly succeeded after cancellation")?;
-            if !matches!(&error, StatementFailure::Trino(error) if error.error_code == 3 && error.error_name == "USER_CANCELED" && error.error_type == "USER_ERROR")
-            {
-                return Err(anyhow::Error::new(error)
-                    .context("held Iceberg read did not report query cancellation"));
-            }
-            Ok(())
-        })();
-        let mut cleanup = Vec::new();
-        if operation.is_err() {
-            if let Err(error) = actor.cancel(context) {
-                cleanup.push(error.context("cancel read"));
-            }
-            if let Some(actor) = &mut kill_actor
-                && let Err(error) = actor.cancel(context)
-            {
-                cleanup.push(error.context("cancel control"));
-            }
-        }
-        hold.release();
-        if entered
-            && let Err(error) = hold.wait_until_cancelled_read_exited(Duration::from_secs(30))
-        {
-            cleanup.push(error.context("held read terminal I/O"));
-        }
-        if let Err(error) = actor.finish_with(context, |result| {
-            result.map(|_| ()).map_err(anyhow::Error::from)
-        }) {
-            cleanup.push(error.context("read actual join and original result"));
-        }
-        if let Some(actor) = &mut kill_actor
-            && let Err(error) = actor.finish_with(context, |()| Ok(()))
-        {
-            cleanup.push(error.context("control actual join"));
-        }
-        if let Err(error) =
-            await_resource_convergence(context, &baseline, "held multi-file Iceberg cancellation")
-        {
-            cleanup.push(error.context("resource exit"));
-        }
-        if let Err(error) = record_cancelled_proxy_read(context, "a4-held-read", proxy, &hold) {
-            cleanup.push(error.context("proxy terminal evidence"));
-        }
-        let evidence = (|| -> Result<()> {
-            fs::write(
-                context.scenario_root().join("a4-held-read-exit.json"),
-                serde_json::to_vec_pretty(&serde_json::json!({
-                    "operation_error":operation.as_ref().err().map(provider_failure_receipt),
-                    "cleanup_errors":cleanup.iter().map(provider_failure_receipt).collect::<Vec<_>>(),
-                    "actual_actor_joins_completed":true,
-                    "causal_priority":"original operation first; post-cancel/Join results remain actual secondary objects",
-                }))?,
-            )?;
-            Ok(())
-        })();
-        if let Err(error) = evidence {
-            cleanup.push(error.context("persist original range exit evidence"));
-        }
-        finish_provider_operation(operation, cleanup)?;
-        context.action("cancelled a real held Parquet read and observed resource drain");
+        cancel_held_read(context, proxy, &hold, scan.clone(), "a4-held-read")?;
+        context.action("cancelled a real held Parquet read and observed native resource drain");
 
         let mut followup =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         verify_functional_rows(&mut followup, &scan)?;
         context.action("verified the full Iceberg oracle after cancellation");
+        drop(followup);
+        run_held_event_round(
+            context,
+            proxy,
+            fixture
+                .event_right_proxy
+                .as_ref()
+                .context("second event source proxy was not prepared")?,
+        )?;
         Ok(())
     }
 
@@ -482,12 +416,373 @@ impl Scenario for RangeFunctional {
             .lock()
             .map_err(|_| anyhow::anyhow!("range fixture lock poisoned"))?
             .take();
-        if let Some(LiveFixture { mut rest, proxy }) = fixture {
+        if let Some(LiveFixture {
+            mut rest,
+            proxy,
+            event_right_proxy,
+        }) = fixture
+        {
+            drop(event_right_proxy);
             drop(proxy);
             rest.shutdown().context("shutdown private range fixture")?;
         }
         Ok(())
     }
+}
+
+fn cancel_held_read(
+    context: &mut ScenarioContext,
+    proxy: &DelayedS3Proxy,
+    hold: &DelayedS3ReadHold,
+    held_scan: String,
+    label: &str,
+) -> Result<()> {
+    let baseline = resource_baseline(context)?;
+    let mut actor = ProviderActor::spawn(context, label, move |connection, statements| {
+        Ok(statements
+            .run(connection, held_scan)?
+            .and_then(unsigned_rows))
+    })?;
+    let mut kill_actor = None;
+    let mut entered = false;
+    let operation = (|| -> Result<()> {
+        actor.wait_started(context.remaining("receive held read connection ID")?)?;
+        hold.wait_until_entered(
+            context
+                .remaining("observe held object read")?
+                .min(Duration::from_secs(30)),
+        )?;
+        entered = true;
+        let original_query = actor.current_query()?;
+        let cancel_label = format!("{label}-cancel");
+        kill_actor = Some(ProviderActor::spawn(
+            context,
+            &cancel_label,
+            move |_control, _statements| {
+                original_query
+                    .cancel()
+                    .context("cancel the original held Iceberg read")
+            },
+        )?);
+        kill_actor
+            .as_mut()
+            .expect("control actor installed")
+            .receive(
+                context
+                    .remaining("await held read KILL QUERY")?
+                    .min(Duration::from_secs(10)),
+            )?;
+        hold.release();
+        hold.wait_until_cancelled_read_exited(
+            context
+                .remaining("drain the exact held object read")?
+                .min(Duration::from_secs(30)),
+        )?;
+        let result = actor.receive(context.remaining("await cancelled Iceberg read")?)?;
+        let error = result
+            .err()
+            .context("held Iceberg read unexpectedly succeeded after cancellation")?;
+        if !matches!(&error, StatementFailure::Trino(error) if error.error_code == 3 && error.error_name == "USER_CANCELED" && error.error_type == "USER_ERROR")
+        {
+            return Err(anyhow::Error::new(error)
+                .context("held Iceberg read did not report query cancellation"));
+        }
+        Ok(())
+    })();
+    let mut cleanup = Vec::new();
+    if operation.is_err() {
+        if let Err(error) = actor.cancel(context) {
+            cleanup.push(error.context("cancel read"));
+        }
+        if let Some(actor) = &mut kill_actor
+            && let Err(error) = actor.cancel(context)
+        {
+            cleanup.push(error.context("cancel control"));
+        }
+    }
+    hold.release();
+    if entered && let Err(error) = hold.wait_until_cancelled_read_exited(Duration::from_secs(30)) {
+        cleanup.push(error.context("held read terminal I/O"));
+    }
+    let read_join = actor.finish_with(context, |result| {
+        result.map(|_| ()).map_err(anyhow::Error::from)
+    });
+    let read_join_completed = read_join.is_ok();
+    if let Err(error) = read_join {
+        cleanup.push(error.context("read actual join and original result"));
+    }
+    let control_join_completed =
+        kill_actor
+            .as_mut()
+            .map(|actor| match actor.finish_with(context, |()| Ok(())) {
+                Ok(()) => true,
+                Err(error) => {
+                    cleanup.push(error.context("control actual join"));
+                    false
+                }
+            });
+    if let Err(error) = await_resource_convergence(context, &baseline, label) {
+        cleanup.push(error.context("resource exit"));
+    }
+    if let Err(error) = record_cancelled_proxy_read(context, label, proxy, hold) {
+        cleanup.push(error.context("proxy terminal evidence"));
+    }
+    let evidence = (|| -> Result<()> {
+        fs::write(
+            context.scenario_root().join(format!("{label}-exit.json")),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "operation_error":operation.as_ref().err().map(provider_failure_receipt),
+                "cleanup_errors":cleanup.iter().map(provider_failure_receipt).collect::<Vec<_>>(),
+                "read_actual_join_completed":read_join_completed,
+                "control_actual_join_completed":control_join_completed,
+                "causal_priority":"original operation first; post-cancel/Join results remain actual secondary objects",
+            }))?,
+        )?;
+        Ok(())
+    })();
+    if let Err(error) = evidence {
+        cleanup.push(error.context("persist original held read exit evidence"));
+    }
+    finish_provider_operation(operation, cleanup)
+}
+
+struct EventWindow {
+    sql: String,
+    manifest: String,
+    data_file: String,
+}
+
+fn prepare_event_window(
+    session: &mut SqlSession,
+    catalog: &str,
+    table: &str,
+    id: u64,
+) -> Result<EventWindow> {
+    let full_name = format!("{catalog}.{NAMESPACE}.{table}");
+    let snapshots = format!("{catalog}.{NAMESPACE}.\"{table}$snapshots\"");
+    let manifests = format!("{catalog}.{NAMESPACE}.\"{table}$manifests\"");
+    let files = format!("{catalog}.{NAMESPACE}.\"{table}$files\"");
+    session.execute(format!("CREATE TABLE {full_name} (id BIGINT)"))?;
+    session.execute(format!("INSERT INTO {full_name} VALUES (0)"))?;
+    let start = single_snapshot(session, format!("SELECT snapshot_id FROM {snapshots}"))?;
+    let old_files = text_column(session, format!("SELECT file_path FROM {files}"))?;
+    session.execute(format!("INSERT INTO {full_name} VALUES ({id})"))?;
+    let end = single_snapshot(
+        session,
+        format!("SELECT snapshot_id FROM {snapshots} WHERE parent_id = {start}"),
+    )?;
+    let new_manifests = text_column(
+        session,
+        format!("SELECT path FROM {manifests} WHERE added_snapshot_id = {end} AND content = 0"),
+    )?;
+    let new_files = text_column(session, format!("SELECT file_path FROM {files}"))?
+        .into_iter()
+        .filter(|path| !old_files.contains(path))
+        .collect::<Vec<_>>();
+    let ([manifest], [data_file]) = (new_manifests.as_slice(), new_files.as_slice()) else {
+        anyhow::bail!("one added manifest and data file are required for {full_name}");
+    };
+    Ok(EventWindow {
+        sql: format!(
+            "SELECT id FROM TABLE({catalog}.system.table_changes('{NAMESPACE}', '{table}', {start}, {end}))"
+        ),
+        manifest: proxy_object_path(manifest)?,
+        data_file: proxy_object_path(data_file)?,
+    })
+}
+
+fn text_column(session: &mut SqlSession, sql: String) -> Result<Vec<String>> {
+    session
+        .execute(sql)?
+        .rows
+        .into_iter()
+        .map(|row| match row.as_slice() {
+            [TrinoValue::Text(value)] => Ok(value.clone()),
+            _ => anyhow::bail!("expected one text cell, got {row:?}"),
+        })
+        .collect()
+}
+
+fn single_snapshot(session: &mut SqlSession, sql: String) -> Result<i64> {
+    let snapshots = integer_column(&session.execute(sql)?)?;
+    let [snapshot] = snapshots.as_slice() else {
+        anyhow::bail!("expected one exact snapshot ID, got {snapshots:?}");
+    };
+    Ok(*snapshot)
+}
+
+fn proxy_object_path(location: &str) -> Result<String> {
+    let path = canonical_s3(location)?;
+    Ok(format!(
+        "/{}",
+        path.strip_prefix("s3://")
+            .context("expected an S3 object")?
+    ))
+}
+
+fn run_held_event_round(
+    context: &mut ScenarioContext,
+    left: &DelayedS3Proxy,
+    right: &DelayedS3Proxy,
+) -> Result<()> {
+    let mut session =
+        SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+    let a = prepare_event_window(&mut session, CATALOG, "held_events_a", 101)?;
+    let b = prepare_event_window(&mut session, SECOND_EVENT_CATALOG, "held_events_b", 202)?;
+    drop(session);
+    let baseline = resource_baseline(context)?;
+    let hold_manifest = |proxy: &DelayedS3Proxy, window: &EventWindow, label: &str| {
+        proxy.hold_next_read_matching(
+            DelayedS3ReadMatch {
+                method: "GET".parse().expect("literal HTTP GET"),
+                object_path: window.manifest.clone(),
+                object_id: label.into(),
+                range: None,
+            },
+            DelayedS3HoldMode::BeforeForward,
+        )
+    };
+    let hold_a = hold_manifest(left, &a, "event_manifest_a")?;
+    let hold_b = hold_manifest(right, &b, "event_manifest_b")?;
+    right.label_object(&b.data_file, "event_data_b")?;
+    let sql = format!("{} UNION ALL {}", a.sql, b.sql);
+    let cancellation_sql = sql.clone();
+    let mut actor =
+        ProviderActor::spawn(context, "held-event-round", move |session, statements| {
+            Ok(statements.run(session, sql)?.and_then(unsigned_rows))
+        })?;
+    let mut a_entered = None;
+    let mut a_pending = None;
+    let mut b_entered = None;
+    let mut b_data_read = None;
+    let mut a_exited = None;
+    let operation = (|| -> Result<()> {
+        actor.wait_started(context.remaining("start the two-source event statement")?)?;
+        hold_a.wait_until_entered(
+            context
+                .remaining("hold A manifest GET")?
+                .min(Duration::from_secs(30)),
+        )?;
+        a_entered = Some(hold_a.read_exit_observation()?);
+        hold_b.wait_until_entered(
+            context
+                .remaining("hold B manifest GET")?
+                .min(Duration::from_secs(30)),
+        )?;
+        let b_held = hold_b.read_exit_observation()?;
+        b_entered = Some(b_held);
+        ensure!(
+            !b_held.upstream_body_complete
+                && !b_held.exact_connection_closed
+                && !b_held.upstream_error
+                && completed_event_data_read(right).is_none(),
+            "B produced rows or lost its exact manifest GET before its release: {b_held:?}"
+        );
+        hold_b.release();
+        let deadline = Instant::now()
+            + context
+                .remaining("B split and data read while A is held")?
+                .min(Duration::from_secs(30));
+        loop {
+            if let Some(event) = completed_event_data_read(right) {
+                b_data_read = Some(serde_json::json!({
+                    "request_id": event.request_id, "connection_id": event.connection_id,
+                    "body_bytes": event.bytes, "proxy_elapsed_millis": event.elapsed_millis,
+                }));
+                break;
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "B did not read its event Parquet file while A was held"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let observed = hold_a.read_exit_observation()?;
+        ensure!(
+            !observed.upstream_body_complete
+                && !observed.exact_connection_closed
+                && !observed.upstream_error
+                && !left.event_log().iter().any(|event| {
+                    event.request_id == observed.request_id
+                        && event.kind == DelayedS3EventKind::UpstreamStarted
+                }),
+            "A's exact manifest GET did not remain held when B read its event file: {observed:?}"
+        );
+        a_pending = Some(observed);
+        hold_a.release();
+        hold_a.wait_until_forwarded(context.remaining("finish A manifest read")?)?;
+        let mut rows =
+            actor.receive(context.remaining("receive exact event rows from both sources")?)??;
+        rows.sort_unstable();
+        ensure!(rows == [101, 202], "two-source event rows differ: {rows:?}");
+        let exited = hold_a.read_exit_observation()?;
+        ensure!(
+            exited.upstream_body_complete && !exited.upstream_error,
+            "A's original manifest read did not complete: {exited:?}"
+        );
+        a_exited = Some(exited);
+        Ok(())
+    })();
+    let mut cleanup = Vec::new();
+    if operation.is_err()
+        && let Err(error) = actor.cancel(context)
+    {
+        cleanup.push(error.context("cancel the original event statement"));
+    }
+    hold_a.release();
+    hold_b.release();
+    if let Err(error) = actor.finish_with(context, |result| {
+        result.map(|_| ()).map_err(anyhow::Error::from)
+    }) {
+        cleanup.push(error.context("join the original two-source event statement"));
+    }
+    if let Err(error) =
+        await_resource_convergence(context, &baseline, "held Iceberg manifest round")
+    {
+        cleanup.push(error.context("exit after the held Iceberg manifest round"));
+    }
+    let evidence = (|| -> Result<()> {
+        fs::write(
+            context.scenario_root().join("held-event-round.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "a_manifest_entered": a_entered,
+                "a_manifest_when_b_read": a_pending,
+                "b_manifest_before_release": b_entered,
+                "b_parquet_read_before_a_release": b_data_read,
+                "a_manifest_after_release": a_exited,
+                "operation_error": operation.as_ref().err().map(provider_failure_receipt),
+                "cleanup_errors": cleanup.iter().map(provider_failure_receipt).collect::<Vec<_>>(),
+            }))?,
+        )?;
+        Ok(())
+    })();
+    if let Err(error) = evidence {
+        cleanup.push(error.context("persist held Iceberg manifest round evidence"));
+    }
+    finish_provider_operation(operation, cleanup)?;
+    context.action("observed B's event Parquet read while A's original manifest GET was held in the same statement");
+
+    let cancel_hold = hold_manifest(left, &a, "event_manifest_a")?;
+    cancel_held_read(
+        context,
+        left,
+        &cancel_hold,
+        cancellation_sql,
+        "held-event-manifest-cancel",
+    )?;
+    context.action("cancelled a real held event manifest GET and observed its exact I/O exit");
+    Ok(())
+}
+
+fn completed_event_data_read(
+    proxy: &DelayedS3Proxy,
+) -> Option<novarocks_cluster_harness::delayed_s3::DelayedS3Event> {
+    proxy.event_log().into_iter().find(|event| {
+        event.object_id.as_deref() == Some("event_data_b")
+            && event.kind == DelayedS3EventKind::BodyComplete
+            && event.method.as_str() == "GET"
+            && event.bytes > 0
+    })
 }
 
 fn verify_functional_rows(connection: &mut SqlSession, sql: &str) -> Result<()> {

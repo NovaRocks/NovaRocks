@@ -330,13 +330,16 @@ fn table_changes_decodes_two_ranges_and_keeps_their_actual_row_counts() {
     let read_identity =
         TableChangesReadIdentity::try_new(uuid::Uuid::from_u128(1), [41; 32], 11, 9).unwrap();
     let source_schema = fixture.table.parse_table_schema().unwrap();
-    let handle = TableChangesFunctionHandle::try_new(TableChangesFunctionHandleParams {
-        schema_table_name: fixture.table.schema_table_name().clone(),
-        table_schema_json: fixture.table.table_schema_json().to_owned(),
-        name_mapping_json: None,
-        read_identity,
-    })
-    .unwrap();
+    let make_handle = |read_identity| {
+        TableChangesFunctionHandle::try_new(TableChangesFunctionHandleParams {
+            schema_table_name: fixture.table.schema_table_name().clone(),
+            table_schema_json: fixture.table.table_schema_json().to_owned(),
+            name_mapping_json: None,
+            read_identity,
+        })
+        .unwrap()
+    };
+    let handle = make_handle(read_identity);
     let millis = 1_700_000_000_123_i64;
     let projection = [
         IcebergColumnHandle::base_column_of(&source_schema, 1).unwrap(),
@@ -355,17 +358,14 @@ fn table_changes_decodes_two_ranges_and_keeps_their_actual_row_counts() {
     else {
         panic!("timestamp with time zone carrier");
     };
-    for (start, length, expected_ids) in [
-        (0, offset, vec![10_i64, 11]),
-        (offset, file_size - offset, vec![12, 13, 14]),
-    ] {
-        let split = TableChangesSplit::try_new(TableChangesSplitParams {
+    let make_split = |file: &std::path::Path, start, length| {
+        TableChangesSplit::try_new(TableChangesSplitParams {
             read_identity,
             change_type: TableChangesChangeType::DeletedFile,
             snapshot_id: 9,
             snapshot_timestamp_millis: millis,
             change_ordinal: 2,
-            path: path.to_str().unwrap().to_owned(),
+            path: file.to_str().unwrap().to_owned(),
             start,
             length,
             file_size,
@@ -380,7 +380,34 @@ fn table_changes_decodes_two_ranges_and_keeps_their_actual_row_counts() {
             decryption_data: None,
             split_weight: SplitWeight::STANDARD,
         })
-        .unwrap();
+        .unwrap()
+    };
+    let open = |handle: &TableChangesFunctionHandle,
+                split: &TableChangesSplit,
+                columns: &[IcebergColumnHandle],
+                poll_budget: &ConnectorPollBudget| {
+        create_table_changes_page_stream(
+            TableChangesPageSourceRequest {
+                handle,
+                split,
+                columns,
+                footers: fixture.footers.clone(),
+                access_binding: fixture.access_binding.clone(),
+                context: fixture.context.clone(),
+                cache: None,
+                budget: fixture.sizing,
+                reader_options: fixture.options.reader_options,
+                parquet_policy: fixture.parquet_policy,
+                scheduled_split_sequence_id: 0,
+            },
+            poll_budget,
+        )
+    };
+    for (start, length, expected_ids) in [
+        (0, offset, vec![10_i64, 11]),
+        (offset, file_size - offset, vec![12, 13, 14]),
+    ] {
+        let split = make_split(&path, start, length);
         for only_events in [false, true] {
             let poll_budget = ConnectorPollBudget::new();
             let columns = if only_events {
@@ -388,23 +415,7 @@ fn table_changes_decodes_two_ranges_and_keeps_their_actual_row_counts() {
             } else {
                 &projection[..]
             };
-            let stream = create_table_changes_page_stream(
-                TableChangesPageSourceRequest {
-                    handle: &handle,
-                    split: &split,
-                    columns,
-                    footers: fixture.footers.clone(),
-                    access_binding: fixture.access_binding.clone(),
-                    context: fixture.context.clone(),
-                    cache: None,
-                    budget: fixture.sizing,
-                    reader_options: fixture.options.reader_options,
-                    parquet_policy: fixture.parquet_policy,
-                    scheduled_split_sequence_id: 0,
-                },
-                &poll_budget,
-            )
-            .unwrap();
+            let stream = open(&handle, &split, columns, &poll_budget).unwrap();
             let mut stream = DrivenStream::new(&runtime, stream, poll_budget);
             let mut row_count = 0;
             let mut ids = Vec::<i64>::new();
@@ -447,6 +458,32 @@ fn table_changes_decodes_two_ranges_and_keeps_their_actual_row_counts() {
             stream.close().unwrap();
         }
     }
+
+    let missing = make_split(&directory.path().join("missing.parquet"), 0, file_size);
+    use novarocks_spi::connector::ConnectorErrorKind;
+    for other in [
+        TableChangesReadIdentity::try_new(uuid::Uuid::from_u128(2), [41; 32], 11, 9).unwrap(),
+        TableChangesReadIdentity::try_new(uuid::Uuid::from_u128(1), [41; 32], 10, 9).unwrap(),
+    ] {
+        let poll_budget = ConnectorPollBudget::new();
+        let error = open(
+            &make_handle(other),
+            &missing,
+            &projection[1..],
+            &poll_budget,
+        )
+        .err()
+        .expect("misdirected event split must fail before building a metadata page");
+        assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+    }
+    let poll_budget = ConnectorPollBudget::new();
+    let stream = open(&handle, &missing, &projection[..1], &poll_budget).unwrap();
+    let mut stream = DrivenStream::new(&runtime, stream, poll_budget);
+    assert_eq!(
+        stream.next_page().unwrap_err().kind(),
+        ConnectorErrorKind::NotFound
+    );
+    stream.close().unwrap();
 }
 
 #[test]

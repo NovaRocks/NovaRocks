@@ -123,8 +123,13 @@ object TableChangesFixture {
     require(removed == Vector(old.location().toString), s"Removed historical files: $removed")
     t.updateSchema().updateColumn("region", Types.LongType.get()).commit()
     t.updateSpec().removeField("region").commit()
-    t.updateSchema().deleteColumn("region").renameColumn("order_id", "order_key").commit()
+    val oldBusinessId = oldSchema.findField("_change_type").fieldId()
+    t.updateSchema().deleteColumn("region").deleteColumn("_change_type")
+      .renameColumn("order_id", "order_key").commit()
+    t.updateSchema().addColumn("_change_type", Types.StringType.get()).commit()
     t.refresh()
+    val newBusinessId = t.schema().findField("_change_type").fieldId()
+    require(newBusinessId != oldBusinessId)
     fixed(t, 170).newFastAppend().appendFile(file(t, "empty-end", Seq.empty)).commit()
     observed(t, 170, Some(169L), "append")
     val actual = rows(t, old, oldSchema) { row =>
@@ -135,7 +140,8 @@ object TableChangesFixture {
     val entry = added.addedDataFiles(t.io()).asScala.find(_.location() == old.location()).get
     require(entry.partition().get(0, classOf[java.lang.Integer]).intValue() == -7)
     println(s"TRC10_HISTORICAL path=${entry.location()} spec=${entry.specId()} " +
-      s"schema=${oldSchema.schemaId()} tuple=-7 type=INT row=17")
+      s"schema=${oldSchema.schemaId()} tuple=-7 type=INT row=17 " +
+      s"old_business_id=$oldBusinessId new_business_id=$newBusinessId")
   }
 
   def rejected(spark: SparkSession, name: String): Unit = {
