@@ -1333,8 +1333,7 @@ pub fn resolve_current_view_documents(
     let ConnectorObjectKind::MaterializedView { storage_table } = &public_view.kind else {
         return contract("public object is not a materialized view");
     };
-    if public_view.storage_catalog_present
-        || storage_table.catalog.is_some()
+    if storage_table.catalog.is_some()
         || storage_table.namespace.as_ref() != [view.table.namespace.clone()]
         || storage_table.name != view.table.table
         || public_view.identity.instance_id != view.table.instance_id
@@ -2609,7 +2608,7 @@ mod view_document_tests {
                     catalog: None,
                 },
             },
-            storage_catalog_present: false,
+            storage_catalog_present: true,
             definition_digest: Ok([7; 32]),
             metadata: Ok(ConnectorViewMetadataValue {
                 identity,

@@ -301,7 +301,7 @@ pub(crate) async fn observe_public_view_storage(
     let [namespace] = storage_table.namespace.as_ref() else {
         return Ok(NamedViewStorage::CannotResolve);
     };
-    if view.storage_catalog_present || storage_table.catalog.is_some() {
+    if storage_table.catalog.is_some() {
         return Ok(NamedViewStorage::CannotResolve);
     }
     if view.identity.instance_id != planning.binding().descriptor().instance_id {
