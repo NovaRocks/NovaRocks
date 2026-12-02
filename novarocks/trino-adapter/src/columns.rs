@@ -1288,6 +1288,7 @@ mod tests {
                         parametric_interval: false,
                         variant,
                         variant_binary,
+                        number: false,
                     };
                     let mut types = vec![
                         NativeRenderType::Null,
@@ -1299,6 +1300,7 @@ mod tests {
                         NativeRenderType::Date,
                         NativeRenderType::Json,
                         NativeRenderType::Variant,
+                        NativeRenderType::Number,
                     ];
                     for bits in [8, 16, 32, 64] {
                         types.push(NativeRenderType::SignedInteger(bits));
@@ -1330,8 +1332,10 @@ mod tests {
                             },
                         ))));
                     }
-                    let schema = schema(types, facts);
-                    let _ = assert_exact_construction(&schema);
+                    for number in [false, true] {
+                        let schema = schema(types.clone(), TrinoJsonFacts { number, ..facts });
+                        let _ = assert_exact_construction(&schema);
+                    }
                 }
             }
         }
