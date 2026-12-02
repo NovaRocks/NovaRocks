@@ -27,8 +27,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use novarocks_execution::runtime_filter::{
-    RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterConsumerContract,
-    RuntimeFilterExecutionContract, RuntimeFilterProducerContract,
+    RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterCompletion,
+    RuntimeFilterConsumerContract, RuntimeFilterExecutionContract, RuntimeFilterNullSemantics,
+    RuntimeFilterProducerContract, RuntimeFilterProducerKind, RuntimeFilterReduction,
 };
 use novarocks_types::UniqueId;
 
@@ -51,15 +52,20 @@ pub enum BackendMaterializationOwner {
     Aggregator,
 }
 
-/// Sealed authority for one best-effort Frontend feedback publication.  This
-/// stays in the Backend install domain rather than retaining the protobuf
-/// carrier after native decoding.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BackendFrontendFeedbackMode {
+    Optional,
+    EmptyContentDemand,
+    RequiredScopePresence,
+}
+
+/// Sealed authority for one terminal Frontend feedback publication.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BackendFrontendFeedbackPublication {
     publisher_owner: BackendMaterializationOwner,
     contract_digest: [u8; 32],
     max_encoded_domain_bytes: usize,
-    publish_empty_content_demand: bool,
+    mode: BackendFrontendFeedbackMode,
 }
 
 impl BackendFrontendFeedbackPublication {
@@ -75,7 +81,7 @@ impl BackendFrontendFeedbackPublication {
             publisher_owner,
             contract_digest,
             max_encoded_domain_bytes,
-            publish_empty_content_demand: false,
+            mode: BackendFrontendFeedbackMode::Optional,
         })
     }
 
@@ -92,12 +98,37 @@ impl BackendFrontendFeedbackPublication {
     }
 
     pub fn with_empty_content_demand(mut self, enabled: bool) -> Self {
-        self.publish_empty_content_demand = enabled;
+        self.mode = if enabled {
+            BackendFrontendFeedbackMode::EmptyContentDemand
+        } else {
+            BackendFrontendFeedbackMode::Optional
+        };
         self
     }
 
+    pub fn with_required_scope_presence(mut self) -> Result<Self, BackendParticipantInstallError> {
+        if self.mode != BackendFrontendFeedbackMode::Optional
+            || self.publisher_owner != BackendMaterializationOwner::DirectSource
+        {
+            return Err(BackendParticipantInstallError::InvalidFeedbackPublication);
+        }
+        self.mode = BackendFrontendFeedbackMode::RequiredScopePresence;
+        Ok(self)
+    }
+
     pub const fn publishes_empty_content_demand(&self) -> bool {
-        self.publish_empty_content_demand
+        matches!(self.mode, BackendFrontendFeedbackMode::EmptyContentDemand)
+    }
+
+    pub const fn publishes_required_scope_presence(&self) -> bool {
+        matches!(
+            self.mode,
+            BackendFrontendFeedbackMode::RequiredScopePresence
+        )
+    }
+
+    pub const fn publishes_exact_empty_membership(&self) -> bool {
+        !matches!(self.mode, BackendFrontendFeedbackMode::Optional)
     }
 }
 
@@ -443,22 +474,42 @@ impl BackendChannelInstall {
         let RuntimeFilterExecutionContract::Membership(schema) = &self.execution_contract else {
             return Err(BackendParticipantInstallError::InvalidFeedbackPublication);
         };
+        let invalid = BackendParticipantInstallError::InvalidFeedbackPublication;
         if self.lifecycle != BackendChannelLifecycle::CompleteOnce
             || self.producers.is_empty()
             || schema.digest() != publication.contract_digest()
-            || (publication.publishes_empty_content_demand()
-                && (schema.null_semantics() != novarocks_execution::runtime_filter::RuntimeFilterNullSemantics::NullSafeEqual
-                    || self.availability_coverage != self.terminal_coverage
-                    || !matches!(&self.terminal_coverage, BackendCoverage::AllOf(children)
-                        if matches!(children.as_slice(), [BackendCoverage::Witness(witness)]
-                            if self.producers.len() == 1 && self.producers.values().all(|producer|
-                                producer.coverage_witness() == *witness)))))
-            || !self
-                .outbound_materialization_groups
-                .values()
-                .any(|group| group.owner() == publication.publisher_owner())
         {
-            return Err(BackendParticipantInstallError::InvalidFeedbackPublication);
+            return Err(invalid);
+        }
+        if publication.publishes_exact_empty_membership()
+            && (schema.null_semantics() != RuntimeFilterNullSemantics::NullSafeEqual
+                || self.availability_coverage != self.terminal_coverage
+                || !matches!(&self.terminal_coverage, BackendCoverage::AllOf(children)
+                    if matches!(children.as_slice(), [BackendCoverage::Witness(witness)]
+                        if self.producers.len() == 1 && self.producers.values().all(|producer|
+                            producer.coverage_witness() == *witness))))
+        {
+            return Err(invalid);
+        }
+        if publication.publishes_required_scope_presence() {
+            let producer = self.producers.values().next().ok_or(invalid)?;
+            if schema.key_data_type() != &arrow::datatypes::DataType::Boolean
+                || schema.value_type().is_none_or(|ty| ty.nullable())
+                || producer.expected_tasks().len() != 1
+                || producer.contract().kind() != RuntimeFilterProducerKind::Membership
+                || producer.contract().completion() != RuntimeFilterCompletion::ProducerClosed
+                || producer.contract().reduction() != RuntimeFilterReduction::SetUnion
+                || !self.consumers.is_empty()
+                || !self.outbound_materialization_groups.is_empty()
+            {
+                return Err(invalid);
+            }
+        } else if !self
+            .outbound_materialization_groups
+            .values()
+            .any(|group| group.owner() == publication.publisher_owner())
+        {
+            return Err(invalid);
         }
         self.frontend_feedback_publication = Some(publication);
         Ok(self)
@@ -516,6 +567,7 @@ pub struct BackendParticipantInstall {
     local_participant_id: u32,
     channels: BTreeMap<RuntimeFilterChannelId, BackendChannelInstall>,
     routing: BackendRoutingShard,
+    required_scope_feedback_task: Option<UniqueId>,
 }
 
 impl BackendParticipantInstall {
@@ -526,16 +578,43 @@ impl BackendParticipantInstall {
         routing: BackendRoutingShard,
     ) -> Result<Self, BackendParticipantInstallError> {
         let mut by_id = BTreeMap::new();
+        let mut required_scope_feedback_task = None;
+        let mut has_optional_feedback = false;
+        let invalid = BackendParticipantInstallError::InvalidFeedbackPublication;
         for channel in channels {
+            if let Some(publication) = channel.frontend_feedback_publication() {
+                if publication.publishes_required_scope_presence() {
+                    let (binding, producer) =
+                        channel.producers().first_key_value().ok_or(invalid)?;
+                    let task = *producer.expected_tasks().first().ok_or(invalid)?;
+                    if required_scope_feedback_task.replace(task).is_some()
+                        || routing.participant() != participant
+                        || routing.local_participant_id() != local_participant_id
+                        || !routing.is_exclusive_local_producer(
+                            channel.channel_id(),
+                            *binding,
+                            task,
+                        )
+                    {
+                        return Err(invalid);
+                    }
+                } else {
+                    has_optional_feedback = true;
+                }
+            }
             if by_id.insert(channel.channel_id(), channel).is_some() {
                 return Err(BackendParticipantInstallError::DuplicateChannel);
             }
+        }
+        if required_scope_feedback_task.is_some() && has_optional_feedback {
+            return Err(invalid);
         }
         Ok(Self {
             participant,
             local_participant_id,
             channels: by_id,
             routing,
+            required_scope_feedback_task,
         })
     }
 
@@ -549,6 +628,10 @@ impl BackendParticipantInstall {
     pub const fn channels(&self) -> &BTreeMap<RuntimeFilterChannelId, BackendChannelInstall> {
         &self.channels
     }
+    pub const fn required_scope_feedback_task(&self) -> Option<UniqueId> {
+        self.required_scope_feedback_task
+    }
+
     pub const fn routing(&self) -> &BackendRoutingShard {
         &self.routing
     }

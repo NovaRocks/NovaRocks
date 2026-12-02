@@ -1,5 +1,5 @@
 -- query 3
--- legacy
+-- types	varchar	bigint	bigint
 region	c	s
 east	2	30
 west	2	30
@@ -11,7 +11,7 @@ east	2	30
 west	2	30
 
 -- query 7
--- legacy
+-- types	varchar	bigint	bigint
 region	c	s
 east	3	35
 west	3	35
@@ -23,7 +23,7 @@ east	3	35
 west	3	35
 
 -- query 11
--- legacy
+-- types	varchar	bigint	bigint
 region	c	s
 east	3	35
 

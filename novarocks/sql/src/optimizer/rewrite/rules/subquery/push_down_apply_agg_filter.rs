@@ -455,7 +455,6 @@ mod tests {
                 ],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             vec![],
@@ -599,7 +598,7 @@ mod tests {
         assert_eq!(new_apply.correlation_conjuncts.len(), 1);
         let conj = &new_apply.correlation_conjuncts[0];
         let Some((BinOp::Eq, [left, right])) =
-            crate::common::binary_operator::typed_comparison(&conj)
+            crate::common::binary_operator::typed_comparison(conj)
         else {
             panic!("correlation conjunct must be a BinaryOp(Eq), got: {conj:?}");
         };
@@ -978,7 +977,6 @@ mod tests {
                 ],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             vec![],

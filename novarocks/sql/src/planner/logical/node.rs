@@ -64,6 +64,7 @@ pub(crate) enum LogicalPlanKind {
     CTEConsume(PlanCTEConsumeNode),
     Apply(Box<LogicalApplyNode>),
     ContentApply(crate::optimizer::operator::ContentApplyOp),
+    PersistentGroupingHash(crate::optimizer::operator::PersistentGroupingHashOp),
     ImvDelta(LogicalImvDeltaNode),
     ImvVersion(LogicalImvVersionNode),
 }
@@ -101,6 +102,7 @@ impl LogicalPlanKind {
             LogicalPlanKind::CTEConsume(_) => "CTEConsume",
             LogicalPlanKind::Apply(_) => "Apply",
             LogicalPlanKind::ContentApply(_) => "ContentApply",
+            LogicalPlanKind::PersistentGroupingHash(_) => "PersistentGroupingHash",
             LogicalPlanKind::ImvDelta(_) => "ImvDelta",
             LogicalPlanKind::ImvVersion(_) => "ImvVersion",
         }
@@ -131,6 +133,7 @@ impl LogicalPlanKind {
             "CTEConsume",
             "Apply",
             "ContentApply",
+            "PersistentGroupingHash",
             "ImvDelta",
             "ImvVersion",
         ]
@@ -436,7 +439,6 @@ mod plan_tests {
             columns: vec![],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: Some(crate::planner::payload::MvRewriteSelection::unverified(
                 "mv_orders_rollup".to_string(),
             )),

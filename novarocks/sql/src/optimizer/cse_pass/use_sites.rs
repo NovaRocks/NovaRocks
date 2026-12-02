@@ -197,16 +197,21 @@ impl UseSites {
                     .map_err(|_| SqlCompileError::ResourceExhausted)?,
                 has_else: else_expr.is_some(),
             },
-            ScalarNode::FunctionCall { args, .. } => {
+            ScalarNode::FunctionCall { args, binding, .. } => {
                 if let Some(&shape) = self.call_shapes.get(&id) {
                     return Ok(shape);
                 }
                 work.flush()?;
-                let shape = match scalars.call_argument_control(id, work.control())? {
-                    Some(control) => {
-                        novarocks_expression::installed_scalar_control_shape(control, args.len())
+                let shape = if let Some(path) = binding.json_path() {
+                    Some(ControlShape::JsonPath(path.control()))
+                } else {
+                    match scalars.call_argument_control(id, work.control())? {
+                        Some(control) => novarocks_expression::installed_scalar_control_shape(
+                            control,
+                            args.len(),
+                        ),
+                        None => None,
                     }
-                    None => None,
                 };
                 if matches!(
                     shape,

@@ -122,18 +122,36 @@ impl ScanAssignments {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExchangeInputAssignment {
     sender_count: NonZeroUsize,
+    source_roster: Option<std::sync::Arc<[novarocks_execution_contract::ExchangeSource]>>,
 }
 
 impl ExchangeInputAssignment {
     pub const fn new(sender_count: NonZeroUsize) -> Self {
-        Self { sender_count }
+        Self {
+            sender_count,
+            source_roster: None,
+        }
     }
 
     pub const fn sender_count(&self) -> NonZeroUsize {
         self.sender_count
+    }
+
+    pub fn with_source_roster(
+        mut self,
+        sources: std::sync::Arc<[novarocks_execution_contract::ExchangeSource]>,
+    ) -> Self {
+        self.source_roster = Some(sources);
+        self
+    }
+
+    pub(crate) fn source_roster(
+        &self,
+    ) -> Option<&std::sync::Arc<[novarocks_execution_contract::ExchangeSource]>> {
+        self.source_roster.as_ref()
     }
 }
 

@@ -255,6 +255,8 @@ impl PureFunctionMetadataOwner for ConcatOwner {
 }
 
 impl FunctionEffectOwner for ConcatOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -292,6 +294,8 @@ impl FunctionEffectOwner for ConcatOwner {
 }
 
 impl PureScalarImplementation for ConcatOwner {
+    crate::register_checked_pure_preparation!(scalar, "string-concat-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

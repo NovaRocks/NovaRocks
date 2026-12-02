@@ -29,9 +29,12 @@ use crate::control_runtime::{
     participation_host_jobs::ParticipationHostJobError,
     request_ready::ControlRequestReady,
 };
+use crate::{ParticipationLifecycleEvent, ParticipationLifecycleFact};
 use novarocks_control_runtime::actor_turn::{ActorTurnError, EffectTicket};
 use novarocks_control_runtime_core::effect::EffectState;
-use novarocks_worker_protocol::participation::ParticipationEffect;
+use novarocks_worker_protocol::participation::{
+    ParticipationAbortOrigin, ParticipationClose, ParticipationEffect,
+};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
 #[derive(Debug)]
@@ -233,28 +236,39 @@ impl ParticipationHostRecord {
                 }),
             WorkerAction::Participation(ParticipationEffect::PublishParticipationConvergence {
                 close_epoch,
-                ..
+                receipt,
+                abort_observation,
             }) => {
                 if let Err(error) = self.control_runtime.validate_effect_ticket(&ticket) {
                     return Err(self
                         .retain_io_refusal(ticket, ParticipationIoHandoffError::ActorTurn(error)));
                 }
-                if self
-                    .resources
-                    .execution_close_epoch
-                    .is_some_and(|original| original != *close_epoch)
+                if receipt.participation() != self.identity
+                    || self
+                        .resources
+                        .execution_close_epoch
+                        .is_some_and(|original| original != *close_epoch)
                 {
                     return Err(
                         self.retain_io_refusal(ticket, ParticipationIoHandoffError::WrongOwner)
                     );
                 }
+                let event = abort_observation.map(|origin| ParticipationLifecycleEvent {
+                    participation: receipt.participation(),
+                    close_epoch: close_epoch.get(),
+                    fact: ParticipationLifecycleFact::AbortConverged(origin),
+                });
                 self.resources.execution_close_epoch = Some(*close_epoch);
                 self.complete_host_effect(ticket).map_err(|refusal| {
                     self.retain_io_refusal(
                         refusal.ticket,
                         ParticipationIoHandoffError::ActorTurn(refusal.error),
                     )
-                })
+                })?;
+                if let (Some(ports), Some(event)) = (&tasks.protocol_events, event) {
+                    ports.try_observe_participation(event);
+                }
+                Ok(())
             }
             WorkerAction::Participation(ParticipationEffect::WakeInternal) => {
                 self.handoff_internal_wake(ticket).map_err(|refusal| {
@@ -286,7 +300,7 @@ impl ParticipationHostRecord {
             WorkerAction::Participation(ParticipationEffect::CloseExternalAdmission {
                 participation,
                 generation,
-                reason,
+                close,
             }) if *participation == self.identity => {
                 if let Err(error) = self
                     .control_runtime
@@ -298,8 +312,22 @@ impl ParticipationHostRecord {
                 }
                 match self.close_task_io_admission(*participation, *generation, tasks) {
                     Ok(true) => {
-                        let (generation, reason) = (*generation, *reason);
-                        self.stage_participation_admission_close(ticket, generation, reason);
+                        let (close_epoch, close) = (*generation, *close);
+                        self.stage_participation_admission_close(
+                            ticket,
+                            close_epoch,
+                            close.abort_cause(),
+                        );
+                        if close
+                            == ParticipationClose::Abort(ParticipationAbortOrigin::LocalLeaseExpiry)
+                            && let Some(ports) = &tasks.protocol_events
+                        {
+                            ports.try_observe_participation(ParticipationLifecycleEvent {
+                                participation: self.identity,
+                                close_epoch: close_epoch.get(),
+                                fact: ParticipationLifecycleFact::LocalLeaseExpired,
+                            });
+                        }
                         Ok(())
                     }
                     result => {

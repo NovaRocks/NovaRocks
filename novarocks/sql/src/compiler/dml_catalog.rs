@@ -221,7 +221,7 @@ impl SqlDmlCatalogPreparation {
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         policy: ConstantValidation,
     ) -> Result<SqlDmlAnalysisProgress, SqlCompileError> {
-        let functions = functions.snapshot();
+        let functions = functions.snapshot_with_execution(Arc::clone(&sealed_functions));
         let pass = TableSequencePass::request(
             Arc::clone(&sealed_functions),
             self.catalog.next_need_ordinal(),
@@ -472,9 +472,8 @@ mod tests {
             ValueLogicalType::Variant,
         )
         .unwrap();
-        let bytes =
-            novarocks_types::value::variant_encode::encode_json_text_to_variant_bytes("null")
-                .unwrap();
+        // Empty Parquet metadata followed by the Variant null primitive.
+        let bytes = [4, 0, 0, 0, 0x11, 0, 0, 0];
         ConstantValue::from_binary(
             Arc::new(arrow::datatypes::Field::new(
                 "",

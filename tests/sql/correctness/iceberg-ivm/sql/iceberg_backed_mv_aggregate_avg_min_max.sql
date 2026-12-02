@@ -93,17 +93,23 @@ ORDER BY k;
 CREATE MATERIALIZED VIEW bad_avg_star AS SELECT k, AVG(*) AS invalid_avg FROM measurements GROUP BY k;
 
 -- query 9
--- This expression has no declared name; name validation precedes aggregate admission.
--- @expect_trino_error=MISSING_COLUMN_NAME,USER_ERROR
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 CREATE MATERIALIZED VIEW bad_avg_string AS SELECT k, AVG(s) FROM measurements GROUP BY k;
 
 -- query 10
+-- The resolved AVG overload still requires a name in the persisted output.
+-- @expect_trino_error=MISSING_COLUMN_NAME,USER_ERROR
+CREATE MATERIALIZED VIEW unnamed_avg AS SELECT k, AVG(v) FROM measurements GROUP BY k;
+
+-- query 11
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 CREATE MATERIALIZED VIEW bad_min_star AS SELECT k, MIN(*) AS invalid_min FROM measurements GROUP BY k;
 
--- query 11
+-- query 12
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS measurements_mv;
+DROP MATERIALIZED VIEW IF EXISTS bad_avg_string;
+DROP MATERIALIZED VIEW IF EXISTS unnamed_avg;
 DROP TABLE ice_rest.ns_${uuid0}.measurements ;
 DROP SCHEMA ice_rest.ns_${uuid0};

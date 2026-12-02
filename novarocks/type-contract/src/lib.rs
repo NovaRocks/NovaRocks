@@ -120,8 +120,10 @@ pub use arithmetic::{
 pub use array_generate::array_generate_item_type;
 pub use carrier_parameters::{CarrierParameterError, validate_arrow_carrier_parameters_observed};
 pub use coercion::{wider_type, wider_type_with_construction};
+pub use comparison::key_leaf_with_json;
 pub use comparison::{
-    ComparisonOperator, JoinKeyMatch, KeyComparison, KeyLeaf, KeyRelation,
+    ComparisonOperator, JSON_CANONICAL_VIEW_FUNCTION_ID, JSON_GROUP_REPRESENTATIVE_ID,
+    JSON_GROUP_REPRESENTATIVE_NAME, JoinKeyMatch, KeyComparison, KeyLeaf, KeyRelation,
     OrderedComparisonAlgorithm, UnsupportedKeyType, canonical_f32_bits, canonical_f64_bits,
     key_character_bytes_observed, key_domains_match_observed, key_leaf,
 };
@@ -159,7 +161,7 @@ pub use logical::{
 pub use partition::{
     BucketLayoutAlgorithm, PartitionCountParameterId, PartitionCountParameterIdentityError,
     PartitionHashAlgorithm, PartitionHashDomain, PartitionSpaceId, PartitionSpaceIdentityError,
-    avalanche_hash_u64,
+    avalanche_hash_u64, contains_variant,
 };
 pub use schema::{
     TypeComparisonStep, arrow_data_types_equal_borrowed_observed,
@@ -193,9 +195,7 @@ pub use value_arithmetic::{
     arithmetic_result_value_shape_with_op, arithmetic_result_value_type_with_op,
     is_integer_value_type, is_numeric_value_type,
 };
-pub use value_projection::{
-    VariantTargetTypeError, arrow_type_equals_ignoring_metadata, variant_get_target_type,
-};
+pub use value_projection::arrow_type_equals_ignoring_metadata;
 
 pub use window::{WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits};
 

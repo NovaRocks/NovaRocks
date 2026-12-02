@@ -26,6 +26,7 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum ObservationAction {
     TaskProtocol,
+    ParticipationLifecycle,
     ReaderMarker,
     WriterMarker,
     CatalogMaterialization,
@@ -37,6 +38,7 @@ impl ObservationAction {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::TaskProtocol => "task-protocol",
+            Self::ParticipationLifecycle => "participation-lifecycle",
             Self::ReaderMarker => "reader-marker",
             Self::WriterMarker => "writer-marker",
             Self::CatalogMaterialization => "catalog-materialization",
@@ -93,8 +95,8 @@ macro_rules! marker_registry {
 
 use MarkerActivation::{FaultInjection, Observation, Unconditional};
 use ObservationAction::{
-    CatalogLifecycle, CatalogMaterialization, ExchangeSnapshot, ReaderMarker, TaskProtocol,
-    WriterMarker,
+    CatalogLifecycle, CatalogMaterialization, ExchangeSnapshot, ParticipationLifecycle,
+    ReaderMarker, TaskProtocol, WriterMarker,
 };
 
 marker_registry! {
@@ -113,7 +115,8 @@ marker_registry! {
     CONNECTOR_UNIT_READER_OPEN => ("NOVAROCKS_CONNECTOR_UNIT_READER_OPEN", Reader, Observation(ReaderMarker), ["catalog_version", "instance", "provider", "scheduled_split_sequence_id"]),
     CONNECTOR_WRITER_OPENED => ("NOVAROCKS_CONNECTOR_WRITER_OPENED", Writer, Observation(WriterMarker), ["driver_id", "execution_id", "plan_node", "role", "task_key", "write_target", "writer_ordinal"]),
     EXACT_MYSQL_TARGET_BOUND => ("NOVAROCKS_EXACT_MYSQL_TARGET_BOUND", Frontend, Unconditional, ["connection_generation", "connection_id", "session_connection_id", "session_key", "sql_sha256", "statement_generation"]),
-    EXCHANGE_SNAPSHOT => ("NOVAROCKS_EXCHANGE_SNAPSHOT", Exchange, Observation(ExchangeSnapshot), ["attempt", "block_epoch", "blocked_generation", "close", "current_generation", "custody_through", "destination", "destination_stage", "destination_task", "destination_task_key", "driver_id", "event", "execution_id", "expected_senders", "frozen_generation", "granted_through", "node_id", "reason", "sender_count", "sender_ordinal", "sender_task_key", "sequence", "snapshot", "source", "source_generation", "source_name", "source_stage", "source_task", "task_key"]),
+    EXCHANGE_SNAPSHOT => ("NOVAROCKS_EXCHANGE_SNAPSHOT", Exchange, Observation(ExchangeSnapshot), ["attempt", "block_epoch", "blocked_generation", "close", "current_generation", "custody_through", "destination", "destination_stage", "destination_task", "destination_task_key", "driver_id", "edge", "event", "execution_id", "expected_senders", "frozen_generation", "granted_through", "node_id", "reason", "rows", "sender_count", "sender_ordinal", "sender_task_key", "sequence", "snapshot", "source", "source_fragment", "source_generation", "source_name", "source_stage", "source_task", "task_key", "work_account", "work_committed", "work_limit"]),
+    EXCHANGE_CTE_RETAINED => ("NOVAROCKS_EXCHANGE_CTE_RETAINED", Exchange, Observation(ExchangeSnapshot), ["cursor_capacity", "directory_capacity", "edge_id", "event", "execution_id", "lane", "published_rows", "queued_batches", "queued_rows", "reader_lag", "removed_batches", "retained_columns", "segment_slots", "source_stage", "source_task"]),
     EXCHANGE_MULTICAST_DRIVER_ENQUEUED => ("NOVAROCKS_EXCHANGE_MULTICAST_DRIVER_ENQUEUED", Exchange, Observation(ExchangeSnapshot), ["backend", "destination_task", "destination_task_key", "driver_id", "edge_id", "execution_id", "node_id", "rows", "stage", "task", "task_key"]),
     EXCHANGE_GRANT_ONLY_PROBE => ("NOVAROCKS_EXCHANGE_GRANT_ONLY_PROBE", Exchange, Observation(ExchangeSnapshot), ["destination", "destination_stage", "destination_task", "event", "execution_id", "node_id", "sender_ordinal", "source", "source_stage", "source_task"]),
     FRONTEND_ROOT_FIRST_READ => ("NOVAROCKS_FRONTEND_ROOT_FIRST_READ", Frontend, Unconditional, ["backend", "consumed", "execution_id", "installed_status_version", "stage", "task", "wanted"]),
@@ -128,6 +131,11 @@ marker_registry! {
     MEM_1_M07_ROOT_OBSERVATION_BUILD => ("NOVAROCKS_MEM_1_M07_ROOT_OBSERVATION_BUILD", Fixture, Unconditional, ["build_identity", "commit", "root_observation"]),
     MEM_1_M07_ROOT_OBSERVATION_FE => ("NOVAROCKS_MEM_1_M07_ROOT_OBSERVATION_FE", Fixture, Unconditional, ["frontend_process_id"]),
     MV_ACTION_ACTUAL_EXIT => ("NOVAROCKS_MV_ACTION_ACTUAL_EXIT", MaterializedView, Unconditional, ["backend", "client_query_id", "execution_id", "external_effect", "session_key", "stage", "statement_generation", "status_version", "task"]),
+    MV_AGGREGATE_STATE_ADJUDICATED => ("NOVAROCKS_MV_AGGREGATE_STATE_ADJUDICATED", MaterializedView, Unconditional, ["publication_id", "asserted_parent", "candidate_snapshot", "observed_main", "conclusion"]),
+    MV_AGGREGATE_PREFIX_VERIFIED => ("NOVAROCKS_MV_AGGREGATE_PREFIX_VERIFIED", MaterializedView, Unconditional, ["result_snapshot", "state_from", "state_to", "requested", "matched", "insufficient_keys"]),
+    MV_AGGREGATE_REFRESH_PLANNED => ("NOVAROCKS_MV_AGGREGATE_REFRESH_PLANNED", MaterializedView, Unconditional, ["catalog", "namespace", "table", "publication_id", "strategy", "result_snapshot", "state_snapshot", "delta_bytes", "complete_bytes", "partition_bytes"]),
+    MV_AGGREGATE_SCOPE_RESOLVED => ("NOVAROCKS_MV_AGGREGATE_SCOPE_RESOLVED", MaterializedView, Unconditional, ["execution_id", "task", "channel", "present"]),
+    MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED => ("NOVAROCKS_MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED", MaterializedView, Unconditional, ["execution_id", "fragment_id", "plan_node_id"]),
     MV_SCAN_PRUNING_COVERAGE => ("NOVAROCKS_MV_SCAN_PRUNING_COVERAGE", MaterializedView, Unconditional, ["execution_id", "scan", "basis", "files", "identity_digest"]),
     MV_CONTENT_TARGET_ENUMERATION_CLOSED => ("NOVAROCKS_MV_CONTENT_TARGET_ENUMERATION_CLOSED", MaterializedView, FaultInjection, ["execution_id", "scan", "token"]),
     MV_CONTENT_APPLY_INSERT_DROPPED => ("NOVAROCKS_MV_CONTENT_APPLY_INSERT_DROPPED", MaterializedView, FaultInjection, ["execution_id", "driver_id", "task_key", "token"]),
@@ -150,8 +158,8 @@ marker_registry! {
     PARTICIPATION_ESTABLISH_APPLIED => ("NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED", Participation, Observation(TaskProtocol), ["backend", "execution_id", "frontend"]),
     PARTICIPATION_ESTABLISH_CONFLICT => ("NOVAROCKS_PARTICIPATION_ESTABLISH_CONFLICT", Participation, Observation(TaskProtocol), ["backend", "execution_id", "frontend"]),
     PARTICIPATION_ESTABLISH_IDEMPOTENT => ("NOVAROCKS_PARTICIPATION_ESTABLISH_IDEMPOTENT", Participation, Observation(TaskProtocol), ["backend", "execution_id", "frontend"]),
-    PARTICIPATION_LEASE_EXPIRED => ("NOVAROCKS_PARTICIPATION_LEASE_EXPIRED", Participation, Observation(TaskProtocol), ["backend", "execution_id", "frontend"]),
-    PARTICIPATION_TERMINATION_COMPLETED => ("NOVAROCKS_PARTICIPATION_TERMINATION_COMPLETED", Participation, Observation(TaskProtocol), ["backend", "cause", "execution_id", "frontend", "retained_tasks"]),
+    PARTICIPATION_LEASE_EXPIRED => ("NOVAROCKS_PARTICIPATION_LEASE_EXPIRED", Participation, Observation(ParticipationLifecycle), ["backend", "close_epoch", "execution_id", "frontend"]),
+    PARTICIPATION_TERMINATION_COMPLETED => ("NOVAROCKS_PARTICIPATION_TERMINATION_COMPLETED", Participation, Observation(ParticipationLifecycle), ["backend", "cause", "close_epoch", "execution_id", "frontend"]),
     TASK_CONSTANT_IPC_RECORD => ("NOVAROCKS_TASK_CONSTANT_IPC_RECORD", Task, Observation(TaskProtocol), ["backend", "body_bytes", "execution_id", "fragment", "pool_id", "retained_bytes", "rows", "stage", "task"]),
     TASK_VALUES_BACKING => ("NOVAROCKS_TASK_VALUES_BACKING", Task, Observation(TaskProtocol), ["backend", "backing", "columns", "execution_id", "fragment", "node_id", "retained_bytes", "rows", "stage", "task"]),
     TASK_VALUES_SOURCE => ("NOVAROCKS_TASK_VALUES_SOURCE", Task, Observation(TaskProtocol), ["backend", "column", "execution_id", "first_ordinal", "fragment", "length", "node_id", "pool_id", "stage", "task"]),
@@ -222,6 +230,21 @@ mod tests {
             }
         }
         assert!(lookup("NOVAROCKS_UNKNOWN_MARKER").is_none());
+    }
+
+    #[test]
+    fn participation_lifecycle_records_use_their_own_action_and_epoch() {
+        for name in [
+            PARTICIPATION_LEASE_EXPIRED,
+            PARTICIPATION_TERMINATION_COMPLETED,
+        ] {
+            let marker = lookup(name).unwrap();
+            assert_eq!(marker.activation, Observation(ParticipationLifecycle));
+            assert!(marker.keys.contains(&"close_epoch"));
+        }
+        let completed = lookup(PARTICIPATION_TERMINATION_COMPLETED).unwrap();
+        assert!(completed.keys.contains(&"cause"));
+        assert!(!completed.keys.contains(&"retained_tasks"));
     }
 
     #[test]

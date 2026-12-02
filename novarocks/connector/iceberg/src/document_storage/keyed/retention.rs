@@ -66,6 +66,9 @@ pub(crate) fn deletable_versions(
         .values()
         .map(|root| root.identity)
         .collect();
+    pending.extend(super::aggregate_state::latest_layout_binding(
+        &full.current.slots,
+    )?);
     for snapshot in &full.snapshots {
         if !removed.contains(&snapshot.snapshot_id) {
             pending.extend(snapshot.records.iter().filter_map(|record| record.binding));

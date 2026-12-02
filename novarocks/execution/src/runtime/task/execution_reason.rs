@@ -577,9 +577,7 @@ pub(crate) enum ExecutionReason {
     WriterRequiredValue = 498,
     WindowKernelOutputContract = 499,
     WindowArrowAllocation = 500,
-    VariantKernelValue = 502,
-    VariantKernelContract = 503,
-    VariantKernelAllocation = 504,
+    // 502-504 are reserved for the retired Variant getter kernel.
     AnalyticContract = 505,
     AnalyticKeyExtent = 507,
     AnalyticArrowContract = 508,
@@ -591,7 +589,7 @@ pub(crate) enum ExecutionReason {
     StatisticsArtifactExtent = 538,
     StatisticsArrowContract = 540,
     StatisticsArrowAllocation = 541,
-    VariantMaterializationContract = 544,
+    // 544 is reserved for the retired derived Variant Scan output.
     FilterOperationContract = 546,
     FilterArrowContract = 547,
     FilterArrowAllocation = 548,
@@ -685,6 +683,8 @@ pub(crate) enum ExecutionReason {
     DriverActivationControlDrop = 669,
     DriverParkingControlDrop = 670,
     SetOperationStageContract = 671,
+    #[cfg(test)]
+    MvAggregateStateInconsistent = 672,
 }
 impl ExecutionReason {
     pub(crate) const fn code(self) -> NonZeroU16 {

@@ -208,7 +208,6 @@ mod tests {
                 columns: vec![output_column(id, "k", DataType::Int64)],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             vec![],
@@ -381,7 +380,7 @@ mod tests {
 
     fn assert_correlation_condition(condition: &TypedExpr) {
         let Some((BinOp::Eq, [left, right])) =
-            crate::common::binary_operator::typed_comparison(&condition)
+            crate::common::binary_operator::typed_comparison(condition)
         else {
             panic!("expected binary condition, got: {condition:?}");
         };

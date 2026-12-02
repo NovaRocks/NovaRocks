@@ -345,6 +345,13 @@ impl RuntimeFilterParticipant {
         bindings
     }
 
+    pub(crate) fn admits_frontend_feedback_carrier(&self, task_key: UniqueId) -> bool {
+        self.outbound
+            .install
+            .required_scope_feedback_task()
+            .is_none_or(|required| required == task_key)
+    }
+
     /// The session of a fragment whose program binds exactly `bindings`.
     ///
     /// The frontend deploys every binding of a fragment to each of its

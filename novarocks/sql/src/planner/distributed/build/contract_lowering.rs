@@ -53,7 +53,6 @@ use std::fmt;
 
 use arrow::datatypes::DataType;
 use novarocks_connector_contract::ConnectorWriteLayoutRecipeDraft;
-#[cfg(test)]
 use novarocks_physical_plan::ProviderReadOccurrenceId;
 use novarocks_spi::connector::read_stack::ConnectorReadRelationKind;
 use novarocks_spi::connector::write_stack::{
@@ -106,12 +105,12 @@ use super::lowered_draft::{
     AggregateRuntimeDemand, AggregateSourceTarget, AggregateStateEndpoint, AggregateStateLink,
     AggregateStateTransport, CanonicalAggregateOperationalRequest, CanonicalCallOperationalRequest,
     CapturedOperationalSource, EmittedOperationalCall, LoweredAggregateLogicalSource,
-    LoweredAggregateSourceEntry, LoweredExpressionLogicalSource, LoweredExpressionSourceEntry,
-    LoweredOperationalChannel, LoweredSqlPhysicalDraft, LoweredTableSourceEntry,
-    LoweredWindowSourceEntry, SqlExpressionCallKind, SqlLogicalSourceJournal,
-    SqlOperationalChannelRole, SqlOperationalProjectionError,
-    project_emitted_call_arguments_observed, project_emitted_writer_value_observed,
-    validate_expression_source_entry_observed, validate_table_source_entry_observed,
+    LoweredAggregateSourceEntry, LoweredExpressionSourceEntry, LoweredOperationalChannel,
+    LoweredSqlPhysicalDraft, LoweredTableSourceEntry, LoweredWindowSourceEntry,
+    SqlExpressionCallKind, SqlLogicalSourceJournal, SqlOperationalChannelRole,
+    SqlOperationalProjectionError, project_emitted_call_arguments_observed,
+    project_emitted_writer_value_observed, validate_expression_source_entry_observed,
+    validate_table_source_entry_observed,
 };
 use crate::analysis::cte::CteId;
 use crate::analysis::{ExprKind, LiteralValue, OutputColumn, TypedExpr};
@@ -303,6 +302,30 @@ pub(crate) fn lower_final_change_stream_write_plan(
     constant_policy: novarocks_constant_contract::ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
+    lower_final_change_stream_write_plan_with_scope(
+        plan,
+        version,
+        dop_domain,
+        input,
+        None,
+        functions,
+        sealed_functions,
+        constant_policy,
+        control,
+    )
+}
+
+pub(crate) fn lower_final_change_stream_write_plan_with_scope<'p>(
+    plan: &'p PhysicalPlanNode,
+    version: PlanVersionId,
+    dop_domain: PipelineDopDomain,
+    input: FinalChangeStreamWriteLowering<'_>,
+    required: Option<crate::planner::physical::required_repair_scope::ValidatedRepairScope<'p>>,
+    functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
+    sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    constant_policy: novarocks_constant_contract::ConstantValidation,
+    control: &'p dyn PureCompileControl,
+) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
     let FinalChangeStreamWriteLowering {
         input_completion,
         reads,
@@ -319,6 +342,7 @@ pub(crate) fn lower_final_change_stream_write_plan(
         constant_policy,
         control,
     )?;
+    visitor.required_repair = required.map(RequiredRepairEmission::new);
     visitor.input_completion = input_completion;
     dag.validate().map_err(invalid_write)?;
     if !matches!(plan.kind, PhysicalPlanKind::ChangeEventExpand(_)) {
@@ -430,6 +454,15 @@ fn drive_read_emission(
     domains: Option<Vec<novarocks_physical_plan::ResultValueDomain>>,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
     visitor.unstatable_runtime_filters = unstatable_runtime_filters(plan, &mut visitor.work)?;
+    if matches!(
+        &plan.kind,
+        PhysicalPlanKind::ContentApply {
+            verify_only: true,
+            ..
+        }
+    ) {
+        return visitor.lower_delete_verification_root(plan);
+    }
     let root = visitor.lower_node(plan)?;
 
     // What the statement delivers is the type each value actually carries,
@@ -485,6 +518,10 @@ fn drive_read_emission(
     visitor.finish_draft(result_port)
 }
 
+mod required_repair_emission;
+
+use required_repair_emission::RequiredRepairEmission;
+
 struct ContractLoweringVisitor<'a> {
     #[cfg(test)]
     original_emission_observer:
@@ -496,6 +533,7 @@ struct ContractLoweringVisitor<'a> {
     control: &'a dyn PureCompileControl,
     work: CompileCheckpoints<'a>,
     current_fragment: FragmentId,
+    required_repair: Option<RequiredRepairEmission<'a>>,
     delete_verification: Option<(FragmentId, novarocks_physical_plan::SummaryOutput)>,
     input_completion: novarocks_physical_plan::FragmentInputCompletion,
     next_fragment: u32,
@@ -536,6 +574,7 @@ struct ContractLoweringVisitor<'a> {
     dop_domain: PipelineDopDomain,
     provider_reads: Option<FinalizedProviderReadSet>,
     cte_producers: BTreeMap<CteId, CteProducer>,
+    cte_estimates: BTreeMap<FragmentId, super::wait_graph::ProducerEstimate>,
     annotated_nodes: BTreeSet<(FragmentId, NodeId)>,
     /// What each value is already called, so a column keeps one name.
     annotated_values: BTreeMap<(FragmentId, ValueId), String>,
@@ -904,6 +943,7 @@ const fn lowered_node_kind_name(kind: &NodeKind) -> &'static str {
         NodeKind::ContentApply(_) => "ContentApply",
         NodeKind::PositionShard(_) => "PositionShard",
         NodeKind::WriteLayoutKey { .. } => "WriteLayoutKey",
+        NodeKind::PersistentGroupingHash { .. } => "PersistentGroupingHash",
     }
 }
 
@@ -1598,36 +1638,52 @@ fn resolve_runtime_filter_activations(
 ) -> Result<(), ContractLoweringError> {
     let control = crate::compiler::SqlCompileControl::unbounded();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate)?;
-    let result = resolve_runtime_filter_activations_observed(filters, fragments, edges, &mut work);
+    let result = resolve_waits_observed(
+        filters,
+        fragments,
+        &mut edges.clone(),
+        &BTreeMap::new(),
+        &mut work,
+    )
+    .map(|_| ());
     work.finish_result(result, ContractLoweringError::Control)
 }
 
-/// Resolve optional filter waits and mandatory input order in one graph before
-/// a completed plan can escape. A required data cycle needs decoupled retained
-/// output; treating it as a slow source would deadlock bounded receivers.
-fn resolve_runtime_filter_activations_observed(
+/// Freeze optional filter activation and exact CTE delivery together before
+/// publishing the completed edges.
+fn resolve_waits_observed(
     filters: &mut [RuntimeFilter],
     fragments: &BTreeMap<FragmentId, Fragment>,
-    edges: &BTreeMap<EdgeId, Edge>,
+    edges: &mut BTreeMap<EdgeId, Edge>,
+    estimates: &BTreeMap<FragmentId, super::wait_graph::ProducerEstimate>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(), ContractLoweringError> {
+) -> Result<Vec<PlanAnnotation>, ContractLoweringError> {
     let mut graph =
         super::wait_graph::WaitGraph::build_observed(fragments, edges, filters.iter(), work)
             .map_err(wait_graph_error)?;
-    let resolution = graph.resolve_observed(work).map_err(wait_graph_error)?;
-    if !resolution.is_acyclic() {
-        let witness = resolution
-            .data_cycles
-            .first()
-            .expect("a cyclic resolution retains its witness");
+    let mut choices = super::wait_graph::RetainedCteChoices::new(fragments, edges, estimates);
+    let resolution = graph
+        .resolve_cte_waits_observed(work, |witness, candidates, work| {
+            choices.select(witness, candidates, work)
+        })
+        .map_err(wait_graph_error)?;
+    if let Some(witness) = &resolution.remaining_cycle {
         return Err(ContractLoweringError::UnsupportedWaitCycle(
             crate::compiler::StructuralWaitCycle::new(
                 novarocks_failure_contract::BoundedDetail::truncating_display(format_args!(
-                    "structural wait cycle requires decoupled retained output (B4): {witness:?}"
+                    "structural wait cycle has no eligible retained CTE edge: {witness:?}"
                 ))
                 .into_string(),
             ),
         ));
+    }
+    let annotations = choices
+        .annotations(&resolution.retained, work)
+        .map_err(wait_graph_error)?;
+    for edge in resolution.retained.keys() {
+        work.step()?;
+        edges.get_mut(edge).expect("selected original edge").kind =
+            EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Retained);
     }
     let mut filter_indices = BTreeMap::new();
     for (ordinal, filter) in filters.iter().enumerate() {
@@ -1643,7 +1699,7 @@ fn resolve_runtime_filter_activations_observed(
             };
     }
     work.flush()?;
-    Ok(())
+    Ok(annotations)
 }
 
 impl<'a> ContractLoweringVisitor<'a> {
@@ -1711,6 +1767,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             pending_aggregate_sequence_used: false,
             pending_topn_sequence: None,
             pending_topn_sequence_used: false,
+            required_repair: None,
             unstatable_runtime_filters: BTreeSet::new(),
             lambda_scope: Vec::new(),
             fragments: BTreeMap::from([(ROOT_FRAGMENT_ID, FragmentBuilder::new(ROOT_FRAGMENT_ID))]),
@@ -1723,6 +1780,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             dop_domain,
             provider_reads,
             cte_producers: BTreeMap::new(),
+            cte_estimates: BTreeMap::new(),
             annotated_nodes: BTreeSet::new(),
             annotated_values: BTreeMap::new(),
             runtime_filter_builds: BTreeMap::new(),
@@ -1773,6 +1831,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                 };
                 attachments.insert((fragment, filter));
             }
+        }
+        if let Some(scope) = &mut self.required_repair {
+            let id = self
+                .runtime_filter_builds
+                .last_key_value()
+                .map(|(id, _)| id.checked_add(1))
+                .unwrap_or(Some(0))
+                .ok_or(ContractLoweringError::IdentitySpaceExhausted(
+                    "required scope feedback",
+                ))?;
+            scope.attach(runtime_filter_id(id)?, &mut attachments)?;
         }
         for (fragment, filter) in attachments {
             self.work.step()?;
@@ -2257,7 +2326,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     | Distribution::BucketShuffle { .. } => {
                         input.1.insert(edge.source.fragment);
                     }
-                    Distribution::RoundRobin if edge.kind == EdgeKind::CteMulticast => {
+                    Distribution::RoundRobin if edge.kind.cte_delivery_mode().is_some() => {
                         input.1.insert(edge.source.fragment);
                     }
                     _ => {}
@@ -2454,6 +2523,10 @@ impl<'a> ContractLoweringVisitor<'a> {
             for filter in self.materialize_runtime_filters(&authored_fragments)? {
                 self.plan_builder.add_runtime_filter(filter)?;
             }
+            for edge in std::mem::take(&mut self.edges).into_values() {
+                self.work.step()?;
+                self.plan_builder.add_edge(edge)?;
+            }
             for fragment in authored_fragments.into_values() {
                 self.work.step()?;
                 self.plan_builder.add_fragment(fragment)?;
@@ -2512,13 +2585,33 @@ impl<'a> ContractLoweringVisitor<'a> {
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
-        resolve_runtime_filter_activations_observed(
+        if let Some(scope) = &self.required_repair {
+            filters.push(scope.materialize(fragments)?);
+        }
+        // Resolve retained CTEs and optional filters with the required scope in the graph.
+        for annotation in resolve_waits_observed(
             &mut filters,
             fragments,
-            &self.edges,
+            &mut self.edges,
+            &self.cte_estimates,
             &mut self.work,
-        )?;
+        )? {
+            self.plan_builder.add_annotation(annotation);
+        }
         Ok(filters)
+    }
+
+    fn record_edge(&mut self, edge: Edge) -> Result<(), ContractLoweringError> {
+        let id = edge.id;
+        match self.edges.entry(id) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(edge);
+                Ok(())
+            }
+            std::collections::btree_map::Entry::Occupied(_) => {
+                Err(novarocks_physical_plan::BuildError::DuplicateEdge(id).into())
+            }
+        }
     }
 
     fn relational_delivery(&self) -> novarocks_physical_plan::DeliveryRequirement {
@@ -2534,7 +2627,12 @@ impl<'a> ContractLoweringVisitor<'a> {
         plan: &PhysicalPlanNode,
     ) -> Result<LoweredNode, ContractLoweringError> {
         self.work.step()?;
-        if self.input_completion == novarocks_physical_plan::FragmentInputCompletion::MustDrain {
+        if self.input_completion == novarocks_physical_plan::FragmentInputCompletion::MustDrain
+            && !self
+                .required_repair
+                .as_ref()
+                .is_some_and(|scope| scope.owns_cte_input(&plan.kind))
+        {
             check_maintenance_input(&plan.kind)?;
         }
         let lowered = match &plan.kind {
@@ -2543,6 +2641,9 @@ impl<'a> ContractLoweringVisitor<'a> {
             PhysicalPlanKind::SystemTable(table) => self.lower_system_table(plan, table),
             PhysicalPlanKind::Filter(filter) => self.lower_filter(plan, &filter.predicate),
             PhysicalPlanKind::Project(project) => self.lower_project(plan, &project.items),
+            PhysicalPlanKind::PersistentGroupingHash(hash) => {
+                self.lower_persistent_grouping_hash(plan, hash)
+            }
             PhysicalPlanKind::Unpivot(unpivot) => self.lower_unpivot(plan, unpivot),
             PhysicalPlanKind::Limit(limit) => self.lower_limit(plan, limit),
             PhysicalPlanKind::Sort(sort) => self.lower_sort(plan, sort),
@@ -2572,9 +2673,10 @@ impl<'a> ContractLoweringVisitor<'a> {
                 self.lower_change_event_expand(plan, expand)
             }
             PhysicalPlanKind::ContentApply {
+                verify_only,
                 route_keys,
                 demand_keys,
-            } => self.lower_content_apply(plan, route_keys, demand_keys),
+            } => self.lower_content_apply(plan, *verify_only, route_keys, demand_keys),
         }?;
         self.record_runtime_filter_probes(plan, &lowered)?;
         self.annotate_node(plan, &lowered)?;
@@ -2750,6 +2852,7 @@ impl<'a> ContractLoweringVisitor<'a> {
     fn lower_content_apply(
         &mut self,
         plan: &PhysicalPlanNode,
+        verify_only: bool,
         route_keys: &[u32],
         demand_keys: &[u32],
     ) -> Result<LoweredNode, ContractLoweringError> {
@@ -2784,12 +2887,43 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
 
         let scheme = self.allocate_hash_scheme()?;
-        let mut lower_input = |input: &PhysicalPlanNode| {
+        let weighted_source = self.lower_exchange_source(weighted, "ContentApply")?;
+        let target_source = self.lower_exchange_source(target, "ContentApply")?;
+        require_lowered_output_shape("ContentApply", &weighted_source, &weighted.output_columns)?;
+        require_lowered_output_shape("ContentApply", &target_source, &target.output_columns)?;
+        let (target_fragment, target_scan, source_values) = (
+            target_source.fragment,
+            target_source.node,
+            target_source.output.clone(),
+        );
+        let mut weighted_columns = weighted.output_columns.clone();
+        let mut target_columns = target.output_columns.clone();
+        // A signed producer can retain physical nullability below a guarded
+        // old/new projection. Use one comparison declaration for both imports
+        // and the emitted rows. The original scan and edge sender stay exact.
+        for ordinal in 0..width {
+            self.work.step()?;
+            let planned = &plan.output_columns[ordinal].value_type;
+            let left = self.value_declared_type_in(
+                weighted_source.fragment,
+                weighted_source.output[ordinal],
+            )?;
+            let right =
+                self.value_declared_type_in(target_source.fragment, target_source.output[ordinal])?;
+            let Some(common) = content_apply_value_type(planned, &left, &right, &mut self.work)?
+            else {
+                return Err(invalid_write(format!(
+                    "content application field {ordinal} differs from its frozen value and layout: weighted {left:?}, target {right:?}, planned {planned:?}"
+                )));
+            };
+            weighted_columns[ordinal].value_type = common.clone();
+            target_columns[ordinal].value_type = common;
+        }
+        let mut lower_input = |source: LoweredNode, columns: &[OutputColumn]| {
             let keys = route_keys
                 .iter()
                 .map(|&ordinal| {
-                    input
-                        .output_columns
+                    columns
                         .get(ordinal as usize)
                         .filter(|_| (ordinal as usize) < width)
                         .map(|column| column.column_id)
@@ -2800,20 +2934,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                         })
                 })
                 .collect::<Result<Box<[_]>, _>>()?;
-            let source = self.lower_exchange_source(input, "ContentApply")?;
-            let exact_source = (source.fragment, source.node, source.output.clone());
-            let exchange = self.append_exchange(
+            self.append_exchange(
                 source,
-                &input.output_columns,
+                columns,
                 ExchangeLayout::Hash {
                     keys,
                     scheme: scheme.clone(),
                 },
-            )?;
-            Ok::<_, ContractLoweringError>((exchange, exact_source))
+            )
         };
-        let (weighted, _) = lower_input(weighted)?;
-        let (target, (target_fragment, target_scan, source_values)) = lower_input(target)?;
+        let weighted = lower_input(weighted_source, &weighted_columns)?;
+        let target = lower_input(target_source, &target_columns)?;
         let node = self.fragment_mut().reserve_node_id()?;
         for &content_ordinal in demand_keys {
             self.work.step()?;
@@ -2865,8 +2996,13 @@ impl<'a> ContractLoweringVisitor<'a> {
         let mut columns = BTreeMap::new();
         for (ordinal, column) in plan.output_columns.iter().enumerate() {
             self.work.step()?;
+            let ty = if ordinal < width {
+                value_type(&weighted_columns[ordinal])
+            } else {
+                value_type(column)
+            };
             let value = self.fragment_mut().add_value(
-                value_type(column),
+                ty,
                 ValueOrigin::NodeOutput {
                     node,
                     output_ordinal: checked_ordinal("ContentApply output", ordinal)?,
@@ -2909,6 +3045,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             Distribution::Unconstrained,
             physical_output.into_boxed_slice(),
             NodeKind::ContentApply(ContentApplySpec {
+                verify_only,
                 weighted_content: weighted.output[..width].into(),
                 target_content: target.output[..width].into(),
                 route_keys: route_keys.into(),
@@ -3130,6 +3267,14 @@ impl<'a> ContractLoweringVisitor<'a> {
                 actual: producer_root.output.len(),
             });
         }
+        self.cte_estimates.insert(
+            producer_fragment,
+            super::wait_graph::ProducerEstimate::from_plan(
+                &produce_plan.children[0],
+                &mut self.work,
+            )
+            .map_err(wait_graph_error)?,
+        );
         let mut outputs = BTreeMap::new();
         for (column, value) in produce.output_columns.iter().zip(&producer_root.output) {
             if outputs
@@ -3305,7 +3450,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             role: novarocks_physical_plan::OutputRole::Relational,
             delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
             id: edge,
-            kind: EdgeKind::CteMulticast,
+            kind: EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled),
             source: EdgeSource {
                 port: novarocks_physical_plan::FragmentOutputPort::Root,
                 fragment: producer_fragment,
@@ -3318,8 +3463,8 @@ impl<'a> ContractLoweringVisitor<'a> {
             },
             partitioning,
         };
-        self.plan_builder.add_edge(edge_contract.clone())?;
-        self.edges.insert(edge, edge_contract);
+        self.record_edge(edge_contract)?;
+
         self.cte_producers
             .get_mut(&consume.cte_id)
             .expect("the CTE producer stays active through body lowering")
@@ -3370,6 +3515,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         let partition_class = match algorithm {
             PartitionHashAlgorithm::NativeExchangeV1 => b"sql-exchange".as_slice(),
             PartitionHashAlgorithm::NativeExchangeV2 => b"sql-exchange-v2".as_slice(),
+            algorithm if algorithm.is_variant() => algorithm.stable_name().as_bytes(),
             _ => {
                 return Err(ContractLoweringError::InvalidPlanIdentity {
                     detail: "ordinary hash space requires an ordinary exchange algorithm".into(),
@@ -3420,17 +3566,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         Ok(sequence)
     }
 
-    fn lower_derived_variant_expression(
-        &mut self,
-        owner: NodeId,
-        source_value: ValueId,
-        source: &Arc<crate::common::variant_source::DerivedVariantSource>,
-        expected_result: &ValueType,
-    ) -> Result<ExprId, ContractLoweringError> {
-        self.scalar_emission(owner)
-            .lower_derived_variant_expression(source_value, source, expected_result)
-    }
-
     fn lower_scan(
         &mut self,
         plan: &PhysicalPlanNode,
@@ -3463,42 +3598,26 @@ impl<'a> ContractLoweringVisitor<'a> {
                 ),
             });
         }
-        let mut variant_by_output = BTreeMap::new();
-        for descriptor in &scan.variant_columns {
-            if descriptor.synthetic_column_id() == descriptor.source_column_id()
-                || variant_by_output
-                    .insert(descriptor.synthetic_column_id(), descriptor)
-                    .is_some()
-            {
-                return Err(ContractLoweringError::InvalidFunctionBinding {
-                    detail:
-                        "scan VARIANT descriptor has a repeated or self-referential output identity"
-                            .to_string(),
-                });
-            }
-        }
-        let provider_columns = plan
-            .output_columns
-            .iter()
-            .filter(|column| !variant_by_output.contains_key(&column.column_id))
-            .collect::<Vec<_>>();
-        if contract.schema.len() != provider_columns.len() {
+        if contract.schema.len() != plan.output_columns.len() {
             return Err(ContractLoweringError::ArityMismatch {
                 context: "Scan provider projection",
-                expected: provider_columns.len(),
+                expected: plan.output_columns.len(),
                 actual: contract.schema.len(),
             });
         }
 
         let node = self.fragment_mut().reserve_node_id()?;
+        if let Some(scope) = &mut self.required_repair {
+            scope.visit_scan(plan, scan_occurrence, (self.current_fragment, node))?;
+        }
         let mut output = Vec::with_capacity(plan.output_columns.len());
         let mut columns = BTreeMap::new();
         let mut provider_outputs = Vec::with_capacity(contract.schema.len());
         let mut relation_schema = Vec::with_capacity(contract.schema.len());
         let mut provider_values_by_request_ordinal = BTreeMap::new();
-        for (ordinal, (column, field)) in provider_columns
+        for (ordinal, (column, field)) in plan
+            .output_columns
             .iter()
-            .copied()
             .zip(contract.schema.iter())
             .enumerate()
         {
@@ -3561,117 +3680,12 @@ impl<'a> ContractLoweringVisitor<'a> {
                 });
             }
             insert_output_column("Scan", ordinal, column, value, &mut columns)?;
+            output.push(value);
             provider_outputs.push((provider_column.clone(), value));
             relation_schema.push(RelationField {
                 column: provider_column,
                 ty: execution_type,
             });
-        }
-
-        let mut derived_values = Vec::with_capacity(scan.variant_columns.len());
-        for descriptor in &scan.variant_columns {
-            let output_ordinal = plan
-                .output_columns
-                .iter()
-                .position(|column| column.column_id == descriptor.synthetic_column_id())
-                .ok_or(ContractLoweringError::UnknownColumnReference(
-                    descriptor.synthetic_column_id(),
-                ))?;
-            let output_column = &plan.output_columns[output_ordinal];
-            if output_column.name != descriptor.synthetic_column()
-                || *output_column.value_type.data_type() != *descriptor.requested_type()
-                || !output_column.value_type.nullable()
-            {
-                return Err(ContractLoweringError::OutputColumnMismatch {
-                    node: "Scan",
-                    ordinal: output_ordinal,
-                    detail: "derived VARIANT output differs from its exact descriptor".to_string(),
-                });
-            }
-            let source_column = plan
-                .output_columns
-                .iter()
-                .find(|column| column.column_id == descriptor.source_column_id())
-                .ok_or(ContractLoweringError::UnknownColumnReference(
-                    descriptor.source_column_id(),
-                ))?;
-            if source_column.name != descriptor.source_column() {
-                return Err(ContractLoweringError::OutputColumnMismatch {
-                    node: "Scan",
-                    ordinal: output_ordinal,
-                    detail: "derived VARIANT source display identity differs from its descriptor"
-                        .to_string(),
-                });
-            }
-            let source_value = columns.get(&descriptor.source_column_id()).copied().ok_or(
-                ContractLoweringError::UnknownColumnReference(descriptor.source_column_id()),
-            )?;
-            let binding = descriptor.binding();
-            let expected_result = value_type(output_column);
-            let expected_arguments: Box<[FunctionArgumentType]> = Box::from([
-                FunctionArgumentType::Value(value_type(source_column)),
-                FunctionArgumentType::Value(
-                    descriptor.source().canonical_path().value_type().clone(),
-                ),
-                FunctionArgumentType::Value(
-                    descriptor.source().type_literal().value_type().clone(),
-                ),
-            ]);
-            if novarocks_types::value::variant::variant_get_target_type(
-                descriptor.requested_type_literal(),
-            )
-            .as_ref()
-                != Ok(descriptor.requested_type())
-            {
-                return Err(ContractLoweringError::InvalidFunctionBinding {
-                    detail: format!(
-                        "derived VARIANT output {} has inconsistent requested type metadata",
-                        descriptor.synthetic_column_id()
-                    ),
-                });
-            }
-            if binding.kind != novarocks_physical_plan::FunctionKind::Scalar
-                || binding.logical_argument_count != 3
-                || binding.selected.argument_types.as_slice() != expected_arguments.as_ref()
-                || binding.selected.aggregate.is_some()
-                || binding.selected.result_type
-                    != novarocks_functions::FunctionResultType::Scalar(expected_result.clone())
-            {
-                return Err(ContractLoweringError::InvalidFunctionBinding {
-                    detail: format!(
-                        "derived VARIANT output {} has an inconsistent exact scalar binding",
-                        descriptor.synthetic_column_id()
-                    ),
-                });
-            }
-            let expression = self.lower_derived_variant_expression(
-                node,
-                source_value,
-                descriptor.source(),
-                &expected_result,
-            )?;
-            let root = self.root_definition(
-                node,
-                expression,
-                EvaluationDemand::Value,
-                RootScope::Port(0),
-            )?;
-            let result_type = self.expression_value_type(node, expression)?;
-            let value = self
-                .fragment_mut()
-                .add_value(result_type, ValueOrigin::Expr { node, root })?;
-            insert_output_column("Scan", output_ordinal, output_column, value, &mut columns)?;
-            derived_values.push(value);
-        }
-        for (ordinal, column) in plan.output_columns.iter().enumerate() {
-            output.push(columns.get(&column.column_id).copied().ok_or(
-                ContractLoweringError::OutputColumnMismatch {
-                    node: "Scan",
-                    ordinal,
-                    detail:
-                        "output has neither a provider field nor a derived expression".to_string(),
-                },
-            )?);
         }
 
         let mut predicate_expressions = Vec::with_capacity(scan.predicates.len());
@@ -3802,7 +3816,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                 relation: Box::new(relation),
                 provider_outputs: provider_outputs.into_boxed_slice(),
                 residuals: residuals.into_boxed_slice(),
-                derived_values: derived_values.into_boxed_slice(),
             },
             output.clone().into_boxed_slice(),
         )?;
@@ -3958,8 +3971,8 @@ impl<'a> ContractLoweringVisitor<'a> {
             partitioning,
         };
         self.work.flush()?;
-        self.plan_builder.add_edge(edge_contract.clone())?;
-        self.edges.insert(edge, edge_contract);
+        self.record_edge(edge_contract)?;
+
         self.complete_fragment(
             projected.fragment,
             layout_node,
@@ -4770,8 +4783,8 @@ impl<'a> ContractLoweringVisitor<'a> {
             },
         };
         self.work.flush()?;
-        self.plan_builder.add_edge(edge_contract.clone())?;
-        self.edges.insert(edge, edge_contract);
+        self.record_edge(edge_contract)?;
+
         Ok(LoweredNode {
             fragment,
             node: receiver,
@@ -4848,7 +4861,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                         "change-stream route input ordinal {source_ordinal} is out of range"
                     ))
                 })?;
-                let (target_name, target_type) = if let Some(fields) = &raw_fields {
+                let (target_name, target_type, storage_type) = if let Some(fields) = &raw_fields {
                     let field = fields.get(route_input_ordinal).ok_or_else(|| {
                         invalid_write("position contribution input/schema arity differs".into())
                     })?;
@@ -4857,8 +4870,18 @@ impl<'a> ContractLoweringVisitor<'a> {
                             "position contribution field has no execution declaration".into(),
                         )
                     })?;
-                    (field.field().name().as_str(), ty)
+                    (field.field().name().as_str(), ty, None)
                 } else {
+                    let target_field = route
+                        .sink
+                        .contract
+                        .target
+                        .fields
+                        .get(route_input_ordinal)
+                        .filter(|field| field.token == input.token())
+                        .ok_or_else(|| {
+                            invalid_write("change-stream route has no original target field".into())
+                        })?;
                     let input_column = route
                         .sink
                         .contract
@@ -4870,18 +4893,32 @@ impl<'a> ContractLoweringVisitor<'a> {
                     (
                         input_column.name.as_str(),
                         column_value_type(input_column, self.control)?,
+                        target_field.storage_type.as_ref(),
                     )
                 };
                 projection.push(source_value);
                 route_mapping.push((input.token(), source_value));
-                // The exchange carries the producer's value. A sink may
-                // require a non-null field even when the producer admits
-                // null; the writer checks that requirement for each row.
+                // The exchange retains V and its real nullability. The
+                // selected table writer checks required values and builds W
+                // from the exact W/T declaration. Position contributions
+                // are raw inputs to a shard, with no writer assignment here.
                 let source_type = self.value_declared_type_in(source_fragment, source_value)?;
-                if !source_type.same_physical_binding_ignoring_root_nullability_observed(
-                    &target_type,
-                    || self.work.step().map_err(ContractLoweringError::from),
-                )? {
+                let mut check = || self.work.step().map_err(ContractLoweringError::from);
+                let matches = if raw_fields.is_some() {
+                    source_type.same_physical_binding_ignoring_root_nullability_observed(
+                        &target_type,
+                        &mut check,
+                    )?
+                } else {
+                    novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+                        source_type.typed_binding().borrowed(),
+                        target_type.typed_binding().borrowed(),
+                        storage_type.map(|ty| ty.typed_binding().borrowed()),
+                        &mut check,
+                    )?
+                    .is_some()
+                };
+                if !matches {
                     return Err(invalid_write(format!(
                         "change-stream route input {route_input_ordinal} source ordinal {source_ordinal} `{}` type {:?} differs from route field `{}` type {:?}; producer=[{}]",
                         source
@@ -5087,9 +5124,9 @@ impl<'a> ContractLoweringVisitor<'a> {
                 partitioning,
             };
             self.work.flush()?;
-            self.plan_builder.add_edge(edge_contract.clone())?;
+            self.record_edge(edge_contract)?;
             self.work.flush()?;
-            self.edges.insert(edge, edge_contract);
+
             self.work.step()?;
             router_routes.push(ContractChangeStreamRoute {
                 route_id: route.route_id,
@@ -5286,8 +5323,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             },
         };
         self.work.flush()?;
-        self.plan_builder.add_edge(edge.clone())?;
-        self.edges.insert(edge.id, edge);
+        self.record_edge(edge)?;
         self.work.step()?;
         let columns = match (summary.kind(), imported.as_slice()) {
             (novarocks_physical_plan::SummaryKind::WriteCounts, &[insert, replace, delete]) => {
@@ -5300,6 +5336,48 @@ impl<'a> ContractLoweringVisitor<'a> {
             _ => unreachable!("summary fields and kind share one declaration"),
         };
         Ok((exchange, columns))
+    }
+
+    fn lower_delete_verification_root(
+        mut self,
+        plan: &PhysicalPlanNode,
+    ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
+        self.input_completion = novarocks_physical_plan::FragmentInputCompletion::MustDrain;
+        let producer = self.allocate_fragment()?;
+        self.current_fragment = producer;
+        let author = self.lower_node(plan)?;
+        let (source, summary) = self
+            .delete_verification
+            .take()
+            .filter(|(source, _)| *source == producer)
+            .ok_or_else(|| {
+                invalid_write("delete verification root has no exact producer".into())
+            })?;
+        self.fragment_mut().set_summaries(Box::new([summary]));
+        self.complete_fragment(producer, author.node, FragmentSink::Noop)?;
+        self.current_fragment = ROOT_FRAGMENT_ID;
+        let (exchange, columns) = self.lower_finish_summary_input(source, summary)?;
+        let fields = columns
+            .fields()
+            .map(|(field, value)| ResultField {
+                domain: novarocks_physical_plan::ResultValueDomain::Plain,
+                name: field.name().into(),
+                alias: None,
+                value,
+                ty: summary_value_type(field),
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        self.complete_fragment(ROOT_FRAGMENT_ID, exchange, FragmentSink::Result)?;
+        self.finish_draft(ResultPort {
+            scalar_schema: None,
+            fragment: ROOT_FRAGMENT_ID,
+            output: OutputPort {
+                node: exchange,
+                columns: columns.values().into(),
+            },
+            fields,
+        })
     }
 
     fn lower_writer_finish(
@@ -5411,9 +5489,9 @@ impl<'a> ContractLoweringVisitor<'a> {
                 },
             };
             self.work.flush()?;
-            self.plan_builder.add_edge(edge_contract.clone())?;
+            self.record_edge(edge_contract)?;
             self.work.flush()?;
-            self.edges.insert(edge, edge_contract);
+
             self.work.step()?;
             exchange_nodes.push(exchange);
             exchange_outputs.push(imported.into_boxed_slice());
@@ -5837,17 +5915,11 @@ impl<'a> ContractLoweringVisitor<'a> {
                 }
                 let algorithm = source.exchange_algorithm();
                 let scheme = match shared_hash_scheme {
-                    Some(scheme)
-                        if (algorithm == PartitionHashAlgorithm::NativeExchangeV2)
-                            == (scheme.definition.algorithm
-                                == PartitionHashAlgorithm::NativeExchangeV2) =>
-                    {
-                        scheme
-                    }
+                    Some(scheme) if algorithm == scheme.definition.algorithm => scheme,
                     Some(_) => {
                         return Err(ContractLoweringError::InvalidPartitionExpressions {
                             node: "Redistribute",
-                            detail: "shared partition space uses an incompatible MAP key identity",
+                            detail: "shared partition space uses an incompatible hash identity",
                         });
                     }
                     None => self.allocate_exchange_hash_scheme(algorithm)?,
@@ -6001,8 +6073,8 @@ impl<'a> ContractLoweringVisitor<'a> {
             },
             partitioning,
         };
-        self.plan_builder.add_edge(edge_contract.clone())?;
-        self.edges.insert(edge, edge_contract);
+        self.record_edge(edge_contract)?;
+
         self.complete_fragment(source.fragment, source.node, FragmentSink::Stream { edge })?;
         let lowered = LoweredNode {
             fragment: destination,
@@ -6089,6 +6161,13 @@ impl<'a> ContractLoweringVisitor<'a> {
         // side still to be shuffled is sent into that same space. Only when
         // neither side arrives partitioned does the join open a space of its
         // own.
+        let join_hash = if join.condition.keys().iter().any(|condition| {
+            novarocks_type_contract::contains_variant(condition.left.value_type.value_type())
+        }) {
+            PartitionHashAlgorithm::NativeVariantV1
+        } else {
+            PartitionHashAlgorithm::NativeExchangeV1
+        };
         let mut lowered_children: [Option<LoweredNode>; 2] = [None, None];
         let mut shared_hash_scheme = None;
         if distribution == ContractJoinDistribution::Partitioned {
@@ -6102,10 +6181,10 @@ impl<'a> ContractLoweringVisitor<'a> {
                 }
                 let lowered = self.lower_node(child)?;
                 if let Distribution::Hash { scheme, .. } = &lowered.properties.distribution {
-                    if scheme.definition.algorithm == PartitionHashAlgorithm::NativeExchangeV2 {
+                    if scheme.definition.algorithm != join_hash {
                         return Err(ContractLoweringError::InvalidJoin {
                             node: "HashJoin",
-                            detail: "canonical MAP exchange cannot place a hash join",
+                            detail: "hash join input uses a different partition identity",
                         });
                     }
                     if shared_hash_scheme
@@ -6122,7 +6201,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 lowered_children[ordinal] = Some(lowered);
             }
             if shared_hash_scheme.is_none() {
-                shared_hash_scheme = Some(self.allocate_hash_scheme()?);
+                shared_hash_scheme = Some(self.allocate_exchange_hash_scheme(join_hash)?);
             }
         }
         let mut inputs = Vec::with_capacity(2);
@@ -6152,6 +6231,22 @@ impl<'a> ContractLoweringVisitor<'a> {
         };
 
         let node = self.fragment_mut().reserve_node_id()?;
+        if let Some(scope) = &mut self.required_repair
+            && scope.visit_join(plan, (self.current_fragment, node))?
+        {
+            let placement = novarocks_physical_plan::StagePlacementPolicy::Singleton;
+            if self
+                .write_stage_placements
+                .get(&self.current_fragment)
+                .is_some_and(|previous| previous != &placement)
+            {
+                return Err(invalid_write(
+                    "Required scope producer has a conflicting placement".into(),
+                ));
+            }
+            self.write_stage_placements
+                .insert(self.current_fragment, placement);
+        }
         let mut keys = Vec::with_capacity(join.condition.keys().len());
         let scope_conditions = join.condition.scope_keys().map_or(&[][..], Vec::as_slice);
         let mut scope_keys = Vec::with_capacity(scope_conditions.len());
@@ -6171,6 +6266,15 @@ impl<'a> ContractLoweringVisitor<'a> {
             // neither of them compares by.
             let left_key_type = expression_type(&condition.left);
             let right_key_type = expression_type(&condition.right);
+            if [&left_key_type, &right_key_type]
+                .into_iter()
+                .any(|key| key.value_type().contains_json_leaf())
+            {
+                return Err(ContractLoweringError::InvalidJoin {
+                    node: "HashJoin",
+                    detail: "JSON hash matching requires prepared keys",
+                });
+            }
             // The values the exchange partitioned by are the ones below any
             // conversion: the partition hash already widens every narrow
             // integer to the same eight bytes, so a side converted here still
@@ -6179,9 +6283,33 @@ impl<'a> ContractLoweringVisitor<'a> {
             let right_value = direct_join_key_value(&condition.right, right);
             let left_expr = self.lower_expression(node, &condition.left, &left.columns)?;
             let right_expr = self.lower_expression(node, &condition.right, &right.columns)?;
-            let compared = self.common_comparison_value_type(&left_key_type, &right_key_type)?;
-            let left_expr = self.cast_expression_to(node, left_expr, &compared)?;
-            let right_expr = self.cast_expression_to(node, right_expr, &compared)?;
+            let (left_expr, right_expr) = if condition.match_relation
+                == novarocks_type_contract::JoinKeyMatch::JsonCanonical
+            {
+                if left_value.is_none()
+                    || right_value.is_none()
+                    || [&left_key_type, &right_key_type].into_iter().any(|ty| {
+                        !condition
+                            .match_relation
+                            .supports_typed(ty, condition.null_safe)
+                    })
+                {
+                    return Err(ContractLoweringError::InvalidJoin {
+                        node: "HashJoin",
+                        detail: "JSON matching requires two exact projected key positions",
+                    });
+                }
+                // These positions already have the exact common key carrier.
+                // Their independent NULL declarations belong to their inputs.
+                (left_expr, right_expr)
+            } else {
+                let compared =
+                    self.common_comparison_value_type(&left_key_type, &right_key_type)?;
+                (
+                    self.cast_expression_to(node, left_expr, &compared)?,
+                    self.cast_expression_to(node, right_expr, &compared)?,
+                )
+            };
             let left_root =
                 self.root_definition(node, left_expr, EvaluationDemand::Value, RootScope::Port(0))?;
             let right_root = self.root_definition(
@@ -6259,6 +6387,14 @@ impl<'a> ContractLoweringVisitor<'a> {
             Distribution::Singleton
         } else {
             hash_join_output_distribution(kind, build_side, left, right)
+        };
+        let output_distribution = if keys
+            .iter()
+            .any(|key| key.match_relation == novarocks_type_contract::JoinKeyMatch::JsonCanonical)
+        {
+            novarocks_physical_plan::retain_join_distribution_keys(output_distribution, &output)
+        } else {
+            output_distribution
         };
         self.fragment_mut().add_join(
             node,
@@ -7783,26 +7919,47 @@ impl<'a> ContractLoweringVisitor<'a> {
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                if let Distribution::Hash { keys, scheme } = &child.properties.distribution {
-                    let types = keys
-                        .iter()
-                        .map(|key| self.value_declared_type_in(child.fragment, *key))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    if PartitionHashAlgorithm::for_grouping_keys(
-                        types.iter().map(|ty| ty.data_type()),
-                    ) == PartitionHashAlgorithm::NativeExchangeV2
-                        && scheme.definition.algorithm != PartitionHashAlgorithm::NativeExchangeV2
-                    {
-                        return Err(ContractLoweringError::PropertyRequirementUnsatisfied {
-                            node: "HashAggregate",
-                            detail: "final MAP grouping keys lack canonical partitioning",
-                        });
+                let group_types = keys
+                    .iter()
+                    .map(|key| self.value_declared_type_in(child.fragment, *key))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let identity = PartitionHashAlgorithm::for_grouping_value_types(&group_types);
+                let colocated = match (&child.properties.distribution, identity) {
+                    (
+                        Distribution::Hash {
+                            keys: placed,
+                            scheme,
+                        },
+                        PartitionHashAlgorithm::NativeVariantGroupingV1,
+                    ) => {
+                        placed.as_ref() == keys.as_slice()
+                            && scheme.definition.algorithm == identity
                     }
-                }
-                if !distribution_colocates(&child.properties.distribution, &keys) {
+                    (Distribution::Singleton, _) => true,
+                    (_, PartitionHashAlgorithm::NativeVariantGroupingV1) => false,
+                    (
+                        Distribution::Hash {
+                            keys: placed,
+                            scheme,
+                        },
+                        _,
+                    ) => {
+                        let placement_types = placed
+                            .iter()
+                            .map(|key| self.value_declared_type_in(child.fragment, *key))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let placement =
+                            PartitionHashAlgorithm::for_grouping_value_types(&placement_types);
+                        (placement != PartitionHashAlgorithm::NativeExchangeV2
+                            || scheme.definition.algorithm == placement)
+                            && distribution_colocates(&child.properties.distribution, &keys)
+                    }
+                    _ => distribution_colocates(&child.properties.distribution, &keys),
+                };
+                if !colocated {
                     return Err(ContractLoweringError::PropertyRequirementUnsatisfied {
                         node: "HashAggregate",
-                        detail: "final grouping keys lack exact co-location",
+                        detail: "final grouping keys lack exact co-location in the required hash space",
                     });
                 }
             }
@@ -8465,6 +8622,78 @@ impl<'a> ContractLoweringVisitor<'a> {
             },
             materialized,
         ))
+    }
+
+    fn lower_persistent_grouping_hash(
+        &mut self,
+        plan: &PhysicalPlanNode,
+        hash: &crate::optimizer::operator::PersistentGroupingHashOp,
+    ) -> Result<LoweredNode, ContractLoweringError> {
+        expect_children(plan, 1)?;
+        require_output_shape(
+            "PersistentGroupingHash",
+            &plan.output_columns,
+            &hash.output_columns,
+        )?;
+        let mut child = self.lower_node(&plan.children[0])?;
+        let Some((output, prefix)) = plan.output_columns.split_last() else {
+            return Err(invalid_write(
+                "persistent grouping hash has no output column".into(),
+            ));
+        };
+        require_output_shape(
+            "PersistentGroupingHash input",
+            prefix,
+            &plan.children[0].output_columns,
+        )?;
+        let key_inputs = hash
+            .key_columns
+            .iter()
+            .map(|column| {
+                child
+                    .columns
+                    .get(column)
+                    .copied()
+                    .ok_or(ContractLoweringError::UnknownColumnReference(*column))
+            })
+            .collect::<Result<Box<[_]>, _>>()?;
+        let node = self.fragment_mut().reserve_node_id()?;
+        let output_key = self.fragment_mut().add_value(
+            value_type(output),
+            ValueOrigin::NodeOutput {
+                node,
+                output_ordinal: checked_ordinal(
+                    "PersistentGroupingHash output",
+                    child.output.len(),
+                )?,
+            },
+        )?;
+        let values: Box<[_]> = child.output.iter().copied().chain([output_key]).collect();
+        self.fragment_mut().add_row_widening(
+            node,
+            child.node,
+            values.clone(),
+            NodeKind::PersistentGroupingHash {
+                key_inputs,
+                output_key,
+                algorithm: hash.algorithm,
+            },
+        )?;
+        let mut names = child.display_names.into_vec();
+        names.push(output.name.clone());
+        insert_output_column(
+            "PersistentGroupingHash",
+            prefix.len(),
+            output,
+            output_key,
+            &mut child.columns,
+        )?;
+        Ok(LoweredNode {
+            node,
+            output: values,
+            display_names: names.into_boxed_slice(),
+            ..child
+        })
     }
 
     fn lower_project(
@@ -9731,8 +9960,8 @@ impl<'a> ContractLoweringVisitor<'a> {
         self.work.flush()?;
         let channels = channels.into_boxed_slice();
         self.work.step()?;
-        let canonical = self
-            .author_canonical_call_selection(node, &captured, None, None, &arguments, &channels)?;
+        let canonical =
+            self.author_canonical_call_selection(node, &captured, None, &arguments, &channels)?;
         let selected = canonical.selected();
         let novarocks_functions::FunctionResultType::Relation(result_types) = &selected.result_type
         else {
@@ -10359,7 +10588,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             owner,
             &captured,
             Some(SqlExpressionCallKind::Window),
-            None,
             &selection_arguments,
             &channels,
         )?;
@@ -10792,15 +11020,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             .lower_boolean_connective(root, connective, visible)
     }
 
-    fn local_derived_value_expression(
-        &mut self,
-        owner: NodeId,
-        value: ValueId,
-    ) -> Result<Option<ExprId>, ContractLoweringError> {
-        self.scalar_emission(owner)
-            .local_derived_value_expression(value)
-    }
-
     fn lower_expression(
         &mut self,
         owner: NodeId,
@@ -10829,12 +11048,11 @@ impl<'a> ContractLoweringVisitor<'a> {
         owner: NodeId,
         captured: &CapturedLogicalCallArguments,
         kind: Option<SqlExpressionCallKind>,
-        derived: Option<&crate::common::variant_source::DerivedVariantSource>,
         arguments: &[ExprId],
         channels: &[LoweredOperationalChannel],
     ) -> Result<Arc<CanonicalCallOperationalRequest>, ContractLoweringError> {
         self.scalar_emission(owner)
-            .author_canonical_call_selection(captured, kind, derived, arguments, channels)
+            .author_canonical_call_selection(captured, kind, arguments, channels)
     }
 
     fn select_canonical_operational_request(
@@ -10901,7 +11119,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                 lambda_scope: None,
                 kind: None,
                 captured: CapturedOperationalSource::aggregate(captured),
-                derived: None,
                 arguments: &arguments,
                 channels,
             },
@@ -11031,25 +11248,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             channels,
             canonical_operational,
         )
-    }
-
-    fn record_expression_source_with_data(
-        &mut self,
-        owner: NodeId,
-        emitted: ExprId,
-        captured: LoweredExpressionLogicalSource,
-        kind: SqlExpressionCallKind,
-        channels: Box<[LoweredOperationalChannel]>,
-        canonical_operational: Option<Arc<CanonicalCallOperationalRequest>>,
-    ) -> Result<(), ContractLoweringError> {
-        self.scalar_emission(owner)
-            .record_expression_source_with_data(
-                emitted,
-                captured,
-                kind,
-                channels,
-                canonical_operational,
-            )
     }
 
     fn lower_captured_scalar_argument(
@@ -12837,6 +13035,11 @@ const fn mode_completes_groups(mode: AggMode) -> bool {
 fn distribution_colocates(distribution: &Distribution, keys: &[ValueId]) -> bool {
     match distribution {
         Distribution::Singleton => true,
+        Distribution::Hash { scheme, .. }
+            if scheme.definition.algorithm == PartitionHashAlgorithm::NativeVariantGroupingV1 =>
+        {
+            false
+        }
         Distribution::Hash {
             keys: distribution_keys,
             ..
@@ -12855,6 +13058,11 @@ fn distribution_colocates(distribution: &Distribution, keys: &[ValueId]) -> bool
 fn aggregate_output_distribution(input: &PhysicalProperties, output: &[ValueId]) -> Distribution {
     match &input.distribution {
         Distribution::Singleton => Distribution::Singleton,
+        Distribution::Hash { scheme, .. }
+            if scheme.definition.algorithm == PartitionHashAlgorithm::NativeVariantGroupingV1 =>
+        {
+            Distribution::Unconstrained
+        }
         Distribution::Hash { keys, .. } | Distribution::BucketShuffle { keys, .. }
             if keys.iter().all(|key| output.contains(key)) =>
         {
@@ -13148,6 +13356,25 @@ fn unstatable_runtime_filters(
         }
     }
     Ok(unstatable)
+}
+
+/// All content roles must agree exactly after legal root-nullability widening.
+fn content_apply_value_type(
+    planned: &ValueType,
+    weighted: &ValueType,
+    target: &ValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<ValueType>, ContractLoweringError> {
+    for input in [weighted, target] {
+        if !planned.same_physical_binding_ignoring_root_nullability_observed(input, || {
+            work.step().map_err(ContractLoweringError::from)
+        })? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(planned.with_nullable(
+        planned.nullable() || weighted.nullable() || target.nullable(),
+    )?))
 }
 
 /// The type a value takes when it publishes an expression's answer.
@@ -13498,7 +13725,8 @@ fn check_maintenance_input(kind: &PhysicalPlanKind) -> Result<(), ContractLoweri
         | SetOp(_)
         | Redistribute(_)
         | ChangeEventExpand(_)
-        | ContentApply { .. } => Ok(()),
+        | ContentApply { .. }
+        | PersistentGroupingHash(_) => Ok(()),
         // Both probes consume the frozen local drain policy for empty builds.
         HashJoin(_) | NestLoopJoin(_) => Ok(()),
         _ => Err(ContractLoweringError::UnsupportedMaintenanceInput(
@@ -13540,6 +13768,7 @@ fn physical_kind_name(kind: &PhysicalPlanKind) -> &'static str {
         PhysicalPlanKind::SetOp(_) => "SetOp",
         PhysicalPlanKind::ChangeEventExpand(_) => "ChangeEventExpand",
         PhysicalPlanKind::ContentApply { .. } => "ContentApply",
+        PhysicalPlanKind::PersistentGroupingHash(_) => "PersistentGroupingHash",
         PhysicalPlanKind::CTEAnchor(_) => "CTEAnchor",
         PhysicalPlanKind::CTEProduce(_) => "CTEProduce",
         PhysicalPlanKind::CTEConsume(_) => "CTEConsume",
@@ -14129,7 +14358,15 @@ impl From<novarocks_functions::FunctionBindingError> for ContractLoweringError {
 }
 impl From<super::package_semantics::PackageSemanticsError> for ContractLoweringError {
     fn from(error: super::package_semantics::PackageSemanticsError) -> Self {
+        use super::package_semantics::PackageSemanticsError;
+        use novarocks_functions::{FunctionBindingError, FunctionSpecializationFailure};
         match error {
+            PackageSemanticsError::FunctionSource(
+                FunctionSpecializationFailure::MissingPureImplementation(overload),
+            ) => Self::from(FunctionBindingError::UnavailableImplementation(overload)),
+            PackageSemanticsError::FunctionSource(FunctionSpecializationFailure::Binding(
+                error @ FunctionBindingError::UnavailableImplementation(_),
+            )) => Self::from(error),
             super::package_semantics::PackageSemanticsError::Control(cause) => Self::Control(cause),
             super::package_semantics::PackageSemanticsError::ConstantSource(cause) => {
                 Self::from(cause)
@@ -14243,6 +14480,43 @@ mod tests {
             min: 1,
             max: 8,
             requires_power_of_two: true,
+        }
+    }
+
+    #[test]
+    fn content_apply_uses_the_actual_common_root_nullability() {
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::LowerProgram).unwrap();
+        let required = ValueType::new(DataType::Int64, false);
+        let optional = required.with_nullable(true).unwrap();
+        assert_eq!(
+            content_apply_value_type(&required, &optional, &required, &mut work).unwrap(),
+            Some(optional)
+        );
+        assert_eq!(
+            content_apply_value_type(&required, &required, &required, &mut work).unwrap(),
+            Some(required)
+        );
+    }
+
+    #[test]
+    fn content_apply_keeps_exact_layout_and_nested_nullability() {
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::LowerProgram).unwrap();
+        let row = |nullable| {
+            ValueType::new(
+                DataType::Struct(arrow::datatypes::Fields::from(vec![
+                    arrow::datatypes::Field::new("nested", DataType::Int64, nullable),
+                ])),
+                false,
+            )
+        };
+        let required = row(false);
+        for mismatched in [row(true), ValueType::new(DataType::Int64, false)] {
+            assert_eq!(
+                content_apply_value_type(&required, &required, &mismatched, &mut work).unwrap(),
+                None
+            );
         }
     }
 
@@ -16479,6 +16753,116 @@ mod tests {
     }
 
     #[test]
+    fn change_stream_preserves_licensed_value_until_direct_writer_assignment() {
+        use crate::planner::distributed::write::change_stream::ChangeStreamWriteRouteSpec;
+        use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
+        use crate::planner::physical::{
+            DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
+        };
+        use novarocks_spi::connector::{
+            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
+            write_stack::{ConnectorWriteColocation, ConnectorWriteRouteRequirements},
+        };
+        use novarocks_types::schema::ColumnDef;
+
+        let input = column(1, "state", DataType::FixedSizeBinary(16), true);
+        let data = column(2, "state", DataType::FixedSizeBinary(16), true);
+        let effect = column(3, "effect", DataType::Int8, false);
+        let expanded = PhysicalPlanNode {
+            kind: PhysicalPlanKind::ChangeEventExpand(DistributedChangeEventExpandNode {
+                events: vec![DistributedChangeEventSpec {
+                    predicate: None,
+                    effect: ConnectorRowMutationEffect::Insert,
+                    assignments: vec![DistributedChangeEventOutputExpr {
+                        write_input: None,
+                        output_column_id: data.column_id,
+                        expr: Some(column_ref(&input)),
+                    }],
+                }],
+                output_columns: vec![data.clone(), effect.clone()],
+                effect_column_id: effect.column_id,
+            }),
+            children: vec![values(vec![input], Vec::new())],
+            output_columns: vec![data.clone(), effect],
+            stats: stats(),
+            probe_runtime_filters: Vec::new(),
+        };
+        let requirement = ValueType::new(DataType::Binary, false);
+        let storage = ValueType::new(DataType::FixedSizeBinary(16), false);
+        let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
+        let auxiliary = WriterAuxiliaryPlan::without_requirements([ordinal]).unwrap();
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let lower = |storage_type| {
+            let mut sink =
+                simple_sql_write_plan_input(ConnectorWriteInputBinding::RootOutputByOrdinal);
+            let column =
+                ColumnDef::from_value_type("state".into(), requirement.clone(), None).unwrap();
+            sink.contract.input_columns[0] = column.clone();
+            let target = &mut sink.contract.target.fields[0];
+            target.column = column;
+            target.storage_type = storage_type;
+            let route = ChangeStreamWriteRouteSpec {
+                route_id: ConnectorWriteRouteId::from_bytes([1; 32]),
+                write_target_ordinal: ordinal,
+                accepted_effects: vec![ConnectorRowMutationEffect::Insert],
+                input_ordinals: vec![ConnectorMutationRouteInput::new(target.token, 0)],
+                requirements: ConnectorWriteRouteRequirements {
+                    colocation: ConnectorWriteColocation::None,
+                    layout: ConnectorWriteLayoutPreference::None,
+                },
+                sink,
+            };
+            lower_final_change_stream_write_plan(
+                &expanded,
+                version(),
+                dop(),
+                FinalChangeStreamWriteLowering {
+                    input_completion:
+                        novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
+                    reads: None,
+                    dag: ChangeStreamWriteDagSpec::for_test(1, vec![route]),
+                    auxiliary: &auxiliary,
+                    targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
+                },
+                crate::functions::builtin_sql_function_catalog().snapshot(),
+                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::constant::test_constant_policy(),
+                &control,
+            )
+        };
+
+        let rejected = lower(None).err().unwrap();
+        assert!(rejected.to_string().contains("change-stream route input 0"));
+        let completed = lower(Some(storage.clone()))
+            .unwrap()
+            .finish_observed(&control)
+            .unwrap();
+        let plan = completed.plan();
+        let edge = plan
+            .edges()
+            .values()
+            .find(|edge| edge.kind == EdgeKind::ChangeStreamRouter)
+            .unwrap();
+        let source = &plan.fragments()[&edge.source.fragment];
+        assert_eq!(
+            source.values()[&edge.source.projection[0]].ty,
+            data.value_type
+        );
+        let destination = &plan.fragments()[&edge.destination.fragment];
+        let writer = &destination.nodes()[&destination.root()];
+        assert_eq!(writer.inputs.as_ref(), &[edge.destination.node]);
+        let NodeKind::TableWriter { target } = &writer.kind else {
+            panic!("direct route must feed its table writer");
+        };
+        let field = &target.target_fields[0];
+        assert_eq!(edge.destination.receive_mapping[0].1, field.input);
+        assert_eq!(destination.values()[&field.input].ty, data.value_type);
+        assert_eq!(field.ty, requirement);
+        assert_eq!(destination.values()[&field.projected].ty, requirement);
+        assert_eq!(field.storage_type.as_ref(), Some(&storage));
+    }
+
+    #[test]
     fn change_stream_preserves_independent_repeated_target_occurrences() {
         use crate::planner::distributed::write::change_stream::ChangeStreamWriteRouteSpec;
         use crate::planner::distributed::write::contract::test_support::repeated_source_sql_write_plan_input;
@@ -16791,7 +17175,7 @@ mod tests {
     }
 
     #[test]
-    fn scan_finish_preserves_interleaved_provider_and_derived_occurrences() {
+    fn scan_finish_preserves_provider_output_order_and_property_ordinals() {
         let binding = crate::binding::SqlTableBindingId::new_for_test(71);
         let mut payload = column(1, "payload", DataType::LargeBinary, false);
         payload.value_type = ValueType::try_with_logical_type(
@@ -16800,8 +17184,6 @@ mod tests {
             novarocks_type_contract::ValueLogicalType::Variant,
         )
         .unwrap();
-        let mut synthetic = column(2, "__variant_payload_0", DataType::Utf8View, true);
-        synthetic.is_internal = true;
         let mut row_id = column(3, "_row_id", DataType::Int64, false);
         row_id.is_internal = true;
         let identity = crate::planner::table::SqlTableIdentity::try_new(
@@ -16836,71 +17218,6 @@ mod tests {
                 ),
             ),
         };
-        let string_literal = |value: &str| TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::String(value.to_string())),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8View, false),
-        };
-        let binding_args = [
-            column_ref(&payload),
-            string_literal("$.k"),
-            string_literal("string"),
-        ];
-        // This metadata fixture uses the real installed VARIANT resolver and
-        // nominal source. It does not claim a pure execution attachment.
-        let source_control = crate::compiler::SqlCompileControl::unbounded();
-        let constant_policy = crate::constant::test_constant_policy();
-        let arguments = binding_args
-            .iter()
-            .map(|argument| {
-                crate::analysis::function_argument(argument, constant_policy, &source_control)
-                    .unwrap()
-            })
-            .collect::<Vec<_>>();
-        let resolved = crate::functions::builtin_sql_function_catalog()
-            .resolve_scalar_binding("variant_get", &arguments, &source_control)
-            .unwrap();
-        let original_binding = SqlFunctionBinding::from_plan(
-            crate::planner::BINDING_AUTHORITY,
-            resolved,
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError,
-        );
-        let captured = capture_logical_call_arguments(
-            &original_binding,
-            3,
-            &binding_args,
-            constant_policy,
-            &source_control,
-        )
-        .unwrap();
-        let constant = |ordinal| match &captured.request().arguments[ordinal] {
-            novarocks_functions::FunctionArgument::Value {
-                constant: Some(value),
-                ..
-            } => value.clone(),
-            _ => panic!("original path/type constant source"),
-        };
-        let path = constant(1);
-        let target = constant(2);
-        let original_source = crate::common::variant_source::DerivedVariantSource::new_observed(
-            captured,
-            path,
-            target,
-            &source_control,
-        )
-        .unwrap();
-        let descriptor = crate::common::ScanVariantColumn::new_observed(
-            payload.column_id,
-            payload.name.clone(),
-            synthetic.column_id,
-            synthetic.name.clone(),
-            "$.k".into(),
-            DataType::Utf8View,
-            "string".into(),
-            true,
-            Arc::new(original_source),
-            &source_control,
-        )
-        .unwrap();
         let plan = PhysicalPlanNode {
             kind: PhysicalPlanKind::Scan(
                 crate::planner::physical::PhysicalScanNode::from(
@@ -16908,14 +17225,9 @@ mod tests {
                         database: "db".to_string(),
                         table,
                         alias: None,
-                        columns: vec![payload.clone(), synthetic.clone(), row_id.clone()],
+                        columns: vec![payload.clone(), row_id.clone()],
                         predicates: Vec::new(),
-                        required_columns: Some(vec![
-                            payload.column_id,
-                            synthetic.column_id,
-                            row_id.column_id,
-                        ]),
-                        variant_columns: vec![descriptor],
+                        required_columns: Some(vec![payload.column_id, row_id.column_id]),
                         mv_rewritten_from: None,
                     },
                 )
@@ -16923,7 +17235,7 @@ mod tests {
                 .expect("test scan occurrence"),
             ),
             children: Vec::new(),
-            output_columns: vec![payload.clone(), synthetic, row_id.clone()],
+            output_columns: vec![payload.clone(), row_id.clone()],
             stats: stats(),
             probe_runtime_filters: Vec::new(),
         };
@@ -17026,7 +17338,7 @@ mod tests {
                 let mut trace = self.trace.lock().unwrap();
                 let at = trace.len();
                 if let Some((stop, _)) = self.refusal {
-                    assert!(at <= stop, "callback after original derived-source refusal");
+                    assert!(at <= stop, "callback after original Scan refusal");
                 }
                 trace.push((phase, units));
                 match self.refusal.clone() {
@@ -17035,24 +17347,19 @@ mod tests {
                 }
             }
         }
-        use super::super::lowered_draft::{
-            SqlExpressionCallKind, SqlSourceJournalError, check_original_unit_source_kind_for_test,
-        };
         use super::original_emission_test_observer::{
             OriginalEmissionObserver, OriginalEmissionView,
             lower_read_with_original_emission_observer,
         };
-        struct ScanEmission<'a> {
+        struct ScanEmission {
             calls: usize,
-            plan: &'a PhysicalPlanNode,
-            original_binding: &'a SqlFunctionBinding,
             bucket: bool,
         }
-        impl OriginalEmissionObserver for ScanEmission<'_> {
+        impl OriginalEmissionObserver for ScanEmission {
             fn observe(
                 &mut self,
                 view: OriginalEmissionView<'_>,
-                work: &mut CompileCheckpoints<'_>,
+                _: &mut CompileCheckpoints<'_>,
             ) -> Result<(), ContractLoweringError> {
                 self.calls += 1;
                 let builder = view.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
@@ -17065,155 +17372,40 @@ mod tests {
                     .construction_values()
                     .map(|(&id, value)| (id, value))
                     .collect::<BTreeMap<_, _>>();
-                assert_eq!(root.output.columns.len(), 3);
-                assert!(matches!(
-                    values[&root.output.columns[0]].origin,
-                    ValueOrigin::ProviderField { .. }
-                ));
-                assert!(matches!(
-                    values[&root.output.columns[1]].origin,
-                    ValueOrigin::Expr { .. }
-                ));
-                assert!(matches!(
-                    values[&root.output.columns[2]].origin,
-                    ValueOrigin::ProviderField { .. }
-                ));
-                let ValueOrigin::Expr {
-                    node: emitted_node,
-                    root: emitted_root,
-                } = values[&root.output.columns[1]].origin
+                assert_eq!(root.output.columns.len(), 2);
+                let NodeKind::Scan {
+                    provider_outputs,
+                    relation,
+                    ..
+                } = &root.kind
                 else {
                     unreachable!()
                 };
-                let emitted =
-                    super::super::unit_source::UnitDefinitions::from_draft(builder, emitted_node)
-                        .root_definition(emitted_root)
-                        .unwrap();
-                let loan = view.scalar_loan(ROOT_FRAGMENT_ID, emitted_node)?;
-                let checked = check_original_unit_source_kind_for_test(
-                    &loan,
-                    emitted,
-                    SqlExpressionCallKind::DerivedVariant,
-                    work,
-                )?;
-                let PhysicalPlanKind::Scan(scan) = &self.plan.kind else {
-                    unreachable!()
-                };
-                let original = scan.variant_columns[0].source();
-                assert!(std::ptr::eq(checked.captured(), original.captured()));
-                assert!(std::ptr::eq(
-                    checked.captured().binding().resolved(),
-                    scan.variant_columns[0].binding().resolved()
-                ));
-                assert!(matches!(
-                    &checked.captured().request().arguments[0],
-                    novarocks_functions::FunctionArgument::Value { constant: None, .. }
-                ));
-                work.flush()?;
-                let mut projection_work = CompileCheckpoints::try_new(
-                    work.control(),
-                    CompilePhase::FunctionSpecialization,
-                )?;
-                let projected = checked
-                    .operational_arguments_observed(view.constants(), &mut projection_work)?;
-                let selected = checked
-                    .canonical_selection()
-                    .expect("same-emission derived selection");
+                assert_eq!(provider_outputs.len(), root.output.columns.len());
+                assert_eq!(relation.schema().len(), root.output.columns.len());
                 assert_eq!(
-                    selected.argument_types.as_ref(),
-                    projected
-                        .iter()
-                        .map(novarocks_functions::FunctionArgument::argument_type)
-                        .collect::<Vec<_>>()
-                        .as_slice()
+                    values[&root.output.columns[0]].ty.logical_type(),
+                    novarocks_type_contract::ValueLogicalType::Variant
                 );
                 assert_eq!(
-                    selected.result_type,
-                    novarocks_functions::FunctionResultType::Scalar(ValueType::new(
-                        DataType::Utf8View,
-                        true
-                    ))
+                    values[&root.output.columns[1]].ty.data_type(),
+                    &DataType::Int64
                 );
-                assert!(selected.aggregate.is_none());
-                assert_eq!(emitted.ty, ValueType::new(DataType::Utf8View, true));
-                let ContractExprKind::FunctionCall { function, .. } = &emitted.kind else {
-                    unreachable!()
-                };
-                assert_eq!(function.function_id, self.original_binding.function_id);
-                assert_eq!(function.overload, selected.overload);
-                assert_eq!(function.argument_types, selected.argument_types);
-                assert_eq!(function.result_type, emitted.ty);
-                // One actual pre-admission source can be loaned repeatedly.
-                // This is not a clone of an unsupported published SQL owner;
-                // the real supported LOWER clone contract remains elsewhere.
-                let again = check_original_unit_source_kind_for_test(
-                    &loan,
-                    emitted,
-                    SqlExpressionCallKind::DerivedVariant,
-                    work,
-                )?;
-                assert!(Arc::ptr_eq(selected, again.canonical_selection().unwrap()));
-                assert!(std::ptr::eq(checked.captured(), again.captured()));
-                projection_work.finish()?;
-                assert!(matches!(
-                    &projected[0],
-                    novarocks_functions::FunctionArgument::Value { constant: None, .. }
-                ));
-                for (argument, original_value) in projected[1..]
-                    .iter()
-                    .zip([original.canonical_path(), original.type_literal()])
+                for (ordinal, ((column, value), field)) in
+                    provider_outputs.iter().zip(relation.schema()).enumerate()
                 {
-                    let novarocks_functions::FunctionArgument::Value {
-                        constant: Some(value),
-                        ..
-                    } = argument
-                    else {
-                        panic!("actual canonical descriptor request");
-                    };
-                    assert_eq!(value.value_type(), original_value.value_type());
-                    assert_eq!(value.ordinal(), original_value.ordinal());
-                    assert_eq!(
-                        value.pool().backing_identity(),
-                        original_value.pool().backing_identity()
-                    );
-                }
-                for (argument, original_value) in checked.arguments()[1..]
-                    .iter()
-                    .zip([original.canonical_path(), original.type_literal()])
-                {
-                    let ContractExprKind::Constant(reference) =
-                        loan.definitions().definition(*argument).unwrap().kind
-                    else {
-                        unreachable!()
-                    };
-                    let actual = view.constants().resolve_source_observed(reference, work)?;
-                    assert_eq!(actual.ordinal(), original_value.ordinal());
-                    assert_eq!(
-                        actual.pool().backing_identity(),
-                        original_value.pool().backing_identity()
-                    );
-                    assert!(Arc::ptr_eq(
-                        actual.pool().field_ref(),
-                        original_value.pool().field_ref()
+                    assert_eq!(*value, root.output.columns[ordinal]);
+                    assert_eq!(column, &field.column);
+                    assert!(matches!(
+                        &values[value].origin,
+                        ValueOrigin::ProviderField { scan_node, field }
+                            if *scan_node == root.id && field == column
                     ));
                 }
-                match check_original_unit_source_kind_for_test(
-                    &loan,
-                    emitted,
-                    SqlExpressionCallKind::Scalar,
-                    work,
-                ) {
-                    Err(SqlSourceJournalError::InvalidSource(
-                        "expression journal loan uses a different call lifecycle",
-                    )) => {}
-                    Err(SqlSourceJournalError::Control(cause)) => return Err(cause.into()),
-                    _ => panic!("ordinary Scalar cannot authenticate a DerivedVariant producer"),
-                }
-                work.flush()?;
                 match (&root.output_properties.distribution, self.bucket) {
                     (Distribution::Hash { keys, .. }, false)
                     | (Distribution::BucketShuffle { keys, .. }, true) => {
-                        assert_eq!(keys.as_ref(), &[root.output.columns[2]])
+                        assert_eq!(keys.as_ref(), &[root.output.columns[1]])
                     }
                     _ => panic!("expected the provider's actual hash/bucket-shuffle distribution"),
                 }
@@ -17223,19 +17415,14 @@ mod tests {
                         .iter()
                         .map(|key| key.value)
                         .collect::<Vec<_>>(),
-                    vec![root.output.columns[2]]
+                    vec![root.output.columns[1]]
                 );
                 Ok(())
             }
         }
         let functions = crate::functions::builtin_sql_function_catalog().snapshot();
         let capture = |control: &dyn PureCompileControl, bucket: bool| {
-            let mut observer = ScanEmission {
-                calls: 0,
-                plan: &plan,
-                original_binding: &original_binding,
-                bucket,
-            };
+            let mut observer = ScanEmission { calls: 0, bucket };
             let reads = FinalizedProviderReadSet::single_for_test(
                 binding,
                 ProviderReadOccurrenceId::new(0),
@@ -17262,7 +17449,9 @@ mod tests {
             let (result, calls) = capture(&baseline, bucket);
             assert_eq!(calls, 1);
             assert!(
-                matches!(result, Err(ContractLoweringError::FunctionBinding(novarocks_functions::FunctionBindingError::UnavailableImplementation(ref overload))) if overload.as_str() == "builtin.scalar/variant_get/dynamic-v1")
+                result.is_ok(),
+                "ordinary Scan must finish: {:?}",
+                result.err()
             );
             let trace = baseline.trace.lock().unwrap().clone();
             for stop in 0..trace.len() {
@@ -18347,6 +18536,58 @@ mod tests {
                 fact: "exact distribution mode",
             }
         ));
+    }
+
+    #[test]
+    fn json_join_rejects_raw_and_unprepared_frozen_key_positions() {
+        use novarocks_type_contract::{JoinKeyMatch, ValueLogicalType};
+
+        for (carrier, domain, match_relation, reason) in [
+            (
+                DataType::LargeBinary,
+                ValueLogicalType::Json,
+                JoinKeyMatch::Grouping,
+                "JSON hash matching requires prepared keys",
+            ),
+            (
+                DataType::BinaryView,
+                ValueLogicalType::Physical,
+                JoinKeyMatch::JsonCanonical,
+                "ordinary JSON hash matching requires two private prepared key positions",
+            ),
+        ] {
+            let mut left = column(1, "left_key", carrier.clone(), false);
+            left.value_type =
+                ValueType::try_with_logical_type(carrier.clone(), false, domain).unwrap();
+            let mut right = column(2, "right_key", carrier.clone(), false);
+            right.value_type = left.value_type.clone();
+            let visible = column(3, "payload", DataType::Int64, false);
+            let mut plan = hash_join(
+                crate::common::JoinKind::Inner,
+                PhysicalHashJoinBuildSide::Right,
+                SqlJoinDistribution::Singleton,
+                Some(JoinExecutionMode::Singleton),
+                values(vec![left, visible.clone()], vec![]),
+                values(vec![right], vec![]),
+                vec![visible],
+            );
+            let PhysicalPlanKind::HashJoin(join) = &mut plan.kind else {
+                unreachable!();
+            };
+            join.condition.keys_mut()[0].match_relation = match_relation;
+            let error = lower_final_physical_plan(
+                &plan,
+                version(),
+                dop(),
+                crate::functions::builtin_sql_function_catalog().snapshot(),
+                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::constant::test_constant_policy(),
+                &crate::compiler::SqlCompileControl::unbounded(),
+            )
+            .err()
+            .expect("hash join must reject false JSON key claims");
+            assert!(error.to_string().contains(reason), "{error}");
+        }
     }
 
     #[test]

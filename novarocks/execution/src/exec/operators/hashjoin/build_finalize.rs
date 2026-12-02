@@ -35,7 +35,7 @@ use crate::{
     exec::{
         hash_table::key_index::{BulkWork, IndexPurpose},
         operators::local_exchanger::LocalExchanger,
-        pipeline::driver_step::{StepDelivery, TurnWork},
+        pipeline::driver_step::{TurnWork, run_work},
         shared_stage::key_bitmap::{
             BitmapFreeze, BitmapInitClaim, InitObligation, InitProgress, KeyBitmap, KeyBitmapInit,
         },
@@ -345,7 +345,11 @@ impl JoinBuildFrame {
         })();
         result.map_err(|cause| self.fail(cause))
     }
-    fn begin(&self, work: &BulkWork<'_>) -> ExecutionResult<FinalizeStep> {
+    fn begin(
+        &self,
+        work: &BulkWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<FinalizeStep> {
         let BeginClaim::Claimed {
             inputs,
             mut begin_obligation,
@@ -465,10 +469,12 @@ impl JoinBuildFrame {
                     }
                 }
             }
-            self.inputs.complete_begin(&mut begin_obligation)?;
+            self.inputs
+                .complete_begin_with_work(&mut begin_obligation, account)?;
             let mut state = self.state()?;
             match &*state {
                 State::Installing(current) if Arc::ptr_eq(current, &active) => {
+                    crate::exec::pipeline::driver_step::check_work(account)?;
                     *state = State::Active(active);
                 }
                 State::Retiring | State::Retired => return Ok(FinalizeStep::Retired),
@@ -520,8 +526,7 @@ impl JoinBuildFrame {
                 _ => return Ok(FinalizeStep::Blocked),
             }
         }
-        let mut delivery = StepDelivery::prepare(account)?;
-        let data = delivery.run(|| {
+        let data = run_work(account, || {
             funded_shared(
                 work.owner,
                 FinalizedBuild {
@@ -534,7 +539,7 @@ impl JoinBuildFrame {
         })?;
         let publication = self
             .inputs
-            .publish_prepared(data, active.rows.len(), delivery)?;
+            .publish_prepared(data, active.rows.len(), account)?;
         if let PublishResult::NotNeeded(data) = publication {
             drop(data);
             // The original state still retains all nested owners. The sole
@@ -692,7 +697,7 @@ impl FinalizeWorker {
                 if !turn.try_consume(1) {
                     return Ok(FinalizeStep::Yielded);
                 }
-                return frame.begin(work);
+                return frame.begin(work, account);
             }
             return Ok(FinalizeStep::Blocked);
         };

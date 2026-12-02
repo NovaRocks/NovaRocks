@@ -51,7 +51,7 @@ pub fn sql_cancellation_observation(
     Arc::new(QueryCancellationObservation::new(view))
 }
 
-/// Borrow the existing admitted statement's control facts for a pure compile phase.
+/// Borrow the original statement's control and path fold allocation authority.
 pub(crate) fn sql_compile_control_from_execution(
     execution: &novarocks_query_application::admitted_query_context::QueryExecutionContext,
 ) -> novarocks_sql::compiler::SqlCompileControl {
@@ -59,10 +59,23 @@ pub(crate) fn sql_compile_control_from_execution(
         execution.deadline(),
         sql_cancellation_observation(execution.cancellation().clone()),
     );
-    match execution.fold_dependency_observer() {
+    let control = match execution.fold_dependency_observer() {
         Some(observer) => control.with_fold_dependency_observer(Arc::clone(observer)),
         None => control,
+    };
+    if let Some(capacity) = execution.result_capacity() {
+        let scope = capacity.scope().clone();
+        let window = capacity.try_window_alias().map_err(|cause| {
+            novarocks_type_contract::CompileControlError::Source(
+                novarocks_failure_contract::SharedFailureCause::new(cause),
+            )
+        });
+        return control.with_json_path_fold_allocator(Arc::new(move |control| {
+            let window = window.as_ref().map_err(Clone::clone)?;
+            super::required_constant_eval::original_path_fold_allocator(&scope, window, control)
+        }));
     }
+    control
 }
 
 struct ConnectorCancellationObservation {

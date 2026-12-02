@@ -374,6 +374,7 @@ fn argument_summary(input: CallEffectInput<'_>) -> ScopedExpressionEffects {
                     panic!("scalar fixture has aggregate merge channels")
                 }
                 crate::CallArgumentUses::TemporalSources { .. }
+                | crate::CallArgumentUses::JsonPath { .. }
                 | crate::CallArgumentUses::CandidateGroup { .. } => {
                     panic!("eager scalar fixture has dedicated source channels")
                 }

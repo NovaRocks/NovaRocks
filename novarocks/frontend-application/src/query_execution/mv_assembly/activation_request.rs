@@ -23,6 +23,18 @@
 
 use std::sync::Arc;
 
+pub struct OriginalAggregatePrefixPreparationRequest {
+    pub(crate) private: Arc<super::aggregate_state_write::PreparedPrivateAggregateRefresh>,
+    pub(crate) basis: super::aggregate_prefix::AggregatePrefixBasis,
+    pub(crate) execution: QueryExecutionContext,
+    pub(crate) context: ConnectorRequestContext,
+    pub(crate) io: Arc<MvRefreshPreparationIo>,
+    pub(crate) turn: MvRefreshTurnCustody,
+    pub(crate) owners: CompletionFactOwners,
+    pub(crate) capacity: QueryResultCapacityBinding,
+    pub(crate) requests: Arc<dyn novarocks_state_store_api::StateStoreExecutionRequests>,
+}
+
 use crate::{
     mv::domain::refresh::target_binding::MvTargetBinding,
     query_execution::{

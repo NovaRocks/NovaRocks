@@ -309,8 +309,8 @@ fn verify_exact_source(
     let record = wire::record(frame)?;
     let binding_id = record.binding.context("P lacks B")?;
     let properties = wire::properties(&metadata["properties"])?;
-    let binding = mv_document(&properties, &binding_id, "binding", 2)?;
-    let captured = wire::binding(&binding.content)?;
+    let captured =
+        binding_facts(&properties, &binding_id, metadata["table-uuid"].as_str())?.decoded;
     let [occurrence] = captured.occurrences.as_slice() else {
         anyhow::bail!("source assertion requires one actual B occurrence");
     };
@@ -340,7 +340,13 @@ fn verify_exact_source(
     let mut expected = vec![1];
     expected.extend_from_slice(&snapshot.to_be_bytes());
     ensure!(
-        wire::publication(&record.payload, &captured.formats)?.watermarks == [expected],
+        wire::publication(
+            &record.payload,
+            &captured.formats,
+            captured.publication_layout()
+        )?
+        .watermarks
+            == [expected],
         "P does not hold the actual Current source snapshot"
     );
     Ok(())
@@ -369,15 +375,49 @@ fn mv_document<'a>(
     );
     Ok(document)
 }
-struct BindingFacts {
+struct BindingFacts<'a> {
     definition: String,
     interpretation: String,
-    formats: Vec<wire::DataVersionFormat>,
+    decoded: wire::Binding<'a>,
+    mapping: &'a wire::Document,
 }
-fn binding_facts(properties: &wire::Properties, id: &str) -> Result<BindingFacts> {
+fn binding_facts<'a>(
+    properties: &'a wire::Properties,
+    id: &str,
+    storage_uuid: Option<&str>,
+) -> Result<BindingFacts<'a>> {
     wire::closure(properties, id)?;
-    let binding = mv_document(properties, id, "binding", 2)?;
-    ensure!(binding.refs.len() == 3, "B must reference exactly D/L/M");
+    let candidate = properties
+        .versions
+        .get(id)
+        .context("missing binding version")?;
+    let decoded = wire::binding(&candidate.content)?;
+    let binding = mv_document(properties, id, "binding", decoded.format_version())?;
+    if let Some(state) = &decoded.aggregate_state {
+        ensure!(
+            binding.refs.len() == 4,
+            "B3 must reference exactly D/L/M and one private layout"
+        );
+        ensure!(
+            storage_uuid == Some(state.storage_uuid.as_str()),
+            "B3 names a different REST storage object"
+        );
+        let revision = binding
+            .refs
+            .get("aggregate-layout")
+            .context("B3 lacks its aggregate-layout relationship")?;
+        ensure!(
+            revision == &state.layout_revision,
+            "B3 names different layout revisions in body and relationships"
+        );
+        let layout = properties
+            .versions
+            .get(revision)
+            .context("B3 aggregate layout version is missing")?;
+        wire::aggregate_layout(layout, state)?;
+    } else {
+        ensure!(binding.refs.len() == 3, "B must reference exactly D/L/M");
+    }
     let definition = binding
         .refs
         .get("definition")
@@ -394,7 +434,8 @@ fn binding_facts(properties: &wire::Properties, id: &str) -> Result<BindingFacts
         "L has inconsistent definition relationship"
     );
     ensure!(
-        wire::interpretation_definition(&l.content)? == *definition,
+        wire::interpretation_definition(&l.content, decoded.aggregate_state.as_ref())?
+            == *definition,
         "L embeds another definition identity"
     );
     let mapping = binding
@@ -404,25 +445,18 @@ fn binding_facts(properties: &wire::Properties, id: &str) -> Result<BindingFacts
     let m = mv_document(properties, mapping, "mapping", 1)?;
     ensure!(m.refs.is_empty(), "M has unexpected relationships");
     wire::definition(&d.content)?;
-    let binding = wire::binding(&binding.content)?;
-    wire::mapping(&m.content, &binding.outputs)?;
+    wire::mapping(&m.content, &decoded.outputs)?;
     Ok(BindingFacts {
         definition: definition.clone(),
         interpretation: interpretation.clone(),
-        formats: binding.formats,
+        decoded,
+        mapping: m,
     })
 }
-fn verify_decimal_mapping(
-    metadata: &Value,
-    properties: &wire::Properties,
-    root: &str,
-    name: &str,
-) -> Result<()> {
-    let binding = mv_document(properties, root, "binding", 2)?;
-    let mapping = mv_document(properties, &binding.refs["mapping"], "mapping", 1)?;
-    let binding = wire::binding(&binding.content)?;
-    let columns = wire::mapping(&mapping.content, &binding.outputs)?;
+fn verify_decimal_mapping(metadata: &Value, binding: &BindingFacts<'_>, name: &str) -> Result<()> {
+    let columns = wire::mapping(&binding.mapping.content, &binding.decoded.outputs)?;
     let (output, column) = binding
+        .decoded
         .outputs
         .iter()
         .zip(&columns)
@@ -466,9 +500,10 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
         .roots
         .get("novarocks.mv")
         .context("MV has no binding root")?;
-    let current_binding = binding_facts(&properties, root)?;
+    let storage_uuid = metadata["table-uuid"].as_str();
+    let current_binding = binding_facts(&properties, root, storage_uuid)?;
     if let Some(name) = expectation.decimal_mapping {
-        verify_decimal_mapping(metadata, &properties, root, name)?;
+        verify_decimal_mapping(metadata, &current_binding, name)?;
     }
     for id in properties.roots.values() {
         wire::closure(&properties, id)?;
@@ -544,6 +579,7 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
     let mut interpretations = BTreeSet::new();
     let markers = wire::markers(&properties)?;
     let mut active_publication = None;
+    let mut active_state_snapshot = None;
     let mut ordered_bindings = Vec::new();
     let mut last_publication = None;
     for snapshot in by_sequence.values() {
@@ -616,10 +652,14 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
                         .context("retirement parent lacks P")?;
                     let previous = wire::record(parent_frame)?;
                     let previous_binding = previous.binding.context("retired P lacks B")?;
-                    let facts = binding_facts(&properties, &previous_binding)?;
+                    let facts = binding_facts(&properties, &previous_binding, storage_uuid)?;
                     ensure!(
-                        wire::publication(&previous.payload, &facts.formats)?.id
-                            == retirement.retired,
+                        wire::publication(
+                            &previous.payload,
+                            &facts.decoded.formats,
+                            facts.decoded.publication_layout()
+                        )?
+                        .id == retirement.retired,
                         "retirement names a different P than its exact parent"
                     );
                     for key in ["total-data-files", "total-delete-files", "total-records"] {
@@ -637,8 +677,12 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
         if let Some(frame) = frame {
             let record = wire::record(frame)?;
             let binding = record.binding.context("MV P is unbound")?;
-            let facts = binding_facts(&properties, &binding)?;
-            let p = wire::publication(&record.payload, &facts.formats)?;
+            let facts = binding_facts(&properties, &binding, storage_uuid)?;
+            let p = wire::publication(
+                &record.payload,
+                &facts.decoded.formats,
+                facts.decoded.publication_layout(),
+            )?;
             ensure!(
                 facts.definition == current_binding.definition,
                 "historical P changed D unexpectedly"
@@ -676,6 +720,7 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
             }
             if Some(id) == current {
                 active_publication = Some(p.id);
+                active_state_snapshot = p.state_snapshot;
                 if let Some(minimum) = expectation.delete_files_min {
                     ensure!(
                         summary_number(&snapshot["summary"], "total-delete-files")? >= minimum,
@@ -888,8 +933,10 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
             );
         }
     }
+    let private_state = active_state_snapshot
+        .map_or_else(String::new, |id| format!("; current private state={id}"));
     Ok(format!(
-        "{} publications, {slots} slot snapshots resolve current B/D/L/M; private-bytes={}; current={current:?}; no document files",
+        "{} publications, {slots} slot snapshots resolve current B/D/L/M; private-bytes={}; current={current:?}{private_state}; no document files",
         publications.len(),
         properties.private_bytes
     ))

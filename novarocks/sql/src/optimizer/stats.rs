@@ -643,6 +643,10 @@ pub(crate) fn derive_statistics(
                 }
             }
 
+            Operator::LogicalPersistentGroupingHash(_)
+            | Operator::PhysicalPersistentGroupingHash(_) => {
+                child_statistics(memo, &expr.children, 0)
+            }
             Operator::LogicalContentApply(_) | Operator::PhysicalContentApply(_) => {
                 let weighted = child_statistics(memo, &expr.children, 0);
                 Statistics {
@@ -2704,6 +2708,8 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
             .collect(),
         Operator::PhysicalHashAggregate(a) => a.output_columns.clone(),
         Operator::PhysicalChangeEventExpand(e) => e.output_columns.clone(),
+        Operator::LogicalPersistentGroupingHash(op)
+        | Operator::PhysicalPersistentGroupingHash(op) => op.output_columns.clone(),
         Operator::LogicalContentApply(op) | Operator::PhysicalContentApply(op) => {
             op.output_columns.clone()
         }
@@ -3112,7 +3118,6 @@ mod tests {
                 columns,
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             vec![],
@@ -3169,7 +3174,6 @@ mod tests {
             columns,
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }))
     }
@@ -3370,7 +3374,6 @@ mod tests {
                 columns: scan.columns,
                 predicates,
                 required_columns: scan.required_columns,
-                variant_columns: scan.variant_columns,
                 mv_rewritten_from: None,
             }),
             children: vec![],

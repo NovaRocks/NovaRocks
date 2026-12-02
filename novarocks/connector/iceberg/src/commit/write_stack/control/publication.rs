@@ -346,6 +346,7 @@ struct WriteRecipe<'a> {
     equality_delete: bool,
     session_protocol: WriteSessionCommitProtocol,
     writer: WriterSchemaSpec,
+    state_output: Option<WriterSchemaSpec>,
     mv_dependencies: Option<crate::commit::model::MvRefreshDependencies>,
     rewrite_removals: Option<Arc<[crate::commit::model::FrozenEntry]>>,
     start: Option<StartSnapshot>,
@@ -368,8 +369,20 @@ enum LeadingStage {
 }
 
 impl<'a> WriteRecipe<'a> {
+    fn is_aggregate_state(&self) -> bool {
+        matches!(
+            self.session_protocol,
+            WriteSessionCommitProtocol::RefreshMaterializedView(
+                crate::commit::model::MvRefreshMode::AggregateState
+            )
+        )
+    }
+
     fn leading_stage(&self) -> Option<LeadingStage> {
-        if self.op_kind == CommitOpKind::FullRefresh {
+        if self.is_aggregate_state() {
+            // The state slot uses the actual snapshot allocated by the data stage.
+            None
+        } else if self.op_kind == CommitOpKind::FullRefresh {
             Some(LeadingStage::FullRefreshDelete)
         } else if self.keyed_documents.is_some() {
             Some(LeadingStage::KeyedDocuments)
@@ -445,6 +458,13 @@ impl<'a> WriteRecipe<'a> {
             schema_id: facts.schema_id(),
             default_spec_id: facts.default_partition_spec_id(),
         };
+        let state_output = handle.repartition().map(|prepared| {
+            let metadata = prepared.prospective_metadata();
+            WriterSchemaSpec {
+                schema_id: metadata.current_schema_id(),
+                default_spec_id: metadata.default_partition_spec_id(),
+            }
+        });
         // A legacy operation keeps its original stage assertions.
         if let WriteSessionCommitProtocol::Legacy = handle.commit_protocol() {
             prefix.requirements.extend(writer.requirements());
@@ -477,12 +497,50 @@ impl<'a> WriteRecipe<'a> {
                     })
                     .collect();
                 let mut slots = BTreeMap::new();
+                if let Some(storage) = declaration.aggregate_state_storage() {
+                    use novarocks_spi::connector::{
+                        AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT,
+                        ConnectorSlotName,
+                    };
+                    crate::document_storage::keyed::aggregate_state::validate_owner(
+                        &source,
+                        &observed.slots,
+                        storage,
+                    )?;
+                    use crate::document_storage::keyed::aggregate_state::latest_layout_binding;
+                    let latest_layout = latest_layout_binding(&observed.slots)?;
+                    let named_layout = observed.roots.get(AGGREGATE_STATE_DOCUMENT_OWNER)
+                        .map(|root| root.identity);
+                    if let Some((named, latest)) = named_layout.zip(latest_layout)
+                        && named != latest
+                    {
+                        return Err(corrupt("Iceberg aggregate state latest slot and layout root disagree"));
+                    }
+                    if let Some(current) = named_layout.or(latest_layout)
+                        && documents.roots.get(AGGREGATE_STATE_DOCUMENT_OWNER) != Some(&current)
+                        && declaration.aggregate_state_layout().is_none()
+                    {
+                        return Err(invalid(
+                            "Iceberg state publication requires its exact layout transition preview",
+                        ));
+                    }
+                    let name = ConnectorSlotName::try_new(
+                        AGGREGATE_STATE_DOCUMENT_OWNER,
+                        AGGREGATE_STATE_OWNER_SLOT,
+                    )?;
+                    let slot = observed.slots.get(&name).ok_or_else(|| {
+                        corrupt("Aggregate state write lost its admitted ownership slot")
+                    })?;
+                    let digest = slot.value.digest(&name, slot.writer);
+                    slots.insert(name, Some(digest));
+                }
                 if let Some((owner, binding)) = declaration.expected_root() {
                     let root = admitted_publication_root(&source, &observed, owner, binding)?;
                     roots.insert(owner.to_owned(), root);
-                    if context.initiation()
-                        == novarocks_spi::connector::ConnectorRequestInitiation::Background
-                        || handle.repartition().is_some()
+                    if declaration.aggregate_state_storage().is_none()
+                        && (context.initiation()
+                            == novarocks_spi::connector::ConnectorRequestInitiation::Background
+                            || handle.repartition().is_some())
                     {
                         let name = novarocks_spi::connector::ConnectorSlotName::try_new(
                             owner,
@@ -510,6 +568,7 @@ impl<'a> WriteRecipe<'a> {
                 == crate::commit::write_stack::domain::IcebergWriteFlavor::EqualityDelete,
             session_protocol,
             writer,
+            state_output,
             mv_dependencies,
             rewrite_removals: handle.frozen_rewrite_removals().cloned(),
             start: facts.base_snapshot_id().map(|id| StartSnapshot {
@@ -635,6 +694,14 @@ impl<'a> WriteRecipe<'a> {
         &self,
         operation: &IcebergCommitOperation,
     ) -> Result<Box<dyn Preparer>, ConnectorError> {
+        if self.is_aggregate_state() && self.op_kind == CommitOpKind::FullRefresh {
+            return Ok(Box::new(
+                crate::commit::overwrite::CompactFullStateOverwrite {
+                    operation: operation.clone(),
+                    output: self.state_output,
+                },
+            ));
+        }
         if let Some(step) = &self.materialized {
             return Ok(Box::new(Arc::clone(step)));
         }
@@ -718,7 +785,7 @@ impl Preparer for KeyedPublicationPreparer {
         // A concurrent metadata-only marker write may increase its byte size
         // without advancing main; the admitted source is not that base.
         use crate::document_storage::keyed::write::{
-            publication_updates, publication_updates_from_snapshot,
+            aggregate_state_updates, publication_updates, publication_updates_from_snapshot,
         };
         let metadata = view.metadata();
         let rebuilt_documents;
@@ -739,7 +806,14 @@ impl Preparer for KeyedPublicationPreparer {
             }
             _ => &self.documents,
         };
-        let prepared = if self.full_refresh {
+        let aggregate_state = matches!(
+            intent.protocol(),
+            CommitProtocol::MvRefresh {
+                mode: crate::commit::model::MvRefreshMode::AggregateState,
+                ..
+            }
+        );
+        let prepared = if self.full_refresh || aggregate_state {
             // The staged append already names the new records. Validate the
             // actual attempt's preceding publication before adding their closure.
             let predecessor = view
@@ -750,7 +824,15 @@ impl Preparer for KeyedPublicationPreparer {
                     })
                 })
                 .transpose()?;
-            publication_updates_from_snapshot(metadata, predecessor.map(AsRef::as_ref), documents)
+            if aggregate_state {
+                aggregate_state_updates(metadata, predecessor.map(AsRef::as_ref), documents)
+            } else {
+                publication_updates_from_snapshot(
+                    metadata,
+                    predecessor.map(AsRef::as_ref),
+                    documents,
+                )
+            }
         } else {
             publication_updates(metadata, documents)
         }
@@ -949,9 +1031,12 @@ impl IcebergWriteSessionControl {
                 })
                 .transpose()?;
             let files = received.take_compact_files();
-            if recipe.partition_replace.is_some() && files.has_delete_effects() {
+            if (recipe.partition_replace.is_some()
+                || (recipe.is_aggregate_state() && recipe.op_kind == CommitOpKind::FullRefresh))
+                && files.has_delete_effects()
+            {
                 return Err(invalid(
-                    "Iceberg partition replacement requires only appended data",
+                    "Iceberg full or partition replacement requires only appended data",
                 ));
             }
             let stage = recipe.leading_stage().as_slice().len();
@@ -1055,7 +1140,8 @@ impl IcebergWriteSessionControl {
                 );
             }
         };
-        let full_refresh = recipe.op_kind == CommitOpKind::FullRefresh;
+        let aggregate_state = recipe.is_aggregate_state();
+        let full_refresh = recipe.op_kind == CommitOpKind::FullRefresh && !aggregate_state;
         let data = if full_refresh {
             None
         } else {
@@ -1230,7 +1316,9 @@ impl IcebergWriteSessionControl {
                 None
             };
             preparers.push(data);
-            if full_refresh && let Some(keyed) = &keyed {
+            if (full_refresh || aggregate_state)
+                && let Some(keyed) = &keyed
+            {
                 preparers.push(keyed);
             }
             if let Some(carry) = &carried_statistics {

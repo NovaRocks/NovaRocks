@@ -162,6 +162,7 @@ fn build(shape: Shape) -> Result<Fragment, ValidationErrors> {
                 columns: columns.into_boxed_slice(),
             },
             kind: NodeKind::ContentApply(ContentApplySpec {
+                verify_only: false,
                 weighted_content: Box::from([left[0]]),
                 target_content: Box::from([right[0]]),
                 route_keys,

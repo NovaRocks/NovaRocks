@@ -83,9 +83,15 @@ FROM collected
 ORDER BY seq;
 
 -- query 8
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT array_agg(DISTINCT j) OVER (ORDER BY seq)
-FROM (VALUES (1, JSON '{"a":1,"b":2}'), (2, JSON '{"b":2,"a":1}')) t(seq, j);
+WITH collected AS (
+    SELECT seq, array_agg(DISTINCT j) OVER (
+        ORDER BY seq ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS representatives
+    FROM (VALUES (1, JSON '1'), (2, JSON '1.00'), (3, JSON '1.00')) t(seq, j)
+)
+SELECT seq, cardinality(representatives) AS representatives,
+       json_format(representatives[1]) AS first_value
+FROM collected
+ORDER BY seq;
 
 -- query 9
 -- @skip_result_check=true
@@ -158,6 +164,23 @@ SELECT sum(seq) OVER (
 FROM (VALUES 1, 2, 3) t(seq);
 
 -- query 16
+-- @skip_result_check=true
+-- @result_contains=WINDOW
+-- @result_contains=act={rows=24588,
+-- @be_log_be_count_at_least=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK,2
+EXPLAIN ANALYZE
+WITH observed AS (
+    SELECT part_id, seq, min_by(v, seq) OVER (PARTITION BY part_id, subpart ORDER BY seq) AS lowest,
+           lag(a, 1, ARRAY[-seq]) OVER (PARTITION BY part_id, subpart ORDER BY seq) AS prior,
+           array_join(array_agg(v ORDER BY sort_key) OVER (PARTITION BY part_id, subpart ORDER BY seq), ',') AS items
+    FROM ${case_db}.b9_mixed
+)
+SELECT count(*) AS num_rows, count(DISTINCT part_id) AS partitions,
+       bool_and(lowest = 'b' AND prior[1] = IF(seq = 1, -1, seq - 1)
+           AND items = CASE seq WHEN 1 THEN 'b' WHEN 2 THEN 'a,b' ELSE 'a,b,c' END) AS verified
+FROM observed;
+
+-- query 17
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b9_mixed;

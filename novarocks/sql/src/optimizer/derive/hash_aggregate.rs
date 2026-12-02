@@ -29,10 +29,11 @@ use super::{DeriveOutput, DeriveRequired, scalar_exprs_to_column_ids};
 
 fn grouping_distribution<'a>(
     cols: Vec<ColumnId>,
-    types: impl IntoIterator<Item = &'a arrow::datatypes::DataType>,
+    types: impl IntoIterator<Item = &'a novarocks_type_contract::FunctionValueType>,
 ) -> DistributionSpec {
-    let source = match PartitionHashAlgorithm::for_grouping_keys(types) {
+    let source = match PartitionHashAlgorithm::for_grouping_value_types(types) {
         PartitionHashAlgorithm::NativeExchangeV2 => HashSource::MapGrouping,
+        PartitionHashAlgorithm::NativeVariantGroupingV1 => HashSource::VariantGrouping,
         _ => HashSource::ShuffleAgg,
     };
     DistributionSpec::hash_partitioned(cols, source)
@@ -75,14 +76,18 @@ impl DeriveOutput for PhysicalHashAggregateOp {
         if cols.is_empty() {
             PhysicalPropertySet::gather()
         } else {
+            let distribution = grouping_distribution(
+                cols,
+                self.output_layout
+                    .group_key_columns
+                    .iter()
+                    .map(|col| &col.value_type),
+            );
+            if distribution.hash_source() == Some(HashSource::VariantGrouping) {
+                return PhysicalPropertySet::any();
+            }
             PhysicalPropertySet {
-                distribution: grouping_distribution(
-                    cols,
-                    self.output_layout
-                        .group_key_columns
-                        .iter()
-                        .map(|column| column.value_type.data_type()),
-                ),
+                distribution,
                 ordering: OrderingSpec::Any,
             }
         }
@@ -107,9 +112,7 @@ impl DeriveRequired for PhysicalHashAggregateOp {
                     vec![PhysicalPropertySet {
                         distribution: grouping_distribution(
                             cols,
-                            self.group_by
-                                .iter()
-                                .map(|id| scalars.value_type(*id).data_type()),
+                            self.group_by.iter().map(|id| scalars.value_type(*id)),
                         ),
                         ordering: OrderingSpec::Any,
                     }]

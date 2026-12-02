@@ -593,6 +593,19 @@ pub(crate) fn mv_content_position_base(
     )))
 }
 
+/// T writes are fenced by the immutable state snapshot and by the admitted
+/// owner and layout inside the catalog commit. The handle may outlive main.
+pub(crate) fn mv_aggregate_state_base(
+    table_uuid: &str,
+    target_ref: &str,
+    snapshot: Option<i64>,
+) -> Result<novarocks_spi::connector::ConnectorWriteBaseVersion, ConnectorError> {
+    let snapshot = snapshot_token(snapshot);
+    novarocks_spi::connector::ConnectorWriteBaseVersion::try_new(bytes::Bytes::from(format!(
+        "iceberg/mv-aggregate-state-base/v1/{table_uuid}/{target_ref}/{snapshot}"
+    )))
+}
+
 pub(crate) fn position_mutation_read_schema(
     metadata: &TableMetadata,
     target_ref: &str,

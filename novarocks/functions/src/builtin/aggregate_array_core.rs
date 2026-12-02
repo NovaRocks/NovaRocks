@@ -16,10 +16,12 @@
 // under the License.
 //! Original ARRAY aggregate computation, scalar output author and row-state codec.
 use super::aggregate_array_source_failure as failure;
-use crate::KernelFailure;
+use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::aggregate_scalar::{
     checked_list_output_offset, checked_map_output_offset, checked_utf8_output_offset,
 };
+use crate::json_canonical::{JsonCanonicalKey, normalize_json_key_in};
+use crate::{KernelEvaluationControl, KernelFailure};
 use crate::{
     aggregate_scalar::{
         AggScalarValue, ScalarStateAllocator, ScalarWork, TrackedAggScalarValue,
@@ -40,8 +42,13 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBufferBuilder, OffsetBuffer};
 use arrow_schema::{DataType, Field, Fields, TimeUnit};
-use hashbrown::{HashSet as ScalarSet, hash_map::DefaultHashBuilder};
-use std::{cmp::Ordering, collections::HashSet, sync::Arc};
+use hashbrown::{HashSet as ScalarSet, hash_map::DefaultHashBuilder, raw::RawTable};
+use std::{
+    cmp::Ordering,
+    collections::HashSet,
+    hash::{DefaultHasher, Hasher},
+    sync::Arc,
+};
 #[derive(Clone, Copy, Debug)]
 pub enum ArrayAggKind<'a> {
     Array {
@@ -57,6 +64,45 @@ pub struct ArrayAggConfig<'a> {
     pub output_type: &'a DataType,
     pub intermediate_type: Option<&'a DataType>,
     pub input_arg_type: Option<&'a DataType>,
+}
+
+pub(super) struct PreparedAggregateJsonKey {
+    pub(super) hash: u64,
+    key: JsonCanonicalKey,
+}
+
+impl PreparedAggregateJsonKey {
+    pub(super) fn prepare(
+        value: &[u8],
+        allocator: &HostAggregateAllocator,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Self, KernelFailure> {
+        let key = normalize_json_key_in(value, allocator.clone(), control)?;
+        let mut hasher = DefaultHasher::new();
+        for block in key.as_bytes().chunks(4096) {
+            control.checkpoint(1)?;
+            hasher.write(block);
+        }
+        Ok(Self {
+            hash: hasher.finish(),
+            key,
+        })
+    }
+
+    pub(super) fn equals(
+        &self,
+        other: &Self,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<bool, KernelFailure> {
+        if self.hash != other.hash {
+            return Ok(false);
+        }
+        self.key.equals_observed(&other.key, control)
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.key.retained_bytes()
+    }
 }
 #[derive(Debug)]
 pub struct ArrayAggState<A: ScalarStateAllocator> {
@@ -386,6 +432,64 @@ fn extract_final_values<A: ScalarStateAllocator>(
             }
         } else {
             out.push(value);
+        }
+    }
+    Ok(out)
+}
+
+fn extract_final_json_values(
+    state: &ArrayAggState<HostAggregateAllocator>,
+    work: &mut ScalarWork<'_, '_>,
+    control: &dyn KernelEvaluationControl,
+) -> Result<Vec<Option<ArrayAggValue>>, KernelFailure> {
+    let mut out = Vec::new();
+    let mut seen_null = false;
+    let mut keys = RawTable::<PreparedAggregateJsonKey, _>::new_in(state.allocator.clone());
+    for row in &state.rows {
+        work.step()?;
+        match row.as_slice() {
+            [None] => {
+                if !seen_null {
+                    out.push(None);
+                    seen_null = true;
+                }
+            }
+            [Some(value @ TrackedAggScalarValue::Binary(bytes))] => {
+                work.flush()?;
+                let key = PreparedAggregateJsonKey::prepare(bytes, &state.allocator, control)?;
+                let mut refusal = None;
+                let duplicate = keys
+                    .get(key.hash, |entry| {
+                        if refusal.is_some() {
+                            return false;
+                        }
+                        match key.equals(entry, control) {
+                            Ok(equal) => equal,
+                            Err(error) => {
+                                refusal = Some(error);
+                                false
+                            }
+                        }
+                    })
+                    .is_some();
+                if let Some(error) = refusal {
+                    return Err(error);
+                }
+                if !duplicate {
+                    state
+                        .allocator
+                        .try_reserve_operation("reserve ARRAY_AGG DISTINCT JSON key", || {
+                            keys.try_reserve(1, |entry| entry.hash)
+                        })?;
+                    keys.insert(key.hash, key, |entry| entry.hash);
+                    out.push(Some(array_value_from_tracked(value, work)?));
+                }
+            }
+            _ => {
+                return Err(failure::contract(
+                    "ARRAY_AGG DISTINCT JSON requires one original value per row",
+                ));
+            }
         }
     }
     Ok(out)
@@ -1256,6 +1360,32 @@ pub fn build_array<
     output_intermediate: bool,
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<ArrayRef, KernelFailure> {
+    build_array_with(spec, states, output_intermediate, work, |state, work| {
+        extract_final_values(spec, state, work)
+    })
+}
+
+pub(super) fn build_json_distinct_array<'s>(
+    spec: &ArrayAggConfig<'_>,
+    states: impl ExactSizeIterator<Item = &'s ArrayAggState<HostAggregateAllocator>>,
+    work: &mut ScalarWork<'_, '_>,
+    control: &dyn KernelEvaluationControl,
+) -> Result<ArrayRef, KernelFailure> {
+    build_array_with(spec, states, false, work, |state, work| {
+        extract_final_json_values(state, work, control)
+    })
+}
+
+fn build_array_with<'s, A: ScalarStateAllocator>(
+    spec: &ArrayAggConfig<'_>,
+    states: impl ExactSizeIterator<Item = &'s ArrayAggState<A>>,
+    output_intermediate: bool,
+    work: &mut ScalarWork<'_, '_>,
+    mut extract: impl FnMut(
+        &ArrayAggState<A>,
+        &mut ScalarWork<'_, '_>,
+    ) -> Result<Vec<Option<ArrayAggValue>>, KernelFailure>,
+) -> Result<ArrayRef, KernelFailure> {
     let target_type = if output_intermediate {
         spec.intermediate_type
             .ok_or_else(|| failure::contract("array_agg has no merge state"))?
@@ -1284,7 +1414,7 @@ pub fn build_array<
                         })
                         .collect::<Result<Vec<_>, _>>()?
                 } else {
-                    extract_final_values(spec, state, work)?
+                    extract(state, work)?
                 };
                 current = checked_list_output_offset(current, values.len())?;
                 out_offsets.push(current);
@@ -1343,7 +1473,7 @@ pub fn build_array<
                         })
                         .collect::<Result<Vec<_>, _>>()?
                 } else {
-                    extract_final_values(spec, state, work)?
+                    extract(state, work)?
                         .into_iter()
                         .map(|value| vec![value])
                         .collect()

@@ -286,6 +286,7 @@ fn nested_type(child_nullable: bool, origin: &str) -> ValueType {
 fn assert_original_root_widening(
     view: &OriginalEmissionView<'_>,
     original: &ValueType,
+    expected_state: &ValueType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ContractLoweringError> {
     let partial = original_aggregate(
@@ -496,31 +497,33 @@ fn assert_original_root_widening(
         },
     )?;
     assert_eq!((producers, streams), (1, 1));
-    let mut state = original.clone();
-    state = state.with_nullable(true).unwrap();
     assert_eq!(
-        final_entry
+        &final_entry
             .source
             .binding
             .merge_state
             .as_ref()
             .unwrap()
             .intermediate_type,
-        state
+        expected_state
     );
-    assert_eq!(final_entry.source.binding.function.result_type, state);
+    assert_eq!(
+        &final_entry.source.binding.function.result_type,
+        expected_state
+    );
     Ok(())
 }
 
 #[test]
-fn state_compat_min_preserves_nested_metadata_beyond_root_nullable() {
+fn state_compat_preserves_nested_count_input_and_min_varchar_state() {
     let nested = nested_type(true, "original");
-    let source = typed_chain("min", nested.clone(), true);
-    let (result, calls) = observe_original_min(&source, &Control::default(), |view, work| {
-        assert_original_root_widening(&view, &nested, work)
+    let source = typed_chain("count", nested.clone(), true);
+    let state = ValueType::new(DataType::Int64, false);
+    let (result, calls) = observe_original_aggregate(&source, &Control::default(), |view, work| {
+        assert_original_root_widening(&view, &nested, &state, work)
     });
     assert_eq!(calls, 1);
-    assert_min_carrier_refusal(result);
+    assert!(result.is_ok(), "{:?}", result.err());
 
     let original = ValueType::new(DataType::Utf8, false);
     let source = typed_chain("min", original.clone(), true);
@@ -621,14 +624,20 @@ fn replace_final_logical_source(plan: &mut PhysicalPlanNode, name: &str, ty: Val
 #[test]
 fn state_compat_nested_drift_and_nominal_drift_still_refuse_original_state_domain() {
     for final_type in [nested_type(false, "original"), nested_type(true, "foreign")] {
-        let mut source = typed_chain("min", nested_type(true, "original"), true);
-        replace_final_logical_source(&mut source, "min", final_type);
-        assert!(matches!(
-            authored(&source, &Control::default()),
-            Err(ContractLoweringError::InvalidAggregate {
-                detail: "state-consuming aggregate reads a state of another type"
-            })
-        ));
+        let mut source = typed_chain("any_value", nested_type(true, "original"), false);
+        replace_final_logical_source(&mut source, "any_value", final_type);
+        let Err(error) = authored(&source, &Control::default()) else {
+            panic!("nested field drift cannot borrow the producer's state");
+        };
+        assert!(
+            matches!(
+                &error,
+                ContractLoweringError::InvalidAggregate {
+                    detail: "state-consuming aggregate reads a state of another type"
+                }
+            ),
+            "{error:?}"
+        );
     }
     let mut source = typed_chain(
         "any_value",

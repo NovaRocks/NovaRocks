@@ -4,7 +4,7 @@ title: "Catalog desired state as one typed snapshot from mutually exclusive sour
 domain: [catalog-attachment]
 status: superseded
 supersedes: [ADR-0066]
-superseded-by: ADR-0285
+superseded-by: ADR-0292
 date: 2026-08-26
 provenance:
   - "PR: https://github.com/NovaRocks/NovaRocks/pull/984"

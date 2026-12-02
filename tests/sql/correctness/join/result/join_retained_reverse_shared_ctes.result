@@ -1,0 +1,12 @@
+-- query 7
+-- types	varchar	varchar	varchar	bigint
+direction	probe_label	build_label	copies
+a_to_b	a	d	12
+a_to_b	b	d	12
+a_to_b	c	e	12
+a_to_b	c	f	12
+b_to_a	d	a	12
+b_to_a	d	b	12
+b_to_a	e	c	12
+b_to_a	f	c	12
+b_to_a	g	NULL	12

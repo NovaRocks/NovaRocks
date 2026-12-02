@@ -56,9 +56,11 @@ fn registry() -> Registry {
 fn storage_references(storage: Storage, pending: &mut Vec<&'static str>) {
     match storage {
         Storage::Message(id) | Storage::Oneof(id) => pending.push(id),
-        Storage::Option(inner) | Storage::Vec(inner) => storage_references(inner.storage, pending),
+        Storage::Option(inner) | Storage::Vec(inner) | Storage::Box(inner) => {
+            storage_references(inner.storage, pending)
+        }
         Storage::Scalar | Storage::String => {}
-        Storage::Bytes | Storage::Box(_) | Storage::HashMap { .. } | Storage::BTreeMap { .. } => {
+        Storage::Bytes | Storage::HashMap { .. } | Storage::BTreeMap { .. } => {
             panic!("the actual package gained storage without this model's coverage")
         }
     }
@@ -98,7 +100,9 @@ fn assert_rust_layout(actual: &RustLayout, expected: &RustLayout) {
         (Storage::Message(a), Storage::Message(b)) | (Storage::Oneof(a), Storage::Oneof(b)) => {
             assert_eq!(a, b);
         }
-        (Storage::Option(a), Storage::Option(b)) | (Storage::Vec(a), Storage::Vec(b)) => {
+        (Storage::Option(a), Storage::Option(b))
+        | (Storage::Vec(a), Storage::Vec(b))
+        | (Storage::Box(a), Storage::Box(b)) => {
             assert_rust_layout(a, b);
         }
         _ => panic!("actual payload storage differs from its generated ABI"),
@@ -184,10 +188,22 @@ fn every_wire_tag_joins_the_actual_message_or_oneof_payload_abi() {
             assert_eq!(field.wire.packed, wire.packed);
             assert_eq!(field.wire.target, wire.target);
             assert_rust_layout(field.rust, rust);
+            assert_eq!(
+                field.boxed_message,
+                matches!(rust.storage, Storage::Option(inner) if matches!(inner.storage, Storage::Box(_))),
+            );
             if field.wire.kind == WireKind::Message {
                 let target = model.schema.objects[field.message.unwrap()].layout;
                 assert_eq!(target.kind, ObjectKind::Message);
                 assert_eq!(Some(target.schema_id), field.wire.target);
+                if field.boxed_message {
+                    let Storage::Box(payload) = unwrapped(rust).storage else {
+                        panic!("boxed message lacks its payload")
+                    };
+                    assert_eq!(field.wire.cardinality, Cardinality::Optional);
+                    assert_eq!(target.size, payload.size);
+                    assert_eq!(target.alignment, payload.alignment);
+                }
             } else {
                 assert!(field.message.is_none());
             }

@@ -137,7 +137,7 @@ fn typed_real_widens_before_double_decimal_and_temporal_domains_stay_distinct() 
 #[test]
 fn malformed_native_payload_is_an_invariant_failure() {
     use novarocks_failure_contract::{FailureClass, FailureProjection};
-    for input in [b"null".as_slice(), b"\x01\x42\x02", b"\x01\x20x"] {
+    for input in [b"null".as_slice(), b"\x02\x42\x02", b"\x02\x20x"] {
         let err = normalize_json_key(
             input,
             Arc::new(UnaccountedAggregateStateAllocator),

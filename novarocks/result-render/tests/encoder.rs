@@ -256,11 +256,11 @@ fn unsupported_and_cancel() {
     assert_eq!(e.step(&mut [0; 100]).unwrap_err().kind, E::InvalidValue);
     for json in [
         b"".as_slice(),
-        b"\x02\x20",
-        b"\x01\x20\x20",
-        b"\x01\x44\x02a",
-        b"\x01\x44\x01\xff",
-        b"\x01\x60\x02\x01\x00",
+        b"\x01\x20", // Expired document version.
+        b"\x02\x20\x20",
+        b"\x02\x44\x02a",
+        b"\x02\x44\x01\xff",
+        b"\x02\x60\x02\x01\x00",
     ] {
         let mut e = encoder(
             input(vec![Arc::new(LargeBinaryArray::from(vec![json]))]),
@@ -674,7 +674,7 @@ fn trino_row_uses_declared_struct_json_children() {
         vec![Arc::new(LargeBinaryArray::from(vec![
             Some(value.as_slice()),
             None,
-            Some(b"\x01\x20".as_slice()),
+            Some(b"\x02\x20".as_slice()),
         ])) as ArrayRef],
         None,
     );

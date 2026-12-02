@@ -78,6 +78,9 @@ use std::{
     },
     task::{Context, Poll},
 };
+#[path = "private_aggregate_create.rs"]
+pub(crate) mod private_aggregate_create;
+use private_aggregate_create::{PrivateAggregateCreate, PrivateAggregateCreateReceiving};
 
 pub(crate) struct CreateOriginalInput {
     pub(crate) plan: Arc<IcebergMvCreatePlan>,
@@ -155,6 +158,7 @@ struct State {
     body: Mutex<Option<Box<Body>>>,
     response: Mutex<Option<Result<(), CreatePhaseFailure>>>,
     publication: ConnectorStagedCreatePublicationReceiving,
+    aggregate_create: PrivateAggregateCreateReceiving,
     stage_raw: Mutex<Option<Result<ConnectorStagedCreatePrepareOutcome, ConnectorError>>>,
     abort_raw: Mutex<Option<Result<ConnectorStagedCreateAbortOutcome, ConnectorError>>>,
     adjudication_raw:
@@ -180,6 +184,7 @@ struct Body {
     handle: Option<ConnectorStagedTableHandle>,
     cpu_result: Option<Result<MvWriteActivationOutput, MvApplicationError>>,
     empty: EmptyCreateWrite,
+    private_state: Option<PrivateAggregateCreate>,
     keyed: Option<KeyedCreateIntent>,
     documents: Option<MvCreateDocuments>,
     publication: Option<ConnectorStagedCreatePublication>,
@@ -342,6 +347,11 @@ impl CreateOriginal {
         input.context = input.context.with_io_admission(input.io.clone());
         // All rejection above precedes installing any management or Provider work.
         let empty = EmptyCreateWrite::new(Arc::clone(&input.session_properties));
+        let private_state = input
+            .plan
+            .aggregate_state_layout
+            .as_ref()
+            .map(|_| PrivateAggregateCreate::new(input.session_properties.clone()));
         Ok(Arc::new(Self {
             state: Arc::new(State {
                 body: Mutex::new(Some(Box::new(Body {
@@ -361,6 +371,7 @@ impl CreateOriginal {
                     handle: None,
                     cpu_result: None,
                     empty,
+                    private_state,
                     keyed: None,
                     documents: None,
                     publication: None,
@@ -372,6 +383,7 @@ impl CreateOriginal {
                 }))),
                 response: Mutex::new(None),
                 publication: ConnectorStagedCreatePublicationReceiving::default(),
+                aggregate_create: PrivateAggregateCreateReceiving::default(),
                 stage_raw: Mutex::new(None),
                 abort_raw: Mutex::new(None),
                 adjudication_raw: Mutex::new(None),
@@ -609,6 +621,12 @@ impl CreateOriginal {
         self.state.publication.observation().finalization_context()
     }
     pub(crate) fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
+        StatementExternalEffectDisposition::combine(
+            self.state.aggregate_create.effect(),
+            self.storage_effect_disposition(),
+        )
+    }
+    fn storage_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
         if self.observed_create_publication()
             || self
                 .state
@@ -641,6 +659,7 @@ impl CreateOriginal {
     pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
         if self.poisoned.load(Ordering::Acquire)
             || self.state.publication.observation().foreign_exit_unproven()
+            || self.state.aggregate_create.foreign_exit_unproven()
         {
             return Some(self.health.clone());
         }
@@ -665,6 +684,11 @@ impl CreateOriginal {
         body.as_ref().and_then(|body| {
             body.empty
                 .local_health_failure()
+                .or_else(|| {
+                    body.private_state
+                        .as_ref()
+                        .and_then(PrivateAggregateCreate::local_health_failure)
+                })
                 .or_else(|| body.input.cpu.local_health_failure())
         })
     }
@@ -692,6 +716,10 @@ impl CreateOriginal {
         };
         if self.state.name_capture.poll_closed(cx).is_pending()
             || body.empty.poll_closed(cx).is_pending()
+            || body
+                .private_state
+                .as_mut()
+                .is_some_and(|source| source.poll_closed(cx).is_pending())
         {
             return Poll::Pending;
         }
@@ -746,6 +774,19 @@ impl CreateOriginal {
             Poll::Pending => return Poll::Pending,
         }
         self.physical_exit.store(true, Ordering::Release);
+        if let Some(state) = body.private_state.as_ref() {
+            match state.cleanup_retained(&body.staged_session) {
+                Ok(false) => {}
+                Ok(true) => return Poll::Pending,
+                Err(error) => {
+                    self.close_refusal
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get_or_insert(error);
+                    return Poll::Pending;
+                }
+            }
+        }
         // Current may retain its original catalog mutation inventory after its
         // physical children exit. It still belongs to this same Source.
         // The exact same Map has received the aggregate before provider_exited,
@@ -1022,6 +1063,41 @@ impl Body {
             .as_ref()
             .ok_or_else(|| invalid("CREATE has no staged target"))?
             .clone();
+        let aggregate_state = match (
+            &self.input.plan.aggregate_state_layout,
+            &mut self.private_state,
+        ) {
+            (Some(layout), Some(child)) => {
+                let storage = handle
+                    .document_target()
+                    .ok_or_else(|| invalid("CREATE has no staged result identity"))?;
+                Some(
+                    child
+                        .create(
+                            &private_aggregate_create::PrivateAggregateCreateInput {
+                                host: self.input.ports.typed_connector_control(),
+                                planning: &self.input.planning,
+                                origin: LakePublicationId::try_from_uuid(self.input.operation_id)
+                                    .map_err(|error| invalid(error.to_string()))?,
+                                context: &self.input.context,
+                                result_table: storage.target(),
+                                result_object: storage.object_id(),
+                            },
+                            &self.staged_session,
+                            &self.document_storage,
+                            layout,
+                            &state.aggregate_create,
+                        )
+                        .await?,
+                )
+            }
+            (None, None) => None,
+            _ => {
+                return Err(
+                    invalid("CREATE aggregate state source differs from its layout").into(),
+                );
+            }
+        };
         self.cpu(CreatePublicationInput::Publication {
             plan: self.input.plan.clone(),
             storage_observation: self.input.ports.storage_observation_port(),
@@ -1029,6 +1105,7 @@ impl Body {
             staged: self.staged_session.clone(),
             handle: handle.clone(),
             admission: self.admission.as_ref().unwrap().clone(),
+            aggregate_state,
             context: self.input.context.clone(),
         })
         .await?;
@@ -1481,6 +1558,7 @@ mod original_call_tests {
             body: Mutex::new(None),
             response: Mutex::new(None),
             publication: ConnectorStagedCreatePublicationReceiving::default(),
+            aggregate_create: PrivateAggregateCreateReceiving::default(),
             stage_raw: Mutex::new(None),
             abort_raw: Mutex::new(None),
             current: CurrentProjectionCapture::new(),
@@ -1851,13 +1929,12 @@ mod original_stage_tests {
                 current_database,
                 &query,
                 novarocks_sql::compiler::builtin_sql_function_catalog(),
+                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::application::test_constant_policy(),
                 control.clone(),
             )
             .unwrap();
-        let shape =
-            prepare_mv_create_shape(statement.storage.target.clone(), query, analysis, &control)
-                .unwrap();
+        let shape = prepare_mv_create_shape(statement.storage.target.clone(), analysis).unwrap();
         let property = prepare_mv_create_properties(&shape, &control).unwrap();
         let persistence = shape
             .analysis
@@ -1955,6 +2032,7 @@ mod original_stage_tests {
                 )
                 .unwrap(),
             dependencies: Vec::new(),
+            aggregate_state: None,
         };
         // Pure captured facts use the same CREATE authors as the active reader.
         // These values grant neither Provider permission nor a management admission.
@@ -1983,7 +2061,7 @@ mod original_stage_tests {
         use crate::mv::domain::application::{MvCreateStatement, MvCreateStorage};
         use crate::mv::domain::refresh::target::IcebergMvTarget;
         use crate::query_execution::mv_assembly::create_publication::CreateStorageDeclarations;
-        use novarocks_spi::connector::DdlPropertyValue;
+        use novarocks_spi::connector::{ConnectorDataType, DdlPropertyValue};
 
         let stop = ConnectorStopOwner::new();
         let context = ConnectorRequestContext::try_new(
@@ -2023,6 +2101,18 @@ mod original_stage_tests {
             primary_key: None,
         };
         let (plan, _) = plan_from_statement(&context, &statement, "iceberg", "db");
+        let expected_outputs = plan
+            .stateless_output_declarations()
+            .iter()
+            .map(|output| output.value_type().clone())
+            .collect::<Vec<_>>();
+        let state = plan.aggregate_state_layout.as_ref().unwrap();
+        assert!(
+            state
+                .state_columns
+                .iter()
+                .any(|column| column.ddl.name == "_mv_key_0")
+        );
         let CreatePublicationOutput::StageDeclarations {
             columns,
             storage:
@@ -2039,16 +2129,21 @@ mod original_stage_tests {
             panic!("typed stage declarations");
         };
         assert!(Arc::ptr_eq(&properties, &staged_properties));
-        assert!(stateless_output_declarations.is_none());
+        assert_eq!(stateless_output_declarations, Some(expected_outputs));
         let visible = visible_partition_sources
             .iter()
             .map(AsRef::as_ref)
             .collect::<Vec<_>>();
         assert_eq!(visible, ["id", "n"]);
-        assert!(
+        assert_eq!(
             columns
                 .iter()
-                .any(|column| !visible.contains(&column.name.as_ref()))
+                .map(|column| (column.name.as_ref(), &column.data_type, column.nullable))
+                .collect::<Vec<_>>(),
+            [
+                ("id", &ConnectorDataType::BigInt, true),
+                ("n", &ConnectorDataType::BigInt, false),
+            ]
         );
         assert!(!application_properties.contains_key("format-version"));
     }

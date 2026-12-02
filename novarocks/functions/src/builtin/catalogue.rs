@@ -151,6 +151,7 @@ struct AggregateDeclaration {
     min_args: usize,
     max_args: usize,
     public_signatures: AggregatePublicSignatures,
+    variant_count_keys: bool,
 }
 
 impl AggregateDeclaration {
@@ -161,6 +162,7 @@ impl AggregateDeclaration {
             min_args: args,
             max_args: args,
             public_signatures: &[],
+            variant_count_keys: false,
         }
     }
 
@@ -184,8 +186,16 @@ impl AggregateDeclaration {
         }
     }
 
+    fn for_variant_count_keys(mut self) -> Self {
+        self.variant_count_keys = true;
+        self.signature = "(variant-key...)->i64";
+        self
+    }
+
     fn overload_suffix(self) -> &'static str {
-        if self.is_top_n() {
+        if self.variant_count_keys {
+            "/variant-key-v1"
+        } else if self.is_top_n() {
             "/top-n-v1"
         } else {
             "/derived-v1"
@@ -197,7 +207,9 @@ impl AggregateDeclaration {
     }
 
     fn state_suffix(self) -> &'static str {
-        if self.is_top_n() {
+        if self.variant_count_keys {
+            "/variant-key-state-v1"
+        } else if self.is_top_n() {
             "/top-n-state-v1"
         } else if self.name == "sum" {
             "/state-v2"
@@ -222,6 +234,7 @@ impl AggregateDeclaration {
             min_args,
             max_args,
             public_signatures: &[],
+            variant_count_keys: false,
         }
     }
 
@@ -482,6 +495,11 @@ impl BuiltinAggregateResolver {
         &self,
         overload: &AggregateOverloadIdentity,
     ) -> Result<AggregateDeclaration, FunctionResolutionError> {
+        if self.declaration.name == "multi_distinct_count"
+            && overload.as_str() == super::aggregate_count_distinct_kernel::VARIANT_OVERLOAD
+        {
+            return Ok(self.declaration.for_variant_count_keys());
+        }
         let alternate = self.declaration.for_logical_arity(2);
         if alternate.is_top_n() && overload == &builtin_overload_identity(alternate)? {
             return Ok(alternate);
@@ -496,7 +514,7 @@ impl BuiltinAggregateResolver {
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<BuiltinAggregateDecision<'a>, FunctionBindingError> {
         request_types_with_constants(request, work)?;
-        let declaration = self
+        let mut declaration = self
             .declaration
             .for_logical_arity(request.logical_argument_count);
         let name = declaration.name;
@@ -515,6 +533,30 @@ impl BuiltinAggregateResolver {
             && !(declaration.min_args..=declaration.max_args).contains(&arguments.len())
         {
             return Err(FunctionBindingError::NoMatchingOverload);
+        }
+        if name == "multi_distinct_count" {
+            use super::aggregate_count_distinct_kernel::{
+                contains_variant, supports_variant_count,
+            };
+            let mut has_variant = false;
+            for index in 0..request.logical_argument_count {
+                let source = arguments
+                    .value_type(index)
+                    .ok_or(FunctionBindingError::NoMatchingOverload)?;
+                has_variant |= contains_variant(source.value_type(), work)?;
+            }
+            if has_variant {
+                let tuple = request.logical_argument_count > 1;
+                for index in 0..request.logical_argument_count {
+                    let source = arguments
+                        .value_type(index)
+                        .ok_or(FunctionBindingError::NoMatchingOverload)?;
+                    if !supports_variant_count(source, tuple, |_| work.step())? {
+                        return Err(FunctionBindingError::NoMatchingOverload);
+                    }
+                }
+                declaration = declaration.for_variant_count_keys();
+            }
         }
         if name == "listagg" {
             let text = match arguments.data_type(0) {
@@ -674,6 +716,7 @@ fn builtin_aggregate_output_nullable(name: &str) -> bool {
     !matches!(
         name,
         "count"
+            | novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME
             | "count_if"
             | "multi_distinct_count"
             | "count_state_signed"
@@ -687,7 +730,8 @@ fn builtin_aggregate_output_nullable(name: &str) -> bool {
 }
 
 fn builtin_aggregate_intermediate_nullable(name: &str) -> bool {
-    builtin_aggregate_output_nullable(name)
+    name == novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME
+        || builtin_aggregate_output_nullable(name)
 }
 
 fn builtin_supports_ordered_update_channels(name: &str) -> bool {
@@ -725,6 +769,7 @@ fn builtin_overload_identity(
 }
 
 const INTERNAL_ONE_ARG_AGGREGATES: &[&str] = &[
+    novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME,
     "count_distinct_state",
     "count_distinct_state_merge",
     "approx_count_distinct_state_merge",
@@ -1063,6 +1108,15 @@ fn scalar_result_nullable(
         Some(FunctionArgument::Lambda { result_type, .. }) => result_type.nullable(),
         Some(FunctionArgument::CandidateGroup { .. }) | None => false,
     };
+    if name == crate::variant_value::access::SUBSCRIPT
+        && let Some(FunctionArgument::Value { value_type, .. }) = request.arguments.get(1)
+        && matches!(
+            value_type.data_type(),
+            DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
+        )
+    {
+        return Ok(value_nullable(0) || value_nullable(1));
+    }
     let first_value = match request.arguments.first() {
         Some(FunctionArgument::Value { value_type, .. }) => Some(value_type),
         _ => None,
@@ -1092,9 +1146,11 @@ fn scalar_result_nullable_from_types(
                     || first_value.is_some_and(FunctionValueType::nullable))
         }
         // Invalid JSON and integer negation overflow are required Data failures.
-        "__json_canonical_key" | super::negation_owner::NAME => {
-            first_value.is_some_and(FunctionValueType::nullable)
-        }
+        crate::json_canonical::FUNCTION_NAME
+        | crate::json_canonical::VIEW_FUNCTION_NAME
+        | super::negation_owner::NAME => first_value.is_some_and(FunctionValueType::nullable),
+        crate::variant_value::access::SUBSCRIPT => true,
+        crate::variant_value::access::IS_NULL => value_nullable(0),
         super::array_element_at_owner::SUBSCRIPT_NAME => {
             let child_nullable = first_value
                 .and_then(|list| list.value_type().child_type_at(0))
@@ -1419,7 +1475,7 @@ impl BuiltinScalarResolver {
                 .ok_or(FunctionBindingError::NoMatchingOverload)?;
             if operation
                 .relation()
-                .validate_type_observed(item, |_| work.step())?
+                .validate_type_with_json_observed(item, |_| work.step())?
                 .is_err()
             {
                 return Err(FunctionBindingError::UnavailableImplementation(
@@ -1505,13 +1561,9 @@ impl BuiltinScalarResolver {
         if matches!(
             self.function_id.as_str(),
             "builtin.scalar/get_json_bool/v1"
-                | "builtin.scalar/get_variant_bool/v1"
                 | "builtin.scalar/get_json_int/v1"
-                | "builtin.scalar/get_variant_int/v1"
                 | "builtin.scalar/get_json_double/v1"
-                | "builtin.scalar/get_variant_double/v1"
                 | "builtin.scalar/get_json_string/v1"
-                | "builtin.scalar/get_variant_string/v1"
                 | "builtin.scalar/get_json_object/v1"
                 | "builtin.scalar/json_query/v1"
                 | "builtin.scalar/json_extract/v1"
@@ -1530,23 +1582,10 @@ impl BuiltinScalarResolver {
                             DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8
                         )
                     }
-                    ValueLogicalType::Json | ValueLogicalType::Variant => true,
+                    ValueLogicalType::Json => true,
                     _ => false,
                 };
             if !admitted {
-                return Err(FunctionBindingError::NoMatchingOverload);
-            }
-        }
-
-        if self.function_id.as_str() == "builtin.scalar/variant_typeof/v1" {
-            let [document] = argument_types.as_slice() else {
-                return Err(FunctionBindingError::NoMatchingOverload);
-            };
-            if !matches!(
-                (document.logical_type(), document.data_type()),
-                (ValueLogicalType::Json, DataType::LargeBinary)
-                    | (ValueLogicalType::Variant, DataType::LargeBinary)
-            ) {
                 return Err(FunctionBindingError::NoMatchingOverload);
             }
         }
@@ -1611,9 +1650,7 @@ impl BuiltinScalarResolver {
         } else {
             None
         };
-        // The hidden JSON equality key has a private Binary result contract.
-        let exact_physical = (self.function_id.as_str() == crate::json_canonical::FUNCTION_ID)
-            .then_some(DataType::Binary);
+        let exact_physical = crate::json_canonical::projection_carrier(self.function_id.as_str());
         Ok(FixedScalarResultDecision {
             source,
             exact_physical,
@@ -2006,6 +2043,9 @@ impl FunctionBindingResolver for BuiltinUnnestResolver {
 const DYNAMIC_SCALAR_FUNCTIONS: &[&str] = &[
     "__array_literal",
     "__array_struct_subfield",
+    "__json_path_exists",
+    "__json_path_query",
+    "__json_path_value",
     "__row_field",
     "__struct_subfield",
     "flatten",
@@ -2021,8 +2061,6 @@ const DYNAMIC_SCALAR_FUNCTIONS: &[&str] = &[
     "round",
     "row",
     "truncate",
-    "try_variant_get",
-    "variant_get",
 ];
 
 /// Names whose result shape is bound from precise arguments or constants.
@@ -2303,7 +2341,6 @@ fn dynamic_scalar_data_type_with_construction<E>(
 
             DataType::Struct(fields.into())
         }
-        "try_variant_get" | "variant_get" => DataType::LargeBinary,
         _ => return Ok(None),
     }))
 }
@@ -2444,6 +2481,20 @@ fn bind_dynamic_scalar_result_with_creation<H>(
     work: &mut CompileCheckpoints<'_>,
     mut creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
 ) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
+    if super::json_path_owner::NAMES.contains(&name) {
+        let result = request.expected_result_type.ok_or_else(|| {
+            FunctionBindingError::InvalidBinding(
+                "SQL/JSON path requires its original RETURNING constraint".into(),
+            )
+        })?;
+        if request.arguments.is_empty()
+            || name == "__json_path_exists" && result.data_type() != &DataType::Boolean
+        {
+            return Err(FunctionBindingError::NoMatchingOverload.into());
+        }
+        binding_control::value_type(result, work)?;
+        return Ok(result.clone());
+    }
     if name == "row" {
         let result = request.expected_result_type.ok_or_else(|| {
             FunctionBindingError::InvalidBinding(
@@ -2597,7 +2648,7 @@ fn bind_dynamic_scalar_result_with_creation<H>(
     let argument_types =
         dynamic_argument_data_types_with_creation(request, work, borrow_creator(&mut creation))?;
     validate_builtin_selected_domain(name, ScalarCarriers::from_data_types(&argument_types), work)?;
-    let mut result = match name {
+    let result = match name {
         "__struct_subfield" => {
             let Some(field_name) = utf8_constant(request.arguments.get(1), work)? else {
                 return Err(FunctionBindingError::NoMatchingOverload.into());
@@ -2673,34 +2724,6 @@ fn bind_dynamic_scalar_result_with_creation<H>(
             result.ok_or(FunctionBindingError::UnknownFunction)?
         }
     };
-    if matches!(name, "variant_get" | "try_variant_get") {
-        let count = request.arguments.len();
-        if !(2..=3).contains(&count) {
-            return Err(FunctionBindingError::InvalidArguments(
-                format!("{name} expects 2 or 3 arguments, got {count}").into(),
-            )
-            .into());
-        }
-        if utf8_constant(request.arguments.get(1), work)?.is_none() {
-            return Err(FunctionBindingError::InvalidArguments(
-                format!("{name} path argument must be a string literal").into(),
-            )
-            .into());
-        }
-        if count == 3 {
-            let Some(target) = utf8_constant(request.arguments.get(2), work)? else {
-                return Err(FunctionBindingError::InvalidArguments(
-                    format!("{name} type argument must be a string literal").into(),
-                )
-                .into());
-            };
-            with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                cx.array::<u8>(target.trim().len())
-            })?;
-            result = novarocks_type_contract::variant_get_target_type(target)
-                .map_err(FunctionBindingError::VariantTargetType)?;
-        }
-    }
     let nullable = match name {
         "named_struct" => false,
         "__struct_subfield" | "__array_struct_subfield" => true,
@@ -2851,41 +2874,6 @@ fn bind_dynamic_scalar_result_with_creation<H>(
                 )?;
             } else {
                 full_result = projected;
-            }
-        }
-        "variant_get" | "try_variant_get" => {
-            // The original runner has two input modes: nominal Variant bytes,
-            // or JSON text parsed and validated by json_to_variant. Text
-            // keeps its actual Physical/Json domain; it never signs Variant.
-            let document = value(0)?;
-            let admitted = match document.logical_type() {
-                ValueLogicalType::Variant => document.data_type() == &DataType::LargeBinary,
-                ValueLogicalType::Json => document.data_type() == &DataType::LargeBinary,
-                ValueLogicalType::Physical => {
-                    matches!(
-                        document.data_type(),
-                        DataType::Utf8 | DataType::Utf8View | DataType::Null
-                    )
-                }
-                _ => false,
-            };
-            if !admitted {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            }
-            if value(1)?.logical_type() != ValueLogicalType::Physical
-                || (request.arguments.len() == 3
-                    && value(2)?.logical_type() != ValueLogicalType::Physical)
-            {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            }
-            if request.arguments.len() == 2 {
-                full_result = dynamic_value(
-                    full_result.data_type().clone(),
-                    full_result.nullable(),
-                    ValueLogicalType::Variant,
-                    work,
-                    borrow_creator(&mut creation),
-                )?;
             }
         }
         _ => {}
@@ -3106,7 +3094,7 @@ impl BuiltinDynamicScalarResolver {
                 .child_type_at(0)
                 .ok_or(FunctionBindingError::NoMatchingOverload)?;
             if novarocks_type_contract::KeyRelation::Identical
-                .validate_type_observed(item, |_| work.step())?
+                .validate_type_with_json_observed(item, |_| work.step())?
                 .is_err()
             {
                 return Err(
@@ -3383,7 +3371,9 @@ fn scalar_overload_effects(
         name if let Some(operation) = super::json_sql::JsonFunction::from_name(name) => {
             Some(super::parse_json_owner::effects(operation))
         }
-        "__json_canonical_key" => Some(super::json_canonical_owner::effects()),
+        crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
+            Some(super::json_canonical_owner::effects())
+        }
         super::like_escape_owner::BOOLEAN_NOT | super::like_escape_owner::LIKE => {
             Some(super::like_escape_owner::effects(name, signature))
         }
@@ -3573,6 +3563,9 @@ pub(super) fn dynamic_definition_parts(
             value: error.to_string().into(),
         })?;
     let pure_effects = match name {
+        name if super::json_path_owner::NAMES.contains(&name) => {
+            Some(super::json_path_owner::effects())
+        }
         "map" => Some(super::array_literal_owner::map_effects()),
         "row" | "__row_field" => Some(super::row_owner::effects()),
         "__array_struct_subfield" => Some(super::array_struct_subfield_owner::effects()),
@@ -3750,6 +3743,9 @@ pub fn contribute_builtin_functions(
     for name in DYNAMIC_SCALAR_FUNCTIONS {
         let (declaration, resolver) = dynamic_definition_parts(name)?;
         let definition = match *name {
+            name if super::json_path_owner::NAMES.contains(&name) => {
+                super::json_path_owner::definition(name, declaration, resolver)?
+            }
             "__array_struct_subfield" => {
                 super::array_struct_subfield_owner::definition(name, declaration, resolver)?
             }
@@ -3890,8 +3886,8 @@ pub fn contribute_builtin_functions(
             name if let Some(operation) = super::json_sql::JsonFunction::from_name(name) => {
                 super::parse_json_owner::definition(operation, declaration, resolver)?
             }
-            "__json_canonical_key" => {
-                super::json_canonical_owner::definition(declaration, resolver)?
+            crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
+                super::json_canonical_owner::definition(&name, declaration, resolver)?
             }
             name @ (super::like_escape_owner::BOOLEAN_NOT | super::like_escape_owner::LIKE) => {
                 super::like_escape_owner::definition(name, declaration, resolver)?
@@ -3998,6 +3994,9 @@ pub fn contribute_builtin_functions(
         };
         builder.register(definition)?;
     }
+    super::mv_numeric_owner::register(builder)?;
+    super::mv_extremum_owner::register(builder)?;
+    super::mv_sketch_owner::register(builder)?;
     for definition in super::approximate_owner::definitions()? {
         builder.register(definition)?;
     }
@@ -4054,7 +4053,9 @@ pub fn contribute_builtin_functions(
                 "map_agg" => Some(super::aggregate_map_owner::effects()),
                 "count" => Some(super::aggregate_count_owner::effects()),
                 "multi_distinct_count" => Some(super::aggregate_count_distinct_owner::effects()),
-                "any_value" => Some(super::aggregate_any_value_owner::effects()),
+                "any_value" | novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME => {
+                    Some(super::aggregate_any_value_owner::effects())
+                }
                 "percentile_approx" | "percentile_approx_weighted" => {
                     Some(super::aggregate_approx_percentile_owner::effects())
                 }
@@ -4119,6 +4120,30 @@ pub fn contribute_builtin_functions(
                 owned_public_signatures(alternate.public_signatures),
             ));
             overloads.push(top_n);
+        }
+        if declaration.name == "multi_distinct_count" {
+            let alternate = declaration.for_variant_count_keys();
+            let mut variant = overloads[0].clone();
+            variant.identity =
+                FunctionOverloadId::try_new(alternate.overload()).map_err(|error| {
+                    FunctionCatalogError::InvalidStableIdentity {
+                        subject: "builtin Variant count DISTINCT overload",
+                        value: error.to_string().into(),
+                    }
+                })?;
+            variant.argument_pattern = alternate.signature.into();
+            variant.aggregate = Some(AggregateBindingDeclaration {
+                state_argument_contract: builtin_aggregate_state_argument_contract(
+                    alternate.operation(),
+                ),
+                intermediate_pattern: "derived".into(),
+                state_format: AggregateStateFormatIdentity::try_new(alternate.state_format())
+                    .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+                        subject: "builtin Variant count DISTINCT state format",
+                        value: error.to_string().into(),
+                    })?,
+            });
+            overloads.push(variant);
         }
         let binding_declaration =
             FunctionBindingDeclaration::try_new(function_id, FunctionKind::Aggregate, overloads)
@@ -4195,7 +4220,10 @@ pub fn contribute_builtin_functions(
             )?)?;
             continue;
         }
-        if declaration.name == "any_value" {
+        if matches!(
+            declaration.name,
+            "any_value" | novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME
+        ) {
             register(super::aggregate_any_value_owner::definition(
                 declaration.name,
                 binding_declaration,
@@ -4560,33 +4588,6 @@ mod tests {
             scalar_result(&rounded).data_type().clone(),
             DataType::Decimal128(19, 6)
         );
-
-        let variant = resolve_exact_scalar(
-            &catalog,
-            "variant_get",
-            &[
-                FunctionArgument::Value {
-                    value_type: FunctionValueType::try_with_logical_type(
-                        DataType::LargeBinary,
-                        false,
-                        ValueLogicalType::Variant,
-                    )
-                    .unwrap(),
-                    constant: None,
-                },
-                value_argument(
-                    DataType::Utf8,
-                    false,
-                    Some(constant_binding_tests::utf8("$.x", false)),
-                ),
-                value_argument(
-                    DataType::Utf8,
-                    false,
-                    Some(constant_binding_tests::utf8("BIGINT", false)),
-                ),
-            ],
-        );
-        assert_eq!(scalar_result(&variant).data_type().clone(), DataType::Int64);
     }
 
     #[test]

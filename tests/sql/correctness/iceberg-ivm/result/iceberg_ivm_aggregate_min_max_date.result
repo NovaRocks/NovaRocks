@@ -1,5 +1,5 @@
 -- query 3
--- legacy
+-- types	varchar	date	date	bigint
 region	mn	mx	c
 east	2026-01-15	2026-12-25	5
 
@@ -9,7 +9,7 @@ region	mn	mx	c
 east	2026-01-15	2026-12-25	5
 
 -- query 6
--- legacy
+-- types	varchar	date	date	bigint
 region	mn	mx	c
 east	2026-03-22	2026-12-25	4
 
@@ -19,7 +19,7 @@ region	mn	mx	c
 east	2026-03-22	2026-12-25	4
 
 -- query 9
--- legacy
+-- types	varchar	date	date	bigint
 region	mn	mx	c
 east	2026-03-22	2026-09-10	3
 

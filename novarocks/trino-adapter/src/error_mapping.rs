@@ -125,6 +125,7 @@ enum Code {
     InvalidView,
     AlreadyExists,
     NotSupported,
+    UnsupportedSubquery,
     InvalidSessionProperty,
     ConstraintViolation,
     NotInTransaction,
@@ -159,6 +160,12 @@ enum Code {
     InvalidParameterUsage,
     TypeNotFound,
     InvalidLiteral,
+    DuplicateParameterName,
+    InvalidJsonPath,
+    JsonInputConversion,
+    JsonOutputConversion,
+    PathEvaluation,
+    JsonValueResult,
     MismatchedColumnAliases,
     InvalidArguments,
     ExpressionNotConstant,
@@ -217,6 +224,7 @@ impl Code {
             InvalidView => (11, "INVALID_VIEW", "USER_ERROR"),
             AlreadyExists => (12, "ALREADY_EXISTS", "USER_ERROR"),
             NotSupported => (13, "NOT_SUPPORTED", "USER_ERROR"),
+            UnsupportedSubquery => (36, "UNSUPPORTED_SUBQUERY", "USER_ERROR"),
             InvalidSessionProperty => (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
             NotInTransaction => (21, "NOT_IN_TRANSACTION", "USER_ERROR"),
             InvalidWindowFrame => (15, "INVALID_WINDOW_FRAME", "USER_ERROR"),
@@ -251,6 +259,12 @@ impl Code {
             MissingOrderBy => (65, "MISSING_ORDER_BY", "USER_ERROR"),
             TypeNotFound => (43, "TYPE_NOT_FOUND", "USER_ERROR"),
             InvalidLiteral => (59, "INVALID_LITERAL", "USER_ERROR"),
+            DuplicateParameterName => (112, "DUPLICATE_PARAMETER_NAME", "USER_ERROR"),
+            InvalidJsonPath => (113, "INVALID_PATH", "USER_ERROR"),
+            JsonInputConversion => (114, "JSON_INPUT_CONVERSION_ERROR", "USER_ERROR"),
+            JsonOutputConversion => (115, "JSON_OUTPUT_CONVERSION_ERROR", "USER_ERROR"),
+            PathEvaluation => (116, "PATH_EVALUATION_ERROR", "USER_ERROR"),
+            JsonValueResult => (118, "JSON_VALUE_RESULT_ERROR", "USER_ERROR"),
             MismatchedColumnAliases => (61, "MISMATCHED_COLUMN_ALIASES", "USER_ERROR"),
             ExpressionNotConstant => (75, "EXPRESSION_NOT_CONSTANT", "USER_ERROR"),
             MissingArgument => (111, "MISSING_ARGUMENT", "USER_ERROR"),
@@ -785,7 +799,15 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     {
         return Code::CatalogNotAvailable;
     }
+    use novarocks_execution_contract::failure::kernel_reason::{
+        JSON_INPUT_CONVERSION_ERROR, JSON_OUTPUT_CONVERSION_ERROR, JSON_VALUE_RESULT_ERROR,
+        PATH_EVALUATION_ERROR,
+    };
     match (fact.class(), fact.reason()) {
+        (FailureClass::Data, JSON_INPUT_CONVERSION_ERROR) => return Code::JsonInputConversion,
+        (FailureClass::Data, JSON_OUTPUT_CONVERSION_ERROR) => return Code::JsonOutputConversion,
+        (FailureClass::Data, JSON_VALUE_RESULT_ERROR) => return Code::JsonValueResult,
+        (FailureClass::Data, PATH_EVALUATION_ERROR) => return Code::PathEvaluation,
         (FailureClass::Data, ICEBERG_DUPLICATE_ROW_FIELD_NAME) => return Code::DuplicateColumnName,
         (FailureClass::Data, ICEBERG_TABLE_ALREADY_EXISTS)
             if fact.evidence() == FailureEvidence::Originating
@@ -896,6 +918,10 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.missing_order_by" => MissingOrderBy,
         "sql.admit.unknown_type" | "sql.analyze.unknown_type" => TypeNotFound,
         "sql.analyze.invalid_literal" => InvalidLiteral,
+        "sql.analyze.json_path_syntax" => Syntax,
+        "sql.analyze.invalid_json_path" => InvalidJsonPath,
+        "sql.analyze.duplicate_parameter_name" => DuplicateParameterName,
+        "sql.analyze.unsupported_subquery" => UnsupportedSubquery,
         "sql.analyze.numeric_out_of_range" => NumericOutOfRange,
         "sql.analyze.invalid_function_argument" => InvalidFunctionArgument,
         "sql.analyze.missing_argument" => MissingArgument,

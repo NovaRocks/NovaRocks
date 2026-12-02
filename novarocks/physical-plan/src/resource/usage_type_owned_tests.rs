@@ -238,6 +238,7 @@ fn checked_scalar_unit() -> (
     let call_function = function(FunctionKind::Scalar, true);
     let mut source = function_heap(&call_function) + 2 * size_of::<ValueType>();
     let original = PhysicalCallRequest {
+        json_path: None,
         arguments: Box::new([
             novarocks_function_contract::FunctionArgument::Value {
                 value_type: ty(),
@@ -941,7 +942,6 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
                 relation: Box::new(relation),
                 provider_outputs: Box::default(),
                 residuals: Box::default(),
-                derived_values: Box::default(),
             },
         ),
     );

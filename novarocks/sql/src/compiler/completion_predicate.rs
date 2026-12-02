@@ -308,9 +308,7 @@ fn can_offer_atom(
     let predicate = unnest(predicate);
     if let Some((probe, candidates)) = crate::common::binary_operator::typed_in_list(predicate) {
         return lower_column(scan, columns, probe).is_some()
-            && crate::common::binary_operator::permits_equality_substitution(
-                probe.value_type.data_type(),
-            )
+            && crate::common::binary_operator::permits_equality_substitution(&probe.value_type)
             && candidates.iter().all(|candidate| {
                 !candidate.value_type.nullable()
                     && matches!(
@@ -355,9 +353,7 @@ pub(super) fn lower_atom_with_literal(
         // value relation from Provider metadata ordering. Keep its own evaluation.
         if crate::common::binary_operator::typed_operands(predicate).is_some()
             && [left, right].iter().any(|operand| {
-                !crate::common::binary_operator::permits_equality_substitution(
-                    operand.value_type.data_type(),
-                )
+                !crate::common::binary_operator::permits_equality_substitution(&operand.value_type)
             })
         {
             return None;
@@ -374,9 +370,7 @@ pub(super) fn lower_atom_with_literal(
         ));
     }
     if let Some((probe, candidates)) = crate::common::binary_operator::typed_in_list(predicate) {
-        if !crate::common::binary_operator::permits_equality_substitution(
-            probe.value_type.data_type(),
-        ) {
+        if !crate::common::binary_operator::permits_equality_substitution(&probe.value_type) {
             return None;
         }
         let column = resolve_column(probe)?;
@@ -428,13 +422,6 @@ fn lower_column(
     let ExprKind::ColumnRef { column_id, .. } = &source.kind else {
         return None;
     };
-    if scan
-        .variant_columns
-        .iter()
-        .any(|column| column.synthetic_column_id() == *column_id)
-    {
-        return None;
-    }
     let output = scan
         .columns
         .iter()
@@ -822,7 +809,6 @@ mod tests {
             columns: vec![column()],
             predicates,
             required_columns: None,
-            variant_columns: Vec::new(),
             mv_rewritten_from: None,
         }
     }

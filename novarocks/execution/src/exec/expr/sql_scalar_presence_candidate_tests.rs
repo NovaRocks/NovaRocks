@@ -17,16 +17,13 @@
 //! Actual analysis/request-snapshot admission probes; not a complete support seal.
 use arrow::datatypes::DataType;
 use novarocks_functions::{
-    ConstantValue, FunctionArgument, FunctionBindingError, FunctionKind,
-    FunctionSpecializationFailure, FunctionValueType, ResolvedFunctionBinding,
+    FunctionArgument, FunctionBindingError, FunctionKind, FunctionSpecializationFailure,
+    FunctionValueType, ResolvedFunctionBinding,
 };
-use novarocks_plan_codec::physical_package_v2::CONSTANT_POLICY_FIXTURE;
 use novarocks_sql::compiler::{
     SqlCompileControl, SqlFunctionCatalog, builtin_sql_function_catalog,
 };
-use novarocks_type_contract::{
-    CompileControlError, CompilePhase, PureCompileControl, ValueLogicalType,
-};
+use novarocks_type_contract::{CompileControlError, PureCompileControl};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -45,33 +42,8 @@ fn array_argument() -> FunctionArgument {
         true,
     ))))
 }
-fn variant_get_arguments(control: &dyn PureCompileControl) -> [FunctionArgument; 2] {
-    let variant = FunctionValueType::try_with_logical_type(
-        DataType::LargeBinary,
-        true,
-        ValueLogicalType::Variant,
-    )
-    .unwrap();
-    let path_type = FunctionValueType::new(DataType::Utf8, false);
-    let path = ConstantValue::from_utf8(
-        Arc::new(path_type.try_to_field("path").unwrap()),
-        path_type.clone(),
-        "$.k",
-        CONSTANT_POLICY_FIXTURE,
-        CompilePhase::Validate,
-        control,
-    )
-    .unwrap();
-    [
-        FunctionArgument::Value {
-            value_type: variant,
-            constant: None,
-        },
-        FunctionArgument::Value {
-            value_type: path_type,
-            constant: Some(path),
-        },
-    ]
+fn json_get_arguments() -> [FunctionArgument; 2] {
+    [argument(DataType::Utf8), argument(DataType::Utf8)]
 }
 
 #[test]
@@ -114,14 +86,14 @@ fn sql_presence_candidate_snapshot_keeps_exact_bindings_and_table_owner_separate
             assert_eq!(admitted, original_binding);
         }
     }
-    // VARIANT_GET has a selectable declaration without a pure owner.
-    let args = variant_get_arguments(&control);
+    // GET_JSON_INT has a selectable declaration without a pure owner.
+    let args = json_get_arguments();
     let bound = original
-        .resolve_scalar_binding("variant_get", &args, &control)
+        .resolve_scalar_binding("get_json_int", &args, &control)
         .unwrap();
     for scope in [scoped.as_ref(), again.as_ref()] {
         assert!(
-            matches!(scope.resolve_scalar_binding("variant_get", &args, &control), Err(FunctionBindingError::UnavailableImplementation(ref id)) if id == &bound.selected.overload)
+            matches!(scope.resolve_scalar_binding("get_json_int", &args, &control), Err(FunctionBindingError::UnavailableImplementation(ref id)) if id == &bound.selected.overload)
         );
     }
     // This uses the actual registered table owner, separately from scalar admission.
@@ -158,9 +130,9 @@ fn sql_presence_candidate_exact_selected_loan_cannot_bypass_missing_owner() {
     let original = builtin_sql_function_catalog().snapshot();
     let scoped = original.snapshot_for_scalar_presence();
     let control = SqlCompileControl::unbounded();
-    let args = variant_get_arguments(&control);
+    let args = json_get_arguments();
     let bound = original
-        .resolve_scalar_binding("variant_get", &args, &control)
+        .resolve_scalar_binding("get_json_int", &args, &control)
         .unwrap();
     let request = novarocks_functions::FunctionBindingRequest {
         arguments: &args,

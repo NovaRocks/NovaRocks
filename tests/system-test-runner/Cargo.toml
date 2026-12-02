@@ -78,6 +78,7 @@ runtime-inputs = [
     "docker/iceberg-rest/*.sh",
     "docker/iceberg-rest/*.py",
     "tests/system-test-runner/src/scenarios/trino_interop/**",
+    "tests/sql/fixtures/iceberg-variant/**",
     "tests/datasketches-tck/interop/trino/rest-catalog/**",
     "tests/datasketches-tck/interop/trino/verify_rest_catalog.sh",
     "docker/iceberg-rest/templates/*.yml",

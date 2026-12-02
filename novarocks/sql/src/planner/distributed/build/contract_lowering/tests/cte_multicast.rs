@@ -106,7 +106,10 @@ fn an_adjacent_broadcast_preserves_single_copy_at_the_cte_producer() {
     assert_eq!(plan.fragments().len(), 2);
     assert_eq!(plan.edges().len(), 1);
     let edge = plan.edges().values().next().unwrap();
-    assert_eq!(edge.kind, EdgeKind::CteMulticast);
+    assert_eq!(
+        edge.kind,
+        EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled)
+    );
     assert_eq!(edge.partitioning.source, Distribution::Broadcast);
     assert_eq!(edge.partitioning.destination, Distribution::Broadcast);
     assert_eq!(
@@ -217,7 +220,7 @@ fn comparison_exchange_fuses_only_when_the_original_cte_value_is_aligned() {
         let cte_edge = plan
             .edges()
             .values()
-            .find(|edge| edge.kind == EdgeKind::CteMulticast)
+            .find(|edge| edge.kind.cte_delivery_mode().is_some())
             .unwrap();
         if needs_conversion {
             assert_eq!(cte_edge.partitioning.destination, Distribution::RoundRobin);
@@ -302,7 +305,10 @@ fn cte_consume_preserves_aliases_and_repeated_producer_occurrences() {
     let producer_root = producer.nodes().get(&producer.root()).unwrap();
     let repeated_value = producer_root.output.columns[1];
     let edge = final_plan.edges().get(&edges[0]).unwrap();
-    assert_eq!(edge.kind, EdgeKind::CteMulticast);
+    assert_eq!(
+        edge.kind,
+        EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled)
+    );
     assert_eq!(edge.partitioning.source, Distribution::RoundRobin);
     assert_eq!(edge.partitioning.destination, Distribution::RoundRobin);
     assert_eq!(
@@ -334,7 +340,9 @@ fn cte_consume_preserves_aliases_and_repeated_producer_occurrences() {
 }
 
 #[test]
-fn cte_self_join_rejects_the_data_wait_cycle_before_publication() {
+fn cte_self_join_retains_the_exact_probe_for_either_build_side() {
+    use novarocks_physical_plan::CteDeliveryMode;
+
     for build_side in [
         PhysicalHashJoinBuildSide::Left,
         PhysicalHashJoinBuildSide::Right,
@@ -363,22 +371,34 @@ fn cte_self_join_rejects_the_data_wait_cycle_before_publication() {
             branch(&right, "right_cte"),
             vec![left.clone(), right.clone()],
         );
-        let error = finish_for_test(&cte_anchor(cte_id, produce, join)).unwrap_err();
-        let ContractLoweringError::UnsupportedWaitCycle(cause) = &error else {
-            panic!("shared producer must be rejected for its data wait cycle: {error}");
+        let plan = finish_for_test(&cte_anchor(cte_id, produce, join)).unwrap();
+        let root = &plan.fragments()[&ROOT_FRAGMENT_ID];
+        let (join, frozen_build_side) = root
+            .nodes()
+            .values()
+            .find_map(|node| match node.kind {
+                NodeKind::HashJoin { build_side, .. } => Some((node, build_side)),
+                _ => None,
+            })
+            .expect("one frozen hash join");
+        let expected_build_side = match build_side {
+            PhysicalHashJoinBuildSide::Left => novarocks_physical_plan::JoinSide::Left,
+            PhysicalHashJoinBuildSide::Right => novarocks_physical_plan::JoinSide::Right,
         };
-        assert!(cause.to_string().contains("decoupled retained output (B4)"));
-        let expected = cause.clone();
-        let crate::compiler::SqlCompileError::CompilationSource(source) = error.into() else {
-            panic!("the planning capability must retain its original source");
+        assert_eq!(frozen_build_side, expected_build_side);
+        let mode_at = |side: novarocks_physical_plan::JoinSide| {
+            let input = join.inputs[side.input_ordinal() as usize];
+            plan.edges()
+                .values()
+                .find(|edge| {
+                    edge.destination.fragment == ROOT_FRAGMENT_ID && edge.destination.node == input
+                })
+                .and_then(|edge| edge.kind.cte_delivery_mode())
         };
+        assert_eq!(mode_at(frozen_build_side), Some(CteDeliveryMode::Coupled));
         assert_eq!(
-            source.downcast_ref::<crate::compiler::StructuralWaitCycle>(),
-            Some(&expected)
-        );
-        assert_eq!(
-            novarocks_failure_contract::FailureProjection::failure_fact(&source).reason(),
-            novarocks_failure_contract::sql_reason::STRUCTURAL_WAIT_CYCLE
+            mode_at(frozen_build_side.opposite()),
+            Some(CteDeliveryMode::Retained)
         );
     }
 }
@@ -435,7 +455,10 @@ fn cte_multicast_has_one_exact_edge_per_consumer() {
     let mut destination_nodes = BTreeSet::new();
     for edge_id in edges {
         let edge = final_plan.edges().get(edge_id).unwrap();
-        assert_eq!(edge.kind, EdgeKind::CteMulticast);
+        assert_eq!(
+            edge.kind,
+            EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled)
+        );
         assert_eq!(edge.partitioning.source, Distribution::RoundRobin);
         assert_eq!(edge.partitioning.destination, Distribution::RoundRobin);
         assert_eq!(edge.source.fragment, FragmentId::new(1));
@@ -533,7 +556,7 @@ fn multicast_with_independent_builds_keeps_blocking_runtime_filters() {
             .edges()
             .values()
             .find(|edge| {
-                edge.kind == EdgeKind::CteMulticast
+                edge.kind.cte_delivery_mode().is_some()
                     && edge.destination.fragment == endpoint.fragment
                     && edge.destination.node == join.inputs[0]
             })

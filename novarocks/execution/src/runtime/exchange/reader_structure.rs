@@ -147,7 +147,7 @@ mod tests {
         let (factory, error_weak) = factory(tracker.clone());
         let factory_weak = Arc::downgrade(&factory);
         let expected = declaration(ValueLogicalType::Json);
-        let null_document = b"\x01\x20".as_slice();
+        let null_document = b"\x02\x20".as_slice();
         let wire_field = Field::new("wire", DataType::LargeBinary, false).with_metadata(
             HashMap::from([("novarocks.logical_type".to_owned(), "bitmap".to_owned())]),
         );
@@ -170,7 +170,7 @@ mod tests {
             &expected,
             factory.as_ref(),
             wire_field,
-            Arc::new(LargeBinaryArray::from(vec![b"null".as_slice()])),
+            Arc::new(LargeBinaryArray::from(vec![b"\x01\x20".as_slice()])),
         );
         let wrong_value =
             online_unit::decode(&recipe, &bad_bytes, &expected, factory.as_ref()).unwrap_err();
@@ -219,8 +219,8 @@ mod tests {
 
         let tracker = MemTracker::new_root("reader nested JSON");
         let (factory, _) = factory(tracker);
-        let json_null = b"\x01\x20".as_slice();
-        let damaged = b"\x01\x42".as_slice();
+        let json_null = b"\x02\x20".as_slice();
+        let damaged = b"\x02\x42".as_slice();
         let docs = Arc::new(LargeBinaryArray::from(vec![json_null, damaged, json_null]));
         let keys = Arc::new(StringArray::from(vec!["k"; docs.len()]));
         let entries = StructArray::new(

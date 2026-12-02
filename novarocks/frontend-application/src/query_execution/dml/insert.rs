@@ -58,7 +58,6 @@ pub struct InsertDescriptionInput {
 pub struct PreparedInsertDescription {
     pub query: novarocks_parser::ast::Query,
     pub assignments: novarocks_sql::compiler::SqlWriteAssignments,
-    pub constants: Option<novarocks_sql::compiler::SqlExpressionConstants>,
 }
 
 #[async_trait::async_trait]

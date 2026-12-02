@@ -1912,6 +1912,11 @@ _col0
 _col0
 ['{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}']
 
+-- query 282
+-- types	array(json)
+_col0
+["{\"2:3\":null}"]
+
 -- query 284
 -- legacy
 _col0

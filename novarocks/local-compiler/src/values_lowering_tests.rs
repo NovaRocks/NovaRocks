@@ -86,6 +86,26 @@ pub(super) fn build_typed(
     column_types: &[FunctionValueType],
     chain: bool,
 ) -> Arc<FragmentPackage> {
+    let tail = if chain {
+        FixtureTail::FilterProject
+    } else {
+        FixtureTail::Values
+    };
+    build_with_tail(pools, rows, column_types, tail)
+}
+
+enum FixtureTail<'a> {
+    Values,
+    FilterProject,
+    PersistentGroupingHash(&'a [usize]),
+}
+
+fn build_with_tail(
+    pools: &[ConstantPool],
+    rows: &[Vec<(usize, u32)>],
+    column_types: &[FunctionValueType],
+    tail: FixtureTail<'_>,
+) -> Arc<FragmentPackage> {
     let mut constants = ConstantPools::empty();
     for (index, pool) in pools.iter().enumerate() {
         // The real package namespace is closed: empty Values has output types
@@ -158,7 +178,7 @@ pub(super) fn build_typed(
             outputs.clone().into_boxed_slice(),
         )
         .unwrap();
-    let root = if chain {
+    let root = if matches!(tail, FixtureTail::FilterProject) {
         let filter = NodeId::new(0);
         let predicate = builder
             .add_root(
@@ -212,6 +232,37 @@ pub(super) fn build_typed(
             )
             .unwrap();
         project
+    } else if let FixtureTail::PersistentGroupingHash(keys) = tail {
+        use novarocks_physical_plan::NodeKind;
+        use novarocks_type_contract::PartitionHashAlgorithm;
+        let root = NodeId::new(7);
+        let output_key = builder
+            .add_value(
+                FunctionValueType::new(DataType::Int64, false),
+                ValueOrigin::NodeOutput {
+                    node: root,
+                    output_ordinal: u32::try_from(outputs.len()).unwrap(),
+                },
+            )
+            .unwrap();
+        let key_inputs = keys.iter().map(|&index| outputs[index]).collect();
+        let algorithm = PartitionHashAlgorithm::for_grouping_keys(
+            keys.iter().map(|&index| column_types[index].data_type()),
+        );
+        outputs.push(output_key);
+        builder
+            .add_row_widening(
+                root,
+                values_node,
+                outputs.into_boxed_slice(),
+                NodeKind::PersistentGroupingHash {
+                    key_inputs,
+                    output_key,
+                    algorithm,
+                },
+            )
+            .unwrap();
+        root
     } else {
         values_node
     };
@@ -228,23 +279,40 @@ pub(super) fn build_typed(
         )
         .unwrap();
     let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control::good()).unwrap();
-    let fields = fragment.nodes()[&root]
-        .output
+    let output = fragment.nodes()[&root].output.clone();
+    let persistent_hash = matches!(tail, FixtureTail::PersistentGroupingHash(_));
+    // The hash root preserves its child's Values labels and appends the hash label.
+    let fields = output
         .columns
         .iter()
         .enumerate()
-        .map(|(index, &value)| ResultField {
-            domain: novarocks_physical_plan::ResultValueDomain::Plain,
-            name: format!("result-{index}").into(),
-            alias: Some(format!("alias-{index}").into()),
-            value,
-            ty: fragment.values()[&value].ty.clone(),
+        .map(|(index, &value)| {
+            let (name, alias) = if persistent_hash {
+                let name = if index < column_types.len() {
+                    format!("local_values_{}_{index}", values_node.get())
+                } else {
+                    "persistent_group_hash".to_owned()
+                };
+                (name, None)
+            } else {
+                (
+                    format!("result-{index}"),
+                    Some(format!("alias-{index}").into()),
+                )
+            };
+            ResultField {
+                domain: novarocks_physical_plan::ResultValueDomain::Plain,
+                name: name.into(),
+                alias,
+                value,
+                ty: fragment.values()[&value].ty.clone(),
+            }
         })
         .collect();
     let result = ResultPort {
         scalar_schema: None,
         fragment: fragment.id(),
-        output: fragment.nodes()[&root].output.clone(),
+        output,
         fields,
     };
     Arc::new(
@@ -270,6 +338,57 @@ pub(super) fn build_typed(
         .unwrap(),
     )
 }
+#[test]
+fn persistent_grouping_hash_binds_ordered_child_channels_without_a_summary() {
+    use novarocks_type_contract::PartitionHashAlgorithm;
+
+    let column_types = [
+        FunctionValueType::new(DataType::Int64, false),
+        FunctionValueType::new(DataType::Int32, true),
+    ];
+    for key_indexes in [&[1, 0][..], &[]] {
+        // A typed empty Values also verifies the empty grouping-vector case
+        // without a declaration or an input row to borrow a key slot from.
+        let package = build_with_tail(
+            &[],
+            &[],
+            &column_types,
+            FixtureTail::PersistentGroupingHash(key_indexes),
+        );
+        assert!(package.fragment().summaries().is_empty());
+        let program = compile(package, &Control::good()).unwrap();
+        let [input, hash] = program.graph().nodes() else {
+            panic!("expected a regular Values -> PersistentGroupingHash tree");
+        };
+        let ProgramNodeKind::PersistentGroupingHash {
+            input: child,
+            keys,
+            algorithm,
+        } = hash.kind()
+        else {
+            panic!("persistent grouping hash must remain a native unary operator");
+        };
+        let input_slots = input.output_layout().slots();
+        assert_eq!(*child, ProgramNodeId::new(0));
+        let expected_keys = key_indexes
+            .iter()
+            .map(|&index| input_slots[index])
+            .collect::<Vec<_>>();
+        assert_eq!(keys.as_ref(), expected_keys.as_slice());
+        assert_eq!(
+            *algorithm,
+            PartitionHashAlgorithm::for_grouping_keys(
+                key_indexes
+                    .iter()
+                    .map(|&index| column_types[index].data_type()),
+            )
+        );
+        let hash_slots = hash.output_layout().slots();
+        assert_eq!(&hash_slots[..input_slots.len()], input_slots);
+        assert!(!input_slots.contains(&hash_slots[input_slots.len()]));
+    }
+}
+
 fn compile(
     package: Arc<FragmentPackage>,
     control: &dyn PureCompileControl,
@@ -319,10 +438,10 @@ fn values_materialize_real_rows_columns_selected_ordinals_float_bits_and_json() 
         ValueLogicalType::Physical,
     );
     let documents = [
-        b"\x01\x80\x01\x00".as_slice(),
-        b"\x01\x80\x08\x01\x01x\x4a\x01\x00\x00\x00".as_slice(),
-        b"\x01\x20".as_slice(),
-        b"\x01\x60\x06\x01\x4a\x02\x00\x00\x00".as_slice(),
+        b"\x02\x80\x01\x00".as_slice(),
+        b"\x02\x80\x08\x01\x01x\x4a\x01\x00\x00\x00".as_slice(),
+        b"\x02\x20".as_slice(),
+        b"\x02\x60\x06\x01\x4a\x02\x00\x00\x00".as_slice(),
     ];
     let json = checked_pool(
         Arc::new(LargeBinaryArray::from(documents.to_vec())),

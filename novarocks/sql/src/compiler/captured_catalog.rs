@@ -281,7 +281,7 @@ impl SqlCapturedCatalogPreparation {
         crate::sql_mode::validate_persisted_query_semantics_typed(self.catalog.query(), &semantics)
             .map_err(SqlCompileError::from)?;
         let query = self.catalog.query().clone();
-        let functions = functions.snapshot_for_scalar_presence();
+        let functions = functions.snapshot_with_execution(std::sync::Arc::clone(&sealed_functions));
         let table_sequence = super::table_sequence::TableSequencePass::SchemaOnly(sealed_functions);
         let (resolved, _, factory) =
             crate::analyzer::analyze_with_write_assignments_and_sql_semantics(
@@ -423,6 +423,8 @@ mod tests {
                 current_database: "sales".into(),
                 catalog: &captured,
                 functions: crate::functions::builtin_sql_function_catalog(),
+                sealed_functions:
+                    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 constant_policy: crate::constant::test_constant_policy(),
                 control: SqlCompileControl::unbounded(),
             });

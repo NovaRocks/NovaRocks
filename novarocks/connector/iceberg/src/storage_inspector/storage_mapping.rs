@@ -123,6 +123,9 @@ pub(crate) fn declare_column(
     declarations: &TableNominalDocument,
     context: &ConnectorRequestContext,
 ) -> Result<MvStorageColumnDeclaration, ConnectorError> {
+    let read_projection = IcebergReadProjection::for_state_owner(
+        crate::document_storage::keyed::aggregate_state::read_storage_owner(table)?,
+    );
     let (read_type, write_type) =
         crate::metadata::with_pure_schema_creation(context, |creation| {
             let integer = declarations.integers.get(&field.id).copied();
@@ -131,7 +134,7 @@ pub(crate) fn declare_column(
                 !field.required,
                 &declarations.nominals,
                 integer,
-                IcebergReadProjection::Sql,
+                read_projection,
                 creation,
             )
             .map_err(crate::metadata::metadata_creation_error)?;

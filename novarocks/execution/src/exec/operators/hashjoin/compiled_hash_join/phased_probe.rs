@@ -372,18 +372,19 @@ impl JoinProbe {
         });
         Ok(true)
     }
-    fn normal_after_output(&mut self) -> ExecutionResult<StepResult> {
+    fn normal_after_output(&mut self, ctx: &DriverStep<'_>) -> ExecutionResult<StepResult> {
         if !self.normal {
-            self.frame()?.completion.normal_after_output(
+            self.frame()?.completion.normal_after_output_with_work(
                 self.slot
                     .ok_or_else(|| build_contract("probe has no original Q slot"))?,
+                ctx.delivery_account(),
             )?;
             self.normal = true;
         }
         self.release();
         Ok(StepResult::new(None, NextStep::Finished, 0))
     }
-    fn finish_after_build(&mut self) -> ExecutionResult<StepResult> {
+    fn finish_after_build(&mut self, ctx: &DriverStep<'_>) -> ExecutionResult<StepResult> {
         let completion = &self.frame()?.completion;
         let observable = completion.observable();
         let observed_generation = observable.generation();
@@ -400,7 +401,7 @@ impl JoinProbe {
             ));
         }
         self.awaiting_build_at_eos = false;
-        self.normal_after_output()
+        self.normal_after_output(ctx)
     }
     fn step_result(
         &mut self,
@@ -715,11 +716,11 @@ impl TransformKernel for JoinProbe {
         let mut admitted = self.cursor.take();
         let result = (|| -> ExecutionResult<StepResult> {
             if self.b0_ready && admitted.is_none() {
-                return self.normal_after_output();
+                return self.normal_after_output(ctx);
             }
             let Some(cursor) = admitted.as_mut() else {
                 if self.awaiting_build_at_eos {
-                    return self.finish_after_build();
+                    return self.finish_after_build(ctx);
                 }
                 return Ok(StepResult::new(None, NextStep::NeedInput, 0));
             };
@@ -783,9 +784,9 @@ impl TransformKernel for JoinProbe {
             // With no tail, Q alone keeps E alive. An empty Q still owes the
             // strict build input its genuine EOS before releasing demand.
             self.awaiting_build_at_eos = true;
-            self.finish_after_build()
+            self.finish_after_build(ctx)
         } else {
-            self.normal_after_output()
+            self.normal_after_output(ctx)
         };
         self.step_result(ctx, result)
     }

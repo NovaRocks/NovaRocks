@@ -17,18 +17,18 @@
 
 -- query 1
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=[sql.admit.unsupported_statement] SQL type variant is not supported
+-- @expect_error=[query.execution.unsupported] Iceberg Variant writes are not supported
 CREATE TABLE ${case_db}.variant_nested_struct (s ROW(v VARIANT)) WITH (format_version = 3);
 
 -- query 2
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=[sql.admit.unsupported_statement] SQL type variant is not supported
-CREATE TABLE ${case_db}.variant_nested_list (a ARRAY<VARIANT>) WITH (format_version = 3);
+-- @expect_error=[query.execution.unsupported] Iceberg Variant writes are not supported
+CREATE TABLE ${case_db}.variant_nested_list (a ARRAY(VARIANT)) WITH (format_version = 3);
 
 -- query 3
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=[sql.admit.unsupported_statement] SQL type variant is not supported
-CREATE TABLE ${case_db}.variant_nested_map (m MAP<VARCHAR,VARIANT>) WITH (format_version = 3);
+-- @expect_error=[query.execution.unsupported] Iceberg Variant writes are not supported
+CREATE TABLE ${case_db}.variant_nested_map (m MAP(VARCHAR,VARIANT)) WITH (format_version = 3);
 
 -- query 4
 -- @skip_result_check=true
@@ -36,7 +36,7 @@ CREATE TABLE ${case_db}.variant_nested_alter (id INT) WITH (format_version = 3);
 
 -- query 5
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=[sql.admit.unsupported_statement] SQL type variant is not supported
+-- @expect_error=Unsupported: Iceberg Variant writes are not supported
 ALTER TABLE ${case_db}.variant_nested_alter ADD COLUMN s ROW(v VARIANT);
 
 -- query 6

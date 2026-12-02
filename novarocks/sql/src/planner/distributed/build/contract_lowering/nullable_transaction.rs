@@ -133,7 +133,6 @@ impl ContractLoweringVisitor<'_> {
                 lambda_scope: None,
                 kind: Some(SqlExpressionCallKind::Window),
                 captured: CapturedOperationalSource::call(&entry.captured),
-                derived: None,
                 arguments: &entry.arguments,
                 channels: &entry.channels,
             },
@@ -229,7 +228,6 @@ impl ContractLoweringVisitor<'_> {
                 lambda_scope: None,
                 kind: None,
                 captured: CapturedOperationalSource::call(&entry.captured),
-                derived: None,
                 arguments: &entry.arguments,
                 channels: &entry.channels,
             },
@@ -1362,6 +1360,7 @@ impl ContractLoweringVisitor<'_> {
                     NodeKind::GenerateSeries { .. }
                     | NodeKind::SystemRelation { .. }
                     | NodeKind::WriteLayoutKey { .. }
+                    | NodeKind::PersistentGroupingHash { .. }
                     | NodeKind::ContentApply(_)
                     | NodeKind::PositionShard(_) => {}
                     NodeKind::Scan { .. }

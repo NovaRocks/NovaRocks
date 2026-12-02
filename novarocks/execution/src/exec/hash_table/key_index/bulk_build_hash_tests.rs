@@ -110,7 +110,7 @@ fn bytes_input(
 )]
 enum Step {
     Retained(BulkBuildStep),
-    Complete(Completion<'static>),
+    Complete(Completion),
 }
 /// At most two real workers advance at once. Retained route data may coexist
 /// with merge leases, but do not create extra CPU positions or a second graph.
@@ -541,26 +541,22 @@ fn refused_merge_delivery_never_reopens_the_committed_frontier_slot() {
     let account = authority
         .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
         .unwrap();
-    let (advanced, delivery) = merge
-        .advance_for_publication(1, &ports, Some(&account))
-        .unwrap();
+    let advanced = merge.advance(1, &ports).unwrap();
     assert_eq!(advanced, StepAdvance::Done);
-    let mut delivery = delivery.expect("the original merge carries its own publication group");
     assert!(matches!(graph.claim(&ports).unwrap(), Claim::Pending));
 
-    // Exercise the same prepared group with allocator-backed growth even
-    // when the unit test process uses the default allocator for its Vecs.
+    // Keep sibling ordinary backing live across this first shared handoff.
     let allocator = AttributingAllocator::new(System);
     let layout = Layout::from_size_align(ATTRIBUTION_THRESHOLD_BYTES * 2, 8).unwrap();
-    let backing = delivery
-        .run(|| {
-            // SAFETY: the checked layout is retained through the matching deallocation below.
-            Ok(unsafe { allocator.alloc(layout) })
+    let backing = account
+        .run_work_scope(|| {
+            // SAFETY: the checked layout is retained through its matching deallocation.
+            unsafe { allocator.alloc(layout) }
         })
         .unwrap();
     assert!(!backing.is_null());
-    let mut completion = merge.finish_with_delivery(Some(delivery)).unwrap();
-    let result = graph.complete(&mut completion, &ports);
+    let mut completion = merge.finish().unwrap();
+    let result = graph.complete_with_work(&mut completion, &ports, Some(&account));
     // SAFETY: the test still owns the original pointer and exact layout.
     unsafe { allocator.dealloc(backing, layout) };
 

@@ -19,6 +19,7 @@
 
 pub mod ast;
 pub mod build;
+pub mod json_path;
 pub mod keyword;
 pub mod lexer;
 pub mod parser;

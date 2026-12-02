@@ -35,6 +35,7 @@
 //! central-IDL write carrier into one of these values, and it does so only
 //! through the domain constructors above.
 
+pub(crate) mod aggregate_state_layout;
 pub(crate) mod codec;
 pub mod control;
 pub mod domain;

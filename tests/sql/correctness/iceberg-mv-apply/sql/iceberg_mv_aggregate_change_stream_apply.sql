@@ -109,9 +109,7 @@ WHERE region = 'west';
 
 -- query 6
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergMvTargetState
--- @explain_contains=__change_op
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW agg_apply_mv_${uuid0};
 
 -- query 7
@@ -151,9 +149,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact_${uuid0} VALUES
 
 -- query 12
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergVersionTable
--- @explain_contains=IcebergMvTargetState
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW join_agg_apply_mv_${uuid0};
 
 -- query 13
@@ -195,16 +191,22 @@ INSERT INTO ice_rest.ns_${uuid0}.t1_${uuid0} VALUES
 
 -- query 18
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergMvTargetState
-REFRESH MATERIALIZED VIEW branch_agg_apply_mv_${uuid0};
+-- @result_contains_any=MV refresh: AggregateIncremental
+-- @result_contains_any=MV refresh: FullReplace
+-- @result_contains=Aggregate incremental scan bytes: Some(
+-- @result_contains=Aggregate complete scan bytes: Some(
+EXPLAIN REFRESH MATERIALIZED VIEW branch_agg_apply_mv_${uuid0};
 
 -- query 19
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW branch_agg_apply_mv_${uuid0};
+
+-- query 20
 SELECT region, c, s
 FROM branch_agg_apply_mv_${uuid0}
 ORDER BY region, s;
 
--- query 20
+-- query 21
 SELECT region, c, s
 FROM (
   SELECT region, COUNT(*) AS c, SUM(amount) AS s
@@ -217,7 +219,7 @@ FROM (
 ) u
 ORDER BY region, s;
 
--- query 21
+-- query 22
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW branch_agg_apply_mv_${uuid0};

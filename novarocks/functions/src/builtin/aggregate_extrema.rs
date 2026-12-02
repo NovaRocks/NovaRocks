@@ -36,12 +36,12 @@ use novarocks_value_arrays::decode::PreparedTemporalArray;
 use std::{alloc::Layout, cmp::Ordering, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ExtremaOperation {
+pub(crate) enum ExtremaOperation {
     Min,
     Max,
 }
 #[derive(Clone, Copy, Debug)]
-pub(super) enum ExtremaValue {
+pub(crate) enum ExtremaValue {
     Bool(bool),
     I64(i64),
     F64(f64),
@@ -115,7 +115,7 @@ fn class(array: &dyn Array, binding: &FunctionValueType) -> bool {
         _ => false,
     }
 }
-fn read(
+pub(crate) fn read(
     array: &dyn Array,
     row: usize,
     binding: &FunctionValueType,
@@ -214,38 +214,9 @@ fn update(
     let Some(value) = value else {
         return Ok(());
     };
-    let comparison = match (*state, value) {
-        (None, _) => None,
-        (Some(ExtremaValue::Bool(a)), ExtremaValue::Bool(b)) => Some(b.cmp(&a)),
-        (Some(ExtremaValue::I64(a)), ExtremaValue::I64(b)) => Some(b.cmp(&a)),
-        (Some(ExtremaValue::F64(a)), ExtremaValue::F64(b)) => {
-            use crate::aggregate_scalar::ExtremaDirection;
-            let direction = match operation {
-                ExtremaOperation::Min => ExtremaDirection::Minimum,
-                ExtremaOperation::Max => ExtremaDirection::Maximum,
-            };
-            Some(direction.compare_float(b, a))
-        }
-        (Some(ExtremaValue::I128(a)), ExtremaValue::I128(b)) => Some(b.cmp(&a)),
-        (Some(ExtremaValue::I256(a)), ExtremaValue::I256(b)) => Some(b.cmp(&a)),
-        (Some(ExtremaValue::Uuid(a)), ExtremaValue::Uuid(b)) => Some(b.cmp(&a)),
-        (Some(ExtremaValue::Temporal(a)), ExtremaValue::Temporal(b)) => {
-            let declaration =
-                temporal.ok_or_else(|| internal("MIN/MAX temporal state has no declaration"))?;
-            let key = |value: TemporalValue| {
-                value
-                    .relation_key(declaration)
-                    .map_err(|_| internal("MIN/MAX temporal state violates its declared ordering"))
-            };
-            Some(key(b)?.cmp(&key(a)?))
-        }
-        _ => {
-            work.step()?;
-            return Err(internal(
-                "MIN/MAX state value differs from its selected carrier",
-            ));
-        }
-    };
+    let comparison = state
+        .map(|current| compare_extrema(value, current, operation, temporal, work))
+        .transpose()?;
     let replace = comparison.is_none_or(|order| {
         order
             == match operation {
@@ -258,6 +229,46 @@ fn update(
         *state = Some(value);
     }
     Ok(())
+}
+
+pub(crate) fn compare_extrema(
+    candidate: ExtremaValue,
+    current: ExtremaValue,
+    operation: ExtremaOperation,
+    temporal: Option<TemporalType>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<Ordering, KernelFailure> {
+    Ok(match (current, candidate) {
+        (ExtremaValue::Bool(a), ExtremaValue::Bool(b)) => b.cmp(&a),
+        (ExtremaValue::I64(a), ExtremaValue::I64(b)) => b.cmp(&a),
+        (ExtremaValue::F64(a), ExtremaValue::F64(b)) => {
+            use crate::aggregate_scalar::ExtremaDirection;
+            let direction = match operation {
+                ExtremaOperation::Min => ExtremaDirection::Minimum,
+                ExtremaOperation::Max => ExtremaDirection::Maximum,
+            };
+            direction.compare_float(b, a)
+        }
+        (ExtremaValue::I128(a), ExtremaValue::I128(b)) => b.cmp(&a),
+        (ExtremaValue::I256(a), ExtremaValue::I256(b)) => b.cmp(&a),
+        (ExtremaValue::Uuid(a), ExtremaValue::Uuid(b)) => b.cmp(&a),
+        (ExtremaValue::Temporal(a), ExtremaValue::Temporal(b)) => {
+            let declaration =
+                temporal.ok_or_else(|| internal("MIN/MAX temporal state has no declaration"))?;
+            let key = |value: TemporalValue| {
+                value
+                    .relation_key(declaration)
+                    .map_err(|_| internal("MIN/MAX temporal state violates its declared ordering"))
+            };
+            key(b)?.cmp(&key(a)?)
+        }
+        _ => {
+            work.step()?;
+            return Err(internal(
+                "MIN/MAX state value differs from its selected carrier",
+            ));
+        }
+    })
 }
 
 impl ExtremaKernel {
@@ -560,7 +571,7 @@ fn build_temporal<'a, I: ExactSizeIterator<Item = &'a Option<ExtremaValue>>>(
     Ok(array)
 }
 
-fn build<'a, I: ExactSizeIterator<Item = &'a Option<ExtremaValue>>>(
+pub(super) fn build<'a, I: ExactSizeIterator<Item = &'a Option<ExtremaValue>>>(
     states: I,
     binding: &FunctionValueType,
     control: &dyn KernelEvaluationControl,

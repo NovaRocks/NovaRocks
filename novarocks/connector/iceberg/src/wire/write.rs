@@ -255,6 +255,7 @@ fn field_rule(message: MessageKind, field: u32) -> Option<FieldRule> {
         (M::DataRecipe, 2..=4) => Some(repeated(F::Text)),
         (M::DataRecipe, 5) => Some(singular(F::Varint)),
         (M::DataRecipe, 6) => Some(singular(F::Bytes)),
+        (M::DataRecipe, 7) => Some(repeated(F::PackedVarint)),
 
         (M::EqualityRecipe, 1) => Some(repeated(F::Message(M::EqualityColumn))),
         (M::EqualityRecipe, 2) => Some(singular(F::Text)),
@@ -801,6 +802,15 @@ fn validate_data_recipe(
             MAX_TRANSFORM_EXPRS,
             path.field("transform_exprs"),
         )?;
+        for (ordinal, field) in recipe.aggregate_state_sort_fields.iter().enumerate() {
+            context.observe_compile_step()?;
+            if *field <= 0 {
+                return Err(invalid(
+                    path.field("aggregate_state_sort_fields").index(ordinal),
+                    "aggregate state sort field id must be positive",
+                ));
+            }
+        }
         if recipe.partition_source_column_names.len() != recipe.partition_column_names.len()
             || recipe.partition_column_names.len() != recipe.transform_exprs.len()
         {
@@ -2130,6 +2140,30 @@ mod compile_control_tests {
             left.compare(left, &mut context).unwrap(),
             std::cmp::Ordering::Equal
         );
+    }
+
+    #[test]
+    fn aggregate_state_sort_fields_round_trip_in_original_writer_wire_order() {
+        let mut raw = handles().remove(0);
+        let ordinary = run_writer(&raw.encode_to_vec(), &Control::default()).unwrap();
+        assert!(
+            ordinary
+                .data
+                .unwrap()
+                .aggregate_state_sort_fields
+                .is_empty()
+        );
+
+        raw.data.as_mut().unwrap().aggregate_state_sort_fields = vec![21, 5, 130];
+        let decoded = run_writer(&raw.encode_to_vec(), &Control::default()).unwrap();
+        assert_eq!(
+            decoded.data.unwrap().aggregate_state_sort_fields,
+            [21, 5, 130]
+        );
+
+        raw.data.as_mut().unwrap().aggregate_state_sort_fields = vec![21, 0];
+        let error = run_writer(&raw.encode_to_vec(), &Control::default()).unwrap_err();
+        assert_eq!(error.kind(), &ConnectorCodecErrorKind::InvalidValue);
     }
 
     #[test]

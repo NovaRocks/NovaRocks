@@ -33,6 +33,7 @@ mod decimal_float_cast;
 mod filter_conjunction;
 mod inlist;
 mod json_object;
+mod json_path;
 mod like;
 mod scan_residual_conjunction;
 

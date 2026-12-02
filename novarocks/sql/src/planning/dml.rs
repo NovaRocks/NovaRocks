@@ -711,6 +711,7 @@ pub fn build_final_frozen_connector_write_plan(
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
+    let functions = crate::compiler::admit_owned_function_catalog(functions, &sealed_functions);
     let scan_occurrence = final_write
         .plan
         .provider_reads
@@ -1401,6 +1402,8 @@ pub struct DmlFinalChangeStreamPlan {
 /// An optimized change stream whose provider reads have been stated but not
 /// frozen. The application supplies their exact facts before lowering.
 pub struct DmlChangeStreamCompletion {
+    required_repair_scope:
+        Option<crate::planner::physical::required_repair_scope::RequiredRepairScope>,
     input_completion: novarocks_physical_plan::FragmentInputCompletion,
     constant_policy: novarocks_functions::ConstantValidation,
     functions: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
@@ -1419,23 +1422,30 @@ impl DmlChangeStreamCompletion {
     ) -> Result<DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
         let (final_context, finalized_targets) = final_write.into_parts();
         let (version, dop_domain, reads) = final_context.into_parts();
-        let mut draft = crate::planner::distributed::build::lower_final_change_stream_write_plan(
-            &self.physical,
-            version,
-            dop_domain,
-            crate::planner::distributed::build::FinalChangeStreamWriteLowering {
-                reads,
-                dag: self.dag,
-                input_completion: self.input_completion,
-                auxiliary: &self.auxiliary,
-                targets: finalized_targets.0,
-            },
-            self.functions,
-            self.sealed_functions,
-            self.constant_policy,
-            control,
-        )
-        .map_err(final_lowering_error)?;
+        let required_scope = self
+            .required_repair_scope
+            .as_ref()
+            .map(|claim| claim.validate(&self.physical, control))
+            .transpose()?;
+        let mut draft =
+            crate::planner::distributed::build::lower_final_change_stream_write_plan_with_scope(
+                &self.physical,
+                version,
+                dop_domain,
+                crate::planner::distributed::build::FinalChangeStreamWriteLowering {
+                    reads,
+                    dag: self.dag,
+                    input_completion: self.input_completion,
+                    auxiliary: &self.auxiliary,
+                    targets: finalized_targets.0,
+                },
+                required_scope,
+                self.functions,
+                self.sealed_functions,
+                self.constant_policy,
+                control,
+            )
+            .map_err(final_lowering_error)?;
         self.query_statistics.annotate_final_plan(&mut draft);
         let physical_plan = draft
             .finish_with_dependency_observer_observed(control)
@@ -1474,6 +1484,55 @@ pub(crate) fn begin_final_change_stream_producer_with_effect_ordinal(
     ),
     crate::compiler::SqlCompileError,
 > {
+    begin_final_change_stream_producer_with_scope(
+        producer,
+        row_mutation_match,
+        query_statistics,
+        routes,
+        statistics_targets,
+        effect_output_ordinal,
+        functions,
+        sealed_functions,
+        pre_expand_keyed_assert,
+        shape,
+        input_completion,
+        decimal_overflow_policy,
+        constant_policy,
+        None,
+        control,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "A scoped producer adds its checked placement to the original write inputs."
+)]
+pub(crate) fn begin_final_change_stream_producer_with_scope(
+    producer: crate::optimizer::OptimizedOperatorNode,
+    row_mutation_match: Option<crate::binding::SqlTableBindingId>,
+    query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
+    routes: Vec<DmlChangeStreamRoute>,
+    statistics_targets: Vec<DmlChangeStreamStatisticsTarget>,
+    effect_output_ordinal: usize,
+    functions: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
+    sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    pre_expand_keyed_assert: Option<DmlPreExpandKeyedAssert>,
+    shape: DmlWritePlanShape,
+    input_completion: novarocks_physical_plan::FragmentInputCompletion,
+    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    constant_policy: novarocks_functions::ConstantValidation,
+    required_repair_scope: Option<
+        crate::planner::physical::required_repair_scope::RequiredRepairScope,
+    >,
+    control: &crate::compiler::SqlCompileControl,
+) -> Result<
+    (
+        DmlChangeStreamCompletion,
+        Box<[crate::compiler::ProviderReadNeed]>,
+    ),
+    crate::compiler::SqlCompileError,
+> {
+    let functions = crate::compiler::admit_owned_function_catalog(functions, &sealed_functions);
     let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(expand) = &producer.op
     else {
         return Err(
@@ -1499,6 +1558,9 @@ pub(crate) fn begin_final_change_stream_producer_with_effect_ordinal(
     )?;
     let dag = bind_route_layout(&producer.output_columns, routes, effect_output_ordinal)?;
     let mut physical = crate::planner::optimizer_bridge::to_physical_plan(&producer)?;
+    if let Some(scope) = &required_repair_scope {
+        scope.prepare_singleton(&mut physical, control)?;
+    }
     let settings = dml_change_stream_optimizer_settings();
     match shape {
         DmlWritePlanShape::Dataflow => {}
@@ -1530,8 +1592,12 @@ pub(crate) fn begin_final_change_stream_producer_with_effect_ordinal(
         row_mutation_match,
         &effects,
     )?;
+    if let Some(scope) = &required_repair_scope {
+        scope.validate(&physical, control)?;
+    }
     Ok((
         DmlChangeStreamCompletion {
+            required_repair_scope,
             input_completion,
             constant_policy,
             functions,
@@ -1719,10 +1785,6 @@ pub fn compile_final_dml_change_stream(
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The seal consumes separate frozen producer, route, statistics, and policy facts."
-)]
 pub(crate) fn seal_final_change_stream_producer(
     mut producer: crate::optimizer::OptimizedOperatorNode,
     query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
@@ -1788,6 +1850,7 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
+    let functions = crate::compiler::admit_owned_function_catalog(functions, &sealed_functions);
     let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(expand) = &producer.op
     else {
         return Err(
@@ -2894,7 +2957,7 @@ pub fn build_final_statistics_connector_plan(
     // This generated source has no preceding analyzed catalog owner. Capture
     // once before authoring its first binding, and retain that same owner.
     control.check()?;
-    let functions = functions.snapshot();
+    let functions = functions.snapshot_with_execution(sealed_functions.clone());
     control.check()?;
     let (version, dop_domain, reads) = final_context.into_parts();
     let reads = reads.ok_or_else(|| {
@@ -3021,7 +3084,6 @@ fn build_statistics_connector_physical(
             columns: scan_columns.clone(),
             predicates: Vec::new(),
             required_columns: None,
-            variant_columns: Vec::new(),
             mv_rewritten_from: None,
         }
         .into();
@@ -4515,7 +4577,7 @@ mod tests {
             scan_source,
             std::slice::from_ref(&requirement),
             &functions,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::functions::test_installed_blob_aggregate_seal(),
             &SessionOptimizerSettings::default(),
             statistics_final_context(),
             novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
@@ -5401,9 +5463,7 @@ mod tests {
                 .unwrap()
                 .into_pending()
                 .unwrap();
-                let request =
-                    SqlOptimizeRequest::new(analyzed, &statistics, SqlCompileControl::unbounded());
-                request
+                SqlOptimizeRequest::new(analyzed, &statistics, SqlCompileControl::unbounded())
             };
             let source = super::compile_ctas_source(request(SqlCompileIntent::Query)).unwrap();
             assert_eq!(source.constant_policy, constant_policy);

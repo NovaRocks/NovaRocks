@@ -48,6 +48,18 @@ pub(super) enum Schema {
     PhysicalFieldBinding,
     ConfigurationDocument,
     BindingDocument,
+    AggregateStateBinding,
+    AggregateStateLayoutReference,
+    AggregateStateLayout,
+    AggregateStateHash,
+    AggregateStateRelation,
+    AggregateStateGroupKey,
+    AggregateStateField,
+    AggregateStateCall,
+    AggregateStateComponent,
+    AggregateStateRecord,
+    AggregateStateEndpoints,
+    AggregateStateEndpoint,
     DataVersionFormat,
     BindingOccurrence,
     BoundSourcePath,
@@ -280,7 +292,55 @@ const BINDING: &[Field] = &[
     repeated_message(4, Schema::BoundOutput),
     repeated_message(5, Schema::BindingDependency),
     message(6, Schema::BindingDigests),
+    message(7, Schema::AggregateStateBinding),
 ];
+const AGGREGATE_STATE_BINDING: &[Field] = &[
+    bytes(1),
+    bytes(2),
+    bytes(3),
+    message(4, Schema::AggregateStateLayoutReference),
+];
+const AGGREGATE_STATE_LAYOUT_REFERENCE: &[Field] = &[bytes(1), bytes(2)];
+const AGGREGATE_STATE_LAYOUT: &[Field] = &[
+    scalar(1),
+    message(2, Schema::AggregateStateHash),
+    scalar(3),
+    scalar(4),
+    repeated_message(5, Schema::AggregateStateRelation),
+];
+const AGGREGATE_STATE_HASH: &[Field] = &[scalar(1), bytes(2), scalar(3)];
+const AGGREGATE_STATE_RELATION: &[Field] = &[
+    scalar(1),
+    repeated_message(2, Schema::AggregateStateGroupKey),
+    repeated_message(3, Schema::AggregateStateCall),
+    scalar(4),
+];
+const AGGREGATE_STATE_GROUP_KEY: &[Field] = &[bytes(1), message(2, Schema::AggregateStateField)];
+const AGGREGATE_STATE_FIELD: &[Field] = &[scalar(1), bytes(2), bytes(3), boolean(4)];
+const AGGREGATE_STATE_CALL: &[Field] = &[
+    bytes(1),
+    message(2, Schema::PersistentAggregateContract),
+    repeated_message(3, Schema::AggregateStateComponent),
+    bytes(4),
+];
+const AGGREGATE_STATE_COMPONENT: &[Field] = &[
+    message(1, Schema::AggregateStateField),
+    scalar(2),
+    scalar(3),
+    scalar(4),
+    bytes(5),
+];
+const AGGREGATE_STATE_RECORD: &[Field] = &[
+    scalar(1),
+    bytes(2),
+    scalar(4),
+    bytes(5),
+    message(6, Schema::AggregateStateLayoutReference),
+    message(7, Schema::AggregateStateEndpoints),
+    message(8, Schema::AggregateStateEndpoints),
+];
+const AGGREGATE_STATE_ENDPOINTS: &[Field] = &[repeated_message(1, Schema::AggregateStateEndpoint)];
+const AGGREGATE_STATE_ENDPOINT: &[Field] = &[scalar(1), bytes(2), bytes(3)];
 const BINDING_OCCURRENCE: &[Field] = &[
     scalar(1),
     bytes(2),
@@ -409,6 +469,18 @@ impl Schema {
             Self::PhysicalFieldBinding => PHYSICAL_FIELD,
             Self::ConfigurationDocument => CONFIGURATION,
             Self::BindingDocument => BINDING,
+            Self::AggregateStateBinding => AGGREGATE_STATE_BINDING,
+            Self::AggregateStateLayoutReference => AGGREGATE_STATE_LAYOUT_REFERENCE,
+            Self::AggregateStateLayout => AGGREGATE_STATE_LAYOUT,
+            Self::AggregateStateHash => AGGREGATE_STATE_HASH,
+            Self::AggregateStateRelation => AGGREGATE_STATE_RELATION,
+            Self::AggregateStateGroupKey => AGGREGATE_STATE_GROUP_KEY,
+            Self::AggregateStateField => AGGREGATE_STATE_FIELD,
+            Self::AggregateStateCall => AGGREGATE_STATE_CALL,
+            Self::AggregateStateComponent => AGGREGATE_STATE_COMPONENT,
+            Self::AggregateStateRecord => AGGREGATE_STATE_RECORD,
+            Self::AggregateStateEndpoints => AGGREGATE_STATE_ENDPOINTS,
+            Self::AggregateStateEndpoint => AGGREGATE_STATE_ENDPOINT,
             Self::DataVersionFormat => DATA_VERSION_FORMAT,
             Self::BindingOccurrence => BINDING_OCCURRENCE,
             Self::BoundSourcePath => BOUND_SOURCE_PATH,
@@ -443,6 +515,7 @@ fn scan_message(mut bytes: &[u8], schema: Schema) -> Result<(), PersistenceCodec
     let mut seen_singular = BTreeSet::new();
     let mut previous_field_number = 0;
     let mut previous_set_keys = BTreeMap::<u32, Vec<u8>>::new();
+    let mut endpoint_count = 0_u16;
     while !bytes.is_empty() {
         let (key, key_len) = read_varint(bytes)?;
         bytes = &bytes[key_len..];
@@ -465,6 +538,11 @@ fn scan_message(mut bytes: &[u8], schema: Schema) -> Result<(), PersistenceCodec
         let Some(field) = schema.fields().iter().find(|field| field.number == number) else {
             return Err(malformed(format!("unknown field {number} in {schema:?}")));
         };
+        if matches!(schema, Schema::AggregateStateEndpoints) {
+            endpoint_count = endpoint_count.checked_add(1).ok_or_else(|| {
+                malformed("aggregate endpoint vector exceeds its binding occurrence representation")
+            })?;
+        }
         if actual_wire != field.wire_type {
             return Err(malformed(format!(
                 "field {number} in {schema:?} uses the wrong wire type"

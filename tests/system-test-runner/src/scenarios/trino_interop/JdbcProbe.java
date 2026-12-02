@@ -8,6 +8,7 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.Types;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Optional;
 import io.trino.jdbc.TrinoConnection;
@@ -28,6 +29,7 @@ public final class JdbcProbe {
             }
             System.out.println("JDBC_PROBE_OK validated=true server_version=" + version.get());
             jsonResults(connection);
+            variantResults(connection);
             showMetadata(connection);
         }
         for (boolean explicit : new boolean[] {true, false}) {
@@ -127,6 +129,35 @@ public final class JdbcProbe {
             check(!rows.next(), "unexpected additional JSON result row");
         }
         System.out.println("JDBC_JSON_OK direct=true nested=true sql_null=true json_null=true");
+    }
+
+    private static void variantResults(Connection connection) throws Exception {
+        try (var statement = connection.createStatement();
+                var rows = statement.executeQuery("""
+                        SELECT v FROM (VALUES
+                            (1, CAST(JSON '{"a":42}' AS VARIANT)),
+                            (2, CAST(JSON 'null' AS VARIANT)),
+                            (3, CAST(NULL AS VARIANT))
+                        ) AS t(id,v) ORDER BY id
+                        """)) {
+            var metadata = rows.getMetaData();
+            check(metadata.getColumnType(1) == Types.JAVA_OBJECT, "Variant JDBC type");
+            check(metadata.getColumnTypeName(1).equals("variant"), "Variant SQL type");
+            check(rows.next(), "missing Variant object");
+            Object object = rows.getObject(1);
+            check(object instanceof Map<?, ?> && !rows.wasNull(), "Variant JDBC object type");
+            Object member = ((Map<?, ?>) object).get("a");
+            check(member instanceof Number && ((Number) member).longValue() == 42, "Variant object member");
+            check("{\"a\":42}".equals(rows.getString(1)) && !rows.wasNull(), "Variant object JSON text");
+            check(rows.next(), "missing embedded Variant null");
+            check(rows.getObject(1) == null && !rows.wasNull(), "embedded Variant null object");
+            check("null".equals(rows.getString(1)) && !rows.wasNull(), "embedded Variant null text");
+            check(rows.next(), "missing Variant SQL NULL");
+            check(rows.getObject(1) == null && rows.wasNull(), "Variant SQL NULL object");
+            check(rows.getString(1) == null && rows.wasNull(), "Variant SQL NULL text");
+            check(!rows.next(), "unexpected additional Variant result row");
+        }
+        System.out.println("JDBC_VARIANT_OK object=true embedded_null=true sql_null=true result_closed=true");
     }
 
     private static void preparedReads(Connection connection) throws Exception {

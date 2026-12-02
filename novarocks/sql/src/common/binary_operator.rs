@@ -203,11 +203,13 @@ fn comparison_kind(operator: OperatorFunction) -> Option<BinOp> {
         .then(|| comparison_op(operator))
 }
 
-pub(crate) fn permits_equality_substitution(data_type: &DataType) -> bool {
+pub(crate) fn permits_equality_substitution(
+    value_type: &novarocks_type_contract::FunctionValueType,
+) -> bool {
     !matches!(
-        data_type,
+        value_type.data_type(),
         DataType::Float16 | DataType::Float32 | DataType::Float64
-    )
+    ) && !value_type.value_type().contains_json_leaf()
 }
 
 #[cfg(test)]

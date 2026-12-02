@@ -273,7 +273,7 @@ impl RetainedParticipation {
             config: core.config,
             now: core.now,
             lease: core.lease,
-            cause: core.closing.map(|closing| closing.cause),
+            cause: core.closing.map(|closing| closing.origin.cause()),
             participation_domains: core.participation_domains,
             quiesce_decision: core.quiesce_decision,
             tasks: core.decided_tasks,

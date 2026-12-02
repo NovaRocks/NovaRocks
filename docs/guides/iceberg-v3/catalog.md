@@ -74,7 +74,7 @@ FE 的认证 owner 处理 `/v1/config`、目录读取与变更请求，以及本
 | 路由地址无效 | 核对 HTTP(S) scheme、host 与地址，去掉 user info、query 和 fragment。 |
 | `NO_NODES_AVAILABLE` 或 `CATALOG_NOT_AVAILABLE` | 核对 FE 与可用 BE 安装的同名声明、有效版本及真实可用角色。 |
 
-认证、路由与变更的长期契约见 [ADR-0285](../../adr/ADR-0285-install-catalogs-and-credentials-per-native-role.md) 与 [ADR-0175](../../adr/ADR-0175-iceberg-rest-session-authority-and-mutation-evidence.md)。
+认证、路由与变更的长期契约见 [ADR-0292](../../adr/ADR-0292-install-catalogs-and-credentials-per-native-role.md) 与 [ADR-0175](../../adr/ADR-0175-iceberg-rest-session-authority-and-mutation-evidence.md)。
 
 ## Hadoop 与 Hive
 

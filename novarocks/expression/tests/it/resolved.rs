@@ -591,6 +591,7 @@ pub(super) fn lambda_compilation_fixture() -> (
         result_type(),
     );
     let request = PhysicalCallRequest {
+        json_path: None,
         logical_argument_count: arguments.len(),
         arguments: arguments
             .into_iter()
@@ -647,6 +648,7 @@ fn unit(owner: &Owner, control: ArgumentControl, hidden_call: bool) -> BoundExpr
             .request(
                 call,
                 PhysicalCallRequest {
+                    json_path: None,
                     arguments: Box::new([novarocks_function_contract::FunctionArgument::Value {
                         value_type: input_type(),
                         constant: None,
@@ -693,6 +695,7 @@ fn unit(owner: &Owner, control: ArgumentControl, hidden_call: bool) -> BoundExpr
         .request(
             call,
             PhysicalCallRequest {
+                json_path: None,
                 arguments: owner
                     .arguments(&owner.implementations[0].overload)
                     .into_iter()
@@ -1058,6 +1061,7 @@ fn intrinsic_controller_keeps_hand_checked_branch_guards_without_scalar_instance
     b.request(
         call,
         PhysicalCallRequest {
+            json_path: None,
             arguments: Box::new([
                 novarocks_function_contract::FunctionArgument::Value {
                     value_type: result_type(),
@@ -1263,6 +1267,7 @@ fn seal_type_only_fixture(
     b.request(
         call,
         PhysicalCallRequest {
+            json_path: None,
             arguments: Box::new([first_type, second_type].map(|value_type| {
                 novarocks_function_contract::FunctionArgument::Value {
                     value_type,

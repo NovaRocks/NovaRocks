@@ -16,7 +16,7 @@
 // under the License.
 
 use crate::compiler::SqlCompileError;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use arrow::datatypes::DataType;
 
@@ -112,63 +112,81 @@ impl LogicalRewriteRule for RewriteJoinDeltaRule {
             };
 
             let (left, right) = take_binary_children(&mut join_children);
-            let LogicalJoinNode {
+            Ok(PlanRewriteResult::Changed(expand_join_delta(
+                join,
+                left,
+                right,
+                required_output_columns,
+                action_column,
+            )?))
+        })
+    }
+}
+
+/// Author the signed branches with the original predicate and column identities.
+/// Each caller freezes their scan markers against its own original windows.
+pub(crate) fn expand_join_delta(
+    join: LogicalJoinNode,
+    left: LogicalPlanNode,
+    right: LogicalPlanNode,
+    required_output_columns: Option<HashSet<ColumnId>>,
+    action_column: ColumnId,
+) -> Result<LogicalPlanNode, String> {
+    let LogicalJoinNode {
+        naa_author,
+        join_type,
+        condition,
+    } = join;
+    let mut output_columns = join_delta_payload_output_columns(join_type, &left, &right)?;
+    if !output_columns
+        .iter()
+        .any(|column| column.column_id == action_column)
+    {
+        output_columns.push(ImvActionColumn::output_column(action_column));
+    }
+
+    // Both branches retain the definition's selected predicate, including
+    // IEEE equality. Key lineage identifies fields for refresh metadata.
+    let left_delta_branch = normalize_branch_output(
+        LogicalPlanNode::new(
+            LogicalPlanKind::Join(LogicalJoinNode {
+                naa_author: naa_author.clone(),
+                join_type,
+                condition: condition.clone(),
+            }),
+            vec![
+                mark_delta_scan(left.clone(), action_column)?,
+                mark_version_scan(right.clone(), ImvVersionRef::from_snapshot())?,
+            ],
+            required_output_columns.clone(),
+        ),
+        &output_columns,
+    )?;
+
+    let right_delta_branch = normalize_branch_output(
+        LogicalPlanNode::new(
+            LogicalPlanKind::Join(LogicalJoinNode {
                 naa_author,
                 join_type,
                 condition,
-            } = join;
-            let mut output_columns = join_delta_payload_output_columns(join_type, &left, &right)?;
-            if !output_columns
-                .iter()
-                .any(|column| column.column_id == action_column)
-            {
-                output_columns.push(ImvActionColumn::output_column(action_column));
-            }
+            }),
+            vec![
+                mark_version_scan(left, ImvVersionRef::to_snapshot())?,
+                mark_delta_scan(right, action_column)?,
+            ],
+            required_output_columns.clone(),
+        ),
+        &output_columns,
+    )?;
 
-            // Both branches retain the definition's selected predicate, including
-            // IEEE equality. Key lineage identifies fields for refresh metadata.
-            let left_delta_branch = normalize_branch_output(
-                LogicalPlanNode::new(
-                    LogicalPlanKind::Join(LogicalJoinNode {
-                        naa_author: naa_author.clone(),
-                        join_type,
-                        condition: condition.clone(),
-                    }),
-                    vec![
-                        mark_delta_scan(left.clone(), action_column)?,
-                        mark_version_scan(right.clone(), ImvVersionRef::from_snapshot())?,
-                    ],
-                    required_output_columns.clone(),
-                ),
-                &output_columns,
-            )?;
-
-            let right_delta_branch = normalize_branch_output(
-                LogicalPlanNode::new(
-                    LogicalPlanKind::Join(LogicalJoinNode {
-                        naa_author,
-                        join_type,
-                        condition,
-                    }),
-                    vec![
-                        mark_version_scan(left, ImvVersionRef::to_snapshot())?,
-                        mark_delta_scan(right, action_column)?,
-                    ],
-                    required_output_columns.clone(),
-                ),
-                &output_columns,
-            )?;
-
-            Ok(PlanRewriteResult::Changed(LogicalPlanNode::new(
-                LogicalPlanKind::Union(LogicalUnionNode {
-                    all: true,
-                    output_columns,
-                }),
-                vec![left_delta_branch, right_delta_branch],
-                required_output_columns,
-            )))
-        })
-    }
+    Ok(LogicalPlanNode::new(
+        LogicalPlanKind::Union(LogicalUnionNode {
+            all: true,
+            output_columns,
+        }),
+        vec![left_delta_branch, right_delta_branch],
+        required_output_columns,
+    ))
 }
 
 fn column_ref_expr(column: &OutputColumn) -> TypedExpr {
@@ -478,6 +496,7 @@ fn comparable_branch_inputs<'a>(
 pub(crate) fn plan_output_columns(plan: &LogicalPlanNode) -> Result<Vec<OutputColumn>, String> {
     Ok(match &plan.kind {
         LogicalPlanKind::ContentApply(node) => node.output_columns.clone(),
+        LogicalPlanKind::PersistentGroupingHash(node) => node.output_columns.clone(),
         LogicalPlanKind::Scan(scan) => scan.columns.clone(),
         LogicalPlanKind::Project(project) => project
             .items
@@ -1333,7 +1352,6 @@ mod tests {
                 ],
                 predicates: Vec::new(),
                 required_columns: None,
-                variant_columns: Vec::new(),
                 mv_rewritten_from: None,
             }),
             vec![],

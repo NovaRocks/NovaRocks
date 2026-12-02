@@ -57,7 +57,7 @@ pub fn request(
             detail: "kernel stock exceeds its explicit source workset",
         });
     }
-    match binding.authority().request_domain(
+    match binding.authority().request_domain_for_scope(
         binding.account(),
         request.workset_bytes,
         request.maintenance_budget,

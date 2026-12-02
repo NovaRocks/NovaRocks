@@ -939,23 +939,6 @@ impl From<novarocks_local_program::StaticSinkError> for ExecutionFailure {
     }
 }
 
-impl From<novarocks_types::value::variant::VariantFailure> for ExecutionFailure {
-    fn from(source: novarocks_types::value::variant::VariantFailure) -> Self {
-        Self::from_domain(source)
-    }
-}
-impl From<novarocks_types::value::variant_encode::VariantEncodeFailure> for ExecutionFailure {
-    fn from(source: novarocks_types::value::variant_encode::VariantEncodeFailure) -> Self {
-        Self::from_domain(source)
-    }
-}
-
-impl From<novarocks_type_contract::VariantTargetTypeError> for ExecutionFailure {
-    fn from(source: novarocks_type_contract::VariantTargetTypeError) -> Self {
-        Self::from_domain(source)
-    }
-}
-
 impl From<crate::runtime::mem_tracker::MemTrackerLimitExceeded> for ExecutionFailure {
     fn from(source: crate::runtime::mem_tracker::MemTrackerLimitExceeded) -> Self {
         Self::from_domain(source)

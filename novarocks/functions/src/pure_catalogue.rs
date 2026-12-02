@@ -63,6 +63,7 @@ pub enum PureKernelAbi {
 pub enum PureCallLifecycle {
     Scalar,
     Aggregate,
+    AggregateModifiers { distinct: bool, ordered: bool },
     AggregateWindow { distinct: bool, ordered: bool },
     Window,
     Table,
@@ -86,7 +87,7 @@ impl PureCallLifecycle {
                     | PureKernelAbi::HigherOrderV1
                     | PureKernelAbi::ControlIntrinsicV1
             ) | (
-                Self::Aggregate,
+                Self::Aggregate | Self::AggregateModifiers { .. },
                 PureKernelAbi::AggregateV1 | PureKernelAbi::AggregateWindowV1
             ) | (
                 Self::AggregateWindow { .. },
@@ -182,10 +183,12 @@ impl PureKernelAbi {
                             | ArgumentControl::SearchedCase
                             | ArgumentControl::TemporalSource(_)
                             | ArgumentControl::OrderedRegexp
+                            | ArgumentControl::JsonPath
                             | ArgumentControl::CandidateGroup
                     )
                     && match base.argument_control {
                         ArgumentControl::OrderedRegexp
+                        | ArgumentControl::JsonPath
                         | ArgumentControl::NullIf
                         | ArgumentControl::CandidateGroup => {
                             base.own_row_error == FunctionIntrinsicRowError::MayRaise
@@ -199,9 +202,19 @@ impl PureKernelAbi {
                     }
                     && base.instance_state == FunctionInstanceState::None
                     && base.observable_effects == ObservableEffects::NONE
-                    && base.environment_dependencies.is_empty()
                     && base.null_behavior == FunctionNullBehavior::ControlDefined
-                    && base.value_stability == FunctionVolatility::Immutable
+                    && if base.argument_control == ArgumentControl::JsonPath {
+                        use novarocks_type_contract::SemanticParameterKey;
+                        base.value_stability == FunctionVolatility::Stable
+                            && *base.environment_dependencies
+                                == [
+                                    SemanticParameterKey::StatementStartUtc,
+                                    SemanticParameterKey::TimeZone,
+                                ]
+                    } else {
+                        base.environment_dependencies.is_empty()
+                            && base.value_stability == FunctionVolatility::Immutable
+                    }
             }
         }
     }
@@ -235,8 +248,35 @@ pub struct PureOverloadDeclaration<'a> {
 }
 impl PureOverloadDeclaration<'_> {
     pub fn implementation(&self) -> &PureImplementationDeclaration {
-        &self.attachment.implementations[self.implementation_index]
+        self.checked_entry()
+            .map(|entry| &entry.identity.implementation)
+            .unwrap_or(&self.attachment.implementations[self.implementation_index])
     }
+    fn checked_entry(&self) -> Option<&CheckedPureInstallation> {
+        self.attachment.checked_entry(self.implementation_index)
+    }
+
+    fn adapter(&self) -> &dyn InstalledPureOwner {
+        self.checked_entry()
+            .map(|entry| entry.adapter.as_ref())
+            .unwrap_or(self.attachment.owner.as_ref())
+    }
+
+    fn profile(&self) -> &dyn PureFunctionMetadataOwner {
+        if let Some(entry) = self.checked_entry() {
+            return entry
+                .adapter
+                .overload_profile(&entry.identity.implementation.overload)
+                .unwrap_or(entry.profile.as_ref());
+        }
+        self.attachment.metadata_owner.as_ref()
+    }
+
+    pub fn checked_installation(&self) -> Option<(&InstalledPureKernel, &'static str)> {
+        self.checked_entry()
+            .map(|entry| (&entry.identity, entry.support_version))
+    }
+
     pub const fn effects(&self) -> &FunctionEffectDeclaration {
         self.effects
     }
@@ -252,26 +292,18 @@ impl PureOverloadDeclaration<'_> {
     ) -> Result<ArgumentControl, FunctionBindingError> {
         if selected.overload != self.implementation().overload
             || logical_argument_count != selected.argument_types.len()
-            || function
-                != self
-                    .attachment
-                    .metadata_owner
-                    .binding_declaration()
-                    .function_id()
+            || function != self.profile().binding_declaration().function_id()
         {
             return Err(FunctionBindingError::InvalidBinding(
                 "selected argument demand has a foreign full signature".into(),
             ));
         }
-        let actual = self
-            .attachment
-            .metadata_owner
-            .selected_argument_control_observed(
-                function,
-                selected,
-                logical_argument_count,
-                control,
-            )?;
+        let actual = self.profile().selected_argument_control_observed(
+            function,
+            selected,
+            logical_argument_count,
+            control,
+        )?;
         novarocks_type_contract::validate_selected_argument_control(
             self.effects.argument_control,
             actual,
@@ -309,8 +341,7 @@ impl PureOverloadDeclaration<'_> {
             self.selected_argument_control_observed(function, selected, argument_count, control)?;
         let base = self.effects();
         let (own_row_error, selected_may_raise_invocation_data) = self
-            .attachment
-            .metadata_owner
+            .profile()
             .static_scalar_data_effects_observed(selected, control)?;
         let may_raise_invocation_data = self.implementation().abi.may_raise_invocation_data()
             || selected_may_raise_invocation_data;
@@ -324,10 +355,7 @@ impl PureOverloadDeclaration<'_> {
             },
             argument_control,
             permits_filter_row_elimination: !may_raise_invocation_data
-                && self
-                    .attachment
-                    .metadata_owner
-                    .permits_filter_row_elimination(),
+                && self.profile().permits_filter_row_elimination(),
         })
     }
 
@@ -342,6 +370,29 @@ impl PureOverloadDeclaration<'_> {
         lifecycle: PureCallLifecycle,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
+        self.admit_selected_identity_observed(
+            selected,
+            logical_argument_count,
+            lifecycle,
+            control,
+        )?;
+        self.profile().admit_selected_lifecycle_profile_observed(
+            selected,
+            logical_argument_count,
+            lifecycle,
+            control,
+        )
+    }
+
+    /// Check the exact identity and known lifecycle facts. Describe can use
+    /// this before an original unresolved parameter has an actual value type.
+    pub fn admit_selected_identity_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        lifecycle: PureCallLifecycle,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
         control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
         let implementation = self.implementation();
         if selected.overload != implementation.overload {
@@ -349,10 +400,7 @@ impl PureOverloadDeclaration<'_> {
                 "lifecycle admission differs from the exact selected overload".into(),
             ));
         }
-        if !self
-            .attachment
-            .owner
-            .accepts_installed_abi(implementation.abi)
+        if !self.adapter().accepts_installed_abi(implementation.abi)
             || !lifecycle.accepts(implementation.abi)
         {
             return Err(FunctionBindingError::UnavailableImplementation(
@@ -362,7 +410,9 @@ impl PureOverloadDeclaration<'_> {
         // Aggregate requests retain ORDER channels after the logical prefix.
         // Scalar/window/table argument lists retain exactly their logical N.
         let valid_count = match lifecycle {
-            PureCallLifecycle::Aggregate | PureCallLifecycle::AggregateWindow { .. } => {
+            PureCallLifecycle::Aggregate
+            | PureCallLifecycle::AggregateModifiers { .. }
+            | PureCallLifecycle::AggregateWindow { .. } => {
                 logical_argument_count <= selected.argument_types.len()
             }
             _ => logical_argument_count == selected.argument_types.len(),
@@ -372,15 +422,34 @@ impl PureOverloadDeclaration<'_> {
                 "lifecycle admission differs from the original logical argument count".into(),
             ));
         }
-        self.attachment
-            .metadata_owner
-            .admit_selected_lifecycle_profile_observed(
-                selected,
-                logical_argument_count,
-                lifecycle,
-                control,
-            )
+        self.profile()
+            .admit_selected_modifiers_observed(selected, lifecycle, control)
     }
+    /// Check independently known channels while preserving the unresolved
+    /// ordinals identified by the original Describe parameter source.
+    pub fn admit_selected_partial_lifecycle_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        lifecycle: PureCallLifecycle,
+        is_unresolved: &dyn Fn(usize) -> bool,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        self.admit_selected_identity_observed(
+            selected,
+            logical_argument_count,
+            lifecycle,
+            control,
+        )?;
+        self.profile().admit_partially_known_profile_observed(
+            selected,
+            logical_argument_count,
+            lifecycle,
+            is_unresolved,
+            control,
+        )
+    }
+
     /// Check the actual owner's frozen semantic references without preparing
     /// a kernel, evaluating constants or refining runtime effects again.
     pub fn admit_frozen_environment_observed(
@@ -396,8 +465,7 @@ impl PureOverloadDeclaration<'_> {
                 "environment admission differs from its exact selected overload".into(),
             ));
         }
-        self.attachment
-            .metadata_owner
+        self.profile()
             .admit_frozen_environment_observed(selected, environment, parameters, control)
     }
     /// Borrow the exact installed metadata owner; no fresh resolution or
@@ -416,8 +484,7 @@ impl PureOverloadDeclaration<'_> {
                 "pure profile admission differs from its exact selected overload".into(),
             ));
         }
-        self.attachment
-            .metadata_owner
+        self.profile()
             .admit_selected_profile_observed(selected, logical_argument_count, control)
     }
 }
@@ -494,6 +561,48 @@ pub trait PureFunctionMetadataOwner:
         control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
         Ok(())
     }
+    /// Check unconditional modifier restrictions, even when a Describe
+    /// parameter has yet to acquire its final type.
+    fn admit_selected_modifiers_observed(
+        &self,
+        _selected: &FunctionBindingSelection,
+        _lifecycle: PureCallLifecycle,
+        _control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        Ok(())
+    }
+
+    /// Check the support rules whose operands are already known in Describe.
+    /// A rule that depends on an unresolved operand waits for actual binding.
+    fn admit_partially_known_profile_observed(
+        &self,
+        _selected: &FunctionBindingSelection,
+        _logical_argument_count: usize,
+        _lifecycle: PureCallLifecycle,
+        _is_unresolved: &dyn Fn(usize) -> bool,
+        _control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        Ok(())
+    }
+
+    /// Check support of the final phase after the original aggregate call
+    /// contract has validated its state producer, inputs and interpretation.
+    fn admit_prepared_aggregate_observed(
+        &self,
+        input: CallEffectInput<'_>,
+        _contract: &AggregateCallContract,
+        lifecycle: PureCallLifecycle,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        self.admit_selected_modifiers_observed(input.selected, lifecycle, control)?;
+        self.admit_selected_lifecycle_profile_observed(
+            input.selected,
+            input.request.logical_argument_count,
+            lifecycle,
+            control,
+        )
+    }
+
     /// Admit only the static profile for this actual invocation lifecycle.
     /// Existing owners retain their exact profile hook; an owner whose window
     /// adapter has a narrower boundary may refine only that lifecycle.
@@ -538,6 +647,90 @@ pub trait PureFunctionMetadataOwner:
     }
 }
 
+/// A callable checked preparation and the stable version of its support rule.
+pub struct CheckedPureRoute<F> {
+    prepare: F,
+    support_version: &'static str,
+}
+
+impl<F> CheckedPureRoute<F> {
+    pub const fn new(support_version: &'static str, prepare: F) -> Self {
+        Self {
+            prepare,
+            support_version,
+        }
+    }
+
+    pub const fn support_version(&self) -> &'static str {
+        self.support_version
+    }
+}
+
+/// Bind the actual checked owner method to the typed preparation entry.
+#[macro_export]
+macro_rules! register_checked_pure_preparation {
+    (scalar, $version:literal) => {
+        fn checked_scalar_preparation(
+            &self,
+            _overload: &$crate::FunctionOverloadId,
+        ) -> Option<$crate::CheckedPureRoute<$crate::CheckedScalarPreparation<Self>>> {
+            Some($crate::CheckedPureRoute::new($version, Self::prepare_scalar_checked))
+        }
+    };
+    (invocation_scalar, $version:literal) => {
+        fn checked_invocation_scalar_preparation(
+            &self,
+            _overload: &$crate::FunctionOverloadId,
+        ) -> Option<$crate::CheckedPureRoute<$crate::CheckedInvocationScalarPreparation<Self>>> {
+            Some($crate::CheckedPureRoute::new($version, Self::prepare_invocation_scalar_checked))
+        }
+    };
+    (higher_order, $version:literal) => {
+        fn checked_higher_order_preparation(
+            &self,
+            _overload: &$crate::FunctionOverloadId,
+        ) -> Option<$crate::CheckedPureRoute<$crate::CheckedHigherOrderPreparation<Self>>> {
+            Some($crate::CheckedPureRoute::new($version, Self::prepare_higher_order_checked))
+        }
+    };
+    (aggregate, $version:literal) => {
+        fn checked_aggregate_preparation(
+            &self,
+            _overload: &$crate::FunctionOverloadId,
+        ) -> Option<$crate::CheckedPureRoute<$crate::CheckedAggregatePreparation<Self, Self::Kernel>>> {
+            Some($crate::CheckedPureRoute::new($version, Self::prepare_aggregate_checked))
+        }
+    };
+    (window, $version:literal) => {
+        fn checked_window_preparation(
+            &self,
+            _overload: &$crate::FunctionOverloadId,
+        ) -> Option<$crate::CheckedPureRoute<$crate::CheckedWindowPreparation<Self>>> {
+            Some($crate::CheckedPureRoute::new($version, Self::prepare_window_checked))
+        }
+    };
+    (table, $version:literal) => {
+        fn checked_table_preparation(
+            &self,
+            _overload: &$crate::FunctionOverloadId,
+        ) -> Option<$crate::CheckedPureRoute<$crate::CheckedTablePreparation<Self>>> {
+            Some($crate::CheckedPureRoute::new($version, Self::prepare_table_checked))
+        }
+    };
+}
+
+/// Bind the actual checked refinement method used by the preparation entry.
+#[macro_export]
+macro_rules! register_checked_effect_refinement {
+    () => {
+        fn checked_effect_refinement(
+            &self,
+        ) -> Option<$crate::CheckedEffectRefinement<Self, Self::Error>> {
+            Some(Self::validate_and_refine_checked)
+        }
+    };
+}
+
 /// An independently assembled record of actually installed CPU/control
 /// owners. Server must produce it from its real closed installation manifest,
 /// not copy declarations from a metadata catalogue to manufacture coverage.
@@ -558,6 +751,12 @@ pub enum PureCatalogError {
     InvalidAbi {
         function: FunctionId,
         overload: FunctionOverloadId,
+    },
+    CheckedInstallationMismatch {
+        function: FunctionId,
+        kind: FunctionKind,
+        overload: FunctionOverloadId,
+        reason: &'static str,
     },
     InstalledManifestMismatch,
 }
@@ -583,6 +782,12 @@ impl fmt::Display for PureCatalogError {
             Self::InvalidAbi { function, overload } => write!(formatter,
                 "function `{}` overload `{}` has an incompatible installed ABI",
                 function.as_str(), overload.as_str()),
+            Self::CheckedInstallationMismatch { function, kind, overload, reason } => write!(
+                formatter,
+                "{kind:?} function `{}` overload `{}`: {reason}",
+                function.as_str(),
+                overload.as_str(),
+            ),
             Self::InstalledManifestMismatch => formatter.write_str(
                 "installed pure kernel manifest differs from exact declared implementation coverage"),
         }
@@ -723,6 +928,24 @@ trait InstalledPureOwner: Send + Sync {
     /// Implemented by the closed typed adapter that owns real preparation.
     /// Metadata alone cannot claim an uninstalled lifecycle.
     fn accepts_installed_abi(&self, abi: PureKernelAbi) -> bool;
+    fn checked_installation(
+        &self,
+        _implementation: &PureImplementationDeclaration,
+    ) -> Option<CheckedInstallationProfile> {
+        None
+    }
+
+    fn checked_aggregate_adapter(&self) -> Option<Arc<dyn InstalledPureOwner>> {
+        None
+    }
+
+    fn overload_profile(
+        &self,
+        _overload: &FunctionOverloadId,
+    ) -> Option<&dyn PureFunctionMetadataOwner> {
+        None
+    }
+
     fn prepare(
         &self,
         input: CallEffectInput<'_>,
@@ -745,13 +968,46 @@ trait InstalledPureOwner: Send + Sync {
     }
 }
 
+struct CheckedInstallationProfile {
+    implementation: PureImplementationDeclaration,
+    support_version: &'static str,
+    state_format: Option<AggregateStateFormatIdentity>,
+}
+
+#[derive(Clone)]
+pub struct CheckedPureInstallation {
+    identity: InstalledPureKernel,
+    support_version: &'static str,
+    adapter: Arc<dyn InstalledPureOwner>,
+    profile: Arc<dyn PureFunctionMetadataOwner>,
+    declaration: Arc<FunctionBindingDeclaration>,
+    binding: FunctionBindingResolverOwner,
+}
+
+impl CheckedPureInstallation {
+    pub fn identity(&self) -> &InstalledPureKernel {
+        &self.identity
+    }
+
+    pub fn support_version(&self) -> &'static str {
+        self.support_version
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct PureFunctionAttachment {
     implementations: Arc<[PureImplementationDeclaration]>,
     owner: Arc<dyn InstalledPureOwner>,
     metadata_owner: Arc<dyn PureFunctionMetadataOwner>,
+    declared_only: Arc<[FunctionOverloadId]>,
+    checked_entries: Arc<[CheckedPureInstallation]>,
+    checked_seal: bool,
 }
 impl PureFunctionAttachment {
+    fn checked_entry(&self, index: usize) -> Option<&CheckedPureInstallation> {
+        self.checked_seal.then(|| &self.checked_entries[index])
+    }
+
     pub(crate) fn implementation_abi(
         &self,
         overload: &FunctionOverloadId,
@@ -775,9 +1031,18 @@ impl fmt::Debug for PureFunctionAttachment {
 /// Private single-backing adapter ensures the canonical declaration is the
 /// refinement authority. The real owner must report the same selected base;
 /// merely sharing an Arc does not permit two different effect sources.
+type PreparedAggregateAdmission<O> = for<'a> fn(
+    &O,
+    CallEffectInput<'a>,
+    &AggregateCallContract,
+    PureCallLifecycle,
+    &dyn PureCompileControl,
+) -> Result<(), FunctionBindingError>;
+
 struct RegisteredOwner<O> {
     declaration: Arc<FunctionBindingDeclaration>,
     owner: Arc<O>,
+    aggregate_admission: Option<PreparedAggregateAdmission<O>>,
 }
 impl<O: PureFunctionMetadataOwner> FunctionBindingResolver for RegisteredOwner<O> {
     fn resolve(
@@ -855,6 +1120,37 @@ impl<O: PureFunctionMetadataOwner> FunctionEffectOwner for RegisteredOwner<O> {
 }
 
 impl<O: PureFunctionMetadataOwner> RegisteredOwner<O> {
+    fn with_prepared_aggregate_admission(&self) -> Arc<Self> {
+        Arc::new(Self {
+            declaration: self.declaration.clone(),
+            owner: self.owner.clone(),
+            aggregate_admission: Some(O::admit_prepared_aggregate_observed),
+        })
+    }
+
+    fn checked_installation<F>(
+        &self,
+        overload: &FunctionOverloadId,
+        abi: PureKernelAbi,
+        route: Option<CheckedPureRoute<F>>,
+        state_format: Option<AggregateStateFormatIdentity>,
+    ) -> Option<CheckedInstallationProfile> {
+        self.owner.checked_effect_refinement()?;
+        let original = self
+            .owner
+            .implementation_declarations()
+            .iter()
+            .find(|implementation| &implementation.overload == overload)?;
+        Some(CheckedInstallationProfile {
+            implementation: PureImplementationDeclaration {
+                abi,
+                ..original.clone()
+            },
+            support_version: route?.support_version(),
+            state_format,
+        })
+    }
+
     fn refine_registered_prefix(
         &self,
         input: CallEffectInput<'_>,
@@ -905,14 +1201,16 @@ impl<O: PureFunctionMetadataOwner> RegisteredOwner<O> {
         checked
             .require_registered(self.declaration.as_ref(), input)
             .map_err(|error| crate::CheckedOwnerFailure::Original(effect_binding_failure(error)))?;
-        self.owner
-            .validate_and_refine_checked(input, checked, control)
-            .map_err(|error| match error {
-                crate::CheckedOwnerFailure::Original(FunctionEffectOwnerError::Owner(error)) => {
-                    crate::CheckedOwnerFailure::Original(effect_binding_failure(error))
-                }
-                other => other,
-            })
+        let refine = self
+            .owner
+            .checked_effect_refinement()
+            .unwrap_or(O::validate_and_refine_checked);
+        refine(self.owner.as_ref(), input, checked, control).map_err(|error| match error {
+            crate::CheckedOwnerFailure::Original(FunctionEffectOwnerError::Owner(error)) => {
+                crate::CheckedOwnerFailure::Original(effect_binding_failure(error))
+            }
+            other => other,
+        })
     }
 }
 
@@ -926,7 +1224,7 @@ fn effect_binding_failure(
 }
 
 macro_rules! forward_preparation {
-    ($bound:ident, $method:ident, $checked:ident, $contract:ty, $prepared:ty) => {
+    ($bound:ident, $method:ident, $checked:ident, $route:ident, $contract:ty, $prepared:ty) => {
         impl<O: PureFunctionMetadataOwner + $bound> $bound for RegisteredOwner<O> {
             fn $method(
                 &self,
@@ -950,7 +1248,12 @@ macro_rules! forward_preparation {
                             "preparation borrows a different registered checked owner",
                         ))
                     })?;
-                self.owner.$checked(input, checked, contract, control)
+                let prepare = self
+                    .owner
+                    .$route(&input.selected.overload)
+                    .map(|route| route.prepare)
+                    .unwrap_or(O::$checked);
+                prepare(self.owner.as_ref(), input, checked, contract, control)
             }
         }
     };
@@ -980,14 +1283,19 @@ impl<O: PureFunctionMetadataOwner + PureScalarImplementation> PureScalarImplemen
                     "scalar preparation borrows a different registered checked owner",
                 ))
             })?;
-        self.owner
-            .prepare_scalar_checked(input, checked, contract, control)
+        let prepare = self
+            .owner
+            .checked_scalar_preparation(&input.selected.overload)
+            .map(|route| route.prepare)
+            .unwrap_or(O::prepare_scalar_checked);
+        prepare(self.owner.as_ref(), input, checked, contract, control)
     }
 }
 forward_preparation!(
     PureInvocationScalarImplementation,
     prepare_invocation_scalar,
     prepare_invocation_scalar_checked,
+    checked_invocation_scalar_preparation,
     ScalarCallContract,
     dyn PreparedInvocationScalarKernel
 );
@@ -995,6 +1303,7 @@ forward_preparation!(
     PureWindowImplementation,
     prepare_window,
     prepare_window_checked,
+    checked_window_preparation,
     WindowCallContract,
     dyn PreparedWindowKernel
 );
@@ -1002,6 +1311,7 @@ forward_preparation!(
     PureTableImplementation,
     prepare_table,
     prepare_table_checked,
+    checked_table_preparation,
     TableCallContract,
     dyn PreparedTableKernel
 );
@@ -1033,14 +1343,31 @@ impl<O: PureFunctionMetadataOwner + PureHigherOrderImplementation> PureHigherOrd
                     "preparation borrows a different registered checked owner",
                 ))
             })?;
-        self.owner
-            .prepare_higher_order_checked(input, checked, contract, body, control)
+        let prepare = self
+            .owner
+            .checked_higher_order_preparation(&input.selected.overload)
+            .map(|route| route.prepare)
+            .unwrap_or(O::prepare_higher_order_checked);
+        prepare(self.owner.as_ref(), input, checked, contract, body, control)
     }
 }
 impl<O: PureFunctionMetadataOwner + PureAggregateImplementation> PureAggregateImplementation
     for RegisteredOwner<O>
 {
     type Kernel = O::Kernel;
+    fn admit_prepared_aggregate_profile(
+        &self,
+        input: CallEffectInput<'_>,
+        contract: &AggregateCallContract,
+        lifecycle: PureCallLifecycle,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        if let Some(admit) = self.aggregate_admission {
+            admit(self.owner.as_ref(), input, contract, lifecycle, control)?;
+        }
+        Ok(())
+    }
+
     fn prepare_aggregate(
         &self,
         input: CallEffectInput<'_>,
@@ -1063,8 +1390,12 @@ impl<O: PureFunctionMetadataOwner + PureAggregateImplementation> PureAggregateIm
                     "preparation borrows a different registered checked owner",
                 ))
             })?;
-        self.owner
-            .prepare_aggregate_checked(input, checked, contract, control)
+        let prepare = self
+            .owner
+            .checked_aggregate_preparation(&input.selected.overload)
+            .map(|route| route.prepare)
+            .unwrap_or(O::prepare_aggregate_checked);
+        prepare(self.owner.as_ref(), input, checked, contract, control)
     }
 }
 impl<O: PureFunctionMetadataOwner + PureAggregateWindowImplementation>
@@ -1093,8 +1424,12 @@ impl<O: PureFunctionMetadataOwner + PureAggregateWindowImplementation>
                     "preparation borrows a different registered checked owner",
                 ))
             })?;
-        self.owner
-            .prepare_aggregate_for_window_checked(input, checked, contract, control)
+        let prepare = self
+            .owner
+            .checked_aggregate_window_preparation(&input.selected.overload)
+            .map(|route| route.prepare)
+            .unwrap_or(O::prepare_aggregate_for_window_checked);
+        prepare(self.owner.as_ref(), input, checked, contract, control)
     }
     fn prepare_aggregate_window(
         &self,
@@ -1122,8 +1457,8 @@ struct AggregateOverloadOwners<W, A> {
 
 impl<W, A> AggregateOverloadOwners<W, A>
 where
-    W: PureFunctionMetadataOwner + PureAggregateWindowImplementation,
-    A: PureFunctionMetadataOwner + PureAggregateImplementation,
+    W: PureFunctionMetadataOwner + PureAggregateWindowImplementation + 'static,
+    A: PureFunctionMetadataOwner + PureAggregateImplementation + 'static,
 {
     fn select(
         &self,
@@ -1143,9 +1478,33 @@ where
 }
 impl<W, A> InstalledPureOwner for AggregateOverloadOwners<W, A>
 where
-    W: PureFunctionMetadataOwner + PureAggregateWindowImplementation,
-    A: PureFunctionMetadataOwner + PureAggregateImplementation,
+    W: PureFunctionMetadataOwner + PureAggregateWindowImplementation + 'static,
+    A: PureFunctionMetadataOwner + PureAggregateImplementation + 'static,
 {
+    fn checked_aggregate_adapter(&self) -> Option<Arc<dyn InstalledPureOwner>> {
+        Some(Arc::new(Self {
+            window: AggregateWindowOwner(self.window.0.with_prepared_aggregate_admission()),
+            ordinary: AggregateOwner(self.ordinary.0.with_prepared_aggregate_admission()),
+            implementations: self.implementations.clone(),
+        }))
+    }
+
+    fn checked_installation(
+        &self,
+        implementation: &PureImplementationDeclaration,
+    ) -> Option<CheckedInstallationProfile> {
+        self.select(&implementation.overload)
+            .ok()?
+            .checked_installation(implementation)
+    }
+
+    fn overload_profile(
+        &self,
+        overload: &FunctionOverloadId,
+    ) -> Option<&dyn PureFunctionMetadataOwner> {
+        self.select(overload).ok()?.overload_profile(overload)
+    }
+
     fn accepts_installed_abi(&self, abi: PureKernelAbi) -> bool {
         matches!(
             abi,
@@ -1192,6 +1551,27 @@ fn wrong_options() -> FunctionSpecializationFailure {
 impl<O: PureFunctionMetadataOwner + PureScalarImplementation> InstalledPureOwner
     for ScalarOwner<O>
 {
+    fn checked_installation(
+        &self,
+        implementation: &PureImplementationDeclaration,
+    ) -> Option<CheckedInstallationProfile> {
+        self.0.checked_installation(
+            &implementation.overload,
+            PureKernelAbi::ScalarV1,
+            self.0
+                .owner
+                .checked_scalar_preparation(&implementation.overload),
+            None,
+        )
+    }
+
+    fn overload_profile(
+        &self,
+        _overload: &FunctionOverloadId,
+    ) -> Option<&dyn PureFunctionMetadataOwner> {
+        Some(self.0.owner.as_ref())
+    }
+
     fn accepts_installed_abi(&self, abi: PureKernelAbi) -> bool {
         matches!(abi, PureKernelAbi::ScalarV1)
     }
@@ -1253,6 +1633,27 @@ impl<O: PureFunctionMetadataOwner + PureScalarImplementation> InstalledPureOwner
 impl<O: PureFunctionMetadataOwner + PureInvocationScalarImplementation> InstalledPureOwner
     for InvocationScalarOwner<O>
 {
+    fn checked_installation(
+        &self,
+        implementation: &PureImplementationDeclaration,
+    ) -> Option<CheckedInstallationProfile> {
+        self.0.checked_installation(
+            &implementation.overload,
+            PureKernelAbi::ScalarInvocationV1,
+            self.0
+                .owner
+                .checked_invocation_scalar_preparation(&implementation.overload),
+            None,
+        )
+    }
+
+    fn overload_profile(
+        &self,
+        _overload: &FunctionOverloadId,
+    ) -> Option<&dyn PureFunctionMetadataOwner> {
+        Some(self.0.owner.as_ref())
+    }
+
     fn accepts_installed_abi(&self, abi: PureKernelAbi) -> bool {
         matches!(abi, PureKernelAbi::ScalarInvocationV1)
     }
@@ -1317,6 +1718,27 @@ impl<O: PureFunctionMetadataOwner + PureInvocationScalarImplementation> Installe
 impl<O: PureFunctionMetadataOwner + PureHigherOrderImplementation> InstalledPureOwner
     for HigherOrderOwner<O>
 {
+    fn checked_installation(
+        &self,
+        implementation: &PureImplementationDeclaration,
+    ) -> Option<CheckedInstallationProfile> {
+        self.0.checked_installation(
+            &implementation.overload,
+            PureKernelAbi::HigherOrderV1,
+            self.0
+                .owner
+                .checked_higher_order_preparation(&implementation.overload),
+            None,
+        )
+    }
+
+    fn overload_profile(
+        &self,
+        _overload: &FunctionOverloadId,
+    ) -> Option<&dyn PureFunctionMetadataOwner> {
+        Some(self.0.owner.as_ref())
+    }
+
     fn accepts_installed_abi(&self, abi: PureKernelAbi) -> bool {
         matches!(abi, PureKernelAbi::HigherOrderV1)
     }
@@ -1379,6 +1801,21 @@ impl<O: PureFunctionMetadataOwner + PureHigherOrderImplementation> InstalledPure
 impl<O: PureFunctionMetadataOwner + PureScalarImplementation + PureHigherOrderImplementation>
     InstalledPureOwner for ScalarHigherOrderOwner<O>
 {
+    fn checked_installation(
+        &self,
+        implementation: &PureImplementationDeclaration,
+    ) -> Option<CheckedInstallationProfile> {
+        match implementation.abi {
+            PureKernelAbi::ScalarV1 => {
+                ScalarOwner(self.0.clone()).checked_installation(implementation)
+            }
+            PureKernelAbi::HigherOrderV1 => {
+                HigherOrderOwner(self.0.clone()).checked_installation(implementation)
+            }
+            _ => None,
+        }
+    }
+
     fn accepts_installed_abi(&self, abi: PureKernelAbi) -> bool {
         matches!(abi, PureKernelAbi::ScalarV1 | PureKernelAbi::HigherOrderV1)
     }
@@ -1420,9 +1857,38 @@ impl<O: PureFunctionMetadataOwner + PureScalarImplementation + PureHigherOrderIm
         }
     }
 }
-impl<O: PureFunctionMetadataOwner + PureAggregateImplementation> InstalledPureOwner
+impl<O: PureFunctionMetadataOwner + PureAggregateImplementation + 'static> InstalledPureOwner
     for AggregateOwner<O>
 {
+    fn checked_aggregate_adapter(&self) -> Option<Arc<dyn InstalledPureOwner>> {
+        Some(Arc::new(Self(self.0.with_prepared_aggregate_admission())))
+    }
+
+    fn checked_installation(
+        &self,
+        implementation: &PureImplementationDeclaration,
+    ) -> Option<CheckedInstallationProfile> {
+        self.0.checked_installation(
+            &implementation.overload,
+            PureKernelAbi::AggregateV1,
+            self.0
+                .owner
+                .checked_aggregate_preparation(&implementation.overload),
+            Some(
+                self.0
+                    .owner
+                    .installed_state_format(&implementation.overload)?,
+            ),
+        )
+    }
+
+    fn overload_profile(
+        &self,
+        _overload: &FunctionOverloadId,
+    ) -> Option<&dyn PureFunctionMetadataOwner> {
+        Some(self.0.owner.as_ref())
+    }
+
     fn accepts_installed_abi(&self, abi: PureKernelAbi) -> bool {
         matches!(abi, PureKernelAbi::AggregateV1)
     }
@@ -1503,9 +1969,38 @@ fn prepare_aggregate_handle<O: PureAggregateImplementation>(
         prepared: PreparedPureKernel::Aggregate(handle),
     })
 }
-impl<O: PureFunctionMetadataOwner + PureAggregateWindowImplementation> InstalledPureOwner
+impl<O: PureFunctionMetadataOwner + PureAggregateWindowImplementation + 'static> InstalledPureOwner
     for AggregateWindowOwner<O>
 {
+    fn checked_aggregate_adapter(&self) -> Option<Arc<dyn InstalledPureOwner>> {
+        Some(Arc::new(Self(self.0.with_prepared_aggregate_admission())))
+    }
+
+    fn checked_installation(
+        &self,
+        implementation: &PureImplementationDeclaration,
+    ) -> Option<CheckedInstallationProfile> {
+        let overload = &implementation.overload;
+        let state_format = Some(self.0.owner.installed_state_format(overload)?);
+        let route = match implementation.abi {
+            PureKernelAbi::AggregateV1 => self.0.owner.checked_aggregate_preparation(overload),
+            PureKernelAbi::AggregateWindowV1 => {
+                self.0.owner.checked_aggregate_preparation(overload)?;
+                self.0.owner.checked_aggregate_window_preparation(overload)
+            }
+            _ => return None,
+        };
+        self.0
+            .checked_installation(overload, implementation.abi, route, state_format)
+    }
+
+    fn overload_profile(
+        &self,
+        _overload: &FunctionOverloadId,
+    ) -> Option<&dyn PureFunctionMetadataOwner> {
+        Some(self.0.owner.as_ref())
+    }
+
     fn accepts_installed_abi(&self, abi: PureKernelAbi) -> bool {
         matches!(
             abi,
@@ -1595,6 +2090,27 @@ impl<O: PureFunctionMetadataOwner + PureAggregateWindowImplementation> Installed
 impl<O: PureFunctionMetadataOwner + PureWindowImplementation> InstalledPureOwner
     for WindowOwner<O>
 {
+    fn checked_installation(
+        &self,
+        implementation: &PureImplementationDeclaration,
+    ) -> Option<CheckedInstallationProfile> {
+        self.0.checked_installation(
+            &implementation.overload,
+            PureKernelAbi::WindowV1,
+            self.0
+                .owner
+                .checked_window_preparation(&implementation.overload),
+            None,
+        )
+    }
+
+    fn overload_profile(
+        &self,
+        _overload: &FunctionOverloadId,
+    ) -> Option<&dyn PureFunctionMetadataOwner> {
+        Some(self.0.owner.as_ref())
+    }
+
     fn accepts_installed_abi(&self, abi: PureKernelAbi) -> bool {
         matches!(abi, PureKernelAbi::WindowV1)
     }
@@ -1664,6 +2180,27 @@ impl<O: PureFunctionMetadataOwner + PureWindowImplementation> InstalledPureOwner
     }
 }
 impl<O: PureFunctionMetadataOwner + PureTableImplementation> InstalledPureOwner for TableOwner<O> {
+    fn checked_installation(
+        &self,
+        implementation: &PureImplementationDeclaration,
+    ) -> Option<CheckedInstallationProfile> {
+        self.0.checked_installation(
+            &implementation.overload,
+            PureKernelAbi::TableV1,
+            self.0
+                .owner
+                .checked_table_preparation(&implementation.overload),
+            None,
+        )
+    }
+
+    fn overload_profile(
+        &self,
+        _overload: &FunctionOverloadId,
+    ) -> Option<&dyn PureFunctionMetadataOwner> {
+        Some(self.0.owner.as_ref())
+    }
+
     fn accepts_installed_abi(&self, abi: PureKernelAbi) -> bool {
         matches!(abi, PureKernelAbi::TableV1)
     }
@@ -1724,6 +2261,21 @@ impl<O: PureFunctionMetadataOwner + PureTableImplementation> InstalledPureOwner 
     }
 }
 impl<O: PureFunctionMetadataOwner> InstalledPureOwner for ControlOwner<O> {
+    fn checked_installation(
+        &self,
+        implementation: &PureImplementationDeclaration,
+    ) -> Option<CheckedInstallationProfile> {
+        self.0.checked_installation(
+            &implementation.overload,
+            PureKernelAbi::ControlIntrinsicV1,
+            Some(CheckedPureRoute::new(
+                "control-call-v1",
+                Self::prepare_checked,
+            )),
+            None,
+        )
+    }
+
     fn accepts_installed_abi(&self, abi: PureKernelAbi) -> bool {
         matches!(abi, PureKernelAbi::ControlIntrinsicV1)
     }
@@ -1752,7 +2304,7 @@ impl<O: PureFunctionMetadataOwner> InstalledPureOwner for ControlOwner<O> {
         control
             .checkpoint(CompilePhase::FunctionSpecialization, 0)
             .map_err(FunctionSpecializationFailure::Control)?;
-        Ok(prepared_control_draft(call, effects, control)?)
+        prepared_control_draft(call, effects, control)
     }
 
     fn prepare_checked(
@@ -1882,7 +2434,11 @@ fn register_owner_with_declared_only<O: PureFunctionMetadataOwner + 'static>(
     }
     let declaration = Arc::new(declaration.clone());
     Ok((
-        Arc::new(RegisteredOwner { declaration, owner }),
+        Arc::new(RegisteredOwner {
+            declaration,
+            owner,
+            aggregate_admission: None,
+        }),
         implementations.into(),
     ))
 }
@@ -1894,6 +2450,7 @@ fn attach_definition<O: PureFunctionMetadataOwner + 'static>(
     implementations: Arc<[PureImplementationDeclaration]>,
     owner: Arc<dyn InstalledPureOwner>,
     aggregate_resolver: Option<Arc<dyn AggregateSignatureResolver>>,
+    declared_only: &[FunctionOverloadId],
 ) -> Result<FunctionDefinition, PureCatalogError> {
     let mut definition = FunctionDefinition::bound_with_owner(
         name,
@@ -1907,10 +2464,41 @@ fn attach_definition<O: PureFunctionMetadataOwner + 'static>(
         .as_mut()
         .expect("bound constructor returns a binding");
     binding.declaration = registered.declaration.clone();
+    let checked_entries = if binding.resolver.checked_binding().is_some() {
+        let adapter = owner
+            .checked_aggregate_adapter()
+            .unwrap_or_else(|| owner.clone());
+        registered
+            .owner
+            .implementation_declarations()
+            .iter()
+            .filter_map(|implementation| {
+                let profile = adapter.checked_installation(implementation)?;
+                Some(CheckedPureInstallation {
+                    identity: InstalledPureKernel {
+                        function: registered.declaration.function_id().clone(),
+                        kind: registered.declaration.kind(),
+                        implementation: profile.implementation,
+                        aggregate_state_format: profile.state_format,
+                    },
+                    support_version: profile.support_version,
+                    adapter: adapter.clone(),
+                    profile: registered.owner.clone(),
+                    declaration: registered.declaration.clone(),
+                    binding: binding.resolver.clone(),
+                })
+            })
+            .collect()
+    } else {
+        Arc::from([])
+    };
     binding.pure = Some(PureFunctionAttachment {
         implementations,
         owner,
         metadata_owner: registered.owner.clone(),
+        declared_only: declared_only.into(),
+        checked_entries,
+        checked_seal: false,
     });
     Ok(definition)
 }
@@ -1931,6 +2519,7 @@ macro_rules! ordinary_registration {
                     implementations,
                     Arc::new($adapter(registered)),
                     None,
+                    &[],
                 )
             }
         }
@@ -1967,6 +2556,23 @@ ordinary_registration!(
     TableV1
 );
 impl FunctionDefinition {
+    /// Project the explicit boundary of the declarations expected to have a
+    /// pure installation. Missing checked entries do not turn into exclusions.
+    pub fn pure_definition_exclusion(&self) -> Option<String> {
+        let Some(binding) = &self.binding else {
+            return Some("no binding declaration".to_owned());
+        };
+        if let Err(error) = binding.declaration.validate_complete_effects() {
+            return Some(error.to_string());
+        }
+        if binding.pure.is_none() {
+            let first = &binding.declaration.overloads()[0].identity;
+            let cause = FunctionSpecializationFailure::MissingPureImplementation(first.clone());
+            return Some(format!("{}: {cause}", first.as_str()));
+        }
+        None
+    }
+
     /// A gap approved by the declaration's pure registration. Missing
     /// attachments and unknown overload identities cannot supply this fact.
     pub fn is_declared_only_pure_overload(&self, overload: &FunctionOverloadId) -> bool {
@@ -1976,37 +2582,7 @@ impl FunctionDefinition {
         let Some(attachment) = &binding.pure else {
             return false;
         };
-        binding
-            .declaration
-            .overloads()
-            .iter()
-            .any(|item| &item.identity == overload)
-            && attachment
-                .implementations
-                .binary_search_by(|implementation| implementation.overload.cmp(overload))
-                .is_err()
-    }
-
-    /// Freeze explicitly declared capability gaps without adding a kernel to
-    /// the installed manifest. Ordinary registration still requires closure.
-    pub(crate) fn try_new_pure_scalar_with_declared_only<
-        O: PureFunctionMetadataOwner + PureScalarImplementation + 'static,
-    >(
-        name: impl AsRef<str>,
-        visibility: FunctionVisibility,
-        owner: Arc<O>,
-        declared_only: &[FunctionOverloadId],
-    ) -> Result<Self, PureCatalogError> {
-        let (registered, implementations) =
-            register_owner_with_declared_only(owner, &[PureKernelAbi::ScalarV1], declared_only)?;
-        attach_definition(
-            name,
-            visibility,
-            registered.clone(),
-            implementations,
-            Arc::new(ScalarOwner(registered)),
-            None,
-        )
+        attachment.declared_only.contains(overload)
     }
 
     pub fn try_new_pure_scalar_higher_order<
@@ -2030,6 +2606,7 @@ impl FunctionDefinition {
             implementations,
             Arc::new(ScalarHigherOrderOwner(registered)),
             None,
+            &[],
         )
     }
     pub fn try_new_pure_control<O: PureFunctionMetadataOwner + 'static>(
@@ -2046,6 +2623,7 @@ impl FunctionDefinition {
             implementations,
             Arc::new(ControlOwner(registered)),
             None,
+            &[],
         )
     }
     /// The retained legacy signature port is supplied by the same owner. Pure
@@ -2069,6 +2647,7 @@ impl FunctionDefinition {
             implementations,
             Arc::new(AggregateOwner(registered)),
             Some(legacy),
+            &[],
         )
     }
 
@@ -2096,6 +2675,7 @@ impl FunctionDefinition {
             implementations,
             Arc::new(AggregateOwner(registered)),
             Some(legacy),
+            declared_only,
         )
     }
 
@@ -2137,6 +2717,7 @@ impl FunctionDefinition {
             ordinary: AggregateOwner(Arc::new(RegisteredOwner {
                 declaration: registered.declaration.clone(),
                 owner: ordinary,
+                aggregate_admission: None,
             })),
             implementations: implementations.clone(),
         });
@@ -2147,6 +2728,7 @@ impl FunctionDefinition {
             implementations,
             owner,
             Some(legacy),
+            &[],
         )
     }
 
@@ -2172,6 +2754,7 @@ impl FunctionDefinition {
             implementations,
             Arc::new(AggregateWindowOwner(registered)),
             Some(legacy),
+            &[],
         )
     }
 }
@@ -2184,6 +2767,97 @@ pub struct PureEngineFunctionCatalog {
     catalog: EngineFunctionCatalog,
 }
 impl EngineFunctionCatalogBuilder {
+    /// Publish the production dispatcher only after the independently bound
+    /// checked entries agree with every expected declaration.
+    // Design: ADR-0285 (docs/adr/ADR-0285-checked-function-installations-own-execution-admission.md)
+    pub fn seal_checked_pure(
+        mut self,
+        entries: impl IntoIterator<Item = CheckedPureInstallation>,
+    ) -> Result<PureEngineFunctionCatalog, PureCatalogError> {
+        let mut actual = BTreeMap::new();
+        for entry in entries {
+            let record = &entry.identity;
+            let key = (
+                record.function.clone(),
+                record.kind,
+                record.implementation.overload.clone(),
+            );
+            if actual.insert(key.clone(), entry).is_some() {
+                return Err(installation_mismatch(key, "duplicate checked installation"));
+            }
+        }
+        for definition in self.definitions.values_mut() {
+            let binding = definition.binding.as_mut().ok_or_else(|| {
+                FunctionCatalogError::MissingBindingDeclaration {
+                    name: definition.canonical_name.clone(),
+                    kind: definition.kind,
+                }
+            })?;
+            binding.declaration.validate_complete_effects()?;
+            let function = binding.declaration.function_id();
+            let kind = binding.declaration.kind();
+            let attachment = binding
+                .pure
+                .as_mut()
+                .ok_or_else(|| PureCatalogError::MissingOwner(function.clone()))?;
+            let mut validated = Vec::with_capacity(attachment.implementations.len());
+            for implementation in attachment.implementations.iter() {
+                let overload = &implementation.overload;
+                let key = (function.clone(), kind, overload.clone());
+                let entry = actual.remove(&key).ok_or_else(|| {
+                    installation_mismatch(key.clone(), "missing checked installation")
+                })?;
+                let expected_state = binding
+                    .declaration
+                    .overloads()
+                    .iter()
+                    .find(|declared| &declared.identity == overload)
+                    .and_then(|declared| declared.aggregate.as_ref())
+                    .map(|aggregate| &aggregate.state_format);
+                if entry.identity.implementation != *implementation
+                    || entry.identity.aggregate_state_format.as_ref() != expected_state
+                {
+                    return Err(installation_mismatch(
+                        key,
+                        "checked implementation identity, ABI or state format differs from the declaration",
+                    ));
+                }
+                crate::validate_stable_identity(
+                    "checked pure support rule",
+                    entry.support_version,
+                )?;
+                if entry.declaration.as_ref() != binding.declaration.as_ref()
+                    || validated
+                        .first()
+                        .is_some_and(|prior: &CheckedPureInstallation| {
+                            !Arc::ptr_eq(&prior.declaration, &entry.declaration)
+                        })
+                {
+                    return Err(installation_mismatch(
+                        key,
+                        "checked entries do not share the original binding author",
+                    ));
+                }
+                validated.push(entry);
+            }
+            if let Some(first) = validated.first() {
+                binding.declaration = first.declaration.clone();
+                binding.resolver = first.binding.clone();
+            }
+            attachment.checked_entries = validated.into();
+            attachment.checked_seal = true;
+        }
+        if let Some((key, _)) = actual.pop_first() {
+            return Err(installation_mismatch(
+                key,
+                "unexpected checked installation",
+            ));
+        }
+        Ok(PureEngineFunctionCatalog {
+            catalog: self.seal_bound()?,
+        })
+    }
+
     pub fn seal_pure(
         self,
         installed: impl IntoIterator<Item = InstalledPureKernel>,
@@ -2266,6 +2940,18 @@ impl EngineFunctionCatalogBuilder {
         })
     }
 }
+fn installation_mismatch(
+    (function, kind, overload): (FunctionId, FunctionKind, FunctionOverloadId),
+    reason: &'static str,
+) -> PureCatalogError {
+    PureCatalogError::CheckedInstallationMismatch {
+        function,
+        kind,
+        overload,
+        reason,
+    }
+}
+
 /// One SQL-visible name and originally installed overload.
 #[derive(Clone, Copy, Debug)]
 pub struct PublicFunctionOverload<'a> {
@@ -2280,6 +2966,23 @@ pub struct PublicFunctionOverload<'a> {
 }
 
 impl PureEngineFunctionCatalog {
+    pub fn installed_overload_observed<'a>(
+        &'a self,
+        function: &FunctionId,
+        kind: FunctionKind,
+        overload: &FunctionOverloadId,
+        control: &dyn PureCompileControl,
+    ) -> Result<PureOverloadDeclaration<'a>, FunctionSpecializationFailure> {
+        self.catalog
+            .pure_overload_declaration_observed(function, kind, overload, control)
+            .map_err(|error| match error {
+                FunctionSpecializationFailure::Binding(FunctionBindingError::UnknownFunction) => {
+                    FunctionSpecializationFailure::MissingPureImplementation(overload.clone())
+                }
+                other => other,
+            })
+    }
+
     /// Borrow published overloads without allocating rows or copying strings.
     pub fn public_function_overloads(&self) -> impl Iterator<Item = PublicFunctionOverload<'_>> {
         self.catalog
@@ -2373,6 +3076,15 @@ impl PureEngineFunctionCatalog {
 }
 
 impl EngineFunctionCatalog {
+    /// Loan the checked registrations emitted by the typed adapters during
+    /// original construction. Metadata-only definitions produce no entries.
+    pub fn checked_pure_installations(&self) -> impl Iterator<Item = CheckedPureInstallation> + '_ {
+        self.definitions()
+            .iter()
+            .filter_map(|definition| definition.binding.as_ref()?.pure.as_ref())
+            .flat_map(|attachment| attachment.checked_entries.iter().cloned())
+    }
+
     /// Look up one registered base by exact identities without resolving a
     /// SQL name or constructing a selected signature. A metadata-only entry
     /// has no capability here. This loan uses the same attachment and effect
@@ -2497,7 +3209,7 @@ fn prepare_selected(
         )
         | CheckedCallPreparationFailure::Preparation(
             crate::CheckedOwnerFailure::UnconvertedOwner,
-        ) => unreachable!("pure preparation never enters a staged checked adapter"),
+        ) => unreachable!("pure validation cannot refuse an absent construction creator"),
     })
 }
 
@@ -2525,12 +3237,16 @@ fn prepare_selected_with_creation<H>(
         // Use the same complete selected-signature author as frozen metadata
         // consumers. Owner refinement below still validates its own facts.
         work.flush()?;
+        let requires_checked = binding.resolver.requires_checked_preparation();
         let checked = match creation.as_mut() {
             Some(scope) => Some(catalog.check_call_effect_input_with_creator_in(
                 input,
                 &mut **scope,
                 control,
             )?),
+            None if requires_checked => {
+                Some(catalog.check_call_effect_input_without_creator(input, control)?)
+            }
             None => {
                 catalog
                     .validate_frozen_selection(
@@ -2546,6 +3262,12 @@ fn prepare_selected_with_creation<H>(
         };
         work.flush()?;
         let declaration = lookup_installed_overload(binding, &selected.overload, &mut work)?;
+        if requires_checked && declaration.checked_installation().is_none() {
+            return Err(FunctionSpecializationFailure::MissingPureImplementation(
+                selected.overload.clone(),
+            )
+            .into());
+        }
         let attachment = declaration.attachment;
         let index = declaration.implementation_index;
         let accepts = attachment.implementations[index]
@@ -2561,13 +3283,13 @@ fn prepare_selected_with_creation<H>(
                 checked
                     .require_catalog(catalog)
                     .map_err(FunctionSpecializationFailure::from)?;
-                attachment
-                    .owner
+                declaration
+                    .adapter()
                     .prepare_checked(checked, input, selected, frozen, options, control)
                     .map_err(CheckedCallPreparationFailure::Preparation)?
             }
-            None => attachment
-                .owner
+            None => declaration
+                .adapter()
                 .prepare(input, selected, frozen, options, control)?,
         };
         work.flush()?;
@@ -2657,6 +3379,18 @@ pub(crate) fn digest_pure_attachment(
         digest_text(hasher, implementation.overload.as_str());
         digest_text(hasher, implementation.implementation.as_str());
         hasher.update([implementation.abi.tag()]);
+    }
+    if attachment.checked_seal {
+        hasher.update(b"checked-pure-execution-v1\0");
+        for entry in attachment.checked_entries.iter() {
+            digest_text(hasher, entry.support_version);
+            if let Some(format) = &entry.identity.aggregate_state_format {
+                hasher.update([1]);
+                digest_text(hasher, format.as_str());
+            } else {
+                hasher.update([0]);
+            }
+        }
     }
 }
 

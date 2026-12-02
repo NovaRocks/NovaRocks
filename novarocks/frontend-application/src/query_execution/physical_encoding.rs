@@ -738,6 +738,15 @@ fn completed_plan_submission_fragments(
             FragmentSink::Stream { .. }
             | FragmentSink::Multicast { .. }
             | FragmentSink::Router { .. } => NativeSubmissionFragmentRole::NonTerminal,
+            // Read-only ContentApply drains its inputs and emits only the
+            // node-authored DeleteVerification edge to the result fragment.
+            FragmentSink::Noop
+                if matches!(fragment.summaries(), [summary]
+                    if summary.kind() == novarocks_physical_plan::SummaryKind::DeleteVerification
+                    && summary.author == novarocks_physical_plan::SummaryAuthor::Node(fragment.root())) =>
+            {
+                NativeSubmissionFragmentRole::NonTerminal
+            }
             other => {
                 return Err(format!(
                     "completed plan fragment {} has sink {other:?}, which this path does not submit",
@@ -986,7 +995,7 @@ fn completed_plan_scan_facts(
             continue;
         };
         let consumer = &plan.runtime_filters()[&binding.filter].consumers[index];
-        if consumer.apply_point != novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource {
+        if !consumer.constrains_provider_scan_value() {
             continue;
         }
         let [value] = consumer.endpoint.values.as_ref() else {
@@ -1700,7 +1709,10 @@ mod tests {
         assert_eq!(actual.as_slice(), branch_ids.as_ref());
         for id in branch_ids {
             let edge = &plan.edges()[id];
-            assert_eq!(edge.kind, EdgeKind::CteMulticast);
+            assert_eq!(
+                edge.kind,
+                EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled)
+            );
             let native_id = ExchangeEdgeId::from_physical_ordinal(id.get()).unwrap();
             let scheduled = encoded
                 .plan_facts
@@ -3065,7 +3077,6 @@ mod tests {
                     relation: Box::new(relation),
                     provider_outputs: Box::from([(field, value)]),
                     residuals: Box::default(),
-                    derived_values: Box::default(),
                 },
                 Box::from([value]),
             )

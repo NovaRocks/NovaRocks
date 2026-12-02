@@ -6,7 +6,7 @@ removed_delete_files_count	0
 added_data_files_count	1
 
 -- query 5
--- legacy
+-- types	varchar	bigint	bigint
 region	c	s
 east	2	17
 west	1	5

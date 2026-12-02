@@ -88,7 +88,7 @@ pub(super) fn prepare_equality(
     right: &crate::FunctionValueType,
     control: &dyn PureCompileControl,
 ) -> Result<PreparedNullIfEquality, crate::FunctionBindingError> {
-    if crate::PreparedCompositeComparisonRecipe::is_composite(left) {
+    if crate::PreparedCompositeComparisonRecipe::uses_typed_key_relation(left) {
         return crate::PreparedCompositeComparisonRecipe::try_new(
             KeyRelation::Equal,
             left,

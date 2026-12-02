@@ -450,7 +450,7 @@ fn field_rule(schema: Schema, field: u32) -> Option<FieldRule> {
         Table => match field {
             1 => singular(Message(Name)),
             2 | 4 | 6 | 9 => singular(Varint),
-            3 | 11 | 12 | 19 => singular(Scalar),
+            3 | 11 | 12 | 19 | 20 => singular(Scalar),
             5 | 16 | 18 => repeated(MapI32String),
             7 | 8 => singular(Message(TupleDomain)),
             10 => repeated(Message(Column)),
@@ -469,7 +469,7 @@ fn field_rule(schema: Schema, field: u32) -> Option<FieldRule> {
         ChangeWindowHandle => match field {
             8 | 9 => singular(Message(ReadDomain)),
             1 => singular(Message(Name)),
-            2 | 4 => singular(Scalar),
+            2 | 4 | 11 => singular(Scalar),
             3 => repeated(Message(Column)),
             5 | 6 => singular(Varint),
             7 | 10 => repeated(MapI32String),
@@ -1649,6 +1649,7 @@ fn decode_nominal_declarations(
 
 fn encode_table(value: &IcebergTableHandle) -> dto::IcebergTableHandle {
     dto::IcebergTableHandle {
+        aggregate_state_owner_uuid: value.aggregate_state_owner().map(|owner| owner.to_string()),
         nominal_declarations: value
             .nominal_declarations()
             .iter()
@@ -1770,6 +1771,10 @@ fn decode_table(
         };
         let table = observe_opaque(context, || IcebergTableHandle::try_new(parameters))?
             .map_err(|error| domain_error("iceberg_table", error))?;
+        let owner =
+            decode_aggregate_state_owner(raw.aggregate_state_owner_uuid.as_deref(), context)?;
+        let table = observe_opaque(context, || table.with_aggregate_state_owner(owner))?
+            .map_err(|error| domain_error("iceberg_table.aggregate_state_owner_uuid", error))?;
         let partition_type = raw
             .mutation_partition_type_json
             .as_deref()
@@ -1851,8 +1856,22 @@ fn decode_table_function(
     finish_decode(result, context)
 }
 
+fn decode_aggregate_state_owner(
+    raw: Option<&str>,
+    context: &mut ConnectorDecodeContext<'_>,
+) -> Result<Option<uuid::Uuid>, ConnectorCodecError> {
+    raw.map(|owner| {
+        observe_opaque(context, || {
+            crate::document_storage::keyed::aggregate_state::parse_read_storage_owner(owner)
+        })?
+        .map_err(|error| domain_error("iceberg_read.aggregate_state_owner_uuid", error))
+    })
+    .transpose()
+}
+
 fn encode_change_window(value: &IcebergChangeWindowHandle) -> dto::IcebergChangeWindowHandle {
     dto::IcebergChangeWindowHandle {
+        aggregate_state_owner_uuid: value.aggregate_state_owner().map(|owner| owner.to_string()),
         nominal_declarations: value
             .nominal_declarations()
             .iter()
@@ -1932,6 +1951,10 @@ fn decode_change_window(
         }
         .map_err(|error| domain_error("change_window", error))
         .and_then(|window| {
+            let owner =
+                decode_aggregate_state_owner(raw.aggregate_state_owner_uuid.as_deref(), context)?;
+            let window = observe_opaque(context, || window.with_aggregate_state_owner(owner))?
+                .map_err(|error| domain_error("change_window.aggregate_state_owner_uuid", error))?;
             let nominal = decode_nominal_declarations(&raw.nominal_declarations, context)?;
             observe_opaque(context, || window.with_nominal_declarations(nominal))?
                 .map_err(|error| domain_error("change_window.nominal_declarations", error))

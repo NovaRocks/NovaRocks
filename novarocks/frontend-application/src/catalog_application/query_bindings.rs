@@ -91,6 +91,11 @@ pub enum QueryTableBindingSelector {
         snapshot_id: i64,
         occurrence_id: u32,
     },
+    /// One exact source slice used only by an aggregate repair's To branch.
+    MvAggregateRepairTo {
+        snapshot_id: i64,
+        occurrence_id: u32,
+    },
     Metadata(SqlMetadataTableKind),
     QualifiedMetadata {
         kind: SqlMetadataTableKind,
@@ -159,6 +164,24 @@ impl QueryTableBindingKey {
             namespace,
             table,
             QueryTableBindingSelector::MvPartitionReplacementSource {
+                snapshot_id,
+                occurrence_id,
+            },
+        )
+    }
+
+    pub(crate) fn mv_aggregate_repair_to(
+        catalog: &str,
+        namespace: &str,
+        table: &str,
+        snapshot_id: i64,
+        occurrence_id: u32,
+    ) -> Self {
+        Self::new(
+            catalog,
+            namespace,
+            table,
+            QueryTableBindingSelector::MvAggregateRepairTo {
                 snapshot_id,
                 occurrence_id,
             },

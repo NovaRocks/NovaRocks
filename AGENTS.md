@@ -52,7 +52,7 @@ Its production runtime is the native NovaRocks FE/BE role model:
   subset against the exact local definitions before Provider I/O. Each role
   owns its own REST and storage credentials. The FE memory catalog store is
   available only in development builds. See
-  [ADR-0285](docs/adr/ADR-0285-install-catalogs-and-credentials-per-native-role.md).
+  [ADR-0292](docs/adr/ADR-0292-install-catalogs-and-credentials-per-native-role.md).
 
 - **Sealed external Connector providers**
   - Server sealed manifest 保留 Iceberg 与 Paimon 注册；Iceberg 保持既有读写能力。
@@ -301,6 +301,13 @@ SQL client
   Iceberg 的 `commit/mv_dispatch.rs` 及 `commit/retirement.rs` 核对当轮标记键、固定 main 与退役载体。
   状态观察、外部效果结论和原清理各自取证。见
   [ADR-0278](docs/adr/ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md)。
+
+- `novarocks/mv-application/src/aggregate_refresh.rs`、
+  `novarocks/frontend-application/src/query/mv_action/step/{aggregate,aggregate_prefix}.rs` 与
+  `novarocks/connector/iceberg/src/document_storage/keyed/aggregate_state.rs` 分别拥有聚合 MV 的
+  接续决定、原语句内私有 T 写入与前段核验、以及 Provider 对 T 的准确快照证据。可见 S 的
+  发布只消费原请求确证的 T 快照。前段核验的 P/B、S/T 身份及窗口随同一 Root 保留。
+  见 [ADR-0290](docs/adr/ADR-0290-aggregate-mv-state-precedes-result-publication.md)。
 
 - `novarocks/frontend-application/src/catalog_application/statement.rs`
   Catalog, database and table DDL against the projected catalog.

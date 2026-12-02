@@ -7,7 +7,12 @@ use novarocks_spi::connector::{
     ConnectorDocumentVersion, DocumentIdentity, KeyedDocumentReadError, KeyedDocumentView,
 };
 
-use super::codec::keyed::{BINDING_FORMAT_VERSION, KEYED_INTERPRETATION_FORMAT_VERSION};
+use super::aggregate_state::{
+    AGGREGATE_STATE_DOCUMENT_OWNER, BINDING_LAYOUT_REFERENCE, LAYOUT_FORMAT_VERSION, LAYOUT_NAME,
+};
+use super::codec::keyed::{
+    AGGREGATE_BINDING_FORMAT_VERSION, BINDING_FORMAT_VERSION, KEYED_INTERPRETATION_FORMAT_VERSION,
+};
 use super::codec::{DEFINITION_FORMAT_VERSION, STORAGE_MAPPING_FORMAT_VERSION};
 use super::documents::MvDocumentError;
 use super::keyed_documents::MV_DOCUMENT_OWNER;
@@ -24,6 +29,7 @@ pub(crate) struct BindingEnvelope<'a> {
     pub definition: &'a ConnectorDocumentVersion,
     pub interpretation: &'a ConnectorDocumentVersion,
     pub mapping: Option<&'a ConnectorDocumentVersion>,
+    pub aggregate_layout: Option<&'a ConnectorDocumentVersion>,
 }
 
 impl BindingEnvelope<'_> {
@@ -44,7 +50,7 @@ pub(crate) fn inspect_binding(
     view: &KeyedDocumentView,
     root: DocumentIdentity,
 ) -> Result<BindingEnvelope<'_>, MvDocumentError> {
-    let binding = exact_envelope(view, root, "binding")?;
+    let binding = exact_envelope(view, root, MV_DOCUMENT_OWNER, "binding")?;
     let (generation, definition_format, interpretation_format, reference_count) =
         match binding.format().version() {
             1 => (BindingGeneration::Retired, 1, 2, 2),
@@ -53,6 +59,12 @@ pub(crate) fn inspect_binding(
                 DEFINITION_FORMAT_VERSION,
                 KEYED_INTERPRETATION_FORMAT_VERSION,
                 3,
+            ),
+            AGGREGATE_BINDING_FORMAT_VERSION => (
+                BindingGeneration::Current,
+                DEFINITION_FORMAT_VERSION,
+                KEYED_INTERPRETATION_FORMAT_VERSION,
+                4,
             ),
             version => {
                 return Err(
@@ -69,10 +81,11 @@ pub(crate) fn inspect_binding(
     }
 
     let definition_id = required_reference(binding, "definition")?;
-    let definition = exact_envelope(view, definition_id, "definition")?;
+    let definition = exact_envelope(view, definition_id, MV_DOCUMENT_OWNER, "definition")?;
     let interpretation = exact_envelope(
         view,
         required_reference(binding, "interpretation")?,
+        MV_DOCUMENT_OWNER,
         "interpretation",
     )?;
     if definition.format().version() != definition_format
@@ -87,7 +100,12 @@ pub(crate) fn inspect_binding(
     let mapping = match generation {
         BindingGeneration::Retired => None,
         BindingGeneration::Current => {
-            let value = exact_envelope(view, required_reference(binding, "mapping")?, "mapping")?;
+            let value = exact_envelope(
+                view,
+                required_reference(binding, "mapping")?,
+                MV_DOCUMENT_OWNER,
+                "mapping",
+            )?;
             if value.format().version() != STORAGE_MAPPING_FORMAT_VERSION
                 || !value.references().is_empty()
             {
@@ -96,27 +114,43 @@ pub(crate) fn inspect_binding(
             Some(value)
         }
     };
+    let aggregate_layout = if binding.format().version() == AGGREGATE_BINDING_FORMAT_VERSION {
+        let value = exact_envelope(
+            view,
+            required_reference(binding, BINDING_LAYOUT_REFERENCE)?,
+            AGGREGATE_STATE_DOCUMENT_OWNER,
+            LAYOUT_NAME,
+        )?;
+        if value.format().version() != LAYOUT_FORMAT_VERSION || !value.references().is_empty() {
+            return Err(invalid("invalid aggregate state layout envelope"));
+        }
+        Some(value)
+    } else {
+        None
+    };
     Ok(BindingEnvelope {
         generation,
         binding,
         definition,
         interpretation,
         mapping,
+        aggregate_layout,
     })
 }
 
 fn exact_envelope<'a>(
     view: &'a KeyedDocumentView,
     id: DocumentIdentity,
+    owner: &str,
     name: &str,
 ) -> Result<&'a ConnectorDocumentVersion, MvDocumentError> {
     let version = view
         .versions
         .get(&id)
         .ok_or_else(|| invalid(format!("missing MV document version {name}")))?;
-    if version.owner() != MV_DOCUMENT_OWNER
+    if version.owner() != owner
         || version.name() != name
-        || version.format().owner() != MV_DOCUMENT_OWNER
+        || version.format().owner() != owner
         || version.format().name() != name
         || version.identity() != id
     {

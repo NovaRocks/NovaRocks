@@ -576,6 +576,8 @@ enum PartitionHashAlgorithm {
   PARTITION_HASH_ALGORITHM_NATIVE_BUCKET_CRC32_V1 = 2;
   PARTITION_HASH_ALGORITHM_NATIVE_HIERARCHICAL_V1 = 3;
   PARTITION_HASH_ALGORITHM_NATIVE_EXCHANGE_V2 = 4;
+  PARTITION_HASH_ALGORITHM_NATIVE_VARIANT_V1 = 5;
+  PARTITION_HASH_ALGORITHM_NATIVE_VARIANT_GROUPING_V1 = 6;
 }
 enum BucketLayoutAlgorithm {
   BUCKET_LAYOUT_ALGORITHM_UNSPECIFIED = 0;
@@ -658,7 +660,13 @@ message PhysicalNode {
     PositionShardNode position_shard = 28;
     WriteLayoutKeyNode write_layout_key = 29;
     ContentApplyNode content_apply = 31;
+    PersistentGroupingHashNode persistent_grouping_hash = 32;
   }
+}
+message PersistentGroupingHashNode {
+  repeated uint32 key_input_value_ids = 1;
+  optional uint32 output_key_value_id = 2;
+  PartitionHashAlgorithm algorithm = 3;
 }
 message ContentApplyNode {
   repeated uint32 weighted_content_value_ids = 1;
@@ -669,6 +677,7 @@ message ContentApplyNode {
   optional uint32 position_value_id = 6;
   optional uint32 spec_id_value_id = 7;
   optional uint32 partition_value_id = 8;
+  bool verify_only = 9;
 }
 message OutputPort {
   optional uint32 node_id = 1;
@@ -684,7 +693,8 @@ message ScanNode {
   reserved 5;
   reserved "residual_expr_ids";
   repeated uint32 residual_roots = 7;
-  repeated uint32 derived_value_ids = 6;
+  reserved 6;
+  reserved "derived_value_ids";
 }
 message ProviderOutput {
   optional uint32 column_payload_id = 1;
@@ -732,6 +742,8 @@ enum JoinKeyMatch {
   JOIN_KEY_MATCH_UNSPECIFIED = 0;
   JOIN_KEY_MATCH_GROUPING = 1;
   JOIN_KEY_MATCH_IEEE_FLOAT = 2;
+  JOIN_KEY_MATCH_VARIANT_V1 = 3;
+  JOIN_KEY_MATCH_JSON_CANONICAL = 4;
 }
 message OrdinaryHashJoinCondition {
   repeated JoinKey keys = 1;
@@ -1215,6 +1227,11 @@ enum EdgeKind {
   EDGE_KIND_CTE_MULTICAST = 2;
   EDGE_KIND_CHANGE_STREAM_ROUTER = 3;
 }
+enum CteDeliveryMode {
+  CTE_DELIVERY_MODE_UNSPECIFIED = 0;
+  CTE_DELIVERY_MODE_COUPLED = 1;
+  CTE_DELIVERY_MODE_RETAINED = 2;
+}
 message EdgePartitioning {
   Distribution source = 1;
   RowMultiplicity source_multiplicity = 2;
@@ -1283,6 +1300,7 @@ message InboundFragmentCut {
   }
   DeliveryRequirement delivery = 12;
   FragmentOutputPort source_port = 13;
+  optional CteDeliveryMode cte_delivery_mode = 17;
 }
 message OutboundFragmentCut {
   reserved 12;
@@ -1306,6 +1324,7 @@ message OutboundFragmentCut {
   // The destination ExchangeSource node of this edge: the sender's routing
   // address. Symmetric with InboundFragmentCut.destination_node_id.
   optional uint32 destination_node_id = 9;
+  optional CteDeliveryMode cte_delivery_mode = 17;
 }
 
 // Runtime-filter remote endpoints are immutable contract facts, not remote
@@ -1407,6 +1426,7 @@ message RuntimeFilterProducerTarget {
     uint32 join_build_equality_id = 1;
     RuntimeFilterAggregateTopNKey aggregate_topn_key = 2;
     uint32 content_demand_ordinal = 3;
+    novarocks.physical_control_v2.Empty join_build_presence = 4;
   }
 }
 message RuntimeFilterAggregateTopNKey {
@@ -1446,6 +1466,7 @@ message RuntimeFilterConsumerTarget {
     RuntimeFilterScanField scan_field = 2;
     RuntimeFilterAggregateTopNScanField aggregate_topn_scan_field = 3;
     RuntimeFilterContentDemandScanField content_demand_scan_field = 4;
+    uint32 required_scope_scan_witness_id = 5;
   }
 }
 message RuntimeFilterScanField {

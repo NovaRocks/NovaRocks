@@ -38,6 +38,13 @@ fn parse_query(sql: &str) -> ast::Query {
     query.clone()
 }
 
+fn first_values_cell_mut(row: &mut ast::Expr) -> &mut ast::Expr {
+    match row {
+        ast::Expr::Row(row) => &mut row.fields[0].expression,
+        expression => expression,
+    }
+}
+
 fn analyze_shaped_query(query: ast::Query) -> Result<(), novarocks_sql::compiler::SqlCompileError> {
     use novarocks_sql::compiler::{
         SessionOptimizerSettings, SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent,
@@ -332,10 +339,7 @@ fn explicit_safe_cast_keeps_original_child_type_and_source_positions() {
     let ast::SetExpr::Values(values) = source.body.as_mut() else {
         panic!("VALUES");
     };
-    let ast::Expr::Cast(cast) = super::values_cell_mut(&mut values.rows[0], 0)
-        .unwrap()
-        .unwrap()
-    else {
+    let ast::Expr::Cast(cast) = first_values_cell_mut(&mut values.rows[0]) else {
         panic!("explicit CAST");
     };
     cast.safe = true;
@@ -357,51 +361,6 @@ fn explicit_safe_cast_keeps_original_child_type_and_source_positions() {
 }
 
 #[test]
-fn variant_direct_and_explicit_cast_inputs_use_canonical_payloads() {
-    // Published VARIANT layout: u32 little-endian total size, sorted empty
-    // metadata dictionary (11 00 00), then primitive INT8 (0C) and value 42.
-    let expected = [5, 0, 0, 0, 0x11, 0, 0, 0x0c, 42];
-    for sql in [
-        "VALUES (json_parse('42'))",
-        "SELECT json_parse(('42'))",
-        "VALUES (CAST(json_parse('42') AS VARIANT))",
-        "SELECT CAST(json_parse('42') AS VARIANT)",
-        "VALUES (json_parse(CAST('42' AS VARCHAR)))",
-        "SELECT json_parse(CAST('42' AS VARCHAR))",
-    ] {
-        let variant = ColumnDef::from_value_type(
-            "v".into(),
-            novarocks_type_contract::FunctionValueType::try_with_logical_type(
-                DataType::LargeBinary,
-                true,
-                novarocks_type_contract::ValueLogicalType::Variant,
-            )
-            .unwrap(),
-            None,
-        )
-        .unwrap();
-        let query = shape(sql, &[variant]);
-        let expr = match query.body.as_ref() {
-            ast::SetExpr::Values(values) => {
-                ast::ValuesRowCells::new(&values.rows[0]).get(0).unwrap()
-            }
-            body => projection_expr(select(body), 0),
-        };
-        let mut input = cast_input(expr, "VARIANT");
-        if matches!(input, ast::Expr::Cast(_)) {
-            input = cast_input(input, "VARIANT");
-        }
-        let bytes = literal_bytes(input);
-        assert_eq!(bytes, expected, "{sql}");
-        let value = novarocks_types::value::variant::VariantValue::from_serialized(&bytes).unwrap();
-        assert_eq!(
-            novarocks_types::value::variant::variant_to_i64(&value).unwrap(),
-            42
-        );
-    }
-}
-
-#[test]
 fn binary_literals_and_defaults_preserve_every_latin1_byte() {
     let expected: Vec<u8> = (0..=255).collect();
     let text: String = expected.iter().map(|&byte| char::from(byte)).collect();
@@ -409,9 +368,7 @@ fn binary_literals_and_defaults_preserve_every_latin1_byte() {
     let ast::SetExpr::Values(values) = source.body.as_mut() else {
         panic!("expected VALUES");
     };
-    *super::values_cell_mut(&mut values.rows[0], 0)
-        .unwrap()
-        .unwrap() = ast::Expr::Literal(ast::Literal {
+    *first_values_cell_mut(&mut values.rows[0]) = ast::Expr::Literal(ast::Literal {
         kind: ast::LiteralKind::String(text),
         span: Span::new(0, 0),
     });

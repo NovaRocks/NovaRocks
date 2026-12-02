@@ -22,7 +22,7 @@
 //! need batch. The optimizer is run only after the corresponding immutable
 //! catalog, MV and statistics facts have been installed.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -858,6 +858,56 @@ fn optimize_and_prepare_provider(
     provider_or_ready_step(common, optimized, next_need_ordinal, control)
 }
 
+impl SqlCompiler {
+    /// Complete an already captured aggregate MV verification query through
+    /// the normal statistics, exact provider, and authored-plan owners.
+    pub fn prepare_mv_content_verification(
+        analyzed: SqlAnalyzedQuery,
+        session: SqlSessionContext,
+        statistics: DmlStatisticsSnapshot,
+        version: PlanVersionId,
+        dop_domain: PipelineDopDomain,
+        control: &SqlCompileControl,
+    ) -> Result<SqlCompileRequest, SqlCompileError> {
+        control.check()?;
+        validate_dop_domain(dop_domain)?;
+        if !matches!(
+            &analyzed.logical_plan.kind,
+            LogicalPlanKind::ContentApply(spec) if spec.verify_only
+        ) || !matches!(analyzed.intent, SqlCompileIntent::Query)
+            || session.optimizer_settings != analyzed.settings
+            || session.sql_semantics != analyzed.semantic_settings
+        {
+            return Err(SqlCompileError::InvalidRequest(
+                "MV delete verification requires its original read-only analysis and session"
+                    .into(),
+            ));
+        }
+        let common = FinalPlanCommon {
+            version,
+            intent: SqlCompileIntent::Query,
+            session,
+            environment: SqlPlanningEnvironment::Distributed,
+            functions: analyzed.function_catalog.clone(),
+            sealed_functions: analyzed.sealed_functions.clone(),
+            constant_policy: analyzed.constant_policy,
+            dop_domain,
+            display_intent: SqlDisplayIntent::Execute,
+            materialized_source: None,
+            statement_relation: None,
+            prepared_parameters: None,
+            root_session_admitted: true,
+            catalog_qualifications: super::CatalogQualifications::default(),
+        };
+        control.observe_final_plan(super::SqlFinalPlanEvent::PlanningStarted);
+        let step = optimize_and_prepare_provider(common, analyzed, statistics, 0, control)?;
+        Ok(SqlCompileRequest::pending(
+            step,
+            super::DEFAULT_COMPLETION_LIMITS,
+        ))
+    }
+}
+
 /// The optimizer result and the immutable base-table facts it consumed travel
 /// together until final-plan completion. Provider negotiation cannot replace them.
 struct OptimizedPhysicalPlan {
@@ -917,6 +967,9 @@ fn optimize_to_physical(
         SqlCompileIntent::IcebergWrite { root_distribution } => {
             super::resolve_root_distribution_requirement(&logical_plan, root_distribution)?
         }
+        SqlCompileIntent::Query if matches!(&logical_plan.kind, LogicalPlanKind::ContentApply(spec) if spec.verify_only) => {
+            Some(crate::optimizer::property::DistributionSpec::Any)
+        }
         _ => None,
     };
     let environment = crate::optimizer::OptimizerEnvironment::new(
@@ -926,7 +979,7 @@ fn optimize_to_physical(
         decimal_overflow_policy,
         control,
     )
-    .with_fold_dependency_observer(control.fold_dependency_observer().cloned());
+    .with_fold_services(control);
     let optimized = match root_distribution {
         Some(distribution) => crate::optimizer::optimize_with_root_distribution(
             optimizer_expr,
@@ -1274,11 +1327,6 @@ pub(super) fn provider_columns(
     scan: &crate::planner::payload::PlanScanNode,
     work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
 ) -> Result<ProviderColumnProjection, SqlCompileError> {
-    let mut synthetic = BTreeSet::new();
-    for column in &scan.variant_columns {
-        work.step()?;
-        synthetic.insert(column.synthetic_column_id());
-    }
     let source_columns = scan
         .table
         .columns
@@ -1287,12 +1335,10 @@ pub(super) fn provider_columns(
     let mut source_scan_columns = BTreeMap::<_, Vec<_>>::new();
     for column in &scan.columns {
         work.step()?;
-        if !synthetic.contains(&column.column_id) {
-            source_scan_columns
-                .entry(column.column_id)
-                .or_default()
-                .push(column);
-        }
+        source_scan_columns
+            .entry(column.column_id)
+            .or_default()
+            .push(column);
     }
     // A scan names the provider fields it reads, which need not be all of
     // them: a statement rewritten onto a materialized view reads the columns
@@ -1315,9 +1361,6 @@ pub(super) fn provider_columns(
     let mut predicate_columns = BTreeMap::new();
     for output in output_columns {
         work.step()?;
-        if synthetic.contains(&output.column_id) {
-            continue;
-        }
         let matches = source_scan_columns.get(&output.column_id).ok_or_else(|| {
             SqlCompileError::Compilation(format!(
                 "scan output column id {} has no exact source-column binding",
@@ -1645,7 +1688,6 @@ mod tests {
             columns: columns.clone(),
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         };
         PhysicalPlanNode {

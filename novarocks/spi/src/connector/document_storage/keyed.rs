@@ -721,6 +721,12 @@ impl KeyedCreateIntent {
                 "keyed create does not match its exact staged target",
             ));
         }
+        super::aggregate_state::validate_aggregate_state_create(
+            &self.target.target().table,
+            self.admission.operation_id(),
+            self.target.object_id(),
+            &self.documents,
+        )?;
         Ok(())
     }
 }
@@ -757,6 +763,7 @@ impl KeyedPublicationIntent {
                 "keyed publication does not match its write declaration",
             ));
         }
+        super::aggregate_state::validate_aggregate_state_publication(self)?;
         if let Some(selection) = &self.partition_replace
             && (declaration.technique()
                 != crate::connector::ConnectorManagedPublicationTechnique::Full

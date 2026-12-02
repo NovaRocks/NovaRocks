@@ -32,8 +32,6 @@ use crate::optimizer::stats_input::StatsRef;
 use crate::planner::payload::MvRewriteSelection;
 use crate::planner::table::{BranchScope, TableDef};
 
-pub(crate) use crate::common::ScanVariantColumn;
-
 // ---------------------------------------------------------------------------
 // Physical decision enums
 // ---------------------------------------------------------------------------
@@ -278,14 +276,8 @@ pub(crate) struct ScanOp {
     pub stats_ref: Option<StatsRef>,
     pub columns: Vec<OutputColumn>,
     pub predicates: Vec<ScalarId>,
-    /// Exact ordered output occurrences materialized by this scan. Synthetic
-    /// VARIANT outputs remain explicit here and are separated from provider
-    /// fields only when the provider read contract is built.
+    /// Exact ordered provider output occurrences materialized by this scan.
     pub required_columns: Option<Vec<ColumnId>>,
-    /// Synthetic typed columns materialized from variant paths during scan.
-    /// Populated by `VariantPathPushdownRule` and propagated to
-    /// `ScanOp` by `ScanToPhysical`.
-    pub variant_columns: Vec<ScanVariantColumn>,
     /// When this scan was injected by the MvRewrite rule, the source MV name
     /// (shown in EXPLAIN as `rewritten with mv: <name>`). None for all
     /// user-written scans.
@@ -490,7 +482,15 @@ pub(crate) struct RepeatOp {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct PersistentGroupingHashOp {
+    pub(crate) key_columns: Box<[crate::column_id::ColumnId]>,
+    pub(crate) output_columns: Vec<OutputColumn>,
+    pub(crate) algorithm: novarocks_type_contract::PartitionHashAlgorithm,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct ContentApplyOp {
+    pub(crate) verify_only: bool,
     pub(crate) route_keys: Box<[u32]>,
     pub(crate) demand_keys: Box<[u32]>,
     pub(crate) output_columns: Vec<OutputColumn>,
@@ -696,6 +696,7 @@ pub(crate) enum Operator {
     )]
     LogicalChangeEventExpand(ChangeEventExpandOp),
     LogicalContentApply(ContentApplyOp),
+    LogicalPersistentGroupingHash(PersistentGroupingHashOp),
     LogicalCTEAnchor(CTEAnchorOp),
     LogicalCTEProduce(CTEProduceOp),
     LogicalCTEConsume(CTEConsumeOp),
@@ -725,6 +726,7 @@ pub(crate) enum Operator {
     PhysicalRepeat(RepeatOp),
     PhysicalChangeEventExpand(ChangeEventExpandOp),
     PhysicalContentApply(ContentApplyOp),
+    PhysicalPersistentGroupingHash(PersistentGroupingHashOp),
     PhysicalUnion(UnionOp),
     PhysicalIntersect(IntersectOp),
     PhysicalExcept(ExceptOp),
@@ -758,6 +760,7 @@ impl Operator {
                 | Operator::LogicalRepeat(_)
                 | Operator::LogicalChangeEventExpand(_)
                 | Operator::LogicalContentApply(_)
+                | Operator::LogicalPersistentGroupingHash(_)
                 | Operator::LogicalCTEAnchor(_)
                 | Operator::LogicalCTEProduce(_)
                 | Operator::LogicalCTEConsume(_)

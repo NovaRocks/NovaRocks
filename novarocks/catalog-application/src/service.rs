@@ -220,7 +220,7 @@ impl LocalProjection {
 /// process. `None` means this frontend was composed without any source at all
 /// — a role that never serves external catalogs — which is a different thing
 /// from a source that exists and is failing.
-// Design: ADR-0285 (docs/adr/ADR-0285-install-catalogs-and-credentials-per-native-role.md)
+// Design: ADR-0292 (docs/adr/ADR-0292-install-catalogs-and-credentials-per-native-role.md)
 pub struct CatalogApplicationService {
     source: Option<CatalogDesiredStateSource>,
     control: Arc<ConnectorControlHost>,

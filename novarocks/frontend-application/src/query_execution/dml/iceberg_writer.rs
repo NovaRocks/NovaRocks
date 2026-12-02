@@ -74,14 +74,10 @@ pub(crate) async fn prepare_iceberg_write_async(
     let write_target =
         crate::connector::write_target::ConnectorWriteTargetBinding::new(metadata, planning_pin);
     let write_lease = write_target.derive_write_lease()?;
-    let source_control =
-        crate::query_execution::planning::sql_compile_control_from_connector_request(
-            connector_context,
-        );
     let intent = ConnectorWriteIntent::Append;
     // The same closed SQL author admits the original provider input before
     // shaping any casts. This is pure work, never a joining metadata wrapper.
-    let (query, source_constants, input) = build_iceberg_write_plan(
+    let (query, input) = build_iceberg_write_plan(
         &write_lease,
         target_ref,
         intent,
@@ -90,8 +86,6 @@ pub(crate) async fn prepare_iceberg_write_async(
         insert_columns,
         source,
         write_target.metadata(),
-        state.constant_policy(),
-        &source_control,
     )?;
     let catalog_properties = write_lease.catalog_properties().cloned().ok_or_else(|| {
         "connector write lease has no immutable catalog runtime identity".to_string()
@@ -145,7 +139,6 @@ pub(crate) async fn prepare_iceberg_write_async(
         state,
         target,
         query,
-        source_constants,
         sql_write_input,
         table_bindings,
         Some(execution),
@@ -195,7 +188,6 @@ fn finish_iceberg_prepared_write(
     state: &DmlExecutionKernel,
     target: &TargetBackend,
     query: Query,
-    source_constants: Option<novarocks_sql::compiler::SqlExpressionConstants>,
     sql_write_input: novarocks_sql::planning::dml::DmlWritePlanInput,
     table_bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
     execution: Option<QueryExecutionContext>,
@@ -206,7 +198,6 @@ fn finish_iceberg_prepared_write(
         state: state.clone(),
         target: target.clone(),
         query,
-        source_constants,
         sql_write_input,
         table_bindings,
         execution,
@@ -305,12 +296,11 @@ impl PreparedIcebergWrite {
         let execution = self.semantic_binding.execution.as_ref().ok_or_else(|| {
             "async Iceberg write compilation requires the original admitted execution".to_string()
         })?;
-        crate::query_execution::compiler::prepare_query_as_iceberg_write_with_write_session_and_constants_async(
+        crate::query_execution::compiler::prepare_query_as_iceberg_write_with_write_session_async(
             &self.semantic_binding.state,
             Some(&self.semantic_binding.target.catalog),
             &self.semantic_binding.target.namespace,
             &self.semantic_binding.query,
-            self.semantic_binding.source_constants.clone(),
             self.semantic_binding.sql_write_input.clone(),
             Arc::clone(&self.semantic_binding.table_bindings),
             query_options,
@@ -321,7 +311,8 @@ impl PreparedIcebergWrite {
             &[],
             provider_source,
             crate::query_execution::completion_facts::SystemTableSourcePolicy::Query,
-        ).await
+        )
+        .await
     }
 }
 
@@ -336,7 +327,6 @@ struct FrozenIcebergWriteSemanticBinding {
     state: DmlExecutionKernel,
     target: TargetBackend,
     query: Query,
-    source_constants: Option<novarocks_sql::compiler::SqlExpressionConstants>,
     sql_write_input: novarocks_sql::planning::dml::DmlWritePlanInput,
     table_bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
     execution: Option<QueryExecutionContext>,
@@ -357,16 +347,7 @@ pub(crate) fn build_iceberg_write_plan(
     insert_columns: &[String],
     source: &Query,
     metadata: &novarocks_spi::connector::ConnectorTableMetadata,
-    policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
-) -> Result<
-    (
-        Query,
-        Option<novarocks_sql::compiler::SqlExpressionConstants>,
-        ConnectorWriteInputRequest,
-    ),
-    String,
-> {
+) -> Result<(Query, ConnectorWriteInputRequest), String> {
     let write_columns = insert_columns_from_connector_metadata(
         metadata,
         &write_defaults_by_name(&resolved.columns),
@@ -406,33 +387,9 @@ pub(crate) fn build_iceberg_write_plan(
         }
     }
     let source_columns = sql_write_source_columns(&resolved.columns, &write_columns);
-    let (query, constants) = match crate::dml::insert::shape_typed_write_source(
-        source,
-        insert_columns,
-        &source_columns,
-        &write_columns,
-        Some((policy, control)),
-    )? {
-        Some(shaped) => shaped,
-        None => {
-            let mut query = append_source_to_query_for_write(
-                source,
-                insert_columns,
-                &source_columns,
-                &write_columns,
-            )?;
-            let constants = crate::dml::insert::capture_typed_write_constants(
-                &mut query,
-                insert_columns,
-                &source_columns,
-                &write_columns,
-                policy,
-                control,
-            )?;
-            (query, constants)
-        }
-    };
-    Ok((query, constants, input))
+    let query =
+        append_source_to_query_for_write(source, insert_columns, &source_columns, &write_columns)?;
+    Ok((query, input))
 }
 
 /// A connector read schema can carry execution-only fields (for example
@@ -460,12 +417,11 @@ fn append_source_to_query_for_write(
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
 ) -> Result<Query, String> {
-    if let Some((query, _)) = crate::dml::insert::shape_typed_write_source(
+    if let Some(query) = crate::dml::insert::shape_typed_write_source(
         source,
         insert_columns,
         source_columns,
         write_columns,
-        None,
     )? {
         return Ok(query);
     }
@@ -1371,6 +1327,7 @@ mod provider_admission_before_shaping_tests {
         key: ConnectorProviderBindingKey,
         calls: AtomicUsize,
         failure: Option<ConnectorErrorKind>,
+        domain: novarocks_type_contract::ValueLogicalType,
     }
     impl ConnectorWriteControl for Control {
         fn binding_key(&self) -> &ConnectorProviderBindingKey {
@@ -1387,7 +1344,7 @@ mod provider_admission_before_shaping_tests {
             assert_eq!(fields.len(), 1);
             assert_eq!(
                 fields[0].execution_type().unwrap().logical_type(),
-                novarocks_type_contract::ValueLogicalType::Uuid
+                self.domain
             );
             if let Some(kind) = self.failure {
                 return Err(ConnectorError::new(kind, "original provider refusal"));
@@ -1395,30 +1352,45 @@ mod provider_admission_before_shaping_tests {
             Ok(ConnectorWritePreparationOutcome::Denied(
                 ConnectorError::new(
                     ConnectorErrorKind::Unsupported,
-                    "Iceberg uuid writes are not supported",
+                    match self.domain {
+                        novarocks_type_contract::ValueLogicalType::Variant => {
+                            "Iceberg Variant writes are not supported yet: table ice.db.t, column key"
+                        }
+                        _ => "Iceberg uuid writes are not supported",
+                    },
                 ),
             ))
         }
     }
     fn run(failure: Option<ConnectorErrorKind>) -> (String, Arc<Control>) {
-        let value = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+        run_with_domain(
             arrow::datatypes::DataType::FixedSizeBinary(16),
-            true,
             novarocks_type_contract::ValueLogicalType::Uuid,
+            failure,
+        )
+    }
+
+    fn run_with_domain(
+        carrier: arrow::datatypes::DataType,
+        domain: novarocks_type_contract::ValueLogicalType,
+        failure: Option<ConnectorErrorKind>,
+    ) -> (String, Arc<Control>) {
+        let value = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            carrier, true, domain,
         )
         .unwrap();
         let metadata =
             super::tests::write_metadata(vec![value.try_to_field("key").unwrap()], vec![value]);
-        run_with_metadata(metadata, failure)
+        run_with_metadata(metadata, domain, failure)
     }
 
     fn run_with_metadata(
         metadata: novarocks_spi::connector::ConnectorTableMetadata,
+        domain: novarocks_type_contract::ValueLogicalType,
         failure: Option<ConnectorErrorKind>,
     ) -> (String, Arc<Control>) {
         let columns = insert_columns_from_connector_metadata(&metadata, &HashMap::new()).unwrap();
-        // A real shape error remains independent from the UUID's SQL type
-        // spelling: one target field cannot consume two source cells.
+        // One declared target field cannot consume two source cells.
         // Provider admission must retain precedence over this actual failure.
         let source = super::tests::parse_query("VALUES (NULL, NULL)");
         assert!(
@@ -1434,6 +1406,7 @@ mod provider_admission_before_shaping_tests {
             },
             calls: AtomicUsize::new(0),
             failure,
+            domain,
         });
         let lease = ConnectorWrite::new(control.key.clone(), control.clone(), || {}).unwrap();
         let stop = novarocks_spi::connector::ConnectorStopOwner::default();
@@ -1444,19 +1417,6 @@ mod provider_admission_before_shaping_tests {
             1024 * 1024,
         )
         .unwrap();
-        let policy =
-            novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
-                max_rows: 100,
-                max_array_nodes: 1000,
-                max_logical_elements: 1000,
-                max_retained_buffer_bytes: 1024 * 1024,
-                max_type_depth: 64,
-                max_type_nodes: 1000,
-                max_dictionary_depth: 4,
-                max_metadata_bytes: 64 * 1024,
-                max_library_validation_work: 10000,
-                max_library_validation_bytes: 1024 * 1024,
-            });
         let error = build_iceberg_write_plan(
             &lease,
             "main",
@@ -1466,8 +1426,6 @@ mod provider_admission_before_shaping_tests {
             &[],
             &source,
             &metadata,
-            policy,
-            &novarocks_sql::compiler::SqlCompileControl::unbounded(),
         );
         let error = match error {
             Err(error) => error,
@@ -1480,6 +1438,20 @@ mod provider_admission_before_shaping_tests {
         let (error, control) = run(None);
         assert!(error.contains("Iceberg uuid writes are not supported"));
         assert!(!error.contains("UUID has no SQL DDL type spelling"));
+        assert_eq!(control.calls.load(Ordering::SeqCst), 1);
+    }
+    #[test]
+    fn provider_variant_denial_precedes_source_shape_validation() {
+        let (error, control) = run_with_domain(
+            arrow::datatypes::DataType::LargeBinary,
+            novarocks_type_contract::ValueLogicalType::Variant,
+            None,
+        );
+        assert!(
+            error.contains(
+                "Iceberg Variant writes are not supported yet: table ice.db.t, column key"
+            )
+        );
         assert_eq!(control.calls.load(Ordering::SeqCst), 1);
     }
     #[test]
@@ -1625,7 +1597,11 @@ mod provider_admission_before_shaping_tests {
         assert_eq!(provider.created.load(Ordering::SeqCst), 1);
         // The original source has a real width mismatch. The same Provider
         // author must reject the write before that shape validation runs.
-        let (error, control) = run_with_metadata(metadata, None);
+        let (error, control) = run_with_metadata(
+            metadata,
+            novarocks_type_contract::ValueLogicalType::Uuid,
+            None,
+        );
         assert!(error.contains("Iceberg uuid writes are not supported"));
         assert!(!error.contains("UUID has no SQL DDL type spelling"));
         assert_eq!(control.calls.load(Ordering::SeqCst), 1);

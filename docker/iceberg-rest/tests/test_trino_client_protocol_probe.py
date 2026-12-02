@@ -81,6 +81,14 @@ class ComparisonTests(unittest.TestCase):
         with self.assertRaises(probe.ProbeFailure):
             probe.compare_value({"a": True}, {"a": number("1")}, sig)
 
+    def test_independent_variant_decoder_handles_nonmonotonic_offset_geometry(self):
+        wire = {"metadata": "AQIAAQJhYg==", "value": "AgIAAQIAAwwqAA=="}
+        self.assertEqual(probe.decode_variant(wire), ["object", {"a": ["null"], "b": ["int8", 42]}])
+        self.assertEqual(probe.decode_variant({"metadata": "AQAA", "value": "AA=="}), ["null"])
+        self.assertIsNone(probe.decode_variant(None))
+        with self.assertRaises(probe.ProbeFailure):
+            probe.decode_variant({"metadata": "AQAA", "value": "AAA="})
+
     def test_same_signature_mismatch_always_fails_even_with_future_owner(self):
         sig = signature("timestamp")
         with self.assertRaises(probe.ProbeFailure):
@@ -135,6 +143,20 @@ class ReferenceInputTests(unittest.TestCase):
         self.assertEqual(len(names), 3)
         for name in names:
             self.assertRegex(name, r"^[a-z][a-z0-9_]*$")
+
+    def test_nova_statement_sends_original_sql_as_utf8_wire_bytes(self):
+        value = self.probe()
+        value.timeout = Mock(return_value=10.0)
+        with patch.object(probe.http.client, "HTTPConnection") as connection:
+            response = connection.return_value.getresponse.return_value
+            response.version = 11
+            response.getheaders.return_value = []
+            response.read.return_value = b"{}"
+            body = "SELECT '雪'"
+            value.request("nova", "POST", value.args.nova + "/v1/statement", {}, body)
+        connection.return_value.request.assert_called_once_with(
+            "POST", "/v1/statement", body=body.encode("utf-8"), headers={})
+        connection.return_value.close.assert_called_once_with()
 
     def test_encoding_preflight_checks_host_http_without_docker_host_network(self):
         value = self.probe(mode="encoding-conformance")
@@ -209,15 +231,17 @@ class ReferenceInputTests(unittest.TestCase):
     def test_jdbc_requires_validated_version_json_and_both_prepared_modes(self):
         validated = b"JDBC_PROBE_OK validated=true server_version=server-build\n"
         json_values = b"JDBC_JSON_OK direct=true nested=true sql_null=true json_null=true\n"
+        variant = b"JDBC_VARIANT_OK object=true embedded_null=true sql_null=true result_closed=true\n"
         show = b"JDBC_SHOW_OK catalogs=true filtered=true tables=true functions=true\n"
         named = b"JDBC_PREPARED_OK explicitPrepare=true\n"
         immediate = b"JDBC_PREPARED_OK explicitPrepare=false\n"
         for output, error in [
-            (validated + json_values + show + named + immediate, None),
-            (validated + json_values + show + named, "prepared mode"),
-            (validated + json_values + show + immediate, "prepared mode"),
-            (validated + show + named + immediate, "direct and nested JSON"),
-            (validated + json_values + named + immediate, "SHOW metadata and rows"),
+            (validated + json_values + variant + show + named + immediate, None),
+            (validated + json_values + variant + show + named, "prepared mode"),
+            (validated + json_values + variant + show + immediate, "prepared mode"),
+            (validated + json_values + show + named + immediate, "Variant object"),
+            (validated + variant + show + named + immediate, "direct and nested JSON"),
+            (validated + json_values + variant + named + immediate, "SHOW metadata and rows"),
             (b"JDBC_PROBE_OK version=server-build\n", "validated HEAD"),
             (b"JDBC_PROBE_OK validated=false server_version=server-build\n", "validated HEAD"),
             (b"JDBC_PROBE_OK validated=true server_version=\n", "validated HEAD"),

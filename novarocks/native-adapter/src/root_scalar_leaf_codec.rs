@@ -1002,7 +1002,7 @@ mod tests {
             );
             assert!(validate_to_completion(&plain, &schema(ScalarValueType::String, true)).is_ok());
             let json = chunk(
-                Arc::new(LargeBinaryArray::from(vec![b"\x01\x80\x01\x00".as_slice()])),
+                Arc::new(LargeBinaryArray::from(vec![b"\x02\x80\x01\x00".as_slice()])),
                 Some(ValueLogicalType::Json),
                 Some(annotation),
             );
@@ -1383,7 +1383,7 @@ mod tests {
             BorrowedScalarLeaf::decode(&expected, &wire).unwrap(),
             BorrowedScalarLeaf::Variant(&[0xff, 0x00])
         );
-        let json_bytes = b"\x01\x80\x0a\x01\x03key\x4a\xff\xff\xff\xff";
+        let json_bytes = b"\x02\x80\x0a\x01\x03key\x4a\xff\xff\xff\xff";
         let json = chunk(
             Arc::new(LargeBinaryArray::from(vec![json_bytes.as_slice()])),
             Some(ValueLogicalType::Json),

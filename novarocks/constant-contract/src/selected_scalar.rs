@@ -417,7 +417,7 @@ mod tests {
 
     #[test]
     fn carrier_read_does_not_change_or_infer_source_logical_identity() {
-        let array = arrow_array::LargeBinaryArray::from(vec![b"\x01\x20".as_slice()]);
+        let array = arrow_array::LargeBinaryArray::from(vec![b"\x02\x20".as_slice()]);
         let value_type = FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             false,
@@ -447,7 +447,7 @@ mod tests {
         assert_eq!(
             json.binary_observed(CompilePhase::Validate, &Control::good())
                 .unwrap(),
-            Some(b"\x01\x20".as_slice())
+            Some(b"\x02\x20".as_slice())
         );
         assert_eq!(
             json.binary_observed(CompilePhase::Validate, &Control::good())

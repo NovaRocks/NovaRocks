@@ -433,7 +433,7 @@ fn scalar_factories_do_not_guess_json_or_decimal_precision() {
     let json = ConstantValue::from_binary(
         field,
         ty,
-        b"\x01\x20",
+        b"\x02\x20",
         policy(),
         CompilePhase::Validate,
         &Control::good(),
@@ -443,7 +443,7 @@ fn scalar_factories_do_not_guess_json_or_decimal_precision() {
         json.value_type().logical_type(),
         novarocks_type_contract::ValueLogicalType::Json
     );
-    assert_eq!(json.try_binary().unwrap(), Some(b"\x01\x20".as_slice()));
+    assert_eq!(json.try_binary().unwrap(), Some(b"\x02\x20".as_slice()));
     let ty = FunctionValueType::new(DataType::Decimal128(2, 0), false);
     let field = Arc::new(Field::new("literal", ty.data_type().clone(), false));
     let error = ConstantValue::from_decimal128(

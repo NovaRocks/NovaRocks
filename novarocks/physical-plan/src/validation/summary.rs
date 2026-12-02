@@ -291,6 +291,42 @@ pub(crate) fn validate_fragment_summary_inputs(
 ) {
     let path = format!("fragments[{}].cuts.summary", fragment.id().get());
     let mut used = std::collections::BTreeSet::new();
+    let root = fragment.nodes().get(&fragment.root());
+    let verification_purpose = matches!(fragment.sink(), FragmentSink::RootResult(contract)
+    if contract.kind() == novarocks_result_contract::RootOutputKind::InternalFacts(
+        novarocks_result_contract::InternalResultDomain::DeleteVerificationV1,
+    ));
+    let verification_input = root.and_then(|root| {
+        let crate::NodeKind::ExchangeSource { edge, .. } = root.kind else {
+            return None;
+        };
+        let [cut] = cuts.inbound.as_ref() else {
+            return None;
+        };
+        let ExchangePayloadContract::Summary(proof) = &cut.payload else {
+            return None;
+        };
+        (fragment.nodes().len() == 1
+            && cuts.outbound.is_empty()
+            && cut.edge == edge
+            && cut.destination_node == root.id
+            && proof.kind() == SummaryKind::DeleteVerification
+            && proof.destination.values() == root.output.columns.as_ref())
+        .then_some(edge)
+    });
+    match (
+        verification_input,
+        verification_purpose || matches!(fragment.sink(), FragmentSink::Result),
+    ) {
+        (Some(edge), true) => {
+            used.insert(edge);
+        }
+        (None, _) if verification_purpose => errors.push(ValidationError::new(
+            &path,
+            "delete verification root requires its one exact strict summary input",
+        )),
+        _ => {}
+    }
     for node in fragment.nodes().values() {
         let crate::NodeKind::TableFinish(finish) = &node.kind else {
             continue;
@@ -328,7 +364,7 @@ pub(crate) fn validate_fragment_summary_inputs(
         if matches!(cut.payload, ExchangePayloadContract::Summary(_)) && !used.contains(&cut.edge) {
             errors.push(ValidationError::new(
                 &path,
-                "summary cut is not consumed exactly once by a finish",
+                "summary cut requires one exact finish or verification root",
             ));
         }
     }

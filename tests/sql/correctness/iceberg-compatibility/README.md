@@ -70,12 +70,12 @@ The exhaustive independent footer and Spark type matrices are waived for this
 IRU-9 execution; these cases do not claim that validation.
 
 The same fixture's `empty-int`, `empty-bigint`, and `empty-region` modes supply
-the three `iceberg-dml/variant_*` cases and `optimizer/variant_path_pushdown`.
-Those cases bind an explicit REST catalog locally; they do not switch their
-ordinary suite backend from Hadoop. Empty tables keep exact original field
-nullability and have no data files or snapshot, including for the row-lineage
-and region-partition targets. Pure Variant function SQL and both pushdown
-oracles remain unchanged; existing function or empty-snapshot failures remain
-visible instead of being accepted as fixture setup failures.
+the three `iceberg-dml/variant_*` cases. Those cases bind an explicit REST
+catalog locally and keep Hadoop as the ordinary suite backend. Empty tables
+keep the original field nullability and have no data files or snapshot,
+including for the row-lineage and region-partition targets. Native subscript
+and CAST cases exercise row selection, value conversion and write refusal.
+The `trino-interop/encoding-conformance` scenario exercises the two populated
+Java layouts and checks their exact primitive types through VARIANT_BINARY.
 
 SQL runner 经 Trino HTTP 协议访问 FE；配置使用 `[cluster].trino_port`（生成环境为 `NOVA_ENV_TRINO_PORT`），命令行覆盖使用 `--trino-port`。golden 的类型、单元格与迁移规则见 [SQL README](../../README.md#golden-格式)。

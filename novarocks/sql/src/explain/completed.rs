@@ -1493,8 +1493,14 @@ fn render_edge(
     edge: &Edge,
     lines: &mut ExplainRenderOutput,
 ) -> Result<(), SqlCompileError> {
+    use novarocks_physical_plan::CteDeliveryMode;
+    let mode = match (context.level, edge.kind.cte_delivery_mode()) {
+        (ExplainLevel::Contract, Some(CteDeliveryMode::Coupled)) => " delivery=coupled",
+        (ExplainLevel::Contract, Some(CteDeliveryMode::Retained)) => " delivery=retained",
+        _ => "",
+    };
     lines.push(format_args!(
-        "  edge{} kind={} source={{fragment=f{}, projection=[{}], distribution={}, multiplicity={}}} destination={{fragment=f{}, node=n{}, mapping=[{}], distribution={}, multiplicity={}}}",
+        "  edge{} kind={}{mode} source={{fragment=f{}, projection=[{}], distribution={}, multiplicity={}}} destination={{fragment=f{}, node=n{}, mapping=[{}], distribution={}, multiplicity={}}}",
         edge.id.get(),
         edge_kind(edge.kind),
         edge.source.fragment.get(),
@@ -1527,7 +1533,7 @@ fn render_edge(
 fn edge_kind(kind: novarocks_physical_plan::EdgeKind) -> &'static str {
     match kind {
         novarocks_physical_plan::EdgeKind::Stream => "stream",
-        novarocks_physical_plan::EdgeKind::CteMulticast => "cte-multicast",
+        novarocks_physical_plan::EdgeKind::CteMulticast(_) => "cte-multicast",
         novarocks_physical_plan::EdgeKind::ChangeStreamRouter => "change-stream-router",
     }
 }
@@ -2273,6 +2279,9 @@ fn runtime_filter_producer_target(
         novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildKey { equality } => {
             format!("JoinBuildKey(equality={})", equality.get())
         }
+        novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildPresence => {
+            "JoinBuildPresence".to_string()
+        }
         novarocks_physical_plan::RuntimeFilterProducerTarget::ContentDemand { content_ordinal } => {
             format!("ContentDemand(content_ordinal={content_ordinal})")
         }
@@ -2304,6 +2313,11 @@ impl fmt::Display for RuntimeFilterConsumerTargetDisplay<'_> {
         match self.0 {
             novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey { equality } => {
                 write!(formatter, "JoinProbeKey(equality={})", equality.get())
+            }
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan {
+                producer,
+            } => {
+                write!(formatter, "RequiredScopeScan(producer={})", producer.get())
             }
             novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField {
                 equality,
@@ -2893,7 +2907,6 @@ fn render_node_contract(
             relation,
             provider_outputs,
             residuals,
-            derived_values,
             ..
         } => {
             let relation_kind = match relation.as_ref() {
@@ -2956,12 +2969,6 @@ fn render_node_contract(
             for residual in residuals {
                 lines.push(format_args!("{pad}  residual root={}", RootRef(node.id, *residual)));
             }
-            if !derived_values.is_empty() {
-                lines.push(format_args!(
-                    "{pad}  variant columns: {}",
-                    joined(derived_values, ", ", |value: &ValueId, output: &mut fmt::Formatter<'_>| context.value_name(fragment_id, *value).fmt(output))
-                ));
-            }
             if let Some(materialized_view) = context.annotations.value(
                 AnnotationSubject::Node(fragment_id, node.id),
                 "sql.mv_rewritten_from",
@@ -2975,11 +2982,10 @@ fn render_node_contract(
                 lines.push(format_args!("{pad}  mv rewrite provenance: {provenance}"));
             }
             lines.push(format_args!(
-                "{pad}  provider-outputs=[{}], guarantees=[{}], residuals=[{}], derived-values=[{}]",
+                "{pad}  provider-outputs=[{}], guarantees=[{}], residuals=[{}]",
                 joined(provider_outputs, ", ", |(_, value): &(novarocks_physical_plan::ProviderColumnReference, ValueId), output: &mut fmt::Formatter<'_>| write!(output, "v{}", value.get())),
                 joined(relation.predicate_guarantees(), ", ", |guarantee: &novarocks_physical_plan::PredicateGuarantee, output: &mut fmt::Formatter<'_>| write!(output, "{}:{}", RootRef(node.id, guarantee.predicate), predicate_guarantee_kind(guarantee.kind))),
-                format_root_refs(node.id, residuals),
-                format_value_ids(derived_values)
+                format_root_refs(node.id, residuals)
             ));
         }
         NodeKind::Filter { predicates } => {
@@ -3247,6 +3253,10 @@ condition,
             "{pad}  partition-inputs=[{}], layout-key=v{}",
             format_value_ids(key_inputs),
             output_key.get(),
+        )),
+        NodeKind::PersistentGroupingHash { key_inputs, output_key, algorithm } => lines.push(format_args!(
+            "{pad}  inputs=[{}], hash=v{}, algorithm={}",
+            format_value_ids(key_inputs), output_key.get(), algorithm.stable_name(),
         )),
         NodeKind::ContentApply(spec) => lines.push(format_args!(
             "{pad}  weighted-content=[{}], target-content=[{}], route-keys={:?}, weight=v{}",
@@ -3840,6 +3850,9 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
             NodeKind::AssertOneRow(_) => formatter.write_str("ASSERT ONE ROW")?,
             NodeKind::ChangeEventExpand { .. } => formatter.write_str("CHANGE EVENT EXPAND")?,
             NodeKind::WriteLayoutKey { .. } => formatter.write_str("WRITE LAYOUT KEY")?,
+            NodeKind::PersistentGroupingHash { .. } => {
+                formatter.write_str("PERSISTENT GROUPING HASH")?
+            }
             NodeKind::ContentApply(_) => formatter.write_str("CONTENT APPLY")?,
             NodeKind::PositionShard(_) => formatter.write_str("POSITION SHARD AGGREGATION")?,
             NodeKind::ExchangeSource { edge, .. } => {
@@ -5477,39 +5490,46 @@ mod tests {
     }
 
     #[test]
-    fn cyclic_cte_is_refused_before_query_or_explain_completion() {
-        // Both join inputs share one producer. The probe cannot drain until
-        // the build completes, but its backpressure can stop that producer.
-        // EXPLAIN must retain the same planning capability refusal as Query.
+    fn cyclic_cte_has_the_same_delivery_in_query_and_explain() {
+        use novarocks_physical_plan::CteDeliveryMode;
+
         let sql = "with c(x) as (values (1), (2)) select a.x from c a join c b on a.x = b.x";
+        let mut modes_from_query = None;
         for intent in [
             SqlCompileIntent::Query,
             SqlCompileIntent::Explain {
-                level: ExplainLevel::Verbose,
+                level: ExplainLevel::Contract,
                 analyze: false,
             },
         ] {
-            let error = match request(sql, intent, 49).try_into_completion() {
-                Ok(_) => panic!("the shared join inputs need decoupled retained output"),
-                Err(error) => error,
-            };
-            let SqlCompileError::CompilationSource(source) = error else {
-                panic!("the data wait cycle must keep its nominal SQL source: {error}");
-            };
-            assert!(
-                source
-                    .downcast_ref::<crate::compiler::StructuralWaitCycle>()
-                    .is_some()
-            );
-            let fact = novarocks_failure_contract::FailureProjection::failure_fact(&source);
-            assert_eq!(
-                fact.class(),
-                novarocks_failure_contract::FailureClass::Unsupported
-            );
-            assert_eq!(
-                fact.reason(),
-                novarocks_failure_contract::sql_reason::STRUCTURAL_WAIT_CYCLE
-            );
+            let is_explain = matches!(&intent, SqlCompileIntent::Explain { .. });
+            let completed = completed_sql(sql, intent, 49);
+            let modes: Vec<_> = completed
+                .plan()
+                .edges()
+                .values()
+                .filter_map(|edge| edge.kind.cte_delivery_mode().map(|mode| (edge.id, mode)))
+                .collect();
+            if is_explain {
+                assert_eq!(modes_from_query.as_ref(), Some(&modes));
+                let rendered = completed.render_explain_lines().unwrap().join("\n");
+                for mode in ["coupled", "retained"] {
+                    assert!(rendered.contains(&format!("kind=cte-multicast delivery={mode}")));
+                }
+            } else {
+                assert_eq!(modes.len(), 2);
+                assert!(
+                    modes
+                        .iter()
+                        .any(|(_, mode)| *mode == CteDeliveryMode::Retained)
+                );
+                assert!(
+                    modes
+                        .iter()
+                        .any(|(_, mode)| *mode == CteDeliveryMode::Coupled)
+                );
+                modes_from_query = Some(modes);
+            }
         }
     }
 
@@ -5542,7 +5562,7 @@ mod tests {
                 let cte_edges = plan
                     .edges()
                     .values()
-                    .filter(|edge| edge.kind == novarocks_physical_plan::EdgeKind::CteMulticast)
+                    .filter(|edge| edge.kind.cte_delivery_mode().is_some())
                     .collect::<Vec<_>>();
                 assert_eq!(
                     cte_edges.len(),

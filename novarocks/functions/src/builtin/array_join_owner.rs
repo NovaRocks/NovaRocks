@@ -175,6 +175,8 @@ impl PureFunctionMetadataOwner for ArrayJoinOwner {
 }
 
 impl FunctionEffectOwner for ArrayJoinOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -212,6 +214,8 @@ impl FunctionEffectOwner for ArrayJoinOwner {
 }
 
 impl PureScalarImplementation for ArrayJoinOwner {
+    crate::register_checked_pure_preparation!(scalar, "array-join-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

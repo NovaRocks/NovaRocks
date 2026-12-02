@@ -82,6 +82,7 @@ fn policy() -> ConstantPolicy {
 }
 fn request(arguments: Vec<FunctionArgument<ConstantReference>>) -> PhysicalCallRequest {
     PhysicalCallRequest {
+        json_path: None,
         logical_argument_count: arguments.len(),
         arguments: arguments.into_boxed_slice(),
         expected_result_type: None,
@@ -414,6 +415,7 @@ fn static_requests_keep_original_none_some_constraint_and_reference_address() {
     for constraint in [None, Some(integer(true))] {
         for constant in [None, Some(address)] {
             let original = PhysicalCallRequest {
+                json_path: None,
                 expected_result_type: constraint.clone(),
                 ..request(vec![FunctionArgument::Value {
                     value_type: integer(false),

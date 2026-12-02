@@ -56,33 +56,37 @@ pub(crate) fn plain_fixed_width(
 pub(crate) fn contains_sql_read_projection(
     fields: &[Arc<crate::iceberg::spec::NestedField>],
     nominals: &super::nominal_declaration::NominalSourceDeclarations,
+    projection: IcebergReadProjection,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<bool, Failure> {
     for field in fields {
         creation.work(1)?;
         let contains = match field.field_type.as_ref() {
             Type::Primitive(primitive) => {
-                matches!(
-                    primitive,
-                    PrimitiveType::String | PrimitiveType::Binary | PrimitiveType::Fixed(_)
-                ) && !nominals.contains_key(&field.id)
+                (matches!(primitive, PrimitiveType::String | PrimitiveType::Binary)
+                    || (matches!(primitive, PrimitiveType::Fixed(_))
+                        && projection.projects_fixed_as_binary()))
+                    && !nominals.contains_key(&field.id)
             }
             Type::Struct(fields) => {
-                contains_sql_read_projection(fields.fields(), nominals, creation)?
+                contains_sql_read_projection(fields.fields(), nominals, projection, creation)?
             }
             Type::List(list) => contains_sql_read_projection(
                 std::slice::from_ref(&list.element_field),
                 nominals,
+                projection,
                 creation,
             )?,
             Type::Map(map) => {
                 contains_sql_read_projection(
                     std::slice::from_ref(&map.key_field),
                     nominals,
+                    projection,
                     creation,
                 )? || contains_sql_read_projection(
                     std::slice::from_ref(&map.value_field),
                     nominals,
+                    projection,
                     creation,
                 )?
             }

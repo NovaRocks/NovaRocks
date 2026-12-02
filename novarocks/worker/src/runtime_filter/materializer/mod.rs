@@ -23,6 +23,8 @@ pub mod range;
 
 use std::sync::Arc;
 
+use arrow::datatypes::DataType;
+
 use novarocks_execution::runtime_filter::{
     LogicalVersion, RuntimeFilterMembershipSchema, contribution::ValueDomainDelta,
 };
@@ -137,6 +139,26 @@ pub enum NoAcceptedRepresentation {
 pub enum MaterializationUnavailable {
     ResourceLimit,
     MaterializationFailed,
+}
+
+/// Lower bound for the existing exact membership admission. All authorized
+/// profiles must admit at least this much encoded and resident data. Final
+/// admission also checks the real profile and scratch space.
+pub(super) fn membership_exact_minimum_bytes(
+    schema: &RuntimeFilterMembershipSchema,
+    membership_values_bytes: usize,
+    key_count: usize,
+    contains_null: bool,
+) -> Result<usize, ArtifactCodecError> {
+    let is_empty = key_count == 0 && !contains_null;
+    let leaf_bytes = leaf::membership_leaf_encoded_len(schema, membership_values_bytes, is_empty)?;
+    let text_key_count = if matches!(schema.data_type(), DataType::Utf8 | DataType::Utf8View) {
+        key_count
+    } else {
+        0
+    };
+    ArtifactBundle::single_membership_minimum_bytes(leaf_bytes, text_key_count)
+        .map_err(|_| ArtifactCodecError::LengthOverflow)
 }
 
 pub fn materialize_membership(
@@ -487,6 +509,57 @@ mod tests {
         RuntimeFilterNullSemantics, contribution::MembershipValues,
     };
     use std::collections::BTreeSet;
+
+    #[test]
+    fn membership_minimum_agrees_with_exact_admission_and_text_resident_index() {
+        let profile =
+            ConsumerArtifactProfile::new(BTreeSet::from([ArtifactKind::ValueSet]), None).unwrap();
+        let schema = RuntimeFilterMembershipSchema::new(
+            &DataType::Utf8,
+            RuntimeFilterNullSemantics::NullSafeEqual,
+        )
+        .unwrap();
+        let values = MembershipValues::utf8(["", "a", "å"]);
+        let count = 3;
+        let values_len = values.encoded_len_for_count(count, 3).unwrap();
+        let domain = ValueDomainDelta::new(values, true);
+        let lower = membership_exact_minimum_bytes(&schema, values_len, count, true).unwrap();
+        let leaf_len = leaf::membership_leaf_encoded_len(&schema, values_len, false).unwrap();
+        assert_eq!(
+            leaf::encode_membership_leaf(&domain, &schema, LogicalVersion::FIRST)
+                .unwrap()
+                .len(),
+            leaf_len,
+        );
+        let materialize_at = |limit| {
+            materialize_membership(
+                7,
+                &domain,
+                &schema,
+                LogicalVersion::FIRST,
+                &profile,
+                MaterializationAdmission::new(limit),
+            )
+        };
+        let MaterializationOutcome::Published(large) = materialize_at(4096) else {
+            panic!("text fixture fits the generous artifact limit");
+        };
+        let accounted =
+            ArtifactBundle::accounted_resident_bytes(&profile, large.artifacts()).unwrap();
+        assert!(lower <= accounted);
+        assert!(matches!(
+            materialize_at(lower - 1),
+            MaterializationOutcome::Unavailable(MaterializationUnavailable::ResourceLimit)
+        ));
+        assert!(matches!(
+            materialize_at(accounted),
+            MaterializationOutcome::Published(_)
+        ));
+        assert!(matches!(
+            materialize_at(accounted - 1),
+            MaterializationOutcome::Unavailable(MaterializationUnavailable::ResourceLimit)
+        ));
+    }
 
     #[test]
     fn admission_materializes_empty_domain_without_logical_reimplementation() {

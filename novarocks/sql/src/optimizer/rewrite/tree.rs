@@ -375,7 +375,6 @@ mod tests {
                     columns: vec![output.clone()],
                     predicates: vec![],
                     required_columns: None,
-                    variant_columns: vec![],
                     mv_rewritten_from: None,
                 }),
                 vec![],
@@ -427,7 +426,6 @@ mod tests {
                 columns: vec![output_column("c1")],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             vec![],
@@ -530,6 +528,7 @@ mod tests {
                 | Operator::LogicalRepeat(_)
                 | Operator::LogicalChangeEventExpand(_)
                 | Operator::LogicalContentApply(_)
+                | Operator::LogicalPersistentGroupingHash(_)
                 | Operator::LogicalCTEAnchor(_)
                 | Operator::LogicalCTEProduce(_)
                 | Operator::LogicalCTEConsume(_)
@@ -557,6 +556,7 @@ mod tests {
                 | Operator::PhysicalRepeat(_)
                 | Operator::PhysicalChangeEventExpand(_)
                 | Operator::PhysicalContentApply(_)
+                | Operator::PhysicalPersistentGroupingHash(_)
                 | Operator::PhysicalUnion(_)
                 | Operator::PhysicalIntersect(_)
                 | Operator::PhysicalExcept(_)

@@ -314,10 +314,16 @@ fn node_runtime_filter_bindings(kind: &ProgramNodeKind) -> Vec<u32> {
         ProgramNodeKind::Join {
             runtime_filters,
             runtime_filter_consumers,
+            runtime_filter_build_presence,
             ..
-        } => runtime_filters
+        } => runtime_filter_build_presence
             .iter()
-            .map(|filter| filter.producer.binding_id())
+            .map(|producer| producer.binding_id())
+            .chain(
+                runtime_filters
+                    .iter()
+                    .map(|filter| filter.producer.binding_id()),
+            )
             .chain(
                 runtime_filter_consumers
                     .iter()
@@ -1016,6 +1022,56 @@ fn build_recursive_node(
                     format!("missing exchange binding for compiled receiver node {receiver}"),
                 )
             })?;
+            if id == program.graph().root()
+                && matches!(program.graph().sink(), Some(novarocks_local_program::StaticSinkProgram::RootResult(contract))
+                if contract.kind() == novarocks_result_contract::RootOutputKind::InternalFacts(
+                    novarocks_result_contract::InternalResultDomain::DeleteVerificationV1,
+                ))
+            {
+                use crate::exec::operators::logical_change_summary::{
+                    SourceBoundSummaryInput, VerificationSummarySourceFactory,
+                };
+                use novarocks_result_contract::SummaryKind;
+                let kind = SummaryKind::DeleteVerification;
+                let sources = ctx
+                    .exchange_bindings
+                    .summary_roster(receiver)
+                    .filter(|sources| sources.len() == binding.expected_senders)
+                    .ok_or_else(|| {
+                        program_failure(
+                            FragmentBindingErrorKind::MissingAssignment,
+                            "delete verification root has no exact summary source roster",
+                        )
+                    })?;
+                let handle = binding
+                    .receiver_port
+                    .receiver_pin(
+                        crate::runtime::task::io::ExchangeReceiverKey {
+                            task_key: novarocks_types::identity::UniqueId::new(
+                                binding.key.task_key_hi,
+                                binding.key.task_key_lo,
+                            ),
+                            node_id: binding.key.node_id,
+                        },
+                        binding.expected_senders,
+                    )
+                    .map_err(|cause| cause.into_execution())?;
+                let input = SourceBoundSummaryInput::new(
+                    kind,
+                    handle,
+                    sources,
+                    node.output_layout().clone(),
+                )?;
+                return Ok(PipelineBuildResult {
+                    pipeline: new_source_pipeline_with_dop(
+                        ctx,
+                        Box::new(VerificationSummarySourceFactory::new(input)),
+                        1,
+                    ),
+                    extra_pipelines: Vec::new(),
+                    stream: StreamDesc::single(),
+                });
+            }
             let position_shards = match program.exchange_inputs().get(&id).map(|input| input.role) {
                 Some(novarocks_local_program::ProgramOutputRole::PositionShards {
                     group, ..
@@ -1049,10 +1105,16 @@ fn build_recursive_node(
                 }
                 _ => None,
             };
-            let source: Box<dyn OperatorFactory> = Box::new(
-                ExchangeSourceFactory::new_compiled(node_id, binding)
-                    .with_position_shards(position_shards),
-            );
+            let source = ExchangeSourceFactory::new_compiled(node_id, binding)
+                .with_position_shards(position_shards);
+            #[cfg(novarocks_dev_controls)]
+            let source = {
+                // receiver_node_id already checked that this node has a
+                // compiled inbound edge with the original addresses.
+                let edge = &program.exchange_inputs()[&id];
+                source.with_observed_edge(edge.edge, edge.source_fragment)
+            };
+            let source: Box<dyn OperatorFactory> = Box::new(source);
             // Every driver pulls from the one instance-wide receiver.
             let pipeline = new_source_pipeline(ctx, source);
             Ok(PipelineBuildResult {
@@ -1318,6 +1380,50 @@ fn build_recursive_node(
             ));
             Ok(build)
         }
+        ProgramNodeKind::PersistentGroupingHash {
+            input,
+            keys,
+            algorithm,
+        } => {
+            let mut child = build_node(program, *input, ctx, error, ordered)?;
+            let layout = program.graph().nodes()[input.index()].output_layout();
+            let keys = keys
+                .iter()
+                .map(|slot| {
+                    let ordinal = layout
+                        .slots()
+                        .iter()
+                        .position(|actual| actual == slot)
+                        .ok_or_else(|| {
+                            program_failure(
+                                FragmentBindingErrorKind::InvalidAssignment,
+                                "persistent grouping hash input value is absent",
+                            )
+                        })?;
+                    let binding = layout.value_binding(*slot).ok_or_else(|| {
+                        program_failure(
+                            FragmentBindingErrorKind::InvalidAssignment,
+                            "persistent grouping hash input value has no exact declaration",
+                        )
+                    })?;
+                    let binding =
+                        novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+                            binding.clone(),
+                        )
+                        .map_err(ExecutionFailure::from_domain)?;
+                    Ok((ordinal, binding))
+                })
+                .collect::<ExecutionResult<_>>()?;
+            child.pipeline.factories.push(Box::new(
+                crate::exec::operators::PersistentGroupingHashFactory::new(
+                    program.graph().nodes()[id.index()].output_layout().clone(),
+                    keys,
+                    *algorithm,
+                    Arc::clone(error),
+                ),
+            ));
+            Ok(child)
+        }
         ProgramNodeKind::ContentApply(spec) => {
             let weighted = build_node(program, spec.weighted_input, ctx, error, ordered)?;
             let target = build_node(program, spec.target_input, ctx, error, ordered)?;
@@ -1399,6 +1505,21 @@ fn finish_linear_aggregate(
     let node_id = display_id(id)?;
     // Preserve the original Partial -> exchange -> Final driver placement.
     let complete = factory.completes_groups();
+    let variant_grouping = match program.graph().nodes()[id.index()].kind() {
+        ProgramNodeKind::Aggregate { group_by, .. } => group_by.iter().any(|reference| {
+            program
+                .unit(reference.unit)
+                .and_then(|unit| {
+                    let root = unit.root(reference.root)?;
+                    match unit.types().get(root.definition.index())? {
+                        novarocks_type_contract::FunctionArgumentType::Value(ty) => Some(ty),
+                        _ => None,
+                    }
+                })
+                .is_some_and(|ty| novarocks_type_contract::contains_variant(ty.value_type()))
+        }),
+        _ => false,
+    };
     if factory.requires_local_update_stages() && build.pipeline.dop > 1 {
         let partition_slots = factory.local_group_partition_slots();
         let (partial, final_stage) = factory.into_local_update_stages()?;
@@ -1406,7 +1527,10 @@ fn finish_linear_aggregate(
         let layout = program.graph().nodes()[id.index()].output_layout();
         build = place_compiled_aggregate_groups(build, ctx, node_id, layout, partition_slots)?;
         factory = final_stage;
-    } else if complete && factory.requires_raw_group_input() && build.pipeline.dop > 1 {
+    } else if complete
+        && (factory.requires_raw_group_input() || variant_grouping)
+        && build.pipeline.dop > 1
+    {
         let ProgramNodeKind::Aggregate {
             input, group_by, ..
         } = program.graph().nodes()[id.index()].kind()
@@ -1479,17 +1603,21 @@ fn place_compiled_aggregate_groups(
     let partitions = build.pipeline.dop as usize;
     let keys = frozen_routing_keys(layout, &slots)?;
     use novarocks_type_contract::PartitionHashAlgorithm;
-    let algorithm =
-        PartitionHashAlgorithm::for_grouping_keys(keys.iter().map(|(_, ty)| ty.data_type()));
-    if algorithm == PartitionHashAlgorithm::NativeExchangeV2 {
-        Ok(shuffle_compiled_map_group_keys(
-            build, ctx, node_id, keys, partitions,
-        ))
-    } else {
-        Ok(shuffle_compiled_group_input_slots(
-            build, ctx, node_id, slots, partitions,
-        ))
-    }
+    let algorithm = PartitionHashAlgorithm::for_grouping_value_types(keys.iter().map(|(_, ty)| ty));
+    Ok(match algorithm {
+        PartitionHashAlgorithm::NativeVariantGroupingV1 => shuffle_local_partition(
+            build,
+            ctx,
+            node_id,
+            LocalExchangePartitionSpec::VariantGroupingInputSlots(keys),
+            Distribution::Any,
+            partitions,
+        ),
+        PartitionHashAlgorithm::NativeExchangeV2 => {
+            shuffle_compiled_map_group_keys(build, ctx, node_id, keys, partitions)
+        }
+        _ => shuffle_compiled_group_input_slots(build, ctx, node_id, slots, partitions),
+    })
 }
 
 fn profile_created_factories(

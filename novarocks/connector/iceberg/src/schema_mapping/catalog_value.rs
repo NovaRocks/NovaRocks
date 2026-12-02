@@ -41,14 +41,7 @@ pub(crate) fn table(
 ) -> Result<ConnectorReadExecutionSchema, Failure> {
     creation.work(1)?;
     let document = super::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
-    table_from_document(
-        &document,
-        declaration,
-        pseudo_columns,
-        None,
-        false,
-        creation,
-    )
+    table_from_document(&document, declaration, pseudo_columns, None, None, creation)
 }
 
 pub(crate) fn statistics_read_projection(
@@ -58,7 +51,16 @@ pub(crate) fn statistics_read_projection(
 ) -> Result<ConnectorReadExecutionSchema, Failure> {
     creation.work(1)?;
     let document = super::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
-    table_read_projection(&document, declaration, &[], None, creation)
+    table_read_projection(
+        &document,
+        declaration,
+        &[],
+        None,
+        IcebergReadProjection::for_state_owner(
+            crate::document_storage::keyed::aggregate_state::read_storage_owner(metadata)?,
+        ),
+        creation,
+    )
 }
 
 /// Reuse the same validated document for catalog schema and planning facts.
@@ -75,7 +77,7 @@ pub(crate) fn table_with_document(
         declaration,
         pseudo_columns,
         mutation,
-        false,
+        None,
         creation,
     )
 }
@@ -85,6 +87,7 @@ pub(crate) fn table_read_projection(
     declaration: &Schema,
     pseudo_columns: &[String],
     mutation: Option<&crate::typed_read::schema_binding::MutationMetadataSchema>,
+    projection: IcebergReadProjection,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<ConnectorReadExecutionSchema, Failure> {
     table_from_document(
@@ -92,7 +95,7 @@ pub(crate) fn table_read_projection(
         declaration,
         pseudo_columns,
         mutation,
-        true,
+        Some(projection),
         creation,
     )
 }
@@ -102,7 +105,7 @@ fn table_from_document(
     declaration: &Schema,
     pseudo_columns: &[String],
     mutation: Option<&crate::typed_read::schema_binding::MutationMetadataSchema>,
-    project_read: bool,
+    projection: Option<IcebergReadProjection>,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<ConnectorReadExecutionSchema, Failure> {
     let integers = crate::scalar_integer_domain::of_schema(declaration, &document.integers)?;
@@ -118,13 +121,13 @@ fn table_from_document(
     let mut bindings = creation.reserve(count)?;
     for field in declaration.as_struct().fields() {
         let integer = integers.get(&field.id).copied();
-        let value = if project_read {
+        let value = if let Some(projection) = projection {
             super::typed_value::from_field(
                 field,
                 !field.required,
                 nominals,
                 integer,
-                IcebergReadProjection::Sql,
+                projection,
                 creation,
             )?
         } else {

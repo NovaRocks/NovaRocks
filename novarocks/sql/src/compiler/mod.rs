@@ -90,9 +90,10 @@ pub use mv_rewrite::{
     SqlImvPartitionFieldFacts, SqlImvPartitionTransformFacts, SqlImvQualifiedFieldFacts,
     SqlImvRefreshHistoryFacts, SqlImvRewriteSnapshotBuilder, SqlImvRewriteSnapshotHandle,
     SqlImvSchemaContractFacts, SqlImvTargetColumnsFacts, SqlImvTargetContractFacts,
-    SqlImvTargetVisibleColumnFacts, SqlMvDefinitionResolutionContext, SqlMvRelationOccurrenceId,
-    SqlMvRewriteBaseTableFacts, SqlMvRewriteDefinitionFacts, SqlMvRewritePublicationInput,
-    SqlMvRewritePublicationRelation, SqlMvRewriteSelectionFacts, SqlMvRewriteSourceOccurrenceFacts,
+    SqlImvTargetVisibleColumnFacts, SqlMvContentApplyTarget, SqlMvDefinitionResolutionContext,
+    SqlMvRelationOccurrenceId, SqlMvRewriteBaseTableFacts, SqlMvRewriteDefinitionFacts,
+    SqlMvRewritePublicationInput, SqlMvRewritePublicationRelation, SqlMvRewriteSelectionFacts,
+    SqlMvRewriteSourceOccurrenceFacts,
 };
 pub(crate) use statement_system_relation::StatementSystemRelationSource;
 pub(crate) use statement_system_relation::statement_system_relation_site;
@@ -350,6 +351,18 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         Ok(())
     }
 
+    /// Final SQL shape with the original argument sources. Only DESCRIBE uses
+    /// parameter provenance to defer an unresolved type at this boundary.
+    fn admit_call_lifecycle_observed(
+        &self,
+        binding: &novarocks_functions::ResolvedFunctionBinding,
+        _arguments: &[novarocks_functions::FunctionArgument],
+        lifecycle: novarocks_functions::PureCallLifecycle,
+        control: &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<(), novarocks_functions::FunctionBindingError> {
+        self.admit_bound_lifecycle_observed(binding, lifecycle, control)
+    }
+
     /// Exact time dependencies of the selected scalar, if its declaration
     /// belongs to this SQL catalogue.
     fn scalar_time_dependencies(
@@ -386,6 +399,29 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
     /// granted. An already scoped snapshot preserves its one projection.
     fn snapshot_for_scalar_presence(&self) -> Arc<dyn SqlFunctionCatalog> {
         scalar_presence_catalog::scope(self.snapshot())
+    }
+
+    /// Borrow the execution catalogue already held by this statement owner.
+    fn execution_seal(&self) -> Option<&Arc<novarocks_functions::PureEngineFunctionCatalog>> {
+        None
+    }
+
+    /// Freeze the original binding owner with the one immutable execution
+    /// catalogue supplied by the statement's compilation authority.
+    fn snapshot_with_execution(
+        &self,
+        installed: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    ) -> Arc<dyn SqlFunctionCatalog> {
+        scalar_presence_catalog::scope_execution(self.snapshot(), installed)
+    }
+
+    /// Retain the original parameter backing identities for one DESCRIBE.
+    #[doc(hidden)]
+    fn snapshot_for_description(
+        &self,
+        parameters: Arc<[novarocks_constant_contract::ConstantBackingIdentity]>,
+    ) -> Arc<dyn SqlFunctionCatalog> {
+        scalar_presence_catalog::scope_description(self.snapshot(), parameters)
     }
 
     /// Instantiate only this exact installed identity and overload. This does
@@ -645,6 +681,22 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
 
     /// Planner-only normalization selected after JSON membership admission.
     fn resolve_json_canonical_key_binding(
+        &self,
+        _argument: &novarocks_functions::FunctionArgument,
+        control: &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<
+        novarocks_functions::ResolvedFunctionBinding,
+        novarocks_functions::FunctionBindingError,
+    > {
+        control.checkpoint(
+            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            0,
+        )?;
+        Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
+    }
+
+    /// Planner-only normalization for a proven ordinary JSON relation key.
+    fn resolve_json_canonical_key_view_binding(
         &self,
         _argument: &novarocks_functions::FunctionArgument,
         control: &dyn novarocks_type_contract::PureCompileControl,
@@ -1111,12 +1163,22 @@ pub enum SqlFinalPlanEvent {
 /// Passive observation only. Compilation takes no authority from the observer.
 pub type SqlFinalPlanObserver = dyn Fn(SqlFinalPlanEvent) + Send + Sync;
 
-/// Read-only request control observed by compiler phases.
+/// Creates an optional path fold's opaque allocation host from original statement custody.
+pub type SqlJsonPathFoldAllocator = dyn Fn(
+        &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<
+        Arc<dyn novarocks_functions::AggregateStateAllocator>,
+        novarocks_type_contract::CompileControlError,
+    > + Send
+    + Sync;
+
+/// Request control observed by compiler phases with an optional path-only host.
 #[derive(Clone)]
 pub struct SqlCompileControl {
     deadline: Option<Instant>,
     cancellation: Arc<dyn SqlCancellationObservation>,
     fold_dependency_observer: Option<Arc<dyn SqlFoldDependencyObserver>>,
+    json_path_fold_allocator: Option<Arc<SqlJsonPathFoldAllocator>>,
     final_plan_observer: Option<Arc<SqlFinalPlanObserver>>,
 }
 
@@ -1137,6 +1199,7 @@ impl SqlCompileControl {
             deadline,
             cancellation,
             fold_dependency_observer: None,
+            json_path_fold_allocator: None,
             final_plan_observer: None,
         }
     }
@@ -1149,6 +1212,7 @@ impl SqlCompileControl {
             deadline: None,
             cancellation: Arc::new(SqlNeverCancelled),
             fold_dependency_observer: None,
+            json_path_fold_allocator: None,
             final_plan_observer: None,
         }
     }
@@ -1165,6 +1229,19 @@ impl SqlCompileControl {
     pub fn with_final_plan_observer(mut self, observer: Arc<SqlFinalPlanObserver>) -> Self {
         self.final_plan_observer = Some(observer);
         self
+    }
+
+    /// Attach a lazy allocation author for this statement's SQL/JSON path folds.
+    pub fn with_json_path_fold_allocator(
+        mut self,
+        allocator: Arc<SqlJsonPathFoldAllocator>,
+    ) -> Self {
+        self.json_path_fold_allocator = Some(allocator);
+        self
+    }
+
+    pub(crate) fn json_path_fold_allocator(&self) -> Option<&Arc<SqlJsonPathFoldAllocator>> {
+        self.json_path_fold_allocator.as_ref()
     }
 
     fn observe_final_plan(&self, event: SqlFinalPlanEvent) {
@@ -1353,7 +1430,7 @@ impl<'a> SqlAnalyzeRequest<'a> {
         // Retain the same original catalogue after the original entry control check.
         let scoped = self
             .function_catalog()
-            .map(|functions| functions.snapshot_for_scalar_presence());
+            .map(|functions| functions.snapshot_with_execution(Arc::clone(&self.sealed_functions)));
         self.functions = None;
         self.owned_functions = scoped;
     }
@@ -1404,10 +1481,240 @@ pub struct SqlAnalyzedQuery {
 }
 
 impl SqlAnalyzedQuery {
+    /// Attach the read-only target probe to an already signed relation of
+    /// complete visible tuples. The caller owns their state-change window.
+    pub fn for_mv_content_verification(
+        self,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+    ) -> Result<Self, SqlCompileError> {
+        self.with_mv_content_apply(target, control, true)
+    }
+
     pub(crate) fn logical_plan_mut_for_mv_partition_sources(
         &mut self,
     ) -> &mut crate::planner::logical::LogicalPlanNode {
         &mut self.logical_plan
+    }
+
+    pub(crate) fn into_mv_content_change_stream(
+        self,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+    ) -> Result<Self, SqlCompileError> {
+        let mut analyzed = self.with_mv_content_apply(target, control, false)?;
+        analyzed.intent = SqlCompileIntent::ChangeStreamWrite;
+        Ok(analyzed)
+    }
+
+    fn with_mv_content_apply(
+        mut self,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+        verify_only: bool,
+    ) -> Result<Self, SqlCompileError> {
+        use std::{cell::RefCell, rc::Rc};
+        if self.intent != SqlCompileIntent::Query {
+            return Err(SqlCompileError::InvalidRequest(
+                "MV content apply requires an analyzed signed producer".into(),
+            ));
+        }
+        control.check()?;
+        let factory = Rc::new(RefCell::new(self.factory));
+        let mut rewrite =
+            crate::optimizer::rewrite::context::RewriteContext::for_mv_refresh_with_settings(
+                self.settings.clone(),
+                self.decimal_overflow_policy,
+                control,
+            );
+        rewrite.set_column_ref_factory(Rc::clone(&factory));
+        rewrite.set_function_catalog(Arc::clone(&self.function_catalog));
+        self.logical_plan = crate::planner::imv_rewrite::content_apply::assemble_for_target(
+            self.logical_plan,
+            target,
+            &rewrite,
+            verify_only,
+        )?;
+        drop(rewrite);
+        self.factory = Rc::try_unwrap(factory)
+            .map_err(|_| {
+                SqlCompileError::Compilation(
+                    "MV content application retained its original column factory".into(),
+                )
+            })?
+            .into_inner();
+        self.mv_rewrite = mv_rewrite::SqlMvRewriteAnalysis::empty(self.constant_policy);
+        self.root_semantics = Self::generated_root_semantics(&self.logical_plan)?;
+        control.check()?;
+        Ok(self)
+    }
+
+    fn generated_root_semantics(
+        plan: &crate::planner::logical::LogicalPlanNode,
+    ) -> Result<root_output::RootOutputSemantics, SqlCompileError> {
+        let columns = crate::planner::plan_output_columns(plan)?;
+        let names = columns
+            .iter()
+            .map(|column| Some(column.name.clone()))
+            .collect();
+        Ok(root_output::RootOutputSemantics::from_declared_names(
+            &columns, names,
+        )?)
+    }
+
+    pub(crate) fn rewrite_private_aggregate_state(
+        &mut self,
+        private: crate::mv_refresh::first_refresh::private_aggregate::PrivateAggregateComputation,
+        control: &SqlCompileControl,
+    ) -> Result<(), SqlCompileError> {
+        let plan = crate::mv_refresh::first_refresh::private_aggregate::rewrite(
+            private,
+            &self.logical_plan,
+            &mut self.factory,
+            &self.sealed_functions,
+            self.decimal_overflow_policy,
+            self.constant_policy,
+            control,
+        )?;
+        self.root_semantics = Self::generated_root_semantics(&plan)?;
+        self.logical_plan = plan;
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn rewrite_private_distinct_repair(
+        &mut self,
+        layout: &crate::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
+        source: &crate::mv_refresh::first_refresh::private_aggregate::StateWindow,
+        occurrence: SqlMvRelationOccurrenceId,
+        sliced_to: Option<&crate::mv_refresh::first_refresh::SqlMvPartitionSourceBinding>,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+    ) -> Result<crate::planner::physical::required_repair_scope::RequiredRepairScope, SqlCompileError>
+    {
+        use crate::mv_refresh::first_refresh::private_aggregate::DistinctRepairSource;
+        self.rewrite_private_distinct_repair_source(
+            layout,
+            DistinctRepairSource::Single {
+                window: source,
+                occurrence,
+                sliced_to,
+            },
+            target,
+            control,
+        )
+    }
+
+    pub(crate) fn rewrite_private_distinct_repair_source(
+        &mut self,
+        layout: &crate::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
+        source: crate::mv_refresh::first_refresh::private_aggregate::DistinctRepairSource<'_>,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+    ) -> Result<crate::planner::physical::required_repair_scope::RequiredRepairScope, SqlCompileError>
+    {
+        let (plan, claim) =
+            crate::mv_refresh::first_refresh::private_aggregate::rewrite_distinct_repair_candidate(
+                &self.logical_plan,
+                layout,
+                source,
+                target,
+                &mut self.factory,
+                &self.sealed_functions,
+                self.decimal_overflow_policy,
+                self.constant_policy,
+                control,
+            )?;
+        self.root_semantics = Self::generated_root_semantics(&plan)?;
+        self.logical_plan = plan;
+        Ok(claim)
+    }
+
+    pub(crate) fn rewrite_private_scoped_extrema(
+        &mut self,
+        layout: &crate::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
+        source: &crate::mv_refresh::first_refresh::private_aggregate::StateWindow,
+        occurrence: SqlMvRelationOccurrenceId,
+        sliced_to: Option<&crate::mv_refresh::first_refresh::SqlMvPartitionSourceBinding>,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+    ) -> Result<crate::planner::physical::required_repair_scope::RequiredRepairScope, SqlCompileError>
+    {
+        let (plan, claim) =
+            crate::mv_refresh::first_refresh::private_aggregate::rewrite_extrema_repair_candidate(
+                &self.logical_plan,
+                layout,
+                source,
+                occurrence,
+                sliced_to,
+                target,
+                &mut self.factory,
+                &self.sealed_functions,
+                self.decimal_overflow_policy,
+                self.constant_policy,
+                control,
+            )?;
+        self.root_semantics = Self::generated_root_semantics(&plan)?;
+        self.logical_plan = plan;
+        Ok(claim)
+    }
+
+    pub(crate) fn rewrite_private_scoped_sketch(
+        &mut self,
+        layout: &crate::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
+        source: &crate::mv_refresh::first_refresh::private_aggregate::StateWindow,
+        occurrence: SqlMvRelationOccurrenceId,
+        sliced_to: Option<&crate::mv_refresh::first_refresh::SqlMvPartitionSourceBinding>,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+    ) -> Result<crate::planner::physical::required_repair_scope::RequiredRepairScope, SqlCompileError>
+    {
+        let (plan, claim) =
+            crate::mv_refresh::first_refresh::private_aggregate::rewrite_sketch_repair_candidate(
+                &self.logical_plan,
+                layout,
+                source,
+                occurrence,
+                sliced_to,
+                target,
+                &mut self.factory,
+                &self.sealed_functions,
+                self.decimal_overflow_policy,
+                self.constant_policy,
+                control,
+            )?;
+        self.root_semantics = Self::generated_root_semantics(&plan)?;
+        self.logical_plan = plan;
+        Ok(claim)
+    }
+
+    pub(crate) fn rewrite_private_scoped_bigint_average(
+        &mut self,
+        layout: &crate::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
+        source: &crate::mv_refresh::first_refresh::private_aggregate::StateWindow,
+        occurrence: SqlMvRelationOccurrenceId,
+        sliced_to: Option<&crate::mv_refresh::first_refresh::SqlMvPartitionSourceBinding>,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+    ) -> Result<crate::planner::physical::required_repair_scope::RequiredRepairScope, SqlCompileError>
+    {
+        let (plan, claim) =
+            crate::mv_refresh::first_refresh::private_aggregate::rewrite_bigint_average_repair_candidate(
+                &self.logical_plan,
+                layout,
+                source,
+                occurrence,
+                sliced_to,
+                target,
+                &mut self.factory,
+                &self.sealed_functions,
+                self.decimal_overflow_policy,
+                self.constant_policy,
+                control,
+            )?;
+        self.root_semantics = Self::generated_root_semantics(&plan)?;
+        self.logical_plan = plan;
+        Ok(claim)
     }
 
     pub(crate) fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
@@ -1579,6 +1886,7 @@ pub struct SqlMvRefreshAnalysisContext<'a> {
     pub current_database: String,
     pub catalog: &'a dyn SqlCatalogSnapshot,
     pub functions: &'a dyn SqlFunctionCatalog,
+    pub sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     pub constant_policy: novarocks_functions::ConstantValidation,
     pub control: SqlCompileControl,
 }
@@ -1593,6 +1901,7 @@ pub fn analyze_mv_refresh_input(
         current_database,
         catalog,
         functions,
+        sealed_functions,
         constant_policy,
         control,
     } = context;
@@ -1603,7 +1912,7 @@ pub fn analyze_mv_refresh_input(
         &crate::sql_mode::SqlSemanticSettings::default(),
     )
     .map_err(SqlCompileError::Compilation)?;
-    let scoped_functions = functions.snapshot_for_scalar_presence();
+    let scoped_functions = functions.snapshot_with_execution(sealed_functions);
     let functions = scoped_functions.as_ref();
     let admitted = crate::analyzer::analyze_mv_definition(
         &query,
@@ -1614,7 +1923,7 @@ pub fn analyze_mv_refresh_input(
         &control,
     )
     .map_err(SqlCompileError::from)?;
-    crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(admitted, query.span)
+    crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(admitted, &query)
 }
 
 /// Compile and render an IMV refresh EXPLAIN request without exposing its
@@ -1775,9 +2084,8 @@ impl SqlCompileOutput {
     }
 }
 
-/// A supported physical shape which requires decoupled retained output before
-/// it can run with bounded receivers. This is a SQL planning capability fact,
-/// not cancellation, malformed input, or an encoder-authored failure.
+/// A bounded data wait cycle that the planner cannot break with eligible
+/// retained CTE branches. This is a SQL planning capability fact.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StructuralWaitCycle {
     detail: Box<str>,
@@ -1827,8 +2135,7 @@ impl From<novarocks_functions::FunctionBindingError> for SqlCompileError {
     fn from(error: novarocks_functions::FunctionBindingError) -> Self {
         match error {
             novarocks_functions::FunctionBindingError::Control(error) => error.into(),
-            error @ (novarocks_functions::FunctionBindingError::VariantTargetType(_)
-            | novarocks_functions::FunctionBindingError::InvalidArguments(_)) => {
+            error @ novarocks_functions::FunctionBindingError::InvalidArguments(_) => {
                 Self::Analyze(AnalyzeError::function_binding(error))
             }
             error @ novarocks_functions::FunctionBindingError::UnavailableImplementation(_) => {
@@ -1933,6 +2240,19 @@ use completion_driver::{
     resume_statistics,
 };
 pub(crate) use system_table_completion::install as install_system_table_snapshots;
+
+pub(crate) fn admit_owned_function_catalog(
+    functions: Arc<dyn SqlFunctionCatalog>,
+    installed: &Arc<novarocks_functions::PureEngineFunctionCatalog>,
+) -> Arc<dyn SqlFunctionCatalog> {
+    if functions
+        .execution_seal()
+        .is_some_and(|actual| Arc::ptr_eq(actual, installed))
+    {
+        return functions;
+    }
+    scalar_presence_catalog::scope_execution(functions, Arc::clone(installed))
+}
 
 impl SqlCompiler {
     pub fn analyze(request: SqlAnalyzeRequest<'_>) -> Result<SqlAnalyzeOutput, SqlCompileError> {
@@ -2158,6 +2478,15 @@ impl SqlCompiler {
             ))));
         }
 
+        let function_catalog = request
+            .function_catalog()
+            .ok_or_else(|| {
+                SqlCompileError::InvalidRequest(
+                    "SQL optimization requires an immutable function catalog".to_string(),
+                )
+            })?
+            .snapshot();
+
         let mv_rewrite = if let Some(definitions) = request.mv_rewrite {
             let catalog = request
                 .catalog
@@ -2167,19 +2496,17 @@ impl SqlCompiler {
                     )
                 })?
                 .planner_table_provider();
-            let functions = request.function_catalog().ok_or_else(|| {
-                SqlCompileError::InvalidRequest(
-                    "MV rewrite analysis requires a function catalog".to_string(),
-                )
-            })?;
             mv_rewrite::analyze_candidates(
                 definitions,
                 catalog,
-                &request.session.current_database,
                 &logical_plan,
                 &factory,
-                functions,
-                &settings,
+                &function_catalog,
+                &mv_rewrite::SqlMvCandidateNormalization {
+                    settings: settings.clone(),
+                    decimal_overflow_policy,
+                    sealed_functions: Arc::clone(&request.sealed_functions),
+                },
                 request.constant_policy,
                 &request.control,
                 consumer_requires_semantic_snapshot,
@@ -2188,14 +2515,6 @@ impl SqlCompiler {
             mv_rewrite::SqlMvRewriteAnalysis::empty(request.constant_policy)
         };
         request.check_control()?;
-        let function_catalog = request
-            .function_catalog()
-            .ok_or_else(|| {
-                SqlCompileError::InvalidRequest(
-                    "SQL optimization requires an immutable function catalog".to_string(),
-                )
-            })?
-            .snapshot();
 
         Ok(Some(SqlAnalyzeOutput::Pending(SqlAnalyzedQuery {
             root_semantics,
@@ -2271,6 +2590,16 @@ impl SqlCompiler {
                 // the same fragment as the change-stream router.
                 Some(crate::optimizer::property::DistributionSpec::Any)
             }
+            SqlCompileIntent::Query
+                if matches!(
+                    &logical_plan.kind,
+                    crate::planner::logical::LogicalPlanKind::ContentApply(spec) if spec.verify_only
+                ) =>
+            {
+                // The later singleton root receives strict Task summaries.
+                // Keep the exact target probes partitioned here.
+                Some(crate::optimizer::property::DistributionSpec::Any)
+            }
             _ => None,
         };
         let optimized_tree = match root_distribution {
@@ -2287,7 +2616,7 @@ impl SqlCompiler {
                     decimal_overflow_policy,
                     &control,
                 )
-                .with_fold_dependency_observer(control.fold_dependency_observer().cloned()),
+                .with_fold_services(&control),
             ),
             None => crate::optimizer::optimize(
                 optimizer_expr,
@@ -2302,7 +2631,7 @@ impl SqlCompiler {
                     decimal_overflow_policy,
                     &control,
                 )
-                .with_fold_dependency_observer(control.fold_dependency_observer().cloned()),
+                .with_fold_services(&control),
             ),
         }?;
         control.check()?;
@@ -3182,6 +3511,8 @@ mod tests {
         let catalog = SqlPlannerTableSnapshot::new(&catalog);
         let functions = crate::functions::build_builtin_engine_function_catalog().unwrap();
         let error = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
+            sealed_functions:
+                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query(
                 "WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' SELECT k FROM missing_table",
@@ -3229,6 +3560,8 @@ mod tests {
         let functions = crate::functions::build_builtin_engine_function_catalog()
             .expect("builtin function catalog");
         let input = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
+            sealed_functions:
+                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query("SELECT order_id FROM orders"),
             current_database: "db".to_string(),
@@ -3258,6 +3591,8 @@ mod tests {
         let functions = crate::functions::build_builtin_engine_function_catalog()
             .expect("builtin function catalog");
         let error = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
+            sealed_functions:
+                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query("SELECT order_id FROM missing_orders"),
             current_database: "db".to_string(),

@@ -220,6 +220,7 @@ fn original_request_sources(
             .request(
                 definition,
                 PhysicalCallRequest {
+                    json_path: None,
                     arguments,
                     logical_argument_count: original.logical_argument_count,
                     expected_result_type: original.expected_result_type.cloned(),

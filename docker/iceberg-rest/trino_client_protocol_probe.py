@@ -10,6 +10,9 @@ G1 compares same-signature values; a declared future owner never permits a
 same-signature value mismatch. Numeric JSON tokens retain their lexical form.
 """
 import argparse
+import base64
+import binascii
+from datetime import date
 from decimal import Decimal
 import http.client
 import json
@@ -18,10 +21,12 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
 import urllib.parse
+from uuid import UUID
 
 import fixture_run
 import fixture_runtime as runtime
@@ -47,6 +52,7 @@ BASE_COLUMNS = ["bool_value", "int_value", "long_value", "real_value", "double_v
                 "ts_ntz_array", "ts_zoned_array"]
 TIME_COLUMNS = ["time_value", "time_array", "time_map"]
 VARIANT_COLUMNS = ["variant_value", "variant_array", "variant_map", "variant_row"]
+JAVA_VARIANT_TABLES = {mode: "java_variant_" + mode for mode in ("unshredded", "shredded")}
 SCRATCH_PURPOSES = {"encoding-conformance": "g1", "official-cli": "cli", "jdbc-probe": "jdbc"}
 
 
@@ -68,6 +74,169 @@ class JsonNumber(Decimal):
 def parse_page(raw):
     return json.loads(raw, parse_int=JsonNumber, parse_float=JsonNumber,
                       parse_constant=lambda value: (_ for _ in ()).throw(ProbeFailure("non-JSON numeric token: " + value)))
+
+
+def parq_integer(data, at, width, *, signed=False):
+    field = data[at:at + width]
+    if len(field) != width:
+        raise ProbeFailure("truncated Parquet Variant field")
+    return int.from_bytes(field, "little", signed=signed)
+
+
+def variant_dictionary(data):
+    header = parq_integer(data, 0, 1)
+    if header & 15 != 1:
+        raise ProbeFailure("unexpected Parquet Variant metadata version")
+    width = (header >> 6) + 1
+    count = parq_integer(data, 1, width)
+    payload = 1 + (count + 2) * width
+    if payload > len(data):
+        raise ProbeFailure("truncated Parquet Variant dictionary")
+    offsets = [parq_integer(data, 1 + (entry + 1) * width, width) for entry in range(count + 1)]
+    if offsets[0] != 0 or payload + offsets[-1] != len(data) or offsets != sorted(offsets):
+        raise ProbeFailure("invalid Parquet Variant dictionary extents")
+    return [
+        data[payload + start:payload + end].decode("utf-8")
+        for start, end in zip(offsets, offsets[1:])
+    ]
+
+
+def variant_value(data, keys):
+    header = parq_integer(data, 0, 1)
+    basic, tag = header & 3, header >> 2
+    if basic == 1:
+        if len(data) != tag + 1:
+            raise ProbeFailure("invalid Parquet Variant short string extent")
+        return ["string", data[1:].decode("utf-8")]
+    if basic in (2, 3):
+        return variant_collection(data, keys, tag, basic == 2)
+    if tag in (15, 16):
+        if len(data) != 5 + parq_integer(data, 1, 4):
+            raise ProbeFailure("invalid Parquet Variant variable-width extent")
+        value = data[5:]
+        if tag == 15:
+            return ["binary", value.hex()]
+        return ["string", value.decode("utf-8")]
+    if tag in (8, 9, 10):
+        width = {8: 4, 9: 8, 10: 16}[tag]
+        if len(data) != width + 2:
+            raise ProbeFailure("invalid Parquet Variant decimal extent")
+        return [f"decimal{width}", [parq_integer(data, 2, width, signed=True), data[1]]]
+    if tag == 20 and len(data) == 17:
+        return ["uuid", str(UUID(bytes=data[1:]))]
+    if tag in (0, 1, 2) and len(data) == 1:
+        return {0: ["null"], 1: ["boolean", True], 2: ["boolean", False]}[tag]
+    if tag in (7, 14):
+        kind, format_code = ("double", "<d") if tag == 7 else ("float", "<f")
+        return [kind, struct.unpack(format_code, data[1:])[0]]
+    fields = {
+        3: ("int8", 1), 4: ("int16", 2), 5: ("int32", 4), 6: ("int64", 8),
+        11: ("date", 4), 12: ("timestamp_utc_micros", 8), 13: ("timestamp_local_micros", 8),
+        17: ("time_micros", 8), 18: ("timestamp_utc_nanos", 8), 19: ("timestamp_local_nanos", 8),
+    }
+    field = fields.get(tag)
+    if field is None or len(data) != field[1] + 1:
+        raise ProbeFailure(f"unknown or malformed Parquet Variant primitive {tag}")
+    return [field[0], parq_integer(data, 1, field[1], signed=True)]
+
+
+def variant_collection(data, keys, tag, object_):
+    offset_width = (tag & 3) + 1
+    count_width = 4 if tag & (16 if object_ else 4) else 1
+    count = parq_integer(data, 1, count_width)
+    id_width = (((tag >> 2) & 3) + 1) if object_ else 0
+    ids = 1 + count_width
+    offsets = ids + id_width * count
+    payload = offsets + offset_width * (count + 1)
+    if payload > len(data):
+        raise ProbeFailure("truncated Parquet Variant collection directory")
+    starts = [parq_integer(data, offsets + i * offset_width, offset_width) for i in range(count)]
+    end = parq_integer(data, offsets + count * offset_width, offset_width)
+    if payload + end != len(data):
+        raise ProbeFailure("invalid Parquet Variant collection extent")
+    physical = sorted(starts) if object_ else starts
+    if (physical + [end])[0] != 0 or any(a >= b for a, b in zip(physical, physical[1:] + [end])):
+        raise ProbeFailure("invalid Parquet Variant child offsets")
+    # The physical extent is separate from the directory's lexical order.
+    ends = dict(zip(physical, physical[1:] + [end]))
+    values = [variant_value(data[payload + start:payload + ends[start]], keys) for start in starts]
+    if not object_:
+        return ["array", values]
+    names = [keys[parq_integer(data, ids + i * id_width, id_width)] for i in range(count)]
+    if names != sorted(set(names), key=lambda name: name.encode("utf-8")):
+        raise ProbeFailure("invalid Parquet Variant object names")
+    return ["object", dict(zip(names, values))]
+
+
+def decode_variant(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict) or value.keys() != {"metadata", "value"}:
+        raise ProbeFailure("missing independent metadata and value in Variant binary cell")
+    try:
+        metadata = base64.b64decode(value["metadata"], validate=True)
+        data = base64.b64decode(value["value"], validate=True)
+        return variant_value(data, variant_dictionary(metadata))
+    except (IndexError, TypeError, UnicodeError, binascii.Error, struct.error, ValueError) as error:
+        raise ProbeFailure("malformed Parquet Variant binary cell") from error
+
+
+def java_variant_inputs(mode):
+    if mode == "shredded":
+        return [["int32", 42], ["null"], None], [42, None, None]
+    # Independent observations of the fixture's declared Iceberg Java inputs.
+    # Binary leaves retain the width from the Java primitive or Decimal value.
+    day = (date(2024, 1, 2) - date(1970, 1, 1)).days
+    elapsed = (day * 24 + 3) * 3600 + 4 * 60 + 5
+    micros, nanos = elapsed * 10**6 + 123456, elapsed * 10**9 + 123456789
+    object_ = {"a": 42, "nested": {"a": 7}, "text": "hello"}
+    array = [1, None, "x"]
+    return [
+        None, ["null"], ["object", {
+            "a": ["int32", 42], "nested": ["object", {"a": ["int32", 7]}], "text": ["string", "hello"],
+        }], ["array", [["int32", 1], ["null"], ["string", "x"]]],
+        ["boolean", True], ["boolean", False], ["int8", 12], ["int16", 1234],
+        ["int32", 123456], ["int64", 9876543210], ["float", 1.25], ["double", 2.5],
+        ["decimal4", [1234, 2]], ["decimal8", [12345678912, 2]], ["decimal16", [1234567890123456789012, 2]],
+        ["date", day], ["timestamp_utc_micros", micros], ["timestamp_local_micros", micros],
+        ["binary", "00ff"], ["string", "a" * 70], ["time_micros", (3 * 3600 + 4 * 60 + 5) * 10**6 + 123456],
+        ["timestamp_utc_nanos", nanos], ["timestamp_local_nanos", nanos],
+        ["uuid", "f24f9b64-81fa-49d1-b74e-8c09a6e31c56"],
+    ], [
+        None, None, object_, array, True, False, 12, 1234, 123456, 9876543210,
+        Decimal("1.25"), Decimal("2.5"), Decimal("12.34"), Decimal("123456789.12"), Decimal("12345678901234567890.12"),
+        "2024-01-02", "2024-01-02 03:04:05.123456 UTC", "2024-01-02 03:04:05.123456",
+        "AP8=", "a" * 70, "03:04:05.123456", "2024-01-02 03:04:05.123456789 UTC", "2024-01-02 03:04:05.123456789",
+        "f24f9b64-81fa-49d1-b74e-8c09a6e31c56",
+    ]
+
+
+def expected_json(value):
+    """Give the oracle's literal numbers the same domain as parsed wire tokens."""
+    if isinstance(value, (int, Decimal)) and not isinstance(value, bool):
+        return JsonNumber(str(value))
+    if isinstance(value, dict):
+        return {key: expected_json(child) for key, child in value.items()}
+    if isinstance(value, list):
+        return [expected_json(child) for child in value]
+    return value
+
+
+def decode_negotiated_variants(value, signature):
+    if value is None:
+        return None
+    name = signature["rawType"]
+    if name == "variant":
+        return decode_variant(value)
+    if name == "array":
+        child = signature["arguments"][0]["value"]
+        return [decode_negotiated_variants(item, child) for item in value]
+    if name == "row":
+        children = [arg["value"]["typeSignature"] for arg in signature["arguments"]]
+        if len(value) != len(children):
+            raise ProbeFailure("Variant ROW value does not match its signature")
+        return [decode_negotiated_variants(item, child) for item, child in zip(value, children)]
+    raise ProbeFailure(f"unexpected type in Variant binary probe: {name}")
 
 
 def compare_value(left, right, signature, path="value"):
@@ -297,6 +466,8 @@ class Probe:
             status = int(head.split(b" ", 2)[1])
             return status, head + b"\r\n\r\n", data
         parsed = urllib.parse.urlsplit(uri)
+        if isinstance(body, str):
+            body = body.encode("utf-8")
         connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=min(35, self.timeout()))
         try:
             connection.request(method, urllib.parse.urlunsplit(("", "", parsed.path, parsed.query, "")), body=body, headers=headers)
@@ -398,7 +569,10 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
     def encoding(self):
         self.require_catalog()
         self.prepare_tables()
+        for mode, table in JAVA_VARIANT_TABLES.items():
+            self.java_variant(mode, table)
         self.start_oracle()
+        self.sql_variant_negotiation()
         differences, compared = [], []
         for capability in ("", "PARAMETRIC_DATETIME"):
             mode = "legacy-time" if not capability else "parametric-time"
@@ -436,6 +610,104 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
             variant = {"status": "PASS"}
         write_json(self.root / "g1a-comparison.json", {"status": "PASS", "compared": compared, "variant": variant})
         write_json(self.root / "g1b-differences.json", {"status": "PASS", "registered_owners": REGISTERED_OWNERS, "differences": differences})
+
+    def variant_query(self, endpoint, sql, name, capabilities="VARIANT"):
+        result = self.query(endpoint, sql, name, capabilities)
+        if "error" in result:
+            raise ProbeFailure(f"{name}: {endpoint} rejected the Variant query: {result['error']}")
+        if "columns" not in result:
+            raise ProbeFailure(f"{name}: {endpoint} did not publish the frozen result columns")
+        return result
+
+    def sql_variant_negotiation(self):
+        sql = """SELECT v,
+                  ARRAY[v, CAST(NULL AS VARIANT), CAST(JSON 'null' AS VARIANT)] AS a,
+                  CAST(ROW(v, CAST(NULL AS VARIANT), CAST(JSON 'null' AS VARIANT)) AS
+                       ROW(doc VARIANT, sql_null VARIANT, variant_null VARIANT)) AS r
+                 FROM (VALUES (CAST(JSON '{"b":[1,null],"a":"雪"}' AS VARIANT))) AS t(v)"""
+        compared = {}
+        for capability in ("", "VARIANT", "VARIANT_BINARY", "VARIANT,VARIANT_BINARY"):
+            label = "variant-sql-" + (capability.replace(",", "-") or "default")
+            reference = self.variant_query("trino", sql, label, capability)
+            candidate = self.variant_query("nova", sql, label, capability)
+            signatures = [col["typeSignature"] for col in reference["columns"]]
+            if signatures != [col["typeSignature"] for col in candidate["columns"]]:
+                raise ProbeFailure(f"{label}: recursive Variant signature differs")
+            if len(reference["data"]) != 1 or len(candidate["data"]) != 1:
+                raise ProbeFailure(f"{label}: expected one SQL-created Variant result row")
+            values = reference["data"][0], candidate["data"][0]
+            if not all(len(row) == len(signatures) for row in values):
+                raise ProbeFailure(f"{label}: Variant result row does not match frozen columns")
+            if "VARIANT_BINARY" in capability:
+                reference_decoded, candidate_decoded = [
+                    [decode_negotiated_variants(cell, signature) for cell, signature in zip(row, signatures)]
+                    for row in values
+                ]
+                if reference_decoded != candidate_decoded:
+                    raise ProbeFailure(f"{label}: decoded SQL Variant values differ from Trino")
+                compared[label] = {"signatures": signatures, "decoded": candidate_decoded}
+            else:
+                for expected, actual, signature in zip(*values, signatures):
+                    compare_value(expected, actual, signature, label)
+                compared[label] = {"signatures": signatures, "data": candidate["data"]}
+        write_json(self.root / "variant-sql-negotiation.json", {"status": "PASS", "comparisons": compared})
+
+    def java_variant(self, mode, table):
+        label = "java-variant-" + mode
+        artifact = self.root / label
+        fixture = self.repository / "tests/sql/fixtures/iceberg-variant/run.sh"
+        result = self.command([fixture, "--mode", mode, "--namespace", self.namespace, "--table", table,
+                               "--output", artifact / "fixture"], label + "-producer")
+        marker = f"IRU9_{mode.upper()}_OK rows=" + ("24" if mode == "unshredded" else "3 bounds=absent")
+        if marker.encode() not in result.stdout.splitlines():
+            raise ProbeFailure(f"{label}: original Java fixture completion marker is missing")
+        catalog = self.nova_catalog + "." + self.namespace
+        relation = catalog + "." + table
+        snapshot = self.variant_query(
+            "nova", f'SELECT snapshot_id FROM {catalog}."{table}$snapshots"', label + "-snapshot")
+        files = self.variant_query(
+            "nova", f'SELECT file_path, record_count FROM {catalog}."{table}$files"', label + "-files")
+        expected_binary, expected_inline = java_variant_inputs(mode)
+        if (len(snapshot["data"]) != 1 or len(snapshot["data"][0]) != 1 or snapshot["data"][0][0] is None
+                or len(files["data"]) != 1 or len(files["data"][0]) != 2
+                or not isinstance(files["data"][0][0], str)
+                or not files["data"][0][0].startswith(f"{self.scope}/{table}/data/")
+                or not files["data"][0][0].endswith(".parquet")
+                or files["data"][0][1] != len(expected_binary)):
+            raise ProbeFailure(f"{label}: fixture snapshot or physical file identity differs")
+        sql = f"SELECT id, v FROM {relation} ORDER BY id"
+        inline = self.variant_query("nova", sql, label + "-inline")
+        binary = self.variant_query("nova", sql, label + "-binary", "VARIANT_BINARY")
+        for result in (inline, binary):
+            if [col["typeSignature"]["rawType"] for col in result["columns"]] != ["integer", "variant"]:
+                raise ProbeFailure(f"{label}: expected integer and Variant signatures")
+        for presentation in (inline, binary):
+            if len(presentation["data"]) != len(expected_binary):
+                raise ProbeFailure(f"{label}: Variant row count differs from the original Java inputs")
+            for index, row in enumerate(presentation["data"], 1):
+                if len(row) != 2 or type(row[0]) is not JsonNumber or row[0] != index:
+                    raise ProbeFailure(f"{label}: missing or invalid Java row id {index}")
+        for index, (expected, (_, actual)) in enumerate(zip(expected_inline, inline["data"]), 1):
+            compare_value(expected_json(expected), actual, {"rawType": "variant"}, f"{label}/{index}")
+        actual_binary = [[int(index), decode_variant(value)] for index, value in binary["data"]]
+        write_json(artifact / "binary-decoded.json", {"rows": actual_binary, "snapshot": snapshot["data"], "files": files["data"]})
+        if actual_binary != [[index, value] for index, value in enumerate(expected_binary, 1)]:
+            raise ProbeFailure(f"{label}: binary Variant rows differ from the original Java inputs")
+        if mode == "unshredded":
+            selected = self.variant_query("nova",
+                f"SELECT id, CAST(v['nested']['a'] AS INTEGER) FROM {relation} "
+                "WHERE TRY(CAST(v['a'] AS INTEGER)) = 42 ORDER BY id", label + "-selected")
+            if selected["data"] != [[3, 7]]:
+                raise ProbeFailure(f"{label}: nested lookup or filtered rows differ")
+        else:
+            selected = self.variant_query("nova", f"SELECT id, TRY_CAST(v AS INTEGER) FROM {relation} ORDER BY id",
+                                          label + "-selected")
+            filtered = self.variant_query("nova", f"SELECT id FROM {relation} WHERE TRY_CAST(v AS INTEGER) = 42 ORDER BY id",
+                                          label + "-filtered")
+            if selected["data"] != [[1, 42], [2, None], [3, None]] or filtered["data"] != [[1]]:
+                raise ProbeFailure(f"{label}: shredded values or filtered rows differ")
+        write_json(artifact / "result.json", {"status": "PASS", "rows": len(expected_binary), "table": relation,
+                                               "producer": marker, "binary_pages": binary["pages"]})
 
     def read_encoding_column(self, endpoint, table, column, label, capabilities="PARAMETRIC_DATETIME"):
         catalog = {"trino": "iceberg", "nova": self.nova_catalog}[endpoint]
@@ -491,7 +763,7 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
         if self.namespace_intent and not preserve_jdbc_data:
             try:
                 self.spark("\n".join(f"DROP TABLE IF EXISTS ice_rest.{self.namespace}.{table} PURGE;" for table in
-                    ("encoding_values", "time_values", "variant_values", "cli_pages", "cli_ddl", "jdbc_prepared")) +
+                    ("encoding_values", "time_values", "variant_values", "cli_pages", "cli_ddl", "jdbc_prepared", *JAVA_VARIANT_TABLES.values())) +
                     f"\nDROP NAMESPACE IF EXISTS ice_rest.{self.namespace};\n", "cleanup-independent-catalog", cleanup=True)
                 # Only after catalog removal: reclaim this exact original namespace's
                 # uncommitted objects as well as its formerly reachable files.
@@ -601,6 +873,8 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
             raise ProbeFailure("JDBC probe did not confirm validated HEAD /v1/statement and /v1/info version")
         if b"JDBC_JSON_OK direct=true nested=true sql_null=true json_null=true" not in result.stdout.splitlines():
             raise ProbeFailure("JDBC probe did not confirm direct and nested JSON values and nulls")
+        if b"JDBC_VARIANT_OK object=true embedded_null=true sql_null=true result_closed=true" not in result.stdout.splitlines():
+            raise ProbeFailure("JDBC probe did not confirm Variant object, embedded null, and SQL NULL")
         show = ["catalogs", "filtered", "tables", "functions"]
         if ("JDBC_SHOW_OK " + " ".join(f"{name}=true" for name in show)).encode() not in result.stdout.splitlines():
             raise ProbeFailure("JDBC probe did not confirm the SHOW metadata and rows")
@@ -610,6 +884,7 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
         write_json(self.root / "jdbc-probe.json", {"status": "PASS", "jar": str(self.args.trino_jdbc_jar),
                                                   "prepared_modes": ["explicit", "immediate"], "table": nova_table,
                                                   "json": ["direct", "nested", "sql_null", "json_null"],
+                                                  "variant": ["object", "embedded_null", "sql_null"],
                                                   "show": show})
 
 

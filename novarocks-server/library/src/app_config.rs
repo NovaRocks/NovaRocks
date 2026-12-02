@@ -2506,7 +2506,10 @@ impl RuntimeConfig {
     /// `B + H <= P` partition is resolved from configuration.
     pub fn effective_authority_config(&self) -> Result<AuthorityConfig> {
         let process_bound_bytes = self.effective_process_mem_limit_bytes()?;
-        self.memory.authority_config(process_bound_bytes)
+        let mut authority = self.memory.authority_config(process_bound_bytes)?;
+        authority.work_reservation_slots = std::num::NonZeroUsize::new(self.actual_exec_threads())
+            .expect("effective execution thread count is nonzero");
+        Ok(authority)
     }
 
     pub fn effective_be_mem_limit_bytes(&self) -> Result<u64> {

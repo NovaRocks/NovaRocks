@@ -124,6 +124,7 @@ async fn prepare_create_inner(
             &input.current_database,
             &canonical,
             input.ports.function_catalog().as_ref(),
+            input.ports.sealed_functions().clone(),
             input.ports.constant_policy(),
             control.clone(),
         )?;
@@ -150,7 +151,7 @@ async fn prepare_create_inner(
             },
         )
         .collect();
-    let mut shape = prepare_mv_create_shape(target, canonical, analysis, &control)?;
+    let mut shape = prepare_mv_create_shape(target, analysis)?;
     use novarocks_mv_application::{
         dependency::{MvDependencyObjectType, MvDependencyStorageEngine},
         persistence::codec::BindingDependency,

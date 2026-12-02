@@ -18,6 +18,7 @@
 //! Planner-owned physical stage IR and vocabulary.
 
 pub(crate) mod node;
+pub(crate) mod required_repair_scope;
 pub(crate) mod runtime_filter;
 pub(crate) mod runtime_filter_placement;
 mod stats;

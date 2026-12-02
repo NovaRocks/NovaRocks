@@ -532,11 +532,9 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
         width.expect("positive original root width was checked"),
         authors,
     )?;
-    for summary in sink.summaries {
-        graph
-            .append_summary_pipeline(summary.source, summary.sink)
-            .map_err(compiled_pipeline_launch_error)?;
-    }
+    graph
+        .append_output_pipelines(sink.independent)
+        .map_err(compiled_pipeline_launch_error)?;
     prepare_pipeline_execution_from_graph(
         graph,
         time_slice,
@@ -620,8 +618,7 @@ fn prepare_pipeline_execution_from_graph(
                 )
             })?;
         let scheduler = ctx.event_scheduler();
-        let mut delivery = super::driver_step::StepDelivery::prepare(Some(account))?;
-        delivery.run(|| {
+        super::driver_step::run_work(Some(account), || {
             scheduler.reserve_driver_slots(slots).map_err(|source| {
                 ExecutionFailure::from_domain(
                     novarocks_functions::allocation_failure::AllocationRefusal::new(
@@ -631,7 +628,7 @@ fn prepare_pipeline_execution_from_graph(
                 )
             })
         })?;
-        delivery.publish()?;
+        super::driver_step::check_work(Some(account))?;
     }
     let mut sink = Some(sink);
 

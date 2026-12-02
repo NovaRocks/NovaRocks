@@ -97,6 +97,7 @@ pub(crate) struct OptimizerEnvironment<'a> {
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
     fold_dependency_observer: Option<Arc<dyn crate::compiler::SqlFoldDependencyObserver>>,
+    json_path_fold_allocator: Option<Arc<crate::compiler::SqlJsonPathFoldAllocator>>,
 }
 
 impl<'a> OptimizerEnvironment<'a> {
@@ -116,13 +117,15 @@ impl<'a> OptimizerEnvironment<'a> {
             decimal_overflow_policy,
             control,
             fold_dependency_observer: None,
+            json_path_fold_allocator: None,
         }
     }
-    pub(crate) fn with_fold_dependency_observer(
+    pub(crate) fn with_fold_services(
         mut self,
-        observer: Option<Arc<dyn crate::compiler::SqlFoldDependencyObserver>>,
+        control: &crate::compiler::SqlCompileControl,
     ) -> Self {
-        self.fold_dependency_observer = observer;
+        self.fold_dependency_observer = control.fold_dependency_observer().cloned();
+        self.json_path_fold_allocator = control.json_path_fold_allocator().cloned();
         self
     }
 }
@@ -275,6 +278,7 @@ fn optimize_with_root_property(
         decimal_overflow_policy,
         control,
         fold_dependency_observer,
+        json_path_fold_allocator,
     } = environment;
     let deadline = Instant::now() + OPTIMIZE_TIMEOUT;
     let bounded_control = OptimizerControl {
@@ -292,7 +296,7 @@ fn optimize_with_root_property(
 
     // 1. Query logical rewrite pipeline. The ordered stages preserve the
     //    legacy-safe sequence: pushdown → join reorder → pushdown →
-    //    variant path pushdown → aggregate pushdown → column pruning.
+    //    aggregate pushdown → column pruning.
     let options = options::OptimizerOptions::from_session(session_settings);
     let mut rewrite_ctx = rewrite::context::RewriteContext::for_query_with_settings(
         session_settings.clone(),
@@ -304,6 +308,7 @@ fn optimize_with_root_property(
     rewrite_ctx.set_deadline(deadline);
     rewrite_ctx.set_column_ref_factory(Rc::clone(&factory));
     rewrite_ctx.set_fold_dependency_observer(fold_dependency_observer);
+    rewrite_ctx.set_json_path_fold_allocator(json_path_fold_allocator);
     rewrite_ctx.set_function_catalog(Arc::clone(&function_catalog));
     rewrite_ctx.set_sealed_functions(Arc::clone(&sealed_functions));
     scalar_arena.bind_effect_environment(Arc::clone(&function_catalog), control)?;
@@ -357,6 +362,7 @@ fn optimize_with_root_property(
     // 6. Derive initial statistics.
     control.checkpoint(CompilePhase::Validate, 0)?;
     stats::derive_group_statistics(&mut memo, &stats_input, control)?;
+    cascades_rules::json_grouping::prepare_json_grouping(&mut memo, &stats_input, control)?;
 
     // 6b. In-memo multi-candidate join reorder (StarRocks-aligned, one-shot):
     //     inject alternative join orders into each reorderable inner/cross
@@ -489,7 +495,6 @@ fn optimizer_rejects_unbound_scan_stats() {
         }],
         predicates: vec![],
         required_columns: None,
-        variant_columns: vec![],
         mv_rewritten_from: None,
     }));
 
@@ -1477,7 +1482,6 @@ mod is_known_rule_name_tests {
             columns: vec![base_a.clone(), base_b.clone(), base_v.clone()],
             predicates: vec![query_predicate],
             required_columns: Some(vec![base_a.column_id, base_b.column_id]),
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }));
         let project_items = [base_a.clone(), base_b.clone()]
@@ -1518,7 +1522,6 @@ mod is_known_rule_name_tests {
             columns: vec![mv_a.clone(), mv_b.clone(), mv_v.clone()],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }));
         let mv_expr = OptExpr::new(

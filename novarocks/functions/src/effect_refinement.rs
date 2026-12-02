@@ -26,13 +26,19 @@ use novarocks_type_contract::{
 };
 use std::{collections::BTreeSet, error::Error, fmt};
 
-pub const MAX_CALL_EFFECT_ARGUMENTS: usize = 4096;
+pub use novarocks_type_contract::MAX_CALL_EFFECT_ARGUMENTS;
 
 /// Actual runtime demand is separate from the immutable selected signature.
 /// A merge reads one state occurrence; it never re-evaluates logical inputs.
 #[derive(Clone, Copy, Debug)]
 pub enum CallArgumentUses<'a> {
     SelectedChannels(&'a [Option<novarocks_type_contract::ExpressionUseId>]),
+    JsonPath {
+        channels: &'a [Option<novarocks_type_contract::ExpressionUseId>],
+        path: &'a novarocks_function_contract::json_path::JsonPathCall<
+            novarocks_constant_contract::ConstantReference,
+        >,
+    },
     CandidateGroup {
         probe: novarocks_type_contract::ExpressionUseId,
         candidates: &'a [novarocks_type_contract::ExpressionUseId],
@@ -57,6 +63,16 @@ impl CallArgumentUses<'_> {
             (Self::SelectedChannels(left), Self::SelectedChannels(right)) => {
                 std::ptr::eq(left, right)
             }
+            (
+                Self::JsonPath {
+                    channels: left,
+                    path: lp,
+                },
+                Self::JsonPath {
+                    channels: right,
+                    path: rp,
+                },
+            ) => std::ptr::eq(left, right) && std::ptr::eq(lp, rp),
             (
                 Self::CandidateGroup {
                     probe: left,
@@ -147,6 +163,15 @@ impl CallEffectInput<'_> {
     }
 }
 
+pub type CheckedEffectRefinement<O, E> =
+    for<'a, 'b> fn(
+        &O,
+        CallEffectInput<'a>,
+        &crate::CheckedCallEffectInput<'b>,
+        &dyn PureCompileControl,
+    )
+        -> Result<CallEffects, crate::CheckedOwnerFailure<FunctionEffectOwnerError<E>>>;
+
 /// Required operations of the exact installed immutable implementation owner.
 /// A refiner validates the already-selected signature, never reselects it, and
 /// uses only exact constants/types/policies/frozen environment. It proves the
@@ -182,6 +207,14 @@ pub trait FunctionEffectOwner: Send + Sync {
         input: CallEffectInput<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<CallEffects, FunctionEffectOwnerError<Self::Error>>;
+    /// Original checked effect refinement registered for production.
+    fn checked_effect_refinement(&self) -> Option<CheckedEffectRefinement<Self, Self::Error>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     /// Internal staged sibling. A checked loan does not authorize a pure
     /// fallback or replace the actual owner's refinement facts.
     fn validate_and_refine_checked(
@@ -261,6 +294,12 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
         }
         let selected_shape = match input.argument_uses {
             CallArgumentUses::SelectedChannels(uses) => uses.len() == input.request.arguments.len(),
+            CallArgumentUses::JsonPath { channels, path } => {
+                input.kind == FunctionKind::Scalar
+                    && channels.len() == input.request.arguments.len()
+                    && channels.len() == path.control().argument_count()
+                    && input.function_id.as_str() == path.parts().policy.function_id_text()
+            }
             CallArgumentUses::CandidateGroup { candidates, .. } => {
                 input.kind == FunctionKind::Scalar
                     && matches!(
@@ -321,6 +360,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
         validate_input_types(input, &mut work)?;
         let merge_state = match input.argument_uses {
             CallArgumentUses::SelectedChannels(_)
+            | CallArgumentUses::JsonPath { .. }
             | CallArgumentUses::CandidateGroup { .. }
             | CallArgumentUses::TemporalSources { .. }
             | CallArgumentUses::MaterializedInput { .. } => None,
@@ -421,6 +461,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                     declaration.argument_control,
                     novarocks_type_contract::ArgumentControl::TemporalSource(_)
                         | novarocks_type_contract::ArgumentControl::CandidateGroup
+                        | novarocks_type_contract::ArgumentControl::JsonPath
                 ) {
                     return Err(CallEffectRefinementError::InvalidInput(
                         "call requires its exact source argument protocol",
@@ -439,6 +480,42 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                         ));
                     }
                     work.step().map_err(CallEffectRefinementError::Control)?;
+                }
+            }
+            CallArgumentUses::JsonPath { channels, path } => {
+                if selected_control != novarocks_type_contract::ArgumentControl::JsonPath {
+                    return Err(CallEffectRefinementError::InvalidInput(
+                        "SQL/JSON path requires its exact scope control",
+                    ));
+                }
+                for channel in channels {
+                    if channel.is_none() {
+                        return Err(CallEffectRefinementError::InvalidInput(
+                            "SQL/JSON path has a missing original argument use",
+                        ));
+                    }
+                    work.step().map_err(CallEffectRefinementError::Control)?;
+                }
+                let required =
+                    path.environment_observed(&mut work)
+                        .map_err(|cause| {
+                            match cause {
+                        novarocks_function_contract::json_path::JsonPathContractError::Control(
+                            error,
+                        ) => CallEffectRefinementError::Control(error),
+                        _ => CallEffectRefinementError::InvalidInput(
+                            "conflicting SQL/JSON path environments",
+                        ),
+                    }
+                        })?;
+                if !required
+                    .into_iter()
+                    .flatten()
+                    .eq(input.environment.iter().copied())
+                {
+                    return Err(CallEffectRefinementError::InvalidInput(
+                        "SQL/JSON path effects differ from its frozen environment",
+                    ));
                 }
             }
             CallArgumentUses::CandidateGroup { candidates, .. } => {

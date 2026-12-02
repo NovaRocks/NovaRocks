@@ -130,6 +130,7 @@ pub(super) fn emit_wire(
         copy(values.len(), values.iter().map(|value| value.get()), work)
     };
     Ok(wire::ContentApplyNode {
+        verify_only: spec.verify_only,
         weighted_content_value_ids: ids(&spec.weighted_content, work)?,
         target_content_value_ids: ids(&spec.target_content, work)?,
         route_key_ordinals: copy(spec.route_keys.len(), spec.route_keys.iter().copied(), work)?,
@@ -155,6 +156,7 @@ pub(super) fn emit_physical(
         boxed(output, work)
     };
     Ok(p::ContentApplySpec {
+        verify_only: v.verify_only,
         weighted_content: ids(&v.weighted_content_value_ids, work)?,
         target_content: ids(&v.target_content_value_ids, work)?,
         route_keys: boxed(

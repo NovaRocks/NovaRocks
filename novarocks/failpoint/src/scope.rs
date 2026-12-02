@@ -63,10 +63,15 @@ pub struct GrantObservation {
     pub event: &'static str,
 }
 
+struct ObservationRecord {
+    grant_index: usize,
+    event: &'static str,
+}
+
 struct State {
     closed: Option<CloseCause>,
     claimed: Vec<bool>,
-    observations: Vec<GrantObservation>,
+    observations: Vec<ObservationRecord>,
 }
 
 struct Inner {
@@ -108,7 +113,17 @@ impl SessionScope {
         if Instant::now() >= deadline {
             return Err(invalid("test-session expired before role binding"));
         }
-        let claimed = vec![false; declaration.domain_grants.len()];
+        let grant_count = declaration.domain_grants.len();
+        let claimed = vec![false; grant_count];
+        // Each original grant can record one claim, hit and release. Keep
+        // their shared backing in the role session before any Work runs.
+        let observation_capacity = grant_count
+            .checked_mul(3)
+            .ok_or_else(|| invalid("test-session observation capacity overflow"))?;
+        let mut observations = Vec::new();
+        observations
+            .try_reserve_exact(observation_capacity)
+            .map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))?;
         Ok(Self {
             inner: Arc::new(Inner {
                 declaration,
@@ -117,7 +132,7 @@ impl SessionScope {
                 state: Mutex::new(State {
                     closed: None,
                     claimed,
-                    observations: Vec::new(),
+                    observations,
                 }),
                 changed: Condvar::new(),
                 notified: Notify::new(),
@@ -227,7 +242,16 @@ impl SessionScope {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .observations
-            .clone()
+            .iter()
+            .map(|record| {
+                let grant = &self.inner.declaration.domain_grants[record.grant_index];
+                GrantObservation {
+                    domain: grant.domain.clone(),
+                    grant_id: grant.grant_id.clone(),
+                    event: record.event,
+                }
+            })
+            .collect()
     }
 }
 
@@ -303,10 +327,8 @@ impl GrantHandle {
         if std::mem::replace(&mut state.claimed[self.index], true) {
             return Err(invalid("test-session grant was already claimed"));
         }
-        let grant = &self.scope.inner.declaration.domain_grants[self.index];
-        state.observations.push(GrantObservation {
-            domain: grant.domain.clone(),
-            grant_id: grant.grant_id.clone(),
+        state.observations.push(ObservationRecord {
+            grant_index: self.index,
             event: "claimed",
         });
         Ok(ActionClaim {
@@ -329,7 +351,6 @@ impl ActionClaim {
             return Err(invalid("test action hit was already recorded"));
         }
         let grant = self.grant.as_ref().expect("live action claim");
-        let declaration = &grant.scope.inner.declaration.domain_grants[grant.index];
         grant
             .scope
             .inner
@@ -337,9 +358,8 @@ impl ActionClaim {
             .lock()
             .map_err(|_| invalid("test-session state lock failed"))?
             .observations
-            .push(GrantObservation {
-                domain: declaration.domain.clone(),
-                grant_id: declaration.grant_id.clone(),
+            .push(ObservationRecord {
+                grant_index: grant.index,
                 event: "hit",
             });
         self.hit_recorded = true;
@@ -356,18 +376,72 @@ impl ActionClaim {
 impl Drop for ActionClaim {
     fn drop(&mut self) {
         if let Some(grant) = self.grant.take() {
-            let declaration = &grant.scope.inner.declaration.domain_grants[grant.index];
             let mut state = grant
                 .scope
                 .inner
                 .state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            state.observations.push(GrantObservation {
-                domain: declaration.domain.clone(),
-                grant_id: declaration.grant_id.clone(),
+            state.observations.push(ObservationRecord {
+                grant_index: grant.index,
                 event: "claim-released",
             });
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::session::DomainGrant;
+    use std::time::Duration;
+
+    #[test]
+    fn shared_observation_backing_is_reserved_at_role_binding() {
+        let grants = (0..16)
+            .map(|index| DomainGrant {
+                domain: "writer-observation".into(),
+                grant_id: format!("statement-{index}"),
+                parameters: serde_json::json!({}),
+            })
+            .collect();
+        let process = ProcessBinding::Backend(BackendProcessId::new_v7());
+        let scope = SessionScope::bind(
+            SessionDeclaration {
+                schema_version: 1,
+                session_id: "writer-session".into(),
+                launch_id: "writer-launch".into(),
+                role: SessionRole::Be,
+                lifetime_millis: 5000,
+                liveness_socket: "/tmp/novarocks-observation-test.sock".into(),
+                handshake_secret: "x".repeat(32),
+                domain_grants: grants,
+            },
+            process,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+        let backing = scope.inner.state.lock().unwrap().observations.as_ptr();
+        for grant in scope.grants_for("writer-observation") {
+            let mut claim = grant.claim_once(process).unwrap();
+            claim.record_hit().unwrap();
+            drop(claim);
+            assert_eq!(
+                scope.inner.state.lock().unwrap().observations.as_ptr(),
+                backing
+            );
+        }
+        let observations = scope.observations();
+        assert_eq!(observations.len(), 48);
+        for (index, events) in observations.as_chunks::<3>().0.iter().enumerate() {
+            let grant_id = format!("statement-{index}");
+            assert!(events.iter().all(|event| {
+                event.domain == "writer-observation" && event.grant_id == grant_id
+            }));
+            assert_eq!(
+                [events[0].event, events[1].event, events[2].event],
+                ["claimed", "hit", "claim-released"]
+            );
         }
     }
 }

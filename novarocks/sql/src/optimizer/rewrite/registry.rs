@@ -32,6 +32,14 @@ pub(crate) fn default_rewrite_phases() -> Vec<RewritePhase> {
     ]
 }
 
+pub(crate) fn query_constant_fold_stage() -> RewriteStage {
+    RewriteStage::new(
+        "ConstantFold",
+        RewritePhase::LogicalNormalize,
+        rules::fold_constant_rules(),
+    )
+}
+
 pub(crate) fn query_rewrite_pipeline() -> RewritePipeline {
     RewritePipeline::from_stages(vec![
         RewriteStage::new(
@@ -42,11 +50,7 @@ pub(crate) fn query_rewrite_pipeline() -> RewritePipeline {
         // Constant folding must precede every structural rewrite: predicate
         // pushdown's static-predicate extraction only sees a bare literal if
         // `Cast(Literal)` has already collapsed by then.
-        RewriteStage::new(
-            "ConstantFold",
-            RewritePhase::LogicalNormalize,
-            rules::fold_constant_rules(),
-        ),
+        query_constant_fold_stage(),
         RewriteStage::new(
             "SubqueryRewrite",
             RewritePhase::StructuralRewrite,
@@ -77,11 +81,6 @@ pub(crate) fn query_rewrite_pipeline() -> RewritePipeline {
             "PredicatePushdownAfterMoveAround",
             RewritePhase::StructuralRewrite,
             rules::predicate_pushdown_rules(),
-        ),
-        RewriteStage::new(
-            "VariantPathPushdown",
-            RewritePhase::StructuralRewrite,
-            rules::variant_path_pushdown_rules(),
         ),
         RewriteStage::new(
             "RankingWindowPredicatePushdown",
@@ -163,7 +162,6 @@ mod tests {
                 "PredicatePushdownPostJoin",
                 "PredicateMoveAround",
                 "PredicatePushdownAfterMoveAround",
-                "VariantPathPushdown",
                 "RankingWindowPredicatePushdown",
                 "AggregatePushdown",
                 "TagRequiredColumns",
@@ -226,7 +224,6 @@ mod tests {
                 "ScalarApplyToJoin",
                 "TagRequiredColumns",
                 "UnionDistinctToAggregate",
-                "VariantPathPushdown",
             ]
         );
     }
@@ -261,7 +258,6 @@ mod tests {
         assert!(is_known_rewrite_rule_name("AggregatePushdown"));
         assert!(is_known_rewrite_rule_name("PushDownPredicateProject"));
         assert!(is_known_rewrite_rule_name("TagRequiredColumns"));
-        assert!(is_known_rewrite_rule_name("VariantPathPushdown"));
         assert!(!is_known_rewrite_rule_name("PushFilterThroughProject"));
         assert!(is_known_rewrite_rule_name("DeriveJoinNotNullPredicate"));
         assert!(is_known_rewrite_rule_name("JoinPredicateMoveAround"));

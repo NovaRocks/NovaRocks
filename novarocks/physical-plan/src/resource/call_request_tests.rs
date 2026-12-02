@@ -52,6 +52,7 @@ fn integer() -> ValueType {
 }
 fn request(arguments: Vec<FunctionArgument<crate::ConstantReference>>) -> PhysicalCallRequest {
     PhysicalCallRequest {
+        json_path: None,
         logical_argument_count: arguments.len(),
         arguments: arguments.into_boxed_slice(),
         expected_result_type: None,

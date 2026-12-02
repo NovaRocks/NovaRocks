@@ -49,6 +49,8 @@ mod binding_control_tests;
 mod abs;
 pub mod abs_core;
 mod abs_owner;
+#[cfg(any(test, novarocks_dev_controls))]
+pub(crate) use abs_owner::definition_with_restricted_i32;
 mod aggregate_any_value;
 pub mod aggregate_any_value_core;
 mod aggregate_any_value_owner;
@@ -77,10 +79,10 @@ pub mod aggregate_distinct_numeric;
 mod aggregate_distinct_numeric_kernel;
 mod aggregate_distinct_numeric_owner;
 mod aggregate_distinct_storage;
-mod aggregate_extrema;
+pub(crate) mod aggregate_extrema;
 mod aggregate_extrema_dispatch;
 mod aggregate_extrema_owner;
-mod aggregate_extrema_utf8;
+pub(crate) mod aggregate_extrema_utf8;
 pub mod aggregate_hll_core;
 mod aggregate_hll_kernel;
 mod aggregate_hll_owner;
@@ -92,7 +94,7 @@ mod aggregate_n_largeint_emission;
 mod aggregate_n_largeint_operation;
 mod aggregate_n_largeint_resources;
 mod aggregate_n_owner;
-mod aggregate_sum;
+pub(crate) mod aggregate_sum;
 mod aggregate_sum_owner;
 mod aggregate_window_adapter;
 pub(crate) mod approx_distinct_kernel;
@@ -113,6 +115,7 @@ mod control_owner;
 pub(crate) mod in_list_owner;
 mod json_canonical_owner;
 mod json_canonical_selected;
+mod json_path_owner;
 pub mod json_sql;
 pub(crate) mod json_sql_selected;
 mod like_escape_owner;
@@ -291,3 +294,12 @@ mod scalar_type_recipe;
 
 #[cfg(test)]
 mod array_struct_subfield_owner_tests;
+
+mod mv_numeric_kernel;
+pub(crate) mod mv_numeric_owner;
+
+mod mv_extremum_kernel;
+pub(crate) mod mv_extremum_owner;
+pub(crate) mod mv_extremum_signed_owner;
+mod mv_sketch_kernel;
+pub(crate) mod mv_sketch_owner;

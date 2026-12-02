@@ -711,6 +711,7 @@ mod router_runtime_tests {
                     Some(gates),
                     actual,
                     state.mem_tracker(),
+                    state.query_delivery_account(),
                     authors,
                 )
             },

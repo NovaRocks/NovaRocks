@@ -59,7 +59,7 @@ const STATIC_DEPLOYMENT_PUBLIC_FORMAT_VERSION: u8 = 1;
 /// The modes are mutually exclusive by construction: a deployment names one,
 /// and [`CatalogDesiredStateSource`] binds that one to an authority.  There is
 /// no merge of two modes into a dual authority and no runtime switch.
-// Design: ADR-0285 (docs/adr/ADR-0285-install-catalogs-and-credentials-per-native-role.md)
+// Design: ADR-0292 (docs/adr/ADR-0292-install-catalogs-and-credentials-per-native-role.md)
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CatalogDesiredStateSourceMode {
     /// Development SQL writes a process-local source bound to this FE identity.

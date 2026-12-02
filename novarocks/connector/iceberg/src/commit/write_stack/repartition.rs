@@ -58,6 +58,21 @@ pub(crate) struct IcebergPreparedRepartition {
 }
 
 impl IcebergPreparedRepartition {
+    pub(crate) fn for_state_layout(
+        change: PreparedChange,
+        prospective_metadata: TableMetadata,
+    ) -> Result<Self, ConnectorError> {
+        let committed = committed_partitioning(&prospective_metadata)?;
+        Ok(Self {
+            metadata_updates: change.updates,
+            metadata_requirements: change.requirements,
+            prospective_metadata,
+            committed,
+            storage_update_count: None,
+            storage_projection_digest: None,
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn metadata_updates(&self) -> &[crate::iceberg::TableUpdate] {
         &self.metadata_updates
@@ -203,10 +218,6 @@ pub(crate) fn prepare_managed_repartition(
             "Iceberg managed partition replacement is identical to the current default spec",
         ));
     }
-    let committed_spec = build
-        .metadata
-        .partition_spec_by_id(spec_id)
-        .ok_or_else(|| corrupt("Iceberg prospective default partition spec is missing"))?;
     // Declarative updates are normalized by the common staging engine. Reusing
     // a historical spec is valid even when the builder emits only a selector.
     metadata_updates.extend([
@@ -215,33 +226,7 @@ pub(crate) fn prepare_managed_repartition(
         },
         TableUpdate::SetDefaultSpec { spec_id: -1 },
     ]);
-    let committed_fields = committed_spec
-        .fields()
-        .iter()
-        .enumerate()
-        .map(|(position, field)| {
-            let source = build
-                .metadata
-                .current_schema()
-                .field_by_id(field.source_id)
-                .ok_or_else(|| {
-                    corrupt(format!(
-                        "Iceberg prospective partition source field {} is missing",
-                        field.source_id
-                    ))
-                })?;
-            ConnectorCommittedPartitionField::try_new(
-                field.field_id,
-                field.name.clone(),
-                field.source_id,
-                source.name.clone(),
-                u32::try_from(position)
-                    .map_err(|_| corrupt("Iceberg committed partition position exceeds u32"))?,
-                connector_partition_transform(&field.transform)?,
-            )
-        })
-        .collect::<Result<Vec<_>, ConnectorError>>()?;
-    let committed = ConnectorCommittedPartitioning::try_new(spec_id, committed_fields)?;
+    let committed = committed_partitioning(&build.metadata)?;
     metadata_requirements.extend([
         crate::iceberg::TableRequirement::DefaultSpecIdMatch {
             default_spec_id: metadata.default_partition_spec_id(),
@@ -296,6 +281,38 @@ pub(crate) fn prepare_managed_repartition(
         control.check_active()?;
     }
     Ok(prepared)
+}
+
+fn committed_partitioning(
+    metadata: &TableMetadata,
+) -> Result<ConnectorCommittedPartitioning, ConnectorError> {
+    let committed_fields = metadata
+        .default_partition_spec()
+        .fields()
+        .iter()
+        .enumerate()
+        .map(|(position, field)| {
+            let source = metadata
+                .current_schema()
+                .field_by_id(field.source_id)
+                .ok_or_else(|| {
+                    corrupt(format!(
+                        "Iceberg prospective partition source field {} is missing",
+                        field.source_id
+                    ))
+                })?;
+            ConnectorCommittedPartitionField::try_new(
+                field.field_id,
+                field.name.clone(),
+                field.source_id,
+                source.name.clone(),
+                u32::try_from(position)
+                    .map_err(|_| corrupt("Iceberg committed partition position exceeds u32"))?,
+                connector_partition_transform(&field.transform)?,
+            )
+        })
+        .collect::<Result<Vec<_>, ConnectorError>>()?;
+    ConnectorCommittedPartitioning::try_new(metadata.default_partition_spec_id(), committed_fields)
 }
 
 /// Observe a live partition spec as the neutral field vocabulary, so the prior

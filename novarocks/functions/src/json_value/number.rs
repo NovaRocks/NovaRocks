@@ -474,7 +474,7 @@ fn write_number_cast(out: &mut impl Write, digits: &Digits, scale: i32) -> fmt::
     }
 }
 
-pub(super) fn number_digits(
+pub(crate) fn number_digits(
     coefficient: &[u8],
     work: &mut impl JsonWork,
 ) -> Result<(FixedText<200>, bool), JsonError> {

@@ -235,6 +235,8 @@ impl PureFunctionMetadataOwner for ArrayRelationOwner {
 }
 
 impl FunctionEffectOwner for ArrayRelationOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -272,6 +274,8 @@ impl FunctionEffectOwner for ArrayRelationOwner {
 }
 
 impl PureScalarImplementation for ArrayRelationOwner {
+    crate::register_checked_pure_preparation!(scalar, "array-relation-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

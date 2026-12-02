@@ -536,6 +536,7 @@ fn package(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Arc<FragmentPa
                 call: call_ordinal,
             },
             PhysicalCallRequest {
+                json_path: None,
                 arguments: request_types
                     .iter()
                     .zip(static_constants)

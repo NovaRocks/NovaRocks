@@ -169,6 +169,8 @@ pub struct DeleteVerificationCounts {
 }
 
 impl DeleteVerificationCounts {
+    pub const RECEIPT_BYTES: usize = 3 * size_of::<i64>() + size_of::<u128>();
+
     pub const ZERO: Self = Self {
         requested: 0,
         matched: 0,
@@ -238,6 +240,27 @@ impl DeleteVerificationCounts {
             ],
             self.fingerprint.to_le_bytes(),
         )
+    }
+
+    /// Fixed DeleteVerificationV1 Internal root record. Task exchange still
+    /// transports the four independent summary fields.
+    pub fn encode_receipt(self) -> [u8; Self::RECEIPT_BYTES] {
+        let (counts, fingerprint) = self.into_wire();
+        let mut bytes = [0; Self::RECEIPT_BYTES];
+        for (field, count) in bytes[..24].as_chunks_mut::<8>().0.iter_mut().zip(counts) {
+            field.copy_from_slice(&count.to_le_bytes());
+        }
+        bytes[24..].copy_from_slice(&fingerprint);
+        bytes
+    }
+
+    pub fn decode_receipt(bytes: &[u8]) -> Result<Self, crate::RootContractError> {
+        if bytes.len() != Self::RECEIPT_BYTES {
+            return Err(crate::RootContractError::InvalidPayload);
+        }
+        let read = |start| i64::from_le_bytes(bytes[start..start + 8].try_into().unwrap());
+        Self::try_from_wire(read(0), read(8), read(16), bytes[24..].try_into().unwrap())
+            .map_err(|_| crate::RootContractError::InvalidPayload)
     }
 
     pub fn checked_add(self, rhs: Self) -> Result<Self, DeleteVerificationCountError> {
@@ -413,6 +436,31 @@ impl<T> PerKind<T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn verification_receipt_preserves_exact_counts_and_fingerprint() {
+        use super::*;
+        let summary = DeleteVerificationCounts::try_new(9, 7, 2, u128::MAX - 3).unwrap();
+        let encoded = summary.encode_receipt();
+        assert_eq!(
+            &encoded[..24],
+            &[
+                9_i64.to_le_bytes(),
+                7_i64.to_le_bytes(),
+                2_i64.to_le_bytes()
+            ]
+            .concat()
+        );
+        assert_eq!(&encoded[24..], &(u128::MAX - 3).to_le_bytes());
+        assert_eq!(
+            DeleteVerificationCounts::decode_receipt(&encoded).unwrap(),
+            summary
+        );
+        assert!(DeleteVerificationCounts::decode_receipt(&encoded[..39]).is_err());
+        let mut bad = encoded;
+        bad[..8].copy_from_slice(&(-1_i64).to_le_bytes());
+        assert!(DeleteVerificationCounts::decode_receipt(&bad).is_err());
+    }
+
     use super::*;
 
     // Pure owner tests protect the fixed semantic contract. They need no fixture

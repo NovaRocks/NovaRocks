@@ -486,6 +486,18 @@ pub(crate) fn validate_fragment_cuts_into(
     );
     let mut inbound_ids = BTreeSet::new();
     for cut in &cuts.inbound {
+        if let Some(mode) = cut.kind.cte_delivery_mode()
+            && (cut.source_port != crate::FragmentOutputPort::Root
+                || cut.delivery != crate::DeliveryRequirement::DemandDriven
+                || !matches!(cut.payload, crate::ExchangePayloadContract::Relational)
+                || mode == crate::CteDeliveryMode::Retained
+                    && !cut.partitioning.supports_cte_multicast())
+        {
+            errors.push(ValidationError::new(
+                &path,
+                "CTE cut requires a demand-driven relational multicast root edge",
+            ));
+        }
         validate_summary_cut(
             fragment,
             cut.source_port,
@@ -657,7 +669,7 @@ pub(crate) fn validate_fragment_cuts_into(
         let found = match value.origin {
             ValueOrigin::ExchangeImport { edge, source_value } => {
                 inbound_indexes.get(&edge).is_some_and(|(cut, imports)| {
-                    cut.kind != crate::EdgeKind::CteMulticast
+                    cut.kind.cte_delivery_mode().is_none()
                         && (imports.contains(source_value, value.id)
                             || cut
                                 .partitioning
@@ -670,7 +682,7 @@ pub(crate) fn validate_fragment_cuts_into(
                 producer_fragment,
                 producer_value,
             } => inbound_indexes.get(&edge).is_some_and(|(cut, imports)| {
-                cut.kind == crate::EdgeKind::CteMulticast
+                cut.kind.cte_delivery_mode().is_some()
                     && cut.source_fragment == producer_fragment
                     && imports.contains(producer_value, value.id)
             }),
@@ -702,6 +714,19 @@ pub(crate) fn validate_fragment_cuts_into(
     let mut layout_edges = 0;
     let mut outbound_ids = BTreeSet::new();
     for cut in &cuts.outbound {
+        if let Some(mode) = cut.kind.cte_delivery_mode()
+            && (cut.source_port != crate::FragmentOutputPort::Root
+                || cut.delivery != crate::DeliveryRequirement::DemandDriven
+                || !matches!(cut.payload, crate::ExchangePayloadContract::Relational)
+                || !matches!(fragment.sink(), FragmentSink::Multicast { .. })
+                || mode == crate::CteDeliveryMode::Retained
+                    && !cut.partitioning.supports_cte_multicast())
+        {
+            errors.push(ValidationError::new(
+                &path,
+                "CTE cut requires a demand-driven relational multicast root edge",
+            ));
+        }
         if let [(source, _)] = cut.partitioning.routing_only.as_ref() {
             layout_edges += 1;
             if layout_key != Some(*source)
@@ -866,6 +891,19 @@ pub(crate) fn validate_fragment_cuts_into(
         .iter()
         .map(|cut| (cut.edge, cut))
         .collect::<BTreeMap<_, _>>();
+    if let FragmentSink::Multicast { edges } = fragment.sink() {
+        for edge in edges {
+            let valid = outbound_by_edge
+                .get(edge)
+                .is_some_and(|cut| cut.kind.cte_delivery_mode().is_some());
+            if !valid {
+                errors.push(ValidationError::new(
+                    &path,
+                    "multicast sink requires an exact CTE cut",
+                ));
+            }
+        }
+    }
     for summary in fragment.summaries() {
         let valid = outbound_by_edge.get(&summary.edge).is_some_and(|cut| {
             cut.source_port == crate::FragmentOutputPort::Summary(summary.kind())
@@ -1455,6 +1493,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
     errors: &mut ValidationContext,
 ) {
     let mut parent_proof_work = SemanticTraceWorkBudget::new(errors.limits());
+    let mut scope_scans = BTreeSet::new();
     let inbound = cuts
         .inbound
         .iter()
@@ -1497,6 +1536,16 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
         if !validate_runtime_filter_shape(filter, path, errors) {
             continue;
         }
+        required_scope::validate_local(
+            fragment,
+            filter,
+            &inbound,
+            &outbound,
+            &mut lineage_indexes,
+            &mut parent_proof_work,
+            path,
+            errors,
+        );
         let witnesses = runtime_filter_witness_index(&filter.equality_witnesses);
         for witness in &filter.equality_witnesses {
             if witness.fragment == fragment.id() {
@@ -1513,13 +1562,15 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
         for producer in &filter.producers {
             if producer.endpoint.fragment == fragment.id() {
                 local_endpoint_count += 1;
-                validate_runtime_filter_endpoint_in_fragment(
-                    fragment,
-                    &producer.endpoint,
-                    &filter.domain,
-                    path,
-                    errors,
-                );
+                if producer.target != crate::RuntimeFilterProducerTarget::JoinBuildPresence {
+                    validate_runtime_filter_endpoint_in_fragment(
+                        fragment,
+                        &producer.endpoint,
+                        &filter.domain,
+                        path,
+                        errors,
+                    );
+                }
                 validate_apply_point_in_fragment(
                     fragment,
                     &mut lineage_indexes,
@@ -1563,13 +1614,25 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
             );
             if consumer.endpoint.fragment == fragment.id() {
                 local_endpoint_count += 1;
-                validate_runtime_filter_endpoint_in_fragment(
-                    fragment,
-                    &consumer.endpoint,
-                    &filter.domain,
-                    path,
-                    errors,
-                );
+                if matches!(
+                    consumer.target,
+                    crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
+                ) {
+                    if !scope_scans.insert(consumer.endpoint.node) {
+                        errors.push(ValidationError::new(
+                            path,
+                            "required scope scan belongs to more than one gate",
+                        ));
+                    }
+                } else {
+                    validate_runtime_filter_endpoint_in_fragment(
+                        fragment,
+                        &consumer.endpoint,
+                        &filter.domain,
+                        path,
+                        errors,
+                    );
+                }
                 validate_apply_point_in_fragment(
                     fragment,
                     &mut lineage_indexes,

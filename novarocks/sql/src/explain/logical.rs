@@ -278,6 +278,13 @@ fn visit(
             );
             2
         }
+        LogicalPlanKind::PersistentGroupingHash(hash) => {
+            line!(
+                "{pad}PERSISTENT GROUPING HASH {}",
+                hash.algorithm.stable_name()
+            );
+            1
+        }
         LogicalPlanKind::ContentApply(apply) => {
             line!("{pad}CONTENT APPLY (route ordinals={:?})", apply.route_keys);
             2

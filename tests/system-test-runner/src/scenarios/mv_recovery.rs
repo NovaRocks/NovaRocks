@@ -1,5 +1,9 @@
 #[path = "mv_control_plan.rs"]
 pub(super) mod control_plan;
+pub(super) mod private_aggregate;
+mod private_aggregate_concurrent;
+mod private_aggregate_maintenance;
+mod private_aggregate_withdrawal;
 mod unknown_registration;
 
 use super::mv_uea7::{ManagedMvRestFixture, property, status, wait_for_status_phase};
@@ -20,6 +24,7 @@ use novarocks_cluster_harness::publication_catalog::{
     FixtureControl, FixtureFaultGuard, MutationCounts, PublicationAction,
     PublicationCatalogFixture, PublicationFault, RetainedMvCommit,
 };
+use novarocks_cluster_harness::s3_write_fault::S3WriteFault;
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
 use novarocks_failpoint::observation_marker::{
     MV_ACTION_ACTUAL_EXIT, MV_SCAN_PRUNING_COVERAGE, ObservationAction,
@@ -49,6 +54,15 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(MvStateStoreRestart::default()),
         Box::new(MvExternallyTriggeredRefresh::default()),
         Box::new(MvConcurrentExternalRefresh::default()),
+        Box::new(private_aggregate::AggregateConformance::empty_scope()),
+        Box::new(private_aggregate::AggregateConformance::join_empty_scope()),
+        Box::new(private_aggregate::AggregateConformance::present_scope()),
+        Box::new(private_aggregate::AggregateConformance::avg()),
+        Box::new(private_aggregate::AggregateConformance::extrema()),
+        Box::new(private_aggregate::AggregateConformance::floating_extrema_refusal()),
+        Box::new(private_aggregate::AggregateConformance::hll_default()),
+        Box::new(private_aggregate::AggregateConformance::hll_explicit()),
+        Box::new(private_aggregate::AggregateConformance::hll_explicit_p14()),
         Box::new(MvRewriteBindingBarrier::default()),
         Box::new(MvRewriteBindingBarrier {
             selective_projection: true,
@@ -82,7 +96,8 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 
 #[derive(Default)]
 struct MvExternallyTriggeredRefresh {
-    fixture: Mutex<Option<(ManagedMvRestFixture, TwoStagePublicationProxy)>>,
+    fixture: Mutex<Option<(ManagedMvRestFixture, TwoStagePublicationProxy, S3WriteFault)>>,
+    withdrawal_faults: super::native_sql_controls::SqlIntentOwner,
 }
 
 impl MvExternallyTriggeredRefresh {
@@ -102,16 +117,68 @@ impl Scenario for MvExternallyTriggeredRefresh {
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
         let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "mv-external")?;
-        let launch = rest.static_launch_at(
+        let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
+        let mut launch = rest.static_launch_with_s3(
             &scenario_root.join("catalog-snapshot"),
             Self::CATALOG,
             proxy.entry.uri(),
+            objects.endpoint(),
         )?;
+        disable_aggregate_observation_caches(&mut launch);
         *self
             .fixture
             .lock()
-            .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))? = Some((rest, proxy));
+            .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))? =
+            Some((rest, proxy, objects));
         Ok(launch)
+    }
+
+    fn test_session_plan(
+        &self,
+        _launch: &ScenarioLaunchConfig,
+        scenario_root: &Path,
+        cluster_size: usize,
+        binary: &Path,
+        deadline: Instant,
+    ) -> Result<Option<ClusterTestSessionPlan>> {
+        let mut plan = self.withdrawal_faults.freeze(
+            private_aggregate_withdrawal::fault_specs(cluster_size),
+            &[],
+            cluster_size,
+            binary,
+            deadline,
+        )?;
+        for _ in 0..2 {
+            control_plan::append_recovery_frontend(&mut plan, binary, Vec::new())?;
+        }
+        for erase_store in [false, true] {
+            for (token, phase) in private_aggregate::COLD_STOPS {
+                let token = private_aggregate::cold_token(token, erase_store);
+                let directory = private_aggregate::hold_directory(scenario_root, &token);
+                fs::create_dir_all(&directory)?;
+                let grant = control_plan::recovery(
+                    &format!("aggregate-cold-{token}"),
+                    Self::CATALOG,
+                    "ns",
+                    private_aggregate::RESULT,
+                    phase,
+                    &token,
+                    &directory,
+                )?;
+                control_plan::append_recovery_frontend(&mut plan, binary, vec![grant])?;
+            }
+            control_plan::append_recovery_frontend(&mut plan, binary, Vec::new())?;
+        }
+        for grants in [
+            Vec::new(),
+            Vec::new(),
+            vec![private_aggregate_withdrawal::healthy_grant(scenario_root)?],
+            Vec::new(),
+        ] {
+            control_plan::append_recovery_frontend(&mut plan, binary, grants)?;
+        }
+        plan.validate_selected_intents(cluster_size)?;
+        Ok(Some(plan))
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -123,7 +190,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
                 .fixture
                 .lock()
                 .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
-            let (rest, proxy) = fixture.as_ref().context("missing MV fixture")?;
+            let (rest, proxy, _) = fixture.as_ref().context("missing MV fixture")?;
             (
                 rest.rest_uri().to_owned(),
                 proxy.entry.control()?,
@@ -161,6 +228,13 @@ impl Scenario for MvExternallyTriggeredRefresh {
         ] {
             execute(context, &mut conn, action, sql)?;
         }
+        let withdrawal = private_aggregate_withdrawal::prepare(
+            context,
+            &mut conn,
+            &rest,
+            &proxy,
+            &self.withdrawal_faults,
+        )?;
         let initial = load_metadata(context, &rest, "ns", "orders_mv")?;
         let counts = proxy.mutation_counts("ns", "orders_mv");
         let created_tasks = |context: &mut ScenarioContext| -> Result<Vec<f64>> {
@@ -403,7 +477,13 @@ impl Scenario for MvExternallyTriggeredRefresh {
         )?;
         verify_repeated_no_change(context, &mut conn, &rest, &proxy)?;
         verify_nested_rebuild(context, &mut conn, &rest, &proxy, &forwarding)?;
-        Ok(())
+        let fixture = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
+        let (physical, _, objects) = fixture.as_ref().context("missing MV fixture")?;
+        let conn = private_aggregate::verify_cold(context, conn, physical, &proxy, objects)?;
+        private_aggregate_withdrawal::verify(context, conn, &rest, &proxy, withdrawal)
     }
 
     fn teardown(&self) -> Result<()> {
@@ -412,11 +492,20 @@ impl Scenario for MvExternallyTriggeredRefresh {
             .lock()
             .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?
             .take();
-        if let Some((mut rest, mut proxy)) = owned {
-            control_plan::with_cleanup(proxy.shutdown(), rest.shutdown())
+        if let Some((mut rest, mut proxy, mut objects)) = owned {
+            let proxy_close =
+                control_plan::with_cleanup(proxy.shutdown(), objects.shutdown().map(|_| ()));
+            control_plan::with_cleanup(proxy_close, rest.shutdown())
         } else {
             Ok(())
         }
+    }
+}
+
+fn disable_aggregate_observation_caches(launch: &mut ScenarioLaunchConfig) {
+    const CACHE: &str = "\n[runtime.cache]\npage_cache_enable = false\nparquet_meta_cache_enable = false\nparquet_page_cache_enable = false\ndatacache_enable = false\n";
+    for role in [&mut launch.config_overlay.fe, &mut launch.config_overlay.be] {
+        role.get_or_insert_with(String::new).push_str(CACHE);
     }
 }
 
@@ -641,7 +730,27 @@ fn verify_repeated_no_change(
 
 #[derive(Default)]
 struct MvConcurrentExternalRefresh {
-    fixture: Mutex<Option<(ManagedMvRestFixture, TwoStagePublicationProxy)>>,
+    fixture: Mutex<Option<ConcurrentRefreshFixture>>,
+}
+
+struct ConcurrentRefreshFixture {
+    root: PathBuf,
+    rest: ManagedMvRestFixture,
+    proxy: TwoStagePublicationProxy,
+    objects: S3WriteFault,
+}
+
+fn finish_concurrent_object_relay(
+    root: &Path,
+    actor: &str,
+    relay: &mut S3WriteFault,
+) -> Result<()> {
+    let exit = relay.shutdown()?;
+    fs::write(
+        root.join(format!("{actor}-s3-exit.json")),
+        serde_json::to_vec_pretty(&exit)?,
+    )?;
+    Ok(())
 }
 
 struct TwoStagePublicationProxy {
@@ -679,18 +788,27 @@ impl Scenario for MvConcurrentExternalRefresh {
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
         let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "actor-a")?;
-        let mut launch = rest.static_launch_at(
+        let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
+        let mut launch = rest.static_launch_with_s3(
             &scenario_root.join("actor-a-catalog"),
             "system_mv_concurrent",
             proxy.entry.uri(),
+            objects.endpoint(),
         )?;
+        disable_aggregate_observation_caches(&mut launch);
         launch.native_trust_fixture = launch
             .native_trust_fixture
             .with_deployment_id("mv-concurrent-a")?;
         *self
             .fixture
             .lock()
-            .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))? = Some((rest, proxy));
+            .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))? =
+            Some(ConcurrentRefreshFixture {
+                root: scenario_root.to_owned(),
+                rest,
+                proxy,
+                objects,
+            });
         Ok(launch)
     }
 
@@ -722,6 +840,12 @@ impl Scenario for MvConcurrentExternalRefresh {
                 FeLaunchIntent::Ordinary,
                 FeLaunchIntent::Ordinary,
                 FeLaunchIntent::Ordinary,
+                FeLaunchIntent::Ordinary,
+                FeLaunchIntent::MvActions(private_aggregate_concurrent::state_basis_test_grants(
+                    scenario_root,
+                )?),
+                FeLaunchIntent::Ordinary,
+                FeLaunchIntent::Ordinary,
             ],
         )
         .map(Some)
@@ -731,27 +855,40 @@ impl Scenario for MvConcurrentExternalRefresh {
         const CATALOG: &str = "system_mv_concurrent";
         const TARGET: &str = "orders_mv";
         const REFRESH: &str = "REFRESH MATERIALIZED VIEW system_mv_concurrent.ns.orders_mv";
-        let (rest_uri, first_proxy, first_forwarding, mut peer_proxy, mut peer_launch) = {
+        let (
+            rest_uri,
+            first_proxy,
+            first_forwarding,
+            mut peer_proxy,
+            mut peer_objects,
+            mut peer_launch,
+        ) = {
             let fixture = self
                 .fixture
                 .lock()
                 .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
-            let (rest, proxy) = fixture.as_ref().context("missing MV fixture")?;
+            let ConcurrentRefreshFixture { rest, proxy, .. } =
+                fixture.as_ref().context("missing MV fixture")?;
             let peer = TwoStagePublicationProxy::start(
                 rest.rest_uri(),
                 context.scenario_root(),
                 "actor-b",
             )?;
-            let input = rest.static_launch_at(
+            let objects =
+                S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
+            let mut input = rest.static_launch_with_s3(
                 &context.scenario_root().join("actor-b-catalog"),
                 CATALOG,
                 peer.entry.uri(),
+                objects.endpoint(),
             )?;
+            disable_aggregate_observation_caches(&mut input);
             (
                 rest.rest_uri().to_owned(),
                 proxy.entry.control()?,
                 proxy.forwarding.control()?,
                 peer,
+                objects,
                 input,
             )
         };
@@ -1000,9 +1137,88 @@ impl Scenario for MvConcurrentExternalRefresh {
                 (&first_proxy, &first_forwarding),
                 (&b_proxy, &peer_proxy.forwarding.control()?),
             )?;
+            let actor_a = private_aggregate_concurrent::Actor {
+                user: context.sql_user().to_owned(),
+                port: context.trino_port(),
+                proxy: &first_proxy,
+                object_events: &|| {
+                    let fixture = self
+                        .fixture
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
+                    Ok(fixture
+                        .as_ref()
+                        .context("missing actor A relay")?
+                        .objects
+                        .events())
+                },
+            };
+            let actor_b = private_aggregate_concurrent::Actor {
+                user: peer.sql_user().to_owned(),
+                port: peer.runtime().fe_trino_port,
+                proxy: &b_proxy,
+                object_events: &|| Ok(peer_objects.events()),
+            };
+            let object_exists = |location: &str| {
+                let fixture = self
+                    .fixture
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
+                fixture
+                    .as_ref()
+                    .context("missing independent object oracle")?
+                    .rest
+                    .rest_fixture()
+                    .object_exists(location)
+            };
+            private_aggregate_concurrent::verify_state_commit_races(
+                context,
+                &mut a,
+                &mut b,
+                &rest_uri,
+                (actor_a, &first_forwarding),
+                actor_b,
+                &object_exists,
+            )?;
+            let fixture = self
+                .fixture
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
+            let fixture = fixture.as_ref().context("missing compaction fixture")?;
+            let actor_a = private_aggregate_concurrent::Actor {
+                user: context.sql_user().to_owned(),
+                port: context.trino_port(),
+                proxy: &first_proxy,
+                object_events: &|| Ok(fixture.objects.events()),
+            };
+            let actor_b = private_aggregate_concurrent::Actor {
+                user: peer.sql_user().to_owned(),
+                port: peer.runtime().fe_trino_port,
+                proxy: &b_proxy,
+                object_events: &|| Ok(peer_objects.events()),
+            };
+            private_aggregate_concurrent::verify_state_lineage_races(
+                context,
+                &mut a,
+                &mut b,
+                &fixture.rest,
+                &peer,
+                actor_a,
+                actor_b,
+            )?;
             Ok(())
         })();
-        let cleanup = control_plan::with_cleanup(peer.shutdown(), peer_proxy.shutdown());
+        let cleanup = control_plan::with_cleanup(
+            peer.shutdown(),
+            control_plan::with_cleanup(
+                peer_proxy.shutdown(),
+                finish_concurrent_object_relay(
+                    context.scenario_root(),
+                    "actor-b",
+                    &mut peer_objects,
+                ),
+            ),
+        );
         control_plan::with_cleanup(result, cleanup)
     }
 
@@ -1012,8 +1228,14 @@ impl Scenario for MvConcurrentExternalRefresh {
             .lock()
             .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?
             .take();
-        if let Some((mut rest, mut proxy)) = owned {
-            control_plan::with_cleanup(proxy.shutdown(), rest.shutdown())
+        if let Some(mut fixture) = owned {
+            control_plan::with_cleanup(
+                fixture.proxy.shutdown(),
+                control_plan::with_cleanup(
+                    finish_concurrent_object_relay(&fixture.root, "actor-a", &mut fixture.objects),
+                    fixture.rest.shutdown(),
+                ),
+            )
         } else {
             Ok(())
         }
@@ -2081,7 +2303,12 @@ impl Scenario for MvContentEffect {
             (true, RetainedMvCommit::Publication) => "mv/content-unknown-publication",
             (true, RetainedMvCommit::Retirement) => "mv/content-unknown-retirement",
             (true, RetainedMvCommit::PendingMarker) => "mv/content-unknown-pending-marker",
-            (_, RetainedMvCommit::PendingReleased | RetainedMvCommit::ManagementSlot) => {
+            (
+                _,
+                RetainedMvCommit::PendingReleased
+                | RetainedMvCommit::ManagementSlot
+                | RetainedMvCommit::AggregateState,
+            ) => {
                 unreachable!("these effects have separate scenarios")
             }
         }

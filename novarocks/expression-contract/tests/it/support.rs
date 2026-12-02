@@ -166,6 +166,7 @@ pub fn request(function: &BoundFunction) -> PhysicalCallRequest {
         .collect::<Vec<_>>()
         .into_boxed_slice();
     PhysicalCallRequest {
+        json_path: None,
         logical_argument_count: arguments.len(),
         arguments,
         expected_result_type: None,

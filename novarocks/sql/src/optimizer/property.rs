@@ -210,11 +210,17 @@ pub(crate) enum HashSource {
     ShuffleJoin,
     MapGrouping,
     MapSet,
+    VariantJoin,
+    VariantGrouping,
 }
 
 impl HashSource {
-    fn uses_canonical_map(self) -> bool {
-        matches!(self, Self::MapGrouping | Self::MapSet)
+    fn hash_compatible(self, required: Self) -> bool {
+        match (self, required) {
+            (Self::ShuffleAgg | Self::ShuffleJoin, Self::ShuffleAgg | Self::ShuffleJoin)
+            | (Self::MapGrouping | Self::MapSet, Self::MapGrouping | Self::MapSet) => true,
+            _ => self == required,
+        }
     }
 
     fn allows_subset(self) -> bool {
@@ -241,6 +247,7 @@ impl DistributionSpec {
         Self::hash_partitioned(cols, HashSource::ShuffleAgg)
     }
 
+    #[cfg(test)]
     pub(crate) fn shuffle_join<I>(cols: I) -> Self
     where
         I: IntoIterator<Item = ColumnId>,
@@ -301,7 +308,7 @@ impl DistributionSpec {
                 else {
                     return false;
                 };
-                provided_source.uses_canonical_map() == required_source.uses_canonical_map()
+                provided_source.hash_compatible(*required_source)
                     && if required_source.allows_subset() {
                         hash_cols_subset(provided_cols, required_cols)
                     } else {
@@ -365,6 +372,25 @@ pub(crate) struct SortKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variant_group_placement_answers_only_the_same_complete_group_key() {
+        let keys = [ColumnId(1), ColumnId(2)];
+        let placed = DistributionSpec::hash_partitioned(keys, HashSource::VariantGrouping);
+        assert!(placed.satisfies(&placed));
+        assert!(!placed.satisfies(&DistributionSpec::hash_partitioned(
+            [keys[0], keys[1], ColumnId(3)],
+            HashSource::VariantGrouping,
+        )));
+        assert!(!placed.satisfies(&DistributionSpec::hash_partitioned(
+            keys,
+            HashSource::VariantJoin
+        )));
+        assert!(!placed.satisfies(&DistributionSpec::shuffle_agg(keys)));
+        assert!(
+            !DistributionSpec::hash_partitioned(keys, HashSource::VariantJoin).satisfies(&placed)
+        );
+    }
 
     #[test]
     fn shuffle_agg_subset_satisfies_finer_shuffle_agg_requirement() {

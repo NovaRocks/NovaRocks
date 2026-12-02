@@ -167,6 +167,9 @@ impl SlotCore {
         record.tagged.fetch_add(tagged, Ordering::AcqRel);
         record.r1_small.fetch_add(small, Ordering::AcqRel);
         record.sequence.fetch_add(1, Ordering::Release);
+        if let Some(work) = unsafe { record.work_commitment() } {
+            work.note_observation();
+        }
         // LAST record access. The count delta and unpin are one modification;
         // after it a reclaimer may immediately reuse this stable address.
         record

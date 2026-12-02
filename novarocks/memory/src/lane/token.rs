@@ -25,6 +25,11 @@ pub struct RecordRef {
     pub index: u32,
     pub generation: u32,
 }
+#[cfg(not(loom))]
+const ORDINARY_WORK: u32 = 1 << 28;
+#[cfg(not(loom))]
+const _: () = assert!(super::MAX_RECORDS <= ORDINARY_WORK);
+
 impl RecordRef {
     pub const NONE: Self = Self {
         index: u32::MAX,
@@ -43,6 +48,25 @@ impl RecordRef {
     }
     pub const fn is_none(self) -> bool {
         self.index == u32::MAX
+    }
+    #[cfg(not(loom))]
+    pub(crate) const fn work_footer(self) -> Self {
+        Self {
+            index: self.index | ORDINARY_WORK,
+            generation: self.generation,
+        }
+    }
+
+    #[cfg(not(loom))]
+    pub(crate) const fn split_footer(self) -> (Self, bool) {
+        let work = self.index & ORDINARY_WORK != 0;
+        (
+            Self {
+                index: self.index & !ORDINARY_WORK,
+                generation: self.generation,
+            },
+            work,
+        )
     }
     pub const fn to_bytes(self) -> [u8; 8] {
         let i = self.index.to_ne_bytes();

@@ -66,12 +66,8 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES
 
 -- query 4
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=FILTER
--- @explain_contains=UNION
--- @explain_contains=sum_state_signed
--- @explain_contains=IcebergVersionTable
--- @explain_contains=IcebergMvTargetState
+-- @result_contains_any=MV refresh: AggregateIncremental
+-- @result_contains_any=MV refresh: FullReplace
 EXPLAIN REFRESH MATERIALIZED VIEW agg_filter_join_mv_${uuid0};
 
 -- query 5

@@ -55,14 +55,43 @@ mod array_mode;
 mod array_text;
 mod json_input;
 mod json_mode;
+
+/// Cast the actual typed scalar reached by a SQL/JSON value operation.
+/// The caller owns ON ERROR, so ordinary cast Data is returned separately.
+pub(crate) fn json_path_fixed_cast(
+    value: crate::json_value::Scalar<'_>,
+    target: &FunctionValueType,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<Option<CastRowResult>, KernelFailure> {
+    use json_mode::Target;
+    let target = match target.value_type().kind() {
+        novarocks_type_contract::ValueKind::Scalar(DataType::Boolean) => Target::Boolean,
+        novarocks_type_contract::ValueKind::Scalar(DataType::Date32) => Target::Date,
+        novarocks_type_contract::ValueKind::Temporal(
+            novarocks_type_contract::TemporalType::Time(precision),
+        ) => Target::Time(*precision),
+        kind => match trino::Numeric::from_kind(kind) {
+            Some(number) => Target::Numeric(number),
+            None => return Err(internal("SQL/JSON VALUE selected a foreign cast target")),
+        },
+    };
+    match json_mode::fixed_value(value, target, work) {
+        Ok(value) => Ok(Some(value)),
+        Err(trino::ConversionFailure::Outer(error)) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 pub(crate) mod map_mode;
 mod row_mode;
 #[path = "cast/selected.rs"]
 mod selected;
 mod trino;
+pub(crate) use trino::json_path_double_text;
 mod trino_array_leaf;
 mod trino_float_text;
 mod trino_temporal;
+mod variant_mode;
 pub(crate) use trino_array_leaf::{
     FloatWidth as TrinoFloatWidth, decimal_to_float_bits as trino_decimal_to_float_bits,
 };
@@ -390,6 +419,7 @@ pub enum CastRowResult {
     Timestamp(i64),
     Text(String),
     UuidBytes([u8; 16]),
+    VariantFixed([u8; 14], u8),
     RowError(RowDataError),
 }
 
@@ -445,6 +475,7 @@ enum CastBody {
     ArrayText,
     ArrayDateText,
     NativeJson(json_mode::Operation),
+    Variant(variant_mode::Operation),
     JsonStructure,
     Trino(trino::Scalar),
     ExtendedScalar(f3_scalar::Body),
@@ -630,7 +661,11 @@ impl PreparedCastRecipe {
         self.source.nullable()
             || matches!(
                 self.body,
-                CastBody::NativeJson(json_mode::Operation::From(_)) | CastBody::JsonStructure
+                CastBody::NativeJson(json_mode::Operation::From(_))
+                    | CastBody::JsonStructure
+                    | CastBody::Variant(
+                        variant_mode::Operation::From(_) | variant_mode::Operation::Structure
+                    )
             )
             || (self.trino_mode == Some(TrinoCastMode::Try) && self.conversion_may_raise())
     }
@@ -1244,6 +1279,10 @@ impl PreparedCastRecipe {
     /// Exact array-valued cast bodies use the selected invocation port instead
     /// of forcing nested/byte/wide-decimal values through a scalar result enum.
     pub fn uses_selected_array(&self) -> bool {
+        if let CastBody::Variant(operation) = self.body {
+            return operation.uses_selected_output()
+                || operation == variant_mode::Operation::Structure;
+        }
         matches!(
             self.body,
             CastBody::Collection
@@ -1283,10 +1322,14 @@ impl PreparedCastRecipe {
             | CastBody::ExplicitMap
             | CastBody::ExplicitRow { .. }
             | CastBody::JsonStructure
+            | CastBody::Variant(variant_mode::Operation::Structure)
             | CastBody::ArrayNull
             | CastBody::TemporalWiden(_) => {
                 array_mode::evaluate(self, argument, selection, inherited, control, allocator)
             }
+            CastBody::Variant(operation) => variant_mode::evaluate_variable(
+                self, operation, argument, selection, inherited, control, allocator,
+            ),
             CastBody::NativeJson(operation) => json_mode::evaluate_variable(
                 self, operation, argument, selection, inherited, control, allocator,
             ),
@@ -1347,7 +1390,10 @@ impl PreparedCastRecipe {
     fn uses_native_json_conversion(&self) -> bool {
         match &self.children {
             CastChildren::None => {
-                matches!(self.body, CastBody::NativeJson(_) | CastBody::JsonStructure)
+                matches!(
+                    self.body,
+                    CastBody::NativeJson(_) | CastBody::JsonStructure | CastBody::Variant(_)
+                )
             }
             CastChildren::Array(child) => child.uses_native_json_conversion(),
             CastChildren::Map(children) => children.iter().any(Self::uses_native_json_conversion),
@@ -1367,6 +1413,7 @@ impl PreparedCastRecipe {
             CastBody::ExplicitRow { may_raise } => may_raise,
             CastBody::ArrayNull => false,
             CastBody::NativeJson(operation) => operation.may_raise(&self.source),
+            CastBody::Variant(_) => true,
             CastBody::ArrayLeaf(leaf) => leaf.may_fail(),
             CastBody::ArrayText | CastBody::ArrayDateText | CastBody::JsonStructure => true,
             CastBody::SelectedArray(f3_array::Body::ArrowScalar) => self.trino_mode.is_none(),
@@ -1491,6 +1538,16 @@ impl PreparedCastRecipe {
                 return Err(invalid(
                     "array CAST requires its actual selected invocation",
                 ));
+            }
+            if let CastBody::Variant(variant_mode::Operation::From(target)) = self.body {
+                return variant_mode::evaluate_fixed(
+                    self,
+                    target,
+                    argument,
+                    ordinal,
+                    logical_row,
+                    &mut work,
+                );
             }
             if let CastBody::NativeJson(json_mode::Operation::From(target)) = self.body {
                 return json_mode::evaluate_fixed(

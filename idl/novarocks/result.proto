@@ -124,6 +124,7 @@ enum InternalResultDomain {
   reserved "COW_SELECTION_ARROW_V1";
   STATISTICS_ARTIFACT_V1 = 3;
   PREPARED_WRITE_COMMIT_V1 = 4;
+  DELETE_VERIFICATION_V1 = 5;
 }
 message RootOutputKind {
   oneof kind {

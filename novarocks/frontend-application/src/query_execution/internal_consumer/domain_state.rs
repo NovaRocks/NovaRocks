@@ -24,6 +24,7 @@ use crate::query_execution::{
 };
 use novarocks_execution_contract::root_result::RootResultEnd;
 use novarocks_query_application::api::{RetainedRootReply, RootReplyView};
+use novarocks_result_contract::{DeleteVerificationCounts, RootContractError};
 use novarocks_spi::connector::StatisticsArtifactDraft;
 
 /// The actual Internal domain retains typed sources through its CPU result.
@@ -102,6 +103,7 @@ impl InternalDomainFailure {
 )]
 pub(crate) enum InternalDomainState {
     Statistics(StatisticsRootResultDecoder),
+    DeleteVerification(Option<DeleteVerificationCounts>),
     WriteComputation {
         decoder: RootWriteResultDecoder,
         decode: crate::query_execution::write_session::WriteComputationDecode,
@@ -110,6 +112,7 @@ pub(crate) enum InternalDomainState {
 
 pub(crate) enum InternalDomainCompletion {
     Statistics(StatisticsRootResultDecoder),
+    DeleteVerification(DeleteVerificationCounts),
     WriteDecoded(crate::query_execution::write_session::SessionDecodedWriteSegment),
 }
 
@@ -171,6 +174,20 @@ impl InternalDomainSlot {
             InternalDomainState::Statistics(decoder) => decoder
                 .apply_relay_body(body)
                 .map_err(InternalDomainFailure::from),
+            InternalDomainState::DeleteVerification(receipt) => {
+                if receipt.is_some() {
+                    return Err("delete verification root delivered a repeated receipt".into());
+                }
+                DeleteVerificationCounts::decode_receipt(body)
+                    .map(|value| {
+                        *receipt = Some(value);
+                    })
+                    .map_err(|source| {
+                        InternalDomainFailure::Source(
+                            novarocks_failure_contract::SharedFailureCause::new(source),
+                        )
+                    })
+            }
             InternalDomainState::WriteComputation { decoder, decode } => decode
                 .apply_body(decoder, body)
                 .map_err(InternalDomainFailure::from),
@@ -194,6 +211,16 @@ impl InternalDomainSlot {
                 decoder.check_relay_end(end.output_rows)?;
                 decoder.observe_root_eof()?;
                 InternalDomainCompletion::Statistics(decoder)
+            }
+            InternalDomainState::DeleteVerification(receipt) => {
+                let receipt = receipt.filter(|_| end.output_rows == 1).ok_or_else(|| {
+                    InternalDomainFailure::Source(
+                        novarocks_failure_contract::SharedFailureCause::new(
+                            RootContractError::InvalidPayload,
+                        ),
+                    )
+                })?;
+                InternalDomainCompletion::DeleteVerification(receipt)
             }
             InternalDomainState::WriteComputation {
                 mut decoder,
@@ -254,6 +281,15 @@ impl InternalDomainSlot {
             Self::StatisticsFinished(artifacts) => Ok(artifacts),
             _ => Err("statistics lost its CPU-validated artifact membership".into()),
         }
+    }
+
+    pub(crate) fn into_delete_verification(self) -> Result<DeleteVerificationCounts, String> {
+        if let Self::Eof(eof) = self
+            && let InternalDomainCompletion::DeleteVerification(receipt) = eof.completion
+        {
+            return Ok(receipt);
+        }
+        Err("delete verification has no checked root receipt".into())
     }
 }
 

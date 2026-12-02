@@ -39,11 +39,16 @@ use novarocks_type_contract::{
     CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
 };
 
+pub use super::mv_aggregate_layout::{
+    SqlMvAggregateStateCall, SqlMvAggregateStateColumn, SqlMvAggregateStateGroupKey,
+    SqlMvAggregateStateRelation, SqlMvAggregateStateTableLayout,
+};
 pub use super::mv_persistence::{
-    SqlMvCreatePersistenceFacts, SqlMvFieldCoordinate, SqlMvFieldPath,
-    SqlMvPersistenceAggregateFacts, SqlMvPersistenceOutputFacts,
-    SqlMvPersistenceRelationOccurrenceFacts, SqlMvPersistenceSourceFieldFacts,
-    SqlMvPersistenceSourceFieldReference, SqlMvPersistenceUnionBranchFacts,
+    SqlMvAggregatePartitionField, SqlMvAggregatePartitionIsolation, SqlMvCreatePersistenceFacts,
+    SqlMvFieldCoordinate, SqlMvFieldPath, SqlMvPersistenceAggregateFacts,
+    SqlMvPersistenceOutputFacts, SqlMvPersistenceRelationOccurrenceFacts,
+    SqlMvPersistenceSourceFieldFacts, SqlMvPersistenceSourceFieldReference,
+    SqlMvPersistenceUnionBranchFacts,
 };
 pub use crate::compiler::SqlMvRelationOccurrenceId;
 pub use crate::planner::table::SqlMvReadSelection;
@@ -575,6 +580,42 @@ mod refresh_property_facade_tests {
     }
 
     #[test]
+    fn stateless_create_uses_the_original_join_refresh_boundary() {
+        let control = crate::optimizer::test_optimizer_control();
+        for (sql, expected) in [
+            (
+                "SELECT l.id FROM fact_east l CROSS JOIN fact_west r",
+                "requires at least one equi-join predicate",
+            ),
+            (
+                "SELECT l.id FROM fact_east l JOIN fact_west r ON l.id = r.id \
+                 JOIN fact_east x ON r.id = x.id",
+                "requires 2 Iceberg base relation occurrences, got 3",
+            ),
+        ] {
+            let property = analyzed_refresh_input(sql)
+                .refresh_property(control)
+                .unwrap();
+            let error = property
+                .validate_stateless_create_contract(control)
+                .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        for sql in [
+            "SELECT l.id FROM fact_east l JOIN fact_west r ON l.id = r.id",
+            "SELECT l.region, count(*) AS n FROM fact_east l \
+             CROSS JOIN fact_west r GROUP BY l.region",
+        ] {
+            let property = analyzed_refresh_input(sql)
+                .refresh_property(control)
+                .unwrap();
+            property
+                .validate_stateless_create_contract(control)
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn facade_derives_join_aggregate_contract_from_analyzed_input() {
         let facts = analyzed_refresh_input(
             "SELECT l.region, count(*) AS c, sum(r.amount) AS s \
@@ -952,7 +993,7 @@ mod refresh_property_facade_tests {
         let pool = novarocks_functions::ConstantPool::try_new(
             std::sync::Arc::new(field),
             ty.clone(),
-            LargeBinaryArray::from(vec![b"\x01\x44\x04same".as_slice()]).to_data(),
+            LargeBinaryArray::from(vec![b"\x02\x44\x04same".as_slice()]).to_data(),
             crate::constant::test_constant_policy(),
             CompilePhase::LowerProgram,
             crate::optimizer::test_optimizer_control(),
@@ -1147,23 +1188,28 @@ pub struct SqlResolvedMvRefreshInput(
     crate::analysis::ResolvedQuery,
     Box<[String]>,
     Box<[SqlMvViewDependency]>,
+    Option<novarocks_functions::FunctionOverloadId>,
 );
+
+const TRINO_APPROX_DISTINCT: &str = "builtin.aggregate/approx_distinct/v1";
 
 impl SqlResolvedMvRefreshInput {
     pub(crate) fn from_admitted_definition(
         definition: crate::analyzer::AdmittedMvDefinition,
-        span: novarocks_parser::Span,
+        query: &Query,
     ) -> Result<Self, SqlCompileError> {
         let (resolved, _, factory, view_dependencies) = definition.into_parts();
         let names = crate::analysis::schema::validate_definition_column_names(
             &resolved.output_columns,
-            span,
+            query.span,
         )?;
         validate_persistable_output(&resolved, &factory).map_err(SqlCompileError::Compilation)?;
+        let sketch_overload = public_trino_sketch_overload(query, &resolved, &names);
         Ok(Self(
             resolved,
             names.into_boxed_slice(),
             view_dependencies.into_boxed_slice(),
+            sketch_overload,
         ))
     }
 
@@ -1175,7 +1221,7 @@ impl SqlResolvedMvRefreshInput {
             &resolved.output_columns,
             None,
         )?;
-        Ok(Self(resolved, names.into_boxed_slice(), Box::new([])))
+        Ok(Self(resolved, names.into_boxed_slice(), Box::new([]), None))
     }
 
     pub fn refresh_property(
@@ -1193,7 +1239,7 @@ impl SqlResolvedMvRefreshInput {
     ) -> Result<RefreshFragmentProperty, SqlCompileError> {
         // Synthesize and compare internal branch layouts before exposing the
         // original root's names. Later UNION branches do not declare that root.
-        let mut property = derive_fragment_property(&self.0, work)?;
+        let mut property = derive_fragment_property(&self.0, self.3.as_ref(), work)?;
         let names = match &mut property.identity {
             TargetIdentity::GroupRowId(names) => Some(names),
             TargetIdentity::BranchScoped(inner) => match inner.as_mut() {
@@ -1266,6 +1312,16 @@ impl SqlResolvedMvRefreshInput {
     /// observations that are joined to these occurrence-qualified SQL facts.
     pub fn create_persistence_facts(&self) -> Result<SqlMvCreatePersistenceFacts, AnalyzeError> {
         super::mv_persistence::project_create_persistence_facts(&self.0, &self.1, &self.2)
+    }
+
+    /// Describe the independent visible result and private state tables using
+    /// the same analyzed definition that supplied the persisted bindings.
+    pub fn aggregate_state_table_layout(
+        &self,
+        overflow: novarocks_type_contract::DecimalOverflowPolicy,
+    ) -> Result<Option<super::mv_aggregate_layout::SqlMvAggregateStateTableLayout>, AnalyzeError>
+    {
+        super::mv_persistence::project_aggregate_state_table_layout(&self.0, &self.1, overflow)
     }
 
     pub fn view_dependencies(&self) -> &[SqlMvViewDependency] {
@@ -2283,7 +2339,9 @@ fn direct_join(select: &Select) -> Option<&ast::Join> {
     }
     Some(join)
 }
-fn plain_table(relation: &ast::Relation) -> Option<(&ast::Table, Option<&ast::AliasedRelation>)> {
+pub(crate) fn plain_table(
+    relation: &ast::Relation,
+) -> Option<(&ast::Table, Option<&ast::AliasedRelation>)> {
     match relation {
         ast::Relation::Table(table) => Some((table, None)),
         ast::Relation::Aliased(alias)
@@ -2544,7 +2602,10 @@ fn classify_union_all_mv_query(query: &Query) -> Result<UnionAllMvShape, String>
     })
 }
 
-fn flatten_union_all<'a>(body: &'a SetExpr, out: &mut Vec<&'a SetExpr>) -> Result<(), String> {
+pub(crate) fn flatten_union_all<'a>(
+    body: &'a SetExpr,
+    out: &mut Vec<&'a SetExpr>,
+) -> Result<(), String> {
     match body {
         SetExpr::SetOperation(ast::SetOperation {
             operator,
@@ -2740,6 +2801,19 @@ type AggregateSelectOutputs = (
 pub fn classify_aggregate_select_outputs(
     select: &Select,
 ) -> Result<AggregateSelectOutputs, String> {
+    classify_aggregate_select_outputs_internal(select, false)
+}
+
+pub(crate) fn classify_private_aggregate_select_outputs(
+    select: &Select,
+) -> Result<AggregateSelectOutputs, String> {
+    classify_aggregate_select_outputs_internal(select, true)
+}
+
+fn classify_aggregate_select_outputs_internal(
+    select: &Select,
+    allow_trino_sketch: bool,
+) -> Result<AggregateSelectOutputs, String> {
     let group_by_exprs = aggregate_group_by_exprs(&select.group_by)?;
     for expr in &group_by_exprs {
         reject_unsupported_expr(expr).map_err(aggregate_expr_error)?;
@@ -2755,7 +2829,6 @@ pub fn classify_aggregate_select_outputs(
         .collect::<Vec<_>>();
     let mut aggregates = Vec::new();
     let mut visible_outputs = Vec::with_capacity(select.projection.len());
-    let mut projected_group_keys = vec![false; group_keys.len()];
     let group_keys_sql = group_keys
         .iter()
         .map(|key| printer::print_expression(&key.expr))
@@ -2770,22 +2843,16 @@ pub fn classify_aggregate_select_outputs(
             if group_keys[group_key_index].output_name.is_empty() {
                 group_keys[group_key_index].output_name = output_name;
             }
-            projected_group_keys[group_key_index] = true;
             visible_outputs.push(VisibleAggregateOutput::GroupKey(group_key_index));
             continue;
         }
 
-        let aggregate = classify_aggregate_call(expr, output_name)?;
+        let aggregate = classify_aggregate_call(expr, output_name, allow_trino_sketch)?;
         let aggregate_index = aggregates.len();
         aggregates.push(aggregate);
         visible_outputs.push(VisibleAggregateOutput::Aggregate(aggregate_index));
     }
 
-    if projected_group_keys.iter().any(|projected| !projected) {
-        return Err(
-            "incremental aggregate MV projection must include every GROUP BY key".to_string(),
-        );
-    }
     if aggregates.is_empty() {
         return Err("incremental aggregate MV requires at least one aggregate output".to_string());
     }
@@ -3003,13 +3070,10 @@ fn extract_single_base_table(
 }
 
 fn aggregate_group_by_exprs(group_by: &Option<ast::GroupBy>) -> Result<Vec<&Expr>, String> {
-    let expressions = crate::analyzer::simple_group_by_expressions(group_by).ok_or_else(|| "incremental aggregate MV requires an explicit non-empty GROUP BY; GROUP BY ALL is unsupported".to_string())?;
+    let expressions = crate::analyzer::simple_group_by_expressions(group_by).ok_or_else(|| "incremental aggregate MV requires plain grouping expressions; GROUP BY ALL is unsupported".to_string())?;
     if matches!(expressions.as_slice(), [Expr::Identifier(ident)] if !ident.quoted && ident.value.eq_ignore_ascii_case("all"))
     {
-        return Err("incremental aggregate MV requires an explicit non-empty GROUP BY; GROUP BY ALL is unsupported".to_string());
-    }
-    if expressions.is_empty() {
-        return Err("incremental aggregate MV requires a non-empty GROUP BY".to_string());
+        return Err("incremental aggregate MV requires plain grouping expressions; GROUP BY ALL is unsupported".to_string());
     }
     Ok(expressions)
 }
@@ -3034,7 +3098,11 @@ fn projection_expr_and_output_name(item: &SelectItem) -> Result<(&Expr, String),
     }
 }
 
-fn classify_aggregate_call(expr: &Expr, output_name: String) -> Result<AggregateCallShape, String> {
+fn classify_aggregate_call(
+    expr: &Expr,
+    output_name: String,
+    allow_trino_sketch: bool,
+) -> Result<AggregateCallShape, String> {
     let Expr::FunctionCall(function) = expr else {
         return Err(
             "incremental aggregate MV scalar projection must be a GROUP BY key or aggregate call"
@@ -3081,6 +3149,15 @@ fn classify_aggregate_call(expr: &Expr, output_name: String) -> Result<Aggregate
             AggregateFunctionKind::ApproxCountDistinct,
             classify_approx_count_distinct_input(args)?,
         ),
+        "approx_distinct" if allow_trino_sketch && (1..=2).contains(&args.len()) => {
+            if let Some(accuracy) = args.get(1) {
+                reject_unsupported_expr(accuracy).map_err(aggregate_expr_error)?;
+            }
+            (
+                AggregateFunctionKind::ApproxCountDistinct,
+                classify_approx_count_distinct_input(&args[..1])?,
+            )
+        }
         "sum" => (AggregateFunctionKind::Sum, classify_sum_input(args)?),
         "avg" => (AggregateFunctionKind::Avg, classify_avg_input(args)?),
         "min" => (AggregateFunctionKind::Min, classify_min_max_input(args)?),
@@ -3444,16 +3521,17 @@ fn reject_unsupported_expr(expr: &Expr) -> Result<(), String> {
             }
         }
 
-        Expr::JsonQuery(node) => {
-            if !crate::analyzer::is_plain_json_query(node) {
-                return Err(projection_filter_error());
+        Expr::JsonQuery(node) => reject_unsupported_scalar_path(&node.path_invocation)?,
+        Expr::JsonExists(node) => reject_unsupported_scalar_path(&node.path_invocation)?,
+        Expr::JsonValue(node) => {
+            reject_unsupported_scalar_path(&node.path_invocation)?;
+            for default in node.empty_default.iter().chain(&node.error_default) {
+                reject_unsupported_expr(default)?;
             }
-            reject_unsupported_expr(&node.path_invocation.input_expression)?;
         }
 
         Expr::JsonConstructor(node) => reject_unsupported_expr(&node.expression)?,
         Expr::JsonSerialize(node) => reject_unsupported_expr(&node.expression)?,
-        Expr::JsonExists(_) | Expr::JsonValue(_) => return Err(projection_filter_error()),
 
         Expr::Subquery(_) | Expr::Exists(_) | Expr::Unique(_) | Expr::WindowOperation(_) => {
             return Err(projection_filter_error());
@@ -3530,6 +3608,14 @@ fn reject_unsupported_expr(expr: &Expr) -> Result<(), String> {
         }
         Expr::AllRows(_) | Expr::Parameter(_) => return Err(projection_filter_error()),
         Expr::Literal(_) => {}
+    }
+    Ok(())
+}
+
+fn reject_unsupported_scalar_path(path: &ast::JsonPathInvocation) -> Result<(), String> {
+    reject_unsupported_expr(&path.input_expression)?;
+    for parameter in &path.path_parameters {
+        reject_unsupported_expr(&parameter.parameter)?;
     }
     Ok(())
 }
@@ -3691,7 +3777,8 @@ fn projection_filter_error() -> String {
 }
 
 fn aggregate_error() -> String {
-    "incremental aggregate MV query must be a single-table SELECT with non-empty GROUP BY and only supported aggregate outputs".to_string()
+    "incremental aggregate MV query must be a single-table SELECT with supported aggregate outputs"
+        .to_string()
 }
 
 fn aggregate_expr_error(_err: String) -> String {
@@ -4160,10 +4247,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_scalar_aggregate_without_group_by() {
-        assert_rejects_with(
-            "select count(*) as c from ice.ns.orders",
-            "non-empty GROUP BY",
+    fn admits_scalar_aggregate_without_group_by() {
+        let shape = classify_sql("select count(*) as c from ice.ns.orders").unwrap();
+        let IncrementalMvShape::Aggregate(shape) = shape else {
+            panic!("expected the global aggregate shape");
+        };
+        assert!(shape.group_keys.is_empty());
+        assert_eq!(
+            shape.visible_outputs,
+            [VisibleAggregateOutput::Aggregate(0)]
         );
     }
 
@@ -4180,17 +4272,22 @@ mod tests {
 
     #[test]
     fn classify_count_distinct_function_name() {
-        let shape = classify_sql(
-            "select region, count_distinct(user_id) from ice.ns.events group by region",
-        )
-        .unwrap();
-        let IncrementalMvShape::Aggregate(shape) = shape else {
-            panic!("expected aggregate shape");
-        };
-        assert_eq!(
-            shape.aggregates[0].function,
-            AggregateFunctionKind::CountDistinct
-        );
+        for (sql, group_keys) in [
+            ("select count_distinct(user_id) from ice.ns.events", 0),
+            (
+                "select region, count_distinct(user_id) from ice.ns.events group by region",
+                1,
+            ),
+        ] {
+            let IncrementalMvShape::Aggregate(shape) = classify_sql(sql).unwrap() else {
+                panic!("expected aggregate shape for {sql}");
+            };
+            assert_eq!(shape.group_keys.len(), group_keys);
+            assert_eq!(
+                shape.aggregates[0].function,
+                AggregateFunctionKind::CountDistinct
+            );
+        }
     }
 
     #[test]
@@ -4210,14 +4307,24 @@ mod tests {
 
     #[test]
     fn classify_approx_count_distinct_aliases() {
+        let global = "select approx_count_distinct(user_id) from ice.ns.events";
+        let IncrementalMvShape::Aggregate(shape) = classify_sql(global).unwrap() else {
+            panic!("expected aggregate shape for {global}");
+        };
+        assert!(shape.group_keys.is_empty());
+        assert_eq!(
+            shape.aggregates[0].function,
+            AggregateFunctionKind::ApproxCountDistinct
+        );
+
         for function_name in ["approx_count_distinct", "ndv", "hll_ndv"] {
             let sql = format!(
                 "select region, {function_name}(user_id) from ice.ns.events group by region"
             );
-            let shape = classify_sql(&sql).unwrap();
-            let IncrementalMvShape::Aggregate(shape) = shape else {
-                panic!("expected aggregate shape");
+            let IncrementalMvShape::Aggregate(shape) = classify_sql(&sql).unwrap() else {
+                panic!("expected aggregate shape for {sql}");
             };
+            assert_eq!(shape.group_keys.len(), 1);
             assert_eq!(
                 shape.aggregates[0].function,
                 AggregateFunctionKind::ApproxCountDistinct
@@ -4489,16 +4596,19 @@ mod tests {
     }
 
     #[test]
-    fn join_aggregate_rejects_missing_projected_group_key() {
-        let err = classify_sql(
-            "select count(*) as c \
+    fn join_aggregate_keeps_an_unprojected_group_key_in_its_shape() {
+        let shape = as_join_aggregate_shape(
+            classify_sql(
+                "select count(*) as c \
              from ice.ns.fact f join ice.ns.dim d on f.dim_id = d.id \
              group by d.region",
-        )
-        .expect_err("missing projected group key rejected");
-        assert!(
-            err.contains("projection must include every GROUP BY key"),
-            "err={err}"
+            )
+            .unwrap(),
+        );
+        assert_eq!(shape.group_keys.len(), 1);
+        assert_eq!(
+            shape.visible_outputs,
+            [VisibleAggregateOutput::Aggregate(0)]
         );
     }
 
@@ -4583,8 +4693,6 @@ mod tests {
             "incremental aggregate MV",
         );
         for sql in [
-            "select approx_count_distinct(k1) from ice.ns.orders",
-            "select count_distinct(k1) from ice.ns.orders",
             "select percentile_approx(v2, 0.5) from ice.ns.orders",
             "select max_by_v2(k1, v2) from ice.ns.orders",
             "select sum(distinct v2) from ice.ns.orders",
@@ -5247,6 +5355,24 @@ impl RefreshFragmentProperty {
         }
     }
 
+    /// CREATE retains the proven projection refresh surface. Aggregate
+    /// definitions are admitted by their independent private state layout.
+    pub fn validate_stateless_create_contract(
+        &self,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), SqlCompileError> {
+        if self.state != StateContract::Stateless {
+            return Ok(());
+        }
+        let work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
+        let result = self
+            .clone()
+            .into_refresh_contract()
+            .map(|_| ())
+            .map_err(SqlCompileError::from);
+        finish_refresh_identity(result, work)
+    }
+
     /// The number of *distinct* Iceberg base table refs this structure
     /// requires, or `None` when no exact count can be imposed. `Some(1)` for a
     /// single scan or single aggregate, `Some(2)` for a two-table join, and
@@ -5361,6 +5487,62 @@ fn finish_refresh_identity<T>(
     result
 }
 
+/// Author public admission from the original top-level SQL and its bound
+/// direct call. A private append/repair producer must own this exact layout.
+fn public_trino_sketch_overload(
+    syntax: &Query,
+    query: &ResolvedQuery,
+    names: &[String],
+) -> Option<novarocks_functions::FunctionOverloadId> {
+    let QueryBody::Select(select) = &query.body else {
+        return None;
+    };
+    let [_, _] = select.projection.as_slice() else {
+        return None;
+    };
+    let [key] = select.group_by.as_slice() else {
+        return None;
+    };
+    if select.filter.is_some()
+        || !matches!(select.from, Some(Relation::Scan(_)))
+        || !matches!(
+            key.kind,
+            ExprKind::ColumnRef {
+                qualifier: None,
+                ..
+            }
+        )
+        || !select.projection.iter().any(|item| {
+            matches!(
+                &item.expr.kind, ExprKind::AggregateCall { resolved, .. }
+                    if resolved.function_id.as_str() == TRINO_APPROX_DISTINCT
+            )
+        })
+    {
+        return None;
+    }
+    // MV analysis freezes the ordinary default SQL semantics. A failure to
+    // establish this additional author preserves the existing typed refusal
+    // at the original call, including its selected overload and state format.
+    let layout = super::mv_persistence::project_aggregate_state_table_layout(
+        query,
+        names,
+        crate::sql_mode::SqlMode::default().decimal_overflow_policy(),
+    )
+    .ok()
+    .flatten()?;
+    if !first_refresh::private_aggregate_append_only_sketch_available(syntax, &layout) {
+        return None;
+    }
+    let [relation] = layout.relations.as_slice() else {
+        return None;
+    };
+    let [call] = relation.calls.as_slice() else {
+        return None;
+    };
+    Some(call.ordinary.overload.clone())
+}
+
 /// Synthesize the refresh-fragment property for an analyzed MV query.
 ///
 /// Recursively walks the query mirroring the structural validation of the flat
@@ -5369,12 +5551,13 @@ fn finish_refresh_identity<T>(
 /// for every shape the classifier rejects.
 fn derive_fragment_property(
     query: &ResolvedQuery,
+    sketch_overload: Option<&novarocks_functions::FunctionOverloadId>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<RefreshFragmentProperty, SqlCompileError> {
     work.flush()?;
     validate_query_wrapper(query)?;
     work.step()?;
-    derive_from_query_body(&query.body, work)
+    derive_from_query_body(&query.body, sketch_overload, work)
 }
 
 fn validate_query_wrapper(query: &ResolvedQuery) -> Result<(), String> {
@@ -5391,10 +5574,11 @@ fn validate_query_wrapper(query: &ResolvedQuery) -> Result<(), String> {
 
 fn derive_from_query_body(
     body: &QueryBody,
+    sketch_overload: Option<&novarocks_functions::FunctionOverloadId>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<RefreshFragmentProperty, SqlCompileError> {
     match body {
-        QueryBody::Select(select) => derive_from_select(select, work),
+        QueryBody::Select(select) => derive_from_select(select, sketch_overload, work),
         QueryBody::SetOperation(set_op) => derive_from_set_operation(set_op, work),
         QueryBody::Values(_) => {
             Err(("Iceberg IMV refresh contract does not support VALUES queries".to_string()).into())
@@ -5404,6 +5588,7 @@ fn derive_from_query_body(
 
 fn derive_from_select(
     select: &ResolvedSelect,
+    sketch_overload: Option<&novarocks_functions::FunctionOverloadId>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<RefreshFragmentProperty, SqlCompileError> {
     if select.distinct {
@@ -5419,10 +5604,6 @@ fn derive_from_select(
     let has_aggregate = select.has_aggregation || !select.group_by.is_empty();
     if has_aggregate {
         let group_key_count = select.group_by.len();
-        if group_key_count == 0 {
-            return Err(("Iceberg IMV refresh contract requires aggregate queries to use a non-empty GROUP BY"
-                    .to_string()).into());
-        }
         if let Some(filter) = &select.filter {
             validate_projection_filter_expr(filter)?;
         }
@@ -5431,7 +5612,7 @@ fn derive_from_select(
             validate_projection_filter_expr(group_key)?;
             work.step()?;
         }
-        let aggregate_count = count_aggregate_projection_outputs(select, work)?;
+        let aggregate_count = count_aggregate_projection_outputs(select, sketch_overload, work)?;
         if aggregate_count == 0 {
             return Err(
                 ("Iceberg IMV refresh contract requires at least one aggregate output".to_string())
@@ -5544,7 +5725,7 @@ fn derive_from_relation(
                 aggregate_input_shape: None,
             })
         }
-        Relation::Subquery { query, .. } => derive_fragment_property(query, work),
+        Relation::Subquery { query, .. } => derive_fragment_property(query, None, work),
         Relation::Join(join) => {
             if !matches!(join.join_type, JoinKind::Inner | JoinKind::Cross) {
                 return Err(
@@ -5620,7 +5801,7 @@ fn derive_from_set_operation(
     }
     let derived = branches
         .iter()
-        .map(|query| derive_fragment_property(query, work))
+        .map(|query| derive_fragment_property(query, None, work))
         .collect::<Result<Vec<_>, _>>()?;
     let branch_count = derived.len();
 
@@ -5842,8 +6023,8 @@ fn iceberg_ref_from_scan(scan: &crate::analysis::ScanRelation) -> Result<TableId
 
 /// Group-key output names for an aggregate select: the SELECT-list output names
 /// of the projection items that are themselves GROUP BY keys, in projection
-/// order. `count_aggregate_projection_outputs` separately guarantees every
-/// GROUP BY key is projected, so this captures the full group-key output set.
+/// order. Private aggregate state preserves the full ordered grouping tuple
+/// independently of this visible output mapping.
 fn group_key_output_names(
     select: &ResolvedSelect,
     published: Option<&[String]>,
@@ -5891,13 +6072,13 @@ fn group_key_output_names(
 
 fn count_aggregate_projection_outputs(
     select: &ResolvedSelect,
+    sketch_overload: Option<&novarocks_functions::FunctionOverloadId>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<usize, SqlCompileError> {
     let mut aggregate_count = 0;
-    let mut projected_group_keys = vec![false; select.group_by.len()];
     for item in &select.projection {
-        let mut matched = None;
-        for (index, group_key) in select.group_by.iter().enumerate() {
+        let mut matched = false;
+        for group_key in &select.group_by {
             work.flush()?;
             let equal = crate::analysis::expr_identity::typed_expr_semantically_eq(
                 group_key,
@@ -5906,12 +6087,11 @@ fn count_aggregate_projection_outputs(
             )?;
             work.step()?;
             if equal {
-                matched = Some(index);
+                matched = true;
                 break;
             }
         }
-        if let Some(index) = matched {
-            projected_group_keys[index] = true;
+        if matched {
             work.step()?;
             continue;
         }
@@ -5935,7 +6115,13 @@ fn count_aggregate_projection_outputs(
                     );
                 }
                 work.flush()?;
-                if resolved.function_id.as_str() == "builtin.aggregate/approx_distinct/v1" {
+                if resolved.function_id.as_str() == TRINO_APPROX_DISTINCT {
+                    if sketch_overload == Some(&resolved.selected.overload) {
+                        validate_aggregate_argument_exprs(args)?;
+                        aggregate_count += 1;
+                        work.step()?;
+                        continue;
+                    }
                     let state = resolved
                         .selected
                         .aggregate
@@ -5978,17 +6164,6 @@ fn count_aggregate_projection_outputs(
             "Iceberg IMV refresh contract aggregate projections must be GROUP BY keys or direct aggregate calls"
                 .to_string().into(),
         );
-    }
-    for projected in projected_group_keys {
-        let missing = !projected;
-        work.step()?;
-        if missing {
-            return Err(
-                "Iceberg IMV refresh contract aggregate projection must include every GROUP BY key"
-                    .to_string()
-                    .into(),
-            );
-        }
     }
     Ok(aggregate_count)
 }

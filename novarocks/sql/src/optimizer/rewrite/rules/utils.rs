@@ -507,6 +507,11 @@ mod typed_legacy {
                 .iter()
                 .map(|column| column.column_id)
                 .collect(),
+            LogicalPlanKind::PersistentGroupingHash(hash) => hash
+                .output_columns
+                .iter()
+                .map(|column| column.column_id)
+                .collect(),
             LogicalPlanKind::ImvDelta(_) | LogicalPlanKind::ImvVersion(_) => {
                 panic!("imv marker should not appear in non-IMV pruning")
             }
@@ -844,7 +849,6 @@ mod column_id_helper_tests {
                 ],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             vec![],
@@ -1064,7 +1068,6 @@ mod column_id_helper_tests {
                 columns: output,
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             vec![],

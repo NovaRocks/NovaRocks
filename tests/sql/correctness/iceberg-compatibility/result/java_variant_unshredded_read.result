@@ -1,32 +1,32 @@
 -- query 2
--- legacy
-id	kind
+-- types	integer	boolean
+id	embedded_null
 1	NULL
-2	Null
-3	Object
-4	Array
-5	Boolean(true)
-6	Boolean(false)
-7	Int8
-8	Int16
-9	Int32
-10	Int64
-11	Float
-12	Double
-13	Decimal4
-14	Decimal8
-15	Decimal16
-16	Date
-17	TimestampTz
-18	TimestampNtz
-19	Binary
-20	String
-21	TimeNtz
-22	TimestampTzNanos
-23	TimestampNtzNanos
-24	Uuid
+2	true
+3	false
+4	false
+5	false
+6	false
+7	false
+8	false
+9	false
+10	false
+11	false
+12	false
+13	false
+14	false
+15	false
+16	false
+17	false
+18	false
+19	false
+20	false
+21	false
+22	false
+23	false
+24	false
 
 -- query 3
--- legacy
+-- types	integer	integer
 id	nested_a
 3	7

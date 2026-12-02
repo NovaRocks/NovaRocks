@@ -40,8 +40,8 @@ use novarocks_spi::connector::{
     ConnectorStagedCreateReceipt, ConnectorStagedCreateReceiptPhase, ConnectorStagedCtasProperties,
     ConnectorStagedTableHandle, ConnectorStagedWritePlanningBinding,
     ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof, ConnectorTableIdentity,
-    ConnectorVendedS3CredentialLeaseRefresher, ExternalMutationEffect, ExternalMutationEvidence,
-    ExternalMutationFinalization, ProviderBindingEpoch,
+    ConnectorVendedS3CredentialLeaseRefresher, DdlPropertyValue, ExternalMutationEffect,
+    ExternalMutationEvidence, ExternalMutationFinalization, ProviderBindingEpoch,
 };
 use novarocks_types::naming::normalize_identifier;
 
@@ -50,7 +50,7 @@ use crate::catalog::staged_metadata_path::{StagedMetadataPath, WRITE_METADATA_PA
 use crate::commit::WrittenFile;
 use crate::iceberg::{
     TableCreation, TableUpdate,
-    spec::{FormatVersion, Schema, UnboundPartitionSpec},
+    spec::{FormatVersion, Schema, SortOrder, UnboundPartitionSpec},
 };
 
 #[path = "staged_create/publication.rs"]
@@ -150,19 +150,31 @@ struct PreparedStagedTable {
     properties: BTreeMap<String, String>,
     schema: Schema,
     partition_spec: Option<UnboundPartitionSpec>,
+    sort_order: Option<SortOrder>,
 }
 
 fn build_staged_schema(
     columns: &[ConnectorColumnDefinition],
     format_version: FormatVersion,
     output_declarations: Option<&[novarocks_type_contract::ValueTypeRef]>,
+    aggregate_state: bool,
 ) -> Result<Schema, ConnectorError> {
-    Schema::builder()
-        .with_fields(super::type_mapping::schema_fields_with_output_declarations(
+    let fields = if aggregate_state {
+        if format_version != FormatVersion::V3 {
+            return Err(invalid("Iceberg aggregate state requires format version 3"));
+        }
+        let declarations = output_declarations
+            .ok_or_else(|| invalid("Aggregate state CREATE requires exact column declarations"))?;
+        super::type_mapping::aggregate_state_schema_fields(columns, declarations)?
+    } else {
+        super::type_mapping::schema_fields_with_output_declarations(
             columns,
             format_version,
             output_declarations,
-        )?)
+        )?
+    };
+    Schema::builder()
+        .with_fields(fields)
         .build()
         .map_err(|error| invalid(format!("build staged Iceberg schema: {error}")))
 }
@@ -189,7 +201,7 @@ fn prepare_ctas_definition(
         control,
     )?;
     validate_staged_columns(table, columns)?;
-    bind_typed_staged_table(columns, control, storage, None, None, None)
+    bind_typed_staged_table(columns, control, storage, None, None, None, false)
 }
 
 fn validate_staged_columns(
@@ -214,8 +226,32 @@ fn prepare_mv_staged_table(
         ));
     };
     let control = &request.context;
+    let aggregate_state =
+        novarocks_spi::connector::is_aggregate_state_table_name(&request.table.table);
+    let mut private_properties = Vec::new();
+    let mut sort = None;
+    let properties = if aggregate_state {
+        for (name, value) in storage.properties() {
+            control.check_active()?;
+            if name.as_ref() == "sorted_by" {
+                let DdlPropertyValue::ArrayVarchar(fields) = value else {
+                    return Err(invalid(
+                        "Aggregate state sort requires an array of field names",
+                    ));
+                };
+                if sort.replace(fields.as_slice()).is_some() {
+                    return Err(invalid("Aggregate state sort was declared twice"));
+                }
+            } else {
+                private_properties.push((name.clone(), value.clone()));
+            }
+        }
+        private_properties.as_slice()
+    } else {
+        storage.properties()
+    };
     let (mut storage_facts, requested_metadata_path) =
-        crate::table_properties::prepare_mv_staged_storage(storage.properties(), control)?;
+        crate::table_properties::prepare_mv_staged_storage(properties, control)?;
     let final_metadata_path = requested_metadata_path
         .map(|path| StagedMetadataPath::under_warehouse(&path, warehouse, CTAS_STAGING_NAMESPACE))
         .transpose()
@@ -269,14 +305,59 @@ fn prepare_mv_staged_table(
         }
         visible_sources.insert(normalize_identifier(name).map_err(invalid)?);
     }
-    bind_typed_staged_table(
+    let mut prepared = bind_typed_staged_table(
         &request.columns,
         &request.context,
         storage_facts,
         Some(&visible_sources),
         final_metadata_path,
         storage.stateless_output_declarations(),
-    )
+        aggregate_state,
+    )?;
+    if let Some(sort) = sort {
+        prepared.sort_order = Some(bind_aggregate_state_sort(&prepared.schema, sort, control)?);
+    }
+    Ok(prepared)
+}
+
+fn bind_aggregate_state_sort(
+    schema: &Schema,
+    names: &[Option<String>],
+    control: &dyn ConnectorOperationControl,
+) -> Result<SortOrder, ConnectorError> {
+    use crate::iceberg::spec::{NullOrder, SortDirection, SortField, Transform};
+    let mut builder = SortOrder::builder();
+    let mut seen = HashSet::new();
+    for name in names {
+        control.check_active()?;
+        let name = name
+            .as_deref()
+            .ok_or_else(|| invalid("Aggregate state sort field is NULL"))?;
+        let source = schema
+            .as_struct()
+            .fields()
+            .iter()
+            .find(|field| field.name == name)
+            .ok_or_else(|| {
+                invalid(format!(
+                    "Aggregate state sort field '{name}' does not exist"
+                ))
+            })?;
+        if !seen.insert(source.id) {
+            return Err(invalid(format!(
+                "Aggregate state sort field '{name}' repeats"
+            )));
+        }
+        builder.with_sort_field(SortField {
+            source_id: source.id,
+            transform: Transform::Identity,
+            direction: SortDirection::Ascending,
+            null_order: NullOrder::Last,
+        });
+    }
+    builder
+        .build(schema)
+        .map_err(|error| invalid(format!("Bind aggregate state sort: {error}")))
 }
 
 fn bind_typed_staged_table(
@@ -286,11 +367,13 @@ fn bind_typed_staged_table(
     visible_sources: Option<&HashSet<String>>,
     final_metadata_path: Option<StagedMetadataPath>,
     output_declarations: Option<&[novarocks_type_contract::ValueTypeRef]>,
+    aggregate_state: bool,
 ) -> Result<PreparedStagedTable, ConnectorError> {
     let schema = Arc::new(build_staged_schema(
         columns,
         storage_facts.format_version,
         output_declarations,
+        aggregate_state,
     )?);
     crate::schema_capability::admit_schema(&schema)?;
     let spec = if let Some(visible_sources) = visible_sources {
@@ -327,6 +410,7 @@ fn bind_typed_staged_table(
         properties: storage_facts.raw_properties,
         schema,
         partition_spec,
+        sort_order: None,
     })
 }
 
@@ -374,6 +458,7 @@ fn prepare_rest_staged_table(
         mut properties,
         schema,
         partition_spec,
+        sort_order,
     } = table;
     let target = crate::catalog::CatalogTableName::new(namespace_name.clone(), table_name.clone());
     let location = runtime
@@ -401,6 +486,7 @@ fn prepare_rest_staged_table(
         .name(table_name)
         .schema(schema)
         .location_opt(location.clone())
+        .sort_order_opt(sort_order)
         .properties(properties)
         .format_version(format_version);
     let creation = if let Some(spec) = partition_spec {
@@ -719,11 +805,10 @@ struct StagedWrite {
 }
 
 impl PreparedOperation {
-    /// The staged target's operation identity. `prepare` proves it equal to the
-    /// publication ID, so deriving it here cannot drift from the value the
-    /// writers were handed.
+    /// Use the identity on the original prepared receipt. Private state has
+    /// its own staged effect under the same statement publication identity.
     fn operation_id(&self) -> ConnectorStagedCreateOperationId {
-        ConnectorStagedCreateOperationId::from_bytes(self.publication_id.to_bytes())
+        self.stage_publication.receipt.operation_id()
     }
 }
 
@@ -1107,6 +1192,7 @@ async fn prepare_rest_staged_table_async(
         mut properties,
         schema,
         partition_spec,
+        sort_order,
     } = table;
     let target = crate::catalog::CatalogTableName::new(namespace_name.clone(), table_name.clone());
     let location = owner
@@ -1132,6 +1218,7 @@ async fn prepare_rest_staged_table_async(
         .name(table_name)
         .schema(schema)
         .location_opt(location.clone())
+        .sort_order_opt(sort_order)
         .properties(properties)
         .format_version(format_version);
     let creation = if let Some(spec) = partition_spec {
@@ -1388,11 +1475,7 @@ impl IcebergStagedCreateAdapter {
         {
             return Err(invalid("Iceberg staged-create prepare has a foreign owner"));
         }
-        if request.operation_id.to_bytes() != request.publication_id.to_bytes() {
-            return Err(invalid(
-                "Iceberg staged-create operation ID must equal its publication ID",
-            ));
-        }
+        request.validate_operation_identity()?;
         let document_admission = match &request.mode {
             ConnectorStagedCreateMode::OrdinaryTyped { .. } => None,
             ConnectorStagedCreateMode::ApplicationDocumentManaged { admission, .. } => {
@@ -2144,11 +2227,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         {
             return Err(invalid("Iceberg staged-create prepare has a foreign owner"));
         }
-        if request.operation_id.to_bytes() != request.publication_id.to_bytes() {
-            return Err(invalid(
-                "Iceberg staged-create operation ID must equal its publication ID",
-            ));
-        }
+        request.validate_operation_identity()?;
         let document_admission = match &request.mode {
             ConnectorStagedCreateMode::OrdinaryTyped { .. } => None,
             ConnectorStagedCreateMode::ApplicationDocumentManaged { admission, .. } => {
@@ -3039,7 +3118,7 @@ fn internal(message: impl Into<String>) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::Internal, message.into())
 }
 
-fn prepared_document_field_bindings(
+pub(crate) fn prepared_document_field_bindings(
     metadata: &crate::iceberg::spec::TableMetadata,
     context: &ConnectorRequestContext,
 ) -> Result<Vec<ConnectorPreparedCreateFieldBinding>, ConnectorError> {

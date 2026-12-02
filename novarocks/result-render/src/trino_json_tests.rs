@@ -245,7 +245,7 @@ fn scalar_type_values_and_nulls_follow_trino() {
         Arc::new(BinaryArray::from(vec![Some([0, 255].as_slice()), None])),
         Arc::new(Date32Array::from(vec![Some(0), None])),
         Arc::new(LargeBinaryArray::from(vec![
-            Some(b"\x01\x80\x05\x01\x01k\x42\x01".as_slice()),
+            Some(b"\x02\x80\x05\x01\x01k\x42\x01".as_slice()),
             None,
         ])),
     ];
@@ -716,6 +716,51 @@ fn variant_capabilities_and_nested_variants_preserve_json_or_binary() {
             vec![expected]
         );
     }
+}
+#[test]
+fn variant_object_uses_lexical_keys_and_exact_nonmonotonic_children() {
+    let metadata = [1, 2, 0, 1, 2, b'a', b'b'];
+    // a's null follows b's two-byte integer. The object directory still
+    // lists a before b, so its offsets are [2, 0, 3].
+    let object = serialized(&metadata, &[2, 2, 0, 1, 2, 0, 3, 12, 42, 0]);
+    let inner_null = serialized(&[1, 0, 0], &[0]);
+    let render = |facts| {
+        payloads(
+            encoder(
+                vec![Arc::new(LargeBinaryArray::from(vec![
+                    Some(object.as_slice()),
+                    None,
+                    Some(inner_null.as_slice()),
+                ]))],
+                vec![field(N::Variant, true)],
+                facts,
+            ),
+            5,
+        )
+    };
+    assert_eq!(
+        render(TrinoJsonFacts::default()),
+        [r#"["{\"a\":null,\"b\":42}"]"#, "[null]", r#"["null"]"#,]
+    );
+    assert_eq!(
+        render(TrinoJsonFacts {
+            variant: true,
+            ..Default::default()
+        }),
+        [r#"[{"a":null,"b":42}]"#, "[null]", "[null]"],
+    );
+    assert_eq!(
+        render(TrinoJsonFacts {
+            variant: true,
+            variant_binary: true,
+            ..Default::default()
+        }),
+        [
+            r#"[{"metadata":"AQIAAQJhYg==","value":"AgIAAQIAAwwqAA=="}]"#,
+            "[null]",
+            r#"[{"metadata":"AQAA","value":"AA=="}]"#
+        ],
+    );
 }
 #[test]
 fn nested_variant_and_decimal_json_preserve_trino_text() {

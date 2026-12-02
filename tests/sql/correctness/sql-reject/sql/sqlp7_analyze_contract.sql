@@ -154,19 +154,19 @@ SELECT * FROM TABLE (p14_other_function(DESCRIPTOR(id bigint)));
 SELECT * FROM TABLE (p14_other_function(1 COPARTITION (t, u)));
 
 -- query 38
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT JSON_EXISTS('{"a":1}', 'lax $.a');
+-- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
+SELECT JSON_EXISTS('{"a":1}', '$.a');
 
 -- query 39
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT JSON_VALUE('{"a":1}', 'lax $.a');
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT JSON_VALUE('{"a":1}', 'lax 1' RETURNING DATE);
 
 -- query 40
 SELECT JSON_SERIALIZE('[]') AS document;
 
 -- query 41
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT JSON_QUERY('{"a":1}', 'lax $.a' WITH UNCONDITIONAL ARRAY WRAPPER);
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT JSON_QUERY('{}', 'lax $' WITH CONDITIONAL ARRAY WRAPPER KEEP QUOTES ON SCALAR STRING);
 
 -- query 42
 SELECT JSON_OBJECT('a' : NULL ABSENT ON NULL) AS document;

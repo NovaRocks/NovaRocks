@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_execution_contract::DataStreamPartitionType;
+use novarocks_execution_contract::{DataStreamPartitionType, ExchangeEdgeId};
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
@@ -100,6 +100,7 @@ impl StaticSummaryBranch {
         let valid = self.branch.contract.role == ProgramOutputRole::Summary(self.kind)
             && self.branch.contract.delivery
                 == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+            && self.branch.multicast().is_none()
             && self.branch.partition_type == DataStreamPartitionType::Unpartitioned
             && matches!(self.branch.contract.routing, StaticStreamRouting::Ordinary)
             && self.branch.partition_exprs.is_empty()
@@ -198,6 +199,7 @@ pub enum StaticSinkError {
     SplitArityMismatch,
     InvalidRouter,
     InvalidSummaryLayout,
+    InvalidMulticast,
     InvalidDeliveryRequirement,
 }
 
@@ -243,9 +245,65 @@ impl std::error::Error for SinkCompileError {
     }
 }
 
+/// The frozen mode for an exact branch of a relational multicast sink.
+#[derive(Clone, Debug)]
+pub enum StaticMulticastInput {
+    Coupled,
+    Retained {
+        /// Source slots in wire-output order. An explicit empty list carries
+        /// row cardinality. A slot can feed multiple distinct output aliases.
+        output_sources: Arc<[SlotId]>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct StaticMulticastBranch {
+    edge: ExchangeEdgeId,
+    input: StaticMulticastInput,
+}
+
+impl StaticMulticastBranch {
+    pub const fn edge(&self) -> ExchangeEdgeId {
+        self.edge
+    }
+
+    pub const fn input(&self) -> &StaticMulticastInput {
+        &self.input
+    }
+}
+
+/// One producer's shared input to all its retained multicast branches.
+#[derive(Clone, Debug)]
+pub struct StaticRetainedOutput {
+    root_ordinals: Arc<[usize]>,
+    layout: StaticLayout,
+}
+
+impl StaticRetainedOutput {
+    pub fn new(root_ordinals: Arc<[usize]>, layout: StaticLayout) -> Self {
+        Self {
+            root_ordinals,
+            layout,
+        }
+    }
+
+    pub fn root_ordinals(&self) -> &[usize] {
+        &self.root_ordinals
+    }
+
+    pub fn shared_root_ordinals(&self) -> Arc<[usize]> {
+        Arc::clone(&self.root_ordinals)
+    }
+
+    pub const fn layout(&self) -> &StaticLayout {
+        &self.layout
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct StaticStreamBranch {
     contract: StaticStreamContract,
+    multicast: Option<StaticMulticastBranch>,
     dest_node_id: i32,
     partition_type: DataStreamPartitionType,
     partition_exprs: Arc<[ProgramRootRef]>,
@@ -275,11 +333,7 @@ impl StaticStreamBranch {
             return Err(StaticSinkError::InvalidPartitionExpressions);
         }
         if let StaticStreamRouting::OrdinaryHash { algorithm } = contract.routing
-            && !matches!(
-                algorithm,
-                novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV1
-                    | novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV2
-            )
+            && !algorithm.is_ordinary_exchange()
         {
             return Err(StaticSinkError::InvalidPartitionExpressions);
         }
@@ -311,12 +365,22 @@ impl StaticStreamBranch {
         }
         Ok(Self {
             contract,
+            multicast: None,
             dest_node_id,
             partition_type,
             partition_exprs: Arc::from(partition_exprs),
             output_columns: Arc::from(output_columns),
             limit,
         })
+    }
+
+    pub fn with_multicast(mut self, edge: ExchangeEdgeId, input: StaticMulticastInput) -> Self {
+        self.multicast = Some(StaticMulticastBranch { edge, input });
+        self
+    }
+
+    pub const fn multicast(&self) -> Option<&StaticMulticastBranch> {
+        self.multicast.as_ref()
     }
 
     pub const fn dest_node_id(&self) -> i32 {
@@ -364,6 +428,7 @@ pub enum StaticSinkProgram {
     },
     MultiCastDataStream {
         branches: Arc<[StaticStreamBranch]>,
+        retained: Option<StaticRetainedOutput>,
     },
     ChangeStreamRouter {
         branches: Arc<[StaticStreamBranch]>,
@@ -408,9 +473,14 @@ impl StaticSinkProgram {
     ) -> Result<(), E> {
         match self {
             Self::Result | Self::RootResult(_) | Self::Noop => Ok(()),
-            Self::DataStream { branch } => validate_branch_core(branch, units, observe),
-            Self::MultiCastDataStream { branches } => {
-                validate_branches_core(branches, units, observe)
+            Self::DataStream { branch } => {
+                if branch.multicast().is_some() {
+                    return Err(StaticSinkError::InvalidMulticast.into());
+                }
+                validate_branch_core(branch, units, observe)
+            }
+            Self::MultiCastDataStream { branches, retained } => {
+                validate_multicast_core(branches, retained.as_ref(), units, observe)
             }
             Self::ChangeStreamRouter {
                 branches, routes, ..
@@ -427,17 +497,22 @@ impl StaticSinkProgram {
         branch: StaticStreamBranch,
         units: &[Arc<CompiledExprSet>],
     ) -> Result<Self, StaticSinkError> {
-        validate_branch(&branch, units)?;
-        Ok(Self::DataStream { branch })
+        let sink = Self::DataStream { branch };
+        sink.validate(units)?;
+        Ok(sink)
     }
 
     pub fn try_multicast(
         branches: Vec<StaticStreamBranch>,
+        retained: Option<StaticRetainedOutput>,
         units: &[Arc<CompiledExprSet>],
     ) -> Result<Self, StaticSinkError> {
-        validate_branches(&branches, units)?;
+        validate_multicast_core(&branches, retained.as_ref(), units, &mut || {
+            Ok::<(), StaticSinkError>(())
+        })?;
         Ok(Self::MultiCastDataStream {
             branches: Arc::from(branches),
+            retained,
         })
     }
 
@@ -501,7 +576,7 @@ fn validate_router_core<E: From<StaticSinkError>>(
     routes: &[StaticRouterRoute],
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<(), E> {
-    validate_branches_core(branches, units, observe)?;
+    validate_branches_core(branches, units, false, observe)?;
     observe()?;
     if routes.is_empty() || routes.len() != branches.len() {
         return Err(StaticSinkError::InvalidRouter.into());
@@ -570,15 +645,51 @@ fn validate_router_core<E: From<StaticSinkError>>(
     Ok(())
 }
 
-fn validate_branches(
+fn validate_multicast_core<E: From<StaticSinkError>>(
     branches: &[StaticStreamBranch],
+    retained: Option<&StaticRetainedOutput>,
     units: &[Arc<CompiledExprSet>],
-) -> Result<(), StaticSinkError> {
-    validate_branches_core(branches, units, &mut || Ok::<(), StaticSinkError>(()))
+    observe: &mut impl FnMut() -> Result<(), E>,
+) -> Result<(), E> {
+    validate_branches_core(branches, units, true, observe)?;
+    let mut has_retained = false;
+    let mut edges = BTreeSet::new();
+    for branch in branches {
+        observe()?;
+        let multicast = branch
+            .multicast()
+            .ok_or(StaticSinkError::InvalidMulticast)?;
+        if !edges.insert(multicast.edge())
+            || branch.contract().role != ProgramOutputRole::Relational
+            || branch.contract().delivery
+                != novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven
+        {
+            return Err(StaticSinkError::InvalidMulticast.into());
+        }
+        if let StaticMulticastInput::Retained { output_sources } = multicast.input() {
+            let retained = retained.ok_or(StaticSinkError::InvalidMulticast)?;
+            if output_sources.len() != branch.output_columns().len() {
+                return Err(StaticSinkError::InvalidMulticast.into());
+            }
+            for &slot in output_sources.iter() {
+                observe()?;
+                if retained.layout().value_binding(slot).is_none() {
+                    return Err(StaticSinkError::InvalidMulticast.into());
+                }
+            }
+            has_retained = true;
+        }
+    }
+    if has_retained != retained.is_some() {
+        return Err(StaticSinkError::InvalidMulticast.into());
+    }
+    Ok(())
 }
+
 fn validate_branches_core<E: From<StaticSinkError>>(
     branches: &[StaticStreamBranch],
     units: &[Arc<CompiledExprSet>],
+    multicast: bool,
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<(), E> {
     let empty = branches.is_empty();
@@ -592,17 +703,14 @@ fn validate_branches_core<E: From<StaticSinkError>>(
         return Err(StaticSinkError::TooManyBranches.into());
     }
     for branch in branches {
+        if branch.multicast().is_some() != multicast {
+            return Err(StaticSinkError::InvalidMulticast.into());
+        }
         validate_branch_core(branch, units, observe)?;
         // The branch's checked reference walk is now complete.
         observe()?;
     }
     Ok(())
-}
-fn validate_branch(
-    branch: &StaticStreamBranch,
-    units: &[Arc<CompiledExprSet>],
-) -> Result<(), StaticSinkError> {
-    validate_branch_core(branch, units, &mut || Ok::<(), StaticSinkError>(()))
 }
 fn validate_branch_core<E: From<StaticSinkError>>(
     branch: &StaticStreamBranch,
@@ -653,7 +761,7 @@ fn validate_split_core<E: From<StaticSinkError>>(
     units: &[Arc<CompiledExprSet>],
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<(), E> {
-    validate_branches_core(branches, units, observe)?;
+    validate_branches_core(branches, units, false, observe)?;
     let arity_matches = branches.len() == split_exprs.len();
     observe()?;
     if !arity_matches {
@@ -767,7 +875,7 @@ mod tests {
             Err(StaticSinkError::SplitArityMismatch)
         ));
         assert!(matches!(
-            StaticSinkProgram::try_multicast(vec![], &units),
+            StaticSinkProgram::try_multicast(vec![], None, &units),
             Err(StaticSinkError::EmptyBranches)
         ));
         assert!(matches!(
@@ -917,6 +1025,7 @@ mod tests {
             (
                 StaticSinkProgram::MultiCastDataStream {
                     branches: Arc::from([]),
+                    retained: None,
                 },
                 StaticSinkError::EmptyBranches,
                 1,
@@ -973,7 +1082,15 @@ mod tests {
             },
         )
         .unwrap();
-        let sink = StaticSinkProgram::try_multicast(vec![branch.clone(), branch], &source).unwrap();
+        let sink = StaticSinkProgram::try_multicast(
+            vec![
+                multicast_branch(branch.clone(), 1),
+                multicast_branch(branch, 2),
+            ],
+            None,
+            &source,
+        )
+        .unwrap();
         sink.validate_for_compile(&fixture_units(), &Control::new(None))
             .unwrap();
         sink.validate(&fixture_units()).unwrap();
@@ -990,12 +1107,16 @@ mod tests {
         );
         assert_eq!(sink.branches()[0].limit(), Some(-1));
         let max = StaticSinkProgram::MultiCastDataStream {
-            branches: vec![branch_empty(); MAX_STATIC_SINK_BRANCHES].into(),
+            branches: (1..=MAX_STATIC_SINK_BRANCHES)
+                .map(|edge| multicast_branch(branch_empty(), edge as u32))
+                .collect(),
+            retained: None,
         };
         max.validate_for_compile(&source, &Control::new(None))
             .unwrap();
         let over = StaticSinkProgram::MultiCastDataStream {
             branches: vec![branch_empty(); MAX_STATIC_SINK_BRANCHES + 1].into(),
+            retained: None,
         };
         assert_eq!(
             over.validate(&source),
@@ -1006,6 +1127,13 @@ mod tests {
             Err(SinkCompileError::Sink(StaticSinkError::TooManyBranches))
         );
     }
+    fn multicast_branch(branch: StaticStreamBranch, edge: u32) -> StaticStreamBranch {
+        branch.with_multicast(
+            ExchangeEdgeId::new(edge).unwrap(),
+            StaticMulticastInput::Coupled,
+        )
+    }
+
     fn branch_empty() -> StaticStreamBranch {
         branch(Vec::new())
     }

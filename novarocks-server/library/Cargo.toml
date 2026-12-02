@@ -102,6 +102,8 @@ prost.workspace = true
 novarocks-native-adapter = { workspace = true }
 novarocks-plan-codec = { workspace = true }
 novarocks-proto-models.workspace = true
+novarocks-sql-testkit.workspace = true
+novarocks-test-compile-to-execute.workspace = true
 novarocks-worker = { workspace = true }
 arrow-schema.workspace = true
 # `server_binary_smoke` spawns the real `novarocks` binary and drives it over

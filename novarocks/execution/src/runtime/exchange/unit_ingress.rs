@@ -33,7 +33,7 @@ use crate::runtime::task::io::exchange_unit::{
 use novarocks_execution_contract::ordered_retained_stream::exchange::{
     ExchangeDecodeCommit, ExchangeStreamFacts, ExchangeUnitItem, ExchangeUnitSequence,
 };
-use novarocks_memory::{Account, PreparedPublication, WorkPublicationError, lane::LaneShards};
+use novarocks_memory::{Account, CapacityError, WorkPublicationError, lane::LaneShards};
 use novarocks_memory_failure::WorkPublicationFailure;
 
 #[derive(Clone)]
@@ -43,6 +43,7 @@ pub(super) struct UnitReceiverOwner {
     streams: Vec<ExchangeStreamIdentity>,
     observation: Option<LaneShards>,
     delivery: Option<Account>,
+    eof_failure: Arc<std::sync::OnceLock<crate::runtime::task::ExecutionFailure>>,
 }
 
 #[cfg(test)]
@@ -56,6 +57,7 @@ pub(super) struct UnitQueue {
     ready: VecDeque<usize>,
     streams: HashMap<ExchangeStreamIdentity, UnitProgress>,
     finished_senders: usize,
+    local_eof: Option<Result<(), CapacityError>>,
     #[cfg(test)]
     before_end_projection: Option<EndProjectionPause>,
     #[cfg(test)]
@@ -436,12 +438,11 @@ impl ExecutionExchangeRegistry {
         }
         let prepare = || UnitQueue::try_new(&streams, self.unit_slots.instance_max_slots());
         let queue = if let Some(account) = &delivery {
-            let mut group = account
-                .prepare_delivery_group()
-                .map_err(publication_failure)?;
-            let queue = group.scope(prepare).map_err(publication_failure)??;
+            let queue = account
+                .run_work_scope(prepare)
+                .map_err(publication_failure)??;
             account
-                .publish_delivery(PreparedPublication::new([group.seal()]))
+                .check_work_publication()
                 .map_err(publication_failure)?;
             queue
         } else {
@@ -464,6 +465,7 @@ impl ExecutionExchangeRegistry {
             streams,
             observation,
             delivery,
+            eof_failure: Arc::new(std::sync::OnceLock::new()),
         });
         Ok(())
     }
@@ -641,19 +643,12 @@ impl Receiver {
                 );
                 let start = Instant::now();
                 let decoded = match owner.delivery.as_ref() {
-                    Some(account) => (|| {
-                        let mut group = account.prepare_delivery_group()?;
-                        let decoded = group.scope(|| decode(sender, &frame.payload))?;
-                        Ok::<_, WorkPublicationError>((
-                            decoded,
-                            Some(PreparedPublication::new([group.seal()])),
-                        ))
-                    })(),
-                    None => Ok((decode(sender, &frame.payload), None)),
+                    Some(account) => account.run_work_scope(|| decode(sender, &frame.payload)),
+                    None => Ok(decode(sender, &frame.payload)),
                 };
-                let (mut chunks, prepared) = match decoded {
-                    Ok((Ok(chunks), prepared)) => (Some(chunks), Ok(prepared)),
-                    Ok((Err(error), _)) => {
+                let (mut chunks, qualification) = match decoded {
+                    Ok(Ok(chunks)) => (Some(chunks), Ok(())),
+                    Ok(Err(error)) => {
                         // Publish through the original Task even after a lost
                         // RPC reply. Lease destruction only returns its slot.
                         let error = error.into_execution();
@@ -666,15 +661,22 @@ impl Receiver {
                     }
                     Err(error) => (None, Err(error)),
                 };
+                #[cfg(novarocks_dev_controls)]
+                let mut work_refusal = None;
                 let receipt = lease
                     .finish_publication(
                         || {
-                            if let Some(prepared) = prepared? {
-                                owner
-                                    .delivery
-                                    .as_ref()
-                                    .expect("prepared Work")
-                                    .publish_delivery(prepared)?;
+                            qualification?;
+                            if let Some(account) = &owner.delivery {
+                                let publication = account.check_work_publication();
+                                #[cfg(novarocks_dev_controls)]
+                                if let Err(CapacityError::QueryLimit(refusal)) = &publication
+                                    && refusal.requested == 0
+                                {
+                                    work_refusal =
+                                        Some((account.id(), refusal.limit, refusal.committed));
+                                }
+                                publication?;
                             }
                             Ok(())
                         },
@@ -711,6 +713,31 @@ impl Receiver {
                 if let Err(ExchangeFailure::Execution(error)) = &receipt {
                     // The slot and receiver are both unlocked before the
                     // original Task accepts its first failure or frees data.
+                    #[cfg(novarocks_dev_controls)]
+                    if let Some((account, limit, committed)) = work_refusal {
+                        let observer = self
+                            .mu
+                            .lock()
+                            .expect("exchange receiver lock")
+                            .test_observer
+                            .clone();
+                        let destination = stream.destination();
+                        let execution = destination.query_execution_id();
+                        emit_exchange_snapshot_marker(observer.as_deref(), || {
+                            format!(
+                                "event=unit_work_publish_refused execution_id={}:{}:{} destination_stage={} destination_task={} node_id={} sender_task_key={} sequence={} work_account={} work_limit={limit} work_committed={committed}",
+                                execution.query_id().high(),
+                                execution.query_id().low(),
+                                execution.attempt_id().get(),
+                                destination.stage_id().get(),
+                                destination.task_id().get(),
+                                stream.destination_node().get(),
+                                stream.source().task_key(),
+                                sequence.get(),
+                                account.get(),
+                            )
+                        });
+                    }
                     #[cfg(test)]
                     {
                         let pause = self
@@ -742,6 +769,7 @@ impl ExchangeReceiverPin {
         expected_senders: usize,
     ) -> Result<Option<SourcedExchangePopResult>, ExchangeFailure> {
         loop {
+            let mut rejected_eof = None;
             let (item, exhausted) = owner
                 .slots
                 .consume_with_queue(
@@ -767,11 +795,36 @@ impl ExchangeReceiverPin {
                                 rows_received: st.recv_rows,
                             })
                         });
+                        if item.is_some()
+                            && let Some(work) = &owner.delivery
+                        {
+                            let first = st.units.local_eof.is_none();
+                            let decision = st
+                                .units
+                                .local_eof
+                                .get_or_insert_with(|| work.check_work_publication());
+                            if let Err(error) = decision {
+                                rejected_eof = Some((error.clone(), first));
+                                return Ok((Some(None), None));
+                            }
+                        }
                         Ok((Some(item), None))
                     },
                 )
                 .map_err(ExchangeFailure::from)??;
             drop(exhausted);
+            if let Some((error, first)) = rejected_eof {
+                // Failure projection and Task notification can allocate or
+                // enter application code, so both follow the slot transaction.
+                let failure = owner
+                    .eof_failure
+                    .get_or_init(|| publication_failure(error).into_execution())
+                    .clone();
+                if first {
+                    owner.control.set_error(failure.clone());
+                }
+                return Err(ExchangeFailure::Execution(failure));
+            }
             if let Some(item) = item {
                 return Ok(item);
             }
@@ -790,6 +843,7 @@ impl ExchangeReceiverPin {
                     && st.chunks.is_empty()
                     && !st.units.has_pending_transfers()
                     && st.units.pending.is_empty()
+                    && (owner.delivery.is_none() || matches!(st.units.local_eof, Some(Ok(()))))
             })
             .map_err(ExchangeFailure::from)?;
         if !completed {
@@ -948,6 +1002,12 @@ mod tests {
                 payload,
                 next_demand: None,
             }
+        }
+
+        fn end(&self, n: u64) -> ExchangeUnitReceiverFrame {
+            let mut frame = self.unit_frame(n, Bytes::new(), false);
+            frame.item = ExchangeUnitItem::End(ExchangeUnitSequence::try_new(n).unwrap());
+            frame
         }
 
         fn register(&self, frame: &ExchangeUnitReceiverFrame) -> ExchangeStreamObservation {
@@ -1402,6 +1462,293 @@ mod tests {
             Some(work.clone()),
         );
         (f, authority, work, LIMIT)
+    }
+
+    #[test]
+    fn first_local_eof_rejects_when_sibling_work_is_over_limit() {
+        use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+        use std::alloc::{GlobalAlloc, Layout, System};
+
+        for data_then_end in [false, true] {
+            let (f, _authority, work, limit) = governed_fixture();
+            let receiver = f.receiver();
+            let frame = if data_then_end {
+                let frame = f.frame(1, &[17], true);
+                f.register(&frame);
+                assert_eq!(
+                    f.registry
+                        .receive_unit(f.key, frame.clone())
+                        .unwrap()
+                        .facts
+                        .custody_through,
+                    2
+                );
+                assert_eq!(f.values(&receiver), [17]);
+                frame
+            } else {
+                f.end(1)
+            };
+            let allocator = AttributingAllocator::new(System);
+            let layout = Layout::from_size_align(512, 8).unwrap();
+            let initial = work.work_committed_bytes().unwrap();
+            work.prefund(limit - initial + 1 - (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64)
+                .unwrap();
+            let backing = work
+                .run_work_scope(|| unsafe { allocator.alloc(layout) })
+                .unwrap();
+            assert!(!backing.is_null());
+            let expected_prefix = if data_then_end { 2 } else { 1 };
+            let receipt = f.registry.receive_unit(f.key, frame.clone()).unwrap();
+            assert_eq!(receipt.facts.custody_through, expected_prefix);
+            assert!(receiver.has_output_or_finished(1));
+            assert!(
+                work.work_terminal_failure().is_none(),
+                "readiness cannot decide EOF"
+            );
+            let result = receiver.try_pop_next_with_stats(1);
+            // The original holder releases exactly the actual sibling backing.
+            unsafe { allocator.dealloc(backing, layout) };
+            let first = match result {
+                Err(error) => error.into_execution(),
+                Ok(_) => panic!("first EOF must refuse the original Work"),
+            };
+            let cause = work.work_terminal_failure().unwrap();
+            assert!(
+                matches!(cause, CapacityError::QueryLimit(refusal) if refusal.committed == limit + 1)
+            );
+            let repeated = match receiver.try_pop_next_with_stats(1) {
+                Err(error) => error.into_execution(),
+                Ok(_) => panic!("repeated EOF must preserve the first refusal"),
+            };
+            assert!(first.same_occurrence(&repeated));
+            assert!(
+                f.task
+                    .accepted()
+                    .unwrap()
+                    .originating_failure()
+                    .unwrap()
+                    .same_occurrence(&first)
+            );
+            assert!(receiver.complete_input_consumption(1).is_err());
+            let replay = f.registry.receive_unit(f.key, frame).unwrap();
+            assert_eq!(replay.verdict, ExchangeAdmissionVerdict::Idempotent);
+            assert_eq!(replay.facts.custody_through, expected_prefix);
+            assert_eq!(
+                f.registry.stream_close_facts(f.key, &[f.stream]).unwrap()[0].disposition,
+                ExchangeCloseDisposition::Withdrawn,
+            );
+            f.registry.remove_exchange_key(f.key);
+        }
+    }
+
+    #[test]
+    fn accepted_local_eof_is_not_requalified_on_replay() {
+        let (f, _authority, work, limit) = governed_fixture();
+        let receiver = f.receiver();
+        let end = f.end(1);
+        assert_eq!(
+            f.registry
+                .receive_unit(f.key, end.clone())
+                .unwrap()
+                .facts
+                .custody_through,
+            1
+        );
+        assert!(matches!(
+            receiver.try_pop_next_with_stats(1),
+            Ok(Some(ExchangePopResult::Finished(_)))
+        ));
+        work.prefund(limit - work.work_committed_bytes().unwrap())
+            .unwrap();
+        let allocator =
+            novarocks_memory::attribution::AttributingAllocator::new(std::alloc::System);
+        let layout = std::alloc::Layout::from_size_align(512, 8).unwrap();
+        use std::alloc::GlobalAlloc as _;
+        let backing = work
+            .run_work_scope(|| unsafe { allocator.alloc(layout) })
+            .unwrap();
+        assert!(!backing.is_null());
+        let repeated = receiver.try_pop_next_with_stats(1);
+        let proof = receiver.complete_input_consumption(1);
+        unsafe { allocator.dealloc(backing, layout) };
+        assert!(matches!(repeated, Ok(Some(ExchangePopResult::Finished(_)))));
+        proof.unwrap();
+        assert!(work.work_terminal_failure().is_none());
+        assert_eq!(
+            f.registry.receive_unit(f.key, end).unwrap().verdict,
+            ExchangeAdmissionVerdict::Idempotent
+        );
+        f.registry.remove_exchange_key(f.key);
+    }
+
+    #[test]
+    fn refused_data_keeps_its_observed_end_and_the_earlier_prefix() {
+        use std::alloc::{GlobalAlloc, Layout, System};
+
+        let (f, _authority, work, limit) = governed_fixture();
+        let prefix = f.frame(1, &[11], false);
+        f.register(&prefix);
+        f.registry.receive_unit(f.key, prefix.clone()).unwrap();
+        let final_data = f.frame(2, &[29], true);
+        f.register(&final_data);
+        work.prefund(limit - work.work_committed_bytes().unwrap())
+            .unwrap();
+        let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
+        let layout = Layout::from_size_align(512, 8).unwrap();
+        let backing = work
+            .run_work_scope(|| unsafe { allocator.alloc(layout) })
+            .unwrap();
+        assert!(!backing.is_null());
+        let rejected = f
+            .registry
+            .receive_unit(f.key, final_data.clone())
+            .unwrap_err();
+        unsafe { allocator.dealloc(backing, layout) };
+        let slots = f.registry.unit_slots.get(receiver_key(f.key)).unwrap();
+        let stream = slots.stream_snapshot(f.stream).unwrap();
+        assert_eq!(
+            stream.observed_end,
+            Some(ExchangeUnitSequence::try_new(3).unwrap())
+        );
+        assert_eq!(slots.facts(f.stream).unwrap().custody_through, 1);
+        assert_eq!(f.values(&f.receiver()), [11]);
+        assert_eq!(
+            f.registry
+                .receive_unit(f.key, prefix)
+                .unwrap()
+                .facts
+                .custody_through,
+            1
+        );
+        assert_eq!(
+            f.registry
+                .receive_unit(f.key, final_data)
+                .unwrap_err()
+                .failure_fact(),
+            rejected.failure_fact(),
+        );
+        assert!(f.receiver().complete_input_consumption(1).is_err());
+        f.registry.remove_exchange_key(f.key);
+    }
+
+    #[test]
+    fn retained_arrow_slices_use_one_work_origin_and_do_not_hold_exchange_slots() {
+        use arrow::buffer::{Buffer, ScalarBuffer};
+        use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::ptr::NonNull;
+
+        struct Body {
+            pointer: NonNull<u8>,
+            layout: Layout,
+            allocator: Arc<AttributingAllocator<System>>,
+        }
+        // SAFETY: the initialized bytes are immutable after publication. The
+        // owner can move and release its unique allocation on any thread.
+        unsafe impl Send for Body {}
+        impl AsRef<[u8]> for Body {
+            fn as_ref(&self) -> &[u8] {
+                // SAFETY: this owner holds the initialized bytes of this layout.
+                unsafe { std::slice::from_raw_parts(self.pointer.as_ptr(), self.layout.size()) }
+            }
+        }
+        impl Drop for Body {
+            fn drop(&mut self) {
+                // SAFETY: this is the last owner of the exact allocator layout.
+                unsafe { self.allocator.dealloc(self.pointer.as_ptr(), self.layout) };
+            }
+        }
+
+        let (f, authority, work, limit) = governed_fixture();
+        let layout = Layout::from_size_align(512, 64).unwrap();
+        let actual_bytes = (layout.size() + ATTRIBUTION_TOKEN_BYTES) as i128;
+        let allocator = Arc::new(AttributingAllocator::new(System));
+        let before = authority.work_memory_sample();
+        let receiver = f.receiver();
+        let slots = f.registry.unit_slots.get(receiver_key(f.key)).unwrap();
+        let mut slices = Vec::new();
+        for n in 1..=128 {
+            let frame = f.frame(n, &[n as i32, 0], false);
+            f.register(&frame);
+            f.registry
+                .receive_unit_with(f.key, frame, |_, _| {
+                    // SAFETY: the aligned and zero-initialized backing enters
+                    // unique Body custody before any alias can be created.
+                    let pointer = NonNull::new(unsafe { allocator.alloc_zeroed(layout) }).unwrap();
+                    unsafe { pointer.cast::<i32>().as_ptr().write(n as i32) };
+                    let bytes = Bytes::from_owner(Body {
+                        pointer,
+                        layout,
+                        allocator: allocator.clone(),
+                    });
+                    let values = ScalarBuffer::new(Buffer::from(bytes), 0, 2);
+                    Ok(vec![
+                        Chunk::try_new_with_columns(
+                            f.schema.clone(),
+                            vec![Arc::new(Int32Array::new(values, None))],
+                        )
+                        .unwrap(),
+                    ])
+                })
+                .unwrap();
+            let Some(ExchangePopResult::Chunk(chunk)) =
+                receiver.try_pop_next_with_stats(1).unwrap()
+            else {
+                panic!("ready unit must transfer its chunk");
+            };
+            slices.push(chunk.record_batch().column(0).slice(0, 1));
+            assert_eq!(slots.snapshot().in_use, 0);
+            if matches!(n, 8 | 128) {
+                let sample = authority.work_memory_sample();
+                assert_eq!(sample.active_records, before.active_records);
+                assert_eq!(
+                    sample.query_ordinary,
+                    before.query_ordinary + i128::from(n) * actual_bytes
+                );
+            }
+        }
+        let sibling = authority
+            .create_governed_work(
+                novarocks_memory::ExternalRef::NONE,
+                std::num::NonZeroU64::new(limit).unwrap(),
+            )
+            .unwrap();
+        let other = Fixture::with_work(
+            Arc::new(ExecutionExchangeRegistry::default()),
+            64 * 1024 * 1024,
+            None,
+            Some(sibling.clone()),
+        );
+        let frame = other.frame(1, &[123], true);
+        other.register(&frame);
+        other.registry.receive_unit(other.key, frame).unwrap();
+        assert_eq!(other.values(&other.receiver()), [123]);
+        other.registry.remove_exchange_key(other.key);
+        sibling.retire_after_owner_exit().unwrap();
+        f.registry.remove_exchange_key(f.key);
+        work.retire_after_owner_exit().unwrap();
+        assert_eq!(
+            authority.work_memory_sample().residual_ordinary,
+            128 * actual_bytes
+        );
+        std::thread::spawn(move || {
+            for (i, buffer) in slices.into_iter().enumerate() {
+                assert_eq!(
+                    buffer
+                        .as_any()
+                        .downcast_ref::<Int32Array>()
+                        .unwrap()
+                        .value(0),
+                    (i + 1) as i32,
+                );
+            }
+        })
+        .join()
+        .unwrap();
+        assert_eq!(allocator.snapshot().live_bytes, 0);
+        let after = authority.work_memory_sample();
+        assert_eq!(after.residual_ordinary, 0);
+        assert_eq!(after.residual_records, 0);
     }
 
     #[test]

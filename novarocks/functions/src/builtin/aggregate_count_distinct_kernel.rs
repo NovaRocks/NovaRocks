@@ -18,24 +18,69 @@
 //! Selected COUNT DISTINCT through the original family computation and codec.
 use super::aggregate_count_distinct_core::{
     self as core, CountBuffer, CountDistinctState, SelectedCountKey, TrackedCountReader,
+    VariantDistinctState,
 };
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::aggregate_scalar::{ScalarStateAllocator, ScalarWork};
+use crate::json_canonical::normalize_json_key_in;
 use crate::kernel_control::{KernelControlObservation, compile_failure, internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::*;
 use allocator_api2::vec::Vec as HostVec;
-use arrow_array::{Array, ArrayRef, BinaryArray, builder::Int64Builder};
+use arrow_array::{Array, ArrayRef, BinaryArray, LargeBinaryArray, builder::Int64Builder};
 use arrow_schema::DataType;
+use novarocks_type_contract::{
+    CompileCheckpoints, KeyRelation, ValueKind, ValueLogicalType, ValueTypeRef,
+};
+use novarocks_value_arrays::{
+    ValueError, ValueFailure,
+    hash_eq::{KeyPreparationFailure, KeyRows, PreparedKeyOperations},
+};
 use std::sync::Arc;
+
+pub(super) const LEGACY_OVERLOAD: &str = "builtin.aggregate/multi_distinct_count/derived-v1";
+pub(super) const VARIANT_OVERLOAD: &str = "builtin.aggregate/multi_distinct_count/variant-key-v1";
+pub(super) const LEGACY_STATE_FORMAT: &str = "novarocks/multi_distinct_count/state-v1";
+pub(super) const VARIANT_STATE_FORMAT: &str = "novarocks/multi_distinct_count/variant-key-state-v1";
 
 #[derive(Debug)]
 pub(super) struct CountDistinctKernel {
     pub(super) contract: Arc<AggregateCallContract>,
+    pub(super) variant_keys: Option<Arc<[PreparedKeyOperations]>>,
+}
+
+#[derive(Debug)]
+enum CountValues {
+    Binary(CountDistinctState<HostAggregateAllocator>),
+    Variant(VariantDistinctState<HostAggregateAllocator>),
+}
+
+impl CountValues {
+    fn allocator(&self) -> &HostAggregateAllocator {
+        match self {
+            Self::Binary(values) => &values.allocator,
+            Self::Variant(values) => &values.allocator,
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        match self {
+            Self::Binary(values) => values.len(),
+            Self::Variant(values) => values.len(),
+        }
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::Binary(values) => values.clear(),
+            Self::Variant(values) => values.clear(),
+        }
+    }
 }
 #[derive(Debug)]
 pub(super) struct CountState {
-    values: CountDistinctState<HostAggregateAllocator>,
+    values: CountValues,
     failed: bool,
 }
 impl CountState {
@@ -70,7 +115,15 @@ impl PreparedAggregateKernel for CountDistinctKernel {
                 0,
             )
             .map_err(crate::kernel_control::compile_failure)?;
-        Ok(Arc::new(Self { contract }))
+        if !Arc::ptr_eq(contract.call(), self.contract.call()) {
+            return Err(invalid(
+                "COUNT DISTINCT local stage changed its exact source binding",
+            ));
+        }
+        Ok(Arc::new(Self {
+            contract,
+            variant_keys: self.variant_keys.clone(),
+        }))
     }
     type State = CountState;
     type PreparedUpdateBatch<'a> = SelectedAggregateUpdateInput<'a, 'a>;
@@ -82,7 +135,7 @@ impl PreparedAggregateKernel for CountDistinctKernel {
         AggregateStateMemoryPolicy::AllocationTracked
     }
     fn retained_bytes(&self, state: &Self::State) -> usize {
-        state.values.allocator.metadata_bytes() + state.values.retained_bytes()
+        state.values.allocator().metadata_bytes()
     }
     fn create_state(
         &self,
@@ -103,8 +156,14 @@ impl PreparedAggregateKernel for CountDistinctKernel {
                 invalid("allocation-tracked COUNT DISTINCT requires a host allocator")
             })?;
             work.step()?;
+            let allocator = HostAggregateAllocator::try_new(host)?;
+            let values = if self.variant_keys.is_some() {
+                CountValues::Variant(VariantDistinctState::new(allocator))
+            } else {
+                CountValues::Binary(CountDistinctState::new(allocator))
+            };
             Ok(CountState {
-                values: CountDistinctState::new(HostAggregateAllocator::try_new(host)?),
+                values,
                 failed: false,
             })
         })
@@ -145,7 +204,34 @@ impl PreparedAggregateKernel for CountDistinctKernel {
                 .row(ordinal)
                 .ok_or_else(|| invalid("COUNT DISTINCT selected ordinal is out of bounds"))?;
             work.step()?;
-            let allocator = state.values.allocator.clone();
+            let values = match (&mut state.values, &self.variant_keys) {
+                (CountValues::Variant(values), Some(keys)) => {
+                    return update_variant(values, keys, input, ordinal, row, work);
+                }
+                (CountValues::Binary(values), None) => values,
+                _ => return Err(internal("COUNT DISTINCT state has a foreign key profile")),
+            };
+            let allocator = values.allocator.clone();
+
+            if json_source(&self.contract) {
+                let argument = &input.logical_arguments()[0];
+                let address = argument.value_row(ordinal, row);
+                let array = argument
+                    .array()
+                    .as_any()
+                    .downcast_ref::<LargeBinaryArray>()
+                    .ok_or_else(|| internal("COUNT DISTINCT JSON carrier is not LargeBinary"))?;
+                if address >= array.len() {
+                    return Err(internal("COUNT DISTINCT JSON address is out of bounds"));
+                }
+                if !array.is_null(address) {
+                    work.flush()?;
+                    let key =
+                        normalize_json_key_in(array.value(address), allocator, work.control())?;
+                    values.insert_with_work(key.as_bytes(), &mut ScalarWork::new(Some(work)))?;
+                }
+                return Ok(());
+            }
             let buffer = SelectedCountKey::new(allocator.clone());
             let key = if input.logical_arguments().len() == 1 {
                 let argument = &input.logical_arguments()[0];
@@ -181,9 +267,7 @@ impl PreparedAggregateKernel for CountDistinctKernel {
                 )?
             };
             if let Some(key) = key {
-                state
-                    .values
-                    .insert_with_work(key.bytes(), &mut ScalarWork::new(Some(work)))?;
+                values.insert_with_work(key.bytes(), &mut ScalarWork::new(Some(work)))?;
             }
             Ok(())
         });
@@ -239,13 +323,17 @@ impl PreparedAggregateKernel for CountDistinctKernel {
             if array.is_null(address) {
                 return Ok(());
             }
-            let decoded = HostVec::<HostVec<u8, _>, _>::new_in(state.values.allocator.clone());
-            let decoded = core::deserialize_set(
-                array.value(address),
-                decoded,
-                &mut ScalarWork::new(Some(work)),
-            )?;
-            core::merge_decoded(&mut state.values, decoded, &mut ScalarWork::new(Some(work)))
+            let bytes = array.value(address);
+            let mut work = ScalarWork::new(Some(work));
+            match (&mut state.values, &self.variant_keys) {
+                (CountValues::Variant(values), Some(_)) => values.merge(bytes, &mut work),
+                (CountValues::Binary(values), None) => {
+                    let decoded = HostVec::<HostVec<u8, _>, _>::new_in(values.allocator.clone());
+                    let decoded = core::deserialize_set(bytes, decoded, &mut work)?;
+                    core::merge_decoded(values, decoded, &mut work)
+                }
+                _ => Err(internal("COUNT DISTINCT state has a foreign key profile")),
+            }
         });
         if result.is_err() {
             state.latch_failure();
@@ -273,9 +361,17 @@ impl PreparedAggregateKernel for CountDistinctKernel {
                 if state.failed {
                     return Err(KernelFailure::InstanceFailed);
                 }
-                let scratch = HostVec::<u8, _>::new_in(state.values.allocator.clone());
-                let buffer =
-                    core::serialize_set(&state.values, scratch, &mut ScalarWork::new(Some(work)))?;
+                let scratch = HostVec::<u8, _>::new_in(state.values.allocator().clone());
+                let mut checkpoint = ScalarWork::new(Some(work));
+                let buffer = match (&state.values, &self.variant_keys) {
+                    (CountValues::Variant(values), Some(_)) => {
+                        values.serialize(scratch, &mut checkpoint)?
+                    }
+                    (CountValues::Binary(values), None) => {
+                        core::serialize_set(values, scratch, &mut checkpoint)?
+                    }
+                    _ => return Err(internal("COUNT DISTINCT state has a foreign key profile")),
+                };
                 work.flush()?;
                 builder.append_value(buffer.bytes())?;
                 work.flush()?;
@@ -315,7 +411,12 @@ impl PreparedAggregateKernel for CountDistinctKernel {
                     return Err(KernelFailure::InstanceFailed);
                 }
                 work.step()?;
-                builder.append_value(core::finalize_count(&state.values)?);
+                let cardinality = match (&state.values, &self.variant_keys) {
+                    (CountValues::Variant(values), Some(_)) => values.count()?,
+                    (CountValues::Binary(values), None) => core::finalize_count(values)?,
+                    _ => return Err(internal("COUNT DISTINCT state has a foreign key profile")),
+                };
+                builder.append_value(cardinality);
                 count += 1;
             }
             if count != expected {
@@ -330,6 +431,119 @@ impl PreparedAggregateKernel for CountDistinctKernel {
         })
     }
 }
+fn update_variant(
+    values: &mut VariantDistinctState<HostAggregateAllocator>,
+    keys: &[PreparedKeyOperations],
+    input: &SelectedAggregateUpdateInput<'_, '_>,
+    ordinal: usize,
+    row: usize,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<(), KernelFailure> {
+    // The logical arguments have already been evaluated by their owner. Root
+    // NULLs are excluded, including any NULL channel of a variadic DISTINCT.
+    for argument in input.logical_arguments() {
+        let array = argument.array();
+        let address = argument.value_row(ordinal, row);
+        work.step()?;
+        if address >= array.len() {
+            return Err(internal("COUNT DISTINCT Variant address is out of bounds"));
+        }
+        if array.is_null(address) {
+            return Ok(());
+        }
+    }
+    let allocator = values.allocator.clone();
+    let mut key = HostVec::new_in(allocator.clone());
+    let mut matchable = true;
+    for (argument, operations) in input.logical_arguments().iter().zip(keys) {
+        let address = argument.value_row(ordinal, row);
+        let mut observe = |units| {
+            for _ in 0..units {
+                work.step()?;
+            }
+            Ok(())
+        };
+        let bound = operations
+            .bind_observed(
+                argument.array(),
+                KeyRows::Range(address..address + 1),
+                &mut observe,
+            )
+            .map_err(|cause| key_failure(&allocator, cause))?;
+        matchable &= operations
+            .write_key_with_variant(
+                &bound,
+                address,
+                &allocator,
+                &mut observe,
+                &mut |value, work, emit| {
+                    crate::variant_value::relation::write_key_parts_in(
+                        value, &allocator, work, emit,
+                    )
+                },
+                &mut |bytes| {
+                    allocator
+                        .try_reserve_operation("reserve Variant distinct key scratch", || {
+                            key.try_reserve(bytes.len())
+                        })
+                        .map_err(ValueFailure::Caller)?;
+                    key.extend_from_slice(bytes);
+                    Ok(())
+                },
+            )
+            .map_err(|cause| key_failure(&allocator, cause))?;
+    }
+    if matchable {
+        values.insert_owned(key, &mut ScalarWork::new(Some(work)))
+    } else {
+        values.add_independent(1)
+    }
+}
+
+fn key_failure(
+    allocator: &HostAggregateAllocator,
+    failure: ValueFailure<KernelFailure>,
+) -> KernelFailure {
+    match failure {
+        ValueFailure::Caller(cause) => cause,
+        ValueFailure::Value(value @ ValueError::Allocator { .. }) => allocator
+            .take_recorded_failure()
+            .unwrap_or_else(|| KernelFailure::from_domain(value)),
+        ValueFailure::Value(value) => KernelFailure::from_domain(value),
+    }
+}
+
+pub(super) fn contains_variant(
+    ty: &ValueTypeRef,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, novarocks_type_contract::CompileControlError> {
+    work.step()?;
+    if matches!(ty.kind(), ValueKind::Nominal(ValueLogicalType::Variant)) {
+        return Ok(true);
+    }
+    for index in 0..ty.child_count() {
+        if contains_variant(ty.child_type_at(index).expect("declared child"), work)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn supports_variant_count<E>(
+    source: &FunctionValueType,
+    tuple: bool,
+    observe: impl FnMut(usize) -> Result<(), E>,
+) -> Result<bool, E> {
+    // MAP values can occur inside the original composite or tuple profiles.
+    // A scalar MAP argument had no installed DISTINCT count kernel.
+    if !tuple && matches!(source.value_type().kind(), ValueKind::Map { .. }) {
+        return Ok(false);
+    }
+    Ok(KeyRelation::Identical
+        .validate_with_variant_leaves_observed(source.value_type(), true, observe)?
+        .is_ok())
+}
+
 fn nested_supported(
     semantic: &novarocks_type_contract::ValueTypeRef,
     ty: &DataType,
@@ -396,20 +610,73 @@ fn nested_supported(
         _ => false,
     })
 }
+fn json_source(contract: &AggregateCallContract) -> bool {
+    let [FunctionArgumentType::Value(value)] = contract.call().selected().argument_types.as_ref()
+    else {
+        return false;
+    };
+    value.logical_type() == ValueLogicalType::Json && value.data_type() == &DataType::LargeBinary
+}
+
 pub(super) fn validate_contract(
     contract: &AggregateCallContract,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
-) -> Result<(), KernelFailure> {
-    use novarocks_type_contract::ValueLogicalType;
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<Arc<[PreparedKeyOperations]>>, KernelFailure> {
     let selected = contract.call().selected();
     if selected.argument_types.is_empty() {
         return Err(invalid("COUNT DISTINCT requires value arguments"));
     }
+    let variant = match (selected.overload.as_str(), contract.state_format().as_str()) {
+        (LEGACY_OVERLOAD, LEGACY_STATE_FORMAT) => false,
+        (VARIANT_OVERLOAD, VARIANT_STATE_FORMAT) => true,
+        _ => {
+            return Err(invalid(
+                "COUNT DISTINCT has a foreign overload or state format",
+            ));
+        }
+    };
+    let mut variant_keys = Vec::new();
+    let mut has_variant = false;
     let tuple = selected.argument_types.len() > 1;
+    // The exact selected source participates in the producer/consumer state
+    // identity. The existing length-prefixed set codec carries either domain.
     for source in &selected.argument_types {
         let FunctionArgumentType::Value(source) = source else {
             return Err(invalid("COUNT DISTINCT requires canonical value arguments"));
         };
+        if !variant && json_source(contract) {
+            work.step().map_err(compile_failure)?;
+            continue;
+        }
+        let contains_variant =
+            contains_variant(source.value_type(), work).map_err(compile_failure)?;
+        has_variant |= contains_variant;
+        if variant {
+            if !supports_variant_count(source, tuple, |_| work.step()).map_err(compile_failure)? {
+                return Err(invalid(
+                    "COUNT DISTINCT has no installed Variant key for this source",
+                ));
+            }
+            let operations = PreparedKeyOperations::prepare_with_variant_leaves_observed(
+                source,
+                KeyRelation::Identical,
+                true,
+                &mut |_| work.step(),
+            )
+            .map_err(|cause| match cause {
+                KeyPreparationFailure::Caller(cause) => compile_failure(cause),
+                KeyPreparationFailure::Unsupported(_) => {
+                    invalid("COUNT DISTINCT Variant source has a foreign key declaration")
+                }
+            })?;
+            variant_keys.push(operations);
+            continue;
+        }
+        if contains_variant {
+            return Err(invalid(
+                "COUNT DISTINCT Variant source uses the ordinary byte set",
+            ));
+        }
         if source.logical_type() != ValueLogicalType::Physical
             && !(tuple
                 && source.logical_type() == ValueLogicalType::LargeInt
@@ -455,6 +722,11 @@ pub(super) fn validate_contract(
             )));
         }
     }
+    if variant != has_variant {
+        return Err(invalid(
+            "COUNT DISTINCT state format differs from its full source domain",
+        ));
+    }
     let FunctionResultType::Scalar(output) = &selected.result_type else {
         return Err(invalid("COUNT DISTINCT requires a scalar result"));
     };
@@ -468,7 +740,7 @@ pub(super) fn validate_contract(
             "COUNT DISTINCT result or intermediate domain differs from its owner",
         ));
     }
-    Ok(())
+    Ok(variant.then(|| variant_keys.into()))
 }
 
 #[cfg(test)]

@@ -34,7 +34,7 @@ mod unix;
 pub use socket_deadline::SocketDeadlineOwner;
 
 pub use managed_process::{
-    ManagedProcess, ManagedProcessLogSource, ManagedProcessLogTail, ReadyMarker,
+    ManagedKillReceipt, ManagedProcess, ManagedProcessLogSource, ManagedProcessLogTail, ReadyMarker,
 };
 pub use monitor_client::{ManagedCommand, PayloadLifetimeExpired};
 pub use reserved_tcp_port::ReservedTcpPort;

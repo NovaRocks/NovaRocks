@@ -36,9 +36,9 @@ use novarocks_worker_protocol::{
     },
     lease::{LeaseBounds, MonotonicInstant},
     participation::{
-        ParticipationCommand, ParticipationConfig, ParticipationCore, ParticipationEffect,
-        ParticipationEstablishment, ParticipationInput, ParticipationMaterialized,
-        ParticipationStep,
+        ParticipationAbortOrigin, ParticipationClose, ParticipationCommand, ParticipationConfig,
+        ParticipationCore, ParticipationEffect, ParticipationEstablishment, ParticipationInput,
+        ParticipationMaterialized, ParticipationStep,
     },
 };
 use std::{collections::VecDeque, time::Duration};
@@ -329,9 +329,15 @@ fn an_owner_fence_upgrades_a_really_quiescing_participation_through_the_existing
 #[test]
 fn lease_deadline_and_an_existing_close_keep_the_original_cause_before_owner_fence() {
     for (now, prior_expiry, expected) in [
-        (2, false, AbortCause::QueryFailed),
-        (30, false, AbortCause::LeaseExpired),
-        (31, true, AbortCause::LeaseExpired),
+        (
+            2,
+            false,
+            ParticipationAbortOrigin::RequestOrPolicy {
+                cause: AbortCause::QueryFailed,
+            },
+        ),
+        (30, false, ParticipationAbortOrigin::LocalLeaseExpiry),
+        (31, true, ParticipationAbortOrigin::LocalLeaseExpiry),
     ] {
         let mut model = Model::active();
         model.accept_task();
@@ -346,10 +352,17 @@ fn lease_deadline_and_an_existing_close_keep_the_original_cause_before_owner_fen
         effects.extend(fenced.effects);
         assert_eq!(model.core.generation(), original.next().unwrap());
         assert_eq!(closes_started(&effects), 1);
+        assert!(
+            effects.contains(&ParticipationEffect::CloseExternalAdmission {
+                participation: participation(),
+                generation: model.core.generation(),
+                close: ParticipationClose::Abort(expected),
+            })
+        );
         model.follow_close(now, effects);
         assert_eq!(
             model.core.status(task()).unwrap().termination(),
-            Some(&TerminationDetail::Aborted(expected))
+            Some(&TerminationDetail::Aborted(expected.cause()))
         );
         let generation = model.core.generation();
         assert!(model.fence(now).effects.is_empty());

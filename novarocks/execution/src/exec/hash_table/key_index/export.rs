@@ -104,7 +104,13 @@ pub(super) fn construct(
     checkpoint()?;
     let mut arrays = vector(owner, targets.len())?;
     let mut bindings = vector(owner, targets.len())?;
-    for ((column, source), target) in read.columns().iter().zip(spec.types()).zip(targets) {
+    for (index, ((column, source), target)) in read
+        .columns()
+        .iter()
+        .zip(spec.types())
+        .zip(targets)
+        .enumerate()
+    {
         checkpoint()?;
         if !target.nullable() {
             reject_selected_nulls(column, control)?;
@@ -113,7 +119,9 @@ pub(super) fn construct(
             empty(target, owner, control)?
         } else if super::prepared::is_fixed(source.data_type()) {
             fixed(column, read.len(), owner, control)?
-        } else if ByteLayout::from_data_type(source.data_type()).is_some() {
+        } else if !spec.uses_variant(index)
+            && ByteLayout::from_data_type(source.data_type()).is_some()
+        {
             bytes(
                 column,
                 read.len(),

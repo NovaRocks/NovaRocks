@@ -22,7 +22,9 @@ mod sketch;
 
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::aggregate_scalar::{BinaryResultBuilder, ScalarWork};
-use crate::kernel_control::{KernelControlObservation, invalid, invalid_function_argument};
+use crate::kernel_control::{
+    KernelControlObservation, compile_failure, invalid, invalid_function_argument,
+};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::{
     AggregateCallContract, AggregateKernelPhase, AggregateStateAllocator,
@@ -36,9 +38,15 @@ use arrow_array::{
 use arrow_schema::DataType;
 use hash::HashProfile;
 use novarocks_constant_contract::ConstantError;
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_type_contract::{
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+};
 use sketch::Sketch;
 use std::sync::Arc;
+
+pub(super) const UNKNOWN_STATE_FORMAT: &str = "unknown-v2";
+pub(super) const BOOLEAN_STATE_FORMAT: &str = "boolean-set-v2";
+pub(super) const HASH_STATE_FORMAT: &str = "hll-xxhash64-parameterized-v2";
 
 const DEFAULT_ACCURACY: f64 = 0.023;
 const DEFAULT_PRECISION: u8 = 11;
@@ -75,6 +83,19 @@ pub fn fixed_distinct_precision(
     }
 }
 
+pub(super) fn precision_for_phase(
+    request: FunctionBindingRequest<'_>,
+    phase: AggregateKernelPhase,
+) -> Result<Option<u8>, &'static str> {
+    let precision =
+        fixed_distinct_precision(request.logical_argument_count, request.arguments.get(1))
+            .map_err(|_| "approx_distinct accuracy differs from its exact constant carrier")?;
+    if phase != AggregateKernelPhase::Single && precision.is_none() {
+        return Err("approx_distinct stages require fixed legal accuracy");
+    }
+    Ok(precision)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ApproxProfile {
     Unknown,
@@ -82,12 +103,60 @@ pub(crate) enum ApproxProfile {
     Hash(HashProfile),
 }
 
-impl ApproxProfile {
-    pub(super) fn prepare(value: &FunctionValueType) -> Option<Self> {
+enum ApproxInput<'a> {
+    Unknown,
+    Boolean,
+    Hash(&'a FunctionValueType),
+}
+
+impl<'a> ApproxInput<'a> {
+    fn for_value(value: &'a FunctionValueType) -> Self {
         match value.data_type() {
-            DataType::Null => Some(Self::Unknown),
-            DataType::Boolean => Some(Self::Boolean),
-            _ => HashProfile::prepare(value).map(Self::Hash),
+            DataType::Null => Self::Unknown,
+            DataType::Boolean => Self::Boolean,
+            _ => Self::Hash(value),
+        }
+    }
+}
+
+impl ApproxProfile {
+    pub(super) fn admits(
+        value: &FunctionValueType,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<bool, CompileControlError> {
+        match ApproxInput::for_value(value) {
+            ApproxInput::Unknown | ApproxInput::Boolean => {
+                work.step()?;
+                Ok(true)
+            }
+            ApproxInput::Hash(value) => HashProfile::admits(value, work),
+        }
+    }
+
+    pub(crate) fn prepare(
+        value: &FunctionValueType,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Option<Self>, CompileControlError> {
+        match ApproxInput::for_value(value) {
+            ApproxInput::Unknown => {
+                work.step()?;
+                Ok(Some(Self::Unknown))
+            }
+            ApproxInput::Boolean => {
+                work.step()?;
+                Ok(Some(Self::Boolean))
+            }
+            ApproxInput::Hash(value) => {
+                HashProfile::prepare_observed(value, work).map(|profile| profile.map(Self::Hash))
+            }
+        }
+    }
+
+    fn state_format(&self) -> &'static str {
+        match self {
+            Self::Unknown => UNKNOWN_STATE_FORMAT,
+            Self::Boolean => BOOLEAN_STATE_FORMAT,
+            Self::Hash(_) => HASH_STATE_FORMAT,
         }
     }
 
@@ -112,6 +181,196 @@ pub(crate) struct ApproxDistinctState {
     value: State,
 }
 
+impl ApproxDistinctState {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.allocator.metadata_bytes()
+            + match &self.value {
+                State::Hash(Some(sketch)) => sketch.retained_bytes(),
+                _ => 0,
+            }
+    }
+}
+
+impl ApproxProfile {
+    pub(crate) fn create_state(
+        &self,
+        allocator: Arc<dyn AggregateStateAllocator>,
+    ) -> Result<ApproxDistinctState, KernelFailure> {
+        Ok(ApproxDistinctState {
+            allocator: HostAggregateAllocator::try_new(allocator)?,
+            value: self.new_state(),
+        })
+    }
+
+    pub(crate) fn add_non_null(
+        &self,
+        state: &mut ApproxDistinctState,
+        array: &dyn Array,
+        index: usize,
+        work: &mut ScalarWork<'_, '_>,
+        precision: impl FnOnce() -> Result<u8, KernelFailure>,
+    ) -> Result<(), KernelFailure> {
+        match (&mut state.value, self) {
+            (State::Boolean(bits), ApproxProfile::Boolean) => {
+                let array = array
+                    .as_any()
+                    .downcast_ref::<BooleanArray>()
+                    .ok_or_else(|| invalid("approx_distinct BOOLEAN carrier mismatch"))?;
+                *bits |= 1 << u8::from(array.value(index));
+            }
+            (State::Hash(current), ApproxProfile::Hash(profile)) => {
+                if current.is_none() {
+                    let precision = precision()?;
+                    *current = Some(Sketch::new(precision, state.allocator.clone()));
+                }
+                let sketch = current
+                    .as_mut()
+                    .expect("first contribution establishes precision");
+                let hash = profile.hash(array, index, work)?.ok_or_else(|| {
+                    invalid("approx_distinct contribution contains an unexpected NULL")
+                })?;
+                sketch.add_hash(hash, work)?;
+            }
+            _ => {
+                return Err(invalid(
+                    "approx_distinct cannot update a foreign state profile",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn merge_state(
+        &self,
+        state: &mut ApproxDistinctState,
+        payload: &[u8],
+        arity: u8,
+        precision: u8,
+        work: &mut ScalarWork<'_, '_>,
+    ) -> Result<(), KernelFailure> {
+        match (&mut state.value, self) {
+            (State::Unknown, ApproxProfile::Unknown) => {
+                if payload == [b'N', b'U', 2, arity, precision] {
+                    Ok(())
+                } else {
+                    Err(invalid("approx_distinct UNKNOWN state format mismatch"))
+                }
+            }
+            (State::Boolean(bits), ApproxProfile::Boolean) => {
+                *bits |= decode_boolean_state(payload, arity, precision)?;
+                Ok(())
+            }
+            (State::Hash(current), ApproxProfile::Hash(profile)) => current
+                .get_or_insert_with(|| Sketch::new(precision, state.allocator.clone()))
+                .merge(payload, arity, profile.transport_profile(), work),
+            (State::Failed, _) => Err(KernelFailure::InstanceFailed),
+            _ => Err(invalid("approx_distinct has a foreign merge profile")),
+        }
+    }
+
+    pub(crate) fn encode_state(
+        &self,
+        state: &ApproxDistinctState,
+        arity: u8,
+        precision: u8,
+        output: &mut BinaryResultBuilder,
+        work: &mut ScalarWork<'_, '_>,
+    ) -> Result<(), KernelFailure> {
+        match (&state.value, self) {
+            (State::Unknown, ApproxProfile::Unknown) => {
+                output.append_value([b'N', b'U', 2, arity, precision])?;
+            }
+            (State::Boolean(bits), ApproxProfile::Boolean) => {
+                output.append_value([b'N', b'B', 2, arity, precision, *bits])?;
+            }
+            (State::Hash(current), ApproxProfile::Hash(profile)) => {
+                let bytes = if let Some(sketch) = current {
+                    sketch.encode(arity, profile.transport_profile(), work)?
+                } else {
+                    Sketch::new(precision, state.allocator.clone()).encode(
+                        arity,
+                        profile.transport_profile(),
+                        work,
+                    )?
+                };
+                work.flush()?;
+                output.append_value(&bytes)?;
+            }
+            (State::Failed, _) => return Err(KernelFailure::InstanceFailed),
+            _ => {
+                return Err(invalid(
+                    "approx_distinct has a foreign output state profile",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn maximum_encoded_bytes(&self, precision: u8) -> Option<usize> {
+        match self {
+            Self::Unknown => Some(5),
+            Self::Boolean => Some(6),
+            Self::Hash(profile) => {
+                sketch::maximum_encoded_bytes(precision, profile.transport_profile().len())
+            }
+        }
+    }
+
+    pub(crate) fn estimate_encoded(
+        &self,
+        payload: &[u8],
+        arity: u8,
+        precision: u8,
+        work: &mut ScalarWork<'_, '_>,
+    ) -> Result<i64, KernelFailure> {
+        match self {
+            Self::Unknown if payload == [b'N', b'U', 2, arity, precision] => Ok(0),
+            Self::Unknown => Err(invalid("approx_distinct UNKNOWN state format mismatch")),
+            Self::Boolean => Ok(i64::from(
+                decode_boolean_state(payload, arity, precision)?.count_ones(),
+            )),
+            Self::Hash(profile) => sketch::estimate_encoded(
+                payload,
+                arity,
+                precision,
+                profile.transport_profile(),
+                work,
+            ),
+        }
+    }
+
+    pub(crate) fn estimate_state(
+        &self,
+        state: &ApproxDistinctState,
+        work: &mut ScalarWork<'_, '_>,
+    ) -> Result<i64, KernelFailure> {
+        Ok(match (&state.value, self) {
+            (State::Unknown, ApproxProfile::Unknown) => 0,
+            (State::Boolean(bits), ApproxProfile::Boolean) => i64::from(bits.count_ones()),
+            (State::Hash(Some(sketch)), ApproxProfile::Hash(_)) => sketch.estimate(work)?,
+            (State::Hash(None), ApproxProfile::Hash(_)) => 0,
+            (State::Failed, _) => return Err(KernelFailure::InstanceFailed),
+            _ => {
+                return Err(invalid(
+                    "approx_distinct has a foreign output state profile",
+                ));
+            }
+        })
+    }
+}
+
+fn decode_boolean_state(payload: &[u8], arity: u8, precision: u8) -> Result<u8, KernelFailure> {
+    let [b'N', b'B', 2, actual_arity, actual_precision, value] = payload else {
+        return Err(invalid("approx_distinct BOOLEAN state format mismatch"));
+    };
+    if *actual_arity != arity || *actual_precision != precision || *value > 3 {
+        return Err(invalid(
+            "approx_distinct BOOLEAN state is invalid for this call",
+        ));
+    }
+    Ok(*value)
+}
+
 #[derive(Debug)]
 pub(crate) struct ApproxDistinctKernel {
     contract: Arc<AggregateCallContract>,
@@ -124,13 +383,9 @@ impl ApproxDistinctKernel {
     pub(super) fn prepare(
         contract: Arc<AggregateCallContract>,
         request: FunctionBindingRequest<'_>,
+        work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, KernelFailure> {
         let logical_arity = request.logical_argument_count;
-        let profile = contract
-            .logical_argument_types()
-            .next()
-            .and_then(ApproxProfile::prepare)
-            .ok_or_else(|| invalid("approx_distinct requires its installed input profile"))?;
         if !(1..=2).contains(&logical_arity)
             || contract.logical_argument_types().len() != logical_arity
             || request.arguments.len() != logical_arity
@@ -139,13 +394,24 @@ impl ApproxDistinctKernel {
                 "approx_distinct requires its exact unordered argument shape",
             ));
         }
-        let fixed_precision = fixed_distinct_precision(logical_arity, request.arguments.get(1))
-            .map_err(|_| {
-                invalid("approx_distinct accuracy differs from its exact constant carrier")
-            })?;
-        if contract.phase() != AggregateKernelPhase::Single && fixed_precision.is_none() {
+        let fixed_precision = precision_for_phase(request, contract.phase()).map_err(invalid)?;
+        let value = contract
+            .logical_argument_types()
+            .next()
+            .ok_or_else(|| invalid("approx_distinct requires its installed input profile"))?;
+        let profile = ApproxProfile::prepare(value, work)
+            .map_err(compile_failure)?
+            .ok_or_else(|| invalid("approx_distinct requires its installed input profile"))?;
+        let installed_state = contract.merge_state().is_some_and(|state| {
+            state.state_format.as_str().split('/').eq([
+                "novarocks",
+                "approx_distinct",
+                profile.state_format(),
+            ])
+        });
+        if !installed_state {
             return Err(invalid(
-                "approx_distinct stages require fixed legal accuracy",
+                "approx_distinct selected state differs from its installed codec",
             ));
         }
         Ok(Self {
@@ -240,21 +506,15 @@ impl PreparedAggregateKernel for ApproxDistinctKernel {
     ) -> Result<Self::State, KernelFailure> {
         observed(control, |work| {
             work.flush()?;
-            let allocator =
-                HostAggregateAllocator::try_new(allocator.ok_or_else(|| {
-                    invalid("approx_distinct requires its host state allocator")
-                })?)?;
-            let value = self.profile.new_state();
-            Ok(ApproxDistinctState { allocator, value })
+            self.profile.create_state(
+                allocator
+                    .ok_or_else(|| invalid("approx_distinct requires its host state allocator"))?,
+            )
         })
     }
 
     fn retained_bytes(&self, state: &Self::State) -> usize {
-        state.allocator.metadata_bytes()
-            + match &state.value {
-                State::Hash(Some(sketch)) => sketch.retained_bytes(),
-                _ => 0,
-            }
+        state.retained_bytes()
     }
 
     fn prepare_update<'a>(
@@ -333,35 +593,10 @@ impl PreparedAggregateKernel for ApproxDistinctKernel {
             } else {
                 DEFAULT_ACCURACY
             };
-            match (&mut state.value, &self.profile) {
-                (State::Boolean(bits), ApproxProfile::Boolean) => {
-                    let array = array
-                        .as_any()
-                        .downcast_ref::<BooleanArray>()
-                        .ok_or_else(|| invalid("approx_distinct BOOLEAN carrier mismatch"))?;
-                    *bits |= 1 << u8::from(array.value(index));
-                }
-                (State::Hash(current), ApproxProfile::Hash(profile)) => {
-                    if current.is_none() {
-                        let precision =
-                            first_precision(self.arity, self.fixed_precision, accuracy)?;
-                        *current = Some(Sketch::new(precision, state.allocator.clone()));
-                    }
-                    let sketch = current
-                        .as_mut()
-                        .expect("first contribution establishes precision");
-                    let hash = profile.hash(array.as_ref(), index, work)?.ok_or_else(|| {
-                        invalid("approx_distinct contribution contains an unexpected NULL")
-                    })?;
-                    sketch.add_hash(hash, work)?;
-                }
-                _ => {
-                    return Err(invalid(
-                        "approx_distinct cannot update a foreign state profile",
-                    ));
-                }
-            }
-            Ok(())
+            self.profile
+                .add_non_null(state, array.as_ref(), index, work, || {
+                    first_precision(self.arity, self.fixed_precision, accuracy)
+                })
         });
         if result.is_err() {
             state.value = State::Failed;
@@ -416,32 +651,8 @@ impl PreparedAggregateKernel for ApproxDistinctKernel {
             }
             let payload = array.value(index);
             let precision = self.phase_precision()?;
-            match (&mut state.value, &self.profile) {
-                (State::Unknown, ApproxProfile::Unknown) => {
-                    if payload == [b'N', b'U', 2, self.arity, precision] {
-                        Ok(())
-                    } else {
-                        Err(invalid("approx_distinct UNKNOWN state format mismatch"))
-                    }
-                }
-                (State::Boolean(bits), ApproxProfile::Boolean) => {
-                    let [b'N', b'B', 2, arity, actual_precision, value] = payload else {
-                        return Err(invalid("approx_distinct BOOLEAN state format mismatch"));
-                    };
-                    if *arity != self.arity || *actual_precision != precision || *value > 3 {
-                        return Err(invalid(
-                            "approx_distinct BOOLEAN state is invalid for this call",
-                        ));
-                    }
-                    *bits |= *value;
-                    Ok(())
-                }
-                (State::Hash(current), ApproxProfile::Hash(profile)) => current
-                    .get_or_insert_with(|| Sketch::new(precision, state.allocator.clone()))
-                    .merge(payload, self.arity, profile.transport_profile(), work),
-                (State::Failed, _) => Err(KernelFailure::InstanceFailed),
-                _ => Err(invalid("approx_distinct has a foreign merge profile")),
-            }
+            self.profile
+                .merge_state(state, payload, self.arity, precision, work)
         });
         if result.is_err() {
             state.value = State::Failed;
@@ -467,33 +678,8 @@ impl PreparedAggregateKernel for ApproxDistinctKernel {
             let mut output = BinaryResultBuilder::new();
             for state in states {
                 work.step()?;
-                match (&state.value, &self.profile) {
-                    (State::Unknown, ApproxProfile::Unknown) => {
-                        output.append_value([b'N', b'U', 2, self.arity, precision])?;
-                    }
-                    (State::Boolean(bits), ApproxProfile::Boolean) => {
-                        output.append_value([b'N', b'B', 2, self.arity, precision, *bits])?;
-                    }
-                    (State::Hash(current), ApproxProfile::Hash(profile)) => {
-                        let bytes = if let Some(sketch) = current {
-                            sketch.encode(self.arity, profile.transport_profile(), work)?
-                        } else {
-                            Sketch::new(precision, state.allocator.clone()).encode(
-                                self.arity,
-                                profile.transport_profile(),
-                                work,
-                            )?
-                        };
-                        work.flush()?;
-                        output.append_value(&bytes)?;
-                    }
-                    (State::Failed, _) => return Err(KernelFailure::InstanceFailed),
-                    _ => {
-                        return Err(invalid(
-                            "approx_distinct has a foreign output state profile",
-                        ));
-                    }
-                }
+                self.profile
+                    .encode_state(state, self.arity, precision, &mut output, work)?;
             }
             Ok(Arc::new(output.finish()?) as ArrayRef)
         })
@@ -516,18 +702,7 @@ impl PreparedAggregateKernel for ApproxDistinctKernel {
             let mut output = Int64Builder::with_capacity(states.len());
             for state in states {
                 work.step()?;
-                let result = match (&state.value, &self.profile) {
-                    (State::Unknown, ApproxProfile::Unknown) => 0,
-                    (State::Boolean(bits), ApproxProfile::Boolean) => i64::from(bits.count_ones()),
-                    (State::Hash(Some(sketch)), ApproxProfile::Hash(_)) => sketch.estimate(work)?,
-                    (State::Hash(None), ApproxProfile::Hash(_)) => 0,
-                    (State::Failed, _) => return Err(KernelFailure::InstanceFailed),
-                    _ => {
-                        return Err(invalid(
-                            "approx_distinct has a foreign output state profile",
-                        ));
-                    }
-                };
+                let result = self.profile.estimate_state(state, work)?;
                 output.append_value(result);
             }
             Ok(Arc::new(output.finish()) as ArrayRef)

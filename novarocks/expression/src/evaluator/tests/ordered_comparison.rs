@@ -17,21 +17,25 @@
 
 use crate::evaluator::scalar_invocation::{LeafCallObservation, observe_calls};
 use crate::{
-    EvaluationInput,
+    CompiledExpressionInstance, EvaluationInput,
     testkit::{
-        PassThroughCallHost,
+        CountingAllocator, PassThroughCallHost,
         guarded_fixtures::{
             GUARDED_CONTROL as Control,
-            ordered::{Source, ordered_batch, ordered_instance, ordered_program},
+            ordered::{
+                Source, ordered_batch, ordered_instance, ordered_program, ordered_value_program,
+            },
         },
     },
 };
 use arrow::{
-    array::{BooleanArray, Float64Array},
+    array::{BooleanArray, Float64Array, LargeBinaryArray, StringArray},
     datatypes::DataType,
 };
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
-use novarocks_type_contract::OperatorFunction;
+use novarocks_type_contract::{
+    ControlShape, FunctionValueType, OperatorFunction, ValueLogicalType,
+};
 use std::sync::Arc;
 fn result(output: &novarocks_functions::SelectedValues<'_>) -> Vec<Option<bool>> {
     output
@@ -134,4 +138,78 @@ fn ordered_right_rand_skips_left_null_and_both_instances_keep_independent_batche
         .unwrap();
     assert_eq!(result(&output), vec![Some(false)]);
     assert!(output.errors().is_empty());
+}
+
+#[test]
+fn ordered_json_equality_parses_and_compares_only_the_selected_non_null_left_rows() {
+    let json = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    let program =
+        ordered_value_program(OperatorFunction::Equal, json, Source::JsonParseRight, false);
+    let root = program.unit.root(program.root).unwrap().use_id;
+    assert_eq!(
+        program.unit.control_flow().uses()[&root].control,
+        ControlShape::OrderedNull
+    );
+    let integer_one = [novarocks_functions::json_value::VERSION, 0x4a, 1, 0, 0, 0];
+    let json_null = [novarocks_functions::json_value::VERSION, 0x20];
+    let malformed = [0xff];
+    let input = ordered_batch(
+        &program,
+        Arc::new(LargeBinaryArray::from(vec![
+            Some(malformed.as_slice()),
+            None,
+            Some(malformed.as_slice()),
+            Some(integer_one.as_slice()),
+            Some(json_null.as_slice()),
+            Some(integer_one.as_slice()),
+        ])),
+        Arc::new(StringArray::from(vec![
+            "{]", "{]", "{]", "1.00", "null", "2",
+        ])),
+        vec![None; 6],
+    );
+    let selection = Selection::try_sparse(6, &[1, 3, 4, 5]).unwrap();
+    let host = Arc::new(CountingAllocator::new(usize::MAX));
+    let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
+        program.unit.clone(),
+        program.root,
+        &Control,
+        Some(host.clone()),
+    )
+    .unwrap();
+    let (output, calls) = observe_calls(|| {
+        evaluator
+            .evaluate(
+                EvaluationInput::Batch {
+                    batch: &input,
+                    source: None,
+                },
+                ScalarInvocationScope::new(selection, selection),
+                ScalarInvocationActivation::Activated,
+                &Control,
+                &mut PassThroughCallHost,
+            )
+            .unwrap()
+    });
+    let rows = calls
+        .into_iter()
+        .filter_map(|call| match call {
+            LeafCallObservation::Rows { actual, .. } => Some(actual),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(rows, [vec![3, 4, 5], vec![3, 4, 5]]);
+    assert_eq!(output.selection(), selection);
+    assert_eq!(result(&output), [None, Some(true), Some(true), Some(false)]);
+    assert!(output.errors().is_empty());
+    drop(output);
+    drop(evaluator);
+    let (reserved, refunded) = host.reservation_totals();
+    assert!(reserved > 0);
+    assert_eq!(reserved, refunded);
 }

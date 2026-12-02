@@ -153,7 +153,7 @@ pub(crate) fn run_imv_rewrite(
         .clone();
 
     let plan_out = if content_rows {
-        super::content_apply::assemble(plan_out, &ext.snapshot, &ctx_rw)?
+        super::content_apply::assemble(plan_out, &ext.snapshot, &ctx_rw, false)?
     } else {
         plan_out
     };
@@ -338,10 +338,6 @@ fn collect_plan_column_ids(plan: &LogicalPlanNode, max_id: &mut u32) {
             for predicate in &scan.predicates {
                 collect_expr_column_ids(predicate, max_id);
             }
-            for variant in &scan.variant_columns {
-                collect_column_id(variant.source_column_id(), max_id);
-                collect_column_id(variant.synthetic_column_id(), max_id);
-            }
         }
         LogicalPlanKind::Filter(filter) => collect_expr_column_ids(&filter.predicate, max_id),
         LogicalPlanKind::Project(project) => {
@@ -439,6 +435,12 @@ fn collect_plan_column_ids(plan: &LogicalPlanNode, max_id: &mut u32) {
             }
             for column_id in &apply.uncorrelated_outer_predicate_columns {
                 collect_column_id(*column_id, max_id);
+            }
+        }
+        LogicalPlanKind::PersistentGroupingHash(hash) => {
+            collect_output_columns(&hash.output_columns, max_id);
+            for &key in &hash.key_columns {
+                collect_column_id(key, max_id);
             }
         }
         LogicalPlanKind::ContentApply(apply) => {
@@ -988,7 +990,6 @@ pub(crate) mod tests {
                 }],
                 predicates: Vec::new(),
                 required_columns: None,
-                variant_columns: Vec::new(),
                 mv_rewritten_from: None,
             }),
             vec![],
@@ -1711,7 +1712,6 @@ pub(crate) mod tests {
                 ],
                 predicates: Vec::new(),
                 required_columns: None,
-                variant_columns: Vec::new(),
                 mv_rewritten_from: None,
             }),
             vec![],
@@ -1824,7 +1824,6 @@ pub(crate) mod tests {
                 ],
                 predicates: Vec::new(),
                 required_columns: None,
-                variant_columns: Vec::new(),
                 mv_rewritten_from: None,
             }),
             vec![],

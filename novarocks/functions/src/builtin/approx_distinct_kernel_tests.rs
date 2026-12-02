@@ -153,6 +153,10 @@ fn approx_distinct_kernel_freezes_only_valid_exact_accuracy() {
         &Compile,
     )
     .unwrap();
+    let input = FunctionArgument::Value {
+        value_type: FunctionValueType::new(DataType::Int64, true),
+        constant: None,
+    };
     for (ordinal, expected) in [None, Some(11), None, None].into_iter().enumerate() {
         let argument = FunctionArgument::Value {
             value_type: accuracy_type.clone(),
@@ -162,6 +166,40 @@ fn approx_distinct_kernel_freezes_only_valid_exact_accuracy() {
             fixed_distinct_precision(2, Some(&argument)).unwrap(),
             expected
         );
+        let arguments = [input.clone(), argument];
+        let bound = crate::builtin::catalogue::builtin_engine_function_catalog()
+            .resolve_bound_user(
+                "approx_distinct",
+                crate::FunctionKind::Aggregate,
+                crate::FunctionBindingRequest {
+                    arguments: &arguments,
+                    logical_argument_count: 2,
+                    expected_result_type: None,
+                },
+                &Compile,
+            )
+            .unwrap();
+        let maintenance = crate::AggregateMaintenanceContract::for_binding(
+            &bound,
+            false,
+            novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+            Some(&arguments[1]),
+        );
+        match expected {
+            Some(precision) => {
+                assert_eq!(
+                    maintenance.unwrap().components()[0].encoding,
+                    crate::AggregateMaintenanceEncoding::Sketch {
+                        precision,
+                        hash_identity: "trino-xxhash64-type-recipe-v2",
+                    },
+                );
+            }
+            None => assert_eq!(
+                maintenance,
+                Err(crate::AggregateMaintenanceUnsupported::ApproximateDistinctAccuracy),
+            ),
+        }
     }
     for (accuracy, precision) in [(0.26, 4), (0.023, 11), (0.004_062_5, 16)] {
         assert_eq!(precision_for_accuracy(accuracy), Some(precision));
@@ -438,4 +476,23 @@ fn approx_distinct_sketch_accounts_sparse_and_dense_coexistence_and_refunds() {
     assert_eq!(host.0.lock().unwrap().live, allocator_stock);
     drop(allocator);
     assert_eq!(host.0.lock().unwrap().live, 0);
+}
+
+#[test]
+fn approx_distinct_static_profile_and_preparation_keep_null_and_boolean_routes() {
+    let control = crate::binding_test_control();
+    for (carrier, expected) in [
+        (DataType::Null, ApproxProfile::Unknown),
+        (DataType::Boolean, ApproxProfile::Boolean),
+    ] {
+        let value = FunctionValueType::new(carrier, true);
+        let mut work =
+            CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization).unwrap();
+        assert!(ApproxProfile::admits(&value, &mut work).unwrap());
+        assert_eq!(
+            ApproxProfile::prepare(&value, &mut work).unwrap(),
+            Some(expected)
+        );
+        work.finish().unwrap();
+    }
 }

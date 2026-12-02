@@ -57,6 +57,7 @@ pub(super) fn definition(
         })
 }
 struct BasicOwner {
+    state_format: crate::AggregateStateFormatIdentity,
     operation: super::aggregate_basic::BasicOperation,
     resolver: Arc<BuiltinAggregateResolver>,
     declaration: FunctionBindingDeclaration,
@@ -68,6 +69,13 @@ impl BasicOwner {
         declaration: FunctionBindingDeclaration,
         resolver: Arc<BuiltinAggregateResolver>,
     ) -> Result<Self, FunctionCatalogError> {
+        let state_format = crate::AggregateStateFormatIdentity::try_from_boxed(
+            format!("novarocks/{name}/state-v1").into_boxed_str(),
+        )
+        .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+            subject: "installed aggregate state format",
+            value: error.to_string().into(),
+        })?;
         let expected = effects();
         let valid = operation(name).is_some()
             && declaration.function_id().as_str() == format!("builtin.aggregate/{name}/v1")
@@ -76,9 +84,10 @@ impl BasicOwner {
             && declaration.overloads().iter().all(|overload| {
                 overload.identity.as_str() == format!("builtin.aggregate/{name}/derived-v1")
                     && overload.effects.as_ref() == Some(&expected)
-                    && overload.aggregate.as_ref().is_some_and(|state| {
-                        state.state_format.as_str() == format!("novarocks/{name}/state-v1")
-                    })
+                    && overload
+                        .aggregate
+                        .as_ref()
+                        .is_some_and(|state| state.state_format.as_str() == state_format.as_str())
             });
         if !valid {
             return Err(FunctionCatalogError::InvalidStableIdentity {
@@ -98,6 +107,7 @@ impl BasicOwner {
             })
             .collect();
         Ok(Self {
+            state_format,
             operation: operation(name).expect("validated basic operation"),
             resolver,
             declaration,
@@ -205,6 +215,8 @@ impl PureFunctionMetadataOwner for BasicOwner {
     }
 }
 impl FunctionEffectOwner for BasicOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -239,6 +251,15 @@ impl FunctionEffectOwner for BasicOwner {
     }
 }
 impl PureAggregateImplementation for BasicOwner {
+    crate::register_checked_pure_preparation!(aggregate, "basic-aggregate-profile-v1");
+
+    fn installed_state_format(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::AggregateStateFormatIdentity> {
+        Some(self.state_format.clone())
+    }
+
     type Kernel = BasicKernel;
     fn prepare_aggregate(
         &self,

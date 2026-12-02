@@ -430,9 +430,6 @@ pub fn compose_backend_server_config(
     let query_work_limit = runtime_config
         .memory
         .query_work_limit(configured_capacity_bytes)?;
-    let delivery_record_metadata_budget_bytes = memory_authority
-        .install_delivery_metadata_budget()
-        .map_err(|error| anyhow!("fund BE delivery record metadata: {error}"))?;
     let source = if runtime_config
         .memory
         .query_max_memory_per_node_bytes
@@ -446,7 +443,6 @@ pub fn compose_backend_server_config(
         query_max_memory_per_node_bytes = query_work_limit.get(),
         configured_capacity_bytes,
         source,
-        delivery_record_metadata_budget_bytes,
         "resolved BE query memory limit"
     );
     let frame_envelope = runtime_config.native_ingress.validate()?;
@@ -596,7 +592,8 @@ fn backend_process_memory_observation(
         sample: std::sync::Arc::new(move || {
             (
                 crate::memory_observation::attribution_snapshot()
-                    .with_observation_metadata_bytes(memory_authority.observation_metadata_bytes()),
+                    .with_observation_metadata_bytes(memory_authority.observation_metadata_bytes())
+                    .with_work_memory(memory_authority.work_memory_sample()),
                 crate::memory_observation::sample_physical(),
             )
         }),

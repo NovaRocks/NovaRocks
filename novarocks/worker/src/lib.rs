@@ -48,7 +48,6 @@ mod catalog_manager;
 mod catalog_manager_config;
 mod clock;
 pub mod connector_batch_transform;
-pub mod connector_variant_transform;
 pub mod connector_write_runtime;
 mod control_admission;
 mod control_runtime;
@@ -224,6 +223,7 @@ pub use reliable_transport::{
 };
 pub use runtime_filter_error::{RuntimeFilterContractError, RuntimeFilterContractErrorCode};
 
+pub use novarocks_worker_protocol::participation::ParticipationAbortOrigin;
 pub use task_completion::{
     CompletionReservationError, TaskCompletionAction, TaskCompletionReservation,
     TaskCompletionSignal, TaskCompletionSlotRefusal, TaskCompletionSupervisor, TaskTerminalAction,
@@ -240,14 +240,18 @@ pub use task_domain_execution::{
     validate_task_domain_execution_membership,
 };
 pub use task_execution_ports::{
-    TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolObserver, TaskResultLifecycle,
+    ParticipationLifecycleObserver, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolObserver,
+    TaskResultLifecycle,
 };
 pub use task_lifecycle::{
     CompletionExitCapability, CompletionExitNotice, TaskLifecycleHandoffError,
     TaskRootDrainCapability, TaskRootDrainFuture, TaskRootDrainOutcome, TaskRootDrainPermit,
     TaskStartPermit, TaskStartRefusal, TaskStopIntent, TaskTerminalPermit,
 };
-pub use task_protocol_event::{RuntimeFilterReleaseObservation, TaskProtocolEvent};
+pub use task_protocol_event::{
+    ParticipationLifecycleEvent, ParticipationLifecycleFact, RuntimeFilterReleaseObservation,
+    TaskProtocolEvent,
+};
 
 pub use task_preparation_limits::{METRIC_PUBLISH_MIN_INTERVAL, TaskPreparationLimits};
 pub use task_reporter::TaskStatusReporter;

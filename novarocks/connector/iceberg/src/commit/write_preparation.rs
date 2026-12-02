@@ -146,6 +146,14 @@ pub(crate) fn prepare_write(
     })?;
     let snapshot = snapshot_token(target_snapshot_id);
     let base_version = if request.purpose == ConnectorWriteAdmissionPurpose::MaterializedViewRefresh
+        && novarocks_spi::connector::is_aggregate_state_table_name(&table.table)
+    {
+        super::write_shared::mv_aggregate_state_base(
+            table_uuid,
+            request.target_ref.as_str(),
+            target_snapshot_id,
+        )?
+    } else if request.purpose == ConnectorWriteAdmissionPurpose::MaterializedViewRefresh
         && request.intent == ConnectorWriteIntent::RowDelta
     {
         super::write_shared::mv_content_position_base(

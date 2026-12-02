@@ -180,6 +180,8 @@ impl PureFunctionMetadataOwner for RowOwner {
 }
 
 impl FunctionEffectOwner for RowOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -217,6 +219,8 @@ impl FunctionEffectOwner for RowOwner {
 }
 
 impl PureScalarImplementation for RowOwner {
+    crate::register_checked_pure_preparation!(scalar, "row-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

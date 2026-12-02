@@ -68,6 +68,10 @@ impl Rule for SplitDistinctAgg {
             call.source.binding().selected.aggregate.is_none()
                 || !call.source.order_by().is_empty()
                 || (call.distinct && call.source.has_projected_inputs())
+                // A representative state is aligned with the original
+                // ordered group tuple. It is never staged in a finer group.
+                || call.source.binding().function_id.as_str()
+                    == novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_ID
         }) {
             return Ok(vec![]);
         }
@@ -100,6 +104,63 @@ impl Rule for SplitDistinctAgg {
             .iter()
             .map(|idx| agg.aggregates[*idx].clone())
             .collect();
+        let json_key = memo.scalars.value_type(distinct_col);
+        let projected;
+        let rebound;
+        let (expr, agg, distinct_col) = if json_key.value_type().contains_json_leaf() {
+            let [child] = expr.children.as_slice() else {
+                return Ok(Vec::new());
+            };
+            if json_key.logical_type() != novarocks_type_contract::ValueLogicalType::Json
+                || agg.stage != crate::optimizer::operator::AggStage::Single
+                || agg
+                    .aggregates
+                    .iter()
+                    .filter(|call| call.distinct)
+                    .any(|call| {
+                        call.source.filter().is_some()
+                            || call.source.binding().function_id.as_str()
+                                != "builtin.aggregate/multi_distinct_count/v1"
+                    })
+            {
+                // ARRAY_AGG DISTINCT needs original candidate values. Its
+                // original aggregate states reduce those rows in each phase.
+                return Ok(Vec::new());
+            }
+            let (child, key) = super::json_grouping::project_canonical_json_key(
+                memo,
+                *child,
+                distinct_col,
+                control,
+            )?;
+            let mut new_agg = agg.clone();
+            for call in new_agg.aggregates.iter_mut().filter(|call| call.distinct) {
+                let binding = crate::optimizer::scalar::resolve_aggregate_binding(
+                    memo.function_catalog(),
+                    &memo.scalars,
+                    "multi_distinct_count",
+                    &[key],
+                    &[],
+                    true,
+                    call.source.binding().decimal_overflow_policy(),
+                    control,
+                )?;
+                call.source = crate::binding::AggregateArgumentSource::logical_update(
+                    vec![key],
+                    Vec::new(),
+                    binding,
+                );
+            }
+            projected = MExpr {
+                id: expr.id,
+                op: expr.op.clone(),
+                children: vec![child],
+            };
+            rebound = new_agg;
+            (&projected, &rebound, key)
+        } else {
+            (expr, agg, distinct_col)
+        };
         Ok(if agg.group_by.is_empty() {
             apply_four_phase(
                 expr,
@@ -618,12 +679,10 @@ fn apply_four_phase(
 
     // GLOBAL: scalar; aggregates all MERGES.
     //
-    // Correctness note: when the preserved distinct aggregate is count(distinct x),
-    // the physical expression becomes multi_distinct_count with is_merge_agg=true,
-    // which merges bitmap states across DISTINCT_LOCAL instances. This is correct
-    // because DISTINCT_GLOBAL partitions data by x, guaranteeing each DISTINCT_LOCAL
-    // instance sees a disjoint subset of distinct x values. Bitmap union over
-    // disjoint sets is equivalent to sum of partial counts.
+    // Preserve the selected count DISTINCT state through the scalar rollup.
+    // DISTINCT_GLOBAL has already reduced matchable keys across destinations.
+    // The Variant state also carries each independent occurrence through
+    // DISTINCT_LOCAL and adds its count during the final merge.
     let global_merge = vec![true; phase_aggs.len()];
     let global_aggregate_columns = aggregate_output_columns(
         &memo.scalars,
@@ -717,7 +776,6 @@ mod tests {
                 columns: vec![],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             children: vec![],
@@ -982,6 +1040,200 @@ mod tests {
             vec![],
         ));
         assert!(!SplitDistinctAgg.matches(&op));
+    }
+
+    #[test]
+    fn scalar_json_count_distinct_reuses_the_projected_key_through_four_phases() {
+        use novarocks_functions::{FunctionArgument, FunctionArgumentType};
+        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, ValueLogicalType};
+
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let mut memo = Memo::new();
+        memo.function_catalog = Some(crate::functions::test_function_catalog_snapshot());
+        let json = FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            ValueLogicalType::Json,
+        )
+        .unwrap();
+        let input = OutputColumn {
+            column_id: memo.factory.create(None, "j".into(), json.clone()),
+            name: "j".into(),
+            value_type: json.clone(),
+            is_internal: false,
+        };
+        let filter_type = FunctionValueType::new(DataType::Boolean, true);
+        let filter = OutputColumn {
+            column_id: memo.factory.create(None, "p".into(), filter_type.clone()),
+            name: "p".into(),
+            value_type: filter_type,
+            is_internal: false,
+        };
+        let column = |output: &OutputColumn| TypedExpr {
+            kind: ExprKind::ColumnRef {
+                column_id: output.column_id,
+                qualifier: None,
+                column: output.name.clone(),
+            },
+            value_type: output.value_type.clone(),
+        };
+        let columns = vec![input.clone(), filter.clone()];
+        let child = memo.new_group(MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::LogicalValues(crate::optimizer::operator::ValuesOp {
+                rows: vec![],
+                columns: columns.clone(),
+            }),
+            children: vec![],
+        });
+        memo.groups[child].logical_props =
+            Some(crate::optimizer::memo::LogicalProperties::new(columns, 0.0));
+        let arguments = [FunctionArgument::Value {
+            value_type: json.clone(),
+            constant: None,
+        }];
+        let request = novarocks_functions::FunctionBindingRequest {
+            arguments: &arguments,
+            logical_argument_count: 1,
+            expected_result_type: None,
+        };
+        let count = memo
+            .function_catalog()
+            .resolve_distinct_aggregate(
+                novarocks_functions::aggregate_types::DistinctAggregate::Count,
+                request,
+                &control,
+            )
+            .unwrap();
+        let sibling = memo
+            .function_catalog()
+            .resolve_aggregate_binding_trusted("any_value", 1, &arguments, &control)
+            .unwrap();
+        let create_call = |name: &str, distinct, resolved, output_column_id| {
+            let binding = crate::binding::SqlFunctionBinding::from_plan(
+                crate::optimizer::BINDING_AUTHORITY,
+                resolved,
+                DecimalOverflowPolicy::ReportError,
+            );
+            AggregateCall {
+                name: name.into(),
+                distinct,
+                result_type: crate::functions::aggregate_result_type(&binding).clone(),
+                output_column_id,
+                source: crate::binding::AggregateArgumentSource::logical_update(
+                    vec![column(&input)],
+                    vec![],
+                    binding,
+                ),
+            }
+        };
+        let count = create_call("count", true, count, fallback_output_id(0));
+        let sibling = create_call("any_value", false, sibling, fallback_output_id(1));
+        let sibling_binding = sibling.source.binding().clone();
+        let agg = single_agg(&mut memo, vec![], vec![count, sibling], vec![]);
+        let original_outputs = agg.output_columns.clone();
+        let expr = MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::LogicalAggregate(agg),
+            children: vec![child],
+        };
+        let mut filtered = expr.clone();
+        let Operator::LogicalAggregate(filtered_agg) = &mut filtered.op else {
+            unreachable!();
+        };
+        filtered_agg.aggregates[0]
+            .source
+            .set_filter(Some(&column(&filter)));
+        let previous_groups = memo.groups.len();
+        assert!(
+            SplitDistinctAgg
+                .apply(&filtered, &mut memo, &control)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(memo.groups.len(), previous_groups);
+        let alternatives = SplitDistinctAgg.apply(&expr, &mut memo, &control).unwrap();
+        assert_eq!(alternatives.len(), 1);
+        let result = &alternatives[0];
+        let Operator::PhysicalHashAggregate(global) = &result.op else {
+            panic!("expected GLOBAL aggregate");
+        };
+        assert_eq!(global.mode, AggMode::Global);
+        assert_eq!(global.is_merge, [true, true]);
+        assert_eq!(global.output_columns.len(), original_outputs.len());
+        for (actual, expected) in global.output_columns.iter().zip(&original_outputs) {
+            assert_eq!(actual.column_id, expected.column_id);
+            assert_eq!(actual.name, expected.name);
+            assert_eq!(actual.value_type, expected.value_type);
+            assert_eq!(actual.is_internal, expected.is_internal);
+        }
+        let assert_count = |agg: &PhysicalHashAggregateOp| {
+            let selected = &agg.aggregates[0].source.binding().selected;
+            let [FunctionArgumentType::Value(value)] = selected.argument_types.as_ref() else {
+                panic!("expected one selected key");
+            };
+            assert_eq!(value.data_type(), &DataType::BinaryView);
+            assert_eq!(value.logical_type(), ValueLogicalType::Physical);
+            assert!(value.nullable());
+        };
+        assert_count(global);
+        let local_distinct = &memo.groups[result.children[0]].physical_exprs[0];
+        let Operator::PhysicalHashAggregate(distinct_local) = &local_distinct.op else {
+            panic!("expected DISTINCT_LOCAL aggregate");
+        };
+        assert_eq!(distinct_local.mode, AggMode::DistinctLocal);
+        assert_eq!(distinct_local.is_merge, [false, true]);
+        assert_count(distinct_local);
+        let [key_ref] = distinct_local.aggregates[0].source.arguments() else {
+            panic!("expected one DISTINCT_LOCAL update key");
+        };
+        let ScalarNode::ColumnRef(key_id) = memo.scalars.node(*key_ref) else {
+            panic!("expected projected JSON key reference");
+        };
+        assert_ne!(*key_id, input.column_id);
+        let mut phase_group = local_distinct.children[0];
+        for mode in [AggMode::DistinctGlobal, AggMode::Local] {
+            let expression = &memo.groups[phase_group].physical_exprs[0];
+            let Operator::PhysicalHashAggregate(phase) = &expression.op else {
+                panic!("expected grouping aggregate");
+            };
+            assert_eq!(phase.mode, mode);
+            let [group_key] = phase.group_by.as_slice() else {
+                panic!("expected one grouping key");
+            };
+            assert!(
+                matches!(memo.scalars.node(*group_key), ScalarNode::ColumnRef(id) if id == key_id)
+            );
+            assert_eq!(
+                memo.scalars.value_type(*group_key).data_type(),
+                &DataType::BinaryView
+            );
+            assert!(std::ptr::eq(
+                phase.aggregates[0].source.binding().resolved(),
+                sibling_binding.resolved(),
+            ));
+            phase_group = expression.children[0];
+        }
+        let project = &memo.groups[phase_group].physical_exprs[0];
+        let Operator::PhysicalProject(projection) = &project.op else {
+            panic!("expected canonical key projection");
+        };
+        assert_eq!(project.children, [child]);
+        let item = projection
+            .items
+            .iter()
+            .find(|item| item.output_column_id == *key_id)
+            .unwrap();
+        let ScalarNode::FunctionCall { args, binding, .. } = memo.scalars.node(item.expr) else {
+            panic!("expected the installed JSON key projection");
+        };
+        assert_eq!(
+            binding.function_id.as_str(),
+            novarocks_functions::json_canonical::VIEW_FUNCTION_ID
+        );
+        assert!(
+            matches!(memo.scalars.node(args[0]), ScalarNode::ColumnRef(id) if *id == input.column_id)
+        );
     }
 
     #[test]

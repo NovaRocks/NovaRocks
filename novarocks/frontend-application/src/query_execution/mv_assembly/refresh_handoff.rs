@@ -17,11 +17,16 @@
 
 //! Frontend refresh-lifecycle handoff assembled from Core SQL facts.
 
+use crate::mv::domain::iceberg_refresh::async_preparation::private_aggregate_refresh::{
+    AggregateScopedRepairKind, AppendOnlyAggregateKind, PreparedAggregateRepairToSlice,
+};
 use novarocks_mv_application::product::MvRefreshAttemptIdentity;
 use novarocks_spi::connector::{ConnectorProviderBindingKey, ConnectorWriteOperationId};
+use std::sync::Arc;
 
 use super::refresh_artifact::{
-    PreparedMvFirstRefreshWrite, PreparedMvIncrementalWrite, PreparedMvMetadataOnlyWrite,
+    MvIncrementalWriteRequest, PreparedMvFirstRefreshWrite, PreparedMvIncrementalWrite,
+    PreparedMvMetadataOnlyWrite,
 };
 use novarocks_mv_application::publication::MvRefreshPublicationIntent;
 use novarocks_sql::planning::mv::{MvRefreshFinalizeFacts, MvRefreshStatement, SqlMvTarget};
@@ -50,6 +55,7 @@ impl MvRefreshPreparationRequest {
 pub enum PreparedMvRefreshWork {
     NoOp,
     NoChange,
+    PrivateAggregate(Box<super::aggregate_state_write::PreparedPrivateAggregateRefresh>),
     MetadataOnly {
         write: PreparedMvMetadataOnlyWrite,
         /// Held until the metadata-only publication reaches a terminal, so a
@@ -85,9 +91,88 @@ pub struct PreparedMvRefreshWrite {
 pub(crate) enum PreparedMvRefreshWriteArtifact {
     FirstRefresh(PreparedMvFirstRefreshWrite),
     Incremental(PreparedMvIncrementalWrite),
+    AggregateDelta(Box<PreparedAggregateDeltaWrite>),
+}
+
+pub(crate) struct PreparedAggregateDeltaWrite {
+    pub(crate) request: MvIncrementalWriteRequest,
+    pub(crate) intent: MvRefreshPublicationIntent,
+    pub(crate) source: novarocks_sql::planning::mv::first_refresh::SqlMvFirstRefreshArtifact,
+    pub(crate) kind: AggregateDeltaKind,
+}
+
+pub(crate) enum AggregateDeltaKind {
+    Result {
+        stored:
+            Box<novarocks_mv_application::persistence::keyed_documents::StoredKeyedMvProjection>,
+        schema: novarocks_mv_application::persistence::runtime_bindings::MvExactTargetSchemaFacts,
+        prefix: Option<super::aggregate_prefix::AggregatePrefixBasis>,
+    },
+    State {
+        layout: novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
+        source: AggregateStateDeltaSource,
+    },
+}
+
+#[derive(Clone)]
+pub(crate) enum AggregateResultVerification {
+    ResultTable,
+    LeadingPrefix(super::aggregate_prefix::AggregatePrefixBasis),
+}
+
+pub(crate) enum AggregateStateDeltaSource {
+    Window {
+        table: novarocks_types::naming::TableIdentity,
+        from: i64,
+        to: i64,
+    },
+    Join(Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>),
+    Union(Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateBranchWindow>),
+    FanIn(Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>),
+    JoinDistinctRepair(
+        Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>,
+    ),
+    ScopedRepair {
+        window: novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow,
+        sliced_to: Option<Arc<PreparedAggregateRepairToSlice>>,
+        kind: AggregateScopedRepairKind,
+        facts: novarocks_spi::connector::ConnectorChangeWindowFacts,
+    },
+    AppendOnly {
+        window: novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow,
+        facts: novarocks_spi::connector::ConnectorChangeWindowFacts,
+        kind: AppendOnlyAggregateKind,
+    },
+    Partition(super::partition_replace::PreparedAggregatePartitionReplace),
 }
 
 impl PreparedMvRefreshWrite {
+    pub(crate) fn aggregate_delta(
+        write: PreparedAggregateDeltaWrite,
+        sources: std::sync::Arc<
+            super::refresh_preparation::captured_sources::CapturedRefreshSources,
+        >,
+    ) -> Self {
+        Self {
+            artifact: PreparedMvRefreshWriteArtifact::AggregateDelta(Box::new(write)),
+            sources,
+            replace_overlays: None,
+        }
+    }
+
+    pub(crate) fn aggregate_result_verification(&self) -> Option<AggregateResultVerification> {
+        let PreparedMvRefreshWriteArtifact::AggregateDelta(write) = &self.artifact else {
+            return None;
+        };
+        Some(match &write.kind {
+            AggregateDeltaKind::Result {
+                prefix: Some(prefix),
+                ..
+            } => AggregateResultVerification::LeadingPrefix(prefix.clone()),
+            _ => AggregateResultVerification::ResultTable,
+        })
+    }
+
     pub(crate) fn first_refresh(
         write: PreparedMvFirstRefreshWrite,
         sources: std::sync::Arc<
@@ -126,6 +211,7 @@ impl PreparedMvRefreshWrite {
         match &self.artifact {
             PreparedMvRefreshWriteArtifact::FirstRefresh(write) => write.operation_id(),
             PreparedMvRefreshWriteArtifact::Incremental(write) => write.operation_id(),
+            PreparedMvRefreshWriteArtifact::AggregateDelta(write) => write.request.operation_id,
         }
     }
 
@@ -133,6 +219,7 @@ impl PreparedMvRefreshWrite {
         match &self.artifact {
             PreparedMvRefreshWriteArtifact::FirstRefresh(write) => write.publication_intent(),
             PreparedMvRefreshWriteArtifact::Incremental(write) => write.publication_intent(),
+            PreparedMvRefreshWriteArtifact::AggregateDelta(write) => &write.intent,
         }
     }
 
@@ -166,36 +253,29 @@ impl PreparedMvRefreshWrite {
                 .await
             }
             PreparedMvRefreshWriteArtifact::Incremental(write) => {
-                let request = write.request();
-                if !exact_lease.matches_provider_binding_key(&request.observed_binding)
-                    || exact_lease.control_runtime_id() != planning_pin.control_runtime_id()
-                    || !std::sync::Arc::ptr_eq(
-                        target.planning_pin().binding(),
-                        planning_pin.binding(),
-                    )
-                    || target.handle() != request.target_table()
-                {
-                    return Err(novarocks_spi::connector::ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
-                        "MV incremental begin differs from its prepared target generation",
-                    ));
-                }
-                let fields = target.write_input_fields().map_err(|error| {
-                    novarocks_spi::connector::ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
-                        error,
-                    )
-                })?;
-                super::iceberg_activation::begin_incremental_connector_write_session_async_in(
-                    request,
-                    target.handle(),
+                begin_incremental(
+                    write.request(),
                     write.publication_intent(),
                     write.mode(),
-                    &fields,
                     context,
                     exact_lease,
                     planning_pin,
                     typed_connector_control,
+                    target,
+                    receiving,
+                )
+                .await
+            }
+            PreparedMvRefreshWriteArtifact::AggregateDelta(write) => {
+                begin_incremental(
+                    &write.request,
+                    &write.intent,
+                    novarocks_mv_application::product::MvIncrementalWriteMode::RowDelta,
+                    context,
+                    exact_lease,
+                    planning_pin,
+                    typed_connector_control,
+                    target,
                     receiving,
                 )
                 .await
@@ -212,6 +292,51 @@ impl PreparedMvRefreshWrite {
     ) {
         (self.artifact, self.sources, self.replace_overlays)
     }
+}
+
+async fn begin_incremental(
+    request: &MvIncrementalWriteRequest,
+    intent: &MvRefreshPublicationIntent,
+    mode: novarocks_mv_application::product::MvIncrementalWriteMode,
+    context: novarocks_spi::connector::ConnectorRequestContext,
+    exact_lease: &novarocks_spi::connector::ConnectorWrite,
+    planning_pin: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    typed_connector_control: &std::sync::Arc<novarocks_catalog_application::ConnectorControlHost>,
+    target: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
+    receiving: &crate::query_execution::write_session::WriteBeginReceiving,
+) -> Result<
+    std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
+    novarocks_spi::connector::ConnectorError,
+> {
+    if !exact_lease.matches_provider_binding_key(&request.observed_binding)
+        || exact_lease.control_runtime_id() != planning_pin.control_runtime_id()
+        || !std::sync::Arc::ptr_eq(target.planning_pin().binding(), planning_pin.binding())
+        || target.handle() != request.target_table()
+    {
+        return Err(novarocks_spi::connector::ConnectorError::new(
+            novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+            "MV incremental begin differs from its prepared target generation",
+        ));
+    }
+    let fields = target.write_input_fields().map_err(|error| {
+        novarocks_spi::connector::ConnectorError::new(
+            novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+            error,
+        )
+    })?;
+    super::iceberg_activation::begin_incremental_connector_write_session_async_in(
+        request,
+        target.handle(),
+        intent,
+        mode,
+        &fields,
+        context,
+        exact_lease,
+        planning_pin,
+        typed_connector_control,
+        receiving,
+    )
+    .await
 }
 
 /// Frontend lifecycle artifact assembled from SQL facts and a reserved attempt.

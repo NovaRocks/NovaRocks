@@ -25,7 +25,10 @@
 use std::collections::HashSet;
 
 use arrow::datatypes::DataType;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_functions::{
+    AggregateMaintenanceContract, ConstantValue, PersistentAggregateContract,
+};
+use novarocks_type_contract::{CanonicalFactWriter, FunctionValueType, PartitionHashAlgorithm};
 use novarocks_types::mv_aggregate_layout::{
     MvAggregateRuntimeKind, MvAggregateRuntimeLayout, MvAggregateStateColumn, MvAggregateStateRole,
     MvAggregateVisibleColumn,
@@ -40,6 +43,102 @@ use crate::semantic::TableColumnDef;
 pub const MV_AGGREGATE_ROW_ID_COLUMN: &str = "__row_id__";
 pub const MV_AGGREGATE_STATE_PREFIX: &str = "__agg_state_";
 pub const MV_AGGREGATE_RETRACTION_COUNT_STATE_COLUMN: &str = "__agg_state___ivm_row_count";
+pub(crate) const AGGREGATE_UNION_BRANCH_COLUMN: &str = "_mv_branch";
+
+pub(crate) fn aggregate_union_branch_identity(branches: usize) -> Vec<u8> {
+    let mut identity = CanonicalFactWriter::new("novarocks.sql.mv-group-union-branch", 1);
+    identity.sequence(branches);
+    identity.finish()
+}
+
+/// Physical declarations used to stage the two tables of an aggregate MV.
+/// The application pairs the T columns with provider-authored field IDs and
+/// storage types before constructing a persisted layout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SqlMvAggregateStateTableLayout {
+    pub visible_columns: Vec<TableColumnDef>,
+    pub state_columns: Vec<SqlMvAggregateStateColumn>,
+    pub relation_id_column: usize,
+    pub group_hash_column: usize,
+    pub relations: Vec<SqlMvAggregateStateRelation>,
+    pub hash: PartitionHashAlgorithm,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SqlMvAggregateStateColumn {
+    pub ddl: TableColumnDef,
+    pub value_type: FunctionValueType,
+}
+
+impl SqlMvAggregateStateColumn {
+    pub(super) fn new(name: String, value_type: FunctionValueType) -> Result<Self, String> {
+        let ddl = TableColumnDef {
+            name,
+            data_type: mv_value_type_to_sql_type(&value_type)?,
+            nullable: value_type.nullable(),
+            default: None,
+        };
+        Ok(Self { ddl, value_type })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SqlMvAggregateStateRelation {
+    pub relation_id: u32,
+    pub group_keys: Vec<SqlMvAggregateStateGroupKey>,
+    pub calls: Vec<SqlMvAggregateStateCall>,
+    pub row_count_column: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SqlMvAggregateStateGroupKey {
+    pub expression_identity: Vec<u8>,
+    pub column: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SqlMvAggregateStateCall {
+    pub binding_signature: Vec<u8>,
+    pub ordinary: PersistentAggregateContract,
+    pub contract: AggregateMaintenanceContract,
+    /// Rebound from the original definition. T persists resolved precision;
+    /// the cold author also retains the exact selected constant for preparation.
+    pub(crate) sketch_accuracy: Option<SqlMvAggregateSketchAccuracy>,
+    pub columns: Vec<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SqlMvAggregateSketchAccuracy {
+    pub value_type: FunctionValueType,
+    pub value: ConstantValue,
+    bits: u64,
+}
+
+impl SqlMvAggregateSketchAccuracy {
+    pub(crate) fn try_new(
+        value_type: FunctionValueType,
+        value: ConstantValue,
+    ) -> Result<Self, String> {
+        if value_type.data_type() != &DataType::Float64 {
+            return Err("private sketch accuracy is not DOUBLE".into());
+        }
+        let bits = value
+            .try_f64_bits()
+            .map_err(|cause| cause.to_string())?
+            .ok_or_else(|| "private sketch accuracy is unexpectedly NULL".to_string())?;
+        Ok(Self {
+            value_type,
+            value,
+            bits,
+        })
+    }
+}
+
+impl PartialEq for SqlMvAggregateSketchAccuracy {
+    fn eq(&self, other: &Self) -> bool {
+        self.value_type == other.value_type && self.bits == other.bits
+    }
+}
 
 /// One target-table column emitted by the aggregate MV physical-layout builder.
 #[derive(Clone, Debug, PartialEq)]

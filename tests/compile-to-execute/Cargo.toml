@@ -32,4 +32,5 @@ novarocks-execution.workspace = true
 novarocks-memory.workspace = true
 novarocks-sql-testkit.workspace = true
 novarocks-plan-codec.workspace = true
+novarocks-proto-models.workspace = true
 prost.workspace = true

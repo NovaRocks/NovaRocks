@@ -703,7 +703,9 @@ fn aggregate_type_recipes_core<'a>(
                 _ => existing(),
             },
         ),
-        "any_value" => (existing(), existing()),
+        "any_value" | novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME => {
+            (existing(), existing())
+        }
         "group_concat" | "string_agg" | "listagg" => (
             scalar(if *first == DataType::Utf8View {
                 DataType::Utf8View
@@ -829,10 +831,15 @@ impl crate::EngineFunctionCatalog {
         control: &dyn novarocks_type_contract::PureCompileControl,
     ) -> Result<crate::ResolvedFunctionBinding, crate::FunctionBindingError> {
         let (function, overload) = match aggregate {
-            DistinctAggregate::Count => (
-                "builtin.aggregate/multi_distinct_count/v1",
-                "builtin.aggregate/multi_distinct_count/derived-v1",
-            ),
+            DistinctAggregate::Count => {
+                return self.resolve_bound_trusted_by_id(
+                    &crate::FunctionId::try_new("builtin.aggregate/multi_distinct_count/v1")
+                        .expect("valid DISTINCT count identity"),
+                    crate::FunctionKind::Aggregate,
+                    request,
+                    control,
+                );
+            }
             DistinctAggregate::Sum => (
                 "builtin.aggregate/multi_distinct_sum/v1",
                 "builtin.aggregate/multi_distinct_sum/derived-v1",
