@@ -72,6 +72,37 @@ os.write(1, b"\\x1b>released\\n")
             with self.assertRaises(ProcessLookupError):
                 os.kill(exit_fact["pid"], 0)
 
+    def test_foreground_ctrl_c_signals_client_after_editing_restores_its_terminal(self):
+        script = """
+import os
+import signal
+import termios
+import tty
+
+def interrupted(signum, frame):
+    os.write(1, b'interrupted')
+    os._exit(0)
+
+signal.signal(signal.SIGINT, interrupted)
+initial = termios.tcgetattr(0)
+tty.setraw(0)
+os.write(1, b'editing')
+assert os.read(0, 1) == b'\\r'
+termios.tcsetattr(0, termios.TCSANOW, initial)
+os.write(1, b'running')
+signal.pause()
+"""
+        with tempfile.TemporaryDirectory() as root:
+            budget = Budget()
+            with Terminal([sys.executable, "-c", script], Path(root), budget) as terminal:
+                terminal.wait_for_prompt(b"editing", 0)
+                terminal.send(b"\r", "submit")
+                terminal.wait_for_prompt(b"running", 0)
+                terminal.send(b"\x03", "ctrl-c")
+                self.assertEqual(terminal.wait_exit(budget.deadline - budget.cleanup_grace_seconds), 0)
+                self.assertTrue(terminal.eof)
+                self.assertTrue(terminal.visible(0).endswith(b"interrupted"))
+
     def test_completion_retries_with_only_tab_and_redraw_until_cache_is_ready(self):
         class EditableLine:
             def __init__(self):

@@ -14,7 +14,6 @@ import signal
 import struct
 import termios
 import time
-import tty
 
 import client_cancellation_handoff
 import fixture_runtime as runtime
@@ -53,7 +52,9 @@ class Terminal:
                     os._exit(127)
             self.record["pid"] = self.pid
             self.save()
-            tty.setraw(self.fd)
+            # Keep the PTY's initial signal handling. The foreground client
+            # manages its own raw input while editing and restores cooked
+            # input while a query is running.
             os.set_blocking(self.fd, False)
             fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 240, 0, 0))
         except BaseException as error:
