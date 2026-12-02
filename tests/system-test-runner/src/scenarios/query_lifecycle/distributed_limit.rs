@@ -106,8 +106,10 @@ impl Scenario for DistributedLimitStages {
         setup.execute("CREATE SCHEMA dpx_catalog.dpx_db")?;
         setup.execute("CREATE TABLE dpx_catalog.dpx_db.dpx_data (v BIGINT) WITH (statistics_collect_on_write = false)")?;
         let result = (|| {
+            let rows = ["ROW(7)"; 32].join(", ");
+            let insert = format!("INSERT INTO dpx_catalog.dpx_db.dpx_data VALUES {rows}");
             for _ in 0..3 {
-                setup.execute("INSERT INTO dpx_catalog.dpx_db.dpx_data SELECT BIGINT '7' FROM UNNEST(sequence(1, 32)) AS t(i)")?;
+                setup.execute(&insert)?;
             }
             for (index, (_, offset, bound)) in QUERIES.into_iter().enumerate() {
                 run_positive(context, self.intent.take(index)?, offset, bound)?;
