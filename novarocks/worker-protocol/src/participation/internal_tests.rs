@@ -801,7 +801,10 @@ fn maintenance_expires_one_original_request_and_the_lease_prelude_runs_once() {
             .count(),
         1
     );
-    assert_eq!(m.core.closing.unwrap().cause, AbortCause::LeaseExpired);
+    assert_eq!(
+        m.core.closing.unwrap().origin,
+        ParticipationAbortOrigin::LocalLeaseExpiry,
+    );
     assert!(
         !m.core.has_internal_work(),
         "the request's future deadline is not a wake"

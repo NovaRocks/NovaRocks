@@ -203,6 +203,44 @@ mod tests {
     }
 
     #[test]
+    fn zero_growth_union_end_checks_work_before_declaring_normal_exhaustion() {
+        use novarocks_memory::attribution::AttributingAllocator;
+        use novarocks_memory::{CapacityError, ExternalRef};
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::num::NonZeroU64;
+
+        let authority = crate::runtime::execution_runtime::test_memory_authority();
+        let work = authority
+            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(1024).unwrap())
+            .unwrap();
+        let state = RuntimeState::default();
+        let shared = UnionAllSharedState::new_with_limits(1, 7, 1024, 1024);
+        let tracker = shared.queue_mem_tracker(&state);
+        shared
+            .publish_chunk(tracker.as_ref(), one_row_chunk(), Some(&work))
+            .unwrap();
+
+        let allocator = AttributingAllocator::new(System);
+        let layout = Layout::from_size_align(1024, 8).unwrap();
+        let backing = work
+            .run_work_scope(|| unsafe { allocator.alloc(layout) })
+            .unwrap();
+        assert!(!backing.is_null());
+        assert!(shared.producer_finished_with_work(Some(&work)).is_err());
+        assert!(matches!(
+            work.work_terminal_failure(),
+            Some(CapacityError::QueryLimit(_))
+        ));
+        assert!(matches!(shared.next_chunk(), SourceRead::Chunk(chunk) if chunk.len() == 1));
+        assert!(matches!(shared.next_chunk(), SourceRead::Pending));
+        assert!(!shared.normal_input_exhausted());
+        shared.producer_abandoned();
+        assert!(!shared.normal_input_exhausted());
+        unsafe { allocator.dealloc(backing, layout) };
+        assert_eq!(work.work_committed_bytes(), Some(0));
+    }
+
+    #[test]
     fn non_zero_source_driver_does_not_drain_shared_queue() {
         let state = RuntimeState::default();
         let shared = UnionAllSharedState::new_with_limits(1, 7, 1024, 1024);

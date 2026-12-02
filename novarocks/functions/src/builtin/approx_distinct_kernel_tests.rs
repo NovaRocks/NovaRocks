@@ -153,6 +153,10 @@ fn approx_distinct_kernel_freezes_only_valid_exact_accuracy() {
         &Compile,
     )
     .unwrap();
+    let input = FunctionArgument::Value {
+        value_type: FunctionValueType::new(DataType::Int64, true),
+        constant: None,
+    };
     for (ordinal, expected) in [None, Some(11), None, None].into_iter().enumerate() {
         let argument = FunctionArgument::Value {
             value_type: accuracy_type.clone(),
@@ -162,6 +166,40 @@ fn approx_distinct_kernel_freezes_only_valid_exact_accuracy() {
             fixed_distinct_precision(2, Some(&argument)).unwrap(),
             expected
         );
+        let arguments = [input.clone(), argument];
+        let bound = crate::builtin::catalogue::builtin_engine_function_catalog()
+            .resolve_bound_user(
+                "approx_distinct",
+                crate::FunctionKind::Aggregate,
+                crate::FunctionBindingRequest {
+                    arguments: &arguments,
+                    logical_argument_count: 2,
+                    expected_result_type: None,
+                },
+                &Compile,
+            )
+            .unwrap();
+        let maintenance = crate::AggregateMaintenanceContract::for_binding(
+            &bound,
+            false,
+            novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+            Some(&arguments[1]),
+        );
+        match expected {
+            Some(precision) => {
+                assert_eq!(
+                    maintenance.unwrap().components()[0].encoding,
+                    crate::AggregateMaintenanceEncoding::Sketch {
+                        precision,
+                        hash_identity: "trino-xxhash64-type-recipe-v2",
+                    },
+                );
+            }
+            None => assert_eq!(
+                maintenance,
+                Err(crate::AggregateMaintenanceUnsupported::ApproximateDistinctAccuracy),
+            ),
+        }
     }
     for (accuracy, precision) in [(0.26, 4), (0.023, 11), (0.004_062_5, 16)] {
         assert_eq!(precision_for_accuracy(accuracy), Some(precision));

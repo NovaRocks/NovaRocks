@@ -1609,6 +1609,12 @@ impl TreeContext<'_> {
             NodeKind::WriteLayoutKey { .. } => {
                 out.push(format_args!("{prefix}WRITE_LAYOUT_KEY{stats}"))?;
             }
+            NodeKind::PersistentGroupingHash { algorithm, .. } => {
+                out.push(format_args!(
+                    "{prefix}PERSISTENT_GROUPING_HASH({}){stats}",
+                    algorithm.stable_name()
+                ))?;
+            }
             NodeKind::ContentApply(spec) => {
                 out.push(format_args!(
                     "{prefix}CONTENT_APPLY(content={}, route-keys={}){stats}",

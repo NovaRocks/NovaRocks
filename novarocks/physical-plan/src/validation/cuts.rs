@@ -615,6 +615,9 @@ fn copy_filter_cut(
         })?,
         consumers: collect_cut_items(filter.consumers.iter(), work, |consumer, work| {
             let target = match &consumer.target {
+                Target::RequiredScopeScan { producer } => Target::RequiredScopeScan {
+                    producer: *producer,
+                },
                 Target::JoinProbeKey { equality } => Target::JoinProbeKey {
                     equality: *equality,
                 },
@@ -1803,6 +1806,29 @@ pub(crate) fn validate_fragment_writer_results(
     }
 }
 
+#[cfg(test)]
+pub(crate) fn validate_fragment_runtime_filter_cuts(
+    fragment: &Fragment,
+    cuts: &FragmentCuts,
+    path: &str,
+    errors: &mut ValidationContext,
+) {
+    let mut work =
+        CompileCheckpoints::try_new(&super::PlainValidationControl, CompilePhase::Validate)
+            .expect("plain validation control cannot refuse");
+    validate_fragment_runtime_filter_cuts_in(
+        fragment,
+        cuts,
+        path,
+        errors,
+        &mut RuntimeFilterScratch::default(),
+        &mut work,
+    )
+    .expect("test filter cut scratch fits");
+    work.finish()
+        .expect("plain validation control cannot refuse");
+}
+
 fn validate_fragment_runtime_filter_cuts_in(
     fragment: &Fragment,
     cuts: &FragmentCuts,
@@ -1812,6 +1838,8 @@ fn validate_fragment_runtime_filter_cuts_in(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), CompileControlError> {
     let mut trace = SemanticTraceWorkBudget::observed(errors.limits(), work);
+    let mut parent_proof_work = SemanticTraceWorkBudget::new(errors.limits());
+    let mut scope_scans = BTreeSet::new();
     let inbound = cuts
         .inbound
         .iter()
@@ -1855,6 +1883,16 @@ fn validate_fragment_runtime_filter_cuts_in(
         if !validate_runtime_filter_shape(filter, path, errors, &mut trace, scratch)? {
             continue;
         }
+        required_scope::validate_local(
+            fragment,
+            filter,
+            &inbound,
+            &outbound,
+            &mut lineage_indexes,
+            &mut parent_proof_work,
+            path,
+            errors,
+        );
         let witnesses =
             runtime_filter_witness_index_in(&filter.equality_witnesses, scratch, &mut trace)?;
         for witness in &filter.equality_witnesses {
@@ -1874,13 +1912,15 @@ fn validate_fragment_runtime_filter_cuts_in(
             trace.visit()?;
             if producer.endpoint.fragment == fragment.id() {
                 local_endpoint_count += 1;
-                validate_runtime_filter_endpoint_in_fragment(
-                    fragment,
-                    &producer.endpoint,
-                    &filter.domain,
-                    path,
-                    errors,
-                );
+                if producer.target != crate::RuntimeFilterProducerTarget::JoinBuildPresence {
+                    validate_runtime_filter_endpoint_in_fragment(
+                        fragment,
+                        &producer.endpoint,
+                        &filter.domain,
+                        path,
+                        errors,
+                    );
+                }
                 validate_apply_point_in_fragment(
                     fragment,
                     &mut lineage_indexes,
@@ -1926,13 +1966,25 @@ fn validate_fragment_runtime_filter_cuts_in(
             )?;
             if consumer.endpoint.fragment == fragment.id() {
                 local_endpoint_count += 1;
-                validate_runtime_filter_endpoint_in_fragment(
-                    fragment,
-                    &consumer.endpoint,
-                    &filter.domain,
-                    path,
-                    errors,
-                );
+                if matches!(
+                    consumer.target,
+                    crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
+                ) {
+                    if !scope_scans.insert(consumer.endpoint.node) {
+                        errors.push(ValidationError::new(
+                            path,
+                            "required scope scan belongs to more than one gate",
+                        ));
+                    }
+                } else {
+                    validate_runtime_filter_endpoint_in_fragment(
+                        fragment,
+                        &consumer.endpoint,
+                        &filter.domain,
+                        path,
+                        errors,
+                    );
+                }
                 validate_apply_point_in_fragment(
                     fragment,
                     &mut lineage_indexes,

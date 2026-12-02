@@ -198,13 +198,14 @@ pub trait TaskParticipationFacts: Send + Sync {
     ///
     /// The filter participant is the participation's, but a status version and
     /// a retained payload are a task's, so one task has to carry the participation's
-    /// terminal feedback to the frontend. The first submitted task of a participation
-    /// that installed a participant takes the role and keeps it; later ones are
-    /// told `false`. A query with no filter participant on this backend also
+    /// terminal feedback to the frontend. A required scope selects the original
+    /// installed producer task. Ordinary feedback uses the first submitted task
+    /// of the participation. A query with no filter participant on this backend
     /// answers `false`, which is the ordinary case and not a failure.
     fn bind_runtime_filter_feedback(
         &self,
         execution: QueryExecutionId,
+        task_key: UniqueId,
         carrier: TaskIdentity,
         producer: novarocks_worker::TaskDynamicFilterWriter,
     ) -> bool;
@@ -1281,10 +1282,24 @@ impl NativeTaskExecutionHost {
             // any bounded-native author or preparation metadata admission.
             None => prepare_compiled_task_controlled(submission, context, None, &control),
         };
+        let prepared = prepared.map_err(|error| preparation_failure_to_host(identity, &error))?;
+        let inbound_close_facts = Arc::new(Mutex::new(None));
+        let captured_facts = Arc::clone(&inbound_close_facts);
+        let receiver = Arc::clone(&self.exchange_receiver_port);
+        let inbound_descriptor = descriptor.clone();
+        let dormant = prepared.with_success_validator(move || {
+            let closes = native_inbound_close_facts(receiver.as_ref(), &inbound_descriptor)?;
+            validate_native_strict_inputs(&inbound_descriptor, &closes)?;
+            *captured_facts.lock().expect("native inbound close facts") =
+                Some(closes.into_boxed_slice());
+            Ok(())
+        });
+        // The original dormant kernel needs the stopped rollback path even
+        // if a later inbound roster binding refuses before installation.
+        kernel_construction.install(dormant, Arc::clone(&kernel_control));
         // Bind the complete frozen stream roster and the same Task conclusion
         // owner before Installed can authorize native delivery. Decoding failures
         // remain originating proposals even when their RPC reply has been lost.
-        let prepared = prepared.map_err(|error| preparation_failure_to_host(identity, &error))?;
         for input in descriptor.topology().inbound() {
             let streams = input
                 .sources()
@@ -1321,18 +1336,6 @@ impl NativeTaskExecutionHost {
                 )
                 .map_err(host_failure)?;
         }
-        let inbound_close_facts = Arc::new(Mutex::new(None));
-        let captured_facts = Arc::clone(&inbound_close_facts);
-        let receiver = Arc::clone(&self.exchange_receiver_port);
-        let inbound_descriptor = descriptor.clone();
-        let dormant = prepared.with_success_validator(move || {
-            let closes = native_inbound_close_facts(receiver.as_ref(), &inbound_descriptor)?;
-            validate_native_strict_inputs(&inbound_descriptor, &closes)?;
-            *captured_facts.lock().expect("native inbound close facts") =
-                Some(closes.into_boxed_slice());
-            Ok(())
-        });
-        kernel_construction.install(dormant, kernel_control);
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = self.test_controls.as_deref()
             && let Some(cause) = preparation_child
@@ -1826,8 +1829,11 @@ impl TaskExecutionHost for NativeTaskExecutionHost {
             .validate_task(identity, self.execution_runtime.memory_authority())
             .map_err(host_failure)?;
         let observation = binding.observation();
-        let prepare = || {
-            observation.run(|| {
+        fn failure(source: novarocks_memory::WorkPublicationError) -> HostRejection {
+            host_failure(novarocks_memory_failure::WorkPublicationFailure(source))
+        }
+        let mut prepared = binding
+            .run_attributed(|| {
                 let preparation_child = NativePreparationChild::register_observed(
                     &preparation_scope,
                     self.execution_runtime.execution_health(),
@@ -1843,30 +1849,14 @@ impl TaskExecutionHost for NativeTaskExecutionHost {
                     preparation_child,
                 )
             })
-        };
-        let mut prepared = if let Some(account) = binding.delivery_account() {
-            fn failure(source: novarocks_memory::WorkPublicationError) -> HostRejection {
-                host_failure(novarocks_memory_failure::WorkPublicationFailure(source))
-            }
-            let mut group = account.prepare_delivery_group().map_err(failure)?;
-            let prepared = group.scope(prepare).map_err(|source| {
-                failure(account.work_terminal_failure().map_or_else(
-                    || source.into(),
-                    novarocks_memory::WorkPublicationError::Capacity,
-                ))
-            })??;
-            #[cfg(all(test, novarocks_dev_controls))]
-            if let Some(slot) = self.prepared_scheduler_for_test.as_ref() {
-                *slot.lock().unwrap() =
-                    Some(prepared.runtime.preparation.retain_scheduler_for_test());
-            }
-            account
-                .publish_delivery(novarocks_memory::PreparedPublication::new([group.seal()]))
-                .map_err(failure)?;
-            prepared
-        } else {
-            prepare()?
-        };
+            .map_err(failure)??;
+        #[cfg(all(test, novarocks_dev_controls))]
+        if binding.delivery_account().is_some()
+            && let Some(slot) = self.prepared_scheduler_for_test.as_ref()
+        {
+            *slot.lock().unwrap() = Some(prepared.runtime.preparation.retain_scheduler_for_test());
+        }
+        binding.check_publication().map_err(failure)?;
         *prepared
             .runtime
             .exchange_retirement
@@ -1995,6 +1985,7 @@ impl TaskExecutionHost for NativeTaskExecutionHost {
         // after the drivers begin.
         if self.participation_facts.bind_runtime_filter_feedback(
             execution,
+            task_key,
             identity,
             runtime.dynamic_filters.writer(),
         ) {
@@ -4005,6 +3996,7 @@ pub(crate) mod tests {
         fn bind_runtime_filter_feedback(
             &self,
             _execution: QueryExecutionId,
+            _task_key: UniqueId,
             carrier: TaskIdentity,
             _producer: novarocks_worker::TaskDynamicFilterWriter,
         ) -> bool {
@@ -5396,10 +5388,6 @@ pub(crate) mod tests {
         let body = Body::union_preparation(224, 2);
         let prepare = |query_id, node_limit, session_limit, expected, retain_scheduler: bool| {
             let facts = Arc::new(StubParticipationFacts::default());
-            facts
-                .memory_authority
-                .install_delivery_metadata_budget()
-                .unwrap();
             facts.set_participation_dop(2);
             facts.query_options.lock().unwrap().exec_mem_limit = session_limit;
             facts.set_wire_options(proto::QueryOptions {
@@ -5473,26 +5461,22 @@ pub(crate) mod tests {
                         result
                             .is_ok()
                             .then(|| -> Result<(u64, u64, u64), WorkPublicationError> {
-                                let mut group = work.prepare_delivery_group()?;
-                                let below_band = group.scope(|| {
+                                let below_band = work.run_work_scope(|| {
                                     let scratch = vec![0_u8; 4096];
                                     std::hint::black_box(scratch.as_ptr());
                                     let retained = vec![0_u8; 511];
                                     std::hint::black_box(retained.as_ptr());
                                     retained
                                 })?;
-                                let below = work.publish_delivery(
-                                    novarocks_memory::PreparedPublication::new([group.seal()]),
-                                )?;
-                                let mut group = work.prepare_delivery_group()?;
-                                let at_band = group.scope(|| {
+                                work.check_work_publication()?;
+                                let below = work.work_committed_bytes().unwrap();
+                                let at_band = work.run_work_scope(|| {
                                     let retained = vec![0_u8; 512];
                                     std::hint::black_box(retained.as_ptr());
                                     retained
                                 })?;
-                                let at = work.publish_delivery(
-                                    novarocks_memory::PreparedPublication::new([group.seal()]),
-                                )?;
+                                work.check_work_publication()?;
+                                let at = work.work_committed_bytes().unwrap();
                                 drop((below_band, at_band));
                                 Ok((below, at, work.work_committed_bytes().unwrap()))
                             });
@@ -5536,8 +5520,8 @@ pub(crate) mod tests {
                 assert_eq!(refusal.dimension, Some(LimitDimension::Work));
                 assert_eq!(refusal.limit, expected);
                 assert!(refusal.committed > refusal.limit);
-                assert!(refusal.required_growth > 0);
-                assert!(live <= refusal.limit);
+                assert_eq!((refusal.requested, refusal.required_growth), (0, 0));
+                assert!(live <= refusal.committed);
                 assert_eq!(category, TaskFailureCategory::ResourceExhausted);
                 (refusal, scheduler)
             });
@@ -5570,12 +5554,19 @@ pub(crate) mod tests {
             drop(scheduler_alias);
             let remaining = work.work_committed_bytes().unwrap();
             if let Some((cause, scheduler)) = &refusal {
-                match work.prepare_delivery_group() {
-                    Err(WorkPublicationError::Capacity(CapacityError::QueryLimit(repeated))) => {
-                        assert_eq!(&repeated, cause);
-                    }
-                    _ => panic!("further ordinary Work must observe the original refusal"),
-                }
+                assert_eq!(
+                    work.check_work_publication(),
+                    Err(CapacityError::QueryLimit(cause.clone())),
+                );
+                assert_eq!(
+                    work.run_work_scope::<()>(|| panic!(
+                        "no production after the original refusal"
+                    )),
+                    Err(WorkPublicationError::Capacity(CapacityError::QueryLimit(
+                        cause.clone()
+                    ))),
+                );
+                assert!(peak >= cause.committed);
                 eprintln!(
                     "Task preparation Work refusal: scheduler={scheduler} limit={expected} proposed={} growth={} committed_after_refusal={live} peak={peak} last_scheduler_alias={retained} committed_after_last_drop={remaining}",
                     cause.committed, cause.required_growth,
@@ -5599,13 +5590,7 @@ pub(crate) mod tests {
         assert!(success.is_none());
         assert!(complete > 512);
         let scheduler_commitment = scheduler_commitment.expect("the original scheduler publishes");
-        let (
-            after_outer_refusal,
-            committed_peak,
-            outer,
-            outer_retained,
-            outer_scheduler_commitment,
-        ) = prepare(
+        let (_, _, outer, outer_retained, outer_scheduler_commitment) = prepare(
             80_046,
             HIGH_LIMIT,
             Some((complete - 1) as i64),
@@ -5615,25 +5600,20 @@ pub(crate) mod tests {
         let (outer, failed_scheduler) =
             outer.expect("a narrower session rejects whole-Task publication");
         assert!(!failed_scheduler);
-        let committed_before_outer = outer.committed - outer.required_growth;
-        assert!(committed_before_outer > 512);
-        assert!(committed_peak >= committed_before_outer);
-        assert!(after_outer_refusal <= committed_before_outer);
+        assert!(outer.committed > scheduler_commitment);
         assert_eq!(outer_scheduler_commitment, Some(scheduler_commitment));
-        let (after_scheduler_refusal, _, inner, inner_retained, inner_scheduler_commitment) =
-            prepare(
-                80_047,
-                scheduler_commitment - 1,
-                None,
-                scheduler_commitment - 1,
-                false,
-            );
+        let (_, _, inner, inner_retained, inner_scheduler_commitment) = prepare(
+            80_047,
+            scheduler_commitment - 1,
+            None,
+            scheduler_commitment - 1,
+            false,
+        );
         assert!(inner_scheduler_commitment.is_none());
         let (inner, failed_scheduler) =
             inner.expect("the node limit rejects scheduler publication");
         assert!(failed_scheduler);
-        assert!(inner.required_growth > 512);
-        assert!(after_scheduler_refusal <= inner.committed - inner.required_growth);
+        assert_eq!(inner.committed, scheduler_commitment);
         assert_eq!(
             [success_retained, outer_retained, inner_retained],
             [0; 3],
@@ -11010,11 +10990,12 @@ pub(crate) mod tests {
             fn bind_runtime_filter_feedback(
                 &self,
                 execution: QueryExecutionId,
+                task_key: UniqueId,
                 carrier: TaskIdentity,
                 producer: novarocks_worker::TaskDynamicFilterWriter,
             ) -> bool {
                 self.0
-                    .bind_runtime_filter_feedback(execution, carrier, producer)
+                    .bind_runtime_filter_feedback(execution, task_key, carrier, producer)
             }
 
             fn deliver_task_dynamic_filter(
@@ -11556,11 +11537,12 @@ pub(crate) mod tests {
             fn bind_runtime_filter_feedback(
                 &self,
                 execution: QueryExecutionId,
+                task_key: UniqueId,
                 carrier: TaskIdentity,
                 producer: novarocks_worker::TaskDynamicFilterWriter,
             ) -> bool {
                 self.stub
-                    .bind_runtime_filter_feedback(execution, carrier, producer)
+                    .bind_runtime_filter_feedback(execution, task_key, carrier, producer)
             }
 
             fn deliver_task_dynamic_filter(

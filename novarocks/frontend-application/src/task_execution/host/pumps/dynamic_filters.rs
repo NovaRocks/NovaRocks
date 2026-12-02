@@ -248,9 +248,7 @@ impl DynamicFilterRecords {
         };
         let mut error = None;
         for value in read.feedback() {
-            let admitted = self
-                .feedback
-                .admit_task_feedback(value, task.backend_process_id());
+            let admitted = self.feedback.admit_task_feedback_from(value, task);
             let detail = match admitted {
                 Ok(RuntimeFilterFeedbackAdmission::Applied) => continue,
                 Ok(disposition) => format!(

@@ -112,7 +112,7 @@ impl Account {
                 .0
                 .work
                 .as_ref()
-                .is_some_and(|work| work.has_active_scopes())
+                .is_some_and(|work| !work.seal_cleanup_entry())
             {
                 return Err(TeardownError::ActiveScope);
             }
@@ -231,6 +231,7 @@ impl FundingDomain {
             s.authorized = s.authorized.min(live);
             s.committed = live;
             s.settled_live = live;
+            s.awaiting_first_scope = false;
             let receiver = (1..path.len)
                 .find(|&i| {
                     !path.node(i).is_descendant_of(retiring) && !states[i].as_ref().unwrap().closed
@@ -302,6 +303,7 @@ impl FundingDomain {
             s.committed = live;
             s.authorized = retained_backing;
             s.settled_live = live;
+            s.awaiting_first_scope = false;
             if s.registered_active {
                 account.0.shared.domains.lock().unwrap().active -= 1;
             }

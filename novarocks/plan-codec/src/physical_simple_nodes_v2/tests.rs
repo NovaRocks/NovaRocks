@@ -1046,6 +1046,7 @@ fn content_apply_payload_preserves_roles_and_checks_value_references() {
     let mut physical = source(3);
     let [a, b, c] = [0, 7, u32::MAX].map(p::ValueId::new);
     physical.kind = p::NodeKind::ContentApply(p::ContentApplySpec {
+        verify_only: false,
         weighted_content: Box::from([a, b]),
         target_content: Box::from([c, a]),
         route_keys: Box::from([1, 0]),
@@ -1072,6 +1073,44 @@ fn content_apply_payload_preserves_roles_and_checks_value_references() {
                 panic!("expected content application payload");
             };
             payload.weight_value_id = required_id;
+            assert!(decode_simple_node(&invalid, read, SOURCE, limits()).is_err());
+        }
+    });
+}
+
+#[test]
+fn persistent_grouping_hash_preserves_order_and_the_empty_tuple() {
+    use novarocks_type_contract::PartitionHashAlgorithm;
+
+    let fixture = Fixture::new();
+    let control = Control::default();
+    let mut physical = source(3);
+    let [a, b, result] = [0, 7, u32::MAX].map(p::ValueId::new);
+    fixture.with_tokens(&control, |values, expressions, read| {
+        for (keys, algorithm) in [
+            (vec![b, a], PartitionHashAlgorithm::NativeExchangeV2),
+            (vec![], PartitionHashAlgorithm::NativeExchangeV1),
+        ] {
+            physical.kind = p::NodeKind::PersistentGroupingHash {
+                key_inputs: keys.into_boxed_slice(),
+                output_key: result,
+                algorithm,
+            };
+            let (encoded, _) =
+                encode_simple_node(&physical, values, expressions, SOURCE, limits()).unwrap();
+            assert_eq!(
+                decode_simple_node(&encoded, read, SOURCE, limits())
+                    .unwrap()
+                    .0,
+                physical,
+            );
+            let mut invalid = encoded;
+            let Some(wire::physical_node::Kind::PersistentGroupingHash(payload)) =
+                &mut invalid.kind
+            else {
+                panic!("expected persistent grouping hash payload");
+            };
+            payload.algorithm = i32::MAX;
             assert!(decode_simple_node(&invalid, read, SOURCE, limits()).is_err());
         }
     });

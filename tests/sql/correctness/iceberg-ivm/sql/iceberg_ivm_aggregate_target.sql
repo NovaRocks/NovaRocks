@@ -18,9 +18,9 @@
 -- @sequential=true
 -- @order_sensitive=true
 -- @tags=mv,iceberg,ivm,aggregate,target_state
--- Test Point: Iceberg-backed aggregate MV stores aggregate state and refreshes incrementally.
--- Method: Create v3 row-lineage base table, create storage_engine='iceberg' aggregate MV, refresh after insert/delete/update, and verify hidden state isolation.
--- Scope: Iceberg target MV, single-base aggregate, COUNT/SUM/AVG, group row-id apply.
+-- Test Point: Iceberg-backed aggregate MV publishes the original COUNT, SUM, and AVG results.
+-- Method: Refresh a v3 Iceberg source after insert, delete, and update, then check the visible result schema.
+-- Scope: Single-source aggregate output and isolation of the private state table. Native System cases check the chosen refresh technique.
 
 -- query 1
 -- @skip_result_check=true
@@ -53,9 +53,6 @@ INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW('east', 30);
 
 -- query 5
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergMvTargetState
--- @explain_contains=__change_op
 REFRESH MATERIALIZED VIEW agg_mv_${uuid0};
 
 -- query 6

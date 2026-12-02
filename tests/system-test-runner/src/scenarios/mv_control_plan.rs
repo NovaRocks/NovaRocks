@@ -96,6 +96,9 @@ pub(in crate::scenarios) fn recovery(
             phase,
             "source-pinned"
                 | "source-prepared"
+                | "aggregate-state-observed"
+                | "aggregate-state-precommit"
+                | "aggregate-state-committed"
                 | "data-prepared"
                 | "write-committed"
                 | "publication-committed"
@@ -153,6 +156,20 @@ fn statement_observer(plan: &ClusterTestSessionPlan) -> Result<DomainGrant> {
         grant_id: "exact-statement-observer".into(),
         parameters: json!({"action":"observe","bearer_secret":plan.fresh_domain_secret()?}),
     })
+}
+
+/// Append MV recovery launches after an independently authorized initial FE.
+pub(in crate::scenarios) fn append_recovery_frontend(
+    plan: &mut ClusterTestSessionPlan,
+    binary: &Path,
+    grants: Vec<DomainGrant>,
+) -> Result<()> {
+    let reference = plan.reserve_launch(RoleSlot::Frontend)?;
+    if grants.is_empty() {
+        return plan.authorize_ordinary_launch(&reference, binary.to_path_buf());
+    }
+    plan.set_launch_binary(&reference, binary.to_path_buf())?;
+    plan.authorize_launch(&reference, grants, mv_requirements())
 }
 
 /// Empty intent slots select an uncontrolled successor explicitly. No action is

@@ -1764,6 +1764,107 @@ fn a_compiled_hash_join_publishes_the_exact_membership_of_its_build_keys() {
     }
 }
 
+#[test]
+fn compiled_semijoin_installs_the_required_scope_build_presence_site() {
+    use execution::contribution::{
+        ContributionCodecExpectation, MembershipValues, RuntimeFilterContribution,
+        ValueDomainDelta, decode_contribution,
+    };
+
+    let spec = Spec::hash(JoinKind::LeftSemi, false);
+    let contract = StaticFilterContract::membership(
+        &FunctionValueType::new(DataType::Boolean, false),
+        FilterNullSemantics::NullSafeEqual,
+    )
+    .unwrap();
+    let producer = StaticFilterProducer::try_new(
+        11,
+        17,
+        FilterProducerKind::Membership,
+        contract,
+        FilterReduction::SetUnion,
+    )
+    .and_then(StaticFilterProducer::with_exact_true_build_input)
+    .unwrap();
+    for right in [&RIGHT_ROWS[..0], &RIGHT_ROWS[..]] {
+        let mut packages = packages(&single_plan(spec, &LEFT_ROWS, right));
+        let base = compile(packages.remove(&SINGLE).unwrap(), 1, true);
+        let join = join_node(&base);
+        let mut kind = base.graph().nodes()[join.index()].kind().clone();
+        let ProgramNodeKind::Join {
+            runtime_filter_build_presence,
+            ..
+        } = &mut kind
+        else {
+            unreachable!()
+        };
+        *runtime_filter_build_presence = Some(producer.clone());
+        let program = rebuild(
+            &base,
+            with_kind(&base, join, kind),
+            Additions {
+                requirements: vec![requirement(11)],
+                ..Additions::default()
+            },
+        )
+        .unwrap();
+        let recording = Arc::new(RecordingProducer::default());
+        let session = FakeSession::producers(&[(11, &recording)]);
+        assert_eq!(
+            run_join(&program, Arc::clone(&session)).unwrap(),
+            oracle(spec, &LEFT_ROWS, right)
+        );
+        let opened = session.opened.lock().unwrap();
+        let [request] = opened.as_slice() else {
+            panic!("the one required producer must open exactly once");
+        };
+        assert_eq!(request.contract().binding_id().get(), 11);
+        assert_eq!(request.contract().channel_id().get(), 17);
+        let events = recording.events.lock().unwrap();
+        match (right.is_empty(), events.as_slice()) {
+            (
+                true,
+                [
+                    ProducerEvent::Close {
+                        partition: 0,
+                        sequence: 0,
+                    },
+                ],
+            ) => {}
+            (
+                false,
+                [
+                    ProducerEvent::Submit {
+                        partition: 0,
+                        sequence: 0,
+                        contribution,
+                    },
+                    ProducerEvent::Close {
+                        partition: 0,
+                        sequence: 1,
+                    },
+                ],
+            ) => {
+                let digest = contribution.contract_digest();
+                assert_eq!(
+                    decode_contribution(
+                        contribution.canonical_bytes(),
+                        &digest,
+                        ContributionCodecExpectation::membership(&DataType::Boolean, digest),
+                        1024,
+                    )
+                    .unwrap(),
+                    RuntimeFilterContribution::membership(ValueDomainDelta::new(
+                        MembershipValues::boolean([true]),
+                        false
+                    )),
+                );
+            }
+            _ => panic!("unexpected required scope events: {events:?}"),
+        }
+    }
+}
+
 // A build key row error fails the producer instead of closing it: no
 // contribution and no close is ever published for the failed build.
 #[test]

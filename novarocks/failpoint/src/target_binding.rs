@@ -54,7 +54,6 @@ fn publish_private_record(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publication?;
     cleanup
 }
-#[cfg(novarocks_dev_controls)]
 fn read_private_record(path: &Path) -> io::Result<Vec<u8>> {
     use std::io::Read;
     let metadata = std::fs::symlink_metadata(path)?;
@@ -84,6 +83,80 @@ fn read_private_record(path: &Path) -> io::Result<Vec<u8>> {
         return Err(invalid("exact statement binding exceeds byte bound"));
     }
     Ok(bytes)
+}
+
+/// An optional Exchange probe refinement within an already-authorized action.
+pub fn exchange_probe_selector_path(
+    root: &Path,
+    backend_index: usize,
+    statement_run_token: &str,
+) -> std::path::PathBuf {
+    root.join(format!("be-{backend_index}.i4-probe.{statement_run_token}"))
+}
+
+#[cfg(novarocks_dev_controls)]
+pub fn read_exchange_probe_selector(path: &Path) -> io::Result<[u32; 3]> {
+    let selection: [u32; 3] = serde_json::from_slice(&read_private_record(path)?)
+        .map_err(|_| invalid("invalid private Exchange probe selector"))?;
+    if selection[0] == 0 || selection[1] == 0 || i32::try_from(selection[2]).is_err() {
+        return Err(invalid(
+            "Exchange probe selector has invalid stage or node identity",
+        ));
+    }
+    Ok(selection)
+}
+
+/// Private evidence paths are derived from the original role's statement
+/// binding. Reading them grants no observation or execution authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParticipationObservationRecord {
+    LeaseExpired,
+    TerminationCompleted,
+}
+
+impl ParticipationObservationRecord {
+    pub const fn marker(self) -> &'static str {
+        use crate::observation_marker::{
+            PARTICIPATION_LEASE_EXPIRED, PARTICIPATION_TERMINATION_COMPLETED,
+        };
+        match self {
+            Self::LeaseExpired => PARTICIPATION_LEASE_EXPIRED,
+            Self::TerminationCompleted => PARTICIPATION_TERMINATION_COMPLETED,
+        }
+    }
+
+    fn path(self, binding: &Path) -> std::path::PathBuf {
+        binding.with_extension(match self {
+            Self::LeaseExpired => "participation-expired",
+            Self::TerminationCompleted => "participation-terminated",
+        })
+    }
+
+    fn validate_line(self, line: &str) -> io::Result<()> {
+        let valid = line
+            .strip_prefix(self.marker())
+            .and_then(|fields| fields.strip_prefix(' '))
+            .and_then(|fields| fields.strip_suffix('\n'))
+            .is_some_and(|fields| !fields.is_empty() && !fields.contains(['\n', '\r']));
+        if !valid || !line.is_ascii() || line.len() > MAX_BINDING_BYTES {
+            return Err(invalid("invalid private Participation observation line"));
+        }
+        Ok(())
+    }
+
+    pub fn read_private(self, binding: &Path) -> io::Result<String> {
+        let bytes = read_private_record(&self.path(binding))?;
+        let line = String::from_utf8(bytes)
+            .map_err(|_| invalid("Participation observation is not UTF-8"))?;
+        self.validate_line(&line)?;
+        Ok(line)
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub fn write_private(self, binding: &Path, line: &str) -> io::Result<()> {
+        self.validate_line(line)?;
+        publish_private_record(&self.path(binding), line.as_bytes())
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]

@@ -88,6 +88,9 @@ impl StaticPlanInterpreter {
 
 /// Explicit compatibility epoch for an execution-contract change that cannot
 /// be represented by the descriptor or the closed carrier manifest.
+/// Plan revision 57 freezes required feedback for exact join-build presence
+/// and exclusive probe-scan activation. The package revision and descriptor
+/// distinguish the combined contract from revision-56 peers.
 /// Plan revision 56 adds definition-owned SQL/JSON path requests and guarded
 /// uses. The exact package revision and descriptor isolate these shapes from
 /// revision-55 peers.

@@ -422,8 +422,27 @@ pub(super) fn for_module(
             .map(str::to_owned),
         );
     }
+    let fe_crash = matches!(
+        name,
+        "query-lifecycle/fe-crash" | "query-lifecycle/fe-terminal-retained-crash"
+    );
     if module == "query_lifecycle" {
         paths.push("tests/system-test-runner/src/scenarios/query_lifecycle/**".into());
+        if fe_crash {
+            paths.extend(
+                [
+                    "novarocks/worker-protocol/**",
+                    "novarocks/connector/iceberg/**",
+                    "novarocks-server/**",
+                    "tools/ci/fixtures/system-scenarios-base.toml",
+                    "tests/system-test-runner/src/actors/sql.rs",
+                    "tests/system-test-runner/src/scenarios/exchange_flow.rs",
+                    "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+                    "tests/system-test-runner/src/scenarios/paimon/scan_statement_actor.rs",
+                ]
+                .map(str::to_owned),
+            );
+        }
         if matches!(
             name,
             "query-lifecycle/query-timeout"
@@ -552,6 +571,7 @@ pub(super) fn for_module(
         ],
         "memory_attribution" => &["tests/system-test-runner/src/scenarios/native_sql_controls.rs"],
         "mv_recovery" => &[
+            "tests/system-test-runner/src/scenarios/mv_recovery/**",
             "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
             "tests/system-test-runner/src/scenarios/scan_statement_actor.rs",
             "tests/system-test-runner/src/scenarios/mv_uea7.rs",
@@ -786,6 +806,11 @@ pub(super) fn for_module(
         ),
         heavy: None,
     };
+    if fe_crash {
+        declaration.basis = Some(
+            "Fresh managed FE+3BE and a private preconfigured Hadoop Iceberg warehouse for each invocation. An exact statement and FE launch own the crash. The same three BE launches supply ordered Participation evidence and offline resource readings before the ordinary successor reads the original table.",
+        );
+    }
     if module == "exchange_flow" {
         declaration.basis = Some(
             "Fresh native FE+3BE and a private managed-runtime Hadoop Iceberg warehouse; original invocation budget, authenticated finite statement/role scopes, exact stream fault receipts, actual SlotPool/call guards and joined SQL/process owners. No shared fixture mutation or prepared benchmark input.",
@@ -946,10 +971,12 @@ pub(super) fn for_module(
             "Uses externally prepared or shared provider state; an invocation-wide reset or immutability contract has not been established.",
         );
     }
-    if matches!(
-        module,
-        "uea4_range_reads" | "iceberg_delete_applicability" | "iceberg_delete_warm"
-    ) {
+    if name.starts_with("mv/private-aggregate-conformance/")
+        || matches!(
+            module,
+            "uea4_range_reads" | "iceberg_delete_applicability" | "iceberg_delete_warm"
+        )
+    {
         declaration.initial_state = Some("isolated");
         declaration.basis = Some(
             "Creates and verifies deterministic fixture data inside the scenario's private REST, object-store and Spark lifecycle before using it on 1FE+3BE.",
@@ -987,17 +1014,20 @@ pub(super) fn for_module(
                 "dataset",
                 "Requires an explicitly prepared provider dataset or independently generated oracle receipt.",
             )
-        } else if matches!(
-            module,
-            "uea4_range_reads" | "iceberg_delete_applicability" | "iceberg_delete_warm"
-        ) {
+        } else if name == "mv/external-refresh-and-cold-recovery"
+            || matches!(
+                module,
+                "uea4_range_reads" | "iceberg_delete_applicability" | "iceberg_delete_warm"
+            )
+        {
             (
                 "fixture",
                 "Requires private Docker REST, object store and Spark to generate and verify deterministic data within the invocation.",
             )
         } else if matches!(
             module,
-            "mv_uea7"
+            "mv_recovery"
+                | "mv_uea7"
                 | "mv_uea7_documents"
                 | "mv_uea7_handover"
                 | "mv_uea7_incarnation"

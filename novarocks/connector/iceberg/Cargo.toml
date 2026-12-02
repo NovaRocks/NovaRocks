@@ -72,6 +72,7 @@ novarocks-type-contract.workspace = true
 novarocks-value-arrays.workspace = true
 
 [dev-dependencies]
+novarocks-cluster-harness.workspace = true
 novarocks-test-support.workspace = true
 iceberg-catalog-rest = "0.11.0"
 tempfile.workspace = true
@@ -81,8 +82,39 @@ prost-build.workspace = true
 protoc-bin-vendored.workspace = true
 
 [package.metadata.novarocks.test]
-runtime-inputs = ["docker/iceberg-rest/tests/run_storage_scope_vectors.json", "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor"]
-env-inputs = [{ name = "HOME", kind = "value" }, { name = "XDG_STATE_HOME", kind = "value" }]
+runtime-inputs = [
+    "docker/iceberg-rest/tests/run_storage_scope_vectors.json",
+    "docker/iceberg-rest/*.sh",
+    "docker/iceberg-rest/*.py",
+    "docker/iceberg-rest/templates/catalog.yml",
+    "docker/iceberg-rest/templates/object-store.yml",
+    "docker/iceberg-rest/spark/Dockerfile",
+    "docker/fixture-inputs/*.sh",
+    "docker/fixture-inputs/*.py",
+    "docker/fixture-inputs/versions.json",
+    "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor",
+]
+env-inputs = [
+    { name = "PATH", kind = "value" },
+    { name = "HOME", kind = "value" },
+    { name = "TMPDIR", kind = "value" },
+    { name = "LANG", kind = "value" },
+    { name = "LC_ALL", kind = "value" },
+    { name = "SSL_CERT_FILE", kind = "file-content" },
+    { name = "DOCKER_CONTEXT", kind = "value" },
+    { name = "DOCKER_HOST", kind = "value" },
+    { name = "DOCKER_TLS_VERIFY", kind = "value" },
+    { name = "DOCKER_CERT_PATH", kind = "value" },
+    { name = "DOCKER_CONFIG", kind = "value" },
+    { name = "XDG_CONFIG_HOME", kind = "value" },
+    { name = "XDG_CACHE_HOME", kind = "value" },
+    { name = "XDG_STATE_HOME", kind = "value" },
+    { name = "NOVA_FIXTURE_STORE", kind = "value" },
+    { name = "NOVA_UEA7B4_REST_FIXTURE_MANIFEST", kind = "file-content" },
+]
+ignored = [
+    { filter = "test(=commit::run::keyed_publication_trace_tests::keyed_session_tests::aggregate_state_layout_retention_on_real_rest)", class = "heavy", reason = "exercises layout retention and reclamation against a private Docker Iceberg REST and MinIO fixture", requires = ["fixture:docker"] },
+]
 
 [package.metadata.cargo-machete]
 ignored = [

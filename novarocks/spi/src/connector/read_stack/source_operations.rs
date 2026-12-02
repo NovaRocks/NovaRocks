@@ -53,9 +53,9 @@ impl ConnectorWorkObservation {
 }
 type DeliverWork = dyn Fn(&mut dyn FnMut() -> bool) -> Result<(), ConnectorError> + Send + Sync;
 
-/// A synchronous first-publication boundary carried by the admitted operation.
-/// On success the author accepts the step's live outputs before returning to
-/// the caller, who still owns the original queue or result publication.
+/// A synchronous Work scope and limit check carried by an admitted operation.
+/// The original owner uses it before yielding a step or publishing its result.
+/// Queue custody and the exit obligation stay with that owner.
 #[derive(Clone, Default)]
 pub struct ConnectorWorkDelivery(Option<Arc<DeliverWork>>);
 

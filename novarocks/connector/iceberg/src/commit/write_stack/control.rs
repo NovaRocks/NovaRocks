@@ -2551,11 +2551,35 @@ impl IcebergWriteSessionControl {
                 || declaration.admission().owner() != &self.key
                 || declaration.admission().catalog_handle()
                     != self.adapter.binding().catalog_handle()
-                || crate::document_storage::observation::table_object_id(&metadata)?
-                    != *declaration.target_object_id()
             {
                 return Err(invalid(
                     "Iceberg document publication does not match the exact live target object",
+                ));
+            }
+            if let Err(error) = crate::document_storage::observation::validate_expected_object(
+                declaration.target_object_id(),
+                &metadata,
+            ) {
+                return Err(if declaration.aggregate_state_storage().is_some() {
+                    error
+                } else {
+                    invalid(
+                        "Iceberg document publication does not match the exact live target object",
+                    )
+                });
+            }
+            if let Some(storage) = declaration.aggregate_state_storage() {
+                let properties =
+                    crate::document_storage::keyed::view::parse_properties(metadata.properties())
+                        .map_err(crate::document_storage::observation::keyed_read_error)?;
+                crate::document_storage::keyed::aggregate_state::validate_owner(
+                    &metadata,
+                    &properties.slots,
+                    storage,
+                )?;
+            } else if novarocks_spi::connector::is_aggregate_state_table_name(table_name) {
+                return Err(invalid(
+                    "Iceberg aggregate state requires an exact private publication",
                 ));
             }
             // Technique alone does not decide the intent: an incremental
@@ -2635,13 +2659,32 @@ impl IcebergWriteSessionControl {
                 }
             }
         }
-        let base_snapshot_id = match (&staged, frozen_rewrite.as_ref()) {
+        let current_base_snapshot_id = match (&staged, frozen_rewrite.as_ref()) {
             (Some(_), _) => None,
             (None, Some(rewrite)) => rewrite.base_snapshot_id,
             (None, None) => {
                 crate::ref_snapshot::resolve_branch_head_snapshot_id(&metadata, target_ref)
                     .map_err(|error| invalid(error.to_string()))?
             }
+        };
+        let base_snapshot_id = match &request.flavor {
+            ConnectorWriteSessionFlavor::ApplicationDocumentPublication { declaration, .. }
+                if let Some(expected) = declaration.aggregate_state_head() =>
+            {
+                if expected.is_some_and(|snapshot| metadata.snapshot_by_id(snapshot).is_none()) {
+                    return Err(ConnectorError::from_domain(
+                        ConnectorErrorKind::InvalidRequest,
+                        crate::commit::commit_failure::validation_failure(
+                            crate::commit::model::CommitOperation::RefreshMaterializedView,
+                            crate::commit::model::AGGREGATE_STATE_MAIN_ADVANCED,
+                        ),
+                    ));
+                }
+                // An empty computation can settle without dispatch even if T
+                // advanced. Any actual write still asserts this exact parent.
+                expected
+            }
+            _ => current_base_snapshot_id,
         };
         if let ConnectorWriteSessionFlavor::ApplicationDocumentPublication { declaration, .. } =
             &request.flavor
@@ -2651,7 +2694,13 @@ impl IcebergWriteSessionControl {
             // row-mutation family belongs to `prepare_row_mutation`, which a
             // publication never calls: it admits a MERGE's match contract, and
             // a refresh's change stream is not matched against the target.
-            let expected = if fixed_position_read {
+            let expected = if declaration.aggregate_state_storage().is_some() {
+                crate::commit::write_shared::mv_aggregate_state_base(
+                    &metadata.uuid().to_string(),
+                    target_ref,
+                    base_snapshot_id,
+                )?
+            } else if fixed_position_read {
                 crate::commit::write_shared::mv_content_position_base(
                     &metadata,
                     target_ref,
@@ -2666,6 +2715,15 @@ impl IcebergWriteSessionControl {
                 )))?
             };
             if declaration.expected_base() != &expected {
+                if declaration.aggregate_state_storage().is_some() {
+                    return Err(ConnectorError::from_domain(
+                        ConnectorErrorKind::InvalidRequest,
+                        crate::commit::commit_failure::validation_failure(
+                            crate::commit::model::CommitOperation::RefreshMaterializedView,
+                            crate::commit::model::AGGREGATE_STATE_MAIN_ADVANCED,
+                        ),
+                    ));
+                }
                 return Err(invalid(
                     "Iceberg document publication base does not match the current main head",
                 ));
@@ -2730,6 +2788,11 @@ impl IcebergWriteSessionControl {
             ));
         }
         let repartition = match &request.flavor {
+            ConnectorWriteSessionFlavor::ApplicationDocumentPublication { declaration, .. }
+                if declaration.aggregate_state_layout().is_some() =>
+            {
+                super::aggregate_state_layout::admit(declaration, &metadata)?
+            }
             ConnectorWriteSessionFlavor::ApplicationDocumentPublication {
                 declaration,
                 ..
@@ -2900,6 +2963,15 @@ impl IcebergWriteSessionControl {
                     writer_metadata,
                     matches!(signed, ConnectorWriteInputShape::RowLineage { .. }),
                 )?
+                .with_aggregate_state_sort_fields(match &request.flavor {
+                    ConnectorWriteSessionFlavor::ApplicationDocumentPublication {
+                        declaration,
+                        ..
+                    } if declaration.aggregate_state_storage().is_some() => {
+                        aggregate_state_sort_fields(writer_metadata, &request.context)?
+                    }
+                    _ => Vec::new(),
+                })?
             },
             // The match key needs the frozen Iceberg schema to turn a column
             // name into a field id, so it is resolved here rather than in the
@@ -3309,6 +3381,27 @@ fn data_branch_recipe(
         transforms,
         row_lineage,
     )
+}
+
+fn aggregate_state_sort_fields(
+    metadata: &TableMetadata,
+    control: &ConnectorRequestContext,
+) -> Result<Vec<i32>, ConnectorError> {
+    use crate::iceberg::spec::{NullOrder, SortDirection, Transform};
+    let schema = metadata.current_schema();
+    let mut fields = Vec::new();
+    for field in &metadata.default_sort_order().fields {
+        validate_context(control)?;
+        if field.transform != Transform::Identity
+            || field.direction != SortDirection::Ascending
+            || field.null_order != NullOrder::Last
+            || !crate::commit::data_writer::supports_aggregate_state_sort(schema, field.source_id)
+        {
+            return Ok(Vec::new());
+        }
+        fields.push(field.source_id);
+    }
+    Ok(fields)
 }
 
 /// Same first-party write-control factory geometry as the running session.

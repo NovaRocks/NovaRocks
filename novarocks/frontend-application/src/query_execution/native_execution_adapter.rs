@@ -2339,6 +2339,9 @@ impl ProductionManifestAttemptProjection {
         // Reborrow after the mutable binding/cohort awaits; initializer keeps
         // the same original window alias and its payload/computation owners.
         let ProductionRootDelivery::Relayed { window, .. } = &self.delivery;
+        let scope_scans = prepared
+            .required_aggregate_scope_scans()
+            .collect::<Vec<_>>();
         AttemptInitializing::new_governed_in(
             execution,
             self.work_scope.clone(),
@@ -2365,6 +2368,14 @@ impl ProductionManifestAttemptProjection {
             .and_then(|original| original.split_coverage())
             .cloned();
         let initializing = self.pending_initializer.as_mut().unwrap();
+        for (channel, scan) in scope_scans {
+            let scope = feedback
+                .bind_required_scope(channel, scan)
+                .map_err(projection_message)?;
+            initializing
+                .bind_deferred_scope(scope)
+                .map_err(projection_failure)?;
+        }
         if coverage.is_some() {
             initializing.require_enumeration_coverage();
         }
@@ -2430,7 +2441,13 @@ impl ProductionManifestAttemptProjection {
         .map_err(projection_failure)?;
         let feedback_declaration = deployment.feedback_declaration().clone();
         feedback
-            .configure(feedback_declaration.clone())
+            .configure(feedback_declaration.clone(), |key| {
+                manifest
+                    .tasks()
+                    .iter()
+                    .find(|task| task.task_key() == key)
+                    .map(|task| task.identity())
+            })
             .map_err(projection_message)?;
         let deployment = scheduled
             .seal_runtime_filter_deployment(deployment.contributions())

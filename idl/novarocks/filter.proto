@@ -198,6 +198,8 @@ message RuntimeFilterFrontendFeedbackPublication {
   uint64 max_encoded_domain_bytes = 3;
   // Publish a successful empty target demand after all original producers close.
   bool publish_empty_content_demand = 4;
+  // Required Boolean membership from one local R build task. No artifact routes.
+  bool required_scope_presence = 5;
 }
 
 // The TypeDesc supplies the expression/value type required by the shared plan

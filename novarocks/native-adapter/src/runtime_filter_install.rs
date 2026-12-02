@@ -1238,13 +1238,18 @@ fn decode_frontend_feedback_publication(
                 "frontend feedback domain budget does not fit usize",
             )
         })?;
-    BackendFrontendFeedbackPublication::new(
+    let publication = BackendFrontendFeedbackPublication::new(
         publisher_owner,
         contract_digest,
         max_encoded_domain_bytes,
     )
-    .map(|publication| publication.with_empty_content_demand(wire.publish_empty_content_demand))
-    .map_err(|error| invalid(publication_path, error.to_string()))
+    .map(|publication| publication.with_empty_content_demand(wire.publish_empty_content_demand));
+    let publication = if wire.required_scope_presence {
+        publication.and_then(BackendFrontendFeedbackPublication::with_required_scope_presence)
+    } else {
+        publication
+    };
+    publication.map_err(|error| invalid(publication_path, error.to_string()))
 }
 
 fn decode_outbound_materialization_group(

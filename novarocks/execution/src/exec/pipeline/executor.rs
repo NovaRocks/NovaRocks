@@ -633,8 +633,7 @@ fn prepare_pipeline_execution_from_graph(
     ctx.check_driver_id_capacity(driver_count)?;
     if let Some(account) = runtime_state.query_delivery_account() {
         let scheduler = ctx.event_scheduler();
-        let mut delivery = super::driver_step::StepDelivery::prepare(Some(account))?;
-        delivery.run(|| {
+        super::driver_step::run_work(Some(account), || {
             scheduler
                 .reserve_driver_slots(driver_count)
                 .map_err(|source| {
@@ -646,7 +645,7 @@ fn prepare_pipeline_execution_from_graph(
                     )
                 })
         })?;
-        delivery.publish()?;
+        super::driver_step::check_work(Some(account))?;
         #[cfg(novarocks_dev_controls)]
         scheduler.record_prepared_work_commitment(
             account

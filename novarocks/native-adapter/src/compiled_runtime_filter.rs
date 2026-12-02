@@ -37,8 +37,8 @@ use std::collections::BTreeMap;
 use novarocks_connector_contract::StaticScanDynamicFilter;
 use novarocks_local_program::{BindingRequirement, BindingRequirements, FilterConsumerAtExpr};
 use novarocks_physical_plan::{
-    FragmentPackage, RuntimeFilter, RuntimeFilterApplyPoint, RuntimeFilterBindingRole,
-    RuntimeFilterEndpoint, RuntimeFilterId,
+    FragmentPackage, RuntimeFilter, RuntimeFilterBindingRole, RuntimeFilterEndpoint,
+    RuntimeFilterId,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, CompleteMetadataRequestFacts,
@@ -313,10 +313,9 @@ impl CompiledRuntimeFilterEndpoints {
         })
     }
 
-    /// Projects the binding table of `package`'s cuts. Every binding must
-    /// resolve to an endpoint of one of the package's own filter contracts,
-    /// in the package's own fragment; anything else is refused rather than
-    /// skipped.
+    /// Projects the task-executed bindings of the package's cuts.
+    /// Every binding still resolves to one of the package's own endpoints
+    /// in this fragment, including frontend-only scan activation gates.
     pub(crate) fn from_package_in(
         package: &FragmentPackage,
         control: &dyn PureCompileControl,
@@ -388,12 +387,17 @@ impl CompiledRuntimeFilterEndpoints {
                             index,
                         },
                     )?;
+                    let node = local(cut.binding_id, &consumer.endpoint)?;
+                    // The package retains the original mandatory cut. The FE
+                    // consumes its presence feedback before the provider opens.
+                    if consumer.is_required_scope_scan() {
+                        continue;
+                    }
                     CompiledRuntimeFilterEndpoint::new(
                         filter.id.get(),
-                        local(cut.binding_id, &consumer.endpoint)?,
+                        node,
                         CompiledRuntimeFilterRole::Consumer {
-                            scan_source: consumer.apply_point
-                                == RuntimeFilterApplyPoint::ScanSource,
+                            scan_source: consumer.constrains_provider_scan_value(),
                         },
                     )
                 }
@@ -401,8 +405,8 @@ impl CompiledRuntimeFilterEndpoints {
             endpoints.push((cut.binding_id, endpoint));
         }
         work.finish()?;
-        // A sealed package already proved that its local numbering is
-        // consecutive. Keep that order so the funded table needs no second map.
+        // The sealed package proved that its local cuts are in binding order.
+        // The executable subset keeps that order when FE activation cuts leave gaps.
         Ok(Self {
             by_binding: endpoints,
         })
@@ -444,12 +448,12 @@ impl CompiledRuntimeFilterEndpoints {
 }
 
 /// The runtime-filter bindings a compiled program's `requirements` name,
-/// which must be exactly the bindings its package numbers.
+/// which must be exactly the executable bindings in its package's cut.
 ///
 /// The program's `RuntimeFilter` requirements are its statement of the
 /// bindings it executes; Execution separately proves each one has exactly one
 /// site. A program that requires a binding its package never numbered, or
-/// that drops one its package numbers, would bind a session that disagrees
+/// that drops one of those bindings, would bind a session that disagrees
 /// with what the frontend deployed for this fragment, so both are refused.
 pub fn validate_program_runtime_filter_bindings(
     requirements: &BindingRequirements,

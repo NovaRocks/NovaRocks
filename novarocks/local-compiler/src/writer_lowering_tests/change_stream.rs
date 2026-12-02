@@ -360,6 +360,7 @@ fn packages_with_content(
             vec![weighted, target],
             data_columns,
             NodeKind::ContentApply(novarocks_physical_plan::ContentApplySpec {
+                verify_only: false,
                 weighted_content: Box::from([weighted_values[0]]),
                 target_content: Box::from([target_value]),
                 route_keys: Box::from([0]),

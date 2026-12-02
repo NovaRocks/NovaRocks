@@ -390,7 +390,6 @@ pub(crate) fn direct_flat_byte_facts(
     kind: FlatByteKind,
     validity_upper: bool,
 ) -> Result<FlatDirectByteFacts, ScalarResourceError> {
-    crate::scalar_resources::require_arrow_model()?;
     let shared = |payload: Layout| {
         arc_layout(payload)
             .map(|layout| layout.size())
@@ -1188,7 +1187,6 @@ impl<C: Send + Sync + 'static> Clone for SourceBackingOwner<C> {
 impl<C: Send + Sync + 'static> SourceBackingOwner<C> {
     /// Fresh typed holder requests, without allocating or granting capacity.
     pub fn owned_request_facts() -> Result<SourceCustodyRequestFacts, crate::ScalarResourceError> {
-        crate::scalar_resources::require_arrow_model()?;
         SourceCustodyRequestFacts::owned(
             CustodyShared::<DropValue<C>>::allocation_layout(),
             HostAggregateAllocator::metadata_allocation_bytes(),
@@ -1204,7 +1202,6 @@ impl<C: Send + Sync + 'static> SourceBackingOwner<C> {
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Self, KernelFailure> {
         work.flush()?;
-        crate::scalar_resources::require_arrow_model().map_err(model_failure)?;
         let capability = OpaqueRetainedCharge::try_new(Arc::clone(&host))?;
         drop(capability);
         work.flush()?;
@@ -1302,7 +1299,6 @@ impl<'source, C: Send + Sync + 'static> PreparedSourceCustody<'source, C> {
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Self, KernelFailure> {
         work.flush()?;
-        crate::scalar_resources::require_arrow_model().map_err(model_failure)?;
         let pricing = source_request_pricing::<C>();
         let facts =
             crate::array_backing_geometry::source_request_facts(original.as_ref(), &pricing, work)?;

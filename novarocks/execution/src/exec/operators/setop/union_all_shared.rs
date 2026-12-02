@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::chunk_buffer_memory_manager::ChunkBufferMemoryManager;
-use crate::exec::pipeline::driver_step::StepDelivery;
+use crate::exec::pipeline::driver_step::{check_work, publish_to_queue};
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::RuntimeState;
@@ -156,14 +156,14 @@ impl UnionAllSharedState {
         tracker: Option<&Arc<MemTracker>>,
         chunk: Chunk,
     ) -> ExecutionResult<()> {
-        self.publish_chunk(tracker, chunk, StepDelivery::prepare(None))
+        self.publish_chunk(tracker, chunk, None)
     }
 
     pub(crate) fn publish_chunk(
         &self,
         tracker: Option<&Arc<MemTracker>>,
         mut chunk: Chunk,
-        delivery: ExecutionResult<StepDelivery<'_>>,
+        account: Option<&novarocks_memory::Account>,
     ) -> ExecutionResult<()> {
         let memory = self.memory.get().ok_or_else(|| {
             novarocks_functions::KernelFailure::InvalidProgram(
@@ -182,7 +182,7 @@ impl UnionAllSharedState {
         }
         let bytes = i64::try_from(chunk.estimated_bytes()).unwrap_or(i64::MAX);
         let rows = i64::try_from(chunk.len()).unwrap_or(i64::MAX);
-        delivery?.publish_to_queue(&mut guard.buffer, chunk)?;
+        publish_to_queue(account, &mut guard.buffer, chunk)?;
         memory.update_memory_usage(bytes, rows);
         notify.arm();
         Ok(())
@@ -218,21 +218,30 @@ impl UnionAllSharedState {
             && !state.abandoned_producer
     }
     pub(crate) fn producer_abandoned(&self) {
-        self.finish_producer(false);
-    }
-    pub(crate) fn producer_finished(&self) {
-        self.finish_producer(true);
-    }
-    fn finish_producer(&self, normal: bool) {
         let notify = self.observable.defer_notify();
-        {
-            let mut guard = self.inner.lock().expect("union all state lock");
-            guard.abandoned_producer |= !normal;
-            if guard.remaining_producers > 0 {
-                guard.remaining_producers -= 1;
-            }
-        }
+        let mut state = self.inner.lock().expect("union all state lock");
+        state.abandoned_producer = true;
+        state.remaining_producers = state.remaining_producers.saturating_sub(1);
         notify.arm();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn producer_finished(&self) {
+        self.producer_finished_with_work(None).unwrap();
+    }
+
+    pub(crate) fn producer_finished_with_work(
+        &self,
+        account: Option<&novarocks_memory::Account>,
+    ) -> ExecutionResult<()> {
+        let notify = self.observable.defer_notify();
+        let mut state = self.inner.lock().expect("union all state lock");
+        if !state.consumer_closed && state.remaining_producers != 0 {
+            check_work(account)?;
+        }
+        state.remaining_producers = state.remaining_producers.saturating_sub(1);
+        notify.arm();
+        Ok(())
     }
 
     pub(crate) fn observable(&self) -> Arc<Observable> {

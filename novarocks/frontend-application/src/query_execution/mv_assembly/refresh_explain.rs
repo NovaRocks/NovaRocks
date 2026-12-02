@@ -168,6 +168,95 @@ async fn explain_original_inner(
     let projection = io
         .install_named_current(ports, current.clone(), None, context.clone())
         .await?;
+    if let Some(state) = current
+        .root_aggregate_state_binding()
+        .map_err(super::refresh_preparation::io_gate::document_error)?
+    {
+        use crate::mv::domain::iceberg_refresh::{
+            async_preparation::private_aggregate_refresh::{
+                PrivateAggregateRefreshRequest, plan_private_aggregate_refresh,
+            },
+            build_refresh_state_baseline,
+        };
+        let baseline = build_refresh_state_baseline(&projection, &binding)?;
+        let result = plan_private_aggregate_refresh(
+            io,
+            ports,
+            PrivateAggregateRefreshRequest {
+                target: novarocks_sql::planning::mv::SqlMvTarget {
+                    catalog: Some(target.catalog),
+                    database: target.namespace,
+                    name: target.table,
+                },
+                target_binding: binding,
+                target_schema_observation: schema,
+                target_binding_key: provider,
+                mv_definition: projection,
+                observed_current: current,
+                binding: state,
+                result_baseline: baseline,
+                force_full: full,
+                explicit_rebuild: false,
+                ordinary_refresh: !input.statement.is_full(),
+                publish_definition_marker: false,
+            },
+            context,
+        )
+        .await;
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                if let Some(stale) = error.0.analyze_error().filter(|error| {
+                    error.kind() == novarocks_sql::analyze_error::AnalyzeErrorKind::ViewIsStale
+                }) {
+                    return Ok(vec![
+                        "MV refresh: InvalidDefinition".into(),
+                        stale.message().into(),
+                    ]);
+                }
+                return Err(error);
+            }
+        };
+        let state = result
+            .aggregate_state
+            .expect("private aggregate refresh plan");
+        let strategy = state.strategy_label();
+        let mut lines = vec![format!("MV refresh: {strategy}")];
+        if let Some((delta, complete)) = state.scan_costs {
+            lines.extend([
+                format!("Aggregate incremental scan bytes: {delta:?}"),
+                format!("Aggregate complete scan bytes: {complete:?}"),
+            ]);
+        }
+        if let Some(partition) = state.partition_scan_bytes {
+            lines.push(format!(
+                "Aggregate partition replacement scan bytes: {partition}"
+            ));
+        }
+        if let Some((kind, estimate)) = state.scoped_repair_estimate {
+            let family = kind.explain_family();
+            lines.extend([
+                format!(
+                    "Aggregate scoped {family} To scan bytes: {:?}",
+                    estimate.to_read_bytes
+                ),
+                format!(
+                    "Aggregate scoped {family} To basis: {:?}",
+                    estimate.to_basis
+                ),
+                format!(
+                    "Aggregate scoped {family} total scan bytes: {:?}",
+                    estimate.total_read_bytes
+                ),
+            ]);
+            if let Some(reason) = estimate.exclusion {
+                lines.push(format!(
+                    "Aggregate scoped {family} candidate excluded: {reason:?}"
+                ));
+            }
+        }
+        return Ok(lines);
+    }
     let can_incrementally_refresh =
         eligibility.automatic_refresh && !eligibility.automatic_reuse_blocked;
     let analyzed =

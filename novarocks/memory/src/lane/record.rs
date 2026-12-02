@@ -18,6 +18,9 @@
 //! Fixed records and the atomic lifetime word shared by hooks and reclamation.
 // Design: ADR-0167 (docs/adr/ADR-0167-size-banded-allocation-attribution.md)
 use crate::sync::{AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::cell::UnsafeCell;
+
+use super::work::{WorkCommitment, WorkCommitmentRef};
 
 pub(crate) const COUNT_BITS: u32 = 40;
 pub(crate) const COUNT_MASK: u64 = (1 << COUNT_BITS) - 1;
@@ -30,7 +33,8 @@ pub(crate) const CLASS_SHIFT: u32 = 2;
 pub(crate) const CLASS_MASK: u32 = 3 << CLASS_SHIFT;
 pub(crate) const DRAINING: u32 = 1 << 4;
 pub(crate) const IMMORTAL: u32 = 1 << 5;
-pub(crate) const ACTIVE_SCOPE: u32 = 1 << 6;
+pub(crate) const WORK_ORIGIN: u32 = 1 << 6;
+pub(crate) const ACTIVE_SCOPE: u32 = 1 << 7;
 const ACTIVE_SCOPE_MASK: u32 = !(ACTIVE_SCOPE - 1);
 
 #[repr(u32)]
@@ -80,7 +84,13 @@ pub struct LaneRecord {
     pub(crate) generation: AtomicU32,
     pub(crate) flags: AtomicU32,
     pub(crate) next: AtomicU32,
+    work: UnsafeCell<Option<WorkCommitmentRef>>,
 }
+
+// SAFETY: the Work reference is installed before the owner exposes the
+// identity. Only a reclamation claim with no owner, backing or slot pins may
+// clear it. Accounting readers hold an owner or backing pin throughout.
+unsafe impl Sync for LaneRecord {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordSnapshot {
     pub tagged_bytes: i64,
@@ -108,10 +118,59 @@ macro_rules! record_initializer {
             generation: AtomicU32::new($generation),
             flags: AtomicU32::new($flags),
             next: AtomicU32::new(u32::MAX),
+            work: UnsafeCell::new(None),
         }
     };
 }
 impl LaneRecord {
+    /// The caller exclusively owns this generation and has not exposed it.
+    pub(crate) unsafe fn install_work(&self, work: WorkCommitmentRef) {
+        unsafe { self.work.get().write(Some(work)) };
+        self.flags.fetch_or(WORK_ORIGIN, Ordering::Release);
+    }
+
+    /// The caller protects this exact generation with its owner or backing.
+    /// A store observation may also read it while excluding reclamation.
+    pub(crate) unsafe fn work_commitment(&self) -> Option<&WorkCommitment> {
+        if self.flags.load(Ordering::Acquire) & WORK_ORIGIN == 0 {
+            return None;
+        }
+        unsafe { (&*self.work.get()).as_ref().map(WorkCommitmentRef::get) }
+    }
+
+    /// Reclamation has claimed this generation and excluded all hook readers.
+    pub(crate) unsafe fn clear_work(&self) {
+        drop(unsafe { (*self.work.get()).take() });
+    }
+
+    /// Caller holds the original known record generation through its final
+    /// use. A count-neutral operation retains that backing throughout.
+    #[cfg(not(loom))]
+    pub(crate) unsafe fn adjust_ordinary_direct(&self, bytes: i64, count: i64) {
+        // SAFETY: the caller keeps this exact record alive.
+        let Some(work) = (unsafe { self.work_commitment() }) else {
+            return;
+        };
+        work.begin_direct_event();
+        if bytes < 0 {
+            work.refund(bytes.unsigned_abs());
+        } else {
+            work.record_growth(bytes as u64);
+        }
+        self.tagged.fetch_add(bytes, Ordering::AcqRel);
+        self.sequence.fetch_add(1, Ordering::Release);
+        work.finish_direct_event();
+        // Last use of the record. Its final backing may have just exited.
+        self.state
+            .fetch_add(LifetimeState::delta(count, 0), Ordering::Release);
+    }
+
+    pub(crate) fn adjust_work_credit_pin(&self, count: i64) {
+        self.sequence.fetch_add(1, Ordering::Release);
+        self.state
+            .fetch_add(LifetimeState::delta(count, 0), Ordering::Release);
+    }
+
     #[cfg(not(loom))]
     pub(crate) const fn vacant() -> Self {
         record_initializer!(ZERO_STATE | CLAIMED, 0, 1)

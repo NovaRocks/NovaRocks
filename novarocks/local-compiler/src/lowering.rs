@@ -396,6 +396,16 @@ fn lower_with_creation<
                 work,
             )?),
         ),
+        FragmentSink::Noop
+            if outbound.len() == physical.summaries().len()
+                && physical.nodes().get(&physical.root()).is_some_and(|root| {
+                    matches!(
+                        &root.kind, NodeKind::ContentApply(spec) if spec.verify_only
+                    )
+                }) =>
+        {
+            (None, None)
+        }
         FragmentSink::Noop => {
             return Err((FragmentCompileError::Unsupported {
                 node: None,
@@ -606,6 +616,7 @@ fn lower_with_creation<
             | NodeKind::ChangeEventExpand { .. }
             | NodeKind::Aggregate { .. } => node.inputs.len() == 1,
             NodeKind::WriteLayoutKey { .. } => node.id == physical.root() && node.inputs.len() == 1,
+            NodeKind::PersistentGroupingHash { .. } => node.inputs.len() == 1,
             NodeKind::PositionShard(spec) => {
                 node.id == physical.root()
                     && !spec.inputs.is_empty()
@@ -737,6 +748,7 @@ fn lower_with_creation<
                 | NodeKind::Limit { .. }
                 | NodeKind::TableFunction { .. }
                 | NodeKind::WriteLayoutKey { .. }
+                | NodeKind::PersistentGroupingHash { .. }
         );
         let partial_rows = matches!(
             node.kind,
@@ -923,7 +935,7 @@ fn lower_with_creation<
         properties.insert(id, (expanded || changes, ordered, placed));
     }
     work.flush()?;
-    let channels_plan = resolve_tree_channels_with_creation(
+    let mut channels_plan = resolve_tree_channels_with_creation(
         package,
         &order,
         multicast_aliases,
@@ -1107,6 +1119,7 @@ fn lower_with_creation<
                 crate::creation::borrow_scope(&mut temporary),
                 factory,
                 filters.producers,
+                filters.build_presence,
                 filters.consumers,
                 work.control(),
                 creation,
@@ -1626,6 +1639,46 @@ fn lower_with_creation<
                     work,
                     creation,
                 )?
+            }
+            NodeKind::PersistentGroupingHash { algorithm, .. } => {
+                let input = node.inputs[0];
+                let child = *local_ids.get(&input).ok_or(FragmentCompileError::Invalid(
+                    "persistent grouping hash input has no local node",
+                ))?;
+                let keys = channels_plan
+                    .persistent_grouping_keys
+                    .remove(&source)
+                    .ok_or(FragmentCompileError::Invalid(
+                        "persistent grouping hash has no planned keys",
+                    ))?;
+                let input = nodes[child.index()].output_layout();
+                let mut layout = crate::typed_layout::TypedLayoutBuilder::new_with_creation(
+                    planned.slots.len(),
+                    work,
+                    creation,
+                )?;
+                for (ordinal, value) in node.output.columns.iter().enumerate() {
+                    let name = input
+                        .schema()
+                        .fields()
+                        .get(ordinal)
+                        .map_or("persistent_group_hash", |field| field.name());
+                    let name = crate::typed_layout::copy_name_with_creation(name, work, creation)?;
+                    layout.push_with_creation(
+                        &physical.values()[value].ty,
+                        name,
+                        work,
+                        creation,
+                    )?;
+                }
+                (
+                    ProgramNodeKind::PersistentGroupingHash {
+                        input: child,
+                        keys,
+                        algorithm: *algorithm,
+                    },
+                    layout.finish_with_creation(&planned.slots, work, creation)?,
+                )
             }
             NodeKind::PositionShard(spec) => lower_position_shard(
                 physical,
@@ -2185,6 +2238,9 @@ fn lower_with_creation<
             requirement_entries.extend(lowered.requirements);
             (lowered.sink, ())
         }
+        (None, None) if matches!(physical.sink(), FragmentSink::Noop) => {
+            (StaticSinkProgram::Noop, ())
+        }
         (None, None) => {
             // The published layout's names are the result's: the frontend
             // checks them against the declared schema. Any root other than a
@@ -2569,6 +2625,7 @@ fn lower_content_apply<H>(
     }
     Ok((
         ProgramNodeKind::ContentApply(ProgramContentApply {
+            verify_only: spec.verify_only,
             weighted_input: input_id(weighted)?,
             target_input: input_id(target)?,
             weighted_content: content(*weighted, &spec.weighted_content, work)?,

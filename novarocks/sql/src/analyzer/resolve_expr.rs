@@ -2597,6 +2597,18 @@ impl<'a> super::AnalyzerContext<'a> {
                 self.purpose,
                 AggregateCallSite::Group(func.span),
             )?;
+            if self.purpose.materializes_mv_sketch_accuracy()
+                && !is_distinct
+                && func_order_by.is_empty()
+                && func.original.is_some_and(|call| call.filter.is_none())
+            {
+                super::mv_sketch_accuracy::materialize_selected_accuracy(
+                    self,
+                    effective_arg_exprs,
+                    &mut args_typed,
+                    &signature,
+                )?;
+            }
             let signature =
                 self.with_aggregate_state_source(signature, is_distinct, &func_order_by)?;
             self.observe_argument_types(

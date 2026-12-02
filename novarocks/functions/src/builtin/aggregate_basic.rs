@@ -1227,23 +1227,15 @@ impl BasicComputation<'_> {
                 let DataType::Decimal128(precision, scale) = *self.output_type else {
                     unreachable!()
                 };
-                let diff =
-                    i32::from(scale) - i32::from(self.state_scale()?.expect("decimal state scale"));
-                let factor = 10i128
-                    .checked_pow(diff.unsigned_abs())
-                    .ok_or_else(numeric_overflow)?;
+                let rounding = Decimal128AverageRounding::new(
+                    self.state_scale()?.expect("decimal state scale"),
+                    scale,
+                )?;
                 let values = collect(&snapshot, w, |s| {
                     if s.count == 0 {
                         return Ok(None);
                     }
-                    let sum = if diff > 0 {
-                        s.decimal.checked_mul(factor).ok_or_else(numeric_overflow)?
-                    } else if diff < 0 {
-                        s.decimal / factor
-                    } else {
-                        s.decimal
-                    };
-                    Ok(Some(round_i128(sum, s.count)))
+                    Ok(Some(rounding.finish(s.decimal, s.count)?))
                 })?;
                 Arc::new(
                     Decimal128Array::from(values)
@@ -1311,6 +1303,33 @@ fn collect<T>(
     w.flush()?;
     Ok(v)
 }
+pub(crate) struct Decimal128AverageRounding {
+    scale_delta: std::cmp::Ordering,
+    factor: i128,
+}
+
+impl Decimal128AverageRounding {
+    pub(crate) fn new(input_scale: i8, output_scale: i8) -> Result<Self, KernelFailure> {
+        let diff = i32::from(output_scale) - i32::from(input_scale);
+        Ok(Self {
+            scale_delta: diff.cmp(&0),
+            factor: 10i128
+                .checked_pow(diff.unsigned_abs())
+                .ok_or_else(numeric_overflow)?,
+        })
+    }
+
+    pub(crate) fn finish(&self, sum: i128, count: i64) -> Result<i128, KernelFailure> {
+        use std::cmp::Ordering;
+        let scaled = match self.scale_delta {
+            Ordering::Greater => sum.checked_mul(self.factor).ok_or_else(numeric_overflow)?,
+            Ordering::Less => sum / self.factor,
+            Ordering::Equal => sum,
+        };
+        Ok(round_i128(scaled, count))
+    }
+}
+
 fn round_i128(sum: i128, count: i64) -> i128 {
     let divisor = count as i128;
     let mut q = sum / divisor;

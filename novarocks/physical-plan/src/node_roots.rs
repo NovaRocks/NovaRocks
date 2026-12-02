@@ -268,6 +268,7 @@ pub(crate) fn visit_node_roots(
         | NodeKind::PositionShard(_)
         | NodeKind::ContentApply(_)
         | NodeKind::WriteLayoutKey { .. }
+        | NodeKind::PersistentGroupingHash { .. }
         | NodeKind::TableWriter { .. } => {}
     }
     Ok(())

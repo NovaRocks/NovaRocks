@@ -256,6 +256,63 @@ fn net_weights_drive_distinct_location_selection_and_tail_counts() {
 }
 
 #[test]
+fn read_only_prefix_survives_later_visible_weight_cancellation() {
+    let (owner, tracker) = work_owner();
+    let work = ports(owner.as_ref(), tracker);
+    let value = |rows| Arc::new(Int64Array::from(rows)) as ArrayRef;
+    let compare = |index: &ContentApplyIndex| {
+        let mut proof = ContentApplyTail::new(0..index.len(), index).unwrap();
+        while proof.counts().is_none() {
+            proof
+                .verify_next(
+                    index,
+                    &mut next_turn(1),
+                    &mut ValueConversionContext::default(),
+                    &work,
+                )
+                .unwrap();
+        }
+        proof.counts().unwrap()
+    };
+    // A changed the group value from 30 to 60. S is missing its 30.
+    let prefix = build_index(&[value(vec![30, 60])], vec![-1, 1], &work);
+    let missing = compare(&prefix);
+    assert_eq!(
+        (
+            missing.requested(),
+            missing.matched(),
+            missing.insufficient_keys()
+        ),
+        (1, 0, 1)
+    );
+    assert_ne!(missing.fingerprint(), 0);
+
+    // The next T change returned the original value. A final zero result is
+    // insufficient to prove that the independently required prefix matched S.
+    let final_index = build_index(&[value(vec![30, 60, 60, 30])], vec![-1, 1, -1, 1], &work);
+    assert_eq!(compare(&final_index), DeleteVerificationCounts::ZERO);
+
+    // A matched physical row satisfies exactly one demanded bag occurrence.
+    let duplicate_prefix = build_index(&[value(vec![30, 30, 60])], vec![-1, -1, 1], &work);
+    let match_key = found(probe(&duplicate_prefix, &[value(vec![30])], &work)[0]);
+    assert!(
+        duplicate_prefix
+            .select_position(match_key, "selected.parquet", 4)
+            .unwrap()
+    );
+    assert!(
+        !duplicate_prefix
+            .select_position(match_key, "selected.parquet", 4)
+            .unwrap()
+    );
+    let partially_matched = compare(&duplicate_prefix);
+    assert_eq!(
+        (partially_matched.requested(), partially_matched.matched()),
+        (2, 1)
+    );
+}
+
+#[test]
 fn content_index_keeps_signed_zero_and_coalesces_nan_and_null() {
     let (owner, tracker) = work_owner();
     let work = ports(owner.as_ref(), tracker);

@@ -24,6 +24,8 @@ use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, ControlOwnedResourceFacts, ControlResourceCounter,
 };
 
+pub(crate) mod required_scope;
+
 use crate::{
     EdgeId, Fragment, FragmentId, FragmentSink, NodeId, NodeKind, PhysicalPlan,
     RuntimeFilterEndpoint, ValueId,
@@ -157,6 +159,18 @@ fn dedup_runtime_filter_index<T: Ord>(
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) fn validate_runtime_filters(plan: &PhysicalPlan, errors: &mut ValidationContext) {
+    let mut work = CompileCheckpoints::try_new(
+        &super::PlainValidationControl,
+        novarocks_type_contract::CompilePhase::Validate,
+    )
+    .expect("plain validation control cannot refuse");
+    validate_runtime_filters_in(plan, errors, &mut work).expect("test filter scratch fits");
+    work.finish()
+        .expect("plain validation control cannot refuse");
+}
+
 pub(crate) fn validate_runtime_filters_in(
     plan: &PhysicalPlan,
     errors: &mut ValidationContext,
@@ -165,6 +179,8 @@ pub(crate) fn validate_runtime_filters_in(
     let mut lineage_indexes = RuntimeFilterLineageIndexes::default();
     let mut trace = SemanticTraceWorkBudget::observed(errors.limits(), work);
     let mut scratch = RuntimeFilterScratch::default();
+    let mut parent_proof_work = SemanticTraceWorkBudget::new(errors.limits());
+    let mut scope_scans = BTreeSet::new();
     let attachments = runtime_filter_attachment_index(plan);
     let inbound_edges = runtime_filter_inbound_edge_index(plan);
     for filter in plan.runtime_filters().values() {
@@ -173,6 +189,15 @@ pub(crate) fn validate_runtime_filters_in(
         if !validate_runtime_filter_shape(filter, &path, errors, &mut trace, &mut scratch)? {
             continue;
         }
+        required_scope::validate_plan(
+            plan,
+            filter,
+            &mut scope_scans,
+            &mut lineage_indexes,
+            &mut parent_proof_work,
+            &path,
+            errors,
+        );
         let witnesses =
             runtime_filter_witness_index_in(&filter.equality_witnesses, &mut scratch, &mut trace)?;
         for witness in &filter.equality_witnesses {
@@ -201,13 +226,15 @@ pub(crate) fn validate_runtime_filters_in(
                 &path,
                 errors,
             );
-            validate_runtime_filter_endpoint(
-                plan,
-                &producer.endpoint,
-                &filter.domain,
-                &path,
-                errors,
-            );
+            if producer.target != crate::RuntimeFilterProducerTarget::JoinBuildPresence {
+                validate_runtime_filter_endpoint(
+                    plan,
+                    &producer.endpoint,
+                    &filter.domain,
+                    &path,
+                    errors,
+                );
+            }
             validate_apply_point(
                 plan,
                 &mut lineage_indexes,
@@ -250,13 +277,18 @@ pub(crate) fn validate_runtime_filters_in(
                 &path,
                 errors,
             );
-            validate_runtime_filter_endpoint(
-                plan,
-                &consumer.endpoint,
-                &filter.domain,
-                &path,
-                errors,
-            );
+            if !matches!(
+                consumer.target,
+                crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
+            ) {
+                validate_runtime_filter_endpoint(
+                    plan,
+                    &consumer.endpoint,
+                    &filter.domain,
+                    &path,
+                    errors,
+                );
+            }
             validate_apply_point(
                 plan,
                 &mut lineage_indexes,
@@ -538,7 +570,8 @@ pub(crate) fn validate_runtime_filter_shape(
             .map(|producer| match &producer.target {
                 crate::RuntimeFilterProducerTarget::JoinBuildKey { equality } => Some(*equality),
                 crate::RuntimeFilterProducerTarget::AggregateTopNKey { .. }
-                | crate::RuntimeFilterProducerTarget::ContentDemand { .. } => None,
+                | crate::RuntimeFilterProducerTarget::ContentDemand { .. }
+                | crate::RuntimeFilterProducerTarget::JoinBuildPresence => None,
             }),
         trace,
     )?;
@@ -552,7 +585,8 @@ pub(crate) fn validate_runtime_filter_shape(
                 crate::RuntimeFilterConsumerTarget::JoinProbeKey { equality }
                 | crate::RuntimeFilterConsumerTarget::ScanField { equality, .. } => Some(*equality),
                 crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
-                | crate::RuntimeFilterConsumerTarget::ContentDemandScanField { .. } => None,
+                | crate::RuntimeFilterConsumerTarget::ContentDemandScanField { .. }
+                | crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => None,
             }),
         trace,
     )?;
@@ -733,6 +767,10 @@ fn validate_runtime_filter_matrix_in(
     errors: &mut ValidationContext,
     trace: &mut SemanticTraceWorkBudget<'_, '_>,
 ) -> Result<(), CompileControlError> {
+    if required_scope::mentions_required_scope(filter) {
+        required_scope::validate_matrix(filter, path, errors);
+        return Ok(());
+    }
     let mut has_content_demand = false;
     for producer in &filter.producers {
         trace.visit()?;
@@ -1091,7 +1129,8 @@ pub(crate) fn validate_runtime_filter_producer_progress(
     };
     let producer_input = match (&producer.target, &node.kind) {
         (
-            crate::RuntimeFilterProducerTarget::JoinBuildKey { .. },
+            crate::RuntimeFilterProducerTarget::JoinBuildKey { .. }
+            | crate::RuntimeFilterProducerTarget::JoinBuildPresence,
             NodeKind::HashJoin { build_side, .. },
         ) if node.inputs.len() == 2 => {
             node.inputs[usize::try_from(build_side.input_ordinal()).unwrap()]
@@ -1146,7 +1185,8 @@ pub(crate) fn validate_runtime_filter_producer_progress(
     };
     if declared_build != expected.build || declared_non_build != expected_non_build {
         let detail = match producer.target {
-            crate::RuntimeFilterProducerTarget::JoinBuildKey { .. } => {
+            crate::RuntimeFilterProducerTarget::JoinBuildKey { .. }
+            | crate::RuntimeFilterProducerTarget::JoinBuildPresence => {
                 "runtime filter join-build frontier differs from the exact join input exchange cuts"
             }
             crate::RuntimeFilterProducerTarget::AggregateTopNKey { .. } => {
@@ -1416,6 +1456,9 @@ pub(crate) fn validate_runtime_filter_producer_target(
         return Ok(());
     }
     let valid = match producer.target {
+        crate::RuntimeFilterProducerTarget::JoinBuildPresence => {
+            required_scope::exact_build_owner(fragment, producer).is_some()
+        }
         crate::RuntimeFilterProducerTarget::JoinBuildKey { equality }
             if matches!(
                 reduction,
@@ -1547,6 +1590,9 @@ pub(crate) fn validate_runtime_filter_producer_target(
     };
     if !valid {
         let detail = match producer.target {
+            crate::RuntimeFilterProducerTarget::JoinBuildPresence => {
+                "required scope presence producer must own the exact singleton LeftSemi right build"
+            }
             crate::RuntimeFilterProducerTarget::JoinBuildKey { .. } => {
                 "runtime filter producer target does not match its equality witness and exact build key"
             }
@@ -1588,6 +1634,7 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
                 crate::LateApplyGranularity::Row | crate::LateApplyGranularity::Batch
             ),
             crate::RuntimeFilterDomain::Ordered { .. } => match consumer.target {
+                crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => false,
                 crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => matches!(
                     late_apply,
                     crate::LateApplyGranularity::Row | crate::LateApplyGranularity::Batch
@@ -1612,6 +1659,16 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
     }
 
     let valid = match &consumer.target {
+        crate::RuntimeFilterConsumerTarget::RequiredScopeScan { producer } => {
+            producers.iter().any(|item| {
+                item.witness == *producer
+                    && item.target == crate::RuntimeFilterProducerTarget::JoinBuildPresence
+            }) && consumer.apply_point == crate::RuntimeFilterApplyPoint::ScanSource
+                && fragment
+                    .nodes()
+                    .get(&consumer.endpoint.node)
+                    .is_some_and(|node| matches!(&node.kind, NodeKind::Scan { relation, .. } if matches!(relation.as_ref(), crate::Relation::Data(_))))
+        }
         crate::RuntimeFilterConsumerTarget::JoinProbeKey { equality } => {
             runtime_filter_equality_witness(witnesses, *equality).is_some_and(|witness| {
                 let probe_side = witness.domain_side.opposite();
@@ -1689,6 +1746,9 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
     };
     if !valid {
         let detail = match &consumer.target {
+            crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => {
+                "required scope consumer must name the exact prepared connector scan"
+            }
             crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { .. } => {
                 "runtime filter Aggregate TopN consumer has no exact producer witness or scan field"
             }
@@ -1727,7 +1787,8 @@ pub(crate) fn validate_runtime_filter_consumer_lineage(
             RuntimeFilterLineageOrigin::ContentDemand(*producer),
             lineage.as_ref(),
         ),
-        crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => return Ok(()),
+        crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. }
+        | crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => return Ok(()),
     };
     if runtime_filter_scan_lineage_is_valid(
         |id| plan.fragments().get(&id),
@@ -1796,7 +1857,8 @@ pub(crate) fn validate_local_runtime_filter_consumer_lineage(
                 producer.endpoint.fragment,
             )
         }
-        crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => return Ok(()),
+        crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. }
+        | crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => return Ok(()),
     };
     let valid = validate_runtime_filter_local_segments(
         fragment,

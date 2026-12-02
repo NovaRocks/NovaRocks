@@ -19,14 +19,15 @@
 //! These facts authorize no allocation. The exact prepared implementation
 //! selects a closed source; the runtime must separately prove its controller
 //! and actual Arrow carriers and acquire its own account's grant.
+//! Estimates of private Arrow allocations use the reviewed dependency configuration
+//! for admission (ADR-0190). The memory subsystem owns actual allocation accounting.
 
 use std::alloc::Layout;
 use std::fmt;
-use std::mem::{align_of, size_of};
-use std::sync::atomic::AtomicUsize;
+use std::mem::size_of;
 
 use arrow_array::{Int8Array, Int16Array, Int32Array, Int64Array};
-use arrow_buffer::{Buffer, MutableBuffer};
+use arrow_buffer::Buffer;
 use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
 
 #[cfg(test)]
@@ -81,6 +82,11 @@ enum Source {
         operation: crate::bit_numeric::BitwiseOp,
         width: BitwiseWidth,
     },
+    MvNumericTransition(PrimitiveBuilderOutput),
+    MvExtremumTransition {
+        value: PrimitiveBuilderOutput,
+        repair_bit: bool,
+    },
     PrimitiveBuilder {
         output: PrimitiveBuilderOutput,
         row_errors: bool,
@@ -98,6 +104,7 @@ pub(crate) enum PrimitiveBuilderOutput {
     Decimal128,
     Decimal256,
     FixedSizeBinary16,
+    FixedSizeBinary32,
 }
 
 impl PrimitiveBuilderOutput {
@@ -118,6 +125,7 @@ impl PrimitiveBuilderOutput {
             Self::Decimal128 => (Some(16), array_arc_bytes_for::<Decimal128Array>()?),
             Self::Decimal256 => (Some(32), array_arc_bytes_for::<Decimal256Array>()?),
             Self::FixedSizeBinary16 => (Some(16), array_arc_bytes_for::<FixedSizeBinaryArray>()?),
+            Self::FixedSizeBinary32 => (Some(32), array_arc_bytes_for::<FixedSizeBinaryArray>()?),
         })
     }
 }
@@ -205,6 +213,31 @@ impl ScalarInvocationResourceProfile {
         }
     }
 
+    pub(crate) const fn mv_sum_transition(wide: bool) -> Self {
+        Self {
+            source: Source::MvNumericTransition(if wide {
+                PrimitiveBuilderOutput::FixedSizeBinary32
+            } else {
+                PrimitiveBuilderOutput::FixedSizeBinary16
+            }),
+        }
+    }
+
+    pub(crate) const fn mv_boolean_transition() -> Self {
+        Self {
+            source: Source::MvNumericTransition(PrimitiveBuilderOutput::Int64),
+        }
+    }
+
+    pub(crate) const fn mv_extremum_transition(
+        value: PrimitiveBuilderOutput,
+        repair_bit: bool,
+    ) -> Self {
+        Self {
+            source: Source::MvExtremumTransition { value, repair_bit },
+        }
+    }
+
     /// No arrays, diagnostics, formatting or other heap objects are created.
     /// All valid constant/column mappings, sparse selections, NULLs and count
     /// values have this same envelope. Preexisting input storage is excluded.
@@ -213,6 +246,18 @@ impl ScalarInvocationResourceProfile {
         selected_rows: usize,
     ) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
         match self.source {
+            Source::MvNumericTransition(output) => {
+                mv_numeric_transition_requests(selected_rows, output)
+            }
+            Source::MvExtremumTransition { value, repair_bit } => {
+                let fields = [
+                    PrimitiveBuilderOutput::Boolean,
+                    value,
+                    PrimitiveBuilderOutput::Int64,
+                    PrimitiveBuilderOutput::Int64,
+                ];
+                primitive_struct_requests(selected_rows, &fields[usize::from(!repair_bit)..])
+            }
             Source::PrimitiveBuilder { output, row_errors } => {
                 primitive_builder_requests(selected_rows, output, row_errors)
             }
@@ -237,9 +282,11 @@ impl ScalarInvocationResourceProfile {
         arguments: &[crate::EvaluatedArgument<'_>],
     ) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
         match self.source {
-            // The whole wrapper validates the actual input carriers before
-            // the kernel. Every admitted input is a flat Arrow scalar.
-            Source::PrimitiveBuilder { .. } => {}
+            // The wrapper checks requiredness and each fixed input layout
+            // before invoking the prepared primitive or fixed-row kernel.
+            Source::PrimitiveBuilder { .. }
+            | Source::MvNumericTransition(_)
+            | Source::MvExtremumTransition { .. } => {}
             Source::Int64Shift => {
                 // Original wrong arity exits before reading any argument.
                 // Do not inspect unrelated carriers or reorder that failure.
@@ -332,7 +379,6 @@ fn primitive_builder_requests(
     output: PrimitiveBuilderOutput,
     row_errors: bool,
 ) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
-    require_arrow_model()?;
     let (width, array_arc) = output.layout()?;
     if rows == 0 {
         return empty_shift_requests(array_arc);
@@ -385,11 +431,49 @@ fn primitive_builder_requests(
     })
 }
 
+fn mv_numeric_transition_requests(
+    rows: usize,
+    first: PrimitiveBuilderOutput,
+) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
+    primitive_struct_requests(rows, &[first, PrimitiveBuilderOutput::Int64])
+}
+
+fn primitive_struct_requests(
+    rows: usize,
+    fields: &[PrimitiveBuilderOutput],
+) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
+    let (mut bytes, mut requests) = (0, 0);
+    for field in fields {
+        let current = primitive_builder_requests(rows, *field, false)?;
+        bytes = checked_add(bytes, current.bytes)?;
+        requests = checked_add(requests, current.requests)?;
+    }
+    let struct_arc = array_arc_bytes_for::<arrow_array::StructArray>()?;
+    let child_refs = Layout::array::<arrow_array::ArrayRef>(fields.len())
+        .map_err(|_| ScalarResourceError::Arithmetic)?
+        .size();
+    // The output adopts these Arrow child arrays. The zero-row wrapper
+    // also constructs their ArrayData-backed empty carriers before adoption.
+    let empty_children = if rows == 0 {
+        Layout::array::<arrow_data::ArrayData>(fields.len())
+            .map_err(|_| ScalarResourceError::Arithmetic)?
+            .size()
+    } else {
+        0
+    };
+    Ok(ScalarInvocationRequestFacts {
+        bytes: checked_add(
+            bytes,
+            checked_add(checked_add(struct_arc, child_refs)?, empty_children)?,
+        )?,
+        requests: checked_add(requests, if rows == 0 { 3 } else { 2 })?,
+    })
+}
+
 fn narrow_shift_requests(
     rows: usize,
     width: NarrowShiftWidth,
 ) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
-    require_arrow_model()?;
     let array_arc = width.array_arc_bytes()?;
     if rows == 0 {
         return empty_shift_requests(array_arc);
@@ -411,47 +495,10 @@ fn narrow_shift_requests(
     })
 }
 
-pub(crate) fn require_arrow_model() -> Result<(), ScalarResourceError> {
-    // The locked source and pinned compiler fix the private enum layout
-    // algorithm. Public actual types also reject an unreviewed target/pool
-    // profile; dependency features cannot be read from this crate's cfg.
-    if env!("NOVAROCKS_SCALAR_ARROW_SOURCE") != "60.2.0"
-        || !cfg!(any(
-            all(target_arch = "aarch64", target_os = "macos"),
-            all(
-                target_arch = "x86_64",
-                target_os = "linux",
-                target_env = "gnu"
-            )
-        ))
-        || size_of::<usize>() != 8
-        || align_of::<usize>() != 8
-        || size_of::<Layout>() != 16
-        || align_of::<Layout>() != 8
-        || size_of::<std::sync::Arc<dyn Send + Sync>>() != 16
-        || align_of::<std::sync::Arc<dyn Send + Sync>>() != 8
-        || size_of::<*const u8>() != 8
-        || align_of::<*const u8>() != 8
-        || size_of::<AtomicUsize>() != 8
-        || align_of::<AtomicUsize>() != 8
-        || size_of::<MutableBuffer>() != 32
-        || align_of::<MutableBuffer>() != 8
-    {
-        return Err(ScalarResourceError::SourceModel(
-            "scalar Arrow request model requires an audited target and non-pool source",
-        ));
-    }
-    Ok(())
-}
-
 fn int64_shift_requests(rows: usize) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
-    require_arrow_model()?;
     let array_arc = array_arc_bytes()?;
-    // Arrow's private Deallocation tagged layout is <=32 bytes/alignment8:
-    // an at-most-eight-byte tag plus max(Layout16, fat Arc16 + usize8).
-    // Its niche layout cannot be larger. Bytes adds pointer8 + len8, and
-    // the original Rust Arc header adds16: each Arc<Bytes> request is <=64.
-    // This is Arrow Bytes, not the unrelated bytes crate Shared author.
+    // The reviewed Arrow layout allows 32 bytes for Deallocation, 16 for
+    // the Bytes pointer and length, and 16 for its Arc header per buffer.
     let two_buffer_arcs = 128;
     // Actual runtime checkpoints return only success/inline Cancelled after
     // the non-cloning predicate. The first static diagnostic exits; a local

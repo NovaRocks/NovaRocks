@@ -260,7 +260,7 @@ impl std::error::Error for ExchangeFailure {
 }
 
 /// The scenario owns and joins this original query job on every path.
-struct QueryJob {
+pub(super) struct QueryJob {
     client_query_id: String,
     cancel: CancelHandle,
     selected: SelectedStatement,
@@ -272,7 +272,7 @@ struct QueryJob {
 }
 
 impl QueryJob {
-    fn start(
+    pub(super) fn start(
         context: &mut ScenarioContext,
         selected: SelectedStatement,
         settings: Vec<String>,
@@ -320,6 +320,41 @@ impl QueryJob {
             deadline,
             settled: false,
         })
+    }
+
+    pub(super) fn is_in_flight(&self) -> bool {
+        self.actor
+            .as_ref()
+            .is_some_and(|actor| !actor.is_finished())
+    }
+
+    pub(super) fn has_unjoined_client(&self) -> bool {
+        self.actor.is_some()
+    }
+
+    /// The original FE is gone, so finish the client without issuing a new
+    /// control request against its successor.
+    pub(super) fn finish_after_frontend_exit(&mut self, deadline: Instant) -> Result<Value> {
+        let receiver = self
+            .result
+            .take()
+            .context("original client already consumed")?;
+        let outcome = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        let actor = self
+            .actor
+            .take()
+            .context("original client already joined")?;
+        let joined = join_actor(actor);
+        self.settled = true;
+        let result = combine(outcome.context("receive original client result"), joined)?;
+        match result {
+            Err(error @ StatementFailure::Transport(_)) => Ok(json!({
+                "client_query_id": self.client_query_id,
+                "outcome": "transport_failure",
+                "failure": error,
+            })),
+            actual => bail!("expected original client transport failure: {actual:?}"),
+        }
     }
 
     fn cancel(&self) -> Result<()> {
@@ -468,7 +503,7 @@ impl QueryJob {
         combine(primary, cleanup)
     }
 
-    fn settle(&mut self, context: &mut ScenarioContext) -> Result<()> {
+    pub(super) fn settle(&mut self, context: &mut ScenarioContext) -> Result<()> {
         if self.settled {
             return Ok(());
         }
@@ -1489,6 +1524,50 @@ fn join_receiver_node(plan: &str, build: bool) -> Result<PlanNode<'_>> {
         "selected join input is not one actual remote Exchange: {plan}"
     );
     Ok(exchanges[0])
+}
+
+/// Return candidate [source stage, destination stage, receiver node] for the
+/// two actual plan edges. The scenario must still bind the deployed streams
+/// to its selected statement and their original Task and process identities.
+pub(super) fn explain_partitioned_join_streams(
+    context: &mut ScenarioContext,
+    sql: &str,
+) -> Result<[[u32; 3]; 2]> {
+    let plan = explain(context, sql, true)?;
+    retain(context, "join-explain.json", &plan)?;
+    let build = plan.exact_join_receiver(true, true)?;
+    let probe = plan.exact_join_receiver(true, false)?;
+    ensure!(
+        build.source_fragment != probe.source_fragment
+            && build.destination_fragment == probe.destination_fragment,
+        "original join does not have distinct remote build/probe edges"
+    );
+    // The scheduler allocates the original StageIds in sorted FragmentId order.
+    let fragments = plan_nodes(&plan.contract)?
+        .into_iter()
+        .map(|node| node.fragment)
+        .collect::<std::collections::BTreeSet<_>>();
+    let stage_of = |fragment| -> Result<u32> {
+        let index = fragments
+            .iter()
+            .position(|candidate| *candidate == fragment)
+            .context("original join fragment has no stage candidate")?;
+        Ok(u32::try_from(index + 1)?)
+    };
+    let stream = |receiver: &ExplainedReceiver| -> Result<[u32; 3]> {
+        Ok([
+            stage_of(receiver.source_fragment)?,
+            stage_of(receiver.destination_fragment)?,
+            u32::try_from(receiver.node)?,
+        ])
+    };
+    let candidates = [stream(&build)?, stream(&probe)?];
+    retain(
+        context,
+        "join-stream-candidates.json",
+        &json!({"build":build, "probe":probe, "candidates":candidates}),
+    )?;
+    Ok(candidates)
 }
 
 fn capture(

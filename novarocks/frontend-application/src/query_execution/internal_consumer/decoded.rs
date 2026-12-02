@@ -29,7 +29,8 @@ use novarocks_query_application::{
     cancellation::{QueryCancellationReason, QueryCancellationView},
     preparation::{ExecutionFinishBoundary, FrozenExecutionDescription},
 };
-use novarocks_result_contract::{InternalResultDomain, RootOutputKind};
+use novarocks_result_contract::{DeleteVerificationCounts, InternalResultDomain, RootOutputKind};
+use novarocks_spi::connector::ConnectorTableObjectId;
 use novarocks_spi::connector::StatisticsArtifactDraft;
 use std::sync::{Arc, Mutex};
 
@@ -81,17 +82,20 @@ impl Binding {
 #[derive(Clone, Copy)]
 enum Domain {
     Statistics,
+    DeleteVerification,
 }
 impl Domain {
     fn kind(self) -> RootOutputKind {
         RootOutputKind::InternalFacts(match self {
             Self::Statistics => InternalResultDomain::StatisticsArtifactV1,
+            Self::DeleteVerification => InternalResultDomain::DeleteVerificationV1,
         })
     }
 }
 
 enum Payload {
     Statistics(Vec<StatisticsArtifactDraft>),
+    DeleteVerification(DeleteVerificationCounts),
 }
 struct Staged {
     binding: Binding,
@@ -146,6 +150,7 @@ impl Holder {
                 if !matches!(
                     (domain, staged.payload.value()),
                     (Domain::Statistics, Payload::Statistics(_))
+                        | (Domain::DeleteVerification, Payload::DeleteVerification(_))
                 ) {
                     return Err(domain_error("decoded output receiver has a foreign domain"));
                 }
@@ -214,8 +219,9 @@ impl StatisticsComputationOutput {
             )
             })?;
         let artifacts = staged.payload.hand_off(|payload, _| match payload {
-            Payload::Statistics(artifacts) => artifacts,
-        });
+            Payload::Statistics(artifacts) => Ok(artifacts),
+            _ => Err(domain_error("statistics has no original artifact payload")),
+        })?;
         Ok(ReadyStatisticsComputation {
             _binding: binding,
             artifacts,
@@ -374,6 +380,83 @@ pub(crate) fn prepare_statistics_computation(
     Ok((prepared, output))
 }
 
+pub(crate) struct DeleteVerificationComputationOutput {
+    holder: Arc<Holder>,
+    storage: ConnectorTableObjectId,
+    snapshot: i64,
+}
+
+impl DeleteVerificationComputationOutput {
+    pub(crate) fn take_ready_for(
+        &mut self,
+        token: ComputationReadyToken,
+        storage: &ConnectorTableObjectId,
+        snapshot: i64,
+    ) -> Result<DeleteVerificationCounts, QueryExecutionError> {
+        if storage != &self.storage || snapshot != self.snapshot {
+            return Err(domain_error(
+                "delete verification targets a different storage snapshot",
+            ));
+        }
+        self.holder
+            .take(token, Domain::DeleteVerification)?
+            .payload
+            .hand_off(|payload, _| match payload {
+                Payload::DeleteVerification(receipt) => Ok(receipt),
+                _ => Err(domain_error(
+                    "delete verification has no original receipt payload",
+                )),
+            })
+    }
+
+    pub(crate) fn cpu_custody(&self) -> Arc<DomainCpuCustody> {
+        Arc::clone(&self.holder.cpu)
+    }
+}
+
+pub(crate) fn prepare_delete_verification_computation(
+    description: FrozenExecutionDescription,
+    template: crate::query_execution::artifact::PreparedDistributedAttemptTemplate,
+    options: Arc<crate::query_execution::contract::ResolvedQueryOptions>,
+    storage: ConnectorTableObjectId,
+    snapshot: i64,
+    runtime: DecodedConsumerRuntime,
+) -> Result<
+    (
+        crate::query_execution::logical_execution::PreparedLogicalComputation,
+        DeleteVerificationComputationOutput,
+    ),
+    QueryExecutionError,
+> {
+    let description = description.into_internal_computation().map_err(|_| {
+        domain_error("delete verification requires a frozen internal computation contract")
+    })?;
+    let (consumer, offers, holder) = construct(
+        &description,
+        template.native_manifest_template().plan(),
+        Domain::DeleteVerification,
+        InternalDomainState::DeleteVerification(None),
+        runtime,
+    )?;
+    let prepared = crate::query_execution::logical_execution::PreparedLogicalComputation::new(
+        description,
+        template,
+        options,
+        consumer,
+        offers,
+        crate::query_execution::logical_execution::ComputationDiagnostics::None,
+    )
+    .map_err(|_| domain_error("delete verification differs from its Native template"))?;
+    Ok((
+        prepared,
+        DeleteVerificationComputationOutput {
+            holder,
+            storage,
+            snapshot,
+        },
+    ))
+}
+
 impl InternalComputationConsumer for DecodedComputationConsumer {
     fn begin_local_close(&self) {
         self.holder.cpu.begin_close();
@@ -443,13 +526,10 @@ impl InternalComputationConsumer for DecodedComputationConsumer {
                     .map_err(|_| {
                         domain_error("decoded computation lost its original Task facts")
                     })?;
-                let mut statistics = match domain {
-                    Domain::Statistics => Some(
-                        StatisticsProtocolTracker::from_initial(&initial).map_err(|_| {
-                            domain_error("statistics initial Task provenance is invalid")
-                        })?,
-                    ),
-                };
+                let mut completion =
+                    StatisticsProtocolTracker::from_initial(&initial).map_err(|_| {
+                        domain_error("read-only computation initial Task provenance is invalid")
+                    })?;
                 drop(initial);
                 let end = loop {
                     match stream.next().await? {
@@ -489,24 +569,21 @@ impl InternalComputationConsumer for DecodedComputationConsumer {
                     .decoded_end
                     .set(original_end)
                     .expect("one original checked End receipt");
-                if let Some(statistics) = statistics.as_mut() {
-                    wait_statistics(
-                        statistics,
-                        &mut protocol,
-                        binding,
-                        &cancellation,
-                        &mut stream,
-                        #[cfg(test)]
-                        holder.as_ref(),
-                    )
-                    .await?;
-                    // This second actual CPU receipt validates complete artifact
-                    // membership after the original full-Task success verdict.
+                wait_read_only_completion(
+                    &mut completion,
+                    &mut protocol,
+                    binding,
+                    &cancellation,
+                    &mut stream,
+                    #[cfg(test)]
+                    holder.as_ref(),
+                )
+                .await?;
+                if matches!(domain, Domain::Statistics) {
+                    // Artifact membership needs a separate post-success CPU job.
                     holder.cpu.finish_statistics().await?;
-                    // The second CPU job can outlive a newly accepted Task
-                    // veto. Refresh the same original revision before staging.
-                    wait_statistics(
-                        statistics,
+                    wait_read_only_completion(
+                        &mut completion,
                         &mut protocol,
                         binding,
                         &cancellation,
@@ -524,6 +601,9 @@ impl InternalComputationConsumer for DecodedComputationConsumer {
                     .take()?
                     .try_transform(|slot, _| match domain {
                         Domain::Statistics => slot.into_statistics().map(Payload::Statistics),
+                        Domain::DeleteVerification => slot
+                            .into_delete_verification()
+                            .map(Payload::DeleteVerification),
                     })
                     .map_err(|_| {
                         domain_error("internal computation lost its checked domain output")
@@ -567,7 +647,7 @@ impl InternalComputationConsumer for DecodedComputationConsumer {
     }
 }
 
-async fn wait_statistics(
+async fn wait_read_only_completion(
     tracker: &mut StatisticsProtocolTracker,
     protocol: &mut AttemptProtocolFactsReceiver,
     binding: Binding,
@@ -578,11 +658,11 @@ async fn wait_statistics(
     loop {
         if let Some(changes) = protocol
             .take_changes(binding.activation, binding.root, binding.plan)
-            .map_err(|_| domain_error("statistics lost its original current Task facts"))?
+            .map_err(|_| domain_error("internal result lost its original current Task facts"))?
         {
-            tracker
-                .observe(&changes)
-                .map_err(|_| domain_error("statistics Task facts have a foreign provenance"))?;
+            tracker.observe(&changes).map_err(|_| {
+                domain_error("internal result Task facts have a foreign provenance")
+            })?;
         }
         if let Some(error) = stream.current_failure() {
             #[cfg(test)]
@@ -604,7 +684,7 @@ async fn wait_statistics(
                 Ok(())
             } else {
                 Err(domain_error(
-                    "statistics Tasks did not reach a success-compatible terminal set",
+                    "internal result Tasks did not reach a success-compatible terminal set",
                 ))
             };
         }
@@ -617,11 +697,11 @@ async fn wait_statistics(
             },
             reason = cancellation.cancelled() => return Err(cancelled(reason)),
             changes = protocol.changed(binding.activation, binding.root, binding.plan) =>
-                changes.map_err(|_| domain_error("statistics Task fact publisher exited before completion"))?,
+                changes.map_err(|_| domain_error("internal result Task fact publisher exited before completion"))?,
         };
         tracker
             .observe(&changes)
-            .map_err(|_| domain_error("statistics Task facts have a foreign provenance"))?;
+            .map_err(|_| domain_error("internal result Task facts have a foreign provenance"))?;
     }
 }
 

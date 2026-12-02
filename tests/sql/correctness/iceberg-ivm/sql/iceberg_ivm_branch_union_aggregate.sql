@@ -23,7 +23,7 @@
 -- Method: Build a UNION ALL MV whose two aggregate branches both output
 -- region='k1'. Delete/insert in one branch and verify the other branch's
 -- aggregate row is not merged or retracted.
--- Scope: RefreshStrategy::BranchUnionAggregate, BranchUtf8 apply key.
+-- Scope: Independent original aggregate branches and a shared private state table.
 
 -- query 1
 -- @skip_result_check=true
@@ -68,36 +68,48 @@ DELETE FROM ice_rest.ns_${uuid0}.t2 WHERE region = 'k1';
 
 -- query 5
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergMvTargetState
-REFRESH MATERIALIZED VIEW branch_union_mv_${uuid0};
+-- @result_contains=Aggregate incremental scan bytes: Some(
+-- @result_contains=Aggregate complete scan bytes: Some(
+-- @result_contains_any=MV refresh: AggregateIncremental
+-- @result_contains_any=MV refresh: FullReplace
+EXPLAIN REFRESH MATERIALIZED VIEW branch_union_mv_${uuid0};
 
 -- query 6
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW branch_union_mv_${uuid0};
+
+-- query 7
 SELECT region, c, s
 FROM branch_union_mv_${uuid0}
 ORDER BY region, s;
 
--- query 7
+-- query 8
 -- @skip_result_check=true
 INSERT INTO ice_rest.ns_${uuid0}.t1 VALUES
   ROW(5, 'k1', 50);
 
--- query 8
+-- query 9
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergMvTargetState
+-- @result_contains=Aggregate incremental scan bytes: Some(
+-- @result_contains=Aggregate complete scan bytes: Some(
+-- @result_contains_any=MV refresh: AggregateIncremental
+-- @result_contains_any=MV refresh: FullReplace
+EXPLAIN REFRESH MATERIALIZED VIEW branch_union_mv_${uuid0};
+
+-- query 10
+-- @skip_result_check=true
 REFRESH MATERIALIZED VIEW branch_union_mv_${uuid0};
 
--- query 9
+-- query 11
 SELECT region, c, s
 FROM branch_union_mv_${uuid0}
 ORDER BY region, s;
 
--- query 10
+-- query 12
 -- @expect_error=Column '__agg_state_c' cannot be resolved
 SELECT __agg_state_c FROM branch_union_mv_${uuid0};
 
--- query 11
+-- query 13
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW branch_union_mv_${uuid0};

@@ -916,6 +916,8 @@ impl ContentApplyTarget {
 /// Weighted content is input zero. Live target rows are input one.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ContentApplySpec {
+    /// The prefix must end in a proof, without emitting any write effects.
+    pub verify_only: bool,
     pub weighted_content: Box<[ValueId]>,
     pub target_content: Box<[ValueId]>,
     /// Ordered ordinals in the two corresponding content tuples.
@@ -1044,6 +1046,12 @@ pub enum NodeKind {
     WriteLayoutKey {
         key_inputs: Box<[ValueId]>,
         output_key: ValueId,
+    },
+    /// Append the full stored hash of the original grouping tuple.
+    PersistentGroupingHash {
+        key_inputs: Box<[ValueId]>,
+        output_key: ValueId,
+        algorithm: novarocks_type_contract::PartitionHashAlgorithm,
     },
     ExchangeSource {
         edge: EdgeId,
@@ -1210,6 +1218,7 @@ impl NodeKind {
             | Self::PositionShard(_)
             | Self::ContentApply(_)
             | Self::WriteLayoutKey { .. }
+            | Self::PersistentGroupingHash { .. }
             | Self::TableWriter { .. } => {}
         }
     }
@@ -1743,6 +1752,9 @@ pub enum RuntimeFilterApplyPoint {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeFilterProducerTarget {
+    /// Complete right-build existence at the exact singleton LeftSemi join.
+    /// The Boolean artifact has no value slot on the build input.
+    JoinBuildPresence,
     JoinBuildKey {
         equality: crate::RuntimeFilterEqualityWitnessId,
     },
@@ -1797,6 +1809,11 @@ pub enum RuntimeFilterConsumerActivation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RuntimeFilterConsumerTarget {
+    /// Gate an exclusive probe scan on the exact complete build's presence.
+    /// No provider field is named. The FE owns this mandatory activation.
+    RequiredScopeScan {
+        producer: crate::RuntimeFilterWitnessId,
+    },
     JoinProbeKey {
         equality: crate::RuntimeFilterEqualityWitnessId,
     },
@@ -1911,14 +1928,33 @@ pub struct RuntimeFilterConsumer {
     pub target: RuntimeFilterConsumerTarget,
 }
 
+impl RuntimeFilterConsumer {
+    /// This scan waits for frontend authorization before opening its split source.
+    /// Its original cut names the scan, with no provider column or task-local
+    /// consumer binding.
+    pub const fn is_required_scope_scan(&self) -> bool {
+        matches!(
+            self.target,
+            RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
+        )
+    }
+
+    /// Exclude source activation gates from the connector's column projection.
+    /// The ordinary filter's exact endpoint width is checked by its consumers.
+    pub const fn constrains_provider_scan_value(&self) -> bool {
+        matches!(self.apply_point, RuntimeFilterApplyPoint::ScanSource)
+            && !self.is_required_scope_scan()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RuntimeFilterPolicy {
     /// Maximum accepted bytes from one producer contribution.
     pub max_contribution_bytes: u64,
     /// Maximum materialized artifact bytes. Exceeding either byte limit,
     /// exhausting retries, reaching the deadline, or losing a producer closes
-    /// the optimization without an artifact. Every consumer then continues
-    /// unfiltered; a runtime filter never fails the query or waits forever.
+    /// an optional filter without an artifact. A RequiredScopeScan instead
+    /// projects unavailability through its original attempt failure port.
     pub max_artifact_bytes: u64,
     pub deadline_ms: u64,
     pub max_retries: u32,

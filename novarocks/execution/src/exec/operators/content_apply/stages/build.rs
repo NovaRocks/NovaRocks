@@ -28,7 +28,7 @@ use crate::exec::{
     },
     operators::hashjoin::native_runtime_filter::NativeRuntimeFilterProducerSet,
     pipeline::{
-        driver_step::{DriverStep, StepDelivery},
+        driver_step::DriverStep,
         step::{NextStep, StepResult},
     },
     shared_stage::{
@@ -135,11 +135,11 @@ fn publish_index(
     frame: &Frame,
     index: ContentApplyIndex,
     work: &BulkWork<'_>,
-    mut delivery: StepDelivery<'_>,
+    account: Option<&novarocks_memory::Account>,
 ) -> ExecutionResult<StepResult> {
     let keys = index.len();
-    let artifact = delivery.run(|| funded_shared(work.owner, index))?;
-    frame.inputs.publish_prepared(artifact, keys, delivery)?;
+    let artifact = funded_shared(work.owner, index)?;
+    frame.inputs.publish_prepared(artifact, keys, account)?;
     Ok(StepResult::new(None, NextStep::Finished, 0))
 }
 
@@ -177,7 +177,9 @@ pub(super) fn drive_finalize(
                 };
             *state =
                 begin_build(inputs, frame, &work).map_err(|cause| begin_obligation.fail(cause))?;
-            frame.inputs.complete_begin(&mut begin_obligation)?;
+            frame
+                .inputs
+                .complete_begin_with_work(&mut begin_obligation, account)?;
         }
         Finalize::Build {
             graph,
@@ -211,7 +213,7 @@ pub(super) fn drive_finalize(
                     };
                     return Ok(StepResult::new(None, NextStep::Runnable, 0));
                 }
-                return publish_index(frame, index, &work, ctx.prepare_delivery()?);
+                return publish_index(frame, index, &work, account);
             }
             return Ok(StepResult::new(None, NextStep::Yield, 0));
         }
@@ -229,7 +231,10 @@ pub(super) fn drive_finalize(
                 }
                 let end = *next_key + count;
                 match index.export_demand(*next_key..end, &work) {
-                    Ok(demand) => producer.submit(demand.arrays())?,
+                    Ok(demand) => {
+                        ctx.check_publication()?;
+                        producer.submit(demand.arrays())?;
+                    }
                     Err(cause) if cause.failure_fact().class() == FailureClass::Resource => {
                         producer.fail(crate::runtime_filter::RuntimeFilterProducerFailure::UpstreamUnavailable)?;
                     }
@@ -238,12 +243,13 @@ pub(super) fn drive_finalize(
                 *next_key = end;
             }
             if *next_key == index.len() || !producer.accepts_input() {
+                ctx.check_publication()?;
                 producer.finish()?;
                 let Finalize::Demand { index, .. } = std::mem::replace(state, Finalize::Done)
                 else {
                     unreachable!()
                 };
-                return publish_index(frame, index, &work, ctx.prepare_delivery()?);
+                return publish_index(frame, index, &work, account);
             }
         }
         Finalize::Done => return Ok(StepResult::new(None, NextStep::Finished, 0)),

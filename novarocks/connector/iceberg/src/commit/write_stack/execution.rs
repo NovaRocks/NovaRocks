@@ -394,7 +394,11 @@ impl IcebergDataStackWriter {
         Ok(Self {
             adapter: execution.adapter.clone(),
             writer: StreamingStagedDataFileWriter::new(context, &staged_paths)
-                .map_err(stage_data_error)?,
+                .map_err(stage_data_error)?
+                .with_aggregate_state_sort(
+                    recipe.aggregate_state_sort_fields(),
+                    resources.clone(),
+                )?,
             resources,
             buffer_charge: None,
             request_context: request.context,

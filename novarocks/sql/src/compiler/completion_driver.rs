@@ -858,6 +858,56 @@ fn optimize_and_prepare_provider(
     provider_or_ready_step(common, optimized, next_need_ordinal, control)
 }
 
+impl SqlCompiler {
+    /// Complete an already captured aggregate MV verification query through
+    /// the normal statistics, exact provider, and authored-plan owners.
+    pub fn prepare_mv_content_verification(
+        analyzed: SqlAnalyzedQuery,
+        session: SqlSessionContext,
+        statistics: DmlStatisticsSnapshot,
+        version: PlanVersionId,
+        dop_domain: PipelineDopDomain,
+        control: &SqlCompileControl,
+    ) -> Result<SqlCompileRequest, SqlCompileError> {
+        control.check()?;
+        validate_dop_domain(dop_domain)?;
+        if !matches!(
+            &analyzed.logical_plan.kind,
+            LogicalPlanKind::ContentApply(spec) if spec.verify_only
+        ) || !matches!(analyzed.intent, SqlCompileIntent::Query)
+            || session.optimizer_settings != analyzed.settings
+            || session.sql_semantics != analyzed.semantic_settings
+        {
+            return Err(SqlCompileError::InvalidRequest(
+                "MV delete verification requires its original read-only analysis and session"
+                    .into(),
+            ));
+        }
+        let common = FinalPlanCommon {
+            version,
+            intent: SqlCompileIntent::Query,
+            session,
+            environment: SqlPlanningEnvironment::Distributed,
+            functions: analyzed.function_catalog.clone(),
+            sealed_functions: analyzed.sealed_functions.clone(),
+            constant_policy: analyzed.constant_policy,
+            dop_domain,
+            display_intent: SqlDisplayIntent::Execute,
+            materialized_source: None,
+            statement_relation: None,
+            prepared_parameters: None,
+            root_session_admitted: true,
+            catalog_qualifications: super::CatalogQualifications::default(),
+        };
+        control.observe_final_plan(super::SqlFinalPlanEvent::PlanningStarted);
+        let step = optimize_and_prepare_provider(common, analyzed, statistics, 0, control)?;
+        Ok(SqlCompileRequest::pending(
+            step,
+            super::DEFAULT_COMPLETION_LIMITS,
+        ))
+    }
+}
+
 /// The optimizer result and the immutable base-table facts it consumed travel
 /// together until final-plan completion. Provider negotiation cannot replace them.
 struct OptimizedPhysicalPlan {
@@ -916,6 +966,9 @@ fn optimize_to_physical(
     let root_distribution = match &intent {
         SqlCompileIntent::IcebergWrite { root_distribution } => {
             super::resolve_root_distribution_requirement(&logical_plan, root_distribution)?
+        }
+        SqlCompileIntent::Query if matches!(&logical_plan.kind, LogicalPlanKind::ContentApply(spec) if spec.verify_only) => {
+            Some(crate::optimizer::property::DistributionSpec::Any)
         }
         _ => None,
     };

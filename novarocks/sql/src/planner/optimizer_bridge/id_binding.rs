@@ -128,6 +128,24 @@ fn verify_node(
         Operator::PhysicalNestLoopJoin(op) => verify_nested_loop_join(op, &child_outputs, scalars),
         Operator::PhysicalTableFunction(op) => verify_table_function(op, &child_outputs, scalars),
         Operator::PhysicalRepeat(op) => Ok(verify_repeat(op, &child_outputs)?),
+        Operator::PhysicalPersistentGroupingHash(op) => {
+            let [child] = child_outputs.as_slice() else {
+                return Err("PersistentGroupingHash requires one input"
+                    .to_string()
+                    .into());
+            };
+            if op.key_columns.iter().any(|column| !child.contains(column)) {
+                return Err("PersistentGroupingHash input key is absent"
+                    .to_string()
+                    .into());
+            }
+            for column in &op.output_columns {
+                verify_output_id(column.column_id, "PersistentGroupingHash output")?;
+            }
+            Ok(output_ids(
+                op.output_columns.iter().map(|column| column.column_id),
+            ))
+        }
         Operator::PhysicalContentApply(op) => {
             if child_outputs.len() != 2 {
                 return Err("PhysicalContentApply requires two inputs"

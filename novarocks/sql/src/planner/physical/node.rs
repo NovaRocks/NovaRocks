@@ -264,7 +264,9 @@ pub enum PhysicalPlanKind {
     NestLoopJoin(PhysicalNestLoopJoinNode),
     SetOp(PhysicalSetOpNode),
     ChangeEventExpand(DistributedChangeEventExpandNode),
+    PersistentGroupingHash(crate::optimizer::operator::PersistentGroupingHashOp),
     ContentApply {
+        verify_only: bool,
         route_keys: Box<[u32]>,
         demand_keys: Box<[u32]>,
     },
@@ -298,6 +300,7 @@ impl PhysicalPlanKind {
             "SetOp",
             "ChangeEventExpand",
             "ContentApply",
+            "PersistentGroupingHash",
             "CTEAnchor",
             "CTEProduce",
             "CTEConsume",

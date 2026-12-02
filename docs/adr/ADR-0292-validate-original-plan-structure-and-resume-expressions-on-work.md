@@ -1,5 +1,5 @@
 ---
-id: ADR-0290
+id: ADR-0292
 title: "Validate original plan structure and resume expression evaluation on its Work"
 domain: [sql-compiler, pipeline-execution, distributed-query-lifecycle]
 status: active

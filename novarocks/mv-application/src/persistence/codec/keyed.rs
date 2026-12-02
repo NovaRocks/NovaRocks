@@ -11,7 +11,9 @@ use crate::persistence::identity::{NativeDataVersion, PublicationIdentity};
 use novarocks_spi::connector::{ConnectorProviderId, ConnectorSemanticFact};
 
 pub const KEYED_INTERPRETATION_FORMAT_VERSION: u32 = 3;
-pub use super::binding_codec::{BINDING_FORMAT_VERSION, decode_binding, encode_binding};
+pub use super::binding_codec::{
+    AGGREGATE_BINDING_FORMAT_VERSION, BINDING_FORMAT_VERSION, decode_binding, encode_binding,
+};
 pub use super::binding_model::BindingDocument;
 pub const MAX_DATA_VERSION_BYTES: u16 = 256;
 
@@ -107,6 +109,8 @@ pub struct KeyedPublicationDocument {
     pub interpretation_revision: DocumentRevision,
     pub inputs: Vec<PublicationInput>,
     pub logical_result_rows: Option<u64>,
+    /// The exact T snapshot. Its UUID and layout are pinned by this P's B.
+    pub state_snapshot: Option<i64>,
 }
 
 fn malformed<T>(message: impl Into<String>) -> Result<T, PersistenceCodecError> {
@@ -144,6 +148,9 @@ pub fn maximum_publication_payload_bytes(
     binding: &BindingDocument,
 ) -> Result<usize, PersistenceCodecError> {
     let mut bytes = 1usize + 16 + 8 + 1 + 8 + 2;
+    if binding.aggregate_state.is_some() {
+        bytes += std::mem::size_of::<i64>();
+    }
     if binding.occurrences.len() > u16::MAX as usize {
         return malformed("too many publication occurrences");
     }
@@ -168,11 +175,15 @@ pub fn encode_publication_payload(
     {
         return malformed("publication identity or frozen timestamp is invalid");
     }
-    if value.inputs.len() != binding.occurrences.len() {
-        return malformed("publication occurrence count differs from its binding");
-    }
     let mut out = Vec::with_capacity(maximum_publication_payload_bytes(binding)?);
-    out.push(1);
+    match (value.state_snapshot, binding.aggregate_state.is_some()) {
+        (None, false) => out.push(1),
+        (Some(snapshot), true) => {
+            out.push(2);
+            out.extend_from_slice(&snapshot.to_be_bytes());
+        }
+        _ => return malformed("publication state snapshot does not match its binding layout"),
+    }
     out.extend_from_slice(value.publication_id.as_bytes());
     out.extend_from_slice(&(value.publication_prepared_at_ms as i64).to_be_bytes());
     out.push(u8::from(value.logical_result_rows.is_some()));
@@ -180,8 +191,31 @@ pub fn encode_publication_payload(
         out.extend_from_slice(&rows.to_be_bytes());
     }
     out.extend_from_slice(&(value.inputs.len() as u16).to_be_bytes());
-    for (input, occurrence) in value.inputs.iter().zip(&binding.occurrences) {
+    for_each_publication_input(&value.inputs, binding, |fact| {
+        out.extend_from_slice(&(fact.len() as u16).to_be_bytes());
+        out.extend_from_slice(fact);
+    })?;
+    Ok(out)
+}
+
+pub(crate) fn validate_publication_inputs(
+    inputs: &[PublicationInput],
+    binding: &BindingDocument,
+) -> Result<(), PersistenceCodecError> {
+    for_each_publication_input(inputs, binding, |_| {})
+}
+
+fn for_each_publication_input(
+    inputs: &[PublicationInput],
+    binding: &BindingDocument,
+    mut consume: impl FnMut(&[u8]),
+) -> Result<(), PersistenceCodecError> {
+    if inputs.len() != binding.occurrences.len() {
+        return malformed("publication occurrence count differs from its binding");
+    }
+    for (input, occurrence) in inputs.iter().zip(&binding.occurrences) {
         let format = &occurrence.data_version;
+        format.validate()?;
         if input.relation_occurrence_id != occurrence.occurrence_id
             || input.object_id != occurrence.object_id
         {
@@ -192,15 +226,14 @@ pub fn encode_publication_payload(
         if fact.provider != format.provider
             || fact.format != format.name
             || fact.version != format.version
+            || fact.value.is_empty()
             || fact.value.len() > usize::from(format.max_value_bytes)
-            || fact.value.len() > 256
         {
             return malformed("publication input does not match its binding format");
         }
-        out.extend_from_slice(&(fact.value.len() as u16).to_be_bytes());
-        out.extend_from_slice(&fact.value);
+        consume(&fact.value);
     }
-    Ok(out)
+    Ok(())
 }
 
 pub fn decode_publication_payload(
@@ -209,10 +242,23 @@ pub fn decode_publication_payload(
     interpretation_revision: DocumentRevision,
     binding: &BindingDocument,
 ) -> Result<KeyedPublicationDocument, PersistenceCodecError> {
-    let mut cursor = Cursor { bytes, at: 0 };
-    if cursor.take(1)? != [1] {
-        return malformed("unknown publication payload layout");
+    if bytes.len() > maximum_publication_payload_bytes(binding)? {
+        return malformed("publication payload exceeds its declared binding size");
     }
+    let mut cursor = Cursor { bytes, at: 0 };
+    let state_snapshot = match (cursor.take(1)?[0], binding.aggregate_state.is_some()) {
+        (1, false) => None,
+        (2, true) => Some(i64::from_be_bytes(cursor.take(8)?.try_into().unwrap())),
+        (1 | 2, _) => {
+            return malformed("publication state snapshot does not match its binding layout");
+        }
+        (version, _) => {
+            return Err(PersistenceCodecError::UnknownFormatVersion {
+                document: "publication payload",
+                version: u32::from(version),
+            });
+        }
+    };
     let publication_id = PublicationIdentity::try_new(cursor.take(16)?.to_vec())?;
     let frozen = i64::from_be_bytes(cursor.take(8)?.try_into().unwrap());
     if frozen < 0 {
@@ -254,6 +300,7 @@ pub fn decode_publication_payload(
         interpretation_revision,
         inputs,
         logical_result_rows,
+        state_snapshot,
     })
 }
 struct Cursor<'a> {
@@ -333,6 +380,7 @@ mod tests {
                 interpretation_revision: DocumentRevision::try_from_bytes(&[2; 32]).unwrap(),
                 inputs,
                 logical_result_rows: Some(7),
+                state_snapshot: None,
             },
         )
     }
@@ -340,6 +388,7 @@ mod tests {
     fn binding_and_compact_publication_roundtrip_with_exact_fact_identities() {
         let (b, p) = fixture();
         let encoded = encode_binding(&b).unwrap();
+        assert_eq!(&encoded.as_bytes()[..2], &[8, 2]);
         assert_eq!(decode_binding(encoded.as_bytes()).unwrap(), b);
         let bytes = encode_publication_payload(&p, &b).unwrap();
         assert_eq!(

@@ -648,6 +648,7 @@ pub(crate) fn visit_relational_node_calls_observed<'a, E: From<FrozenCallError>>
             | NodeKind::PositionShard(_)
             | NodeKind::ContentApply(_)
             | NodeKind::WriteLayoutKey { .. }
+            | NodeKind::PersistentGroupingHash { .. }
             | NodeKind::ExchangeSource { .. } => {}
         }
         work.step().map_err(FrozenCallError::Control)?;

@@ -363,8 +363,3 @@ fn l6_regions_publish_one_boundary_segment_and_never_replace_addresses() {
         assert_eq!(o.0.record().snapshot().origin, 2);
     });
 }
-
-#[test]
-fn delivered_groups_refund_while_publication_and_reuse_race() {
-    model(crate::lane::delivery::delivery_release_racing_commit);
-}

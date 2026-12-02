@@ -23,6 +23,8 @@ mod scalar_arrow_profile;
 
 fn main() {
     development::emit();
+    // Preserve the reviewed compiler and locked sources for the admission
+    // estimates described in ADR-0190.
     // Cargo fingerprints the compiler; RUSTC is its build-script input, not a user override.
     println!("cargo:rerun-if-changed=../../Cargo.lock");
     println!("cargo:rerun-if-changed=src/scalar_resources/profile.rs");
@@ -41,9 +43,4 @@ fn main() {
                 .is_ok_and(scalar_arrow_profile::audited_compiler),
         "scalar Arrow request model requires the audited Rust compiler source"
     );
-    // Private enum layout uses this exact compiler's audited tagged/niche
-    // algorithm. Dependency features and target geometry are not checked; the
-    // grant is an admission estimate for the reviewed configuration.
-    // Design: ADR-0190 (docs/adr/ADR-0190-dependency-direction-by-structure-and-review.md)
-    println!("cargo:rustc-env=NOVAROCKS_SCALAR_ARROW_SOURCE=60.2.0");
 }

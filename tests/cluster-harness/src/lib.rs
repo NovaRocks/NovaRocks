@@ -2070,14 +2070,14 @@ const HEAVY_QUERY_EXECUTION_RESOURCES: [&str; 3] = [
 
 const QUERY_EXECUTION_RESOURCE_CATALOG_HANDLE_LEASE: &str = "catalog_handle_pins";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct BackendResourceSnapshot {
     pub index: usize,
     pub process_running: bool,
     pub resources: BTreeMap<String, f64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct QueryExecutionResourceSnapshot {
     pub fe_running: bool,
     pub backends: Vec<BackendResourceSnapshot>,
@@ -4571,6 +4571,77 @@ impl CrossProcessCluster {
         }
     }
 
+    /// Strong kill and original monitor evidence for an exact FE launch.
+    pub fn kill_original_frontend_until(
+        &mut self,
+        original: &process_resources::ProcessLaunchIdentity,
+        deadline: Instant,
+    ) -> Result<(novarocks_test_support::ManagedKillReceipt, Result<()>)> {
+        ensure!(
+            &self.fe_launch_identity == original && self.fe_process.pid() == original.pid,
+            "requested frontend kill names a different launch"
+        );
+        process_resources::recheck_process_launch_identity(original)?;
+        let stopped = self
+            .fe_process
+            .kill_live_until(deadline)
+            .context("kill original managed frontend and observe its exit");
+        let cleanup = self
+            .test_sessions
+            .as_mut()
+            .map(|plan| plan.end_role(RoleSlot::Frontend))
+            .transpose();
+        match (stopped, cleanup) {
+            (Ok(final_record), role_exit) => Ok((
+                final_record,
+                role_exit
+                    .map(|_| ())
+                    .context("close the original frontend role session"),
+            )),
+            (Err(primary), Ok(_)) => Err(primary),
+            (Err(primary), Err(cleanup)) => Err(primary.context(format!(
+                "also failed to close the original frontend role session: {cleanup:#}"
+            ))),
+        }
+    }
+
+    pub fn authenticated_role_process(
+        &self,
+        role: RoleSlot,
+    ) -> Result<novarocks_failpoint::target_binding::RoleProcessReceipt> {
+        self.test_sessions
+            .as_ref()
+            .context("authenticated process receipt has no role session")?
+            .process_receipt(role)?
+            .context("authenticated process receipt has no active role")
+    }
+
+    pub fn publish_i4_probe_selector(
+        &self,
+        index: usize,
+        run_token: &str,
+        probe: [u32; 3],
+    ) -> Result<()> {
+        self.ensure_be_index(index)?;
+        self.test_sessions
+            .as_ref()
+            .context("probe selector has no original role session")?
+            .publish_i4_probe_selector(index, run_token, probe)
+    }
+
+    pub fn i4_participation_records(
+        &self,
+        index: usize,
+        run_token: &str,
+        attempt: u64,
+    ) -> Result<[Option<String>; 2]> {
+        self.ensure_be_index(index)?;
+        self.test_sessions
+            .as_ref()
+            .context("participation observation has no original role session")?
+            .i4_participation_records(index, run_token, attempt)
+    }
+
     /// Operating-system identities for the currently launched FE and BEs, in
     /// backend launch order.
     pub fn process_launch_identities(
@@ -4956,6 +5027,36 @@ impl CrossProcessCluster {
             "FE SQLite database or sidecars survived offline wipe"
         );
         Ok(before)
+    }
+
+    /// Transfer the complete offline SQLite store into a fresh peer runtime.
+    pub fn copy_stopped_fe_state_store_to(&self, destination: &Path) -> Result<FeStateStoreFiles> {
+        let files = self.stopped_fe_state_store_files()?;
+        ensure!(
+            files.main_bytes.is_some_and(|bytes| bytes > 0),
+            "offline copy requires an existing nonempty FE SQLite database"
+        );
+        ensure!(
+            observe_fe_state_store(destination)? == FeStateStoreFiles::default(),
+            "peer SQLite destination already exists"
+        );
+        for (suffix, size) in FE_STATE_STORE_FILE_SUFFIXES.into_iter().zip([
+            files.main_bytes,
+            files.wal_bytes,
+            files.shared_memory_bytes,
+        ]) {
+            if let Some(size) = size {
+                let name = format!("{FE_STATE_STORE_FILE_NAME}{suffix}");
+                let copied = fs::copy(self.runtime_dir.join(&name), destination.join(&name))
+                    .with_context(|| format!("copy offline FE SQLite file {name}"))?;
+                ensure!(copied == size, "offline FE SQLite file {name} changed size");
+            }
+        }
+        ensure!(
+            observe_fe_state_store(destination)? == files,
+            "peer SQLite copy differs from the offline source"
+        );
+        Ok(files)
     }
 
     /// Restart the FE against a brand-new empty durable store, using this

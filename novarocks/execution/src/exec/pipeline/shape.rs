@@ -176,6 +176,10 @@ pub struct ReceiverSlot<P> {
     preparation: P,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Prepared input moves with its original permit without a new allocation."
+)]
 pub enum ReceiverPreparation {
     Empty,
     Ready(PreparedInput),

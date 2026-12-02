@@ -58,6 +58,29 @@ impl IcebergMvRefreshProviderActivation {
 }
 
 impl MvRefreshProviderActivation for IcebergMvRefreshProviderActivation {
+    fn prepare_aggregate_prefix_source(
+        &self,
+        request: super::OriginalAggregatePrefixPreparationRequest,
+    ) -> super::aggregate_prefix::AggregatePrefixPreparation {
+        use super::aggregate_prefix::{
+            AggregatePrefixPreparation, AggregatePrefixPreparationInput,
+        };
+        AggregatePrefixPreparation::new(
+            AggregatePrefixPreparationInput {
+                private: request.private,
+                basis: request.basis,
+                ports: self.ports.clone(),
+                kernel: self.query_kernel.clone(),
+                execution: request.execution,
+                context: request.context,
+            },
+            request.io,
+            request.turn,
+            request.owners,
+            request.capacity,
+            request.requests,
+        )
+    }
     fn prepare_write_source(
         &self,
         request: super::activation_request::OriginalMvWritePreparationRequest,
@@ -365,7 +388,7 @@ pub(crate) fn target_file_metadata(
 /// identity is exactly what ordinary DML row mutation sends, so the provider
 /// reading the input alone could not tell a publication from DML -- and that
 /// difference decides whether the single commit is a publication.
-fn incremental_publication_write_input(
+pub(super) fn incremental_publication_write_input(
     mode: MvIncrementalWriteMode,
     target_write_fields: &[novarocks_spi::connector::ConnectorWriteFieldRequest],
 ) -> Result<
@@ -635,7 +658,7 @@ fn invalid_activation(message: String) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::InvalidRequest, message)
 }
 
-async fn begin_pending_document_write_async_in(
+pub(super) async fn begin_pending_document_write_async_in(
     request: novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest,
     exact_lease: &ConnectorWrite,
     planning_pin: &ConnectorControlPlanningPin,

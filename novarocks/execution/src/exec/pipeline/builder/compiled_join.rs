@@ -52,7 +52,9 @@ fn compiled_join_producers(
     input_positions: i32,
 ) -> ExecutionResult<Option<Arc<NativeRuntimeFilterProducerFactory>>> {
     let ProgramNodeKind::Join {
-        runtime_filters, ..
+        runtime_filters,
+        runtime_filter_build_presence,
+        ..
     } = program
         .graph()
         .nodes()
@@ -70,11 +72,14 @@ fn compiled_join_producers(
             format!("compiled node {} is not a hash join", id.index()),
         ));
     };
-    let Some(first) = runtime_filters.first() else {
+    let first = runtime_filter_build_presence
+        .as_ref()
+        .or_else(|| runtime_filters.first().map(|filter| &filter.producer));
+    let Some(first) = first else {
         return Ok(None);
     };
     let session =
-        runtime_filter_session(&ctx.runtime_filter_execution, first.producer.binding_id())?.clone();
+        runtime_filter_session(&ctx.runtime_filter_execution, first.binding_id())?.clone();
     let mut producers = Vec::with_capacity(runtime_filters.len());
     for filter in runtime_filters {
         let producer = &filter.producer;
@@ -91,7 +96,7 @@ fn compiled_join_producers(
         }
         producers.push((filter.key_ordinal, runtime_filter_producer(producer)?));
     }
-    NativeRuntimeFilterProducerFactory::from_compiled(
+    let factory = NativeRuntimeFilterProducerFactory::from_compiled(
         &producers,
         plan.eq_null_safe(),
         |ordinal| {
@@ -106,10 +111,22 @@ fn compiled_join_producers(
             })?;
             Ok(root_value_type(program, site)?.data_type().clone())
         },
-        session,
+        Arc::clone(&session),
         input_positions,
-    )
-    .map(|factory| Some(Arc::new(factory)))
+    )?;
+    let factory = match runtime_filter_build_presence {
+        Some(producer) if producer.is_exact_true_build_input() => {
+            factory.with_exact_true_build_input(runtime_filter_producer(producer)?, session)?
+        }
+        Some(_) => {
+            return Err(program_failure(
+                FragmentBindingErrorKind::InvalidAssignment,
+                "compiled join build presence has no exact true input contract",
+            ));
+        }
+        None => factory,
+    };
+    Ok(Some(Arc::new(factory)))
 }
 
 pub(super) fn build_hash_join(

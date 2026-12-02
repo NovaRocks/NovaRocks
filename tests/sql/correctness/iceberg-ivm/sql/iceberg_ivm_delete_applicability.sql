@@ -29,6 +29,7 @@
 
 -- query 1
 -- @skip_result_check=true
+CREATE SCHEMA ice_rest.uea4g_ivm_${uuid0};
 
 -- query 2
 -- @skip_result_check=true

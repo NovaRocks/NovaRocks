@@ -89,7 +89,8 @@ fn physical_outer(input: &p::PhysicalNode) -> Result<(usize, usize), Error> {
             rows.len(),
             bytes::<Box<[novarocks_expression_contract::RootOrdinal]>>(rows.len())?,
         ),
-        p::NodeKind::WriteLayoutKey { key_inputs, .. } => {
+        p::NodeKind::WriteLayoutKey { key_inputs, .. }
+        | p::NodeKind::PersistentGroupingHash { key_inputs, .. } => {
             (key_inputs.len(), bytes::<p::ValueId>(key_inputs.len())?)
         }
         p::NodeKind::PositionShard(spec) => (
@@ -118,6 +119,10 @@ fn wire_outer(input: &wire::PhysicalNode) -> Result<(usize, usize), Error> {
             bytes::<wire::RootOrdinals>(v.root_rows.capacity())?,
         ),
         Some(wire::physical_node::Kind::WriteLayoutKey(v)) => (
+            v.key_input_value_ids.len(),
+            bytes::<u32>(v.key_input_value_ids.capacity())?,
+        ),
+        Some(wire::physical_node::Kind::PersistentGroupingHash(v)) => (
             v.key_input_value_ids.len(),
             bytes::<u32>(v.key_input_value_ids.capacity())?,
         ),
@@ -233,7 +238,8 @@ fn prepare_encode(
             total
         }
         p::NodeKind::GenerateSeries { step, .. } => 2 + usize::from(step.is_some()),
-        p::NodeKind::WriteLayoutKey { key_inputs, .. } => {
+        p::NodeKind::WriteLayoutKey { key_inputs, .. }
+        | p::NodeKind::PersistentGroupingHash { key_inputs, .. } => {
             model.refs = add(model.refs, add(key_inputs.len(), 1)?)?;
             model.request::<u32>(key_inputs.len(), 1)?;
             0
@@ -326,6 +332,11 @@ fn prepare_encode(
         p::NodeKind::WriteLayoutKey {
             key_inputs,
             output_key,
+        }
+        | p::NodeKind::PersistentGroupingHash {
+            key_inputs,
+            output_key,
+            ..
         } => {
             for id in key_inputs.iter().chain(std::iter::once(output_key)) {
                 reference(id.get(), values, w)?;
@@ -470,6 +481,11 @@ fn prepare_decode(
             model.request::<p::ValueId>(v.key_input_value_ids.len(), 2)?;
             0
         }
+        Some(wire::physical_node::Kind::PersistentGroupingHash(v)) => {
+            model.refs = add(model.refs, add(v.key_input_value_ids.len(), 1)?)?;
+            model.request::<p::ValueId>(v.key_input_value_ids.len(), 2)?;
+            0
+        }
         Some(wire::physical_node::Kind::PositionShard(v)) => {
             model.refs = add(model.refs, add(mul(v.inputs.len(), 4)?, 9)?)?;
             model.request::<p::PositionShardInput>(v.inputs.len(), 2)?;
@@ -561,6 +577,12 @@ fn prepare_decode(
             }
         }
         Some(wire::physical_node::Kind::WriteLayoutKey(v)) => {
+            reference(required(v.output_key_value_id, w)?, values, w)?;
+            for id in &v.key_input_value_ids {
+                reference(*id, values, w)?;
+            }
+        }
+        Some(wire::physical_node::Kind::PersistentGroupingHash(v)) => {
             reference(required(v.output_key_value_id, w)?, values, w)?;
             for id in &v.key_input_value_ids {
                 reference(*id, values, w)?;
@@ -741,6 +763,22 @@ fn emit_encode(
                 output_key_value_id: Some(output_key.get()),
             })
         }
+        p::NodeKind::PersistentGroupingHash {
+            key_inputs,
+            output_key,
+            algorithm,
+        } => {
+            let mut ids = reserve(key_inputs.len(), w)?;
+            for id in key_inputs {
+                ids.push(id.get());
+                w.step()?;
+            }
+            wire::physical_node::Kind::PersistentGroupingHash(wire::PersistentGroupingHashNode {
+                key_input_value_ids: ids,
+                output_key_value_id: Some(output_key.get()),
+                algorithm: properties::encode_hash(*algorithm),
+            })
+        }
         p::NodeKind::PositionShard(spec) => {
             let mut routes = reserve(spec.inputs.len(), w)?;
             for input in &spec.inputs {
@@ -848,6 +886,18 @@ fn emit_decode(
             p::NodeKind::WriteLayoutKey {
                 key_inputs: boxed(ids, w)?,
                 output_key: p::ValueId::new(required(v.output_key_value_id, w)?),
+            }
+        }
+        Some(wire::physical_node::Kind::PersistentGroupingHash(v)) => {
+            let mut ids = reserve(v.key_input_value_ids.len(), w)?;
+            for id in &v.key_input_value_ids {
+                ids.push(p::ValueId::new(*id));
+                w.step()?;
+            }
+            p::NodeKind::PersistentGroupingHash {
+                key_inputs: boxed(ids, w)?,
+                output_key: p::ValueId::new(required(v.output_key_value_id, w)?),
+                algorithm: properties::decode_hash(v.algorithm)?,
             }
         }
         Some(wire::physical_node::Kind::PositionShard(v)) => {

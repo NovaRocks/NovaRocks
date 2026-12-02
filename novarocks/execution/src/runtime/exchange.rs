@@ -200,6 +200,7 @@ pub struct ExecutionExchangeRegistry {
     unit_slots: super::exchange_slots::ExchangeSlotRegistry,
     canceled_keys: Mutex<HashMap<ExchangeKey, Instant>>,
     receivers: Mutex<HashMap<ExchangeKey, Arc<Receiver>>>,
+    directory_observation: Option<novarocks_memory::LaneShards>,
 }
 
 impl Default for ExecutionExchangeRegistry {
@@ -214,10 +215,28 @@ impl ExecutionExchangeRegistry {
     }
 
     pub fn with_flow_limits(limits: super::execution_runtime::ExchangeFlowLimits) -> Self {
+        Self::with_directory_observation(limits, None)
+    }
+
+    pub(super) fn with_directory_observation(
+        limits: super::execution_runtime::ExchangeFlowLimits,
+        observation: Option<novarocks_memory::LaneShards>,
+    ) -> Self {
         Self {
-            unit_slots: super::exchange_slots::ExchangeSlotRegistry::new(limits),
+            unit_slots: super::exchange_slots::ExchangeSlotRegistry::with_directory_observation(
+                limits,
+                observation.clone(),
+            ),
             canceled_keys: Mutex::new(HashMap::new()),
             receivers: Mutex::new(HashMap::new()),
+            directory_observation: observation,
+        }
+    }
+
+    fn with_directory_owner<T>(&self, step: impl FnOnce() -> T) -> T {
+        match &self.directory_observation {
+            Some(observation) => observation.run_service(step),
+            None => step(),
         }
     }
 }
@@ -242,7 +261,7 @@ fn mark_key_canceled(registry: &ExecutionExchangeRegistry, key: ExchangeKey) {
         .lock()
         .expect("exchange canceled keys lock");
     cleanup_canceled_keys_locked(&mut guard, now);
-    guard.insert(key, now);
+    registry.with_directory_owner(|| guard.insert(key, now));
 }
 
 fn is_key_canceled(registry: &ExecutionExchangeRegistry, key: &ExchangeKey) -> bool {
@@ -420,6 +439,9 @@ fn get_or_create(registry: &ExecutionExchangeRegistry, key: ExchangeKey) -> Arc<
 
     let mut guard = registry.receivers.lock().expect("exchange lock");
     let existed = guard.contains_key(&key);
+    if !existed {
+        registry.with_directory_owner(|| guard.reserve(1));
+    }
     let receiver = guard
         .entry(key)
         .or_insert_with(|| {

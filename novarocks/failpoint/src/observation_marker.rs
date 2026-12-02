@@ -26,6 +26,7 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum ObservationAction {
     TaskProtocol,
+    ParticipationLifecycle,
     ReaderMarker,
     WriterMarker,
     CatalogMaterialization,
@@ -37,6 +38,7 @@ impl ObservationAction {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::TaskProtocol => "task-protocol",
+            Self::ParticipationLifecycle => "participation-lifecycle",
             Self::ReaderMarker => "reader-marker",
             Self::WriterMarker => "writer-marker",
             Self::CatalogMaterialization => "catalog-materialization",
@@ -93,8 +95,8 @@ macro_rules! marker_registry {
 
 use MarkerActivation::{FaultInjection, Observation, Unconditional};
 use ObservationAction::{
-    CatalogLifecycle, CatalogMaterialization, ExchangeSnapshot, ReaderMarker, TaskProtocol,
-    WriterMarker,
+    CatalogLifecycle, CatalogMaterialization, ExchangeSnapshot, ParticipationLifecycle,
+    ReaderMarker, TaskProtocol, WriterMarker,
 };
 
 marker_registry! {
@@ -129,6 +131,11 @@ marker_registry! {
     MEM_1_M07_ROOT_OBSERVATION_BUILD => ("NOVAROCKS_MEM_1_M07_ROOT_OBSERVATION_BUILD", Fixture, Unconditional, ["build_identity", "commit", "root_observation"]),
     MEM_1_M07_ROOT_OBSERVATION_FE => ("NOVAROCKS_MEM_1_M07_ROOT_OBSERVATION_FE", Fixture, Unconditional, ["frontend_process_id"]),
     MV_ACTION_ACTUAL_EXIT => ("NOVAROCKS_MV_ACTION_ACTUAL_EXIT", MaterializedView, Unconditional, ["backend", "client_query_id", "execution_id", "external_effect", "session_key", "stage", "statement_generation", "status_version", "task"]),
+    MV_AGGREGATE_STATE_ADJUDICATED => ("NOVAROCKS_MV_AGGREGATE_STATE_ADJUDICATED", MaterializedView, Unconditional, ["publication_id", "asserted_parent", "candidate_snapshot", "observed_main", "conclusion"]),
+    MV_AGGREGATE_PREFIX_VERIFIED => ("NOVAROCKS_MV_AGGREGATE_PREFIX_VERIFIED", MaterializedView, Unconditional, ["result_snapshot", "state_from", "state_to", "requested", "matched", "insufficient_keys"]),
+    MV_AGGREGATE_REFRESH_PLANNED => ("NOVAROCKS_MV_AGGREGATE_REFRESH_PLANNED", MaterializedView, Unconditional, ["catalog", "namespace", "table", "publication_id", "strategy", "result_snapshot", "state_snapshot", "delta_bytes", "complete_bytes", "partition_bytes"]),
+    MV_AGGREGATE_SCOPE_RESOLVED => ("NOVAROCKS_MV_AGGREGATE_SCOPE_RESOLVED", MaterializedView, Unconditional, ["execution_id", "task", "channel", "present"]),
+    MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED => ("NOVAROCKS_MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED", MaterializedView, Unconditional, ["execution_id", "fragment_id", "plan_node_id"]),
     MV_SCAN_PRUNING_COVERAGE => ("NOVAROCKS_MV_SCAN_PRUNING_COVERAGE", MaterializedView, Unconditional, ["execution_id", "scan", "basis", "files", "identity_digest"]),
     MV_CONTENT_TARGET_ENUMERATION_CLOSED => ("NOVAROCKS_MV_CONTENT_TARGET_ENUMERATION_CLOSED", MaterializedView, FaultInjection, ["execution_id", "scan", "token"]),
     MV_CONTENT_APPLY_INSERT_DROPPED => ("NOVAROCKS_MV_CONTENT_APPLY_INSERT_DROPPED", MaterializedView, FaultInjection, ["execution_id", "driver_id", "task_key", "token"]),
@@ -151,8 +158,8 @@ marker_registry! {
     PARTICIPATION_ESTABLISH_APPLIED => ("NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED", Participation, Observation(TaskProtocol), ["backend", "execution_id", "frontend"]),
     PARTICIPATION_ESTABLISH_CONFLICT => ("NOVAROCKS_PARTICIPATION_ESTABLISH_CONFLICT", Participation, Observation(TaskProtocol), ["backend", "execution_id", "frontend"]),
     PARTICIPATION_ESTABLISH_IDEMPOTENT => ("NOVAROCKS_PARTICIPATION_ESTABLISH_IDEMPOTENT", Participation, Observation(TaskProtocol), ["backend", "execution_id", "frontend"]),
-    PARTICIPATION_LEASE_EXPIRED => ("NOVAROCKS_PARTICIPATION_LEASE_EXPIRED", Participation, Observation(TaskProtocol), ["backend", "execution_id", "frontend"]),
-    PARTICIPATION_TERMINATION_COMPLETED => ("NOVAROCKS_PARTICIPATION_TERMINATION_COMPLETED", Participation, Observation(TaskProtocol), ["backend", "cause", "execution_id", "frontend", "retained_tasks"]),
+    PARTICIPATION_LEASE_EXPIRED => ("NOVAROCKS_PARTICIPATION_LEASE_EXPIRED", Participation, Observation(ParticipationLifecycle), ["backend", "close_epoch", "execution_id", "frontend"]),
+    PARTICIPATION_TERMINATION_COMPLETED => ("NOVAROCKS_PARTICIPATION_TERMINATION_COMPLETED", Participation, Observation(ParticipationLifecycle), ["backend", "cause", "close_epoch", "execution_id", "frontend"]),
     TASK_CONSTANT_IPC_RECORD => ("NOVAROCKS_TASK_CONSTANT_IPC_RECORD", Task, Observation(TaskProtocol), ["backend", "body_bytes", "execution_id", "fragment", "pool_id", "retained_bytes", "rows", "stage", "task"]),
     TASK_VALUES_BACKING => ("NOVAROCKS_TASK_VALUES_BACKING", Task, Observation(TaskProtocol), ["backend", "backing", "columns", "execution_id", "fragment", "node_id", "retained_bytes", "rows", "stage", "task"]),
     TASK_PLAN_STRUCTURE => ("NOVAROCKS_TASK_PLAN_STRUCTURE", Task, Observation(TaskProtocol), ["backend", "execution_id", "fragment", "max_control_use_depth", "stage", "task"]),
@@ -224,6 +231,21 @@ mod tests {
             }
         }
         assert!(lookup("NOVAROCKS_UNKNOWN_MARKER").is_none());
+    }
+
+    #[test]
+    fn participation_lifecycle_records_use_their_own_action_and_epoch() {
+        for name in [
+            PARTICIPATION_LEASE_EXPIRED,
+            PARTICIPATION_TERMINATION_COMPLETED,
+        ] {
+            let marker = lookup(name).unwrap();
+            assert_eq!(marker.activation, Observation(ParticipationLifecycle));
+            assert!(marker.keys.contains(&"close_epoch"));
+        }
+        let completed = lookup(PARTICIPATION_TERMINATION_COMPLETED).unwrap();
+        assert!(completed.keys.contains(&"cause"));
+        assert!(!completed.keys.contains(&"retained_tasks"));
     }
 
     #[test]

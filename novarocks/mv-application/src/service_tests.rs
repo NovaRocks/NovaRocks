@@ -313,7 +313,7 @@ fn finalization_facts(
                 ConnectorTableObjectId::try_new(Bytes::from_static(b"base-object"))
                     .expect("base object ID"),
                 None,
-                7,
+                Some(7),
             )
             .expect("base fact"),
         ],

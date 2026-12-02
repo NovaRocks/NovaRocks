@@ -166,6 +166,7 @@ pub(crate) struct AttemptRuntimeFilterDeploymentBindingFacts {
     pub role: AttemptRuntimeFilterBindingRoleFacts,
     pub feedback_wait: Option<FrontendRuntimeFilterFeedbackWaitEligibility>,
     pub content_demand: bool,
+    pub required_scope: bool,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum FrontendRuntimeFilterFeedbackWaitEligibility {
@@ -231,7 +232,8 @@ impl AttemptRuntimeFilterFacts {
                             })?;
                             Some(&value.ty)
                         }
-                        novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => None,
+                        novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey { .. }
+                        | novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => None,
                     };
                     (completed_consumer_role(consumer, scan_type)?, None)
                 }
@@ -248,6 +250,12 @@ impl AttemptRuntimeFilterFacts {
                     novarocks_physical_plan::RuntimeFilterBindingRole::Consumer(index) =>
                         matches!(filter.consumers[index].target,
                             novarocks_physical_plan::RuntimeFilterConsumerTarget::ContentDemandScanField { .. }),
+                    novarocks_physical_plan::RuntimeFilterBindingRole::Producer(_) => false,
+                },
+                required_scope: match binding.role {
+                    novarocks_physical_plan::RuntimeFilterBindingRole::Consumer(index) =>
+                        matches!(filter.consumers[index].target,
+                            novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan { .. }),
                     novarocks_physical_plan::RuntimeFilterBindingRole::Producer(_) => false,
                 },
             });
@@ -443,7 +451,8 @@ fn completed_reduction(
                 .find_map(|producer| match producer.target {
                     PhysicalProducerTarget::AggregateTopNKey { limit, .. } => Some(limit),
                     PhysicalProducerTarget::JoinBuildKey { .. }
-                    | PhysicalProducerTarget::ContentDemand { .. } => None,
+                    | PhysicalProducerTarget::ContentDemand { .. }
+                    | PhysicalProducerTarget::JoinBuildPresence => None,
                 })
                 .ok_or_else(|| {
                     format!(
@@ -535,7 +544,8 @@ fn validate_producer_target(
     producer: &RuntimeFilterProducer,
 ) -> Result<(), String> {
     match producer.target {
-        PhysicalProducerTarget::ContentDemand { .. } => {}
+        PhysicalProducerTarget::ContentDemand { .. }
+        | PhysicalProducerTarget::JoinBuildPresence => {}
         PhysicalProducerTarget::JoinBuildKey { equality } => {
             filter
                 .equality_witnesses
@@ -578,7 +588,8 @@ fn producer_target_facts(
             })
         }
         PhysicalProducerTarget::AggregateTopNKey { .. }
-        | PhysicalProducerTarget::ContentDemand { .. } => None,
+        | PhysicalProducerTarget::ContentDemand { .. }
+        | PhysicalProducerTarget::JoinBuildPresence => None,
     }
 }
 
@@ -598,6 +609,15 @@ fn validate_consumer_target(
                 Err("a join probe runtime filter applies to a named join input".to_string())
             }
         },
+        PhysicalConsumerTarget::RequiredScopeScan { .. } => {
+            if scan_type.is_some() || consumer.apply_point != PhysicalApplyPoint::ScanSource {
+                return Err(
+                    "required aggregate group scope must name the source without a scan field"
+                        .into(),
+                );
+            }
+            Ok(())
+        }
         PhysicalConsumerTarget::ScanField { .. }
         | PhysicalConsumerTarget::ContentDemandScanField { .. }
         | PhysicalConsumerTarget::AggregateTopNScanField { .. } => {
@@ -629,7 +649,8 @@ fn consumer_target_facts(
         },
         PhysicalConsumerTarget::ScanField { .. }
         | PhysicalConsumerTarget::ContentDemandScanField { .. }
-        | PhysicalConsumerTarget::AggregateTopNScanField { .. } => {
+        | PhysicalConsumerTarget::AggregateTopNScanField { .. }
+        | PhysicalConsumerTarget::RequiredScopeScan { .. } => {
             AttemptRuntimeFilterConsumerTarget::SourceBoundary
         }
     }
@@ -710,6 +731,11 @@ fn seal_split_feedback_waits_observed(
     let mut by_filter = BTreeMap::<RuntimeFilterId, Vec<_>>::new();
     for binding in bindings {
         work.step()?;
+        if binding.required_scope {
+            // The physical plan's mandatory wait graph has already verified this edge.
+            binding.feedback_wait = Some(FrontendRuntimeFilterFeedbackWaitEligibility::Eligible);
+            continue;
+        }
         if matches!(&binding.role, AttemptRuntimeFilterBindingRoleFacts::Consumer {
             feedback_scan_type: Some(ty), ..
         } if ty.value_type().temporal().is_none())

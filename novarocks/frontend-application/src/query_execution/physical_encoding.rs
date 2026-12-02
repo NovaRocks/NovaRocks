@@ -717,6 +717,15 @@ fn completed_plan_submission_fragments(
             FragmentSink::Stream { .. }
             | FragmentSink::Multicast { .. }
             | FragmentSink::Router { .. } => NativeSubmissionFragmentRole::NonTerminal,
+            // Read-only ContentApply drains its inputs and emits only the
+            // node-authored DeleteVerification edge to the result fragment.
+            FragmentSink::Noop
+                if matches!(fragment.summaries(), [summary]
+                    if summary.kind() == novarocks_physical_plan::SummaryKind::DeleteVerification
+                    && summary.author == novarocks_physical_plan::SummaryAuthor::Node(fragment.root())) =>
+            {
+                NativeSubmissionFragmentRole::NonTerminal
+            }
             other => {
                 return Err(format!(
                     "completed plan fragment {} has sink {other:?}, which this path does not submit",
@@ -885,7 +894,7 @@ fn completed_plan_scan_facts(
             continue;
         };
         let consumer = &plan.runtime_filters()[&binding.filter].consumers[index];
-        if consumer.apply_point != novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource {
+        if !consumer.constrains_provider_scan_value() {
             continue;
         }
         let [value] = consumer.endpoint.values.as_ref() else {

@@ -282,8 +282,8 @@ impl ParticipationHostRecord {
             ticket: Some(ticket),
         };
         if !matches!(&ticket.effect,
-            WorkerAction::Participation(ParticipationEffect::CloseExternalAdmission {participation, reason: frozen, ..})
-            if *participation == self.identity && *frozen == reason)
+            WorkerAction::Participation(ParticipationEffect::CloseExternalAdmission {participation, close, ..})
+            if *participation == self.identity && close.abort_cause() == reason)
         {
             return Err(reject(TaskIoError::WrongOwner, ticket));
         }

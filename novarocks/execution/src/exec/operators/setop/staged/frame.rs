@@ -27,7 +27,6 @@ use crate::{
             IndexPurpose, KeySpec, SealedCapture,
         },
         operators::local_exchanger::LocalExchanger,
-        pipeline::driver_step::StepDelivery,
         shared_stage::{
             build_collection::{BeginClaim, BuildCollection},
             funded_shared, funded_vec,
@@ -215,7 +214,11 @@ impl SetOpFrame {
         first
     }
 
-    pub(super) fn begin_keys(&self, work: &BulkWork<'_>) -> ExecutionResult<bool> {
+    pub(super) fn begin_keys(
+        &self,
+        work: &BulkWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<bool> {
         let (mut inputs, mut obligation) =
             match self.inputs.claim_begin(work.owner, work.control)? {
                 BeginClaim::Claimed {
@@ -255,7 +258,8 @@ impl SetOpFrame {
                         graph,
                         workers_remaining: self.completion.participants().finalizers.get(),
                     };
-                    self.inputs.complete_begin(&mut obligation)?;
+                    self.inputs
+                        .complete_begin_with_work(&mut obligation, account)?;
                     Ok(true)
                 }
                 Phase::Retired | Phase::Retiring => {
@@ -276,7 +280,11 @@ impl SetOpFrame {
     /// Settle one installed F after it returned all leases and released its
     /// graph handle. The final worker can then release captured inputs before
     /// constructing the bitmap domain.
-    pub(super) fn finish_keys(&self, work: &BulkWork<'_>) -> ExecutionResult<bool> {
+    pub(super) fn finish_keys(
+        &self,
+        work: &BulkWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<bool> {
         let mut phase = self.phase()?;
         let Phase::Keys {
             workers_remaining, ..
@@ -311,7 +319,9 @@ impl SetOpFrame {
             work.control,
             contract,
         )?;
-        *phase = Phase::Bitmap(funded_shared(work.owner, BitmapPhase { keys, init })?);
+        let bitmap = funded_shared(work.owner, BitmapPhase { keys, init })?;
+        crate::exec::pipeline::driver_step::check_work(account)?;
+        *phase = Phase::Bitmap(bitmap);
         drop(phase);
         self.completion.finalized_step();
         Ok(true)
@@ -326,19 +336,16 @@ impl SetOpFrame {
         let mut phase = self.phase()?;
         let published = match &*phase {
             Phase::Bitmap(bitmap) => {
-                let mut delivery = StepDelivery::prepare(account)?;
-                let artifact = delivery.run(|| {
-                    funded_shared(
-                        work.owner,
-                        Artifact {
-                            keys: bitmap.keys.clone(),
-                            bits,
-                            membership: self.membership,
-                        },
-                    )
-                })?;
+                let artifact = funded_shared(
+                    work.owner,
+                    Artifact {
+                        keys: bitmap.keys.clone(),
+                        bits,
+                        membership: self.membership,
+                    },
+                )?;
                 let len = artifact.keys.len();
-                *phase = match self.inputs.publish_prepared(artifact, len, delivery)? {
+                *phase = match self.inputs.publish_prepared(artifact, len, account)? {
                     PublishResult::Installed => Phase::Published,
                     PublishResult::NotNeeded(_) => Phase::Retired,
                 };

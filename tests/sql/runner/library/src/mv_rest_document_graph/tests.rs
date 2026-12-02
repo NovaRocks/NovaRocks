@@ -5,6 +5,7 @@
 
 use super::*;
 use serde_json::json;
+use wire::PublicationLayout::{AggregateState, Ordinary};
 
 const GOLDEN_ID: &str = "b4e51690c34c67348567bf924b8bb5d41ed7f2dc43621d985e352facb425b17e";
 const GOLDEN_VERSION: &str = r#"{"v":2,"owner":"novarocks.mv","name":"definition","format":{"owner":"novarocks.mv","name":"definition","version":1},"refs":[],"content":"YWJj","id":"b4e51690c34c67348567bf924b8bb5d41ed7f2dc43621d985e352facb425b17e"}"#;
@@ -93,16 +94,16 @@ fn manual_binding_and_compact_publication() {
     assert_eq!(b[0].name, "connector-snapshot-id");
     assert_eq!(b[0].version, 1);
     assert_eq!(b[0].maximum, 9);
-    let p = wire::publication(&bytes(P_HEX), &b).unwrap();
+    let p = wire::publication(&bytes(P_HEX), &b, Ordinary).unwrap();
     assert_eq!(p.id, [0x11; 16]);
     assert_eq!(p.rows, Some(7));
-    assert!(wire::publication(&bytes(P_HEX), &b[..1]).is_err());
+    assert!(wire::publication(&bytes(P_HEX), &b[..1], Ordinary).is_err());
     let mut trailing = bytes(P_HEX);
     trailing.push(0);
-    assert!(wire::publication(&trailing, &b).is_err());
+    assert!(wire::publication(&trailing, &b, Ordinary).is_err());
     let mut bounded = b.clone();
     bounded[0].maximum = 8;
-    assert!(wire::publication(&bytes(P_HEX), &bounded).is_err());
+    assert!(wire::publication(&bytes(P_HEX), &bounded, Ordinary).is_err());
     let mut unknown = bytes(B_HEX);
     unknown.extend([0x18, 1]);
     assert!(wire::binding(&unknown).is_err());
@@ -162,12 +163,14 @@ fn large_publication_keeps_the_binding_count_and_declared_value_bounds() {
     assert_eq!(decoded.binding.as_deref(), Some(GOLDEN_ID));
     assert_eq!(decoded.payload, payload);
     assert_eq!(
-        wire::publication(&decoded.payload, &formats).unwrap().rows,
+        wire::publication(&decoded.payload, &formats, Ordinary)
+            .unwrap()
+            .rows,
         Some(7)
     );
     let mut narrower = formats;
     narrower[0].maximum = 8;
-    assert!(wire::publication(&decoded.payload, &narrower).is_err());
+    assert!(wire::publication(&decoded.payload, &narrower, Ordinary).is_err());
 }
 #[test]
 fn two_publications_share_binding_and_current_properties() {
@@ -497,4 +500,238 @@ fn retirement_wire_binds_the_exact_original_operation() {
     assert_ne!(second.revision, first.revision);
     payload.pop();
     assert!(wire::retirement(&frame(&payload)).is_err());
+}
+
+fn proto_varint(out: &mut Vec<u8>, mut value: usize) {
+    while value >= 128 {
+        out.push((value as u8 & 0x7f) | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+fn proto_bytes(out: &mut Vec<u8>, field: usize, content: &[u8]) {
+    proto_varint(out, (field << 3) | 2);
+    proto_varint(out, content.len());
+    out.extend_from_slice(content);
+}
+
+const STORAGE_UUID: &str = "33333333-3333-3333-3333-333333333333";
+
+fn state_binding_body(layout_revision: &[u8], layout_digest: &[u8]) -> Vec<u8> {
+    let mut layout = Vec::new();
+    proto_bytes(&mut layout, 1, layout_revision);
+    proto_bytes(&mut layout, 2, layout_digest);
+    let mut state = Vec::new();
+    proto_bytes(
+        &mut state,
+        1,
+        b"__novarocks_mv_state_010203040506770809000a0b0c0d0e0f",
+    );
+    proto_bytes(&mut state, 2, &[0x22; 16]);
+    proto_bytes(&mut state, 3, &[0x33; 16]);
+    proto_bytes(&mut state, 4, &layout);
+    let mut binding = bytes(B_HEX);
+    binding[1] = 3;
+    proto_bytes(&mut binding, 7, &state);
+    binding
+}
+
+fn state_publication(snapshot: i64) -> Vec<u8> {
+    let mut publication = vec![2];
+    publication.extend_from_slice(&snapshot.to_be_bytes());
+    publication.extend_from_slice(&bytes(P_HEX)[1..]);
+    publication
+}
+
+#[test]
+fn private_binding_and_publication_discriminate_the_exact_format_pair() {
+    let raw = state_binding_body(&[0x44; 32], &[0x55; 32]);
+    let binding = wire::binding(&raw).unwrap();
+    assert_eq!(binding.format_version(), 3);
+    assert_eq!(binding.publication_layout(), AggregateState);
+    let state = binding.aggregate_state.unwrap();
+    assert_eq!(state.storage_uuid, STORAGE_UUID);
+    assert_eq!(state.layout_revision, "44".repeat(32));
+    let publication = state_publication(701);
+    let p = wire::publication(&publication, &binding.formats, AggregateState).unwrap();
+    assert_eq!(p.state_snapshot, Some(701));
+    assert_eq!(p.rows, Some(7));
+    assert_eq!(
+        p.watermarks,
+        wire::publication(&bytes(P_HEX), &binding.formats, Ordinary)
+            .unwrap()
+            .watermarks
+    );
+    assert!(wire::publication(&publication, &binding.formats, Ordinary).is_err());
+    assert!(wire::publication(&bytes(P_HEX), &binding.formats, AggregateState).is_err());
+    for bad in [
+        state_publication(0),
+        state_publication(-1),
+        publication[..8].to_vec(),
+    ] {
+        assert!(wire::publication(&bad, &binding.formats, AggregateState).is_err());
+    }
+    let mut unexpected_state = raw;
+    unexpected_state[1] = 2;
+    assert!(wire::binding(&unexpected_state).is_err());
+    let mut missing_state = bytes(B_HEX);
+    missing_state[1] = 3;
+    assert!(wire::binding(&missing_state).is_err());
+}
+
+// Make a canonical, rehashed v2 envelope so graph failures are specifically
+// about the document link and body, rather than an incidental hash mismatch.
+fn insert_version(
+    properties: &mut Value,
+    owner: &str,
+    name: &str,
+    version: u32,
+    refs: &BTreeMap<&str, &str>,
+    content: &[u8],
+) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"novarocks-document-identity/v2\0");
+    for part in [owner, name, owner, name] {
+        hash.update((part.len() as u32).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    hash.update(version.to_be_bytes());
+    hash.update((refs.len() as u32).to_be_bytes());
+    let mut frames = Vec::new();
+    for (rel, id) in refs {
+        hash.update((rel.len() as u32).to_be_bytes());
+        hash.update(rel.as_bytes());
+        hash.update(bytes(id));
+        frames.push(format!(r#"{{"rel":"{rel}","id":"{id}"}}"#));
+    }
+    hash.update((content.len() as u64).to_be_bytes());
+    hash.update(content);
+    let id = wire::hex(&hash.finalize());
+    let refs = frames.join(",");
+    let content = wire::base64url(content);
+    properties[format!("novarocks.doc.v2.rev.{id}")] = json!(format!(
+        r#"{{"v":2,"owner":"{owner}","name":"{name}","format":{{"owner":"{owner}","name":"{name}","version":{version}}},"refs":[{refs}],"content":"{content}","id":"{id}"}}"#,
+    ));
+    id
+}
+
+#[test]
+fn graph_links_private_binding_to_the_exact_layout_and_its_own_publication() {
+    use sha2::{Digest, Sha256};
+    let f = fixture();
+    let definition = f["definition"].as_str().unwrap();
+    let mapping = f["mapping"].as_str().unwrap();
+    let mut r = response(vec![snapshot(1, None, "append", Some(frame(0x11)))]);
+    r["metadata"]["table-uuid"] = json!(STORAGE_UUID);
+    let props = &mut r["metadata"]["properties"];
+    let mut l = vec![8, 3];
+    proto_bytes(&mut l, 2, &bytes(definition));
+    let mut target = Vec::new();
+    proto_bytes(&mut target, 1, STORAGE_UUID.as_bytes());
+    proto_bytes(&mut target, 2, b"schema");
+    proto_bytes(&mut target, 3, b"spec");
+    proto_bytes(
+        &mut target,
+        4,
+        b"\x08\x01\x12\x01o\x1a\x01f\x22\x01t\x28\x00",
+    );
+    proto_bytes(&mut l, 9, &target);
+    let l = insert_version(
+        props,
+        "novarocks.mv",
+        "interpretation",
+        3,
+        &BTreeMap::from([("definition", definition)]),
+        &l,
+    );
+    let layout_body = bytes("0801120e08011208cbf29ce4842223251801180220042a0408002006");
+    let layout = insert_version(
+        props,
+        "novarocks.mv.aggregate-state",
+        "layout",
+        1,
+        &BTreeMap::new(),
+        &layout_body,
+    );
+    let refs = BTreeMap::from([
+        ("definition", definition),
+        ("interpretation", l.as_str()),
+        ("mapping", mapping),
+        ("aggregate-layout", layout.as_str()),
+    ]);
+    let binding = state_binding_body(&bytes(&layout), &Sha256::digest(&layout_body));
+    let b = insert_version(props, "novarocks.mv", "binding", 3, &refs, &binding);
+    let frame = |id: &str, raw: &[u8]| json!(format!("2.{id}.{}", wire::base64url(raw)));
+    let p = state_publication(701);
+    props["novarocks.doc.v2.root.novarocks.mv"] = json!(&b);
+    r["metadata"]["snapshots"][0]["summary"][wire::PUBLICATION_KEY] = frame(&b, &p);
+    let expected = parse_expectation("ns.mv,publications=1,logical-rows=7").unwrap();
+    let summary = verify_graph(&r, &expected).unwrap();
+    assert!(summary.contains("current private state=701"));
+
+    let mut wrong_p = r.clone();
+    wrong_p["metadata"]["snapshots"][0]["summary"][wire::PUBLICATION_KEY] =
+        frame(&b, &bytes(P_HEX));
+    assert!(
+        verify_graph(&wrong_p, &expected)
+            .unwrap_err()
+            .to_string()
+            .contains("publication layout")
+    );
+    let mut changed_owner = r.clone();
+    changed_owner["metadata"]["table-uuid"] = json!("55555555-5555-5555-5555-555555555555");
+    assert!(
+        verify_graph(&changed_owner, &expected)
+            .unwrap_err()
+            .to_string()
+            .contains("different REST storage object")
+    );
+
+    let mut wrong_digest = r.clone();
+    let props = &mut wrong_digest["metadata"]["properties"];
+    let wrong = state_binding_body(&bytes(&layout), &[1; 32]);
+    let id = insert_version(props, "novarocks.mv", "binding", 3, &refs, &wrong);
+    props["novarocks.doc.v2.root.novarocks.mv"] = json!(&id);
+    assert!(
+        verify_graph(&wrong_digest, &expected)
+            .unwrap_err()
+            .to_string()
+            .contains("digest differs")
+    );
+
+    let mut wrong_link = r.clone();
+    let props = &mut wrong_link["metadata"]["properties"];
+    let mut wrong_refs = refs;
+    wrong_refs.insert("aggregate-layout", mapping);
+    let id = insert_version(props, "novarocks.mv", "binding", 3, &wrong_refs, &binding);
+    props["novarocks.doc.v2.root.novarocks.mv"] = json!(&id);
+    assert!(
+        verify_graph(&wrong_link, &expected)
+            .unwrap_err()
+            .to_string()
+            .contains("different layout revisions")
+    );
+
+    let mut wrong_format = r.clone();
+    let props = &mut wrong_format["metadata"]["properties"];
+    let fake_layout = insert_version(
+        props,
+        "novarocks.mv",
+        "layout",
+        1,
+        &BTreeMap::new(),
+        &layout_body,
+    );
+    wrong_refs.insert("aggregate-layout", &fake_layout);
+    let wrong = state_binding_body(&bytes(&fake_layout), &Sha256::digest(&layout_body));
+    let id = insert_version(props, "novarocks.mv", "binding", 3, &wrong_refs, &wrong);
+    props["novarocks.doc.v2.root.novarocks.mv"] = json!(&id);
+    assert!(
+        verify_graph(&wrong_format, &expected)
+            .unwrap_err()
+            .to_string()
+            .contains("different aggregate layout document identity")
+    );
 }

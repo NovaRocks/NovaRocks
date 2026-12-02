@@ -719,6 +719,31 @@ pub struct ConnectorStagedCreatePrepareRequest {
 }
 
 impl ConnectorStagedCreatePrepareRequest {
+    /// The private state table has its own effect and keeps the statement's
+    /// original publication identity. All other staged creates use one ID.
+    pub fn validate_operation_identity(&self) -> Result<(), ConnectorError> {
+        let origin = ConnectorStagedCreateOperationId::from_bytes(self.publication_id.to_bytes());
+        if super::is_aggregate_state_table_name(&self.table.table) {
+            if matches!(
+                self.mode,
+                ConnectorStagedCreateMode::ApplicationDocumentManaged { .. }
+            ) && self.operation_id == super::aggregate_state_create_operation(origin)
+                && self.table.table.as_ref() == super::aggregate_state_table_name(origin)
+            {
+                return Ok(());
+            }
+            return Err(invalid(
+                "staged aggregate state creation must name its exact original operation",
+            ));
+        }
+        if self.operation_id != origin {
+            return Err(invalid(
+                "staged-create operation ID must equal its statement publication ID",
+            ));
+        }
+        Ok(())
+    }
+
     /// Verify that the evaluated input belongs to this staged generation.
     pub fn ordinary_typed_properties(
         &self,
@@ -1771,11 +1796,7 @@ impl ConnectorStagedCreateSession {
         {
             return Err(invalid("staged-create prepare request has a foreign owner"));
         }
-        if request.operation_id.to_bytes() != request.publication_id.to_bytes() {
-            return Err(invalid(
-                "staged-create operation ID must equal its statement publication ID",
-            ));
-        }
+        request.validate_operation_identity()?;
         request.validate_mode()?;
         let retained_request = request.clone();
         let operation_id = request.operation_id;
@@ -2339,11 +2360,7 @@ impl ConnectorStagedCreateSession {
         {
             return Err(invalid("staged-create prepare request has a foreign owner"));
         }
-        if request.operation_id.to_bytes() != request.publication_id.to_bytes() {
-            return Err(invalid(
-                "staged-create operation ID must equal its statement publication ID",
-            ));
-        }
+        request.validate_operation_identity()?;
         request.validate_mode()?;
         let retained_request = request.clone();
         let operation_id = request.operation_id;

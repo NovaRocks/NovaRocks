@@ -1453,6 +1453,37 @@ impl Rule for ContentApplyToPhysical {
     }
 }
 
+pub(crate) struct PersistentGroupingHashToPhysical;
+
+impl Rule for PersistentGroupingHashToPhysical {
+    fn name(&self) -> &str {
+        "PersistentGroupingHashToPhysical"
+    }
+
+    fn rule_type(&self) -> RuleType {
+        RuleType::Implementation
+    }
+
+    fn matches(&self, op: &Operator) -> bool {
+        matches!(op, Operator::LogicalPersistentGroupingHash(_))
+    }
+
+    fn apply(
+        &self,
+        expr: &MExpr,
+        _memo: &mut Memo,
+        _control: &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
+        let Operator::LogicalPersistentGroupingHash(op) = &expr.op else {
+            return Ok(Vec::new());
+        };
+        Ok(vec![NewExpr {
+            op: Operator::PhysicalPersistentGroupingHash(op.clone()),
+            children: expr.children.clone(),
+        }])
+    }
+}
+
 // 15. UnionToPhysical
 // ---------------------------------------------------------------------------
 

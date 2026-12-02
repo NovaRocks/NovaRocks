@@ -27,6 +27,9 @@ pub(crate) use staged_paths::{
 #[path = "data_writer/streaming.rs"]
 mod streaming;
 pub(crate) use streaming::StreamingStagedDataFileWriter;
+#[path = "data_writer/sorted_runs.rs"]
+mod sorted_runs;
+pub(crate) use sorted_runs::supports_aggregate_state_sort;
 
 use super::partition_key::PartitionRows;
 use super::write_adaptation::{WriteAdaptationError, adapt_batch, adapt_temporal_batch};

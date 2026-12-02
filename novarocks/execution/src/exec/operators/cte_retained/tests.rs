@@ -29,7 +29,7 @@ use novarocks_failure_contract::{
     FailureClass, FailureProjection, ResourceDimension, ResourceScope,
 };
 use novarocks_memory::{
-    Account, AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority,
+    AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority,
     attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator},
 };
 use novarocks_type_contract::FunctionValueType;
@@ -228,13 +228,8 @@ fn column(buffer: Buffer) -> ArrayRef {
     Arc::new(Int64Array::new(ScalarBuffer::new(buffer, 0, ROWS), None))
 }
 
-fn prepared_chunk<'a>(
-    work: &'a Account,
-    make_columns: impl FnOnce() -> Vec<ArrayRef>,
-) -> (Chunk, StepDelivery<'a>) {
-    let mut delivery = StepDelivery::prepare(Some(work)).unwrap();
-    let chunk = delivery.run(|| Ok(fixture_chunk(make_columns()))).unwrap();
-    (chunk, delivery)
+fn prepared_chunk(work: &Account, make_columns: impl FnOnce() -> Vec<ArrayRef>) -> Chunk {
+    run_work(Some(work), || Ok(fixture_chunk(make_columns()))).unwrap()
 }
 
 #[test]
@@ -242,11 +237,11 @@ fn last_withdrawal_wins_a_prepared_append_without_a_publication() {
     let (_authority, work) = work(NARROW_CHARGE);
     let lane = RetainedLane::new(1).unwrap();
     let allocator = Arc::new(AttributingAllocator::new(System));
-    let (chunk, delivery) = prepared_chunk(&work, || vec![column(buffer(&allocator, WIDE_BYTES))]);
+    let chunk = prepared_chunk(&work, || vec![column(buffer(&allocator, WIDE_BYTES))]);
     assert_eq!(allocator.snapshot().live_bytes, WIDE_CHARGE);
     lane.withdraw(0).unwrap();
     let generation = lane.events().generation();
-    assert!(!lane.append_prepared(chunk, delivery).unwrap());
+    assert!(!lane.append_prepared(chunk, Some(&work)).unwrap());
     assert_eq!(lane.events().generation(), generation);
     assert_eq!(lane.snapshot(None).unwrap().queued_batches, 0);
     assert_eq!(allocator.snapshot().live_bytes, 0);
@@ -262,8 +257,8 @@ fn rejected_publication_keeps_the_old_prefix_and_cleanup_releases_actual_aliases
     let lane = RetainedLane::new(2).unwrap();
     let allocator = Arc::new(AttributingAllocator::new(System));
 
-    let (old, delivery) = prepared_chunk(&work, || vec![column(buffer(&allocator, NARROW_BYTES))]);
-    assert!(lane.append_prepared(old.clone(), delivery).unwrap());
+    let old = prepared_chunk(&work, || vec![column(buffer(&allocator, NARROW_BYTES))]);
+    assert!(lane.append_prepared(old.clone(), Some(&work)).unwrap());
     for _ in 0..CLEANUP_TURN_UNITS {
         assert!(append(&lane, &old, &[0], &work));
     }
@@ -273,9 +268,8 @@ fn rejected_publication_keeps_the_old_prefix_and_cleanup_releases_actual_aliases
     let snapshot = lane.snapshot(Some(0)).unwrap();
     let generation = lane.events().generation();
 
-    let (unpublished, delivery) =
-        prepared_chunk(&work, || vec![column(buffer(&allocator, WIDE_BYTES))]);
-    let cause = lane.append_prepared(unpublished, delivery).unwrap_err();
+    let unpublished = prepared_chunk(&work, || vec![column(buffer(&allocator, WIDE_BYTES))]);
+    let cause = lane.append_prepared(unpublished, Some(&work)).unwrap_err();
     let fact = cause.failure_fact();
     assert_eq!(fact.class(), FailureClass::Resource);
     assert_eq!((fact.reason().domain(), fact.reason().code()), (3, 1));
@@ -323,7 +317,7 @@ fn compact_projection_releases_excluded_backing_but_preserves_real_shared_backin
         let (_authority, work) = work(32 * 1024);
         let lane = RetainedLane::new(1).unwrap();
         let allocator = Arc::new(AttributingAllocator::new(System));
-        let (source, delivery) = prepared_chunk(&work, || {
+        let source = prepared_chunk(&work, || {
             let narrow = buffer(&allocator, NARROW_BYTES);
             let wide = if shares_backing {
                 narrow.clone()
@@ -332,7 +326,7 @@ fn compact_projection_releases_excluded_backing_but_preserves_real_shared_backin
             };
             vec![column(narrow), column(wide)]
         });
-        delivery.publish().unwrap();
+        check_work(Some(&work)).unwrap();
         let total = if shares_backing {
             NARROW_CHARGE
         } else {

@@ -746,6 +746,23 @@ impl ClusterTestSessionPlan {
         }
         Ok(())
     }
+    pub(crate) fn publish_i4_probe_selector(
+        &self,
+        index: usize,
+        token: &str,
+        probe: [u32; 3],
+    ) -> Result<()> {
+        let action = "exchange-deliver-before-rpc-hold";
+        self.validate_native_fault_target(index, action, token)?;
+        let selection = self.original_native_selection(index, action, token)?;
+        let path = novarocks_failpoint::target_binding::exchange_probe_selector_path(
+            &selection.root,
+            index,
+            token,
+        );
+        publish_private_action_json(&path, &serde_json::to_value(probe)?)
+    }
+
     pub(crate) fn activate_deferred_native_fault(
         &self,
         index: usize,
@@ -866,6 +883,57 @@ impl ClusterTestSessionPlan {
         token: &str,
         attempt: Option<u64>,
     ) -> Result<Option<novarocks_failpoint::target_binding::StatementExecutionBinding>> {
+        Ok(self
+            .selected_native_observation(index, action, token, attempt)?
+            .map(|(binding, _)| binding))
+    }
+
+    pub(crate) fn i4_participation_records(
+        &self,
+        index: usize,
+        token: &str,
+        attempt: u64,
+    ) -> Result<[Option<String>; 2]> {
+        use novarocks_failpoint::observation_marker::ObservationAction;
+        use novarocks_failpoint::target_binding::ParticipationObservationRecord;
+
+        let Some((_, path)) = self.selected_native_observation(
+            index,
+            ObservationAction::ParticipationLifecycle.as_str(),
+            token,
+            Some(attempt),
+        )?
+        else {
+            return Ok([None, None]);
+        };
+        let read = |kind: ParticipationObservationRecord| match kind.read_private(&path) {
+            Ok(line) => Ok(Some(line)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).context("read private participation observation"),
+        };
+        // Read the second publication first: when termination is visible, the
+        // prior local expiry must already have committed on this same BE.
+        let terminated = read(ParticipationObservationRecord::TerminationCompleted)?;
+        let expired = read(ParticipationObservationRecord::LeaseExpired)?;
+        ensure!(
+            Instant::now() < self.deadline,
+            "participation observation completed after original deadline"
+        );
+        Ok([expired, terminated])
+    }
+
+    fn selected_native_observation(
+        &self,
+        index: usize,
+        action: &str,
+        token: &str,
+        attempt: Option<u64>,
+    ) -> Result<
+        Option<(
+            novarocks_failpoint::target_binding::StatementExecutionBinding,
+            PathBuf,
+        )>,
+    > {
         ensure!(
             Instant::now() < self.deadline,
             "Native observation original deadline expired"
@@ -924,7 +992,8 @@ impl ClusterTestSessionPlan {
             Some(id) => format!("{token}-be{index}-attempt{id}.json"),
             None => format!("{token}-be{index}.json"),
         };
-        let Some(value) = read_private_action_json(&root.join(name))? else {
+        let path = root.join(name);
+        let Some(value) = read_private_action_json(&path)? else {
             return Ok(None);
         };
         let binding: novarocks_failpoint::target_binding::StatementExecutionBinding =
@@ -943,7 +1012,7 @@ impl ClusterTestSessionPlan {
             Instant::now() < self.deadline,
             "Native observation read completed after original deadline"
         );
-        Ok(Some(binding))
+        Ok(Some((binding, path)))
     }
     fn original_native_selection(
         &self,

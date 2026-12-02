@@ -904,6 +904,29 @@ fn current_package_refuses_a_legacy_eos_after_a_valid_constant_record() {
 }
 
 #[test]
+fn original_revision_57_result_package_is_refused_before_constants() {
+    // The unmodified ddf442838 package encoder emitted these bytes with
+    // three original Bool Values and a result field.
+    let bytes = include_bytes!("fixtures/revision_57_constant_result_package.pb");
+    let original = wire::FragmentPackage::decode(bytes.as_slice()).unwrap();
+    assert_eq!(original.required.unwrap().plan_contract_revision, 57);
+    assert_eq!(original.constants.len(), 3);
+    assert!(original.result.is_some());
+    assert!(
+        original
+            .constants
+            .iter()
+            .all(|pool| pool.arrow_ipc.starts_with(&[0xff; 4]))
+    );
+    assert!(matches!(
+        refused(bytes),
+        PackageDecodeError::Metadata(PackageMetadataCodecError::PlanContractRevision {
+            required: 57
+        })
+    ));
+}
+
+#[test]
 fn original_revision_47_stream_is_refused_by_the_current_receiver() {
     // Original cv_package emitted at a9b7293be9 through the public package
     // encoder. The old payload contains Schema, one RecordBatch, and EOS.

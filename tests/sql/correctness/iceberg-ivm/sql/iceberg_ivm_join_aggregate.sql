@@ -79,16 +79,12 @@ DELETE FROM ice_rest.ns_${uuid0}.dim WHERE id = 30;
 
 -- query 6
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergVersionTable
--- @explain_contains=IcebergMvTargetState
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW join_agg_mv_${uuid0};
 
 -- query 7
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergVersionTable
--- @explain_contains=IcebergMvTargetState
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW join_agg_dim_amount_mv_${uuid0};
 
 -- query 8
@@ -121,16 +117,12 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW(6, 20, 20);
 
 -- query 13
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergVersionTable
--- @explain_contains=IcebergMvTargetState
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW join_agg_mv_${uuid0};
 
 -- query 14
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergVersionTable
--- @explain_contains=IcebergMvTargetState
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW join_agg_dim_amount_mv_${uuid0};
 
 -- query 15
@@ -149,16 +141,12 @@ UPDATE ice_rest.ns_${uuid0}.dim SET region = 'coast', amount = 17 WHERE id = 20;
 
 -- query 18
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergVersionTable
--- @explain_contains=IcebergMvTargetState
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW join_agg_mv_${uuid0};
 
 -- query 19
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergVersionTable
--- @explain_contains=IcebergMvTargetState
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW join_agg_dim_amount_mv_${uuid0};
 
 -- query 20

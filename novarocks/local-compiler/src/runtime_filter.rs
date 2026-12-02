@@ -104,6 +104,7 @@ struct PlannedJoinConsumer {
 #[derive(Default)]
 pub(crate) struct PlannedRuntimeFilters {
     producers: BTreeMap<NodeId, Vec<PlannedProducer>>,
+    join_build_presence: BTreeMap<NodeId, (i32, StaticFilterProducer)>,
     content_producers: BTreeMap<NodeId, Vec<PlannedProducer>>,
     aggregate_producers: BTreeMap<NodeId, Vec<ordered::PlannedAggregateProducer>>,
     join_consumers: BTreeMap<NodeId, Vec<PlannedJoinConsumer>>,
@@ -121,6 +122,7 @@ pub(crate) struct ScanFilterSites {
 /// static producer, and their requirements.
 pub(crate) struct JoinFilterSites {
     pub producers: Vec<(usize, StaticFilterProducer)>,
+    pub build_presence: Option<StaticFilterProducer>,
     pub consumers: Vec<(usize, ProgramRootRef, StaticFilterConsumer)>,
     pub requirements: Vec<BindingRequirement>,
 }
@@ -521,6 +523,57 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
         )
         .into());
     }
+    if producer.target == RuntimeFilterProducerTarget::JoinBuildPresence {
+        if !matches!(
+            fragment.nodes().get(&node).map(|node| &node.kind),
+            Some(NodeKind::HashJoin {
+                kind: novarocks_physical_plan::JoinKind::LeftSemi,
+                build_side: novarocks_physical_plan::JoinSide::Right,
+                condition: novarocks_physical_plan::HashJoinCondition::Ordinary { .. },
+                ..
+            })
+        ) || producer.apply_point != (RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 })
+            || !producer.endpoint.values.is_empty()
+            || producer.completion != RuntimeFilterCompletion::ProducerClosed
+            || producer.contribution_kinds.as_ref()
+                != [
+                    RuntimeFilterContributionKind::ValueDomainDelta,
+                    RuntimeFilterContributionKind::ProducerClosed,
+                ]
+        {
+            return Err(FragmentCompileError::Invalid(
+                "join build presence producer differs from its exact build input",
+            )
+            .into());
+        }
+        let (contract, _) = membership_contract(filter, node, factory, work)?;
+        let producer = StaticFilterProducer::try_new(
+            binding.binding_id,
+            filter.id.get(),
+            FilterProducerKind::Membership,
+            contract,
+            FilterReduction::SetUnion,
+        )
+        .and_then(StaticFilterProducer::with_exact_true_build_input)
+        .map_err(static_filter)?;
+        let requirement = requirement_id(binding, node)?;
+        if planned.join_build_presence.contains_key(&node) {
+            return Err(FragmentCompileError::Invalid(
+                "join has more than one exact build presence producer",
+            )
+            .into());
+        }
+        crate::creation::before_tree_insert::<NodeId, (i32, StaticFilterProducer), H>(
+            planned.join_build_presence.len(),
+            crate::creation::borrow_scope(&mut temporary),
+            work,
+        )?;
+        planned
+            .join_build_presence
+            .insert(node, (requirement, producer));
+        work.step()?;
+        return Ok(());
+    }
     if let RuntimeFilterProducerTarget::ContentDemand { content_ordinal } = producer.target {
         let (contract, null_semantics) = membership_contract(filter, node, factory, work)?;
         if null_semantics != FilterNullSemantics::NullSafeEqual
@@ -718,6 +771,11 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
         .into());
     }
     match consumer.target {
+        // Scope admission is FE-owned. This channel is not a scan value predicate.
+        RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => {
+            work.step()?;
+            return Ok(());
+        }
         RuntimeFilterConsumerTarget::ScanField { .. }
         | RuntimeFilterConsumerTarget::ContentDemandScanField { .. } => {}
         RuntimeFilterConsumerTarget::JoinProbeKey { .. } => {
@@ -1133,9 +1191,18 @@ impl PlannedRuntimeFilters {
         let planned = self.producers.remove(&join).unwrap_or_default();
         let mut sites = JoinFilterSites {
             producers: Vec::new(),
+            build_presence: None,
             consumers: Vec::new(),
             requirements: Vec::new(),
         };
+        if let Some((binding_id, producer)) = self.join_build_presence.remove(&join) {
+            crate::assert_rows::reserve_vec(&mut sites.requirements, 1, work)?;
+            sites
+                .requirements
+                .push(BindingRequirement::RuntimeFilter { binding_id });
+            sites.build_presence = Some(producer);
+            work.step()?;
+        }
         crate::assert_rows::reserve_vec(&mut sites.producers, planned.len(), work)?;
         crate::assert_rows::reserve_vec(&mut sites.requirements, planned.len(), work)?;
         for producer in planned {
@@ -1181,6 +1248,7 @@ impl PlannedRuntimeFilters {
     pub(crate) fn finish(&self) -> Result<(), FragmentCompileError> {
         if !self.aggregate_producers.is_empty()
             || !self.content_producers.is_empty()
+            || !self.join_build_presence.is_empty()
             || !self.producers.is_empty()
             || !self.consumers.is_empty()
             || !self.join_consumers.is_empty()

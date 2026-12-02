@@ -250,6 +250,7 @@ impl ExecutionRuntime {
                 )
             })
             .map_err(|error| ExecutionRuntimeConfigError::runtime(error.to_string()))?;
+        let exchange_directory_observation = memory_authority.root().create_lane_shards();
         Ok(Self {
             execution_health: Arc::new(crate::runtime::execution_health::ExecutionHealth::default()),
             config,
@@ -261,8 +262,9 @@ impl ExecutionRuntime {
             // hierarchy, never a second root: a disconnected root makes every
             // charge under it invisible to the process memory boundary.
             mem_root: MemTracker::new_child("execution", &process_mem_tracker()),
-            exchange_registry: Arc::new(ExecutionExchangeRegistry::with_flow_limits(
+            exchange_registry: Arc::new(ExecutionExchangeRegistry::with_directory_observation(
                 exchange_flow_limits,
+                Some(exchange_directory_observation),
             )),
             driver_executor,
             exchange_unit_scheduler,

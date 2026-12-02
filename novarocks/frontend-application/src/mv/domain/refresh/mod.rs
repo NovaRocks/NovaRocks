@@ -17,6 +17,7 @@
 
 pub(crate) mod apply_key;
 pub mod capabilities;
+#[cfg(test)]
 pub(crate) mod contract;
 pub(crate) mod decision;
 pub mod definition;

@@ -158,7 +158,6 @@ fn compile_project(catch_second_error: bool) -> (Arc<LocalProgram>, ProgramRootR
 fn run(program: Arc<LocalProgram>) -> (ExecutionResult<Vec<Chunk>>, Account, Arc<MemoryAuthority>) {
     let runtime = test_execution_runtime();
     let authority = Arc::clone(runtime.memory_authority());
-    authority.install_delivery_metadata_budget().unwrap();
     let work = authority
         .create_governed_work(ExternalRef::NONE, NonZeroU64::new(16 << 20).unwrap())
         .unwrap();

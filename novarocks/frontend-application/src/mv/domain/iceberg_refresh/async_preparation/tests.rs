@@ -15,7 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{DefinitionAnalysisFailure, RefreshError, definition_analysis_failure};
+use super::{
+    DefinitionAnalysisFailure, RefreshError, definition_analysis_failure, stale_definition_error,
+};
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::{
     analyze_error::{AnalyzeError, AnalyzeErrorKind},
@@ -87,4 +89,23 @@ fn definition_analysis_failure_keeps_only_confirmed_effect_rejections() {
         .expect("original connector error");
     assert_eq!(connector_error.kind(), ConnectorErrorKind::Unavailable);
     assert_eq!(connector_error.message(), "refresh source unavailable");
+}
+
+#[test]
+fn missing_stored_definition_column_keeps_stale_view_error_identity() {
+    let query = novarocks_parser::parser::parse_query("SELECT region FROM orders").unwrap();
+    let error = AnalyzeError::unknown_column("Column 'region' cannot be resolved.", query.span);
+    let failure = RefreshError::from(SqlCompileError::Analyze(error));
+    let DefinitionAnalysisFailure::Deterministic(original) = definition_analysis_failure(&failure)
+    else {
+        panic!("a missing stored column invalidates the original definition");
+    };
+    let stale = stale_definition_error(failure.0.to_string(), Some(original));
+    let stale = stale.0.analyze_error().unwrap();
+    assert_eq!(stale.kind(), AnalyzeErrorKind::ViewIsStale);
+    assert!(
+        stale
+            .message()
+            .contains("Column 'region' cannot be resolved.")
+    );
 }

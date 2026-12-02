@@ -126,6 +126,30 @@ pub struct S3WriteEvent {
     pub response_pause: Option<PauseAfter>,
 }
 
+impl S3WriteEvent {
+    /// Matches the request's exact path-style S3 object, before considering its outcome.
+    pub fn requested_get_for(&self, location: &str) -> bool {
+        let Some(object) = location.strip_prefix("s3://") else {
+            return false;
+        };
+        self.operation == S3Operation::Get
+            && self
+                .object_path
+                .strip_prefix('/')
+                .is_some_and(|path| percent_encoding::percent_decode_str(path).eq(object.bytes()))
+    }
+
+    /// Matches an Iceberg data location against a completed path-style S3 read.
+    pub fn completed_get_for(&self, location: &str) -> bool {
+        self.requested_get_for(location)
+            && self.upstream_response_complete
+            && !self.downstream_response_dropped
+            && self
+                .status
+                .is_some_and(|status| (200..300).contains(&status))
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct CreateMarker {
     pub id: String,
@@ -683,6 +707,41 @@ async fn finish_upstream(
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
+
+    #[test]
+    fn matches_partition_object_gets_independent_of_the_response() {
+        let location = "s3://bucket/path/region=west/object.parquet";
+        let mut event = S3WriteEvent {
+            object_path: "/bucket/path/region%3Dwest/object.parquet".into(),
+            operation: S3Operation::Get,
+            upload_id_sha256: None,
+            part_number: None,
+            condition_if_none_match_star: false,
+            create_marker: None,
+            readback_sha256: None,
+            readback_matches_head_etag: false,
+            attempt: 1,
+            status: Some(404),
+            xml_code: Some("NoSuchKey".into()),
+            upstream_response_complete: true,
+            downstream_response_dropped: false,
+            response_pause: None,
+        };
+        assert!(event.requested_get_for(location));
+        assert!(!event.completed_get_for(location));
+
+        event.status = Some(206);
+        event.xml_code = None;
+        assert!(event.completed_get_for(location));
+        event.downstream_response_dropped = true;
+        assert!(event.requested_get_for(location));
+        assert!(!event.completed_get_for(location));
+
+        assert!(!event.requested_get_for("s3://bucket/path/region=east/object.parquet"));
+        event.object_path = "/bucket/path/region%253Dwest/object.parquet".into();
+        assert!(!event.requested_get_for(location));
+        assert!(event.requested_get_for("s3://bucket/path/region%3Dwest/object.parquet"));
+    }
 
     #[test]
     fn reports_real_upstream_success_before_dropping_the_exact_response() {
