@@ -1995,72 +1995,140 @@ pub(crate) fn validate_write_layout_recipes<'a>(
     }
 }
 
-pub(crate) fn validate_cross_fragment_value_origins(
+struct CrossFragmentImportMappings {
+    edge: EdgeId,
+    receive: Option<Vec<(ValueId, ValueId)>>,
+    routing_only: Option<Vec<(ValueId, ValueId)>>,
+}
+
+fn indexed_import_contains_in(
+    mapping: &[(ValueId, ValueId)],
+    pairs: &mut Option<Vec<(ValueId, ValueId)>>,
+    pair: (ValueId, ValueId),
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, CompileControlError> {
+    if mapping.is_empty() {
+        return Ok(false);
+    }
+    if pairs.is_none() {
+        let mut sorted = fragment_graph_scratch(mapping.len(), work)?;
+        for &pair in mapping {
+            work.step()?;
+            sorted.push(pair);
+        }
+        sort_graph_items(&mut sorted, work)?;
+        *pairs = Some(sorted);
+    }
+    let found = pairs
+        .as_ref()
+        .is_some_and(|sorted| sorted.binary_search(&pair).is_ok());
+    work.step()?;
+    Ok(found)
+}
+
+fn cross_fragment_import_contains_in(
+    plan: &PhysicalPlan,
+    index: &mut Vec<CrossFragmentImportMappings>,
+    edge: EdgeId,
+    contract: &Edge,
+    allow_routing: bool,
+    pair: (ValueId, ValueId),
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, CompileControlError> {
+    let receive = &contract.destination.receive_mapping;
+    let routing = &contract.partitioning.routing_only;
+    if receive.is_empty() && (!allow_routing || routing.is_empty()) {
+        return Ok(false);
+    }
+    if index.is_empty() {
+        *index = fragment_graph_scratch(plan.edges().len(), work)?;
+        for edge in plan.edges().keys().copied() {
+            work.step()?;
+            index.push(CrossFragmentImportMappings {
+                edge,
+                receive: None,
+                routing_only: None,
+            });
+        }
+    }
+    let position = index
+        .binary_search_by_key(&edge, |entry| entry.edge)
+        .expect("the original edge has an import mapping slot");
+    let entry = &mut index[position];
+    if indexed_import_contains_in(receive, &mut entry.receive, pair, work)? {
+        return Ok(true);
+    }
+    if allow_routing {
+        return indexed_import_contains_in(routing, &mut entry.routing_only, pair, work);
+    }
+    Ok(false)
+}
+
+pub(crate) fn validate_cross_fragment_value_origins_in(
     plan: &PhysicalPlan,
     errors: &mut ValidationContext,
-) {
-    let receive_mappings = plan
-        .edges()
-        .iter()
-        .map(|(id, edge)| {
-            (
-                *id,
-                edge.destination
-                    .receive_mapping
-                    .iter()
-                    .copied()
-                    .collect::<BTreeSet<_>>(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    let mut import_mappings = Vec::new();
     for fragment in plan.fragments().values() {
+        work.step()?;
         for value in fragment.values().values() {
-            let path = format!(
-                "fragments[{}].values[{}]",
-                fragment.id().get(),
-                value.id.get()
-            );
-            match value.origin {
-                ValueOrigin::ExchangeImport { edge, source_value } => match plan.edges().get(&edge)
-                {
-                    Some(edge_contract)
-                        if edge_contract.destination.fragment == fragment.id()
-                            && (receive_mappings.get(&edge).is_some_and(|mapping| {
-                                mapping.contains(&(source_value, value.id))
-                            }) || edge_contract
-                                .partitioning
-                                .routing_only
-                                .contains(&(source_value, value.id))) => {}
-                    Some(_) => errors.push(ValidationError::new(
-                        &path,
-                        "exchange import is not present in the edge receive mapping",
-                    )),
-                    None => {
-                        errors.push(ValidationError::new(&path, "exchange edge is not defined"))
-                    }
-                },
+            work.step()?;
+            let (edge, source, cte_producer) = match value.origin {
+                ValueOrigin::ExchangeImport { edge, source_value } => (edge, source_value, None),
                 ValueOrigin::CteImport {
                     edge,
                     producer_fragment,
                     producer_value,
-                } => match plan.edges().get(&edge) {
-                    Some(edge_contract)
-                        if edge_contract.kind.cte_delivery_mode().is_some()
-                            && edge_contract.source.fragment == producer_fragment
-                            && edge_contract.destination.fragment == fragment.id()
-                            && receive_mappings.get(&edge).is_some_and(|mapping| {
-                                mapping.contains(&(producer_value, value.id))
-                            }) => {}
-                    Some(_) => errors.push(ValidationError::new(
-                        &path,
-                        "CTE import is not present in the exact CTE edge mapping",
-                    )),
-                    None => errors.push(ValidationError::new(&path, "CTE edge is not defined")),
-                },
-                _ => {}
-            }
+                } => (edge, producer_value, Some(producer_fragment)),
+                _ => continue,
+            };
+            let (absent, missing_pair) = if cte_producer.is_some() {
+                (
+                    "CTE edge is not defined",
+                    "CTE import is not present in the exact CTE edge mapping",
+                )
+            } else {
+                (
+                    "exchange edge is not defined",
+                    "exchange import is not present in the edge receive mapping",
+                )
+            };
+            let message = if let Some(contract) = plan.edges().get(&edge) {
+                let exact_edge = contract.destination.fragment == fragment.id()
+                    && cte_producer.is_none_or(|producer| {
+                        contract.kind.cte_delivery_mode().is_some()
+                            && contract.source.fragment == producer
+                    });
+                let pair = (source, value.id);
+                if exact_edge
+                    && cross_fragment_import_contains_in(
+                        plan,
+                        &mut import_mappings,
+                        edge,
+                        contract,
+                        cte_producer.is_none(),
+                        pair,
+                        work,
+                    )?
+                {
+                    continue;
+                }
+                missing_pair
+            } else {
+                absent
+            };
+            errors.push(ValidationError::new(
+                format!(
+                    "fragments[{}].values[{}]",
+                    fragment.id().get(),
+                    value.id.get()
+                ),
+                message,
+            ));
         }
     }
+    work.flush()
 }
 
 #[cfg(test)]

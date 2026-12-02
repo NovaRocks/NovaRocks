@@ -392,7 +392,13 @@ fn validate_plan_with_limits_core<V: PlanValidationObservation>(
         &mut errors,
         work
     ))?);
-    run_validation_stage!(validate_cross_fragment_value_origins(plan, &mut errors));
+    run_validation_stage!(
+        observation.observe(|work| validate_cross_fragment_value_origins_in(
+            plan,
+            &mut errors,
+            work
+        ))?
+    );
     run_validation_stage!(
         observation.observe(|work| validate_json_join_key_lineage_in(plan, &mut errors, work))?
     );
