@@ -352,10 +352,11 @@ pub(super) fn verify(
     mut conn: SqlSession,
     rest: &str,
     proxy: &FixtureControl,
+    row_reader: &StorageRowOracle,
     cases: PreparedCases,
 ) -> Result<()> {
     for prepared in cases.missing {
-        conn = verify_missing(context, conn, rest, proxy, prepared)?;
+        conn = verify_missing(context, conn, rest, proxy, row_reader, prepared)?;
     }
     verify_healthy(context, conn, rest, proxy, cases.healthy)
 }
@@ -365,6 +366,7 @@ fn verify_missing(
     mut conn: SqlSession,
     rest: &str,
     proxy: &FixtureControl,
+    row_reader: &StorageRowOracle,
     prepared: PreparedCase,
 ) -> Result<SqlSession> {
     let case = prepared.case;
@@ -428,7 +430,30 @@ fn verify_missing(
         prepared.old_s == load_metadata(context, rest, NS, &prepared.storage)?
             && ahead == load_metadata(context, rest, NS, &prepared.state)?
     );
-    compare_visible(context, &mut successor, case, to, None, Some(east_at_to))?;
+    ensure!(
+        to != prepared.old_source,
+        "the published source endpoint must be stale"
+    );
+    let storage = CapturedStorage::capture(context, rest, case.target())?;
+    ensure!(
+        storage.name == prepared.storage,
+        "the public view no longer points to the original S"
+    );
+    storage.assert_aggregate_rows(
+        context,
+        row_reader,
+        &prepared.old_s,
+        &[("west", HISTORY_ROWS, history_total())],
+        case.label(),
+    )?;
+    compare_visible(
+        context,
+        &mut successor,
+        case,
+        to,
+        Some(east_at_to),
+        Some(east_at_to),
+    )?;
     if cancellation {
         verify_full_successor(
             context,
@@ -986,12 +1011,12 @@ fn expected_bag(east: Option<(i64, i64)>) -> Vec<Vec<TrinoValue>> {
     if let Some((count, sum)) = east {
         rows.push(row("east", count, sum));
     }
-    rows.push(row(
-        "west",
-        HISTORY_ROWS,
-        (1..=HISTORY_ROWS).map(|n| n % 8191).sum(),
-    ));
+    rows.push(row("west", HISTORY_ROWS, history_total()));
     rows
+}
+
+fn history_total() -> i64 {
+    (1..=HISTORY_ROWS).map(|n| n % 8191).sum()
 }
 
 fn clean_case(

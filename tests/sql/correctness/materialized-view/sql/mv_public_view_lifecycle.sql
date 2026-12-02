@@ -64,7 +64,8 @@ REFRESH MATERIALIZED VIEW lifecycle_mv;
 CREATE OR REPLACE MATERIALIZED VIEW lifecycle_mv COMMENT 'original definition' AS
 SELECT id FROM lifecycle_source;
 REFRESH MATERIALIZED VIEW lifecycle_mv;
-ALTER MATERIALIZED VIEW lifecycle_mv RENAME TO lifecycle_report;
+ALTER MATERIALIZED VIEW IF EXISTS missing_lifecycle_mv RENAME TO lifecycle_report;
+ALTER MATERIALIZED VIEW IF EXISTS lifecycle_mv RENAME TO lifecycle_report;
 
 -- query 9
 SELECT id FROM lifecycle_report ORDER BY id;

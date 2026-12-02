@@ -19,6 +19,14 @@ use super::{ManagedMvRestFixture, ScenarioContext, current_mv_storage_name, load
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
+enum StorageRows<'a> {
+    Projection {
+        columns: [&'a str; 2],
+        expected: &'a [(i32, Option<i64>)],
+    },
+    RegionAggregate(&'a [(&'a str, i64, i64)]),
+}
+
 pub(super) struct CapturedStorage {
     pub(super) name: String,
     uuid: String,
@@ -96,6 +104,55 @@ impl CapturedStorage {
         columns: [&str; 2],
         label: &str,
     ) -> Result<()> {
+        let expected = expected
+            .iter()
+            .map(|&(key, value)| (key, Some(value)))
+            .collect::<Vec<_>>();
+        self.assert_nullable_rows(context, reader, metadata, &expected, columns, label)
+    }
+
+    pub(super) fn assert_nullable_rows(
+        &self,
+        context: &mut ScenarioContext,
+        reader: &StorageRowOracle,
+        metadata: &Value,
+        expected: &[(i32, Option<i64>)],
+        columns: [&str; 2],
+        label: &str,
+    ) -> Result<()> {
+        ensure!(
+            matches!(columns, ["k1", "v2"] | ["k1", "total_v2"]),
+            "unexpected physical fixture projection"
+        );
+        context.action(format!("read the exact physical S snapshot for {label}"));
+        reader.read(
+            context,
+            self,
+            self.published_snapshot(metadata)?,
+            StorageRows::Projection { columns, expected },
+            label,
+        )
+    }
+
+    pub(super) fn assert_aggregate_rows(
+        &self,
+        context: &mut ScenarioContext,
+        reader: &StorageRowOracle,
+        metadata: &Value,
+        expected: &[(&str, i64, i64)],
+        label: &str,
+    ) -> Result<()> {
+        context.action(format!("read the exact physical S snapshot for {label}"));
+        reader.read(
+            context,
+            self,
+            self.published_snapshot(metadata)?,
+            StorageRows::RegionAggregate(expected),
+            label,
+        )
+    }
+
+    fn published_snapshot(&self, metadata: &Value) -> Result<i64> {
         self.require_identity(metadata)?;
         let snapshot = metadata["current-snapshot-id"]
             .as_i64()
@@ -110,12 +167,7 @@ impl CapturedStorage {
                 }),
             "captured S Current snapshot does not match its main ref and history"
         );
-        ensure!(
-            matches!(columns, ["k1", "v2"] | ["k1", "total_v2"]),
-            "unexpected physical fixture projection"
-        );
-        context.action(format!("read the exact physical S snapshot for {label}"));
-        reader.read(context, self, snapshot, columns, expected, label)
+        Ok(snapshot)
     }
 }
 
@@ -139,8 +191,7 @@ impl StorageRowOracle {
         context: &ScenarioContext,
         storage: &CapturedStorage,
         snapshot: i64,
-        columns: [&str; 2],
-        expected: &[(i32, i64)],
+        rows: StorageRows<'_>,
         label: &str,
     ) -> Result<()> {
         use novarocks_test_support::{ManagedCommand, capture_command_until};
@@ -157,11 +208,52 @@ impl StorageRowOracle {
             "MV_EXACT_STORAGE_ROWS_OK table={table} uuid={} snapshot={snapshot}",
             storage.uuid
         );
-        let bag = expected
-            .iter()
-            .map(|(key, value)| format!("({key}, {value}L)"))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let (projection, expected) = match rows {
+            StorageRows::Projection {
+                columns: [key, value],
+                expected,
+            } => {
+                let bag = expected
+                    .iter()
+                    .map(|(key, value)| match value {
+                        Some(value) => format!("({key}, Some({value}L))"),
+                        None => format!("({key}, None)"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    format!(
+                        r#"  val observed = rows.select("{key}", "{value}").collect().map {{ row =>
+    require(!row.isNullAt(0), "unexpected NULL key in physical S")
+    val value: Option[Long] = if (row.isNullAt(1)) None else Some(row.getLong(1))
+    (row.getInt(0), value)
+  }}.toList.sorted
+  require(observed == List[(Int, Option[Long])]({bag}), s"Unexpected physical rows: $observed")"#
+                    ),
+                    serde_json::to_value(expected)?,
+                )
+            }
+            StorageRows::RegionAggregate(expected) => {
+                let bag = expected
+                    .iter()
+                    .map(|(region, count, total)| {
+                        let region = serde_json::to_string(region)?;
+                        Ok(format!("({region}, {count}L, {total}L)"))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+                    .join(", ");
+                (
+                    format!(
+                        r#"  val observed = rows.select("region", "orders", "total").collect().map {{ row =>
+    require(!row.isNullAt(0) && !row.isNullAt(1) && !row.isNullAt(2), "unexpected NULL in physical S")
+    (row.getString(0), row.getLong(1), row.getLong(2))
+  }}.toList.sorted
+  require(observed == List[(String, Long, Long)]({bag}), s"Unexpected physical rows: $observed")"#
+                    ),
+                    serde_json::to_value(expected)?,
+                )
+            }
+        };
         fs::write(
             &script,
             format!(
@@ -170,18 +262,12 @@ impl StorageRowOracle {
   val table = Spark3Util.loadIcebergTable(spark, "{table}")
   require(table.uuid().toString == "{uuid}" && table.currentSnapshot().snapshotId() == {snapshot}L,
     "Spark resolved a different S or current snapshot")
-  val observed = spark.read.format("iceberg").option("snapshot-id", "{snapshot}").load("{table}")
-    .select("{key}", "{value}").collect().map {{ row =>
-      require(!row.isNullAt(0) && !row.isNullAt(1), "unexpected NULL in physical S")
-      (row.getInt(0), row.getLong(1))
-    }}.toList.sorted
-  require(observed == List[(Int, Long)]({bag}), s"Unexpected physical rows: $observed")
+  val rows = spark.read.format("iceberg").option("snapshot-id", "{snapshot}").load("{table}")
+{projection}
   println("{receipt}")
 }} catch {{ case error: Throwable => error.printStackTrace(); System.exit(1) }}
 "#,
                 uuid = storage.uuid,
-                key = columns[0],
-                value = columns[1],
             ),
         )?;
         let program =
@@ -238,8 +324,7 @@ impl StorageRowOracle {
         _: &ScenarioContext,
         _: &CapturedStorage,
         _: i64,
-        _: [&str; 2],
-        _: &[(i32, i64)],
+        _: StorageRows<'_>,
         _: &str,
     ) -> Result<()> {
         anyhow::bail!("independent Spark snapshot proof requires the Unix fixture runner")

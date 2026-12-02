@@ -176,7 +176,8 @@ CREATE VIEW reject_view SECURITY INVOKER AS SELECT 1 AS x;
 CREATE VIEW reject_view WITH (a = DEFAULT) AS SELECT 1 AS x;
 
 -- query 39
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_trino_error=MISSING_SCHEMA_NAME,USER_ERROR
+-- @expect_error=[sql.admit.mv_rename_missing_schema] Schema must be specified when session schema is not set
 ALTER MATERIALIZED VIEW IF EXISTS reject_mv RENAME TO reject_mv2;
 
 -- query 40
@@ -274,3 +275,8 @@ DROP DATABASE reject_schema FORCE;
 -- query 63
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 CREATE EXTERNAL CATALOG reject_scope PROPERTIES ("type" = "iceberg");
+
+-- query 64
+-- @expect_trino_error=MISSING_CATALOG_NAME,USER_ERROR
+-- @expect_error=[sql.admit.mv_rename_missing_catalog] Catalog must be specified when session catalog is not set
+ALTER MATERIALIZED VIEW IF EXISTS reject_ns.reject_mv RENAME TO reject_mv2;

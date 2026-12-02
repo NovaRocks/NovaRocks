@@ -509,7 +509,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
         let (physical, _, objects) = fixture.as_ref().context("missing MV fixture")?;
         let conn = private_aggregate::verify_cold(context, conn, physical, &proxy, objects)?;
-        private_aggregate_withdrawal::verify(context, conn, &rest, &proxy, withdrawal)
+        private_aggregate_withdrawal::verify(context, conn, &rest, &proxy, &row_reader, withdrawal)
     }
 
     fn teardown(&self) -> Result<()> {
@@ -912,6 +912,7 @@ impl Scenario for MvConcurrentExternalRefresh {
             mut peer_proxy,
             mut peer_objects,
             mut peer_launch,
+            row_reader,
         ) = {
             let fixture = self
                 .fixture
@@ -940,6 +941,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                 peer,
                 objects,
                 input,
+                StorageRowOracle::new(rest)?,
             )
         };
         require_three_backends(context)?;
@@ -1085,10 +1087,17 @@ impl Scenario for MvConcurrentExternalRefresh {
                 "advance the source to X before holding the earlier full write",
                 "INSERT INTO system_mv_concurrent.ns.orders (k1, v2) VALUES (6, 60)",
             )?;
-            let source_x =
-                load_metadata(context, &rest_uri, "ns", "orders")?["current-snapshot-id"]
-                    .as_i64()
-                    .context("base has no X endpoint")?;
+            let source_x = window_snapshot(&window_metadata(
+                context,
+                &rest_uri,
+                "orders",
+                "full-source-x",
+            )?)?;
+            let exact_storage = CapturedStorage::capture(context, &rest_uri, TARGET)?;
+            ensure!(
+                exact_storage.name == storage,
+                "full race changed the original S name"
+            );
             let full = "SET SESSION system_mv_concurrent.incremental_refresh_enabled = false";
             b.execute(full)?;
             let held =
@@ -1100,7 +1109,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                 actor.execute(full)?;
                 run_original_mv_statement(&mut actor, REFRESH, deadline, &cancellation)
             });
-            let full_checks = (|| -> Result<(serde_json::Value, String)> {
+            let full_checks = (|| -> Result<(serde_json::Value, String, i64)> {
                 wait_for_retained_mv_commit(
                     context,
                     &a_full,
@@ -1113,51 +1122,105 @@ impl Scenario for MvConcurrentExternalRefresh {
                     "move the base to Y while actor A publishes X",
                     "INSERT INTO system_mv_concurrent.ns.orders (k1, v2) VALUES (7, 70)",
                 )?;
+                let source_y = window_snapshot(&window_metadata(
+                    context,
+                    &rest_uri,
+                    "orders",
+                    "full-source-y",
+                )?)?;
+                ensure!(source_x != source_y, "the source did not advance to Y");
                 b.execute(REFRESH)
                     .context("publish Y while actor A retains X")?;
-                let y = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
+                let y = window_metadata(context, &rest_uri, &storage, "full-winner-y")?;
                 let first = held.finish()?.summary();
-                Ok((y, first))
+                Ok((y, first, source_y))
             })();
             let joined =
                 a_full.recv_timeout(context.remaining("join actor A after its full retry")?);
-            let (y, first) = full_checks?;
+            let (y, first, source_y) = full_checks?;
             joined??;
-            let x = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
+            let x = window_metadata(context, &rest_uri, &storage, "full-rebased-x")?;
             let rebased = require_full_refresh_rebase(&x, &y)?;
             ensure!(
                 first.contains("downstream-conflict"),
                 "A's original full refresh did not meet the expected conflict: {first}"
             );
-            let final_x =
-                a.execute("SELECT k1, v2 FROM system_mv_concurrent.ns.orders_mv ORDER BY k1, v2")?;
-            let expected_x = b.execute(format!(
+            require_window_metadata_watermark(&y, source_y)?;
+            require_window_metadata_watermark(&x, source_x)?;
+            let expected_x = [
+                (1, Some(10)),
+                (2, None),
+                (3, Some(30)),
+                (4, Some(40)),
+                (4, Some(40)),
+                (5, None),
+                (6, Some(60)),
+            ];
+            let mut expected_y = expected_x.to_vec();
+            expected_y.push((7, Some(70)));
+            exact_storage.assert_nullable_rows(
+                context,
+                &row_reader,
+                &x,
+                &expected_x,
+                ["k1", "v2"],
+                "full-rebased-x",
+            )?;
+
+            const PUBLIC_READ: &str =
+                "SELECT k1, v2 FROM system_mv_concurrent.ns.orders_mv ORDER BY k1, v2";
+            const SOURCE_READ: &str =
+                "SELECT k1, v2 FROM system_mv_concurrent.ns.orders WHERE k1 > 0 ORDER BY k1, v2";
+            let wire_rows = |bag: &[(i32, Option<i64>)]| {
+                bag.iter()
+                    .map(|(key, value)| {
+                        vec![
+                            TrinoValue::Integer(i64::from(*key)),
+                            value.map_or(TrinoValue::Null, TrinoValue::Integer),
+                        ]
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let a_read = first_proxy.request_observations()?.len();
+            let b_read = b_proxy.request_observations()?.len();
+            let public_while_x = a.execute(PUBLIC_READ)?;
+            let source_at_x = b.execute(format!(
                 "SELECT k1, v2 FROM system_mv_concurrent.ns.orders FOR VERSION AS OF {source_x} WHERE k1 > 0 ORDER BY k1, v2"
             ))?;
+            let source_at_y = b.execute(SOURCE_READ)?;
             ensure!(
-                final_x.rows == expected_x.rows,
-                "actor A's full retry changed the original source endpoint or row bag"
+                source_at_x.rows == wire_rows(&expected_x)
+                    && source_at_y.rows == wire_rows(&expected_y)
+                    && public_while_x.rows == source_at_y.rows,
+                "rebased S must retain X while public V expands to Y with the new row"
             );
-            require_window_watermark(context, &rest_uri, TARGET, source_x, "full-rebased-x")?;
+            require_read_only_catalog_requests(&first_proxy, a_read)?;
+            require_read_only_catalog_requests(&b_proxy, b_read)?;
+
             b.execute(REFRESH)
                 .context("catch up to the externally requested current endpoint")?;
-            let final_y =
-                a.execute("SELECT k1, v2 FROM system_mv_concurrent.ns.orders_mv ORDER BY k1, v2")?;
-            let expected_y = b.execute(
-                "SELECT k1, v2 FROM system_mv_concurrent.ns.orders WHERE k1 > 0 ORDER BY k1, v2",
-            )?;
+            let final_storage = window_metadata(context, &rest_uri, &storage, "full-explicit-y")?;
+            require_window_metadata_watermark(&final_storage, source_y)?;
             ensure!(
-                final_y.rows == expected_y.rows && final_y.rows.len() == final_x.rows.len() + 1,
-                "explicit follow-up refresh did not reach Y"
+                window_snapshot(&load_metadata(context, &rest_uri, "ns", "orders")?)? == source_y,
+                "the source moved again before the explicit Y refresh check"
             );
-            let latest_source = load_metadata(context, &rest_uri, "ns", "orders")?;
-            require_window_watermark(
+            exact_storage.assert_nullable_rows(
                 context,
-                &rest_uri,
-                TARGET,
-                window_snapshot(&latest_source)?,
+                &row_reader,
+                &final_storage,
+                &expected_y,
+                ["k1", "v2"],
                 "full-explicit-y",
             )?;
+            let a_read = first_proxy.request_observations()?.len();
+            let final_y = a.execute(PUBLIC_READ)?;
+            ensure!(
+                final_y.rows == source_at_y.rows
+                    && final_y.rows.len() == source_at_x.rows.len() + 1,
+                "explicit follow-up refresh did not reach Y"
+            );
+            require_read_only_catalog_requests(&first_proxy, a_read)?;
             fs::write(
                 context
                     .scenario_root()
@@ -1165,9 +1228,15 @@ impl Scenario for MvConcurrentExternalRefresh {
                 serde_json::to_vec_pretty(&serde_json::json!({
                     "first_actor_dispatch": first,
                     "source_x": source_x,
+                    "source_y": source_y,
+                    "storage_name": storage,
+                    "storage_uuid": x["table-uuid"],
                     "actor_b_publication": y["current-snapshot-id"],
                     "retried_actor_a_delete": rebased,
                     "retried_actor_a_publication": x["current-snapshot-id"],
+                    "explicit_y_publication": final_storage["current-snapshot-id"],
+                    "expected_x_bag": expected_x,
+                    "expected_y_bag": expected_y,
                 }))?,
             )?;
             b.execute("RESET SESSION system_mv_concurrent.incremental_refresh_enabled")?;
