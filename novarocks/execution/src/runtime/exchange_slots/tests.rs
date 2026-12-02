@@ -861,3 +861,58 @@ fn repeated_retire_cannot_remove_the_directory_before_final_fact_handoff() {
     assert!(registry.get(instance.key()).is_none());
     assert_eq!(registry.snapshot().registered_instances, 0);
 }
+
+#[test]
+fn parked_grant_observes_the_exact_kind_of_memory_progress() {
+    let observed_at = std::time::Instant::now();
+    let mut coverage = CoverageReceipt {
+        epoch: 3,
+        scanned: 9,
+        upper: 20,
+        complete: false,
+        deferred_active: 0,
+        capacity_revision: 5,
+        root_revision: 7,
+        membership_revision: 11,
+        work_revision: 13,
+        started_at: observed_at,
+        observed_at,
+    };
+    let prefix = GrantWait {
+        generation: 2,
+        refund_revision: None,
+        shared: None,
+    };
+    let work = GrantWait {
+        generation: 2,
+        refund_revision: Some(4),
+        shared: None,
+    };
+    let shortage = GrantWait {
+        generation: 2,
+        refund_revision: Some(4),
+        shared: Some(SharedGrantWake::Shortage(
+            SharedGrantWake::capacity_revisions(&coverage),
+        )),
+    };
+    let pending = GrantWait {
+        generation: 2,
+        refund_revision: Some(4),
+        shared: Some(SharedGrantWake::Settlement {
+            epoch: coverage.epoch,
+            scanned: coverage.scanned,
+        }),
+    };
+    assert!(!prefix.eligible(2, 99, Some(&coverage)));
+    assert!(prefix.eligible(3, 4, None));
+    assert!(!work.eligible(2, 4, Some(&coverage)));
+    assert!(work.eligible(2, 5, None));
+    assert!(!shortage.eligible(2, 4, Some(&coverage)));
+    assert!(!pending.eligible(2, 4, Some(&coverage)));
+    coverage.root_revision += 1;
+    assert!(shortage.eligible(2, 4, Some(&coverage)));
+    assert!(!pending.eligible(2, 4, Some(&coverage)));
+    coverage.scanned = coverage.upper;
+    coverage.complete = true;
+    assert!(pending.eligible(2, 4, Some(&coverage)));
+}

@@ -46,7 +46,7 @@ use novarocks_execution_contract::ordered_retained_stream::exchange::{
 };
 use novarocks_execution_contract::{ExchangeStreamIdentity, FragmentNodeId, TaskIdentity};
 use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES};
-use novarocks_memory::{Account, CapacityError, WorkPublicationError};
+use novarocks_memory::{Account, CapacityError, CoverageReceipt, WorkPublicationError};
 use novarocks_memory_failure::WorkPublicationFailure;
 use novarocks_types::{BackendProcessId, QueryExecutionId, UniqueId};
 
@@ -299,8 +299,17 @@ fn prepare_replay_storage(
                 candidate.necessary,
             ));
         }
-        KernelMemoryAdmission::SharedShortage(_) | KernelMemoryAdmission::SettlementPending(_) => {
-            return Err(GrantPreparation::WaitForWork);
+        KernelMemoryAdmission::SharedShortage(receipt) => {
+            return Err(GrantPolicy::on_funding_refusal(
+                ExchangeFundingUnavailable::SharedShortage(receipt),
+                candidate.necessary,
+            ));
+        }
+        KernelMemoryAdmission::SettlementPending(receipt) => {
+            return Err(GrantPolicy::on_funding_refusal(
+                ExchangeFundingUnavailable::SettlementPending(receipt),
+                candidate.necessary,
+            ));
         }
         KernelMemoryAdmission::MissingQueryMemory => {
             unreachable!("replay storage has its original Work")
@@ -326,7 +335,7 @@ fn prepare_replay_storage(
 enum GrantPreparation {
     Ready(Option<GrantFunding>),
     WaitForPrefix,
-    WaitForWork,
+    WaitForWork(Option<SharedGrantWake>),
     Failed(ExchangeFundingUnavailable),
 }
 
@@ -334,6 +343,43 @@ enum GrantPreparation {
 struct GrantWait {
     generation: u64,
     refund_revision: Option<u64>,
+    shared: Option<SharedGrantWake>,
+}
+
+#[derive(Clone, Copy)]
+enum SharedGrantWake {
+    Shortage([u64; 4]),
+    Settlement { epoch: u64, scanned: usize },
+}
+
+impl SharedGrantWake {
+    fn capacity_revisions(receipt: &CoverageReceipt) -> [u64; 4] {
+        [
+            receipt.capacity_revision,
+            receipt.root_revision,
+            receipt.membership_revision,
+            receipt.work_revision,
+        ]
+    }
+
+    fn has_progress(self, receipt: &CoverageReceipt) -> bool {
+        match self {
+            Self::Shortage(before) => before != Self::capacity_revisions(receipt),
+            Self::Settlement { epoch, scanned } => {
+                receipt.epoch != epoch || (receipt.scanned > scanned && receipt.complete)
+            }
+        }
+    }
+}
+
+impl GrantWait {
+    fn eligible(&self, generation: u64, refund: u64, shared: Option<&CoverageReceipt>) -> bool {
+        generation != self.generation
+            || self.refund_revision.is_some_and(|before| before != refund)
+            || self
+                .shared
+                .is_some_and(|wait| shared.is_some_and(|receipt| wait.has_progress(receipt)))
+    }
 }
 
 impl GrantPolicy {
@@ -363,7 +409,9 @@ impl GrantPolicy {
                         decode: Some(decode),
                     }));
                 }
-                Err(_) if !candidate.necessary => return GrantPreparation::WaitForWork,
+                Err(error) if !candidate.necessary => {
+                    return Self::on_funding_refusal(error, false);
+                }
                 // A conservative estimate only qualifies optional read-ahead.
                 // The necessary first Unit can use the actual decode layout.
                 Err(_) => {}
@@ -391,10 +439,21 @@ impl GrantPolicy {
             _ => false,
         };
         if permanent {
-            GrantPreparation::Failed(error)
-        } else {
-            GrantPreparation::WaitForWork
+            return GrantPreparation::Failed(error);
         }
+        let shared = match error {
+            ExchangeFundingUnavailable::SettlementPending(receipt) => {
+                Some(SharedGrantWake::Settlement {
+                    epoch: receipt.epoch,
+                    scanned: receipt.scanned,
+                })
+            }
+            ExchangeFundingUnavailable::SharedShortage(receipt) => Some(SharedGrantWake::Shortage(
+                SharedGrantWake::capacity_revisions(&receipt.coverage),
+            )),
+            ExchangeFundingUnavailable::Refused(_) => None,
+        };
+        GrantPreparation::WaitForWork(shared)
     }
 }
 
@@ -460,15 +519,11 @@ impl InstanceLedger {
         }
     }
 
-    fn reconsider(&mut self, refund_revision: u64) {
+    fn reconsider(&mut self, refund_revision: u64, coverage: Option<&CoverageReceipt>) {
         let generation = self.generation;
         let mut demand = std::mem::take(&mut self.waiting);
         demand.retain(|&stream, parked| {
-            if parked.generation == generation
-                && parked
-                    .refund_revision
-                    .is_none_or(|old| old == refund_revision)
-            {
+            if !parked.eligible(generation, refund_revision, coverage) {
                 true
             } else {
                 self.enqueue_demand(stream);
@@ -801,14 +856,17 @@ impl RegistryCore {
                             pool.floating_in_use += 1;
                         }
                     }
-                    GrantPreparation::WaitForPrefix | GrantPreparation::WaitForWork => {
-                        let refund_revision = matches!(preparation, GrantPreparation::WaitForWork)
-                            .then_some(parked_refund);
+                    GrantPreparation::WaitForPrefix | GrantPreparation::WaitForWork(_) => {
+                        let (refund_revision, shared) = match preparation {
+                            GrantPreparation::WaitForWork(shared) => (Some(parked_refund), shared),
+                            _ => (None, None),
+                        };
                         state.waiting.insert(
                             candidate.stream,
                             GrantWait {
                                 generation: candidate.generation,
                                 refund_revision,
+                                shared,
                             },
                         );
                     }
@@ -894,7 +952,7 @@ impl RegistryCore {
     ) {
         if let Some(policy) = instance.grant_policy.get() {
             let mut state = instance.state.lock().expect("exchange slot instance lock");
-            state.reconsider(policy.refund_revision());
+            state.reconsider(policy.refund_revision(), None);
             let mut pool = self.pool.lock().expect("exchange slot process pool lock");
             self.queue_floating(instance, &state, &mut pool);
         }
@@ -924,7 +982,7 @@ impl RegistryCore {
         }
     }
 
-    fn poll_waiting_refunds(self: &Arc<Self>) {
+    fn poll_waiting_refunds(self: &Arc<Self>, coverage: Option<&CoverageReceipt>) {
         let instances = {
             let mut watchers = self
                 .refund_waiters
@@ -943,11 +1001,15 @@ impl RegistryCore {
                 .expect("work waiter has its owner")
                 .refund_revision();
             let changed = {
-                let state = instance.state.lock().expect("exchange slot instance lock");
-                state.waiting.values().any(|wait| {
-                    wait.refund_revision
-                        .is_some_and(|old| old != refund_revision)
-                })
+                let mut state = instance.state.lock().expect("exchange slot instance lock");
+                let changed = state
+                    .waiting
+                    .values()
+                    .any(|wait| wait.eligible(state.generation, refund_revision, coverage));
+                if changed {
+                    state.reconsider(refund_revision, coverage);
+                }
+                changed
             };
             if changed {
                 self.finish_transition(&instance, Vec::new());
@@ -1034,8 +1096,8 @@ impl ExchangeSlotRegistry {
         }
     }
 
-    pub(super) fn poll_waiting_refunds(&self) {
-        self.core.poll_waiting_refunds();
+    pub(super) fn poll_waiting_refunds(&self, coverage: Option<&CoverageReceipt>) {
+        self.core.poll_waiting_refunds(coverage);
     }
 
     pub fn set_listener(

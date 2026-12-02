@@ -814,10 +814,10 @@ impl BackendApplicationHost {
         self.announce_task.announce_drain();
     }
 
-    pub fn reconsider_exchange_work_refunds(&self) {
+    pub fn reconsider_exchange_work_refunds(&self, coverage: &novarocks_memory::CoverageReceipt) {
         self.execution_runtime
             .exchange_registry()
-            .poll_waiting_work_refunds();
+            .poll_waiting_work_refunds(Some(coverage));
     }
 
     pub fn poll_failure(

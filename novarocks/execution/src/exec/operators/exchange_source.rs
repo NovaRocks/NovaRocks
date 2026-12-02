@@ -194,7 +194,7 @@ impl ExchangeSourceFactory {
             memory: None,
             builder: OutputBatchBuilder::new(self.output_policy),
             pending: None,
-            contributions: VecDeque::new(),
+            contributions: VecDeque::with_capacity(1),
             position_source: None,
             receiver_progress: Arc::clone(&self.receiver_progress),
             source_observable: Arc::clone(&source_observable),
@@ -495,7 +495,7 @@ impl ExchangeSourceOperator {
             self.position_source = None;
         }
 
-        let mut through = Vec::<(ExchangeStreamIdentity, ExchangeUnitSequence)>::new();
+        let mut through = Vec::<(ExchangeStreamIdentity, ExchangeUnitSequence)>::with_capacity(1);
         #[cfg(novarocks_dev_controls)]
         let mut sources = Vec::<(ExchangeSource, usize)>::new();
         let mut remaining = chunk.len();

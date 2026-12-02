@@ -701,7 +701,7 @@ fn branch_end_receipts(
             }
             let count: usize = scalar(line, "expected_senders")?;
             let finished: usize = number_after(line, "finished_senders: ")?;
-            let queued: usize = number_after(line, "queued_chunks: ")?;
+            let queued: usize = number_after(line, "queued_units: ")?;
             ensure!(
                 count > 0 && finished == count && queued == 0 && line.contains("canceled: false"),
                 "the receiver did not exhaust its original sender roster and queue: {line}"

@@ -213,8 +213,8 @@ impl Default for ExecutionExchangeRegistry {
 impl ExecutionExchangeRegistry {
     /// Reconsiders grants whose originally bound Work actually refunded.
     /// Called by the existing BE memory-maintenance owner.
-    pub fn poll_waiting_work_refunds(&self) {
-        self.unit_slots.poll_waiting_refunds();
+    pub fn poll_waiting_work_refunds(&self, coverage: Option<&novarocks_memory::CoverageReceipt>) {
+        self.unit_slots.poll_waiting_refunds(coverage);
     }
 
     pub fn try_flow_snapshot(&self) -> Option<super::exchange_slots::ExchangeFlowSnapshot> {
@@ -913,32 +913,28 @@ impl ExchangeReceiverPin {
         let finished_ready = st.units.exhausted(expected);
         let res = canceled || has_chunks || finished_ready;
         if res && should_log_exchange_ready() {
-            let (unit_chunks, unit_rows) = st.units.ready_extent();
-            let queued_rows = st.chunks.iter().map(|c| c.len()).sum::<usize>() + unit_rows;
+            let queued_units = st.units.queued_units();
             debug!(
-                "exchange ready: task_key={} node_id={} expected_param={} expected_senders={} finished_senders={} queued_chunks={} queued_rows={} canceled={} ready_chunks={} ready_finished={}",
+                "exchange ready: task_key={} node_id={} expected_param={} expected_senders={} finished_senders={} queued_units={} canceled={} ready_chunks={} ready_finished={}",
                 self.key.task_key_uuid(),
                 self.key.node_id,
                 expected_senders,
                 expected,
                 finished,
-                st.chunks.len() + unit_chunks,
-                queued_rows,
+                queued_units,
                 canceled,
                 has_chunks,
                 finished_ready
             );
         } else if !res && should_log_exchange_not_ready() {
-            let (unit_chunks, unit_rows) = st.units.ready_extent();
-            let queued_rows = st.chunks.iter().map(|c| c.len()).sum::<usize>() + unit_rows;
+            let queued_units = st.units.queued_units();
             debug!(
-                "exchange not ready: task_key={} node_id={} expected_senders={} finished_senders={} queued_chunks={} queued_rows={} canceled={}",
+                "exchange not ready: task_key={} node_id={} expected_senders={} finished_senders={} queued_units={} canceled={}",
                 self.key.task_key_uuid(),
                 self.key.node_id,
                 expected,
                 finished,
-                st.chunks.len() + unit_chunks,
-                queued_rows,
+                queued_units,
                 canceled
             );
         }
@@ -992,8 +988,9 @@ impl ExecutionExchangeRegistry {
 pub struct ExchangeReceiverSnapshot {
     pub expected_senders: usize,
     pub finished_senders: usize,
+    pub queued_units: usize,
     pub queued_chunks: usize,
-    pub queued_rows: usize,
+    pub queued_rows: Option<usize>,
     pub canceled: bool,
 }
 
@@ -1004,12 +1001,13 @@ impl ExecutionExchangeRegistry {
             guard.get(&key).cloned()
         }?;
         let st = receiver.mu.lock().expect("exchange receiver lock");
-        let (unit_chunks, unit_rows) = st.units.ready_extent();
-        let queued_rows = st.chunks.iter().map(|c| c.len()).sum::<usize>() + unit_rows;
+        let queued_units = st.units.queued_units();
+        let queued_rows = (queued_units == 0).then(|| st.chunks.iter().map(|c| c.len()).sum());
         Some(ExchangeReceiverSnapshot {
             expected_senders: st.expected_senders,
             finished_senders: st.units.finished_senders(),
-            queued_chunks: st.chunks.len() + unit_chunks,
+            queued_units,
+            queued_chunks: st.chunks.len(),
             queued_rows,
             canceled: st.canceled,
         })

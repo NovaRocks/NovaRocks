@@ -67,8 +67,8 @@ where
                 }
                 Ok(None) => {
                     // Reclaim stopped funding domains even between queries.
-                    memory.maintain(MEMORY_MAINTENANCE_BATCH);
-                    host.reconsider_exchange_work_refunds();
+                    let coverage = memory.maintain(MEMORY_MAINTENANCE_BATCH);
+                    host.reconsider_exchange_work_refunds(&coverage);
                 }
             },
         }

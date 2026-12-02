@@ -23,6 +23,7 @@ use super::*;
 use crate::runtime::exchange_slots::{
     ExchangeSlotAdmission, ExchangeSlotError, ExchangeSlotInstance, ExchangeSlotRegistration,
 };
+use crate::runtime::query_memory::QueryMemoryBinding;
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::io::exchange_receiver::ExchangeReceiverKey;
 use crate::runtime::task::io::exchange_unit::{
@@ -44,6 +45,12 @@ pub(super) struct UnitReceiverOwner {
     delivery: Option<Account>,
     expected: ExpectedReceiverSchema,
     eof_failure: Arc<std::sync::OnceLock<crate::runtime::task::ExecutionFailure>>,
+}
+
+struct ReceiverMemory {
+    observation: Option<LaneShards>,
+    delivery: Option<Account>,
+    binding: Option<QueryMemoryBinding>,
 }
 
 #[cfg(test)]
@@ -128,9 +135,8 @@ impl UnitQueue {
         self.finished_senders >= expected && self.pending.is_empty() && self.active_streams == 0
     }
 
-    pub(super) fn ready_extent(&self) -> (usize, usize) {
-        // Rows are a consumer-side observation. An opaque queue cannot count them.
-        (self.pending.len(), 0)
+    pub(super) fn queued_units(&self) -> usize {
+        self.pending.len()
     }
 
     fn observe_end(&mut self, stream: ExchangeStreamIdentity, end: ExchangeUnitSequence) {
@@ -470,16 +476,18 @@ impl ExecutionExchangeRegistry {
         streams: Vec<ExchangeStreamIdentity>,
         control: Arc<RuntimeErrorState>,
         grantable_unit_bytes: u64,
-        memory: crate::runtime::query_memory::QueryMemoryBinding,
+        memory: QueryMemoryBinding,
     ) -> Result<(), ExchangeFailure> {
         self.bind_unit_receiver_impl(
             key,
             streams,
             control,
             grantable_unit_bytes,
-            Some(memory.observation().clone()),
-            memory.delivery_account().cloned(),
-            Some(memory),
+            ReceiverMemory {
+                observation: Some(memory.observation().clone()),
+                delivery: memory.delivery_account().cloned(),
+                binding: Some(memory),
+            },
         )
     }
 
@@ -497,9 +505,11 @@ impl ExecutionExchangeRegistry {
             streams,
             control,
             grantable_unit_bytes,
-            observation,
-            delivery,
-            None,
+            ReceiverMemory {
+                observation,
+                delivery,
+                binding: None,
+            },
         )
     }
 
@@ -509,10 +519,13 @@ impl ExecutionExchangeRegistry {
         streams: Vec<ExchangeStreamIdentity>,
         control: Arc<RuntimeErrorState>,
         grantable_unit_bytes: u64,
-        observation: Option<LaneShards>,
-        delivery: Option<Account>,
-        memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
+        memory: ReceiverMemory,
     ) -> Result<(), ExchangeFailure> {
+        let ReceiverMemory {
+            observation,
+            delivery,
+            binding: memory,
+        } = memory;
         let receiver = self
             .receivers
             .lock()
@@ -1660,7 +1673,7 @@ mod tests {
                         .all(|progress| progress.end.is_none())
                 );
                 assert_eq!(queue.units.finished_senders(), 0);
-                assert_eq!(queue.units.ready_extent().0, 1);
+                assert_eq!(queue.units.queued_units(), 1);
             }));
         let admitted = f.registry.receive_unit(f.key, end).unwrap();
         assert_eq!(
@@ -1988,7 +2001,7 @@ mod tests {
         assert_eq!(owner.slots.snapshot().pending_demands, 1);
         drop(held);
 
-        fixture.registry.poll_waiting_work_refunds();
+        fixture.registry.poll_waiting_work_refunds(None);
         assert_eq!(
             owner.slots.facts(fixture.stream).unwrap().granted_through,
             3

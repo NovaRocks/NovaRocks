@@ -75,12 +75,6 @@ impl FailureProjection for ExchangeFundingUnavailable {
         }
     }
 }
-impl ExchangeFundingUnavailable {
-    pub(crate) fn into_exchange_failure(self) -> ExchangeFailure {
-        ExecutionFailure::from_domain(self).into()
-    }
-}
-
 pub(super) fn capacity_failure(cause: CapacityError) -> ExchangeFailure {
     ExecutionFailure::from_domain(WorkPublicationFailure(cause.into())).into()
 }

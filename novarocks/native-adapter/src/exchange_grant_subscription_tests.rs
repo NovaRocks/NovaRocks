@@ -1703,7 +1703,7 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
         assert_eq!(flow.live_instances, 1);
         assert_eq!((flow.in_use, flow.decoding, flow.pending_demands, flow.floating_in_use, flow.max_instance_in_use), (0, 0, 0, 0, 0));
         let queue = fixture.port.snapshot(fixture.key).unwrap();
-        assert_eq!((queue.queued_chunks, queue.queued_rows, queue.finished_senders), (0, 0, 0));
+        assert_eq!((queue.queued_units, queue.queued_rows, queue.finished_senders), (0, Some(0), 0));
         assert!(!queue.canceled);
         assert!(receiver.consume_unit_for_fixture(1).unwrap().is_none());
         assert!(receiver.complete_input_consumption(1).is_err());
