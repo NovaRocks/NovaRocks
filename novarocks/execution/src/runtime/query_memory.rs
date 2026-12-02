@@ -108,7 +108,7 @@ impl QueryMemoryBinding {
     pub fn account(&self) -> &Account {
         &self.account
     }
-    pub(crate) fn backing_retirements(&self) -> &WorkBackingRetirements {
+    pub(crate) fn backing_retirements(&self) -> &Arc<WorkBackingRetirements> {
         &self.backing_retirements
     }
 

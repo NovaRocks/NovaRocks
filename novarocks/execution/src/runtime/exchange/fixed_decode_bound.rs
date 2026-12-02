@@ -94,6 +94,13 @@ impl FixedDecodeBound {
             add(layout.size()).ok()?;
         }
         add(original_reader_buffer_header_upper_bound().ok()?).ok()?;
+        // The optional physical custodian owns one more Buffer header and
+        // one exact Arc before the original body can leave the decoder.
+        add(original_reader_buffer_header_upper_bound().ok()?).ok()?;
+        add(super::ipc_body_retirement::retirement_header_layout()
+            .ok()?
+            .size())
+        .ok()?;
         // Existing provenance joins in the two result storage chains and
         // the final merge into Chunk array type storage.
         let join = ValueTypeStorageLifetime::retaining_allocation_layout().ok()?;

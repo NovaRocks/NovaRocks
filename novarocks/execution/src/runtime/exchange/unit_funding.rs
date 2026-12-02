@@ -309,7 +309,7 @@ pub(crate) struct ExchangeConstructionFunding {
 impl ExchangeConstructionFunding {
     pub(crate) fn run<T>(
         self,
-        body: impl FnOnce(ValueTypeStorageLifetime) -> Result<T, ExchangeFailure>,
+        body: impl FnOnce(ValueTypeStorageLifetime, &ReadyKernelMemory) -> Result<T, ExchangeFailure>,
     ) -> Result<(T, Option<ExchangeSplitFunding>), ExchangeFailure> {
         let backing = self.ready.backing_storage();
         let split = self.split.windows != 0;
@@ -317,7 +317,7 @@ impl ExchangeConstructionFunding {
             &self.ready,
             self.decode_peak,
             split.then_some(self.decode_live_upper),
-            || body(backing),
+            || body(backing, &self.ready),
         )?;
         let continuation = split.then(|| ExchangeSplitFunding {
             ready: self.ready,

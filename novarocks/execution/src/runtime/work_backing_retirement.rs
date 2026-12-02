@@ -36,6 +36,30 @@ struct Retirements {
     waiting: Vec<Weak<Observable>>,
 }
 
+/// The exact Work retirement signal and its process-owned wake attribution.
+/// This can accompany a physical buffer after its original driver exits.
+#[derive(Clone)]
+pub(crate) struct WorkBackingRetirementPublisher {
+    retirements: Arc<WorkBackingRetirements>,
+    service: Option<LaneShards>,
+}
+
+impl WorkBackingRetirementPublisher {
+    pub(crate) fn new(
+        retirements: Arc<WorkBackingRetirements>,
+        service: Option<LaneShards>,
+    ) -> Self {
+        Self {
+            retirements,
+            service,
+        }
+    }
+
+    pub(crate) fn begin(&self) -> WorkBackingRetirementObligation<'_> {
+        self.retirements.begin(self.service.as_ref())
+    }
+}
+
 impl WorkBackingRetirements {
     /// Call only once destruction no longer requires activity from the
     /// receiving driver. Keep the obligation through the actual settlement.

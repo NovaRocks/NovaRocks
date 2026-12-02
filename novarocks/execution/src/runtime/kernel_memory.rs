@@ -140,6 +140,12 @@ pub struct ReadyKernelMemory {
 /// exits. Refund is settled outside the allocator hook.
 pub(crate) struct KernelBackingSettlement(FundingDomain);
 
+impl KernelBackingSettlement {
+    pub(crate) fn producer_stopped(&self) -> bool {
+        self.0.lane().production_state() == novarocks_memory::lane::ProductionState::Stopped
+    }
+}
+
 impl novarocks_type_contract::ValueTypeStorageHold for KernelBackingSettlement {}
 
 impl Drop for KernelBackingSettlement {

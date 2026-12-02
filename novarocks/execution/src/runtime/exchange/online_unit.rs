@@ -32,16 +32,22 @@ use novarocks_type_contract::{
 };
 use std::alloc::Layout;
 
+use crate::runtime::work_backing_retirement::WorkBackingRetirementPublisher;
+
 #[path = "fixed_decode_bound.rs"]
 mod fixed_bound;
 #[path = "unit_funding.rs"]
 mod funding;
+#[path = "ipc_body_retirement.rs"]
+mod ipc_body_retirement;
 #[path = "online_window.rs"]
 mod window;
 
 #[cfg(test)]
 #[path = "online_unit_tests.rs"]
 mod tests;
+
+use ipc_body_retirement::IpcBodyRetirement;
 
 pub(crate) use funding::{
     ExchangeConstructionFunding, ExchangeFundingUnavailable, ExchangeSplitBudget,
@@ -280,6 +286,7 @@ struct UnitConstruction<'a> {
     temporary: &'a dyn InputConstructionOwner,
     control: Option<&'a dyn novarocks_functions::KernelEvaluationControl>,
     ordinary_work: Option<&'a novarocks_memory::Account>,
+    body_retirement: Option<IpcBodyRetirement<'a>>,
     #[cfg(novarocks_dev_controls)]
     body_copied_bytes: usize,
 }
@@ -352,7 +359,20 @@ impl UnitObserver for UnitConstruction<'_> {
         {
             self.body_copied_bytes += body.len();
         }
-        let output = output.into();
+        let output = match self
+            .body_retirement
+            .and_then(|custody| custody.for_capacity(rounded))
+        {
+            Some(custody) => {
+                self.retained
+                    .request(ipc_body_retirement::retirement_header_layout()?)?;
+                self.retained.observe_opaque_upper_bound(
+                    novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()?,
+                )?;
+                custody.retain(output)
+            }
+            None => output.into(),
+        };
         self.checkpoint()?;
         self.check_actual_backing()?;
         Ok(output)
@@ -531,6 +551,7 @@ pub(crate) fn prepare_recipe(
         temporary: temporary.as_ref(),
         control: None,
         ordinary_work: None,
+        body_retirement: None,
         #[cfg(novarocks_dev_controls)]
         body_copied_bytes: 0,
     };
@@ -621,6 +642,7 @@ pub(crate) fn encode(
         temporary: temporary.as_ref(),
         control: Some(control),
         ordinary_work: None,
+        body_retirement: None,
         #[cfg(novarocks_dev_controls)]
         body_copied_bytes: 0,
     };
@@ -665,8 +687,11 @@ pub(crate) fn decode(
         expected,
         factory,
         None,
-        &ValueTypeStorageLifetime::pure(),
-        None,
+        DecodeBacking {
+            storage: &ValueTypeStorageLifetime::pure(),
+            ordinary: None,
+            body_retirement: None,
+        },
     )?;
     Ok(vec![chunk.chunk])
 }
@@ -681,6 +706,18 @@ pub(super) struct DecodedExchangeUnit {
     pub(super) body_copied_bytes: usize,
 }
 
+#[derive(Default)]
+pub(super) struct DecoderWork<'a> {
+    pub(super) ordinary: Option<&'a novarocks_memory::Account>,
+    pub(super) retirement: Option<&'a WorkBackingRetirementPublisher>,
+}
+
+struct DecodeBacking<'a> {
+    storage: &'a ValueTypeStorageLifetime,
+    ordinary: Option<&'a novarocks_memory::Account>,
+    body_retirement: Option<IpcBodyRetirement<'a>>,
+}
+
 pub(super) fn decode_retained(
     recipe: &ExchangeRecipe,
     wire: &RetainedExchangeUnit,
@@ -688,7 +725,7 @@ pub(super) fn decode_retained(
     factory: &dyn InputConstructionFactory,
     control: &dyn novarocks_functions::KernelEvaluationControl,
     funding: Option<ExchangeConstructionFunding>,
-    ordinary_work: Option<&novarocks_memory::Account>,
+    work: DecoderWork<'_>,
 ) -> Result<DecodedExchangeUnit, ExchangeFailure> {
     if !wire.accepts_decode_funding(funding.as_ref()) {
         return Err(failure::contract(
@@ -697,15 +734,21 @@ pub(super) fn decode_retained(
     }
     match funding {
         Some(funding) => {
-            let (mut decoded, split) = funding.run(|backing| {
+            let (mut decoded, split) = funding.run(|backing, funded| {
                 decode_chunk(
                     recipe,
                     wire.as_slice(),
                     expected,
                     factory,
                     Some(control),
-                    &backing,
-                    None,
+                    DecodeBacking {
+                        storage: &backing,
+                        ordinary: None,
+                        body_retirement: work.retirement.map(|publisher| IpcBodyRetirement {
+                            publisher,
+                            funded: Some(funded),
+                        }),
+                    },
                 )
             })?;
             decoded.split = split;
@@ -717,8 +760,14 @@ pub(super) fn decode_retained(
             expected,
             factory,
             Some(control),
-            &ValueTypeStorageLifetime::pure(),
-            ordinary_work,
+            DecodeBacking {
+                storage: &ValueTypeStorageLifetime::pure(),
+                ordinary: work.ordinary,
+                body_retirement: work.retirement.map(|publisher| IpcBodyRetirement {
+                    publisher,
+                    funded: None,
+                }),
+            },
         ),
     }
 }
@@ -729,8 +778,7 @@ fn decode_chunk(
     expected: &ChunkSchemaRef,
     factory: &dyn InputConstructionFactory,
     control: Option<&dyn novarocks_functions::KernelEvaluationControl>,
-    backing: &ValueTypeStorageLifetime,
-    ordinary_work: Option<&novarocks_memory::Account>,
+    backing: DecodeBacking<'_>,
 ) -> Result<DecodedExchangeUnit, ExchangeFailure> {
     let begin = || -> Result<_, ExchangeFailure> {
         if let Some(control) = control {
@@ -755,7 +803,8 @@ fn decode_chunk(
         // All owned decode scopes above observe the driver, including
         // nested geometry work and retained array backing traversal.
         control: None,
-        ordinary_work,
+        ordinary_work: backing.ordinary,
+        body_retirement: backing.body_retirement,
         #[cfg(novarocks_dev_controls)]
         body_copied_bytes: 0,
     };
@@ -772,7 +821,7 @@ fn decode_chunk(
             retained.request(layout)
         })?
         .retaining_observed(&recipe.storage, |layout| retained.request(layout))?
-        .retaining_observed(backing, |layout| retained.request(layout))?;
+        .retaining_observed(backing.storage, |layout| retained.request(layout))?;
     // Adopt every actual decoder-produced array before publication. This
     // includes newly aligned/synthetic buffers, not only original body slices.
     output.request(Layout::array::<ArrayRef>(batch.num_columns()).map_err(|_| {
@@ -807,7 +856,7 @@ fn decode_chunk(
         .retaining_observed(&recipe.storage, |layout| schema.request(layout))?;
     let source = source
         .retaining_observed(&output.storage_lifetime(), |layout| schema.request(layout))?
-        .retaining_observed(backing, |layout| schema.request(layout))?;
+        .retaining_observed(backing.storage, |layout| schema.request(layout))?;
     let chunk = materialize_chunk_for_wire_meta(
         expected,
         batch,

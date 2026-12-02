@@ -64,7 +64,9 @@ use super::task::io::exchange_receiver::ExchangeReceiverKey;
 use super::task::io::exchange_unit::{
     ExchangeStreamObservation, ExchangeUnitReceipt, ExchangeUnitStateListener,
 };
-use super::work_backing_retirement::WorkBackingRetirementObligation;
+use super::work_backing_retirement::{
+    WorkBackingRetirementObligation, WorkBackingRetirementPublisher,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExchangeSlotError {
@@ -1560,6 +1562,14 @@ impl ExchangeSlotInstance {
                 && construction_unfunded()
                 && self.core.with_registry_owner(|| retirements.wait(observer))
         })
+    }
+
+    pub(super) fn backing_retirement_publisher(&self) -> Option<WorkBackingRetirementPublisher> {
+        let policy = self.instance.grant_policy.get()?;
+        Some(WorkBackingRetirementPublisher::new(
+            Arc::clone(policy.binding.backing_retirements()),
+            self.core.registry_observation.clone(),
+        ))
     }
 
     pub fn register_demand(

@@ -1154,6 +1154,10 @@ impl ExchangeReceiverPin {
             || format!(" wire_bytes={}", payload.as_slice().len()),
         );
         let started = Instant::now();
+        let retirement = payload
+            .has_charged_backing()
+            .then(|| owner.slots.backing_retirement_publisher())
+            .flatten();
         let decode = || {
             online_unit::decode_retained(
                 &owner.expected.recipe,
@@ -1162,7 +1166,10 @@ impl ExchangeReceiverPin {
                 owner.expected.creation_factory.as_ref(),
                 control,
                 funding,
-                owner.delivery.as_ref(),
+                online_unit::DecoderWork {
+                    ordinary: owner.delivery.as_ref(),
+                    retirement: retirement.as_ref(),
+                },
             )
         };
         let decoded = match &owner.delivery {

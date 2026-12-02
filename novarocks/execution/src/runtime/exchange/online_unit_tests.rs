@@ -90,7 +90,7 @@ fn consumed_unit_observes_driver_cancellation_and_preserves_fixed_values() {
         factory.as_ref(),
         &Control::new(4),
         None,
-        None,
+        DecoderWork::default(),
     )
     .unwrap_err();
     assert_eq!(cancelled.failure_fact().class(), FailureClass::Control);
@@ -102,7 +102,7 @@ fn consumed_unit_observes_driver_cancellation_and_preserves_fixed_values() {
         factory.as_ref(),
         &control,
         None,
-        None,
+        DecoderWork::default(),
     )
     .unwrap();
     let column = decoded.chunk.record_batch().column(0);
@@ -148,7 +148,7 @@ fn fixed_decode_bound_excludes_variable_width_and_keeps_zero_column_rows() {
         factory.as_ref(),
         &control,
         None,
-        None,
+        DecoderWork::default(),
     )
     .unwrap();
     assert_eq!(decoded.chunk.record_batch().num_columns(), 0);
