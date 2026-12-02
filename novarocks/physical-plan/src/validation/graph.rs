@@ -115,7 +115,7 @@ pub(crate) fn validate_fragment_graph_in(
     for &(fragment, degree) in &indegree {
         work.step()?;
         if degree == 0 {
-            push_ready_fragment(&mut ready, fragment, work)?;
+            push_graph_item(&mut ready, fragment, work)?;
         }
     }
     let mut visited = 0_usize;
@@ -137,7 +137,7 @@ pub(crate) fn validate_fragment_graph_in(
                 let degree = &mut indegree[index].1;
                 *degree -= edges;
                 if *degree == 0 {
-                    push_ready_fragment(&mut ready, successor, work)?;
+                    push_graph_item(&mut ready, successor, work)?;
                 }
             }
         }
@@ -220,16 +220,16 @@ pub(super) fn sort_graph_items<T: Ord>(
     Ok(())
 }
 
-fn push_ready_fragment(
-    ready: &mut Vec<FragmentId>,
-    fragment: FragmentId,
+fn push_graph_item<T>(
+    items: &mut Vec<T>,
+    item: T,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), CompileControlError> {
-    if ready.len() == ready.capacity() {
+    if items.len() == items.capacity() {
         work.flush()?;
-        reserve_exit(ready.try_reserve(1), work)?;
+        reserve_exit(items.try_reserve(1), work)?;
     }
-    ready.push(fragment);
+    items.push(item);
     Ok(())
 }
 
@@ -1353,14 +1353,53 @@ pub(crate) fn distribution_values(
     distribution.value_references()
 }
 
-pub(crate) fn validate_sinks(plan: &PhysicalPlan, errors: &mut ValidationContext) {
-    let mut referenced = BTreeSet::new();
-    let mut position_groups = BTreeSet::new();
+pub(crate) fn validate_sinks_in(
+    plan: &PhysicalPlan,
+    errors: &mut ValidationContext,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    let mut referenced = Vec::new();
+    let mut position_groups = Vec::new();
     for fragment in plan.fragments().values() {
+        work.step()?;
+        if let Some(root) = fragment.nodes().get(&fragment.root())
+            && let NodeKind::PositionShard(spec) = &root.kind
+        {
+            push_graph_item(&mut position_groups, (spec.group, false), work)?;
+        }
+        for summary in fragment.summaries() {
+            work.step()?;
+            push_graph_item(&mut referenced, (summary.edge, false), work)?;
+        }
+        match fragment.sink() {
+            FragmentSink::Stream { edge } => {
+                work.step()?;
+                push_graph_item(&mut referenced, (*edge, false), work)?;
+            }
+            FragmentSink::Multicast { edges } => {
+                for &edge in edges {
+                    work.step()?;
+                    push_graph_item(&mut referenced, (edge, false), work)?;
+                }
+            }
+            FragmentSink::Router { routes, .. } => {
+                for route in routes {
+                    work.step()?;
+                    push_graph_item(&mut referenced, (route.edge, false), work)?;
+                }
+            }
+            FragmentSink::Result | FragmentSink::RootResult(_) | FragmentSink::Noop => {}
+        }
+    }
+    sort_graph_items(&mut referenced, work)?;
+    sort_graph_items(&mut position_groups, work)?;
+
+    for fragment in plan.fragments().values() {
+        work.step()?;
         let path = format!("fragments[{}].sink", fragment.id().get());
         if let Some(root) = fragment.nodes().get(&fragment.root())
             && let NodeKind::PositionShard(spec) = &root.kind
-            && !position_groups.insert(spec.group)
+            && !first_sink_occurrence(&mut position_groups, spec.group)
         {
             errors.push(ValidationError::new(
                 &path,
@@ -1368,7 +1407,8 @@ pub(crate) fn validate_sinks(plan: &PhysicalPlan, errors: &mut ValidationContext
             ));
         }
         for summary in fragment.summaries() {
-            if !referenced.insert(summary.edge) {
+            work.step()?;
+            if !first_sink_occurrence(&mut referenced, summary.edge) {
                 errors.push(ValidationError::new(
                     &path,
                     "edge is referenced by more than one output",
@@ -1384,7 +1424,8 @@ pub(crate) fn validate_sinks(plan: &PhysicalPlan, errors: &mut ValidationContext
             FragmentSink::Multicast { edges } => edges,
             FragmentSink::Router { routes, .. } => {
                 for route in routes {
-                    if !referenced.insert(route.edge) {
+                    work.step()?;
+                    if !first_sink_occurrence(&mut referenced, route.edge) {
                         errors.push(ValidationError::new(
                             &path,
                             "edge is referenced by more than one sink",
@@ -1407,12 +1448,7 @@ pub(crate) fn validate_sinks(plan: &PhysicalPlan, errors: &mut ValidationContext
                                     "provider route edge role or delivery differs",
                                 ));
                             }
-                            if !edge
-                                .source
-                                .projection
-                                .iter()
-                                .eq(route.input_mapping.iter().map(|(_, value)| value))
-                            {
+                            if !router_projection_matches(&edge.source.projection, route, work)? {
                                 errors.push(ValidationError::new(
                                     &path,
                                     "router edge projection differs from its exact route input sequence",
@@ -1434,14 +1470,15 @@ pub(crate) fn validate_sinks(plan: &PhysicalPlan, errors: &mut ValidationContext
             }
             FragmentSink::Result | FragmentSink::RootResult(_) | FragmentSink::Noop => &[],
         };
-        for edge_id in edges {
-            if !referenced.insert(*edge_id) {
+        for &edge_id in edges {
+            work.step()?;
+            if !first_sink_occurrence(&mut referenced, edge_id) {
                 errors.push(ValidationError::new(
                     &path,
                     "edge is referenced by more than one sink",
                 ));
             }
-            match plan.edges().get(edge_id) {
+            match plan.edges().get(&edge_id) {
                 Some(edge)
                     if edge.source.fragment == fragment.id()
                         && edge_kind_matches_sink(fragment.sink(), edge.kind) => {}
@@ -1454,13 +1491,44 @@ pub(crate) fn validate_sinks(plan: &PhysicalPlan, errors: &mut ValidationContext
         }
     }
     for edge in plan.edges().values() {
-        if !referenced.contains(&edge.id) {
+        work.step()?;
+        if referenced
+            .binary_search_by_key(&edge.id, |&(id, _)| id)
+            .is_err()
+        {
             errors.push(ValidationError::new(
                 format!("edges[{}]", edge.id.get()),
                 "edge is not owned by its source fragment sink",
             ));
         }
     }
+    work.flush()
+}
+
+fn first_sink_occurrence<T: Copy + Ord>(entries: &mut [(T, bool)], key: T) -> bool {
+    // The frozen geometry is preindexed, including references to absent edges.
+    // All occurrences of the same key reuse the same sorted slot.
+    let index = entries
+        .binary_search_by_key(&key, |&(id, _)| id)
+        .expect("the original sink occurrence was indexed");
+    !std::mem::replace(&mut entries[index].1, true)
+}
+
+fn router_projection_matches(
+    projection: &[ValueId],
+    route: &crate::ChangeStreamRoute,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, CompileControlError> {
+    if projection.len() != route.input_mapping.len() {
+        return Ok(false);
+    }
+    for (actual, (_, expected)) in projection.iter().zip(&route.input_mapping) {
+        work.step()?;
+        if actual != expected {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn validate_router_writer_contract(

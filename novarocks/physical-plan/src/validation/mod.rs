@@ -379,7 +379,11 @@ fn validate_plan_with_limits_core<V: PlanValidationObservation>(
         &mut errors,
         work
     ))?);
-    run_validation_stage!(validate_sinks(plan, &mut errors));
+    run_validation_stage!(observation.observe(|work| validate_sinks_in(
+        plan,
+        &mut errors,
+        work
+    ))?);
     run_validation_stage!(validate_writer_flows(plan, &mut errors));
     for fragment in plan.fragments().values() {
         graph::validate_write_layout_recipes(
