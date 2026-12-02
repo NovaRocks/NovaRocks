@@ -368,7 +368,6 @@ pub(crate) fn split_frozen_reads(
     let mut capabilities = BTreeMap::new();
     for (occurrence, read) in reads.into_occurrences() {
         let FrozenProviderRead {
-            #[cfg(novarocks_dev_controls)]
             content_target,
             access,
             generation,
@@ -383,7 +382,6 @@ pub(crate) fn split_frozen_reads(
                 access,
                 generation,
                 catalog,
-                #[cfg(novarocks_dev_controls)]
                 content_target,
             },
         );

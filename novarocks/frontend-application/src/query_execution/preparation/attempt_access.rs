@@ -36,7 +36,7 @@ pub(crate) struct LogicalExecutionAccessScope {
 pub(crate) type ConnectorAttemptAccessPlan = LogicalExecutionAccessScope;
 
 pub(crate) struct ConnectorAttemptAccessEntry {
-    #[cfg(novarocks_dev_controls)]
+    /// Frozen source role used when binding deferred recomputation.
     pub(crate) content_target: bool,
     catalog_properties: CatalogProperties,
     planning_pin: ConnectorControlPlanningPin,
@@ -56,7 +56,6 @@ pub(crate) struct FrozenReadCapability {
     pub(crate) access: ConnectorReadAttemptAccess,
     pub(crate) generation: ConnectorControlPlanningPin,
     pub(crate) catalog: CatalogProperties,
-    #[cfg(novarocks_dev_controls)]
     pub(crate) content_target: bool,
 }
 
@@ -120,7 +119,6 @@ impl PreparedAttemptAccess {
                     access,
                     generation,
                     catalog,
-                    #[cfg(novarocks_dev_controls)]
                     content_target,
                 } = reads
                     .remove(occurrence)
@@ -131,7 +129,6 @@ impl PreparedAttemptAccess {
                 entries.insert(
                     destination,
                     Arc::new(ConnectorAttemptAccessEntry {
-                        #[cfg(novarocks_dev_controls)]
                         content_target,
                         catalog_properties: catalog,
                         planning_pin: generation,
@@ -164,7 +161,6 @@ pub(crate) fn attempt_access_for_completed_plan(
                 access,
                 generation,
                 catalog,
-                #[cfg(novarocks_dev_controls)]
                 content_target,
             } = reads.remove(occurrence).ok_or_else(|| {
                 format!(
@@ -180,7 +176,6 @@ pub(crate) fn attempt_access_for_completed_plan(
                 .insert(
                     (fragment_id, node_id),
                     Arc::new(ConnectorAttemptAccessEntry {
-                        #[cfg(novarocks_dev_controls)]
                         content_target,
                         catalog_properties: catalog,
                         planning_pin: generation,
@@ -255,7 +250,6 @@ impl ConnectorAttemptAccessEntry {
             planning_pin.binding().descriptor()
         );
         Arc::new(Self {
-            #[cfg(novarocks_dev_controls)]
             content_target: false,
             catalog_properties,
             planning_pin,
