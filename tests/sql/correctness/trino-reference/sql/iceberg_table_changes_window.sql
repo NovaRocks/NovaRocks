@@ -34,15 +34,15 @@ SELECT IF(count(*) = 4 AND
           min(typeof(at)) = 'timestamp(3) with time zone' AND min(typeof(ord)) = 'integer',
           'TRC10_NOVA_EVENTS_OK', 'unexpected event rows')
 FROM TABLE(ice_rest.system.table_changes(
-    end_snapshot_id => 104, schema_name => '${case_db}',
-    start_snapshot_id => 101, table_name => 'trc10_${uuid0}'
+    end_snapshot_id => BIGINT '104', schema_name => '${case_db}',
+    start_snapshot_id => BIGINT '101', table_name => 'trc10_${uuid0}'
 )) AS e(id, business, kind, commit_id, at, ord)
 JOIN ice_rest.${case_db}."trc10_${uuid0}$snapshots" s ON e.commit_id = s.snapshot_id;
 
 -- query 4
 -- @result_contains=TRC10_NOVA_REPLACE_EMPTY
 SELECT IF(count(*) = 0, 'TRC10_NOVA_REPLACE_EMPTY', 'replace produced rows')
-FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', 96, 103));
+FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', BIGINT '96', BIGINT '103'));
 
 -- query 5
 -- @skip_result_check=true
@@ -56,7 +56,7 @@ REFRESH MATERIALIZED VIEW trc10_mv_${uuid0};
 EXPLAIN
 SELECT 'current' AS source_kind, count(*) AS rows_seen FROM trc10_${uuid0}
 UNION ALL
-SELECT 'events', count(*) FROM TABLE(system.table_changes('${case_db}', 'trc10_${uuid0}', 101, 104));
+SELECT 'events', count(*) FROM TABLE(system.table_changes('${case_db}', 'trc10_${uuid0}', BIGINT '101', BIGINT '104'));
 
 -- query 7
 -- @result_contains=TRC10_SNAPSHOT_AND_EVENT_COUNTS_OK
@@ -66,7 +66,7 @@ SELECT IF(count_if(source_kind = 'current' AND rows_seen = 0) = 1
 FROM (
     SELECT 'current' AS source_kind, count(*) AS rows_seen FROM trc10_${uuid0}
     UNION ALL
-    SELECT 'events', count(*) FROM TABLE(system.table_changes('${case_db}', 'trc10_${uuid0}', 101, 104))
+    SELECT 'events', count(*) FROM TABLE(system.table_changes('${case_db}', 'trc10_${uuid0}', BIGINT '101', BIGINT '104'))
 ) counts;
 
 -- query 8
@@ -89,13 +89,13 @@ SELECT IF(count(*) = 2 AND
           count_if(order_key = 17 AND _change_type IS NULL
                    AND event_kind = 'delete' AND _change_version_id = 169) = 1,
           'TRC10_NOVA_HISTORICAL_OK', 'unexpected historical rows')
-FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', 104, 170))
+FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', BIGINT '104', BIGINT '170'))
 AS e(order_key, _change_type, event_kind, _change_version_id, event_time, ord);
 
 -- query 12
 -- @result_contains=TRC10_NOVA_OLD_END_NAME_OK
 SELECT IF(count_if(order_id = 7) = 4, 'TRC10_NOVA_OLD_END_NAME_OK', 'unexpected end schema')
-FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', 101, 104));
+FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', BIGINT '101', BIGINT '104'));
 
 -- query 13
 -- @result_contains=TRC10_FIXTURE_READY
@@ -107,23 +107,23 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-table-
 
 -- query 15
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT _change_ordinal FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', 170, 182)) LIMIT 1;
+SELECT _change_ordinal FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', BIGINT '170', BIGINT '182')) LIMIT 1;
 
 -- query 16
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
-SELECT _change_ordinal FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', 170, 170));
+SELECT _change_ordinal FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', BIGINT '170', BIGINT '170'));
 
 -- query 17
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
-SELECT _change_ordinal FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', 182, 170));
+SELECT _change_ordinal FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', BIGINT '182', BIGINT '170'));
 
 -- query 18
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
-SELECT _change_ordinal FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', 0, 182));
+SELECT _change_ordinal FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', BIGINT '0', BIGINT '182'));
 
 -- query 19
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
-SELECT _change_ordinal FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', 190, 182));
+SELECT _change_ordinal FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', BIGINT '190', BIGINT '182'));
 
 -- query 20
 -- @result_contains=TRC10_FIXTURE_READY
@@ -135,7 +135,7 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-table-
 
 -- query 22
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
-SELECT _change_ordinal FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', 190, 182));
+SELECT _change_ordinal FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_${uuid0}', BIGINT '190', BIGINT '182'));
 
 -- query 23
 -- @skip_result_check=true

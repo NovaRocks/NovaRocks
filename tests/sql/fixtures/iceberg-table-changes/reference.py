@@ -67,7 +67,7 @@ def query(owner, container, sql):
     columns, rows, terminal = None, [], None
     for page in pages(owner, container, sql):
         if "columns" in page:
-            described = [(column["name"], column["type"]) for column in page["columns"]]
+            described = page["columns"]
             if columns is not None and columns != described:
                 raise RuntimeError("Trino changed the result declaration between pages")
             columns = described
@@ -84,7 +84,7 @@ def verify(owner, container, phase, namespace, table):
     if phase == "normal":
         expected_columns = [
             ("id", "bigint"), ("business", "varchar"), ("kind", "varchar"),
-            ("commit", "bigint"), ("at", "timestamp(3) with time zone"), ("ord", "integer"),
+            ("commit", "bigint"), ("at", "timestamp with time zone"), ("ord", "integer"),
         ]
         _, timestamps = query(owner, container, f"""
             SELECT snapshot_id, committed_at FROM {metadata} WHERE snapshot_id IN (96, 104)
@@ -92,22 +92,28 @@ def verify(owner, container, phase, namespace, table):
         times = dict(timestamps)
         expected = Counter({(7, "paid", "insert", 96, times[96], 0): 2,
                             (7, "paid", "delete", 104, times[104], 1): 2})
-        named = ("iceberg.system.table_changes(end_snapshot_id => 104, "
-                 f"schema_name => '{namespace}', start_snapshot_id => 101, "
+        named = ("iceberg.system.table_changes(end_snapshot_id => BIGINT '104', "
+                 f"schema_name => '{namespace}', start_snapshot_id => BIGINT '101', "
                  f"table_name => '{table}')")
-        for invocation in [f"{function}, 101, 104)", named]:
-            sql = f"SELECT * FROM TABLE({invocation}) t(id, business, kind, commit, at, ord)"
+        for invocation in [f"{function}, BIGINT '101', BIGINT '104')", named]:
+            sql = f'SELECT * FROM TABLE({invocation}) t("id", "business", "kind", "commit", "at", "ord")'
             columns, rows = query(owner, container, sql)
-            if columns != expected_columns or Counter(map(tuple, rows)) != expected:
+            observed_columns = [(column["name"], column["type"]) for column in columns]
+            if (observed_columns != expected_columns
+                    or columns[4]["typeSignature"] != {
+                        "rawType": "timestamp with time zone",
+                        "arguments": [{"kind": "LONG", "value": 3}],
+                    }
+                    or Counter(map(tuple, rows)) != expected):
                 raise RuntimeError(f"Trino event result differs: columns={columns}, rows={rows}")
             print(json.dumps({"columns": columns, "rows": rows}, sort_keys=True))
-        _, rows = query(owner, container, f"SELECT count(*) FROM TABLE({function}, 96, 103))")
+        _, rows = query(owner, container, f"SELECT count(*) FROM TABLE({function}, BIGINT '96', BIGINT '103'))")
         if rows != [[0]]:
             raise RuntimeError(f"Replace-only window is not empty: {rows}")
     elif phase == "history":
         try:
             columns, rows = query(owner, container, f"""
-                SELECT order_key, _change_version_id FROM TABLE({function}, 104, 170))
+                SELECT order_key, _change_version_id FROM TABLE({function}, BIGINT '104', BIGINT '170'))
             """)
             print(json.dumps({"columns": columns, "rows": rows}, sort_keys=True))
         except QueryFailure as error:
@@ -119,7 +125,9 @@ def verify(owner, container, phase, namespace, table):
                    else [(190, 182, "INVALID_FUNCTION_ARGUMENT")])
         for start, end, expected in windows:
             try:
-                query(owner, container, f"SELECT _change_ordinal FROM TABLE({function}, {start}, {end})) LIMIT 1")
+                query(owner, container, f"""
+                    SELECT _change_ordinal FROM TABLE({function}, BIGINT '{start}', BIGINT '{end}')) LIMIT 1
+                """)
             except QueryFailure as error:
                 print(json.dumps({"start": start, "end": end, "error": error.name}))
                 if error.name != expected:
