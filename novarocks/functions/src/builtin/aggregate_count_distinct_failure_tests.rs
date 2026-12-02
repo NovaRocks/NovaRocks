@@ -933,7 +933,10 @@ fn count_variant_distinct_keeps_nested_sql_null_and_variant_null_separate() {
     let DataType::List(item) = list_type.data_type() else {
         panic!("expected Variant list");
     };
-    let kernel = kernel(&[list_type.clone()], AggregateKernelPhase::Single);
+    let kernel = kernel(
+        std::slice::from_ref(&list_type),
+        AggregateKernelPhase::Single,
+    );
     assert_eq!(
         kernel.contract.state_format().as_str(),
         VARIANT_STATE_FORMAT
