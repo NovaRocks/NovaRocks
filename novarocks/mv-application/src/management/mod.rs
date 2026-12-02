@@ -35,8 +35,7 @@ pub use admission::{
     AutomaticMaintenanceEffect, ManagementAdmissionError, ManagementCreateAdmission,
     ManagementCreateNameObservationObligation, ManagementDependencySet, ManagementEntrance,
     ManagementEntranceObligation, ManagementEntranceTicket, ManagementRequest,
-    MvCurrentManagementAdmission, MvDropManagementObservation, MvManagementPhase,
-    SlotChangeConvergence,
+    MvCurrentManagementAdmission, MvManagementPhase, SlotChangeConvergence,
 };
 pub use audit::{
     MAX_MANAGEMENT_AUDIT_FIELD_BYTES, ManagementAuditAction, ManagementAuditOutcome,

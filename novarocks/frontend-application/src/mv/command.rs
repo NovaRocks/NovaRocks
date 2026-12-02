@@ -463,13 +463,14 @@ impl MvCommandExecutor {
             statement,
             current_database,
             connector_context,
-            &|catalog, target, operation_id, context| {
+            &|catalog, target, public, operation_id, context| {
                 crate::mv::domain::staged_create::install_configured_current_projection(
                     self.ports.management_entrance()?.as_ref(),
                     self.ports.readiness().as_ref(),
                     self.ports.connector_control(),
                     catalog,
                     target,
+                    public,
                     operation_id,
                     context,
                 )

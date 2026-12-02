@@ -545,10 +545,6 @@ pub(crate) enum IcebergCascadeChild {
         identity: ConnectorViewIdentity,
         version: novarocks_spi::connector::ConnectorIcebergViewVersion,
     },
-    LegacyMaterializedView {
-        table: ConnectorTableIdentity,
-        object_id: ConnectorTableObjectId,
-    },
     Table {
         table: ConnectorTableIdentity,
         object_id: ConnectorTableObjectId,
@@ -680,21 +676,19 @@ pub(crate) async fn prepare_namespace_cascade(
             &context,
         )?;
         match read_exact_documents(&lease, table.clone(), object_id.clone(), &context).await {
-            Ok(observed) if observed.retired_mv_management_slot => {
-                mvs.push(IcebergCascadeChild::LegacyMaterializedView { table, object_id });
-            }
             Ok(observed)
                 if super::is_materialized_view_documents(&observed)
                     || aggregate_state_storage_owner(&observed.slots)?.is_some() =>
             {
-                // A managed object at an externally chosen name stays on
-                // its original V's storage cleanup path.
+                return Err(orphan_refused(format!(
+                    "Schema contains a protected managed table '{}.{}.{}'",
+                    table.instance_id.as_str(),
+                    table.namespace,
+                    table.table
+                )));
             }
             Ok(_) => tables.push(IcebergCascadeChild::Table { table, object_id }),
-            Err(KeyedDocumentReadError::LegacyFormat { .. }) => {
-                mvs.push(IcebergCascadeChild::LegacyMaterializedView { table, object_id });
-            }
-            Err(KeyedDocumentReadError::Invalid(error)) => return Err(error),
+            Err(error) => return Err(keyed_error(error)),
         }
     }
     context.check_active()?;

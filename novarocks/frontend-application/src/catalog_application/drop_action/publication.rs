@@ -193,19 +193,6 @@ async fn drop_namespace(
     else {
         return Ok(());
     };
-    for child in &children {
-        if let IcebergCascadeChild::LegacyMaterializedView { table, object_id } = child {
-            return Err(CommandError::new(
-                CommandErrorKind::Unsupported,
-                format!(
-                    "Retired materialized view '{}.{}.{}' ({object_id:?}) requires explicit DROP MATERIALIZED VIEW before dropping this schema",
-                    table.instance_id.as_str(),
-                    table.namespace,
-                    table.table
-                ),
-            ));
-        }
-    }
     let readiness = requests.map(|requests| input.executor.mv_readiness().in_requests(requests));
     for child in children {
         context
@@ -260,9 +247,6 @@ async fn drop_namespace(
                     &table.namespace,
                     &table.table,
                 )?;
-            }
-            IcebergCascadeChild::LegacyMaterializedView { .. } => {
-                unreachable!("preflight refuses retired MVs")
             }
         }
     }

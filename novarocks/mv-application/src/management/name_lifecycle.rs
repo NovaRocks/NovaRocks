@@ -277,20 +277,6 @@ impl NameLifecycle {
         }
     }
 
-    pub(super) fn release_displaced_drop_name(
-        &mut self,
-        catalog: &CatalogHandle,
-        table: &ConnectorTableIdentity,
-        observed_object: &ConnectorTableObjectId,
-    ) {
-        if self
-            .unresolved_drop(catalog, table)
-            .is_some_and(|(_, original)| original != observed_object)
-        {
-            self.effects.remove(table);
-        }
-    }
-
     pub(super) fn unresolved_drop(
         &self,
         catalog: &CatalogHandle,

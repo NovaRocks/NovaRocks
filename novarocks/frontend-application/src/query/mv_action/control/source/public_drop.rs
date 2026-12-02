@@ -20,9 +20,10 @@ use novarocks_mv_application::persistence::{
     aggregate_state::AggregateStateBinding, keyed_documents::decode_view_keyed_versions,
 };
 use novarocks_spi::connector::{
-    ConnectorCurrentView, ConnectorErrorKind, ConnectorMaterializedViewMutation,
-    ConnectorMvTablePurgeCondition, ConnectorObjectKind, ConnectorTableIdentity,
-    ConnectorTableObjectId, ConnectorViewIdentity, ConnectorViewRequest, DropPolicy,
+    ConnectorCurrentView, ConnectorDocumentStorage, ConnectorErrorKind,
+    ConnectorMaterializedViewMutation, ConnectorMvTablePurgeCondition, ConnectorObjectKind,
+    ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTableRequest,
+    ConnectorTableResolution, ConnectorViewIdentity, ConnectorViewRequest, DropPolicy,
     MV_RESULT_DOCUMENT_OWNER,
 };
 
@@ -72,7 +73,7 @@ impl ControlSource {
         entrance: &ManagementEntrance,
         planning: &ConnectorControlPlanningPin,
         if_exists: bool,
-    ) -> Result<bool, MvProviderFailure> {
+    ) -> Result<(), MvProviderFailure> {
         use novarocks_mv_application::management::PublicMvMutationKey;
         let identity = ConnectorViewIdentity {
             instance_id: planning.binding().descriptor().instance_id.clone(),
@@ -92,25 +93,53 @@ impl ControlSource {
         let context =
             crate::connector::context_for_planning_pin_typed(planning, body.context.clone())
                 .map_err(connector)?;
-        let Some(capability) = planning.binding().view_metadata() else {
-            return Ok(false);
-        };
-        let capabilities = capability
-            .view_capabilities(context.clone())
-            .await
-            .map_err(connector)?;
-        if !capabilities.load {
-            return Ok(false);
+        let mut current = None;
+        if let Some(capability) = planning.binding().view_metadata()
+            && capability
+                .view_capabilities(context.clone())
+                .await
+                .map_err(connector)?
+                .load
+        {
+            current = capability
+                .current_view(ConnectorViewRequest {
+                    view: identity.clone(),
+                    context: context.clone(),
+                })
+                .await
+                .map_err(connector)?;
         }
-        let Some(view) = capability
-            .current_view(ConnectorViewRequest {
-                view: identity.clone(),
-                context: context.clone(),
-            })
+        let Some(view) = current else {
+            let table = ConnectorTableIdentity {
+                instance_id: identity.instance_id,
+                namespace: identity.namespace,
+                table: identity.view,
+            };
+            return match crate::connector::schema_creation::load_frontend_table_async(
+                planning.binding().metadata().as_ref(),
+                ConnectorTableRequest {
+                    table,
+                    context,
+                    resolution: ConnectorTableResolution::StrictBaseTable,
+                },
+            )
             .await
-            .map_err(connector)?
-        else {
-            return Ok(false);
+            {
+                Ok(_) => Err(drop_mv_not_found(
+                    &self.target,
+                    Some(ConnectorObjectKind::Table),
+                )),
+                Err(error) if error.kind() == ConnectorErrorKind::NotFound => {
+                    self.check_business_refusal()?;
+                    if if_exists {
+                        body.public_noop = true;
+                        Ok(())
+                    } else {
+                        Err(drop_mv_not_found(&self.target, None))
+                    }
+                }
+                Err(error) => Err(connector(error)),
+            };
         };
         if !matches!(view.kind, ConnectorObjectKind::MaterializedView { .. }) {
             return Err(drop_mv_not_found(&self.target, Some(view.kind)));
@@ -152,19 +181,7 @@ impl ControlSource {
             },
         ));
         body.public_drop = Some(PublicDrop { view, storage });
-        body.drop_readiness = Some(MvKeyedDropReadiness::ReadyToDropPublicView);
-        Ok(true)
-    }
-
-    pub(in crate::query::mv_action::control) fn is_public_drop(&self) -> bool {
-        self.call.input.get().is_some_and(|input| {
-            matches!(
-                input.operation,
-                ConnectorCatalogMutationOperation::MaterializedView(
-                    ConnectorMaterializedViewMutation::Drop { .. }
-                )
-            )
-        })
+        self.check_business_refusal()
     }
 
     pub(super) async fn retire_public_drop_storage(&self, body: &Body) {

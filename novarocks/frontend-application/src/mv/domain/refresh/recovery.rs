@@ -109,7 +109,7 @@ pub(crate) async fn prove_strict_recovery(
         || baseline.versions != observed.versions
         || baseline.interpretation.is_aggregate()
     {
-        return Err("MV strict recovery cannot replay its original D, L, B and M".into());
+        return Err("MV strict recovery cannot replay its original B, L and M".into());
     }
     // The target's Current write observation can carry only snapshot refs.
     // Complete the same observation before asking 10a to prove its window.

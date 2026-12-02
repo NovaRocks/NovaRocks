@@ -32,7 +32,6 @@ use novarocks_spi::connector::{
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(crate) use novarocks_spi::connector::MV_RESULT_DOCUMENT_OWNER as MV_DOCUMENT_OWNER;
-const RETIRED_MV_MANAGEMENT_KEY: &str = "novarocks.doc.v2.slot.novarocks.storage~management";
 
 /// Resolve semantic links without observing any historical snapshot. All IDs in
 /// the returned set have an available version; missing links and cycles fail.
@@ -109,9 +108,6 @@ pub(crate) fn parse_properties(
     let mut entries: Vec<_> = properties.iter().collect();
     entries.sort_by_key(|(key, _)| *key);
     for (key, value) in entries {
-        if key == RETIRED_MV_MANAGEMENT_KEY {
-            continue;
-        }
         match parse_key(key, false)? {
             Some(DocumentKey::Version(id)) => {
                 versions.insert(id, decode_version(key, value)?);
@@ -217,12 +213,6 @@ pub(crate) fn mv_binding_root(
     Ok(Some(binding_identity))
 }
 
-pub(crate) fn has_retired_mv_management_slot(metadata: &TableMetadata) -> bool {
-    metadata
-        .properties()
-        .contains_key(RETIRED_MV_MANAGEMENT_KEY)
-}
-
 pub(crate) fn project_view(
     metadata: &TableMetadata,
     request: &KeyedDocumentObservationRequest,
@@ -301,7 +291,6 @@ pub(crate) fn project_view(
         versions,
         roots,
         current_records,
-        retired_mv_management_slot: has_retired_mv_management_slot(metadata),
     })
 }
 

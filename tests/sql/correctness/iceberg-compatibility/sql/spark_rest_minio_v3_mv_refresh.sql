@@ -25,11 +25,11 @@ shell: set -eu
 tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-refresh-XXXXXX.sql")"
 trap 'rm -f "$tmp_sql"' EXIT
 cat > "$tmp_sql" <<'SPARK_SQL'
-CREATE NAMESPACE IF NOT EXISTS ice_rest.${case_db};
+CREATE NAMESPACE IF NOT EXISTS ice_rest_mv.${case_db};
 
-DROP TABLE IF EXISTS ice_rest.${case_db}.spark_v3_mv_base_${uuid0};
+DROP TABLE IF EXISTS ice_rest_mv.${case_db}.spark_v3_mv_base_${uuid0};
 
-CREATE TABLE ice_rest.${case_db}.spark_v3_mv_base_${uuid0} (
+CREATE TABLE ice_rest_mv.${case_db}.spark_v3_mv_base_${uuid0} (
   id BIGINT,
   metric INT
 ) USING iceberg
@@ -39,7 +39,7 @@ TBLPROPERTIES (
   'write.format.default' = 'parquet'
 );
 
-INSERT INTO ice_rest.${case_db}.spark_v3_mv_base_${uuid0} VALUES
+INSERT INTO ice_rest_mv.${case_db}.spark_v3_mv_base_${uuid0} VALUES
   (1, 10),
   (2, 20),
   (3, 30);
@@ -49,7 +49,7 @@ printf 'SPARK_SQL_OK\n'
 
 -- query 2
 -- @skip_result_check=true
-USE ice_rest_add_files.${case_db};
+USE ice_rest_mv.${case_db};
 CREATE MATERIALIZED VIEW mv_spark_refresh_${uuid0} AS SELECT id, metric
 FROM spark_v3_mv_base_${uuid0}
 WHERE metric >= 20;
@@ -69,7 +69,7 @@ shell: set -eu
 tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-refresh-append-XXXXXX.sql")"
 trap 'rm -f "$tmp_sql"' EXIT
 cat > "$tmp_sql" <<'SPARK_SQL'
-INSERT INTO ice_rest.${case_db}.spark_v3_mv_base_${uuid0} VALUES
+INSERT INTO ice_rest_mv.${case_db}.spark_v3_mv_base_${uuid0} VALUES
   (4, 40),
   (5, 5),
   (6, 60);
@@ -89,6 +89,6 @@ ORDER BY id;
 -- query 8
 -- @cleanup=true
 -- @skip_result_check=true
-USE ice_rest_add_files.${case_db};
+USE ice_rest_mv.${case_db};
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.mv_spark_refresh_${uuid0};
-DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.spark_v3_mv_base_${uuid0} ;
+DROP TABLE IF EXISTS ice_rest_mv.${case_db}.spark_v3_mv_base_${uuid0} ;

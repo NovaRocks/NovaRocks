@@ -19,12 +19,7 @@
 //! The envelope's registered schema and fingerprint are checked by the caller.
 //! No Avro Value, ByteBuf or document model exists until this check succeeds.
 
-use super::super::catalog::{
-    AGGREGATE_LAYOUT_PROJECTION_SCHEMA, FIRST_SLOTLESS_PROJECTION_SCHEMA,
-    PUBLIC_VIEW_PROJECTION_SCHEMA,
-};
-
-pub(super) fn projection(payload: &[u8], schema: i32) -> Result<(), String> {
+pub(super) fn projection(payload: &[u8]) -> Result<(), String> {
     let mut input = Datum { remaining: payload };
     input.long()?; // mv_id
     let definition = input.bytes()?;
@@ -45,57 +40,31 @@ pub(super) fn projection(payload: &[u8], schema: i32) -> Result<(), String> {
     input.optional(Datum::string)?;
     input.optional(Datum::version_revision)?;
     input.string()?;
-    if schema < FIRST_SLOTLESS_PROJECTION_SCHEMA {
-        input.string()?;
-        input.string()?;
-    }
-    let binding = if schema >= 4 {
-        let binding = input.optional(Datum::bytes)?;
-        input.optional(Datum::long)?;
-        input.optional(Datum::long)?;
-        binding
-    } else {
-        None
-    };
-    let mapping = if schema >= 5 {
-        input.optional(Datum::bytes)?
-    } else {
-        None
-    };
-    if schema >= 6 {
-        input.optional(Datum::boolean)?;
-    }
-    if schema >= 7 {
-        input.optional(Datum::string)?;
-    }
-    let aggregate_layout = if schema >= AGGREGATE_LAYOUT_PROJECTION_SCHEMA {
-        input.optional(Datum::bytes)?
-    } else {
-        None
-    };
-    if schema >= PUBLIC_VIEW_PROJECTION_SCHEMA {
-        input.optional(|value| {
-            value.string()?;
-            value.string()?;
-            let uuid = value.bytes()?;
-            let version = value.long()?;
-            let digest = value.bytes()?;
-            let root = value.bytes()?;
-            if uuid.len() != 16
-                || i32::try_from(version).is_err()
-                || digest.len() != 32
-                || root.len() != 32
-            {
-                return Err("Invalid durable public MV view pointer".into());
-            }
-            Ok(())
-        })?;
-    }
+    let binding = input.optional(Datum::bytes)?;
+    input.optional(Datum::long)?;
+    input.optional(Datum::long)?;
+    let mapping = input.optional(Datum::bytes)?;
+    input.optional(Datum::boolean)?;
+    input.optional(Datum::string)?;
+    let aggregate_layout = input.optional(Datum::bytes)?;
+    input.optional(|value| {
+        value.string()?;
+        value.string()?;
+        let uuid = value.bytes()?;
+        let version = value.long()?;
+        let digest = value.bytes()?;
+        let root = value.bytes()?;
+        if uuid.len() != 16
+            || i32::try_from(version).is_err()
+            || digest.len() != 32
+            || root.len() != 32
+        {
+            return Err("Invalid durable public MV view pointer".into());
+        }
+        Ok(())
+    })?;
     if !input.remaining.is_empty() {
         return Err("MV Accelerator Avro payload has trailing bytes".into());
-    }
-    if schema < FIRST_SLOTLESS_PROJECTION_SCHEMA {
-        return Ok(());
     }
     if let Some(content) = aggregate_layout {
         crate::persistence::codec::preflight_aggregate_state_layout(content)

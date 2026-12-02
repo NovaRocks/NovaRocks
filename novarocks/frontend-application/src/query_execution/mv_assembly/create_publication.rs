@@ -153,45 +153,20 @@ impl CreatePublicationInput {
                     observed_mapping,
                 )
                 .map_err(|error| invalid(error.to_string()))?;
-                use novarocks_mv_application::persistence::keyed_documents::{
-                    keyed_create_document_set, keyed_private_aggregate_create_document_set,
-                    keyed_view_create_document_set,
-                };
+                use novarocks_mv_application::persistence::keyed_documents::keyed_view_create_document_set;
                 let mut binding_document = plan.binding_document.clone();
-                let keyed = if binding_document.view.is_some() {
-                    let layout = aggregate_state.as_ref().map(|state| {
-                        binding_document.aggregate_state = Some(state.binding.clone());
-                        state.layout.clone()
-                    });
-                    keyed_view_create_document_set(
-                        &documents.interpretation,
-                        &documents.configuration,
-                        binding_document,
-                        mapping,
-                        target,
-                        layout,
-                    )
-                } else if let Some(state) = aggregate_state {
+                let layout = aggregate_state.as_ref().map(|state| {
                     binding_document.aggregate_state = Some(state.binding.clone());
-                    keyed_private_aggregate_create_document_set(
-                        &documents.definition,
-                        &documents.interpretation,
-                        &documents.configuration,
-                        binding_document,
-                        mapping,
-                        target,
-                        state.layout.clone(),
-                    )
-                } else {
-                    keyed_create_document_set(
-                        &documents.definition,
-                        &documents.interpretation,
-                        &documents.configuration,
-                        binding_document,
-                        mapping,
-                        target,
-                    )
-                }
+                    state.layout.clone()
+                });
+                let keyed = keyed_view_create_document_set(
+                    &documents.interpretation,
+                    &documents.configuration,
+                    binding_document,
+                    mapping,
+                    target,
+                    layout,
+                )
                 .map_err(|error| invalid(error.to_string()))?;
                 // This provider method is pure: it binds the already staged
                 // metadata/schema and serializes its original writer handle.

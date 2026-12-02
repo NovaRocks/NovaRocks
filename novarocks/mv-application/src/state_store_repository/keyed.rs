@@ -4,13 +4,7 @@
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
 //! Keyed projections on the single Accelerator owner and canonical indexes.
-use super::codec::{ProjectionRow, decode_projection_row};
-
-#[derive(Clone)]
-pub(crate) struct LoadedRetiredMvProjection {
-    pub(crate) entry: MvProjectionInventoryEntry,
-    pub(crate) dependencies: Vec<StoredMvDependency>,
-}
+use super::codec::decode_keyed_projection;
 use super::*;
 use crate::persistence::keyed_documents::{MvKeyedDocumentProjection, StoredKeyedMvProjection};
 use crate::repository::MvProjectionVersion;
@@ -89,22 +83,6 @@ impl StateStoreMvRepository {
             .delete_keyed_projection(operation_id, expected)
             .await
     }
-
-    pub(crate) async fn find_retired_projection(
-        &self,
-        target: &MvTarget,
-    ) -> Result<Option<LoadedRetiredMvProjection>, MvRepositoryError> {
-        self.read_repository().find_retired_projection(target).await
-    }
-
-    pub(crate) async fn delete_retired_projection(
-        &self,
-        expected: LoadedRetiredMvProjection,
-    ) -> Result<bool, MvRepositoryError> {
-        self.write_repository()
-            .delete_retired_projection(expected)
-            .await
-    }
 }
 pub(super) async fn projection_inventory<T: ReadAccess + ?Sized>(
     tx: &mut T,
@@ -112,28 +90,17 @@ pub(super) async fn projection_inventory<T: ReadAccess + ?Sized>(
     let mut inventory = MvProjectionInventoryBuilder::new()?;
     let mut range = BoundedRecordRange::new(projection_prefix().map_err(corruption)?)?;
     while let Some(row) = range.next(tx).await? {
-        let row_facts = decode_projection_row(&row.key, &row.value)
+        let projection = decode_keyed_projection(&row.key, &row.value)
             .map_err(corruption)?
             .value;
-        let (mv_id, source, retired_version) = match &row_facts {
-            ProjectionRow::Current(projection) => {
-                (projection.mv_id, projection.facts.source_revision(), None)
-            }
-            ProjectionRow::Retired { mv_id, source } => (
-                *mv_id,
-                source.as_ref(),
-                Some(MvProjectionVersion::from_store(row.version)),
-            ),
-        };
-        if row.key != projection_by_id_key(mv_id).map_err(corruption)? {
+        if row.key != projection_by_id_key(projection.mv_id).map_err(corruption)? {
             return Err(corruption("keyed inventory key differs from projection"));
         }
-        let target = MvTarget::from_parts(
-            Some(source.target.instance_id.as_str()),
-            &source.target.namespace,
-            &source.target.table,
-        );
-        inventory.push_facts(mv_id, &target, &source.target_object_id, retired_version)?;
+        inventory.push_facts(
+            projection.mv_id,
+            &projection.facts.target(),
+            &projection.facts.source_revision().target_object_id,
+        )?;
     }
     Ok(inventory.finish())
 }
@@ -160,13 +127,14 @@ impl StateStoreMvRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::persistence::keyed_documents::*;
+    use crate::persistence::test_support::KeyedProjectionFixture;
     #[tokio::test]
     async fn keyed_projection_roundtrips_on_existing_owner_with_guarded_cas() {
         let (_, repository) = super::super::tests_definition::repository().await;
-        let (catalog, view) = crate::persistence::keyed_documents::tests::fixture(Some(17), true);
-        let observed = decode_current_keyed_documents(view, catalog).unwrap();
-        let facts = MvKeyedDocumentProjection::try_from_current(observed).unwrap();
+        let facts =
+            KeyedProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(17))
+                .build_view_backed()
+                .unwrap();
         let target = facts.target();
         let first = repository
             .install_keyed_projection(Uuid::now_v7(), facts.clone(), None)

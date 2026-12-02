@@ -219,9 +219,10 @@ impl AggregatePrefixBasis {
             )
             .await
             .map_err(provider_error)?;
-        let observed = crate::mv::domain::lake_rebuild::current_from_named_table(
+        let observed = crate::mv::domain::lake_rebuild::current_for_observed_storage(
             planning,
             &current,
+            target.require_public_view().map_err(provider_error)?,
             context.clone(),
         )
         .map_err(document_error)?;

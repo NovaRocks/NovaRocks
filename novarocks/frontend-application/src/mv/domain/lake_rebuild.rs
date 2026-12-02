@@ -27,10 +27,11 @@ use novarocks_mv_application::readiness::{
     MvCurrentProjectionRequest, MvKeyedReadOnlyCurrentProjectionSource, MvProjectionError,
     MvProjectionErrorKind,
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorRequestContext, ConnectorTableIdentity,
-};
+#[cfg(test)]
+use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_spi::connector::{ConnectorRequestContext, ConnectorTableIdentity};
 
+#[cfg(test)]
 pub(crate) fn current_from_named_table(
     planning: &novarocks_spi::connector::ConnectorControlPlanningPin,
     metadata: &novarocks_spi::connector::ConnectorTableMetadata,

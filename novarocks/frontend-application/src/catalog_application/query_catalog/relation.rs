@@ -108,7 +108,6 @@ impl StatementRelationObservations {
         planning_pin: ConnectorControlPlanningPin,
         context: ConnectorRequestContext,
     ) -> CatalogResolutionResult<StatementRelationObservation> {
-        validate_current_mv_format(&original, &planning_pin, &context)?;
         let control = planning_pin.binding();
         let identity = match control
             .metadata()
@@ -574,38 +573,6 @@ impl HeldTableObservation {
             identity,
         )
     }
-}
-
-pub(in crate::catalog_application) fn validate_current_mv_format(
-    metadata: &ConnectorTableMetadata,
-    planning_pin: &ConnectorControlPlanningPin,
-    context: &ConnectorRequestContext,
-) -> CatalogResolutionResult<()> {
-    let binding = planning_pin.binding();
-    let documents = binding
-        .metadata()
-        .project_current_keyed_documents(metadata, planning_pin, context)
-        .map_err(CatalogResolutionError::from_connector)?;
-    if let Some(view) = documents {
-        novarocks_mv_application::persistence::keyed_documents::require_readable_keyed_format(
-            &view,
-        )
-        .map_err(|error| {
-            use novarocks_mv_application::persistence::documents::MvDocumentError;
-            let failure = match error {
-                MvDocumentError::KeyedStorage(
-                    legacy @ KeyedDocumentReadError::LegacyFormat { .. },
-                ) => ConnectorError::from_domain_static(
-                    ConnectorErrorKind::Unsupported,
-                    legacy,
-                    "Retired MV persistence format supports DROP only",
-                ),
-                error => ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string()),
-            };
-            CatalogResolutionError::from_connector(failure)
-        })?;
-    }
-    Ok(())
 }
 
 fn create_prepared_table(

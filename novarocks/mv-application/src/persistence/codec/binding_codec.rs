@@ -239,12 +239,12 @@ fn validate_binding(value: &BindingDocument) -> Result<(), PersistenceCodecError
         match dependency {
             BindingDependency::NestedMv { .. } if value.view.is_some() => {
                 return Err(malformed(
-                    "a view binding cannot reference a retired MV definition",
+                    "a view binding must reference the exact nested view version",
                 ));
             }
             BindingDependency::NestedMvView { .. } if value.view.is_none() => {
                 return Err(malformed(
-                    "a retired binding cannot reference the MV view version",
+                    "a binding without a view digest cannot reference a nested view version",
                 ));
             }
             _ => {}

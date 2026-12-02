@@ -3,12 +3,13 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
-//! MV-owned keyed document mapping. Legacy documents remain only for the
-//! staged FE migration; this path never converts a keyed record into legacy P.
+//! MV-owned keyed document mapping.
 
+#[cfg(any(test, novarocks_dev_controls))]
+use super::binding_envelope::inspect_binding;
 use super::{
     aggregate_state::{AggregateStateBinding, AggregateStateLayout, BINDING_LAYOUT_REFERENCE},
-    binding_envelope::{inspect_binding, inspect_view_binding},
+    binding_envelope::inspect_view_binding,
     codec::keyed::*,
     codec::*,
     documents::MvDocumentError,
@@ -53,6 +54,37 @@ impl MvKeyedDefinition {
 }
 
 impl MvKeyedVersions {
+    pub fn for_view_publication(
+        &self,
+        interpretation: &InterpretationDocument,
+        public: &MvPublicViewObservation,
+    ) -> Result<Self, MvDocumentError> {
+        let binding = self.binding_document.view.as_ref().ok_or_else(|| {
+            MvDocumentError::Contract("MV publication lacks its view binding".into())
+        })?;
+        if binding.definition_digest != public.definition_digest {
+            return contract("MV publication definition differs from its observed view");
+        }
+        if let Some(uuid) = binding.view_uuid {
+            if uuid != public.version.uuid {
+                return contract("MV publication belongs to a different public view");
+            }
+            return Ok(self.clone());
+        }
+        let mut document = self.binding_document.clone();
+        document
+            .view
+            .as_mut()
+            .expect("validated view binding")
+            .view_uuid = Some(public.version.uuid);
+        build_view_keyed_versions(
+            interpretation,
+            document,
+            self.mapping_document.clone(),
+            self.aggregate_layout.clone(),
+        )
+    }
+
     pub fn definition_revision(&self) -> DocumentRevision {
         self.definition.revision()
     }
@@ -166,6 +198,7 @@ pub(crate) fn definition_revision(
     Ok(revision(definition_version(definition)?.identity()))
 }
 
+#[cfg(any(test, novarocks_dev_controls))]
 pub fn build_keyed_versions(
     definition: &DefinitionDocument,
     interpretation: &InterpretationDocument,
@@ -175,6 +208,7 @@ pub fn build_keyed_versions(
     build_versions(definition, interpretation, binding, mapping, None)
 }
 
+#[cfg(any(test, novarocks_dev_controls))]
 pub fn build_private_aggregate_keyed_versions(
     definition: &DefinitionDocument,
     interpretation: &InterpretationDocument,
@@ -185,6 +219,7 @@ pub fn build_private_aggregate_keyed_versions(
     build_versions(definition, interpretation, binding, mapping, Some(layout))
 }
 
+#[cfg(any(test, novarocks_dev_controls))]
 fn build_versions(
     definition: &DefinitionDocument,
     interpretation: &InterpretationDocument,
@@ -318,6 +353,7 @@ fn validate_state_binding(
     }
 }
 
+#[cfg(any(test, novarocks_dev_controls))]
 pub fn keyed_create_document_set(
     definition: &DefinitionDocument,
     interpretation: &InterpretationDocument,
@@ -328,26 +364,6 @@ pub fn keyed_create_document_set(
 ) -> Result<KeyedCreate, MvDocumentError> {
     super::documents::validate_create_target(interpretation, target)?;
     let versions = build_keyed_versions(definition, interpretation, binding, mapping)?;
-    keyed_create(versions, configuration)
-}
-
-pub fn keyed_private_aggregate_create_document_set(
-    definition: &DefinitionDocument,
-    interpretation: &InterpretationDocument,
-    configuration: &ConfigurationDocument,
-    binding: BindingDocument,
-    mapping: StorageMappingDocument,
-    target: &ConnectorPreparedCreateDocumentTarget,
-    layout: ConnectorDocumentVersion,
-) -> Result<KeyedCreate, MvDocumentError> {
-    super::documents::validate_create_target(interpretation, target)?;
-    let versions = build_private_aggregate_keyed_versions(
-        definition,
-        interpretation,
-        binding,
-        mapping,
-        layout,
-    )?;
     keyed_create(versions, configuration)
 }
 
@@ -473,16 +489,6 @@ fn decode_recovery_publication(
     Ok(Some(recovery))
 }
 
-pub fn keyed_repartition_document_set(
-    definition: &DefinitionDocument,
-    interpretation: &InterpretationDocument,
-    binding: BindingDocument,
-    mapping: StorageMappingDocument,
-    publication: &KeyedPublicationDocument,
-) -> Result<KeyedPublication, MvDocumentError> {
-    let versions = build_keyed_versions(definition, interpretation, binding, mapping)?;
-    keyed_publication_document_set(&versions, publication)
-}
 pub fn configuration_slot_name() -> Result<ConnectorSlotName, MvDocumentError> {
     Ok(ConnectorSlotName::try_new(
         MV_DOCUMENT_OWNER,
@@ -639,7 +645,12 @@ impl MvKeyedObservedCurrentDocuments {
         let versions = if self.public_view.is_some() {
             decode_view_keyed_versions(&self.view, root.identity)?.1
         } else {
-            decode_keyed_binding_documents(&self.view, root.identity, None)?.2
+            #[cfg(any(test, novarocks_dev_controls))]
+            {
+                decode_keyed_binding_documents(&self.view, root.identity, None)?.2
+            }
+            #[cfg(not(any(test, novarocks_dev_controls)))]
+            return contract("MV storage binding requires a public view");
         };
         Ok(versions.binding_document.aggregate_state)
     }
@@ -907,16 +918,14 @@ pub fn never_published(view: &KeyedDocumentView) -> bool {
             .any(|r| r.owner == MV_DOCUMENT_OWNER)
         && (view.current_snapshot.is_none() || view.current_snapshot_file_totals.is_empty())
 }
+#[cfg(any(test, novarocks_dev_controls))]
 fn decode_keyed_binding_documents(
     view: &KeyedDocumentView,
     binding_id: DocumentIdentity,
     configuration_content: Option<&[u8]>,
 ) -> Result<(DefinitionDocument, InterpretationDocument, MvKeyedVersions), MvDocumentError> {
     let envelope = inspect_binding(view, binding_id)?;
-    envelope.require_current()?;
-    let m = envelope.mapping.ok_or_else(|| {
-        MvDocumentError::Contract("current binding lacks its storage mapping".into())
-    })?;
+    let m = envelope.mapping;
     let d = envelope.definition;
     let l = envelope.interpretation;
     let b = envelope.binding;
@@ -1002,208 +1011,22 @@ pub fn decode_view_keyed_versions(
 }
 
 /// Exact deletion identity established independently of the local Accelerator.
-pub(crate) struct NamedMvDropDocuments {
-    pub target: ManagedMvTarget,
-    pub root_binding: DocumentIdentity,
-    pub definition_revision: DocumentRevision,
-    pub interpretation_revision: DocumentRevision,
-    pub aggregate_state: Option<AggregateStateBinding>,
-}
-
-pub(crate) fn named_drop_identity(
-    view: &KeyedDocumentView,
-    catalog: CatalogHandle,
-) -> Result<NamedMvDropDocuments, MvDocumentError> {
-    if view.metadata_version.snapshot_id() != view.current_snapshot
-        || catalog.catalog_name() != &view.table.instance_id
-        || view.owner.instance_id != view.table.instance_id
-    {
-        return contract("MV DROP keyed catalog or current metadata scope mismatch");
-    }
-    let root = view
-        .roots
-        .get(MV_DOCUMENT_OWNER)
-        .ok_or(MvDocumentError::NotMaterializedView)?;
-    if root.dangling {
-        return contract("MV binding root is dangling");
-    }
-    let envelope = inspect_binding(view, root.identity)?;
-    let definition_revision = revision(envelope.definition.identity());
-    let aggregate_state = match envelope.generation {
-        super::binding_envelope::BindingGeneration::Retired => {
-            prove_retired_nonaggregate_drop(
-                envelope.definition.content(),
-                envelope.interpretation.content(),
-                envelope.binding.content(),
-                definition_revision,
-                &view.object_id,
-            )?;
-            None
-        }
-        super::binding_envelope::BindingGeneration::Current => {
-            let (_, interpretation, versions) =
-                decode_keyed_binding_documents(view, root.identity, None)?;
-            if interpretation.is_aggregate() {
-                let current_configuration = format("configuration", CONFIGURATION_FORMAT_VERSION)?;
-                let new_empty_shell = !view.retired_mv_management_slot
-                    && view.before_first_data_publication
-                    && view.current_snapshot.is_none()
-                    && view
-                        .slots
-                        .get(&configuration_slot_name()?)
-                        .is_some_and(|slot| {
-                            slot.value.format == current_configuration
-                                && decode_configuration(&slot.value.content).is_ok()
-                        });
-                if !new_empty_shell {
-                    return Err(ConnectorError::new(
-                        ConnectorErrorKind::Unsupported,
-                        "MV DROP cannot manage an existing aggregate materialized view",
-                    )
-                    .into());
-                }
-            }
-            versions.binding_document.aggregate_state
-        }
-    };
-    let target = ManagedMvTarget::try_new(catalog, view.table.clone(), view.object_id.clone())
-        .map_err(|error| MvDocumentError::Contract(error.to_string()))?;
-    Ok(NamedMvDropDocuments {
-        target,
-        root_binding: envelope.binding.identity(),
-        definition_revision,
-        interpretation_revision: revision(envelope.interpretation.identity()),
-        aggregate_state,
-    })
-}
-
-/// Exact root facts used solely for deletion of an already observed target.
-/// The body of a retired binding is deliberately never decoded by this path.
-pub(crate) struct MvKeyedDropDocuments {
-    pub target: ManagedMvTarget,
-    pub owner: DeploymentOwner,
-    pub incarnation: ProcessIncarnation,
-    pub root_binding: DocumentIdentity,
-    pub definition_revision: DocumentRevision,
-    pub interpretation_revision: DocumentRevision,
-    pub(crate) retired: bool,
-    pub(crate) management_slot_digest: DocumentIdentity,
-    pub(crate) configuration_slot_digest: DocumentIdentity,
-    pub(crate) configuration: ConfigurationDocument,
-    pub(crate) metadata_version: ConnectorCommittedVersion,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RetiredMvStatus {
-    pub target: ManagedMvTarget,
-    pub configuration: ConfigurationDocument,
-}
-
-pub fn project_retired_mv_status(
-    view: &KeyedDocumentView,
-    catalog: CatalogHandle,
-) -> Result<Option<RetiredMvStatus>, MvDocumentError> {
-    let documents = decode_keyed_drop_documents(view, catalog)?;
-    Ok(documents.retired.then_some(RetiredMvStatus {
-        target: documents.target,
-        configuration: documents.configuration,
-    }))
-}
-
-pub(crate) fn decode_keyed_drop_documents(
-    view: &KeyedDocumentView,
-    catalog: CatalogHandle,
-) -> Result<MvKeyedDropDocuments, MvDocumentError> {
-    if view.metadata_version.snapshot_id() != view.current_snapshot
-        || catalog.catalog_name() != &view.table.instance_id
-        || view.owner.instance_id != view.table.instance_id
-    {
-        return contract("MV DROP keyed catalog or current metadata scope mismatch");
-    }
-    let target = ManagedMvTarget::try_new(catalog, view.table.clone(), view.object_id.clone())
-        .map_err(|error| MvDocumentError::Contract(error.to_string()))?;
-    let management_name = management_slot_name()?;
-    let management = view
-        .slots
-        .get(&management_name)
-        .ok_or_else(|| MvDocumentError::Contract("missing MV management slot".into()))?;
-    let (owner, incarnation) = decode_management_slot(&management.value)?;
-    let configuration_name = configuration_slot_name()?;
-    let configuration = view
-        .slots
-        .get(&configuration_name)
-        .ok_or_else(|| MvDocumentError::Contract("missing MV configuration slot".into()))?;
-    if configuration.value.format != format("configuration", CONFIGURATION_FORMAT_VERSION)? {
-        return contract("unsupported MV configuration slot format");
-    }
-    let configuration_document = decode_configuration(&configuration.value.content)?;
-    let root = view
-        .roots
-        .get(MV_DOCUMENT_OWNER)
-        .filter(|root| !root.dangling)
-        .ok_or_else(|| MvDocumentError::Contract("MV binding root is absent or dangling".into()))?;
-    let envelope = inspect_binding(view, root.identity)?;
-    Ok(MvKeyedDropDocuments {
-        target,
-        owner,
-        incarnation,
-        root_binding: envelope.binding.identity(),
-        definition_revision: revision(envelope.definition.identity()),
-        interpretation_revision: revision(envelope.interpretation.identity()),
-        retired: envelope.generation == super::binding_envelope::BindingGeneration::Retired,
-        management_slot_digest: management.value.digest(&management_name, management.writer),
-        configuration_slot_digest: configuration
-            .value
-            .digest(&configuration_name, configuration.writer),
-        configuration: configuration_document,
-        metadata_version: view.metadata_version.clone(),
-    })
-}
-
 fn require_current_configuration_slot(
     view: &KeyedDocumentView,
 ) -> Result<&ConnectorObservedSlot, MvDocumentError> {
-    if view.retired_mv_management_slot || view.slots.contains_key(&management_slot_name()?) {
-        return Err(KeyedDocumentReadError::LegacyFormat {
-            key: "novarocks.storage~management".into(),
-        }
-        .into());
-    }
     let slot = view
         .slots
         .get(&configuration_slot_name()?)
         .ok_or_else(|| MvDocumentError::Contract("missing MV configuration slot".into()))?;
-    if slot.value.format == format("configuration", 1)? {
-        return Err(KeyedDocumentReadError::LegacyFormat {
-            key: "novarocks.mv~configuration/v1".into(),
-        }
-        .into());
-    }
     if slot.value.format != format("configuration", CONFIGURATION_FORMAT_VERSION)? {
         return contract("unsupported MV configuration slot format");
     }
     Ok(slot)
 }
 
-/// Ordinary direct reads only need the known format gate over the original
-/// Current envelopes. They do not decode the definition or publication data.
-pub fn require_readable_keyed_format(view: &KeyedDocumentView) -> Result<(), MvDocumentError> {
-    require_current_configuration_slot(view)?;
-    let records = current_publication_records(view.current_snapshot, &view.current_records)?;
-    let binding = match records.publication {
-        Some(record) => record.binding,
-        None => view
-            .roots
-            .get(MV_DOCUMENT_OWNER)
-            .filter(|root| !root.dangling)
-            .map(|root| root.identity),
-    }
-    .ok_or_else(|| MvDocumentError::Contract("MV has no exact Current binding envelope".into()))?;
-    inspect_binding(view, binding)?.require_current()
-}
-
 /// Transitional entry point for consumers which still require a publication
 /// or first-refresh witness. Use the layered observation for new callers.
+#[cfg(any(test, novarocks_dev_controls))]
 pub fn decode_current_keyed_documents(
     view: KeyedDocumentView,
     catalog: CatalogHandle,
@@ -1222,7 +1045,6 @@ pub fn decode_current_keyed_documents(
 
 /// Resolve one historical publication from its explicit snapshot pointer.
 pub struct MvHistoricalPublication {
-    pub definition: DefinitionDocument,
     pub interpretation: InterpretationDocument,
     pub versions: MvKeyedVersions,
     pub publication: KeyedPublicationDocument,
@@ -1346,15 +1168,7 @@ pub fn resolve_historical_keyed_publication(
     let binding = original.binding.ok_or_else(|| {
         MvDocumentError::Contract("Pending baseline publication has no binding identity".into())
     })?;
-    let configuration = full
-        .current
-        .slots
-        .get(&configuration_slot_name()?)
-        .ok_or_else(|| {
-            MvDocumentError::Contract("Pending target has no configuration slot".into())
-        })?;
-    let (definition, interpretation, versions) =
-        decode_keyed_binding_documents(&full.current, binding, Some(&configuration.value.content))?;
+    let (interpretation, versions) = decode_view_keyed_versions(&full.current, binding)?;
     let publication = decode_publication_payload(
         &original.payload,
         versions.definition_revision(),
@@ -1363,7 +1177,6 @@ pub fn resolve_historical_keyed_publication(
     )?;
     decode_recovery_publication(records.recovery, Some(&publication))?;
     Ok(MvHistoricalPublication {
-        definition,
         interpretation,
         versions,
         publication,
@@ -1378,6 +1191,7 @@ pub fn resolve_historical_keyed_publication(
 /// Decodes exact management documents from the provider's storage observation.
 /// Whether the data publication can serve a rewrite is decided independently.
 // Design: ADR-0278 (docs/adr/ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md)
+#[cfg(any(test, novarocks_dev_controls))]
 pub fn resolve_current_keyed_documents(
     view: KeyedDocumentView,
     catalog: CatalogHandle,
@@ -1503,11 +1317,14 @@ fn resolve_current_documents(
                 versions,
             )
         }
+        #[cfg(any(test, novarocks_dev_controls))]
         None => {
             let (definition, interpretation, versions) =
                 decode_keyed_binding_documents(&view, binding_id, Some(&c.value.content))?;
             (None, definition, interpretation, versions)
         }
+        #[cfg(not(any(test, novarocks_dev_controls)))]
+        None => return contract("MV storage binding requires a public view"),
     };
     let publication = record
         .map(|r| {
@@ -1580,17 +1397,6 @@ fn decode_current_mv_markers(
         .filter(|(key, _)| key.owner == MV_DOCUMENT_OWNER)
         .map(|(key, value)| Ok((key.clone(), Marker::decode(key, value)?)))
         .collect()
-}
-
-pub fn observe_current_keyed_documents(
-    lease: &ConnectorDocumentStorage,
-    request: KeyedDocumentObservationRequest,
-) -> Result<MvKeyedObservedCurrentDocuments, MvDocumentError> {
-    let catalog = request.catalog_handle.clone();
-    let view = lease
-        .observe_keyed_documents(request)
-        .map_err(MvDocumentError::KeyedStorage)?;
-    resolve_current_keyed_documents(view, catalog)
 }
 
 pub fn snapshot_record_frame(record: &ConnectorSnapshotRecord) -> Vec<u8> {
@@ -1798,89 +1604,6 @@ pub struct StoredKeyedMvProjection {
     pub facts: MvKeyedDocumentProjection,
 }
 
-pub fn observe_current_keyed_documents_with_management(
-    lease: &ConnectorDocumentStorage,
-    request: KeyedDocumentObservationRequest,
-    entrance: &crate::management::ManagementEntrance,
-) -> Result<
-    (
-        MvKeyedObservedCurrentDocuments,
-        crate::management::SlotChangeConvergence,
-    ),
-    MvDocumentError,
-> {
-    let catalog = request.catalog_handle.clone();
-    let (view, convergence) = observe_current_keyed_view_with_management(lease, request, entrance)?;
-    let observed = resolve_current_keyed_documents(view, catalog)?;
-    Ok((observed, convergence))
-}
-
-pub async fn observe_current_keyed_documents_with_management_async(
-    lease: &ConnectorDocumentStorage,
-    request: KeyedDocumentObservationRequest,
-    entrance: &crate::management::ManagementEntrance,
-) -> Result<
-    (
-        MvKeyedObservedCurrentDocuments,
-        crate::management::SlotChangeConvergence,
-    ),
-    MvDocumentError,
-> {
-    let catalog = request.catalog_handle.clone();
-    let (view, convergence) =
-        observe_current_keyed_view_with_management_async(lease, request, entrance).await?;
-    let observed = resolve_current_keyed_documents(view, catalog)?;
-    Ok((observed, convergence))
-}
-
-pub(crate) fn observe_current_keyed_view_with_management(
-    lease: &ConnectorDocumentStorage,
-    request: KeyedDocumentObservationRequest,
-    entrance: &crate::management::ManagementEntrance,
-) -> Result<(KeyedDocumentView, crate::management::SlotChangeConvergence), MvDocumentError> {
-    let catalog = request.catalog_handle.clone();
-    let mut view = lease
-        .observe_keyed_documents(request.clone())
-        .map_err(MvDocumentError::KeyedStorage)?;
-    // Revocation grants no authority. A generic reader may still return valid
-    // foreign-owned facts for a read-only projection; corrupt P remains an error.
-    entrance.revoke_foreign_current_management(&view, &catalog)?;
-    let convergence = entrance.resolve_pending_slot_changes(lease, request.clone())?;
-    if convergence.reinstall_current_projection {
-        view = lease
-            .observe_keyed_documents(request)
-            .map_err(MvDocumentError::KeyedStorage)?;
-        entrance.revoke_foreign_current_management(&view, &catalog)?;
-    }
-    Ok((view, convergence))
-}
-
-pub(crate) async fn observe_current_keyed_view_with_management_async(
-    lease: &ConnectorDocumentStorage,
-    request: KeyedDocumentObservationRequest,
-    entrance: &crate::management::ManagementEntrance,
-) -> Result<(KeyedDocumentView, crate::management::SlotChangeConvergence), MvDocumentError> {
-    let catalog = request.catalog_handle.clone();
-    let mut view = lease
-        .observe_keyed_documents_async(request.clone())
-        .await
-        .map_err(MvDocumentError::KeyedStorage)?;
-    // Revocation grants no authority. A generic reader may still return valid
-    // foreign-owned facts for a read-only projection; corrupt P remains an error.
-    entrance.revoke_foreign_current_management(&view, &catalog)?;
-    let convergence = entrance
-        .resolve_pending_slot_changes_async(lease, request.clone())
-        .await?;
-    if convergence.reinstall_current_projection {
-        view = lease
-            .observe_keyed_documents_async(request)
-            .await
-            .map_err(MvDocumentError::KeyedStorage)?;
-        entrance.revoke_foreign_current_management(&view, &catalog)?;
-    }
-    Ok((view, convergence))
-}
-
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn keyed_view_fixture(
     snapshot: Option<i64>,
@@ -1983,7 +1706,6 @@ fn keyed_view_from_fixture(
             },
         )]),
         current_records: records,
-        retired_mv_management_slot: false,
     };
     (catalog, view)
 }
@@ -2159,13 +1881,17 @@ pub(crate) mod tests {
                 PhysicalFieldLogicalIdentity::Output(_)
             )
         });
-        let published = fixture.build().unwrap();
+        let published = fixture.build_view_backed().unwrap();
         let publication = published.publication().unwrap();
         let catalog = CatalogHandle::new(
             published.source_revision().target.instance_id.clone(),
             CatalogVersion::from_bytes([1; 32]),
         );
         let mut current = observed_current_keyed(&published, catalog.clone()).view;
+        let public = crate::persistence::keyed_fixture::fixture_public_view(
+            &current.table,
+            published.definition(),
+        );
         let records = std::mem::take(&mut current.current_records);
         current.current_snapshot = Some(18);
         current.metadata_version =
@@ -2204,7 +1930,8 @@ pub(crate) mod tests {
         }
         .encode()
         .unwrap()]);
-        let observed = resolve_current_keyed_documents(current.clone(), catalog.clone()).unwrap();
+        let observed =
+            resolve_current_view_documents(current.clone(), catalog.clone(), &public).unwrap();
         assert_eq!(
             observed.applicable_publication(),
             &ApplicablePublication::Unattributed
@@ -2262,7 +1989,7 @@ pub(crate) mod tests {
             Some(18),
         )
         .unwrap();
-        let foreign = resolve_current_keyed_documents(foreign, catalog).unwrap();
+        let foreign = resolve_current_view_documents(foreign, catalog, &public).unwrap();
         assert!(
             baseline
                 .for_strict_recovery(&foreign, &publication.publication_id, &evidence)
@@ -2376,7 +2103,7 @@ pub(crate) mod tests {
         );
         let expected_definition = fixture.definition.clone();
         let expected_inputs = fixture.publication.as_ref().unwrap().inputs.clone();
-        let facts = fixture.build().unwrap();
+        let facts = fixture.build_view_backed().unwrap();
         let d = facts.definition();
         let b = facts.binding();
         let items = b.occurrences.len()
@@ -2390,15 +2117,8 @@ pub(crate) mod tests {
         assert_eq!(b.outputs.len(), 10);
         assert_eq!(items, 4_450);
         assert_eq!(d, &expected_definition);
-        assert!(
-            facts
-                .versions()
-                .definition_document()
-                .unwrap()
-                .content()
-                .len()
-                > 65_536
-        );
+        assert!(d.query.effective_sql.len() > 65_536);
+        assert!(facts.versions().definition_document().is_none());
         assert_eq!(facts.interpretation().branches.len(), 370);
         let publication = facts.publication().unwrap();
         assert_eq!(publication.inputs, expected_inputs);
@@ -2451,136 +2171,17 @@ pub(crate) mod tests {
         .unwrap();
         assert!(encoded_projection.as_bytes().len() > 65_536);
         eprintln!(
-            "P04 component documents: occurrences={}, outputs={}, items={}, sql_bytes={}, D_bytes={}, L_bytes={}, B_bytes={}, P_bytes={}, record_frame_bytes={}, projection_bytes={}",
+            "P04 component documents: occurrences={}, outputs={}, items={}, sql_bytes={}, L_bytes={}, B_bytes={}, P_bytes={}, record_frame_bytes={}, projection_bytes={}",
             b.occurrences.len(),
             b.outputs.len(),
             items,
             d.query.effective_sql.len(),
-            facts
-                .versions()
-                .definition_document()
-                .unwrap()
-                .content()
-                .len(),
             facts.versions().interpretation.content().len(),
             facts.versions().binding.content().len(),
             payload.len(),
             snapshot_record_frame(&set.records[0]).len(),
             encoded_projection.as_bytes().len(),
         );
-    }
-
-    #[test]
-    fn named_drop_uses_exact_binding_and_ignores_retired_slot_contents() {
-        use crate::persistence::test_support::{
-            observed_current_keyed, union_all_keyed_projection_fixture,
-        };
-
-        let facts = union_all_keyed_projection_fixture(
-            crate::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
-            None,
-            2,
-            2,
-            0,
-        )
-        .build()
-        .unwrap();
-        let catalog = CatalogHandle::new(
-            facts.source_revision().target.instance_id.clone(),
-            CatalogVersion::from_bytes([1; 32]),
-        );
-        let mut view = observed_current_keyed(&facts, catalog.clone()).view;
-        view.retired_mv_management_slot = true;
-        let legacy = view
-            .slots
-            .get_mut(&configuration_slot_name().unwrap())
-            .unwrap();
-        legacy.value.format = format("configuration", 1).unwrap();
-        legacy.value.content = bytes::Bytes::from_static(b"retired contents");
-        assert!(matches!(
-            resolve_current_keyed_documents(view.clone(), catalog.clone()),
-            Err(MvDocumentError::KeyedStorage(
-                KeyedDocumentReadError::LegacyFormat { .. }
-            ))
-        ));
-        let scoped = named_drop_identity(&view, catalog.clone()).unwrap();
-        assert_eq!(scoped.target.object_id(), &view.object_id);
-        assert_eq!(scoped.root_binding, view.roots[MV_DOCUMENT_OWNER].identity);
-        view.object_id =
-            ConnectorTableObjectId::try_new(bytes::Bytes::from_static(b"another-table")).unwrap();
-        assert!(named_drop_identity(&view, catalog.clone()).is_err());
-        view.roots.clear();
-        assert!(matches!(
-            named_drop_identity(&view, catalog),
-            Err(MvDocumentError::NotMaterializedView)
-        ));
-    }
-
-    #[test]
-    fn retired_root_grants_exact_drop_dependencies_without_decoding_retired_payloads() {
-        let (catalog, mut view) = fixture(None, false);
-        let definition = version("definition", 1, vec![], vec![8, 1, 0xff]).unwrap();
-        let interpretation = version(
-            "interpretation",
-            2,
-            vec![("definition".into(), definition.identity())],
-            vec![8, 2, 0xff],
-        )
-        .unwrap();
-        let binding = version(
-            "binding",
-            1,
-            vec![
-                ("definition".into(), definition.identity()),
-                ("interpretation".into(), interpretation.identity()),
-            ],
-            vec![8, 1, 0xff],
-        )
-        .unwrap();
-        view.roots.get_mut(MV_DOCUMENT_OWNER).unwrap().identity = binding.identity();
-        view.versions = [definition.clone(), interpretation.clone(), binding.clone()]
-            .into_iter()
-            .map(|document| (document.identity(), document))
-            .collect();
-        assert!(matches!(
-            decode_current_keyed_documents(view.clone(), catalog.clone()),
-            Err(MvDocumentError::KeyedStorage(
-                KeyedDocumentReadError::LegacyFormat { .. }
-            ))
-        ));
-        assert!(named_drop_identity(&view, catalog.clone()).is_err());
-        view.slots.insert(
-            management_slot_name().unwrap(),
-            ConnectorObservedSlot {
-                value: management_slot(
-                    &DeploymentOwner::parse("test-deployment").unwrap(),
-                    &ProcessIncarnation::parse("test-process").unwrap(),
-                )
-                .unwrap(),
-                writer: None,
-            },
-        );
-        let drop = decode_keyed_drop_documents(&view, catalog.clone()).unwrap();
-        assert!(drop.retired);
-        assert!(
-            project_retired_mv_status(&view, catalog.clone())
-                .unwrap()
-                .is_some()
-        );
-        assert!(matches!(
-            require_readable_keyed_format(&view),
-            Err(MvDocumentError::KeyedStorage(
-                KeyedDocumentReadError::LegacyFormat { .. }
-            ))
-        ));
-        assert_eq!(drop.root_binding, binding.identity());
-        assert_eq!(drop.definition_revision, revision(definition.identity()));
-        assert_eq!(
-            drop.interpretation_revision,
-            revision(interpretation.identity())
-        );
-        view.versions.remove(&interpretation.identity());
-        assert!(decode_keyed_drop_documents(&view, catalog).is_err());
     }
 
     #[test]

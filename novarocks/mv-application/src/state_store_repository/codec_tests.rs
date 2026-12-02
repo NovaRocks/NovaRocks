@@ -17,21 +17,18 @@
 
 use std::collections::BTreeSet;
 
-use super::super::catalog::{
-    AGGREGATE_LAYOUT_PROJECTION_SCHEMA, FIRST_SLOTLESS_PROJECTION_SCHEMA,
-    PUBLIC_VIEW_PROJECTION_SCHEMA, schema_catalog,
-};
+use super::super::catalog::{PUBLIC_VIEW_PROJECTION_SCHEMA, schema_catalog};
 use super::super::key::{
     MvKeyKind, decode_key, dependency_by_downstream_key, dependency_by_upstream_key,
     projection_by_id_key, sequence_key, target_lookup_key,
 };
 use super::{
-    DecodedMvRecord, MvRecordKind, MvSequence, ProjectionRow, StoredMvProjectionAvro,
-    decode_keyed_projection, decode_record, encode_keyed_projection, encode_record,
+    DecodedMvRecord, MvRecordKind, MvSequence, StoredMvProjectionAvro, decode_keyed_projection,
+    decode_record, encode_keyed_projection, encode_record,
 };
 use crate::dependency::{MvDependencyObjectRef, MvDependencyObjectType, MvDependencyStorageEngine};
 use crate::persistence::keyed_documents::StoredKeyedMvProjection;
-use crate::persistence::test_support::sample_keyed_projection;
+use crate::persistence::test_support::KeyedProjectionFixture;
 use crate::product::MvTarget;
 use crate::repository::MvTargetLookup;
 use bytes::Bytes;
@@ -41,10 +38,12 @@ use uuid::Uuid;
 fn projection() -> StoredKeyedMvProjection {
     StoredKeyedMvProjection {
         mv_id: 7,
-        facts: sample_keyed_projection(
+        facts: KeyedProjectionFixture::new(
             MvTarget::from_parts(Some("ice"), "sales", "orders_mv"),
             Some(11),
-        ),
+        )
+        .build_view_backed()
+        .unwrap(),
     }
 }
 
@@ -202,27 +201,20 @@ fn schema_catalog_contains_exactly_four_current_accelerator_subjects() {
             }
         );
     }
-    assert_eq!(
-        catalog.entry("mv.accelerator_projection", 3).unwrap().id(),
-        3
-    );
-    for version in [
-        3,
-        4,
-        5,
-        6,
-        7,
-        FIRST_SLOTLESS_PROJECTION_SCHEMA,
-        AGGREGATE_LAYOUT_PROJECTION_SCHEMA,
-        PUBLIC_VIEW_PROJECTION_SCHEMA,
-    ] {
-        let entry = catalog.entry("mv.accelerator_projection", version).unwrap();
-        let json: serde_json::Value = serde_json::from_str(entry.raw_schema()).unwrap();
-        let fields = json["fields"].as_array().unwrap();
-        for retained in ["storage_rows", "output_version"] {
-            let field = fields.iter().find(|f| f["name"] == retained).unwrap();
-            assert_eq!(field["type"][0], serde_json::json!("null"));
-        }
+    for version in 3..PUBLIC_VIEW_PROJECTION_SCHEMA {
+        assert!(catalog.entry("mv.accelerator_projection", version).is_err());
+    }
+    let entry = catalog
+        .entry("mv.accelerator_projection", PUBLIC_VIEW_PROJECTION_SCHEMA)
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_str(entry.raw_schema()).unwrap();
+    let fields = json["fields"].as_array().unwrap();
+    for retained in ["storage_rows", "output_version"] {
+        let field = fields
+            .iter()
+            .find(|field| field["name"] == retained)
+            .unwrap();
+        assert_eq!(field["type"][0], serde_json::json!("null"));
     }
     assert!(catalog.entry("mv.definition", 4).is_err());
     assert!(catalog.entry("mv.refresh", 5).is_err());
@@ -231,34 +223,18 @@ fn schema_catalog_contains_exactly_four_current_accelerator_subjects() {
 
 #[test]
 fn accelerator_preserves_the_exact_public_view_pointer() {
-    use crate::persistence::keyed_documents::MvPublicViewObservation;
-    use novarocks_spi::connector::{
-        ConnectorIcebergViewVersion, ConnectorViewIdentity, DocumentIdentity,
-    };
-
     let stored = projection();
-    let mut dto = projection_dto(&stored);
-    let catalog = stored.facts.source_revision().target.instance_id.clone();
-    let pointer = MvPublicViewObservation {
-        identity: ConnectorViewIdentity {
-            instance_id: catalog.clone(),
-            namespace: "public_schema".into(),
-            view: "v".into(),
-        },
-        version: ConnectorIcebergViewVersion {
-            uuid: [19; 16],
-            version_id: 41,
-        },
-        definition_digest: [23; 32],
-        root_binding: DocumentIdentity::from_bytes([29; 32]),
-    };
-    dto.public_view = Some((&pointer).into());
-    let value = encode_record(MvRecordKind::Projection, Uuid::now_v7(), &dto).unwrap();
+    let value = encode_keyed_projection(Uuid::now_v7(), &stored).unwrap();
     let key = projection_by_id_key(stored.mv_id).unwrap();
-    let decoded: DecodedMvRecord<StoredMvProjectionAvro> = decode_record(&key, &value).unwrap();
+    let decoded = decode_keyed_projection(&key, &value).unwrap().value;
+    assert_eq!(decoded.facts.public_view(), stored.facts.public_view());
+
+    let mut dto = projection_dto(&stored);
+    dto.public_view = None;
+    let value = encode_record(MvRecordKind::Projection, Uuid::now_v7(), &dto).unwrap();
     assert_eq!(
-        decoded.value.public_view.unwrap().decode(catalog).unwrap(),
-        pointer
+        decode_keyed_projection(&key, &value).unwrap_err(),
+        "MV Accelerator projection has no public view pointer"
     );
 }
 
@@ -406,104 +382,39 @@ fn keyed_projection_requires_binding_and_preserves_file_total_semantics() {
 }
 
 #[test]
-fn projection_preserves_history_and_decodes_retired_row_identity() {
-    use crate::persistence::keyed_documents::{
-        MvKeyedDocumentProjection, keyed_view_fixture, resolve_current_keyed_documents,
-    };
-    let (catalog, view) = keyed_view_fixture(Some(17), false);
+fn projection_preserves_publication_history_and_rejects_unknown_schemas() {
+    use crate::persistence::keyed_documents::MvCurrentDataEligibility;
+
+    let mut fixture =
+        KeyedProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(17));
+    fixture.publication = None;
+    fixture.file_totals.data_files = Some(0);
     let mut original = StoredKeyedMvProjection {
         mv_id: 7,
-        facts: MvKeyedDocumentProjection::try_from_current(
-            resolve_current_keyed_documents(view.clone(), catalog.clone()).unwrap(),
-        )
-        .unwrap(),
+        facts: fixture.build_view_backed().unwrap(),
     };
     let key = projection_by_id_key(original.mv_id).unwrap();
-    let new = encode_keyed_projection(Uuid::now_v7(), &original).unwrap();
+    let value = encode_keyed_projection(Uuid::now_v7(), &original).unwrap();
+    let decoded = decode_keyed_projection(&key, &value).unwrap().value;
+    assert_eq!(decoded.facts.never_published, Some(true));
     assert_eq!(
-        decode_keyed_projection(&key, &new)
-            .unwrap()
-            .value
-            .facts
-            .never_published,
-        Some(true)
-    );
-
-    use crate::persistence::keyed_documents::MvCurrentDataEligibility;
-    assert_eq!(
-        decode_keyed_projection(&key, &new)
-            .unwrap()
-            .value
-            .facts
-            .data_eligibility(),
+        decoded.facts.data_eligibility(),
         Some(MvCurrentDataEligibility::NeverPublished),
     );
-    for version in [5, 6, 7, FIRST_SLOTLESS_PROJECTION_SCHEMA] {
-        let schema = schema_catalog()
-            .unwrap()
-            .entry("mv.accelerator_projection", version)
-            .unwrap();
-        let datum = apache_avro::to_value(projection_dto(&original)).unwrap();
-        let apache_avro::types::Value::Record(mut fields) = datum else {
-            unreachable!()
-        };
-        fields.retain(|(name, _)| {
-            name != "aggregate_layout"
-                && (version >= 7 || name != "data_eligibility")
-                && (version >= 6 || name != "never_published")
-        });
-        if version < FIRST_SLOTLESS_PROJECTION_SCHEMA {
-            let (_, apache_avro::types::Value::Record(source)) = fields
-                .iter_mut()
-                .find(|(name, _)| name == "source_revision")
-                .unwrap()
-            else {
-                unreachable!()
-            };
-            source.push((
-                "deployment_owner".into(),
-                apache_avro::types::Value::String("old-owner".into()),
-            ));
-            source.push((
-                "process_incarnation".into(),
-                apache_avro::types::Value::String("old-process".into()),
-            ));
-        }
-        let payload =
-            apache_avro::to_avro_datum(schema.schema(), apache_avro::types::Value::Record(fields))
-                .unwrap();
-        let fingerprint = schema.fingerprint().as_bytes();
-        let mut envelope = new.as_bytes()[..6].to_vec();
-        envelope.extend_from_slice(&schema.id().to_be_bytes());
-        envelope.extend_from_slice(&(fingerprint.len() as u16).to_be_bytes());
-        envelope.extend_from_slice(fingerprint);
-        envelope.extend_from_slice(Uuid::now_v7().as_bytes());
-        envelope.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-        envelope.extend_from_slice(&payload);
-        let legacy = Value::try_from(Bytes::from(envelope)).unwrap();
-        if version == FIRST_SLOTLESS_PROJECTION_SCHEMA {
-            assert_eq!(
-                decode_keyed_projection(&key, &legacy).unwrap().value,
-                original
-            );
-            continue;
-        }
-        let ProjectionRow::Retired { mv_id, source } =
-            super::decode_projection_row(&key, &legacy).unwrap().value
-        else {
-            panic!("a retired row cannot become a Ready projection")
-        };
-        assert_eq!(mv_id, original.mv_id);
-        assert_eq!(source.as_ref(), original.facts.source_revision());
-        assert!(decode_keyed_projection(&key, &legacy).is_err());
+    for version in 3..PUBLIC_VIEW_PROJECTION_SCHEMA {
+        let mut envelope = value.as_bytes().to_vec();
+        envelope[6..10].copy_from_slice(&version.to_be_bytes());
+        let unknown = Value::try_from(Bytes::from(envelope)).unwrap();
+        assert_eq!(
+            decode_keyed_projection(&key, &unknown).unwrap_err(),
+            format!(
+                "unknown MV Accelerator Avro schema entry for subject `mv.accelerator_projection` id {version}"
+            ),
+        );
     }
 
-    let mut same_zero_totals = view;
-    same_zero_totals.before_first_data_publication = false;
-    original.facts = MvKeyedDocumentProjection::try_from_current(
-        resolve_current_keyed_documents(same_zero_totals, catalog).unwrap(),
-    )
-    .unwrap();
+    original.facts.never_published = Some(false);
+    original.facts.data_eligibility = None;
     let unattributed = encode_keyed_projection(Uuid::now_v7(), &original).unwrap();
     let decoded = decode_keyed_projection(&key, &unattributed).unwrap().value;
     assert_eq!(decoded.facts.never_published, Some(false));

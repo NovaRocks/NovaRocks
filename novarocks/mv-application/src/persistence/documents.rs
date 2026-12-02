@@ -23,7 +23,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
 pub enum MvDocumentError {
-    NotMaterializedView,
     KeyedStorage(novarocks_spi::connector::KeyedDocumentReadError),
     Codec(PersistenceCodecError),
     Contract(String),
@@ -34,9 +33,6 @@ pub enum MvDocumentError {
 impl std::fmt::Display for MvDocumentError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotMaterializedView => {
-                formatter.write_str("The named table is not an identified materialized view")
-            }
             Self::KeyedStorage(error) => {
                 write!(formatter, "MV keyed document storage failed: {error}")
             }

@@ -86,9 +86,6 @@ impl MvProductOperations {
                         transition.guard = Some(guard);
                         transition.phase = Phase::Drop;
                     }
-                    Poll::Ready(Ok(MvDropReadiness::ReadyToDropPublicView)) => {
-                        transition.phase = Phase::Drop;
-                    }
                 },
                 Phase::Drop => {
                     match execution.poll_drop_target(cx, transition.operation, &transition.target) {

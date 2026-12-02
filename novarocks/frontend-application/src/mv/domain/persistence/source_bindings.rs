@@ -118,6 +118,7 @@ pub(crate) struct MvViewBindingInput<'a> {
 }
 
 #[cfg(test)]
+#[cfg(test)]
 pub(crate) fn observe_mv_binding(
     observer: &dyn MvStorageObservationPort,
     sql_facts: &SqlMvCreatePersistenceFacts,
@@ -265,32 +266,12 @@ fn observe_binding(
                 }
                 dependencies.push(nested_view_dependency(&fact, &object_id, upstream.version));
             } else {
-                let current = super::super::lake_rebuild::current_from_named_table(
-                &lease,
-                metadata,
-                context.clone(),
-            )
-            .map_err(
-                crate::query_execution::mv_assembly::refresh_preparation::io_gate::document_error,
-            )?;
-                if current.view.object_id != fact.object_id
-                    || current.view.current_snapshot != schema.selected_snapshot_id()
-                    || (require_current_nested_publication
-                        && (current.servable_publication().is_none()
-                            || current.publication_snapshot != schema.selected_snapshot_id()))
-                {
-                    return Err(upstream_unavailable(&format!(
-                        "{}.{}.{}",
-                        metadata.identity.instance_id.as_str(),
-                        metadata.identity.namespace,
-                        metadata.identity.table,
-                    )));
-                }
-                dependencies.push(nested_dependency(
-                    &fact,
-                    &object_id,
-                    current.versions.definition_revision(),
-                ));
+                return Err(upstream_unavailable(&format!(
+                    "{}.{}.{}",
+                    metadata.identity.instance_id.as_str(),
+                    metadata.identity.namespace,
+                    metadata.identity.table,
+                )));
             }
         }
         let mut paths = fact
@@ -540,24 +521,6 @@ fn upstream_unavailable(target: &impl std::fmt::Display) -> MvApplicationError {
         MvApplicationErrorKind::Unavailable,
         format!("Nested materialized view {target} has no usable publication for the bound object"),
     )
-}
-
-fn nested_dependency(
-    fact: &novarocks_spi::connector::MvSourceBindingObservation,
-    object_id: &ObjectIdentity,
-    definition_revision: novarocks_mv_application::persistence::identity::DocumentRevision,
-) -> BindingDependency {
-    let mut canonical = CanonicalFactWriter::new("novarocks.mv.nested-mv-binding", 1);
-    canonical.text(fact.catalog_instance.as_str());
-    canonical.bytes(object_id.as_bytes());
-    canonical.bytes(definition_revision.as_bytes());
-    canonical.text("trino");
-    BindingDependency::NestedMv {
-        object_id: object_id.clone(),
-        definition_revision,
-        dialect: QueryDialect::Trino,
-        canonical: canonical.finish().into(),
-    }
 }
 
 fn nested_view_dependency(

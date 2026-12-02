@@ -502,7 +502,6 @@ pub struct KeyedDocumentView {
     pub versions: BTreeMap<DocumentIdentity, ConnectorDocumentVersion>,
     pub roots: BTreeMap<String, KeyedDocumentRoot>,
     pub current_records: Vec<ConnectorSnapshotRecord>,
-    pub retired_mv_management_slot: bool,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeyedSnapshotObservation {

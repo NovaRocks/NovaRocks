@@ -17,26 +17,20 @@
 
 -- @order_sensitive=true
 -- @sequential=true
--- Validate the external-engine read interop contract for Iceberg MVs (W5 of
--- the IMV lake-native umbrella): after NovaRocks creates and refreshes an
--- Iceberg MV in a REST catalog, an external engine (Spark) can read the MV
--- table's visible materialized columns directly. The same Iceberg table also
--- carries NovaRocks internal columns, which are visible at schema level and
--- intentionally outside the public read-column contract. See
--- docker/iceberg-rest/README.md#external-engine-mv-read-interop for the
--- narrative walkthrough of this contract.
+-- Read the stored rows through Spark using the public view's exact REST pointer.
+-- The physical Iceberg table exposes the visible materialized columns.
 
 -- query 1
-CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
+CREATE SCHEMA IF NOT EXISTS ice_rest_mv.${case_db};
 
 -- query 2
-CREATE TABLE ice_rest_add_files.${case_db}.mv_interop_base_${uuid0} (
+CREATE TABLE ice_rest_mv.${case_db}.mv_interop_base_${uuid0} (
   id BIGINT,
   amount INT
 ) WITH (format_version = 3);
 
 -- query 3
-INSERT INTO ice_rest_add_files.${case_db}.mv_interop_base_${uuid0}
+INSERT INTO ice_rest_mv.${case_db}.mv_interop_base_${uuid0}
 VALUES
   ROW(1, 10),
   ROW(2, 20),
@@ -44,7 +38,7 @@ VALUES
 
 -- query 4
 -- @skip_result_check=true
-USE ice_rest_add_files.${case_db};
+USE ice_rest_mv.${case_db};
 CREATE MATERIALIZED VIEW mv_nr_interop_${uuid0} AS SELECT id, amount
 FROM mv_interop_base_${uuid0}
 WHERE amount >= 20;
@@ -59,16 +53,16 @@ FROM mv_nr_interop_${uuid0}
 ORDER BY id;
 
 -- query 7
--- External read of the MV table's visible columns. Spark reads the
--- already-materialized rows from the Iceberg MV table; it is not re-running
--- the base query.
+-- Spark reads the physical publication selected by the public view's pointer.
 -- @result_contains=SPARK_MV_TABLE_READ_OK
 shell: set -eu
+workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
+storage="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_mv_uri}' '${case_db}' 'mv_nr_interop_${uuid0}' --name)"
 tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-mv-table-read-XXXXXX.sql")"
 trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
+cat > "$tmp_sql" <<SPARK_SQL
 SELECT id, amount
-FROM ice_rest.${case_db}.mv_nr_interop_${uuid0}
+FROM ice_rest_mv.${case_db}.$storage
 ORDER BY id;
 SPARK_SQL
 view_out="$("${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql")"
@@ -85,10 +79,12 @@ printf 'SPARK_MV_TABLE_READ_OK\n'
 -- Check the entire stored column list independently of the visible SELECT.
 -- @result_contains=SPARK_MV_SCHEMA_OK
 shell: set -eu
+workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
+storage="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_mv_uri}' '${case_db}' 'mv_nr_interop_${uuid0}' --name)"
 tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-mv-schema-XXXXXX.sql")"
 trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-DESCRIBE ice_rest.${case_db}.mv_nr_interop_${uuid0};
+cat > "$tmp_sql" <<SPARK_SQL
+DESCRIBE ice_rest_mv.${case_db}.$storage;
 SPARK_SQL
 describe_out="$("${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql")"
 columns="$(printf '%s\n' "$describe_out" | awk -F '\t' '
@@ -111,6 +107,6 @@ printf 'SPARK_MV_SCHEMA_OK\n'
 -- query 9
 -- @cleanup=true
 -- @skip_result_check=true
-USE ice_rest_add_files.${case_db};
+USE ice_rest_mv.${case_db};
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.mv_nr_interop_${uuid0};
-DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.mv_interop_base_${uuid0} ;
+DROP TABLE IF EXISTS ice_rest_mv.${case_db}.mv_interop_base_${uuid0} ;

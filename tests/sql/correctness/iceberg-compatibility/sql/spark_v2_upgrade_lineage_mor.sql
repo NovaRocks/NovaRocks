@@ -31,15 +31,15 @@ trap 'rm -f "$tmp_scala"' EXIT
 cat "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$tmp_scala"
 cat >> "$tmp_scala" <<'SPARK_SCALA'
 Iru5SparkCommitInterop.checked("SPARK_UPGRADE_NULL_LINEAGE_READY") {
-  spark.sql("CREATE NAMESPACE IF NOT EXISTS ice_rest.${case_db}")
-  spark.sql("CREATE TABLE ice_rest.${case_db}.upgrade_lineage_${uuid0} (id BIGINT, v INT) USING iceberg TBLPROPERTIES ('format-version'='2')")
-  spark.sql("INSERT INTO ice_rest.${case_db}.upgrade_lineage_${uuid0} VALUES (1,10),(2,20)")
-  spark.sql("ALTER TABLE ice_rest.${case_db}.upgrade_lineage_${uuid0} SET TBLPROPERTIES ('format-version'='3', 'novarocks.update.mode'='merge-on-read')")
-  val table = Iru5SparkCommitInterop.table(spark, "ice_rest.${case_db}.upgrade_lineage_${uuid0}")
+  spark.sql("CREATE NAMESPACE IF NOT EXISTS ice_rest_mv.${case_db}")
+  spark.sql("CREATE TABLE ice_rest_mv.${case_db}.upgrade_lineage_${uuid0} (id BIGINT, v INT) USING iceberg TBLPROPERTIES ('format-version'='2')")
+  spark.sql("INSERT INTO ice_rest_mv.${case_db}.upgrade_lineage_${uuid0} VALUES (1,10),(2,20)")
+  spark.sql("ALTER TABLE ice_rest_mv.${case_db}.upgrade_lineage_${uuid0} SET TBLPROPERTIES ('format-version'='3', 'novarocks.update.mode'='merge-on-read')")
+  val table = Iru5SparkCommitInterop.table(spark, "ice_rest_mv.${case_db}.upgrade_lineage_${uuid0}")
   require(Iru5SparkCommitInterop.metadata(table).formatVersion() == 3, "Spark must upgrade metadata to v3")
   require(table.currentSnapshot().firstRowId() == null, "Upgrade alone must not allocate a snapshot row range")
   require(!table.properties().containsKey("write.row-lineage"), "The source must not use a Nova lineage property")
-  val rows = spark.sql("SELECT id, v, _row_id, _last_updated_sequence_number FROM ice_rest.${case_db}.upgrade_lineage_${uuid0} ORDER BY id").collect().toVector
+  val rows = spark.sql("SELECT id, v, _row_id, _last_updated_sequence_number FROM ice_rest_mv.${case_db}.upgrade_lineage_${uuid0} ORDER BY id").collect().toVector
   require(rows.map(r => (r.getLong(0), r.getInt(1))) == Vector((1L,10),(2L,20)), "Spark historical row oracle")
   require(rows.forall(r => r.isNullAt(2) && r.isNullAt(3)), "Both historical lineage values must be NULL before a v3 commit")
 }
@@ -52,7 +52,7 @@ printf '%s\n' "$spark_out" | tee "$interop_dir/prepare.log"
 printf '%s\n' "$spark_out" | tr '\r' '\n' | grep -Fx 'SPARK_UPGRADE_NULL_LINEAGE_READY'
 
 -- query 2
-USE ice_rest_add_files.${case_db};
+USE ice_rest_mv.${case_db};
 SELECT id, _row_id IS NULL AS missing_row_id,
        _last_updated_sequence_number IS NULL AS missing_sequence
 FROM ${case_db}.upgrade_lineage_${uuid0} ORDER BY id;
@@ -87,11 +87,11 @@ trap 'rm -f "$tmp_scala"' EXIT
 cat "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$tmp_scala"
 cat >> "$tmp_scala" <<'SPARK_SCALA'
 Iru5SparkCommitInterop.checked("SPARK_UPGRADE_MOR_LINEAGE_OK") {
-  val table = Iru5SparkCommitInterop.table(spark, "ice_rest.${case_db}.upgrade_lineage_${uuid0}")
+  val table = Iru5SparkCommitInterop.table(spark, "ice_rest_mv.${case_db}.upgrade_lineage_${uuid0}")
   val current = table.currentSnapshot()
   val parent = table.snapshot(current.parentId())
   require(current.firstRowId() != null && parent.firstRowId() == null, "MOR must create the first v3 row range")
-  val rows = spark.sql("SELECT id, v, _row_id, _last_updated_sequence_number FROM ice_rest.${case_db}.upgrade_lineage_${uuid0} ORDER BY id").collect().toVector
+  val rows = spark.sql("SELECT id, v, _row_id, _last_updated_sequence_number FROM ice_rest_mv.${case_db}.upgrade_lineage_${uuid0} ORDER BY id").collect().toVector
   require(rows.map(r => (r.getLong(0), r.getInt(1))) == Vector((1L,11),(2L,20)), "Spark must observe exactly the selected historical-row update")
   require(rows.forall(r => !r.isNullAt(2) && !r.isNullAt(3)), "Updated and untouched rows must both receive lineage")
   require(rows.map(_.getLong(2)).distinct.size == 2, "The updated row must receive its own unique assigned ID")

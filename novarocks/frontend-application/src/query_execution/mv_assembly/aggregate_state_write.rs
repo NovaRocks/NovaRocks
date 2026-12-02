@@ -256,7 +256,7 @@ impl PreparedPrivateAggregateRefresh {
         &mut self,
         replacement: ReplacementStateBinding,
     ) -> Result<(), String> {
-        use novarocks_mv_application::persistence::keyed_documents::build_private_aggregate_keyed_versions;
+        use novarocks_mv_application::persistence::keyed_documents::build_view_keyed_versions;
         if self.plan.observation.is_some()
             || self.plan.write != AggregateStateWrite::ExplicitRebuild
         {
@@ -268,12 +268,11 @@ impl PreparedPrivateAggregateRefresh {
         let candidate = &mut self.plan.candidate;
         let mut binding = candidate.observed.document.clone();
         binding.aggregate_state = Some(replacement.created.binding.clone());
-        candidate.versions = build_private_aggregate_keyed_versions(
-            self.plan.result.facts.definition(),
+        candidate.versions = build_view_keyed_versions(
             &candidate.interpretation,
             binding.clone(),
             self.plan.result.facts.mapping().clone(),
-            replacement.created.layout,
+            Some(replacement.created.layout),
         )
         .map_err(|error| error.to_string())?;
         candidate.observed.document = binding;

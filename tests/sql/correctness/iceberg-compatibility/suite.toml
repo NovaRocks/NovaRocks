@@ -55,6 +55,7 @@ paths = [
     "tests/sql/fixtures/iceberg-delete-applicability/run.sh",
     "tests/sql/fixtures/iceberg-delete-applicability/validate_receipts.py",
     "tests/sql/fixtures/mv-visible-content-encodings/**",
+    "tests/sql/fixtures/mv_view_storage.py",
     "docker/iceberg-rest/spark-shell.sh",
     "tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala",
     "novarocks/functions/src/array_projection.rs",
@@ -100,6 +101,13 @@ scope = "suite"
 connector_data_mutation_add_files = ["ice_rest"]
 connector_data_mutation_add_files_hadoop = ["ice_hadoop_add_files"]
 iceberg_read_block_output_policy = ["ice_rest_parquet_output"]
+novarocks_mv_recursive_schema = ["ice_rest_mv"]
+novarocks_mv_visible_content_encodings = ["ice_rest_mv"]
+novarocks_rest_minio_mv_table_read_by_spark = ["ice_rest_mv"]
+spark_mv_pending_external_maintenance = ["ice_rest_mv"]
+spark_rest_minio_v3_mv_direct_read = ["ice_rest_mv"]
+spark_rest_minio_v3_mv_refresh = ["ice_rest_mv"]
+spark_v2_upgrade_lineage_mor = ["ice_rest_mv"]
 
 [fixture_case_add_files_targets]
 connector_data_mutation_add_files = [{ catalog = "ice_rest", table = "rwm17c_main_${uuid0}" }]

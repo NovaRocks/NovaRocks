@@ -14,9 +14,7 @@ use super::mv_uea7::{
 use super::mv_uea7_documents::{current_mv_storage_name, load_metadata, load_mv_storage_metadata};
 use super::native_sql_controls::SelectedStatement;
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{
-    Scenario, ScenarioBinary, ScenarioBinaryLayout, ScenarioContext, ScenarioLaunchConfig,
-};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use control_plan::FeLaunchIntent;
 use novarocks_cluster_harness::TestClusterOwner;
@@ -69,7 +67,6 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
             ..Default::default()
         }),
         Box::new(MvCurrentDependencyRecheck::default()),
-        Box::new(MvLegacyInterpretationRebuild::default()),
         Box::new(MvStagedPublishedRecovery::default()),
         Box::new(MvContentPendingRecovery::default()),
         Box::new(MvContentPendingRecovery {
@@ -5046,326 +5043,6 @@ impl Scenario for MvCurrentDependencyRecheck {
 }
 
 #[derive(Default)]
-struct MvLegacyInterpretationRebuild {
-    fixture: Mutex<Option<ManagedMvRestFixture>>,
-    old_launch: Mutex<Option<ScenarioLaunchConfig>>,
-}
-
-impl Scenario for MvLegacyInterpretationRebuild {
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
-            "mv_recovery",
-            self.name(),
-            self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
-    }
-
-    fn name(&self) -> &'static str {
-        "mv/legacy-interpretation-rebuild"
-    }
-
-    fn is_explicit_stage(&self) -> bool {
-        true
-    }
-
-    fn binary_requirements(&self) -> &'static [ScenarioBinary] {
-        &[ScenarioBinary::Primary, ScenarioBinary::Compatible]
-    }
-
-    fn launch_config_with_fixture_run(
-        &self,
-        scenario_root: &Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
-    ) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) = ManagedMvRestFixture::start_historical_producer_with_budget(
-            scenario_root,
-            "system_mv_legacy_interpretation",
-            budget,
-        )?;
-        let deployment = format!(
-            "rwm10b-legacy-{}",
-            novarocks_types::BackendProcessId::new_v7()
-        );
-        launch.native_trust_fixture = launch
-            .native_trust_fixture
-            .with_deployment_id(&deployment)?;
-        let mut old = launch.clone();
-        old.binary_layout = ScenarioBinaryLayout {
-            frontend: ScenarioBinary::Compatible,
-            backends: vec![ScenarioBinary::Compatible; 3],
-        };
-
-        let preconfigured = fixture.static_launch_at(
-            &scenario_root.join("legacy-candidate-catalog"),
-            "system_mv_legacy_interpretation",
-            fixture.rest_uri(),
-        )?;
-        launch.config_overlay = preconfigured.config_overlay;
-        launch.child_environment = preconfigured.child_environment;
-        let mut slot = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?;
-        ensure!(
-            slot.is_none(),
-            "managed MV fixture was initialized more than once"
-        );
-        *slot = Some(fixture);
-        *self
-            .old_launch
-            .lock()
-            .map_err(|_| anyhow::anyhow!("old MV launch lock poisoned"))? = Some(old);
-        Ok(launch)
-    }
-
-    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        use super::mv_uea7_documents::commit_updates;
-        use super::mv_uea7_documents::wire::Graph;
-
-        require_three_backends(context)?;
-        let catalog = "system_mv_legacy_interpretation";
-        let (create_catalog_sql, rest_uri) = {
-            let slot = self
-                .fixture
-                .lock()
-                .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?;
-            let fixture = slot
-                .as_ref()
-                .context("managed MV fixture is missing after cluster launch")?;
-            (
-                fixture.historical_create_catalog_sql().to_owned(),
-                fixture.rest_uri().to_owned(),
-            )
-        };
-        let old_launch = self
-            .old_launch
-            .lock()
-            .map_err(|_| anyhow::anyhow!("old MV launch lock poisoned"))?
-            .take()
-            .context("old MV producer launch was not prepared")?;
-        let create = "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v2 FROM orders";
-        let old_create = "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = \'MANUAL\') AS SELECT k1, v2 FROM orders";
-        context.action("launch the exact old producer on the private REST lake");
-        let mut old = context.launch_peer_cluster("legacy-producer", old_launch)?;
-        old.retain_runtime_artifacts();
-        let produced = (|| -> Result<_> {
-            let mut conn = SqlSession::new(
-                old.sql_user(),
-                old.runtime().fe_trino_port,
-                context.deadline(),
-            )?;
-            execute(
-                context,
-                &mut conn,
-                "create private REST Iceberg catalog",
-                &create_catalog_sql,
-            )?;
-            create_orders_fixture_tables(context, &mut conn, catalog, true)?;
-            execute(
-                context,
-                &mut conn,
-                "create the MV with the original producer",
-                old_create,
-            )?;
-            refresh(context, &mut conn, "orders_mv")?;
-            assert_rows(
-                context,
-                &mut conn,
-                "SELECT k1, v2 FROM orders_mv ORDER BY k1",
-                &[(1, 10), (2, 20)],
-                "read the original producer's materialized rows",
-            )?;
-            for (action, sql) in [
-                (
-                    "create an old aggregate definition without publishing it",
-                    "CREATE MATERIALIZED VIEW old_aggregate_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, count(*) AS n FROM orders GROUP BY k1",
-                ),
-                (
-                    "create a second old projection for missing definition evidence",
-                    "CREATE MATERIALIZED VIEW old_unproved_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders",
-                ),
-            ] {
-                execute(context, &mut conn, action, sql)?;
-            }
-            let metadata = load_metadata(context, &rest_uri, "ns", "orders_mv")?;
-            let keyed_apply_layout = old_mv_uses_keyed_apply_layout(&metadata)?;
-            fs::write(
-                context.scenario_root().join("old-mv-metadata.json"),
-                serde_json::to_vec_pretty(&metadata)?,
-            )?;
-            Ok((metadata, keyed_apply_layout))
-        })();
-        let old_exit = old
-            .shutdown()
-            .context("stop the original FE and all three BEs");
-        let (metadata, _) = match (produced, old_exit) {
-            (Ok(produced), Ok(())) => produced,
-            (Err(e), Ok(())) | (Ok(_), Err(e)) => return Err(e),
-            (Err(production), Err(cleanup)) => {
-                bail!("{production:#}; old producer cleanup: {cleanup:#}")
-            }
-        };
-
-        let aggregate = load_metadata(context, &rest_uri, "ns", "old_aggregate_mv")?;
-        let unproved = load_metadata(context, &rest_uri, "ns", "old_unproved_mv")?;
-        let definition = Graph::from_metadata(&unproved)?.definition;
-        let unproved = commit_updates(
-            context,
-            &rest_uri,
-            "ns",
-            "old_unproved_mv",
-            &unproved,
-            vec![serde_json::json!({
-                "action": "remove-properties",
-                "removals": [format!("novarocks.doc.v2.rev.{definition}")],
-            })],
-            "remove-old-definition",
-        )?;
-        let mut conn = connect(context)?;
-        select_catalog_and_database(context, &mut conn, catalog)?;
-        for (name, before) in [
-            ("old_aggregate_mv", aggregate),
-            ("old_unproved_mv", unproved),
-        ] {
-            context.action(format!("reject public DROP for {name}"));
-            let failure = conn
-                .execute(format!("DROP MATERIALIZED VIEW {name}"))
-                .expect_err("DROP must require proved nonaggregate legacy identity");
-            let _ = mv_public_error(&failure)?;
-            ensure!(
-                before == load_metadata(context, &rest_uri, "ns", name)?,
-                "rejected DROP changed the old object's metadata: {name}"
-            );
-        }
-        assert_rows(
-            context,
-            &mut conn,
-            "SELECT k1, v2 FROM orders ORDER BY k1",
-            &[(1, 10), (2, 20)],
-            "read the ordinary table in the mixed catalog",
-        )?;
-        assert_legacy_mv_is_retired(context, &mut conn, catalog, &rest_uri, &metadata)?;
-
-        execute(
-            context,
-            &mut conn,
-            "drop the old object through its original managed target",
-            "DROP MATERIALIZED VIEW IF EXISTS orders_mv",
-        )?;
-        let status = Client::builder()
-            .no_proxy()
-            .timeout(context.remaining("confirm exact lake target removal")?)
-            .build()?
-            .get(format!(
-                "{}/v1/namespaces/ns/tables/orders_mv",
-                rest_uri.trim_end_matches('/')
-            ))
-            .send()?
-            .status();
-        ensure!(
-            status == reqwest::StatusCode::NOT_FOUND,
-            "REST still sees the old target: {status}"
-        );
-        execute(
-            context,
-            &mut conn,
-            "repeat IF EXISTS against the absent target",
-            "DROP MATERIALIZED VIEW IF EXISTS orders_mv",
-        )?;
-        execute(
-            context,
-            &mut conn,
-            "recreate the MV in the current format",
-            create,
-        )?;
-        refresh(context, &mut conn, "orders_mv")?;
-        let rebuilt = load_mv_storage_metadata(context, &rest_uri, "ns", "orders_mv")?;
-        let graph = Graph::from_metadata(&rebuilt)?;
-        assert_keyed_mv_layout(&rebuilt, &graph, (4, 4), false)?;
-        ensure!(
-            rebuilt["table-uuid"] != metadata["table-uuid"],
-            "recreated MV did not publish a new table identity"
-        );
-        assert_rows(
-            context,
-            &mut conn,
-            "SELECT k1, v2 FROM orders_mv ORDER BY k1",
-            &[(1, 10), (2, 20)],
-            "read the recreated and refreshed current-format MV",
-        )
-    }
-
-    fn teardown(&self) -> Result<()> {
-        let fixture = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .take();
-        let Some(mut fixture) = fixture else {
-            return Ok(());
-        };
-        fixture.shutdown()
-    }
-}
-
-fn assert_legacy_mv_is_retired(
-    context: &mut ScenarioContext,
-    conn: &mut SqlSession,
-    catalog: &str,
-    rest_uri: &str,
-    metadata: &serde_json::Value,
-) -> Result<()> {
-    let states = query(
-        context,
-        conn,
-        &format!(
-            "SELECT name, manageability FROM system.runtime.materialized_view_states WHERE catalog_name = '{catalog}' AND schema_name = 'ns' AND name = 'orders_mv'"
-        ),
-        "read the exact old object's runtime state",
-    )?;
-    ensure!(
-        mv_state_text(&states, "orders_mv", "manageability")? == "RETIRED",
-        "runtime MV inventory did not identify the retired target"
-    );
-    let inventory = query(
-        context,
-        conn,
-        &format!(
-            "SELECT name, comment, definition FROM system.metadata.materialized_views WHERE catalog_name = '{catalog}' AND schema_name = 'ns' AND name = 'orders_mv'"
-        ),
-        "discover the old MV without a local Accelerator",
-    )?;
-    ensure!(
-        matches!(inventory.rows.as_slice(), [row] if matches!(row.as_slice(),
-            [TrinoValue::Text(name), TrinoValue::Text(comment), TrinoValue::Null]
-            if name == "orders_mv" && comment.contains("DROP only"))),
-        "old MV metadata inventory omitted or misclassified the target"
-    );
-    for sql in [
-        "SELECT * FROM orders_mv",
-        "REFRESH MATERIALIZED VIEW orders_mv",
-        "ALTER MATERIALIZED VIEW orders_mv EXECUTE rebuild",
-    ] {
-        context.action(format!("reject retired MV command {sql}"));
-        let error = conn
-            .execute(sql)
-            .expect_err("retired MV command must fail closed");
-        let public = mv_public_error(&error)?;
-        ensure!(
-            public.message.contains("LegacyFormat") || public.message.contains("DROP only"),
-            "retired MV command returned another error: {}",
-            public.message
-        );
-    }
-    ensure!(
-        &load_metadata(context, rest_uri, "ns", "orders_mv")? == metadata,
-        "retired MV reads or refresh mutated exact lake metadata"
-    );
-    Ok(())
-}
-
-#[derive(Default)]
 struct MvStagedPublishedRecovery {
     fixture: Mutex<Option<ManagedMvRestFixture>>,
 }
@@ -6067,7 +5744,7 @@ impl Scenario for MvLakePublicationRestartRebuild {
         }
         let initial = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
         let graph = super::mv_uea7_documents::wire::Graph::from_metadata(&initial)?;
-        assert_keyed_mv_layout(&initial, &graph, (4, 4), false)?;
+        assert_keyed_mv_layout(&initial, &graph)?;
         execute(
             context,
             &mut conn,
@@ -6092,7 +5769,7 @@ impl Scenario for MvLakePublicationRestartRebuild {
         )?;
         let latest = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
         let latest_graph = super::mv_uea7_documents::wire::Graph::from_metadata(&latest)?;
-        assert_keyed_mv_layout(&latest, &latest_graph, (4, 4), false)?;
+        assert_keyed_mv_layout(&latest, &latest_graph)?;
         ensure!(
             initial["table-uuid"] == latest["table-uuid"]
                 && initial["current-snapshot-id"] != latest["current-snapshot-id"]
@@ -6268,40 +5945,9 @@ fn externally_drop_rest_table(
     Ok(())
 }
 
-/// Select the independently checked migration by the producer's actual B
-/// format. The keyed layout is rebuildable through DROP and CREATE, while
-/// the retired layout retains its original DROP-only assertions.
-fn old_mv_uses_keyed_apply_layout(metadata: &serde_json::Value) -> Result<bool> {
-    use super::mv_uea7_documents::wire::{Graph, ROOT, Version};
-
-    let properties = &metadata["properties"];
-    let root = properties[ROOT]
-        .as_str()
-        .context("old MV has no keyed root")?;
-    let binding: Version = serde_json::from_str(
-        properties[format!("novarocks.doc.v2.rev.{root}")]
-            .as_str()
-            .context("old MV has no binding envelope")?,
-    )?;
-    if binding.format.version == 2 {
-        let graph = Graph::from_metadata(metadata)?;
-        let interpretation = graph
-            .versions
-            .get(&graph.interpretation)
-            .context("old MV lacks the interpretation referenced by its binding")?;
-        let has_apply_key = optional_protobuf_bytes_field(&interpretation.bytes()?, 6)?.is_some();
-        assert_keyed_mv_layout(metadata, &graph, (2, 3), has_apply_key)?;
-        return Ok(true);
-    }
-    assert_legacy_mv_generation(metadata)?;
-    Ok(false)
-}
-
 fn assert_keyed_mv_layout(
     metadata: &serde_json::Value,
     graph: &super::mv_uea7_documents::wire::Graph,
-    (binding_format, interpretation_format): (u32, u32),
-    expects_apply_key: bool,
 ) -> Result<()> {
     let interpretation = graph
         .versions
@@ -6312,15 +5958,12 @@ fn assert_keyed_mv_layout(
         .get(&graph.binding)
         .context("keyed MV lacks its original binding")?;
     ensure!(
-        binding.format.version == binding_format
-            && interpretation.format.version == interpretation_format,
-        "keyed MV did not use the expected B{binding_format}/L{interpretation_format} format"
+        binding.format.version == 4 && interpretation.format.version == 4,
+        "keyed MV did not use B4/L4"
     );
-    let apply_key = optional_protobuf_bytes_field(&interpretation.bytes()?, 6)?;
     ensure!(
-        apply_key.as_ref().is_none_or(|field| !field.is_empty())
-            && apply_key.is_some() == expects_apply_key,
-        "unexpected apply-key presence in the keyed interpretation"
+        optional_protobuf_bytes_field(&interpretation.bytes()?, 6)?.is_none(),
+        "projection interpretation contains an unexpected apply key"
     );
     let fields = metadata["schemas"]
         .as_array()
@@ -6331,22 +5974,13 @@ fn assert_keyed_mv_layout(
         })
         .and_then(|schema| schema["fields"].as_array())
         .context("keyed MV lacks its current Iceberg schema")?;
-    if expects_apply_key {
-        ensure!(
-            fields
-                .iter()
-                .any(|field| field["name"] == "__nova_base_row_id" && field["required"] == true),
-            "old keyed MV lacks its required physical apply key"
-        );
-    } else {
-        ensure!(
-            fields
-                .iter()
-                .map(|field| field["name"].as_str())
-                .eq([Some("k1"), Some("v2")]),
-            "recreated MV schema differs from its two visible columns"
-        );
-    }
+    ensure!(
+        fields
+            .iter()
+            .map(|field| field["name"].as_str())
+            .eq([Some("k1"), Some("v2")]),
+        "MV storage schema differs from its two visible columns"
+    );
     ensure!(
         graph.snapshots.iter().any(|(id, publication)| {
             Some(*id) == graph.current
@@ -6356,67 +5990,6 @@ fn assert_keyed_mv_layout(
                     == Some(graph.binding.as_str())
         }),
         "keyed MV lacks a Current publication on its binding"
-    );
-    Ok(())
-}
-
-fn assert_legacy_mv_generation(metadata: &serde_json::Value) -> Result<()> {
-    use super::mv_uea7_documents::wire::{RECORD, ROOT, Version, record};
-
-    let properties = &metadata["properties"];
-    let root = properties[ROOT]
-        .as_str()
-        .context("old MV has no keyed root")?;
-    let read_version = |identity: &str, name: &str, format: u32| -> Result<Version> {
-        let key = format!("novarocks.doc.v2.rev.{identity}");
-        let raw = properties[&key]
-            .as_str()
-            .with_context(|| format!("missing {key}"))?;
-        let version: Version = serde_json::from_str(raw)?;
-        ensure!(
-            version.encoded()? == raw
-                && version.identity()? == identity
-                && version.id == identity
-                && version.owner == "novarocks.mv"
-                && version.name == name
-                && version.format.owner == "novarocks.mv"
-                && version.format.name == name
-                && version.format.version == format,
-            "old producer did not persist the expected {name} generation"
-        );
-        Ok(version)
-    };
-    let binding = read_version(root, "binding", 1)?;
-    ensure!(
-        binding
-            .refs
-            .iter()
-            .map(|r| r.rel.as_str())
-            .eq(["definition", "interpretation"]),
-        "old B1 relationships changed"
-    );
-    let definition = read_version(&binding.refs[0].id, "definition", 1)?;
-    let interpretation = read_version(&binding.refs[1].id, "interpretation", 2)?;
-    ensure!(
-        definition.refs.is_empty()
-            && interpretation.refs.len() == 1
-            && interpretation.refs[0].rel == "definition"
-            && interpretation.refs[0].id == definition.id,
-        "old L2 does not reference its D1"
-    );
-    let current = metadata["current-snapshot-id"]
-        .as_i64()
-        .context("old MV lacks Current")?;
-    let publication = metadata["snapshots"]
-        .as_array()
-        .context("old MV lacks snapshots")?
-        .iter()
-        .find(|s| s["snapshot-id"].as_i64() == Some(current))
-        .and_then(|s| s["summary"][RECORD].as_str())
-        .context("old MV lacks a publication on Current")?;
-    ensure!(
-        record(publication)?.binding.as_deref() == Some(root),
-        "old producer publication is not bound to B1"
     );
     Ok(())
 }
@@ -6558,21 +6131,6 @@ fn mv_state_names(result: &StatementResult) -> Result<Vec<String>> {
         .map(|row| mv_report_text(result, row, index).map(str::to_owned))
         .collect()
 }
-fn mv_state_text(result: &StatementResult, view: &str, field: &str) -> Result<String> {
-    let name = mv_state_column(result, "name", "varchar")?;
-    let value = mv_state_column(result, field, "varchar")?;
-    let targets = result
-        .rows
-        .iter()
-        .filter(|row| matches!(row.get(name), Some(TrinoValue::Text(name)) if name == view))
-        .collect::<Vec<_>>();
-    ensure!(
-        targets.len() == 1,
-        "MV state table omitted or duplicated exact target {view}"
-    );
-    mv_report_text(result, targets[0], value).map(str::to_owned)
-}
-
 fn execute(
     context: &mut ScenarioContext,
     conn: &mut SqlSession,

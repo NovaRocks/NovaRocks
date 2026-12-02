@@ -219,8 +219,8 @@ pub(super) fn load_metadata(
         .context("REST load lacks metadata")?
         .clone())
 }
-/// Follow the catalog's exact current V pointer. Base tables and legacy
-/// storage samples continue to use the explicit raw table reader.
+/// Follow the catalog's exact current V pointer. Base tables and independently
+/// captured storage names use the explicit raw table reader.
 pub(super) fn current_mv_storage_name(
     context: &ScenarioContext,
     rest: &str,

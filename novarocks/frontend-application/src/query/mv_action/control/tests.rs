@@ -19,7 +19,7 @@ use super::*;
 use crate::query_execution::native_execution_adapter::source_cohort::tests as cohort;
 use novarocks_mv_application::{
     process_runtime::ProcessRuntime,
-    readiness::{MvKeyedProjectionInstallOutcome, MvKeyedReadinessService},
+    readiness::{MvDropReadiness, MvKeyedProjectionInstallOutcome, MvKeyedReadinessService},
 };
 use novarocks_query_application::cpu::{QueryBlockingExecutorConfig, QueryBlockingExecutorOwner};
 use novarocks_spi::connector::{

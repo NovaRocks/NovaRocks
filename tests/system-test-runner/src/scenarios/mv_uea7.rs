@@ -22,9 +22,7 @@ use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
-use novarocks_cluster_harness::{
-    CrossProcessChildEnvironment, CrossProcessConfigOverlay, TestClusterOwner,
-};
+use novarocks_cluster_harness::{CrossProcessChildEnvironment, TestClusterOwner};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::thread;
@@ -51,8 +49,6 @@ pub(super) fn mv_response_with_cleanup<T>(
     }
 }
 
-const CREDENTIAL_NAME: &str = "uea7-mv-data";
-const CREDENTIAL_GENERATION: &str = "v1";
 const ACCESS_KEY_ENV: &str = "NOVAROCKS_UEA7_MV_S3_ACCESS_KEY_ID";
 const SECRET_KEY_ENV: &str = "NOVAROCKS_UEA7_MV_S3_SECRET_ACCESS_KEY";
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -62,7 +58,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub(super) struct ManagedMvRestFixture {
     rest: IsolatedIcebergRestFixture,
     view_storage: bool,
-    dynamic_catalog_sql: Option<String>,
     recording: Option<novarocks_cluster_harness::recording_rest_catalog::RecordingRestCatalog>,
 }
 
@@ -95,7 +90,6 @@ impl ManagedMvRestFixture {
         Ok(Self {
             rest,
             view_storage,
-            dynamic_catalog_sql: None,
             recording: None,
         })
     }
@@ -109,42 +103,8 @@ impl ManagedMvRestFixture {
         Ok(Self {
             rest,
             view_storage: false,
-            dynamic_catalog_sql: None,
             recording: None,
         })
-    }
-
-    // Only the explicitly selected historical MV producer receives old config.
-    pub(super) fn start_historical_producer_with_budget(
-        scenario_root: &Path,
-        catalog: &str,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
-    ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let mut fixture = Self::start_unbound_private_with_budget(scenario_root, budget)?;
-        let rest = &fixture.rest;
-        let endpoints = rest.endpoints();
-        let dynamic_catalog_sql = format!(
-            "CREATE CATALOG {catalog} USING iceberg WITH (\
-             \"iceberg.catalog.type\"='rest',\
-             \"uri\"='{}',\
-             \"warehouse\"='{}',\
-             \"credential.object-store-metadata.consumer-role\"='frontend',\
-             \"credential.object-store-metadata.mode\"='static',\
-             \"credential.object-store-metadata.name\"='{CREDENTIAL_NAME}',\
-             \"credential.object-store-metadata.generation\"='{CREDENTIAL_GENERATION}',\
-             \"credential.object-store-data.consumer-role\"='backend',\
-             \"credential.object-store-data.mode\"='static',\
-             \"credential.object-store-data.name\"='{CREDENTIAL_NAME}',\
-             \"credential.object-store-data.generation\"='{CREDENTIAL_GENERATION}',\
-             \"aws.s3.endpoint\"='{}',\
-             \"aws.s3.region\"='us-east-1',\
-             \"aws.s3.enable_path_style_access\"='true')",
-            endpoints.rest_mv_uri, endpoints.rest_mv_warehouse, endpoints.minio_endpoint,
-        );
-        fixture.view_storage = true;
-        fixture.dynamic_catalog_sql = Some(dynamic_catalog_sql);
-        let launch = fixture.historical_role_config();
-        Ok((fixture, launch))
     }
 
     pub(super) fn static_launch(
@@ -223,33 +183,6 @@ impl ManagedMvRestFixture {
         child_environment
     }
 
-    fn historical_role_config(&self) -> ScenarioLaunchConfig {
-        let metadata_credential = format!(
-            r#"
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "{CREDENTIAL_NAME}"
-generation = "{CREDENTIAL_GENERATION}"
-kind = "s3"
-access_key_id = "${{ENV:{ACCESS_KEY_ENV}}}"
-access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
-"#
-        );
-        let data_credential =
-            metadata_credential.replace("object-store-metadata", "object-store-data");
-        ScenarioLaunchConfig {
-            child_environment: self.role_environment(),
-            config_overlay: CrossProcessConfigOverlay {
-                fe: Some(format!(
-                    "{metadata_credential}\n[catalog_source]\nmode = 'dynamic-state-store'\n"
-                )),
-                be: Some(data_credential),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-    }
-
     pub(super) fn start_recorded(
         scenario_root: &Path,
         catalog: &str,
@@ -286,12 +219,6 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
             .as_ref()
             .context("managed MV fixture has no request recorder")?
             .forwarding_observations()
-    }
-
-    pub(super) fn historical_create_catalog_sql(&self) -> &str {
-        self.dynamic_catalog_sql
-            .as_deref()
-            .expect("catalog DDL requires a dynamic fixture")
     }
 
     pub(super) fn rest_fixture(&self) -> &IsolatedIcebergRestFixture {

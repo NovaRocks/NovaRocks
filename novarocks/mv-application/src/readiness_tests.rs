@@ -200,7 +200,7 @@ async fn changed_c_only_is_installed_as_a_whole_new_source_revision() {
         .unwrap();
     let mut fixture = KeyedProjectionFixture::new(target(), Some(1));
     fixture.configuration.max_staleness_ms = Some(600);
-    let next = fixture.build().unwrap();
+    let next = fixture.build_view_backed().unwrap();
     assert_ne!(first.source_revision(), next.source_revision());
     service
         .seed_projection(Uuid::now_v7(), next.clone())
@@ -713,7 +713,9 @@ async fn encoded_projection_over_one_mebibyte_remains_a_ready_candidate() {
         .query
         .effective_sql
         .push_str(&format!(" /*{}*/", "界".repeat(400_000)));
-    let facts = fixture.build().expect("large coherent keyed documents");
+    let facts = fixture
+        .build_view_backed()
+        .expect("large coherent keyed documents");
     let encoded = encode_keyed_projection(
         Uuid::now_v7(),
         &StoredKeyedMvProjection {

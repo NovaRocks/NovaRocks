@@ -1344,12 +1344,8 @@ pub(in crate::scenarios) fn state_binding(storage: &Value) -> Result<(String, St
             .context("S binding version is absent")?,
     )?;
     let body = version.bytes()?;
-    ensure!(
-        version.id == root
-            && version.identity()? == root
-            && matches!(version.format.version, 3 | 4)
-            && (version.format.version == 4) == binding_view_anchor(&body)?.is_some()
-    );
+    ensure!(version.id == root && version.identity()? == root && version.format.version == 4);
+    binding_view_anchor(&body)?;
     let nested = proto_fields(&body)?
         .into_iter()
         .find(|(tag, _)| *tag == 7)

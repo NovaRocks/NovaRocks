@@ -260,7 +260,7 @@ async fn catalog_original_scan_keeps_target_dependency_and_absent_selection() {
         relation.catalog_at_binding = "upstream".into();
     }
     legacy
-        .install_keyed_projection(Uuid::now_v7(), fixture.build().unwrap(), None)
+        .install_keyed_projection(Uuid::now_v7(), fixture.build_view_backed().unwrap(), None)
         .await
         .unwrap();
     let (_port, execution) = context();

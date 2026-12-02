@@ -265,7 +265,7 @@ async fn inventory_and_exact_lookup_accept_a_stored_projection_above_one_mib() {
     let expected_sql = fixture.definition.query.effective_sql.clone();
     // Build reauthors computation identity, revisions and the actual keyed view.
     let loaded = repository
-        .install_keyed_projection(Uuid::now_v7(), fixture.build().unwrap(), None)
+        .install_keyed_projection(Uuid::now_v7(), fixture.build_view_backed().unwrap(), None)
         .await
         .unwrap();
     let root = super::key::projection_by_id_key(loaded.projection.mv_id).unwrap();

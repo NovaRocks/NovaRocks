@@ -178,7 +178,6 @@ pub struct ConnectorDocumentDiscoveryItem {
     object_id: ConnectorTableObjectId,
     metadata_version: ConnectorCommittedVersion,
     binding_root: DocumentIdentity,
-    retired_management_slot: bool,
 }
 
 impl ConnectorDocumentDiscoveryItem {
@@ -187,7 +186,6 @@ impl ConnectorDocumentDiscoveryItem {
         object_id: ConnectorTableObjectId,
         metadata_version: ConnectorCommittedVersion,
         binding_root: DocumentIdentity,
-        retired_management_slot: bool,
     ) -> Result<Self, ConnectorError> {
         validate_table(&target)?;
         metadata_version.validate()?;
@@ -196,7 +194,6 @@ impl ConnectorDocumentDiscoveryItem {
             object_id,
             metadata_version,
             binding_root,
-            retired_management_slot,
         })
     }
 
@@ -214,10 +211,6 @@ impl ConnectorDocumentDiscoveryItem {
 
     pub const fn binding_root(&self) -> DocumentIdentity {
         self.binding_root
-    }
-
-    pub const fn retired_management_slot(&self) -> bool {
-        self.retired_management_slot
     }
 }
 

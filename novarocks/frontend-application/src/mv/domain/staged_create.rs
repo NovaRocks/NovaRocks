@@ -79,6 +79,7 @@ pub(crate) fn install_configured_current_projection(
     connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
     catalog: CatalogHandle,
     target: novarocks_mv_application::product::MvTarget,
+    public: &novarocks_spi::connector::ConnectorCurrentView,
     operation_id: uuid::Uuid,
     context: ConnectorRequestContext,
 ) -> Result<(), String> {
@@ -88,6 +89,7 @@ pub(crate) fn install_configured_current_projection(
         connector_control,
         catalog,
         target,
+        public,
         operation_id,
         None,
         MvConvergence::CommittedEffect,
@@ -131,6 +133,7 @@ fn install_current_projection(
     connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
     catalog: CatalogHandle,
     target: novarocks_mv_application::product::MvTarget,
+    public: &novarocks_spi::connector::ConnectorCurrentView,
     operation_id: uuid::Uuid,
     published: Option<PublishedOutput>,
     convergence: MvConvergence,
@@ -144,6 +147,7 @@ fn install_current_projection(
     let source = ManagedTargetCurrentSource {
         entrance,
         connector_control,
+        public,
         published,
         convergence,
     };
@@ -339,6 +343,7 @@ pub(crate) async fn install_marked_current_projection_async_in(
 struct ManagedTargetCurrentSource<'a> {
     entrance: &'a ManagementEntrance,
     connector_control: &'a dyn novarocks_spi::connector::ConnectorControlResolver,
+    public: &'a novarocks_spi::connector::ConnectorCurrentView,
     /// The output this observation must read back, absent when the effect
     /// published nothing.
     published: Option<PublishedOutput>,
@@ -564,12 +569,17 @@ impl novarocks_mv_application::readiness::MvKeyedCurrentProjectionSource
             )
             .map_err(MvProjectionError::from)?
         } else {
-            crate::mv::domain::lake_rebuild::current_from_named_table(
+            #[cfg(test)]
+            let observed = crate::mv::domain::lake_rebuild::current_from_named_table(
                 &lease,
                 &binding.metadata,
                 request.context().clone(),
             )
-            .map_err(MvProjectionError::from)?
+            .map_err(MvProjectionError::from)?;
+            #[cfg(not(test))]
+            return Err(conflict("MV Current lacks its observed public view".into()));
+            #[cfg(test)]
+            observed
         };
         if observed.view.object_id != binding.object_id {
             return Err(conflict(
@@ -642,9 +652,10 @@ impl novarocks_mv_application::readiness::MvKeyedCurrentProjectionSource
             )
             .map_err(|e| conflict(e.to_string()))?;
         validate_current_capture_target(&table, &binding).map_err(conflict)?;
-        let observed = super::lake_rebuild::current_from_named_table(
+        let observed = super::lake_rebuild::current_for_observed_storage(
             &lease,
             &binding.metadata,
+            self.public,
             request.context().clone(),
         )
         .map_err(MvProjectionError::from)?;
@@ -687,6 +698,8 @@ pub(crate) struct AdmittedMvPublication {
     definition: DefinitionDocument,
     interpretation: InterpretationDocument,
     versions: novarocks_mv_application::persistence::keyed_documents::MvKeyedVersions,
+    public_view:
+        Option<novarocks_mv_application::persistence::keyed_documents::MvPublicViewObservation>,
     repartitioned: bool,
     replacement: Option<novarocks_mv_application::persistence::keyed_documents::MvKeyedVersions>,
     markers_remove: std::collections::BTreeSet<novarocks_spi::connector::ConnectorMarkerKey>,
@@ -945,6 +958,12 @@ impl AdmittedMvPublication {
                 .map_err(|error| error.to_string())?
         } else {
             base_versions.clone()
+        };
+        let versions = match &self.public_view {
+            Some(public) => versions
+                .for_view_publication(&self.interpretation, public)
+                .map_err(|error| error.to_string())?,
+            None => versions,
         };
         if self.replacement.is_none()
             && !self.repartitioned
@@ -1228,6 +1247,8 @@ struct MvPublicationAdmissionParts {
     definition: DefinitionDocument,
     interpretation: InterpretationDocument,
     versions: novarocks_mv_application::persistence::keyed_documents::MvKeyedVersions,
+    public_view:
+        Option<novarocks_mv_application::persistence::keyed_documents::MvPublicViewObservation>,
     configuration_slot_update: Option<ConnectorDocumentPublicationSlotUpdate>,
 }
 
@@ -1247,6 +1268,7 @@ impl MvPublicationAdmissionParts {
             definition: self.definition,
             interpretation: self.interpretation,
             versions: self.versions,
+            public_view: self.public_view,
             repartitioned: false,
             replacement: None,
             markers_remove: Default::default(),
@@ -1440,6 +1462,7 @@ pub(crate) async fn admit_mv_publication_async_in(
             definition: input.projection.facts.definition().clone(),
             interpretation: input.projection.facts.interpretation().clone(),
             versions: input.projection.facts.versions().clone(),
+            public_view: input.projection.facts.public_view().cloned(),
             configuration_slot_update: None,
         };
         receiving

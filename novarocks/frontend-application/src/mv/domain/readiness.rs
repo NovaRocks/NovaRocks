@@ -12,20 +12,24 @@
 use novarocks_mv_application::activity::CanonicalMvTarget;
 use novarocks_mv_application::readiness::{
     MvCurrentProjectionRequest, MvKeyedCandidateReader as ProductCandidateReader,
-    MvKeyedCurrentProjectionSource, MvKeyedDropReadiness, MvKeyedProjectionDeleteGuard,
-    MvKeyedProjectionInstallOutcome, MvKeyedReadinessExecution as ProductReadinessExecution,
-    MvKeyedReadinessService, MvProjectionError,
+    MvKeyedCurrentProjectionSource, MvKeyedProjectionInstallOutcome,
+    MvKeyedReadinessExecution as ProductReadinessExecution, MvKeyedReadinessService,
+    MvProjectionError,
 };
 #[cfg(novarocks_dev_controls)]
 use std::sync::Arc;
 use uuid::Uuid;
 
+#[cfg(test)]
 use crate::mv::activity::canonical_mv_target;
 use novarocks_mv_application::dependency::MvDependencyObjectIdentity;
 use novarocks_mv_application::persistence::dependency::StoredMvDependency;
 use novarocks_mv_application::persistence::keyed_documents::StoredKeyedMvProjection;
+#[cfg(test)]
+use novarocks_mv_application::readiness::MvKeyedProjectionDeleteGuard;
 use novarocks_mv_application::repository::MvRepositoryError;
 use novarocks_mv_application::state_store_repository::keyed::LoadedKeyedMvProjection;
+#[cfg(test)]
 use novarocks_sql::planning::mv::SqlMvTarget as MvTarget;
 
 /// Role-local readiness facade over the same product service.
@@ -73,26 +77,12 @@ pub(crate) struct MvReadinessExecution {
 }
 
 impl MvReadinessPort {
-    pub(crate) fn is_retired_mv(&self, target: &MvTarget) -> bool {
-        self.service.is_retired_mv(&canonical_mv_target(target))
-    }
     pub(crate) fn management(
         &self,
     ) -> &std::sync::Arc<novarocks_mv_application::management::ManagementEntrance> {
         &self.management
     }
 
-    /// A mutation guard already holds the exact Provider observation. Revoke
-    /// foreign local management without reading or refreshing an Accelerator.
-    pub(crate) fn revoke_foreign_current_management(
-        &self,
-        view: &novarocks_spi::connector::KeyedDocumentView,
-        catalog: &novarocks_spi::connector::CatalogHandle,
-    ) -> Result<bool, novarocks_query_application::session_error::QueryServiceError> {
-        self.management
-            .revoke_foreign_current_management(view, catalog)
-            .map_err(document_application_error)
-    }
     /// Construct the role-local synchronous adapter from the already-owned
     /// product readiness service. This adapter cannot create an independent
     /// repository/runtime state pair.
@@ -339,15 +329,7 @@ impl MvReadinessExecution {
     {
         self.service.projection_inventory().await
     }
-    pub(crate) async fn prepare_named_drop(
-        &self,
-        target: &MvTarget,
-        observation: &novarocks_mv_application::management::MvDropManagementObservation,
-    ) -> Result<MvKeyedDropReadiness, MvProjectionError> {
-        self.service
-            .prepare_named_drop(&canonical_mv_target(target), observation)
-            .await
-    }
+    #[cfg(test)]
     pub(crate) async fn delete_after_provider_drop(
         &self,
         operation: Uuid,
@@ -434,38 +416,6 @@ impl MvCandidateReader {
         &self,
     ) -> Result<Vec<StoredKeyedMvProjection>, MvRepositoryError> {
         self.reader.list_candidate_definitions().await
-    }
-    /// Legacy MV preparation still renders at its pre-Action String boundary.
-    pub(crate) async fn observe_current_async(
-        &self,
-        lease: &novarocks_spi::connector::document_storage::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::document_storage::KeyedDocumentObservationRequest,
-    ) -> Result<
-        novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-        String,
-    > {
-        self.observe_current_application_async(lease, request)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    pub(crate) async fn observe_current_application_async(
-        &self,
-        lease: &novarocks_spi::connector::document_storage::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::document_storage::KeyedDocumentObservationRequest,
-    ) -> Result<
-        novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-        novarocks_query_application::session_error::QueryServiceError,
-    > {
-        let catalog = request.catalog_handle.clone();
-        let view = lease
-            .observe_keyed_documents_async(request)
-            .await
-            .map_err(|error| document_application_error(error.into()))?;
-        novarocks_mv_application::persistence::keyed_documents::resolve_current_keyed_documents(
-            view, catalog,
-        )
-        .map_err(document_application_error)
     }
 }
 
