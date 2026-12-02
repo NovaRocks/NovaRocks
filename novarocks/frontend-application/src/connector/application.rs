@@ -441,21 +441,6 @@ pub(crate) async fn metadata_read_reference_facts_with_planning_pin_async(
 /// Consumers that need provider-owned interpretation must pass this value to
 /// a composition-injected application port.  They must not decode the opaque
 /// table handle or reopen the current connector generation themselves.
-pub fn metadata_load_connector_table_with_planning_pin(
-    binding: &novarocks_spi::connector::ConnectorControlPlanningPin,
-    context: ConnectorRequestContext,
-    namespace: &str,
-    table: &str,
-    resolution: ConnectorTableResolution,
-) -> Result<novarocks_spi::connector::ConnectorTableMetadata, String> {
-    metadata_load_connector_table_with_planning_pin_typed(
-        binding, context, namespace, table, resolution,
-    )
-    .map_err(|error| error.to_string())
-}
-
-/// Typed counterpart of [`metadata_load_connector_table_with_planning_pin`]
-/// for lifecycle code that must retain retry semantics.
 pub(crate) fn metadata_load_connector_table_with_planning_pin_typed(
     binding: &novarocks_spi::connector::ConnectorControlPlanningPin,
     context: ConnectorRequestContext,

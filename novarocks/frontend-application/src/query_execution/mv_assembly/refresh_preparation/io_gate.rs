@@ -66,7 +66,7 @@ use novarocks_spi::connector::read_stack::{
 )]
 enum Request {
     AcquirePublicMvMutation {
-        entrance: ManagementEntrance,
+        entrance: Arc<ManagementEntrance>,
         key: PublicMvMutationKey,
     },
     InstallNamedCurrent {

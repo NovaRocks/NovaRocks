@@ -198,7 +198,7 @@ async fn drop_namespace(
             return Err(CommandError::new(
                 CommandErrorKind::Unsupported,
                 format!(
-                    "Retired materialized view '{}.{}.{}' requires explicit DROP MATERIALIZED VIEW before dropping this schema",
+                    "Retired materialized view '{}.{}.{}' ({object_id:?}) requires explicit DROP MATERIALIZED VIEW before dropping this schema",
                     table.instance_id.as_str(),
                     table.namespace,
                     table.table
