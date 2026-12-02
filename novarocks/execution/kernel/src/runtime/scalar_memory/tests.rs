@@ -16,10 +16,43 @@
 // under the License.
 
 use super::*;
+use crate::runtime::query_memory::QueryMemoryBinding;
+use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
+use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
+use novarocks_types::{
+    QueryId,
+    identity::{AttemptId, QueryExecutionId},
+};
 
 mod custody;
 mod invocation;
 mod wrappers;
+
+fn bound() -> QueryMemoryBinding {
+    let mut cfg = AuthorityConfig::new(131072, 65536, 65536);
+    cfg.max_accounts = 32;
+    cfg.max_active_owners = 4;
+    cfg.metadata_budget_bytes = 16 * 1024;
+    let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
+    bind(authority)
+}
+fn bind(authority: Arc<MemoryAuthority>) -> QueryMemoryBinding {
+    let account = authority
+        .create_account(AccountKind::Work, ExternalRef::NONE)
+        .unwrap();
+    let execution =
+        QueryExecutionId::new(QueryId::new(37, 301), AttemptId::new(1).unwrap()).unwrap();
+    QueryMemoryBinding::try_new(execution, authority, account).unwrap()
+}
+fn control(
+    binding: Option<&QueryMemoryBinding>,
+    error: Arc<RuntimeErrorState>,
+) -> RuntimeKernelControl {
+    let state = RuntimeState::default().with_query_memory(binding.cloned());
+    let mut control = RuntimeKernelControl::new(error);
+    control.bind_runtime_memory(&state);
+    control
+}
 
 #[test]
 fn runtime_scalar_scope_lends_only_the_original_frame_allocator() {

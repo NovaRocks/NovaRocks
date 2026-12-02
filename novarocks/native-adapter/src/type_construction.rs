@@ -259,7 +259,6 @@ impl TypeReservation {
 /// Mutable decoder resources remain separate from immutable RPC facts.
 /// The caller supplies the established BE query's actual tracker and stop view.
 pub(crate) struct TypeConstruction<'control> {
-    tracker: Arc<MemTracker>,
     reservation: Option<Arc<TypeReservation>>,
     control: ConstructionControl<'control>,
 }
@@ -313,7 +312,7 @@ impl<'control> TypeConstruction<'control> {
         control: ConstructionControl<'control>,
     ) -> Result<Self, TypeConstructionError> {
         let reservation = if tracker.tracks_bytes() {
-            Some(TypeReservation::try_new(Arc::clone(&tracker), &control)?)
+            Some(TypeReservation::try_new(tracker, &control)?)
         } else {
             control
                 .checkpoint(CompilePhase::LowerProgram, 0)
@@ -321,7 +320,6 @@ impl<'control> TypeConstruction<'control> {
             None
         };
         Ok(Self {
-            tracker,
             reservation,
             control,
         })
@@ -605,17 +603,15 @@ mod tests {
     use novarocks_type_contract::{ValueKind, ValueTypeRef};
 
     #[test]
-    fn json_path_keeps_the_original_observation_only_preparation_tracker() {
+    fn observation_only_type_creation_does_not_hold_a_tracker_reservation() {
         let process = MemTracker::new_root("type creation test");
         let tracker = MemTracker::new_observation_query("query preparation", &process);
         let stop = ConnectorStopOwner::new();
         let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
         let construction = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
         assert!(construction.reservation.is_none());
-        assert!(Arc::ptr_eq(
-            TypeFactory::new(&construction).tracker(),
-            &tracker
-        ));
+        assert!(construction.begin_scope().unwrap().reservation.is_none());
+        assert_eq!(tracker.current(), 0);
     }
 
     #[test]

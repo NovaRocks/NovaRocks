@@ -406,3 +406,34 @@ fn original_domain_slot_withdraws_only_the_new_authorization() {
         assert_eq!(domain.authorized.load(Ordering::Acquire), 80);
     }
 }
+
+#[test]
+fn refusing_work_reentry_leaves_no_unconsumed_grant() {
+    use std::num::NonZeroU64;
+
+    let authority = authority();
+    let node = Arc::new(NodeMemory::new(authority.clone()));
+    let work = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(8 * MIB).unwrap())
+        .unwrap();
+    let before = authority.root().committed_bytes();
+    let slot = FundingRequest::new(
+        node.clone(),
+        work.clone(),
+        holder(6),
+        NewDomainRequest::new(4 * MIB),
+    )
+    .unwrap();
+    assert!(matches!(
+        advance_until_parked_or_ready(&slot),
+        FundingRequestStatus::Ready
+    ));
+    assert!(authority.root().committed_bytes() >= before + 4 * MIB);
+    work.close_to_growth();
+    assert!(work.run_work_scope(|| slot.take_result()).is_err());
+    slot.withdraw();
+    assert!(slot.take_result().is_none());
+    node.maintain(128);
+    assert!(authority.root().committed_bytes() < before + 4 * MIB);
+    assert!(node.waits().is_empty());
+}

@@ -2453,6 +2453,7 @@ fn join_probe_owned_contract_rejects_bad_ordinal_and_unsafe_local_join_direction
 
 #[test]
 fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
+    use crate::runtime::query_memory::QueryMemoryBinding;
     use novarocks_memory::{AccountKind, ExternalRef};
     use novarocks_types::{
         QueryId,

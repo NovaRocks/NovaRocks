@@ -106,6 +106,7 @@ struct WaitingBranch {
     at: WaitAt,
     probe: Arc<BranchProbe>,
     accepted: Option<AcceptedInput>,
+    finishing: bool,
 }
 
 impl WaitingBranch {
@@ -114,6 +115,7 @@ impl WaitingBranch {
             at,
             probe,
             accepted: None,
+            finishing: false,
         }
     }
 }
@@ -150,14 +152,30 @@ impl StepOperator for WaitingBranch {
     }
 
     fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        assert!(self.probe.ready(), "child drove before its wait was ready");
+        if self.finishing && self.accepted.is_none() {
+            return Ok(StepResult::new(None, NextStep::Finished, 0));
+        }
+        let wait = self.probe.wait();
+        if !self.probe.ready() {
+            return Ok(StepResult::new(None, NextStep::Wait(wait), 0));
+        }
         drop(
             self.accepted
                 .take()
                 .expect("continuation still owns its raw value"),
         );
         self.probe.consumed.fetch_add(1, Ordering::AcqRel);
-        Ok(StepResult::new(None, NextStep::NeedInput, 0))
+        let next = if self.finishing {
+            NextStep::Finished
+        } else {
+            NextStep::NeedInput
+        };
+        Ok(StepResult::new(None, next, 0))
+    }
+
+    fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
+        self.finishing = true;
+        Ok(())
     }
 }
 
@@ -294,7 +312,7 @@ fn fanout_sibling_deadline_wakes_a_memory_park_in_the_executor() {
     let state = Arc::new(RuntimeState::default());
     let key = (4, 1);
     let memory = BranchProbe::new(WaitReason::Memory, None);
-    let deadline = DriverBlockDeadline::new(Instant::now() + Duration::from_secs(1), 1);
+    let deadline = DriverBlockDeadline::new(Instant::now() + Duration::from_secs(2), 1);
     let timed = BranchProbe::new(WaitReason::Output, Some(deadline));
     let mut fanout = Fanout::new(
         "fanout timed recheck".into(),
@@ -325,6 +343,7 @@ fn fanout_sibling_deadline_wakes_a_memory_park_in_the_executor() {
         driver.blocked_observable_snapshot().unwrap().2,
         Some(deadline)
     );
+    let schedule = driver.schedule_state();
     let completion = DriverGroupCompletion::new(1, state.error_state());
     let context = Arc::new(TaskContext::new(
         None,
@@ -341,6 +360,8 @@ fn fanout_sibling_deadline_wakes_a_memory_park_in_the_executor() {
         context,
         TURN
     )]));
+    wait_until(|| schedule.is_in_blocked());
+    assert!(Instant::now() < deadline.at());
     wait_until(|| timed.consumed.load(Ordering::Acquire) == 1);
     assert!(Instant::now() >= deadline.at());
     assert_eq!(memory.event.generation(), 0);
