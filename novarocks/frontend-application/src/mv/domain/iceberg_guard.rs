@@ -25,7 +25,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::catalog_application::resolver::TargetBackend;
-use novarocks_types::naming::normalize_identifier;
+use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 
 /// Read-only classification from the document owner's actual managed facts.
 pub(crate) fn is_materialized_view_documents(
@@ -594,7 +594,7 @@ struct MvDependencyTarget {
 impl MvDependencyTarget {
     fn from_backend(target: &TargetBackend) -> Result<Self, String> {
         Ok(Self {
-            catalog: normalize_identifier(&target.catalog)?,
+            catalog: normalize_catalog_name(&target.catalog)?,
             namespace: normalize_identifier(&target.namespace)?,
             table: normalize_identifier(&target.table)?,
         })

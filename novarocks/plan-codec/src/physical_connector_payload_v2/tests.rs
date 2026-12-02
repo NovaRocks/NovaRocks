@@ -252,7 +252,7 @@ fn payload_namespace_receiving_uses_sole_identity_grammar_and_rejects_required_h
             Err(Error::Identity(ConnectorIdentityError::InvalidProviderId))
         ));
     }
-    for name in ["", "Catalog", "a|b", "é"] {
+    for name in ["", "Catalog", "É"] {
         let mut value = expected(0, 1, &[]);
         value
             .payload
@@ -272,6 +272,7 @@ fn payload_namespace_receiving_uses_sole_identity_grammar_and_rejects_required_h
             ))
         ));
     }
+    let extended = format!("café catalog-{}.schema", "東".repeat(64));
     let mut value = expected(0, 1, &[]);
     value
         .payload
@@ -283,7 +284,7 @@ fn payload_namespace_receiving_uses_sole_identity_grammar_and_rejects_required_h
         .catalog
         .as_mut()
         .unwrap()
-        .catalog_name = "_catalog-x.y".into();
+        .catalog_name = extended.clone();
     let decoded =
         decode_connector_payloads(std::slice::from_ref(&value), SOURCE, limits(), &control)
             .unwrap();
@@ -296,7 +297,7 @@ fn payload_namespace_receiving_uses_sole_identity_grammar_and_rejects_required_h
             .catalog()
             .catalog_name()
             .as_str(),
-        "_catalog-x.y"
+        extended
     );
 }
 fn exact_limits(facts: &ConnectorPayloadProjectionFacts) -> ConnectorPayloadProjectionLimits {

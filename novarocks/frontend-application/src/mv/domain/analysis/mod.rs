@@ -24,7 +24,7 @@ use novarocks_sql::planning::mv::{
     SqlMvOutputColumnFacts, SqlResolvedMvRefreshInput, strip_catalog_from_three_part_names,
 };
 use novarocks_sql::semantic::{ObjectName, TableColumnDef};
-use novarocks_types::naming::normalize_identifier;
+use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ResolvedTableRef {
@@ -221,7 +221,7 @@ pub fn canonicalize_iceberg_mv_select_query(
     };
     qualify_current_catalog_refs_in_query(
         &mut query,
-        &catalog.to_ascii_lowercase(),
+        &catalog.to_lowercase(),
         &current_database.to_ascii_lowercase(),
     );
     query
@@ -291,8 +291,10 @@ fn qualify_current_catalog_refs_in_factor(
                 _ => None,
             };
             if let Some((catalog, namespace, table)) = qualified {
+                let mut catalog_ident = novarocks_parser::build::ident_from_catalog(catalog);
+                catalog_ident.span = name.span;
                 name.parts = vec![
-                    synthetic_ident(catalog, name.span),
+                    catalog_ident,
                     synthetic_ident(namespace, name.span),
                     synthetic_ident(table, name.span),
                 ];
@@ -336,7 +338,7 @@ pub(crate) fn resolve_mv_name(
             normalize_identifier(table)?,
         )),
         [catalog, database, table] => {
-            let catalog = normalize_identifier(catalog)?;
+            let catalog = normalize_catalog_name(catalog)?;
             if catalog != "default_catalog" {
                 return Err(format!(
                     "materialized view name catalog must be `default_catalog`, got `{catalog}`"
@@ -424,13 +426,13 @@ fn collect_table_refs_from_factor(
                 .collect();
             let resolved = match parts.as_slice() {
                 [catalog, namespace, table] => ResolvedTableRef::Iceberg {
-                    catalog: catalog.clone(),
+                    catalog: catalog.to_lowercase(),
                     namespace: namespace.clone(),
                     table: table.clone(),
                 },
                 [table] => match current_catalog {
                     Some(catalog) => ResolvedTableRef::Iceberg {
-                        catalog: catalog.to_ascii_lowercase(),
+                        catalog: catalog.to_lowercase(),
                         namespace: current_database.to_ascii_lowercase(),
                         table: table.clone(),
                     },
@@ -444,7 +446,7 @@ fn collect_table_refs_from_factor(
                 },
                 [database, table] => match current_catalog {
                     Some(catalog) => ResolvedTableRef::Iceberg {
-                        catalog: catalog.to_ascii_lowercase(),
+                        catalog: catalog.to_lowercase(),
                         namespace: database.clone(),
                         table: table.clone(),
                     },

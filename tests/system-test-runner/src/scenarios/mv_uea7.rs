@@ -20,14 +20,10 @@ use crate::scenario::{ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail};
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::{
-    PreconfiguredCatalog, PreconfiguredCatalogSnapshot,
+    PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
 use novarocks_cluster_harness::{
     CrossProcessChildEnvironment, CrossProcessConfigOverlay, TestClusterOwner,
-};
-use novarocks_spi::connector::{
-    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
-    CredentialConsumerRole, StaticCredentialReference,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -89,14 +85,27 @@ impl ManagedMvRestFixture {
         })
     }
 
-    // The original listing and historical producer retain dynamic admission.
-    pub(super) fn start_private_with_budget(
+    pub(super) fn start_unbound_private_with_budget(
+        scenario_root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<Self> {
+        let (rest, _control) =
+            IsolatedIcebergRestFixture::start_private_with_budget(scenario_root, budget, false)?;
+        Ok(Self {
+            rest,
+            dynamic_catalog_sql: None,
+            recording: None,
+        })
+    }
+
+    // Only the explicitly selected historical MV producer receives old config.
+    pub(super) fn start_historical_producer_with_budget(
         scenario_root: &Path,
         catalog: &str,
         budget: &novarocks_cluster_harness::fixture_run::RunBudget,
     ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let (rest, _control) =
-            IsolatedIcebergRestFixture::start_private_with_budget(scenario_root, budget, false)?;
+        let mut fixture = Self::start_unbound_private_with_budget(scenario_root, budget)?;
+        let rest = &fixture.rest;
         let endpoints = rest.endpoints();
         let dynamic_catalog_sql = format!(
             "CREATE CATALOG {catalog} USING iceberg WITH (\
@@ -116,12 +125,8 @@ impl ManagedMvRestFixture {
              \"aws.s3.enable_path_style_access\"='true')",
             endpoints.rest_uri, endpoints.rest_warehouse, endpoints.minio_endpoint,
         );
-        let fixture = Self {
-            rest,
-            dynamic_catalog_sql: Some(dynamic_catalog_sql),
-            recording: None,
-        };
-        let launch = fixture.role_config();
+        fixture.dynamic_catalog_sql = Some(dynamic_catalog_sql);
+        let launch = fixture.historical_role_config();
         Ok((fixture, launch))
     }
 
@@ -131,17 +136,17 @@ impl ManagedMvRestFixture {
         catalog: &str,
         rest_uri: &str,
     ) -> Result<ScenarioLaunchConfig> {
-        self.static_launch_at(&scenario_root.join("catalogs.toml"), catalog, rest_uri)
+        self.static_launch_at(&scenario_root.join("managed-catalog"), catalog, rest_uri)
     }
 
     pub(super) fn static_launch_at(
         &self,
-        snapshot_path: &Path,
+        declaration_root: &Path,
         catalog: &str,
         rest_uri: &str,
     ) -> Result<ScenarioLaunchConfig> {
         self.static_launch_with_s3(
-            snapshot_path,
+            declaration_root,
             catalog,
             rest_uri,
             self.object_store_endpoint(),
@@ -154,26 +159,30 @@ impl ManagedMvRestFixture {
 
     pub(super) fn static_launch_with_s3(
         &self,
-        snapshot_path: &Path,
+        declaration_root: &Path,
         catalog: &str,
         rest_uri: &str,
         object_store_endpoint: &str,
     ) -> Result<ScenarioLaunchConfig> {
         let endpoints = self.rest.endpoints();
-        let catalog = preconfigured_rest_catalog(
+        let definitions = [role_local_rest_catalog(
             catalog,
             rest_uri,
             &endpoints.rest_warehouse,
             object_store_endpoint,
-            (CREDENTIAL_NAME, CREDENTIAL_GENERATION),
+            (ACCESS_KEY_ENV, SECRET_KEY_ENV),
             BTreeMap::new(),
-        )?;
-        let mut launch = self.role_config();
-        install_static_catalogs_at(snapshot_path, &mut launch, &[catalog])?;
+        )];
+        let mut launch = ScenarioLaunchConfig {
+            child_environment: self.role_environment(),
+            ..Default::default()
+        };
+        std::fs::create_dir(declaration_root).context("create managed REST role input root")?;
+        install_role_local_catalogs(declaration_root, &mut launch, &definitions)?;
         Ok(launch)
     }
 
-    fn role_config(&self) -> ScenarioLaunchConfig {
+    fn role_environment(&self) -> CrossProcessChildEnvironment {
         let identity = self.rest.static_s3_identity();
         let mut child_environment = CrossProcessChildEnvironment::default();
         for child in [&mut child_environment.fe, &mut child_environment.be] {
@@ -183,6 +192,10 @@ impl ManagedMvRestFixture {
                 identity.secret_access_key.clone(),
             );
         }
+        child_environment
+    }
+
+    fn historical_role_config(&self) -> ScenarioLaunchConfig {
         let metadata_credential = format!(
             r#"
 [[connector.credentials]]
@@ -197,9 +210,11 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
         let data_credential =
             metadata_credential.replace("object-store-metadata", "object-store-data");
         ScenarioLaunchConfig {
-            child_environment,
+            child_environment: self.role_environment(),
             config_overlay: CrossProcessConfigOverlay {
-                fe: Some(metadata_credential),
+                fe: Some(format!(
+                    "{metadata_credential}\n[catalog_source]\nmode = 'dynamic-state-store'\n"
+                )),
                 be: Some(data_credential),
                 ..Default::default()
             },
@@ -245,7 +260,7 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
             .forwarding_observations()
     }
 
-    pub(super) fn create_catalog_sql(&self) -> &str {
+    pub(super) fn historical_create_catalog_sql(&self) -> &str {
         self.dynamic_catalog_sql
             .as_deref()
             .expect("catalog DDL requires a dynamic fixture")
@@ -269,61 +284,47 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
     }
 }
 
-pub(super) fn preconfigured_rest_catalog(
-    catalog: &str,
+pub(super) fn role_local_rest_catalog(
+    name: &str,
     rest_uri: &str,
     warehouse: &str,
-    endpoint: &str,
-    credential: (&str, &str),
+    s3_endpoint: &str,
+    credential_environment: (&str, &str),
     mut properties: BTreeMap<String, String>,
-) -> Result<PreconfiguredCatalog> {
+) -> RoleCatalogFixture {
+    let (access_key, secret_key) = credential_environment;
     properties.extend([
+        ("connector.name".into(), "iceberg".into()),
         ("iceberg.catalog.type".into(), "rest".into()),
-        ("uri".into(), rest_uri.into()),
-        ("warehouse".into(), warehouse.into()),
-        ("aws.s3.endpoint".into(), endpoint.into()),
-        ("aws.s3.region".into(), "us-east-1".into()),
-        ("aws.s3.enable_path_style_access".into(), "true".into()),
+        ("iceberg.rest-catalog.uri".into(), rest_uri.into()),
+        ("iceberg.rest-catalog.warehouse".into(), warehouse.into()),
+        ("fs.s3.enabled".into(), "true".into()),
+        ("s3.endpoint".into(), s3_endpoint.into()),
+        ("s3.region".into(), "us-east-1".into()),
+        ("s3.path-style-access".into(), "true".into()),
+        ("s3.aws-access-key".into(), format!("${{ENV:{access_key}}}")),
+        ("s3.aws-secret-key".into(), format!("${{ENV:{secret_key}}}")),
     ]);
-    let reference = StaticCredentialReference::try_new(credential.0, credential.1)?;
-    let bindings = [
-        (
-            CatalogCredentialPurpose::ObjectStoreMetadata,
-            CredentialConsumerRole::Frontend,
-        ),
-        (
-            CatalogCredentialPurpose::ObjectStoreData,
-            CredentialConsumerRole::Backend,
-        ),
-    ]
-    .into_iter()
-    .map(|(purpose, role)| {
-        CatalogCredentialBinding::try_new(
-            purpose,
-            role,
-            CatalogCredentialMode::Static(reference.clone()),
-        )
-    })
-    .collect::<Result<Vec<_>, _>>()?;
-    PreconfiguredCatalog::new(catalog, "iceberg", properties, bindings)
+    RoleCatalogFixture {
+        name: name.into(),
+        properties,
+        extension: None,
+        trino_compatible: true,
+    }
 }
 
-pub(super) fn install_static_catalogs(
-    scenario_root: &Path,
+pub(super) fn install_role_local_catalogs(
+    root: &Path,
     launch: &mut ScenarioLaunchConfig,
-    catalogs: &[PreconfiguredCatalog],
+    catalogs: &[RoleCatalogFixture],
 ) -> Result<()> {
-    install_static_catalogs_at(&scenario_root.join("catalogs.toml"), launch, catalogs)
-}
-
-fn install_static_catalogs_at(
-    snapshot_path: &Path,
-    launch: &mut ScenarioLaunchConfig,
-    catalogs: &[PreconfiguredCatalog],
-) -> Result<()> {
-    let snapshot = PreconfiguredCatalogSnapshot::prepare(snapshot_path, catalogs)?;
-    launch.config_overlay.fe =
-        Some(snapshot.apply_to_fe_config(launch.config_overlay.fe.as_deref().unwrap_or_default())?);
+    let fe = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-fe"), catalogs)?;
+    let be = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-be"), catalogs)?;
+    let overlay = &mut launch.config_overlay;
+    overlay.fe = Some(fe.apply_to_config(overlay.fe.as_deref().unwrap_or_default())?);
+    overlay.be = Some(be.apply_to_config(overlay.be.as_deref().unwrap_or_default())?);
+    overlay.fe_catalog_root = Some(fe.root().to_owned());
+    overlay.be_catalog_root = Some(be.root().to_owned());
     Ok(())
 }
 

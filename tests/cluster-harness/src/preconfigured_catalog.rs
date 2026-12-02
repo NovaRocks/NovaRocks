@@ -18,186 +18,356 @@
 //! Static catalog snapshots authored by the test fixture owner.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use novarocks_catalog_application::{CatalogLogicalConfig, load_static_file_snapshot};
-use novarocks_spi::connector::{
-    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, ConnectorInstanceId,
-    ConnectorProviderId, CredentialConsumerRole,
-};
-use serde::Serialize;
+use novarocks_spi::connector::ConnectorInstanceId;
+use novarocks_types::ClusterRole;
 use toml::Value;
 
 use crate::effective_launch_config::sha256_bytes;
 
-const STATIC_CATALOG_VERSION: u8 = 3;
+/// Exact role-local inputs owned by one generated READY fixture publication.
+pub struct PublishedRoleCatalogs {
+    frontend: PathBuf,
+    backend: PathBuf,
+    ecs_role_name: Option<String>,
+}
 
-pub struct PreconfiguredCatalog(CatalogLogicalConfig);
+impl PublishedRoleCatalogs {
+    pub fn from_environment(env_file: &Path) -> Result<Self> {
+        let frontend = std::env::var_os("NOVAROCKS_FE_CONFIG")
+            .context("missing published NOVAROCKS_FE_CONFIG fixture config")?;
+        let backend = std::env::var_os("NOVAROCKS_BE_CONFIG")
+            .context("missing published NOVAROCKS_BE_CONFIG fixture config")?;
+        Self::read(env_file, Path::new(&frontend), Path::new(&backend))
+    }
 
-impl PreconfiguredCatalog {
-    pub fn new(
-        name: &str,
-        provider: &str,
-        properties: BTreeMap<String, String>,
-        credential_bindings: Vec<CatalogCredentialBinding>,
-    ) -> Result<Self> {
-        Ok(Self(CatalogLogicalConfig::try_new(
-            ConnectorInstanceId::parse(name)?,
-            ConnectorProviderId::parse(provider)?,
-            name,
-            properties.into_iter().collect(),
-            credential_bindings,
-            STATIC_CATALOG_VERSION,
-        )?))
+    fn read(env_file: &Path, frontend: &Path, backend: &Path) -> Result<Self> {
+        let env_file = env_file.canonicalize()?;
+        let root = env_file.parent().context("fixture publication directory")?;
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("manifest.json"))?)?;
+        anyhow::ensure!(
+            manifest["ready"] == true,
+            "role catalogs require a READY publication"
+        );
+        anyhow::ensure!(
+            manifest["runtime"]["publication_dir"]
+                .as_str()
+                .map(Path::new)
+                == Some(root),
+            "fixture manifest identifies a different publication"
+        );
+        let role_config = |role: &str, supplied: &Path| -> Result<PathBuf> {
+            let expected = root.join("roles").join(role).join(format!("{role}.toml"));
+            let declared = manifest["novarocks"][format!("{role}_config")]
+                .as_str()
+                .context("fixture publication omitted a role configuration")?;
+            anyhow::ensure!(
+                Path::new(declared) == expected
+                    && supplied.canonicalize()? == expected
+                    && expected.canonicalize()? == expected,
+                "{role} config does not belong to the original fixture publication"
+            );
+            Ok(expected)
+        };
+        let ecs_role_name = if let Some(object_store) = manifest.get("object_store") {
+            anyhow::ensure!(
+                manifest.get("minio").is_none(),
+                "fixture publication has multiple object-store authorities"
+            );
+            Some(
+                object_store["config"]["role_name"]
+                    .as_str()
+                    .filter(|name| !name.is_empty())
+                    .context("published ECS fixture omitted its role name")?
+                    .to_owned(),
+            )
+        } else {
+            anyhow::ensure!(
+                manifest["minio"].is_object(),
+                "fixture publication omitted its object-store authority"
+            );
+            None
+        };
+        Ok(Self {
+            frontend: role_config("fe", frontend)?,
+            backend: role_config("be", backend)?,
+            ecs_role_name,
+        })
+    }
+
+    pub fn is_node_local(&self) -> bool {
+        self.ecs_role_name.is_some()
+    }
+
+    pub fn node_local_scope(&self, role: ClusterRole) -> Result<(&str, Vec<String>)> {
+        let role_name = self
+            .ecs_role_name
+            .as_deref()
+            .context("publication does not own ECS credentials")?;
+        let role_config = match role {
+            ClusterRole::Fe => &self.frontend,
+            ClusterRole::Be => &self.backend,
+        };
+        // Both files have the same generated basename, under distinct role roots.
+        let scope = role_config
+            .parent()
+            .context("published role configuration directory")?
+            .join("novarocks/catalog-extensions/storage-scope.json");
+        anyhow::ensure!(
+            scope.canonicalize()? == scope,
+            "published ECS scope leaves its role configuration directory"
+        );
+        let prefixes: Vec<String> = serde_json::from_slice(&std::fs::read(scope)?)?;
+        anyhow::ensure!(
+            !prefixes.is_empty() && prefixes.iter().all(|prefix| !prefix.is_empty()),
+            "published ECS fixture scope is empty"
+        );
+        Ok((role_name, prefixes))
     }
 }
 
-// Design: ADR-0283 (docs/adr/ADR-0283-bind-test-catalogs-before-fe-startup.md)
-/// One immutable fixture input shared by managed roles and external launchers.
-pub struct PreconfiguredCatalogSnapshot {
-    path: PathBuf,
+/// The exact declaration files authored for a role by its fixture owner.
+#[derive(Clone)]
+pub struct RoleCatalogFixture {
+    pub name: String,
+    pub properties: BTreeMap<String, String>,
+    pub extension: Option<BTreeMap<String, String>>,
+    pub trino_compatible: bool,
+}
+
+/// A frozen fixture directory whose sidecars accompany the role TOML.
+pub struct PreparedRoleCatalogDirectory {
+    root: PathBuf,
     sha256: String,
 }
 
-impl PreconfiguredCatalogSnapshot {
-    pub fn prepare(path: &Path, catalogs: &[PreconfiguredCatalog]) -> Result<Self> {
-        let mut catalogs: Vec<_> = catalogs.iter().map(|catalog| &catalog.0).collect();
-        catalogs.sort_by(|left, right| left.instance_id().cmp(right.instance_id()));
-        let bytes = toml::to_string(&StaticCatalogFile {
-            format_version: STATIC_CATALOG_VERSION,
-            catalogs: catalogs.into_iter().map(StaticCatalog::from).collect(),
-        })
-        .context("serialize fixture catalog snapshot")?;
+impl PreparedRoleCatalogDirectory {
+    pub fn prepare(root: &Path, catalogs: &[RoleCatalogFixture]) -> Result<Self> {
+        Self::prepare_with_scope_files(root, catalogs, &BTreeMap::new())
+    }
 
-        let path = std::path::absolute(path).context("resolve fixture catalog snapshot path")?;
-        let parent = path
-            .parent()
-            .context("fixture snapshot requires a parent")?;
-        let mut staged =
-            tempfile::NamedTempFile::new_in(parent).context("stage fixture catalog snapshot")?;
-        staged
-            .write_all(bytes.as_bytes())
-            .context("write fixture catalog snapshot")?;
-        load_static_file_snapshot(staged.path()).context("validate fixture catalog snapshot")?;
-        staged
-            .persist_noclobber(&path)
-            .with_context(|| format!("publish fixture catalog snapshot {}", path.display()))?;
+    /// Copies the same immutable scope inputs beside each private declaration
+    /// that may use them. The relative paths survive role rendering and restart.
+    pub fn prepare_with_scope_files(
+        root: &Path,
+        catalogs: &[RoleCatalogFixture],
+        scopes: &BTreeMap<String, Vec<String>>,
+    ) -> Result<Self> {
+        let root = std::path::absolute(root).context("resolve role fixture directory")?;
+        let mut files = BTreeMap::new();
+        let mut used = std::collections::BTreeSet::new();
+        for fixture in catalogs {
+            let name = ConnectorInstanceId::try_from_canonical(&fixture.name)?;
+            let mut parts = Path::new(name.as_str()).components();
+            anyhow::ensure!(
+                matches!(parts.next(), Some(std::path::Component::Normal(part)) if part == name.as_str())
+                    && parts.next().is_none(),
+                "fixture catalog name must fit one path component"
+            );
+            anyhow::ensure!(used.insert(name.clone()), "duplicate fixture catalog name");
+            let filename = format!("{}.properties", name.as_str());
+            let parent = if fixture.trino_compatible {
+                "catalog"
+            } else {
+                "novarocks/catalog"
+            };
+            if let Some(extension) = &fixture.extension {
+                anyhow::ensure!(
+                    fixture.trino_compatible,
+                    "only a Trino fixture has an extension"
+                );
+                files.insert(
+                    format!("novarocks/catalog-extensions/{filename}"),
+                    java_properties(extension),
+                );
+            }
+            files.insert(
+                format!("{parent}/{filename}"),
+                java_properties(&fixture.properties),
+            );
+        }
+        for (name, prefixes) in scopes {
+            anyhow::ensure!(
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'))
+                    && name.ends_with(".json"),
+                "fixture scope file requires one JSON filename"
+            );
+            let document = serde_json::to_string(prefixes)?;
+            for directory in ["novarocks/catalog", "novarocks/catalog-extensions"] {
+                files.insert(format!("{directory}/{name}"), document.clone());
+            }
+        }
+        std::fs::create_dir(&root).context("create exclusive role fixture directory")?;
+        std::fs::create_dir(root.join("catalog"))?;
+        for (relative, text) in files {
+            let path = root.join(&relative);
+            std::fs::create_dir_all(path.parent().expect("fixture catalog has a parent"))?;
+            std::fs::write(&path, &text)
+                .with_context(|| format!("write role catalog fixture {}", path.display()))?;
+        }
+        let sha256 = Self::digest(&root)?;
+        Ok(Self { root, sha256 })
+    }
 
-        Ok(Self {
-            path,
-            sha256: sha256_bytes(bytes.as_bytes()),
-        })
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     pub fn sha256(&self) -> &str {
         &self.sha256
     }
 
-    pub fn fe_overlay(&self) -> Result<String> {
-        self.apply_to_fe_config("")
+    pub fn digest(root: &Path) -> Result<String> {
+        let mut files = BTreeMap::new();
+        for directory in [
+            "catalog",
+            "novarocks/catalog",
+            "novarocks/catalog-extensions",
+        ] {
+            let entries = match std::fs::read_dir(root.join(directory)) {
+                Ok(entries) => entries,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound && directory != "catalog" =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error).context("read prepared fixture catalog directory"),
+            };
+            for entry in entries {
+                let entry = entry?;
+                anyhow::ensure!(
+                    entry.file_type()?.is_file(),
+                    "prepared catalog inputs must be regular files"
+                );
+                let filename = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("prepared catalog filename must be UTF-8"))?;
+                files.insert(
+                    format!("{directory}/{filename}"),
+                    std::fs::read(entry.path())?,
+                );
+            }
+        }
+        let mut canonical = Vec::new();
+        for (relative, bytes) in files {
+            for part in [relative.as_bytes(), bytes.as_slice()] {
+                canonical.extend_from_slice(&(part.len() as u64).to_be_bytes());
+                canonical.extend_from_slice(part);
+            }
+        }
+        Ok(sha256_bytes(&canonical))
     }
 
-    pub fn apply_to_fe_config(&self, config: &str) -> Result<String> {
+    pub fn overlay(&self) -> Result<String> {
+        self.apply_to_config("")
+    }
+
+    pub fn apply_to_config(&self, config: &str) -> Result<String> {
         let mut root = if config.trim().is_empty() {
             toml::Table::new()
         } else {
-            toml::from_str::<toml::Table>(config).context("parse fixture FE config")?
+            toml::from_str(config)?
         };
-        let path = self
-            .path
+        root.remove("catalog_source");
+        if let Some(connector) = root.get_mut("connector").and_then(Value::as_table_mut) {
+            connector.remove("credentials");
+        }
+        let directory = self.root.join("catalog");
+        let directory = directory
             .to_str()
-            .context("fixture catalog snapshot path must be UTF-8")?;
-        root.insert(
-            "catalog_source".into(),
-            Value::Table(toml::Table::from_iter([
-                ("mode".into(), Value::String("static-file".into())),
-                ("static_file_path".into(), Value::String(path.into())),
-            ])),
-        );
-        toml::to_string(&root).context("serialize fixture FE config")
+            .context("role fixture catalog directory must be UTF-8")?;
+        let source = toml::Table::from_iter([
+            ("management".into(), Value::String("static".into())),
+            ("config_dir".into(), Value::String(directory.into())),
+        ]);
+        root.insert("catalog".into(), Value::Table(source));
+        Ok(toml::to_string(&root)?)
     }
 }
 
-#[derive(Serialize)]
-struct StaticCatalogFile<'a> {
-    format_version: u8,
-    catalogs: Vec<StaticCatalog<'a>>,
+fn java_properties(properties: &BTreeMap<String, String>) -> String {
+    let mut text = String::new();
+    for (key, value) in properties {
+        push_property_text(&mut text, key);
+        text.push('=');
+        push_property_text(&mut text, value);
+        text.push('\n');
+    }
+    text
 }
 
-#[derive(Serialize)]
-struct StaticCatalog<'a> {
-    instance_id: &'a str,
-    provider_id: &'a str,
-    display_name: &'a str,
-    config_format_version: u8,
-    credential_bindings: Vec<StaticCredentialBinding<'a>>,
-    properties: BTreeMap<&'a str, &'a str>,
-}
-
-impl<'a> From<&'a CatalogLogicalConfig> for StaticCatalog<'a> {
-    fn from(catalog: &'a CatalogLogicalConfig) -> Self {
-        Self {
-            instance_id: catalog.instance_id().as_str(),
-            provider_id: catalog.provider_id().as_str(),
-            display_name: catalog.display_name(),
-            config_format_version: catalog.config_format_version(),
-            credential_bindings: catalog
-                .credential_bindings()
-                .iter()
-                .map(Into::into)
-                .collect(),
-            properties: catalog
-                .durable_properties()
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str()))
-                .collect(),
+fn push_property_text(destination: &mut String, text: &str) {
+    for unit in text.encode_utf16() {
+        match unit {
+            0x20 | 0x21 | 0x23 | 0x3a | 0x3d | 0x5c => {
+                destination.push('\\');
+                destination.push(char::from(unit as u8));
+            }
+            0x22..=0x7e => destination.push(char::from(unit as u8)),
+            _ => write!(destination, "\\u{unit:04x}").expect("writing into a String cannot fail"),
         }
     }
 }
 
-#[derive(Serialize)]
-struct StaticCredentialBinding<'a> {
-    purpose: &'static str,
-    consumer_role: &'static str,
-    mode: &'static str,
-    name: Option<&'a str>,
-    generation: Option<&'a str>,
-}
+#[cfg(test)]
+mod published_role_catalog_tests {
+    use super::*;
+    use serde_json::json;
 
-impl<'a> From<&'a CatalogCredentialBinding> for StaticCredentialBinding<'a> {
-    fn from(binding: &'a CatalogCredentialBinding) -> Self {
-        let purpose = match binding.purpose() {
-            CatalogCredentialPurpose::CatalogControl => "catalog-control",
-            CatalogCredentialPurpose::ObjectStoreData => "object-store-data",
-            CatalogCredentialPurpose::ObjectStoreMetadata => "object-store-metadata",
-            CatalogCredentialPurpose::DataCredentialVending => "data-credential-vending",
-        };
-        let consumer_role = match binding.consumer_role() {
-            CredentialConsumerRole::Frontend => "frontend",
-            CredentialConsumerRole::Backend => "backend",
-            CredentialConsumerRole::FrontendAndBackend => "frontend-and-backend",
-        };
-        let (mode, name, generation) = match binding.mode() {
-            CatalogCredentialMode::Static(reference) => (
-                "static",
-                Some(reference.name()),
-                Some(reference.generation()),
-            ),
-            CatalogCredentialMode::NodeLocal(reference) => (
-                "node-local",
-                Some(reference.name()),
-                Some(reference.generation()),
-            ),
-            CatalogCredentialMode::Vended => ("vended", None, None),
-        };
-        Self {
-            purpose,
-            consumer_role,
-            mode,
-            name,
-            generation,
+    #[test]
+    fn publication_binds_each_role_to_its_own_directory_and_scope() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let env_file = root.join("env.sh");
+        std::fs::write(&env_file, "").unwrap();
+        let frontend = root.join("roles/fe/fe.toml");
+        let backend = root.join("roles/be/be.toml");
+        for (role, config) in [("fe", &frontend), ("be", &backend)] {
+            let scopes = config
+                .parent()
+                .unwrap()
+                .join("novarocks/catalog-extensions");
+            std::fs::create_dir_all(&scopes).unwrap();
+            std::fs::write(config, "[catalog]\nmanagement = \"static\"\n").unwrap();
+            std::fs::write(
+                scopes.join("storage-scope.json"),
+                serde_json::to_vec(&[format!("s3://bucket/{role}")]).unwrap(),
+            )
+            .unwrap();
         }
+        let manifest = root.join("manifest.json");
+        std::fs::write(
+            &manifest,
+            serde_json::to_vec(&json!({
+                "ready": true,
+                "runtime": {"publication_dir": root},
+                "novarocks": {"fe_config": frontend, "be_config": backend},
+                "object_store": {"config": {"role_name": "fixture-role"}},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let catalogs = PublishedRoleCatalogs::read(&env_file, &frontend, &backend).unwrap();
+        assert!(catalogs.is_node_local());
+        for (role, prefix) in [
+            (ClusterRole::Fe, "s3://bucket/fe"),
+            (ClusterRole::Be, "s3://bucket/be"),
+        ] {
+            let (name, prefixes) = catalogs.node_local_scope(role).unwrap();
+            assert_eq!(name, "fixture-role");
+            assert_eq!(prefixes, [prefix]);
+        }
+        assert!(PublishedRoleCatalogs::read(&env_file, &backend, &frontend).is_err());
+        let outside = root.join("fe.toml");
+        std::fs::write(&outside, "").unwrap();
+        assert!(PublishedRoleCatalogs::read(&env_file, &outside, &backend).is_err());
     }
 }

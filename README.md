@@ -140,22 +140,25 @@ Build artifacts:
 
 ## Configuration
 
-Deployable role configuration is explicit. Use the two templates as a pair:
+Use `novarocks-fe.toml.example` and `novarocks-be.toml.example` as the FE and
+BE configurations. Keep each role's TOML beside its own `catalog/` directory.
+For example, install `etc/fe/catalog/lake.properties` and
+`etc/be/catalog/lake.properties` for the roles that use the same Iceberg catalog.
+Each process resolves its own credentials. The declaration templates and
+transport identity determine where the FE can place a fragment.
 
-- `novarocks-fe.toml.example`: FE Trino HTTP, coordinator-report gRPC, management
-  HTTP, an explicit catalog source, and optional local Accelerator carrier.
-- `novarocks-catalogs.toml.example`: the immutable, explicit empty catalog
-  snapshot paired with the static-file FE template.
-- `novarocks-be.toml.example`: BE Native gRPC, management HTTP, and local
-  connector execution binding.
-
-Both role files must contain `[cluster].role`; the command line asserts that role
-and never changes it. A frontend selects exactly one `[catalog_source]` authority.
-This outline uses `dynamic-state-store` because it permits SQL catalog mutation;
-the checked-in FE template instead uses its paired static snapshot. `[state_store]`
-never selects the source mode implicitly and never owns backend membership.
+Both role files declare `[cluster].role`. Production uses default static catalog
+management. A typical FE configuration contains the catalog directory and its
+durable application store.
 
 ```toml
+[cluster]
+role = "fe"
+
+[catalog]
+management = "static"
+config_dir = "catalog"
+
 [state_store]
 provider = "sqlite"
 path = "meta/frontend-state.sqlite"
@@ -169,34 +172,20 @@ shared_secret = "${ENV:NOVAROCKS_NATIVE_SHARED_SECRET}"
 grpc_port = 9080
 http_port = 8040
 
-[cluster]
-role = "fe"
-
-[catalog_source]
-mode = "dynamic-state-store"
-
 [standalone_server]
 trino_port = 8080
-trino_client_timeout_ms = 300000
-trino_query_max_length = 1000000
 user = "root"
-
-[connector.object_store]
-endpoint = "http://127.0.0.1:9000"
-access_key_id = "${ENV:AWS_S3_ACCESS_KEY_ID}"
-access_key_secret = "${ENV:AWS_S3_SECRET_ACCESS_KEY}"
-enable_path_style_access = true
 ```
 
-`[state_store]` is the frontend-owned durable control-plane store, not a backend
-membership registry. Every BE self-registers to the FE native endpoint and is
-eligible only after its authenticated announce and FE-pull heartbeat agree on its
-process identity. Persistent user tables belong to explicitly created external
-Iceberg or Paimon catalogs. Iceberg currently supplies native read/write
-capabilities; Paimon retains catalog configuration and projection with catalog
-browsing and reads suspended.
-`[connector.object_store]` supplies process-local object-store credentials for
-connector execution and does not create a native internal table store.
+Every BE enters scheduling after authenticated announce, exact FE heartbeat
+and catalog manifest verification. The external orchestrator owns desired BE
+membership. Iceberg owns native reads and writes against external persistent
+tables. Paimon retains its local configuration and projection with catalog
+browsing and table reads suspended.
+
+See [role-local catalog deployment](docs/guides/deployment/catalogs.md) for
+Iceberg examples, the development mode, credential origins and deployment
+migration.
 
 SQLite is the only production StateStore provider. Its file uses schema v3; an
 older file is rejected rather than migrated or reset, and its bytes are left

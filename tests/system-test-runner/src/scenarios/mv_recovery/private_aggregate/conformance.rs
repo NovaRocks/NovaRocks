@@ -120,7 +120,7 @@ impl Scenario for AggregateConformance {
         let catalog = PublicationCatalogFixture::start(rest.rest_uri().to_owned())?;
         let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
         let mut launch = rest.static_launch_with_s3(
-            &root.join("catalog-snapshot.toml"),
+            &root.join("catalog-snapshot"),
             MvExternallyTriggeredRefresh::CATALOG,
             catalog.uri(),
             objects.endpoint(),

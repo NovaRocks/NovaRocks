@@ -31,7 +31,7 @@ use novarocks_execution_contract::{
     OperationOutcome, ParticipationReceipt, ParticipationRef, ParticipationState,
     QuiesceParticipationReceipt, ReleaseOutcome, SafeDetail, TaskIdentity, TaskOperationId,
 };
-use novarocks_proto_models::{catalog, novarocks as proto};
+use novarocks_proto_models::novarocks as proto;
 use novarocks_task_codec::identity::{
     encode_participation_ref, encode_task_identity, encode_task_operation_id,
 };
@@ -420,7 +420,12 @@ fn establish_with_compatibility(
                 command: Some(proto::update_participation_request::Command::Establish(
                     proto::EstablishParticipationRequest {
                         participation: Some(encode_participation_ref(participation)),
-                        catalog_set: Some(catalog::CatalogSet::default()),
+                        catalog_assignment: Some(
+                            novarocks_proto_codec::catalog::ParticipationCatalogAssignment::Static(
+                                Vec::new(),
+                            )
+                            .into_proto(),
+                        ),
                         initial_runtime_filter: Some(proto::RuntimeFilterContribution::default()),
                         initial_credential: Some(proto::ParticipationCredentialDomain {
                             credential_domain_id: 1,

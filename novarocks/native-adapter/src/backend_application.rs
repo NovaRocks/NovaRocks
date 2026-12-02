@@ -9,13 +9,16 @@ use novarocks_connector_contract::PureProviderProgramCatalog;
 use novarocks_execution::runtime::execution_runtime::{
     ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig,
 };
-use novarocks_execution_contract::{BackendProcessDescriptor, RuntimeEndpoint};
+use novarocks_execution_contract::{
+    BackendProcessDescriptor, CatalogManagementMode, CatalogManifest, CatalogManifestCommitment,
+    RuntimeEndpoint,
+};
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_memory::MemoryAuthority;
 use novarocks_native_trust::{NativeProcessIdentity, NativeTrust};
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
 use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
-use novarocks_spi::connector::ConnectorExecutionRoleBindingFactory;
+use novarocks_spi::connector::{CatalogProperties, ConnectorExecutionRoleBindingFactory};
 #[cfg(test)]
 use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_types::{AdvertiseEndpoint, BackendProcessId, NativeCompatibilityId, NativeEndpoint};
@@ -120,6 +123,7 @@ pub struct BackendServerConfig {
     /// Server-frozen bounded failure and provider-bind policy for the BE
     /// catalog manager.
     pub catalog_manager_config: CatalogManagerConfig,
+    pub catalog_deployment: Option<BackendCatalogDeployment>,
     /// Provider-owned complete BE role factories. The backend seals exactly
     /// one factory per provider kind before query lifecycle admission.
     pub execution_role_binding_factories: Vec<Arc<dyn ConnectorExecutionRoleBindingFactory>>,
@@ -128,6 +132,13 @@ pub struct BackendServerConfig {
     /// This process's memory readings for the `/metrics` endpoint, supplied
     /// by the process that owns the allocator and the probes.
     pub process_memory: crate::backend_metrics::ProcessMemoryObservation,
+}
+
+/// Server-preflighted public identities. The original role-local factories
+/// retain the private inputs consumed when installing these definitions.
+pub enum BackendCatalogDeployment {
+    Static(Vec<CatalogProperties>),
+    DevMemory,
 }
 
 /// The compiled-package interpreter and the ingress gate, built over the
@@ -253,6 +264,7 @@ impl fmt::Debug for BackendApplicationHost {
 }
 
 struct BackendApplicationServices {
+    catalog_manifest: Option<(CatalogManagementMode, Arc<CatalogManifest>)>,
     /// This process's immutable identity, minted once by the composition root
     /// below. Every owner that stamps or checks it reads this one value.
     backend_process_id: BackendProcessId,
@@ -462,6 +474,7 @@ fn compose_backend_application_services(
     preparation_limits: novarocks_worker::TaskPreparationLimits,
     scan_stream_host: novarocks_worker::ScanStreamHost,
     catalog_manager_config: CatalogManagerConfig,
+    catalog_deployment: Option<BackendCatalogDeployment>,
     execution_role_binding_factories: &[Arc<dyn ConnectorExecutionRoleBindingFactory>],
     static_plan_interpreter: CompiledStaticPlan,
     native_ingress: crate::native_server::NativeIngressConfig,
@@ -504,14 +517,54 @@ fn compose_backend_application_services(
     );
     // One catalog manager per process: a catalog lease belongs to the process,
     // and two managers would be two authorities over the same leases.
-    let catalog_manager = Arc::new(CatalogManager::try_new(catalog_manager_config).map_err(
-        |error| {
-            BackendApplicationError::new(
-                BackendApplicationErrorKind::Configuration,
-                format!("compose backend catalog manager: {error}"),
-            )
-        },
-    )?);
+    let mut catalog_manager = CatalogManager::try_new(catalog_manager_config).map_err(|error| {
+        BackendApplicationError::new(
+            BackendApplicationErrorKind::Configuration,
+            format!("compose backend catalog manager: {error}"),
+        )
+    })?;
+    let mut catalog_manifest = None;
+    if let Some(deployment) = catalog_deployment {
+        let (mode, definitions) = match deployment {
+            BackendCatalogDeployment::Static(definitions) => {
+                (CatalogManagementMode::Static, definitions)
+            }
+            BackendCatalogDeployment::DevMemory => (CatalogManagementMode::DevMemory, Vec::new()),
+        };
+        let manifest = CatalogManifest::try_from_handles(
+            definitions
+                .iter()
+                .map(|properties| properties.handle().clone()),
+        )
+        .map_err(|error| {
+            BackendApplicationError::new(BackendApplicationErrorKind::Configuration, error)
+        })?;
+        if mode == CatalogManagementMode::Static {
+            let mut installed = Vec::with_capacity(definitions.len());
+            for properties in definitions {
+                let runtime = execution_role_binding_factories
+                    .bind(
+                        &properties,
+                        #[cfg(novarocks_dev_controls)]
+                        None,
+                    )
+                    .map_err(|error| {
+                        BackendApplicationError::new(
+                            BackendApplicationErrorKind::Configuration,
+                            error,
+                        )
+                    })?;
+                installed.push((properties.handle().clone(), Arc::new(runtime)));
+            }
+            let installed = novarocks_worker::StaticCatalogDefinitions::try_new(installed)
+                .map_err(|error| {
+                    BackendApplicationError::new(BackendApplicationErrorKind::Configuration, error)
+                })?;
+            catalog_manager = catalog_manager.with_static_catalogs(installed);
+        }
+        catalog_manifest = Some((mode, Arc::new(manifest)));
+    }
+    let catalog_manager = Arc::new(catalog_manager);
     // One task protocol owner per process, on this process's own identity and
     // its monotonic clock, routed to the real execution owners.
     let runtime_filter_factory = NativeRuntimeFilterParticipantFactory::new(data_runtime.clone());
@@ -536,7 +589,8 @@ fn compose_backend_application_services(
             runtime_filter_factory.install(execution_id, contribution, work)
         }),
         data_runtime.clone(),
-    );
+    )
+    .with_catalog_management_mode(catalog_manifest.as_ref().map(|(mode, _)| *mode));
     #[cfg(novarocks_dev_controls)]
     let native_participation_host = match test_session {
         Some(session) => native_participation_host.with_test_controls(Some(session.native.clone())),
@@ -693,6 +747,7 @@ fn compose_backend_application_services(
     }
     let task_execution_ingress: Arc<dyn TaskExecutionIngress> = task_execution_ingress;
     Ok(BackendApplicationServices {
+        catalog_manifest,
         backend_process_id,
         drain,
         execution_runtime,
@@ -933,6 +988,7 @@ impl BackendApplicationHost {
             scan_preparation_config,
             scan_stream_runtime,
             catalog_manager_config,
+            catalog_deployment,
             execution_role_binding_factories,
             static_plan_interpreter,
             process_memory,
@@ -1110,6 +1166,7 @@ impl BackendApplicationHost {
             preparation_limits,
             novarocks_worker::ScanStreamHost::new(scan_preparation_config, scan_stream_runtime),
             catalog_manager_config,
+            catalog_deployment,
             &execution_role_binding_factories,
             static_plan_interpreter,
             native_ingress,
@@ -1149,6 +1206,14 @@ impl BackendApplicationHost {
                 format!("construct backend process descriptor: {error}"),
             )
         })?;
+        let process_descriptor = match &services.catalog_manifest {
+            Some((mode, manifest)) => process_descriptor
+                .with_catalog_manifest(CatalogManifestCommitment::new(*mode, manifest.root()))
+                .map_err(|error| {
+                    BackendApplicationError::new(BackendApplicationErrorKind::Configuration, error)
+                })?,
+            None => process_descriptor,
+        };
         // The composed host has installed all V1 domain producers and their
         // exact exit guards before this immutable descriptor can be announced.
         let root_support =
@@ -1221,6 +1286,14 @@ impl BackendApplicationHost {
             ),
             readiness_runtime.transport_memory_observation().cloned(),
         );
+        let service = match &services.catalog_manifest {
+            Some((_, manifest)) => service
+                .with_catalog_manifest(Arc::clone(manifest))
+                .map_err(|error| {
+                    BackendApplicationError::new(BackendApplicationErrorKind::Configuration, error)
+                })?,
+            None => service,
+        };
         #[cfg(novarocks_dev_controls)]
         let service = match &test_session {
             Some(session) => service.with_test_controls(session.native.clone()),
@@ -1618,6 +1691,7 @@ mod tests {
             scan_stream_runtime:
                 novarocks_native_adapter::backend_test_support::test_scan_stream_runtime(),
             catalog_manager_config: CatalogManagerConfig::default(),
+            catalog_deployment: None,
             execution_role_binding_factories: Vec::new(),
             static_plan_interpreter: super::test_compiled_static_plan(),
             process_memory: novarocks_native_adapter::backend_test_support::test_process_memory(),
@@ -1729,6 +1803,7 @@ mod tests {
                 novarocks_native_adapter::backend_test_support::test_scan_stream_runtime(),
             ),
             CatalogManagerConfig::default(),
+            None,
             &[],
             super::test_compiled_static_plan(),
             crate::native_server::NativeIngressConfig::default(),
@@ -2239,6 +2314,7 @@ mod tests {
                 novarocks_native_adapter::backend_test_support::test_scan_stream_runtime(),
             ),
             CatalogManagerConfig::default(),
+            None,
             &[],
             plan,
             crate::native_server::NativeIngressConfig::default(),
@@ -2271,6 +2347,7 @@ mod tests {
                 pipeline_dop: 1,
                 split_plan_nodes: Vec::new(),
                 topology: Some(protocol::TaskExchangeTopology::default()),
+                catalog_handles: None,
             }),
             initial_domains: Vec::new(),
             assignment: Some(protocol::TaskAssignment::default()),

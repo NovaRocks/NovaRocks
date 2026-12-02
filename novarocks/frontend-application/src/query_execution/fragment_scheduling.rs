@@ -23,9 +23,10 @@
 //! so it is given none - which is what lets one scheduler serve a plan in any
 //! shape, and what keeps a change in plan representation from reaching it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::query_execution::artifact::FragmentId;
+use novarocks_connector_contract::CatalogHandle;
 use novarocks_execution_contract::ExchangeEdgeId;
 use novarocks_proto_codec::lifecycle::ScanRangeParams;
 use novarocks_query_application::api::RuntimeSplitPlacement;
@@ -67,6 +68,7 @@ pub struct SchedulingScanFacts {
 pub struct SchedulingFragmentFacts {
     pub placement: novarocks_physical_plan::StagePlacementPolicy,
     pub scans: Vec<SchedulingScanFacts>,
+    pub required_catalogs: BTreeSet<CatalogHandle>,
 }
 
 /// One edge, as scheduling sees it.
@@ -135,6 +137,7 @@ impl FragmentSchedulingFacts {
                     Ok(QueryApplicationFragmentSchedulingFacts {
                         fragment_id,
                         placement: fragment.placement.clone(),
+                        required_catalogs: fragment.required_catalogs.clone(),
                         scans: fragment
                             .scans
                             .iter()

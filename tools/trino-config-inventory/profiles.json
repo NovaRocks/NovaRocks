@@ -165,5 +165,113 @@
       "coordinator": "false",
       "http-server.authentication.type": "PASSWORD"
     }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-rest-oauth2-coordinator",
+    "properties": {
+      "iceberg.rest-catalog.oauth2.token": "inventory-token",
+      "iceberg.rest-catalog.uri": "http://127.0.0.1:1"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "fs.s3.enabled": "false",
+      "iceberg.catalog.type": "rest",
+      "iceberg.rest-catalog.security": "OAUTH2"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-rest-oauth2-s3-coordinator",
+    "properties": {
+      "iceberg.rest-catalog.oauth2.token": "inventory-token",
+      "iceberg.rest-catalog.uri": "http://127.0.0.1:1",
+      "s3.region": "us-east-1"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "fs.s3.enabled": "true",
+      "iceberg.catalog.type": "rest",
+      "iceberg.rest-catalog.security": "OAUTH2"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-hms-coordinator",
+    "properties": {
+      "hive.metastore.uri": "thrift://127.0.0.1:1"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "fs.s3.enabled": "false",
+      "iceberg.catalog.type": "hive_metastore"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-hms-s3-coordinator",
+    "properties": {
+      "hive.metastore.uri": "thrift://127.0.0.1:1",
+      "s3.region": "us-east-1"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "fs.s3.enabled": "true",
+      "iceberg.catalog.type": "hive_metastore"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-rest-oauth2-worker",
+    "properties": {
+      "iceberg.rest-catalog.oauth2.token": "inventory-token",
+      "iceberg.rest-catalog.uri": "http://127.0.0.1:1"
+    },
+    "role": "worker",
+    "selectors": {
+      "fs.s3.enabled": "false",
+      "iceberg.catalog.type": "rest",
+      "iceberg.rest-catalog.security": "OAUTH2"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-rest-oauth2-s3-worker",
+    "properties": {
+      "iceberg.rest-catalog.oauth2.token": "inventory-token",
+      "iceberg.rest-catalog.uri": "http://127.0.0.1:1",
+      "s3.region": "us-east-1"
+    },
+    "role": "worker",
+    "selectors": {
+      "fs.s3.enabled": "true",
+      "iceberg.catalog.type": "rest",
+      "iceberg.rest-catalog.security": "OAUTH2"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-hms-worker",
+    "properties": {
+      "hive.metastore.uri": "thrift://127.0.0.1:1"
+    },
+    "role": "worker",
+    "selectors": {
+      "fs.s3.enabled": "false",
+      "iceberg.catalog.type": "hive_metastore"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-hms-s3-worker",
+    "properties": {
+      "hive.metastore.uri": "thrift://127.0.0.1:1",
+      "s3.region": "us-east-1"
+    },
+    "role": "worker",
+    "selectors": {
+      "fs.s3.enabled": "true",
+      "iceberg.catalog.type": "hive_metastore"
+    }
   }
 ]

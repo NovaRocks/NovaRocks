@@ -46,7 +46,7 @@ use std::{
     time::Instant,
 };
 
-pub(super) const READER: &str =
+pub(in crate::scenarios) const READER: &str =
     novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker.as_str();
 pub(super) const GRPC: &str =
     novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str();
@@ -78,7 +78,7 @@ pub(super) fn sum_sql(catalog: &str, database: &str, table: &str) -> String {
     format!("SELECT sum(v) FROM {catalog}.{database}.{table}")
 }
 
-pub(super) struct Spec {
+pub(in crate::scenarios) struct Spec {
     pub sql: String,
     pub observations: Vec<(usize, &'static str)>,
     pub faults: Vec<(usize, &'static str)>,
@@ -115,7 +115,7 @@ impl Spec {
     }
 }
 #[derive(Clone)]
-pub(super) struct Selected {
+pub(in crate::scenarios) struct Selected {
     pub statement: SelectedStatement,
     root: PathBuf,
     observations: Vec<(usize, &'static str)>,
@@ -169,7 +169,7 @@ struct Frozen {
     used: BTreeSet<usize>,
 }
 #[derive(Default)]
-pub(super) struct Owner(Mutex<Option<Frozen>>);
+pub(in crate::scenarios) struct Owner(Mutex<Option<Frozen>>);
 impl Owner {
     pub fn freeze(
         &self,
@@ -597,7 +597,7 @@ pub(super) fn outcome(
         Err(primary) => with_cleanup(Err(primary), cleanup),
     }
 }
-pub(super) fn query(
+pub(in crate::scenarios) fn query(
     context: &mut ScenarioContext,
     selected: &Selected,
     conn: &mut SqlSession,

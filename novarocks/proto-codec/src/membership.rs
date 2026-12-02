@@ -7,9 +7,10 @@
 use crate::lifecycle::QueryControlEndpoint;
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 use novarocks_execution_contract::{
-    BackendProcessDescriptor as ContractBackendProcessDescriptor, RuntimeEndpoint,
+    BackendProcessDescriptor as ContractBackendProcessDescriptor, CATALOG_MANIFEST_ROOT_BYTES,
+    CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot, RuntimeEndpoint,
 };
-use novarocks_proto_models::novarocks;
+use novarocks_proto_models::{catalog, novarocks};
 use novarocks_types::{
     BackendProcessId as DomainBackendProcessId, BackendProcessIdentityError, NativeCompatibilityId,
 };
@@ -98,6 +99,22 @@ impl BackendProcessDescriptor {
     }
 
     pub fn parse(raw: novarocks::BackendProcessDescriptor) -> Result<Self, ProtocolError> {
+        Self::decode(&raw, None).map(Self::from_contract)
+    }
+
+    /// A peer on the local island must advertise its manifest. Only common
+    /// descriptor facts are comparable with a peer on another island.
+    pub fn parse_for_island(
+        raw: novarocks::BackendProcessDescriptor,
+        local_island: NativeCompatibilityId,
+    ) -> Result<Self, ProtocolError> {
+        Self::decode(&raw, Some(local_island)).map(Self::from_contract)
+    }
+
+    fn decode(
+        raw: &novarocks::BackendProcessDescriptor,
+        local_island: Option<NativeCompatibilityId>,
+    ) -> Result<ContractBackendProcessDescriptor, ProtocolError> {
         let process_id = required_process_id(
             &raw.process_id,
             FieldPath::root("backend_process_descriptor").field("process_id"),
@@ -165,8 +182,8 @@ impl BackendProcessDescriptor {
             process_id,
             endpoint,
             control_endpoint,
-            raw.deployment_id,
-            raw.build_identity,
+            raw.deployment_id.as_str(),
+            raw.build_identity.as_str(),
             native_compatibility_id,
             preparing_positions,
         )
@@ -187,7 +204,24 @@ impl BackendProcessDescriptor {
                 })?,
             None => descriptor,
         };
-        Ok(Self::from_contract(descriptor))
+        if local_island.is_some_and(|local| local != native_compatibility_id) {
+            return Ok(descriptor);
+        }
+        let path = FieldPath::root("backend_process_descriptor").field("catalog_manifest");
+        let Some(manifest) = raw.catalog_manifest.as_ref() else {
+            if local_island.is_some() {
+                return Err(missing(
+                    path,
+                    "a backend on the local compatibility island must advertise a catalog manifest",
+                ));
+            }
+            return Ok(descriptor);
+        };
+        let mode = decode_catalog_management_mode(manifest.mode, path.clone().field("mode"))?;
+        let root = decode_catalog_manifest_root(&manifest.root, path.clone().field("root"))?;
+        descriptor
+            .with_catalog_manifest(CatalogManifestCommitment::new(mode, root))
+            .map_err(|error| invalid(path, error.to_string()))
     }
 
     pub fn from_contract(descriptor: ContractBackendProcessDescriptor) -> Self {
@@ -216,6 +250,12 @@ impl BackendProcessDescriptor {
                 bounded_root_support: descriptor
                     .bounded_root_support()
                     .map(encode_bounded_root_support),
+                catalog_manifest: descriptor.catalog_manifest().map(|manifest| {
+                    catalog::CatalogManifestCommitment {
+                        mode: encode_catalog_management_mode(manifest.mode()),
+                        root: manifest.root().as_bytes().to_vec(),
+                    }
+                }),
                 deployment_id: descriptor.deployment_id().to_string(),
                 build_identity: descriptor.build_identity().to_string(),
                 native_compatibility_id: Some(novarocks::NativeCompatibilityId {
@@ -226,36 +266,7 @@ impl BackendProcessDescriptor {
     }
 
     pub fn to_contract(&self) -> Result<ContractBackendProcessDescriptor, ProtocolError> {
-        let validated = Self::parse(self.raw.clone())?;
-        let endpoint = validated.endpoint()?;
-        let control_endpoint = validated.control_endpoint()?;
-        let descriptor = ContractBackendProcessDescriptor::try_new(
-            validated.process_id()?,
-            RuntimeEndpoint::new(endpoint.host(), i32::from(endpoint.port()))
-                .expect("validated endpoint retains host/port"),
-            RuntimeEndpoint::new(control_endpoint.host(), i32::from(control_endpoint.port()))
-                .expect("validated control endpoint retains host/port"),
-            validated.deployment_id(),
-            validated.build_identity(),
-            validated.native_compatibility_id()?,
-            usize::try_from(validated.raw.preparing_positions)
-                .expect("validated capacity fits host"),
-        )
-        .expect("validated base descriptor retains its invariants");
-        match validated.raw.bounded_root_support.as_ref() {
-            None => Ok(descriptor),
-            Some(support) => descriptor
-                .with_bounded_root_support(decode_bounded_root_support(
-                    support,
-                    FieldPath::root("backend_process_descriptor").field("bounded_root_support"),
-                )?)
-                .map_err(|error| {
-                    invalid(
-                        FieldPath::root("backend_process_descriptor"),
-                        error.to_string(),
-                    )
-                }),
-        }
+        Self::decode(&self.raw, None)
     }
 
     pub const fn as_proto(&self) -> &novarocks::BackendProcessDescriptor {
@@ -305,6 +316,27 @@ impl BackendProcessDescriptor {
     }
 }
 
+pub fn decode_catalog_management_mode(
+    raw: i32,
+    path: FieldPath,
+) -> Result<CatalogManagementMode, ProtocolError> {
+    match catalog::CatalogManagementMode::try_from(raw) {
+        Ok(catalog::CatalogManagementMode::Static) => Ok(CatalogManagementMode::Static),
+        Ok(catalog::CatalogManagementMode::DevMemory) => Ok(CatalogManagementMode::DevMemory),
+        _ => Err(invalid(
+            path,
+            "catalog management mode must be STATIC or DEV_MEMORY",
+        )),
+    }
+}
+
+pub fn encode_catalog_management_mode(mode: CatalogManagementMode) -> i32 {
+    match mode {
+        CatalogManagementMode::Static => catalog::CatalogManagementMode::Static as i32,
+        CatalogManagementMode::DevMemory => catalog::CatalogManagementMode::DevMemory as i32,
+    }
+}
+
 /// Validated announce request.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BackendAnnounceRequest {
@@ -323,13 +355,30 @@ impl BackendAnnounceRequest {
     }
 
     pub fn parse(raw: novarocks::AnnounceBackendRequest) -> Result<Self, ProtocolError> {
-        let descriptor = raw.descriptor.clone().ok_or_else(|| {
+        Self::parse_with_island(raw, None)
+    }
+
+    pub fn parse_for_island(
+        raw: novarocks::AnnounceBackendRequest,
+        local_island: NativeCompatibilityId,
+    ) -> Result<Self, ProtocolError> {
+        Self::parse_with_island(raw, Some(local_island))
+    }
+
+    fn parse_with_island(
+        mut raw: novarocks::AnnounceBackendRequest,
+        local_island: Option<NativeCompatibilityId>,
+    ) -> Result<Self, ProtocolError> {
+        let descriptor = raw.descriptor.as_mut().ok_or_else(|| {
             missing(
                 FieldPath::root("announce_backend_request").field("descriptor"),
                 "backend descriptor is required",
             )
         })?;
-        BackendProcessDescriptor::parse(descriptor)?;
+        let validated = BackendProcessDescriptor::decode(descriptor, local_island)?;
+        if local_island.is_some_and(|local| local != validated.native_compatibility_id()) {
+            descriptor.catalog_manifest = None;
+        }
         parse_reported_state(raw.reported_state)?;
         Ok(Self { raw })
     }
@@ -499,7 +548,20 @@ fn reported_state_to_proto(state: BackendReportedState) -> i32 {
     }
 }
 
-fn required_process_id(
+pub(crate) fn decode_catalog_manifest_root(
+    raw: &[u8],
+    path: FieldPath,
+) -> Result<CatalogManifestRoot, ProtocolError> {
+    let bytes = raw.try_into().map_err(|_| {
+        invalid(
+            path,
+            format!("catalog manifest root must be exactly {CATALOG_MANIFEST_ROOT_BYTES} bytes"),
+        )
+    })?;
+    Ok(CatalogManifestRoot::from_bytes(bytes))
+}
+
+pub(crate) fn required_process_id(
     raw: &Option<novarocks::BackendProcessId>,
     path: FieldPath,
 ) -> Result<DomainBackendProcessId, ProtocolError> {
@@ -741,7 +803,10 @@ mod tests {
         BackendReportedState,
     };
     use crate::lifecycle::QueryControlEndpoint;
-    use novarocks_proto_models::novarocks;
+    use novarocks_execution_contract::{
+        CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
+    };
+    use novarocks_proto_models::{catalog, novarocks};
     use novarocks_types::{BackendProcessId as DomainBackendProcessId, NativeCompatibilityId};
 
     fn descriptor() -> BackendProcessDescriptor {
@@ -791,6 +856,75 @@ mod tests {
         );
         assert!(BackendAnnounceResult::accepted(0).is_err());
         assert!(BackendAnnounceResult::accepted(1).is_ok());
+    }
+
+    #[test]
+    fn the_local_island_compares_exact_manifest_facts() {
+        let baseline = descriptor().to_contract().unwrap();
+        let island = baseline.native_compatibility_id();
+        let root = CatalogManifestRoot::from_bytes([42; 32]);
+        let mut projected = Vec::new();
+        for mode in [
+            CatalogManagementMode::Static,
+            CatalogManagementMode::DevMemory,
+        ] {
+            let commitment = CatalogManifestCommitment::new(mode, root);
+            let contract = baseline.clone().with_catalog_manifest(commitment).unwrap();
+            let raw = BackendProcessDescriptor::from_contract(contract.clone()).raw;
+            let mut raw_announce = novarocks::AnnounceBackendRequest {
+                descriptor: Some(raw.clone()),
+                reported_state: novarocks::BackendReportedState::Running as i32,
+            };
+            raw_announce
+                .descriptor
+                .as_mut()
+                .unwrap()
+                .endpoint
+                .as_mut()
+                .unwrap()
+                .host
+                .make_ascii_uppercase();
+            let wire =
+                BackendAnnounceRequest::parse_for_island(raw_announce.clone(), island).unwrap();
+            assert_eq!(wire.as_proto(), &raw_announce);
+            let announced = wire.descriptor().unwrap().to_contract().unwrap();
+            let heartbeat = BackendProcessDescriptor::parse_for_island(raw, island)
+                .unwrap()
+                .to_contract()
+                .unwrap();
+            assert_eq!(announced, contract);
+            assert_eq!(heartbeat, contract);
+            assert_eq!(announced.catalog_manifest(), Some(commitment));
+            projected.push(announced);
+        }
+        assert_ne!(projected[0], projected[1]);
+    }
+
+    #[test]
+    fn only_the_local_island_interprets_the_manifest_wire_fields() {
+        let descriptor = descriptor();
+        let matching_island = descriptor.native_compatibility_id().unwrap();
+        let other_island = NativeCompatibilityId::new([8; 32]);
+        let static_mode = catalog::CatalogManagementMode::Static as i32;
+        for (mode, root, invalid_field) in [
+            (0, vec![7; 32], "mode"),
+            (i32::MAX, vec![7; 32], "mode"),
+            (static_mode, vec![], "root"),
+            (static_mode, vec![7; 31], "root"),
+            (static_mode, vec![7; 33], "root"),
+        ] {
+            let mut raw = descriptor.as_proto().clone();
+            raw.catalog_manifest = Some(catalog::CatalogManifestCommitment { mode, root });
+            let error = BackendProcessDescriptor::parse_for_island(raw.clone(), matching_island)
+                .unwrap_err();
+            assert_eq!(error.kind(), &crate::ProtocolErrorKind::InvalidValue);
+            assert_eq!(
+                error.path().to_string(),
+                format!("backend_process_descriptor.catalog_manifest.{invalid_field}")
+            );
+            let projected = BackendProcessDescriptor::parse_for_island(raw, other_island).unwrap();
+            assert_eq!(projected, descriptor);
+        }
     }
 
     #[test]

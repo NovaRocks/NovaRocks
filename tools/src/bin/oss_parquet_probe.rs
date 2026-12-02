@@ -23,14 +23,17 @@ use futures::TryStreamExt;
 use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 
+use novarocks_connector_iceberg::catalog_config::IcebergS3DeploymentAuthority;
 use novarocks_fs::{
     ObjectStoreAccessContext, ObjectStoreEndpointConfig, ObjectStoreProviderPool,
-    ObjectStoreProviderPoolOptions, ObjectStoreSecretMaterial,
+    ObjectStoreProviderPoolOptions,
 };
-use novarocks_server_application::app_config::{NovaRocksConfig, load_from_env_or_default};
-use novarocks_spi::connector::{
-    CatalogCredentialPurpose, StaticCredentialReference, StorageAccessDomainId,
+use novarocks_server_application::{
+    app_config::NovaRocksConfig,
+    deployment_config::{PreparedCatalogDeployment, PreparedRoleCatalog},
 };
+use novarocks_spi::connector::{ConnectorInstanceId, StorageAccessDomainId};
+use novarocks_types::ClusterRole;
 
 #[derive(Clone, Debug)]
 struct ParquetProbe {
@@ -115,9 +118,7 @@ async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mut config_path: Option<String> = None;
     let mut prefix: String = String::new();
-    let mut credential_name: Option<String> = None;
-    let mut credential_generation: Option<String> = None;
-    let mut endpoint: Option<String> = None;
+    let mut catalog_name: Option<String> = None;
     let mut access_domain: Option<String> = None;
     let mut max_files: usize = 5;
     while let Some(arg) = args.next() {
@@ -128,17 +129,11 @@ async fn main() -> Result<()> {
             "--prefix" => {
                 prefix = args.next().context("missing value for --prefix")?;
             }
-            "--credential-name" => {
-                credential_name = Some(args.next().context("missing value for --credential-name")?);
+            "--catalog" => {
+                catalog_name = Some(args.next().context("missing value for --catalog")?);
             }
-            "--credential-generation" => {
-                credential_generation = Some(
-                    args.next()
-                        .context("missing value for --credential-generation")?,
-                );
-            }
-            "--endpoint" => {
-                endpoint = Some(args.next().context("missing value for --endpoint")?);
+            "--credential-name" | "--credential-generation" | "--endpoint" => {
+                anyhow::bail!("{arg} is retired; supply --catalog and its deployed BE config");
             }
             "--access-domain" => {
                 access_domain = Some(args.next().context("missing value for --access-domain")?);
@@ -152,7 +147,7 @@ async fn main() -> Result<()> {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "Usage: oss_parquet_probe [--config <path>] --prefix <s3://bucket/prefix> --credential-name <name> --credential-generation <generation> --endpoint <http(s)://host> --access-domain <64-hex> [--max-files <n>]"
+                    "Usage: oss_parquet_probe [--config <path>] --prefix <s3://bucket/prefix> --catalog <name> --access-domain <64-hex> [--max-files <n>]"
                 );
                 eprintln!("  Default config path: $NOVAROCKS_CONFIG or ./novarocks.toml");
                 std::process::exit(0);
@@ -162,53 +157,61 @@ async fn main() -> Result<()> {
     }
 
     let location = probe_location_from_args(&prefix)?;
-    let reference = StaticCredentialReference::try_new(
-        credential_name
+    let name = ConnectorInstanceId::try_from_canonical(
+        catalog_name
             .as_deref()
-            .context("missing required --credential-name")?,
-        credential_generation
-            .as_deref()
-            .context("missing required --credential-generation")?,
+            .context("missing required --catalog")?,
     )
-    .map_err(anyhow::Error::msg)?;
-    let endpoint = endpoint.context("missing required --endpoint")?;
+    .context("invalid deployed catalog name")?;
     let access_domain = parse_access_domain(
         access_domain
             .as_deref()
             .context("missing required --access-domain")?,
     )?;
-    let config = match config_path {
-        Some(path) => NovaRocksConfig::load_from_file(std::path::Path::new(&path)),
-        None => load_from_env_or_default(),
-    }
-    .context("load role-local credential registry")?;
-    let registry = config
-        .connector
-        .credential_registry(config.cluster.role)
-        .map_err(anyhow::Error::msg)?;
-    let material = registry
-        .resolve(CatalogCredentialPurpose::ObjectStoreData, &reference)
-        .and_then(|material| material.as_s3())
-        .context("configured role has no exact object-store-data S3 credential")?;
+    let config_path = config_path
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("NOVAROCKS_CONFIG")
+                .filter(|value| !value.is_empty())
+                .map_or_else(|| "novarocks.toml".into(), std::path::PathBuf::from)
+        });
+    let config = NovaRocksConfig::load_deployable_from_file(&config_path)
+        .context("load deployed BE catalog configuration")?;
+    anyhow::ensure!(
+        config.cluster.role == ClusterRole::Be,
+        "the probe requires BE configuration"
+    );
+    let PreparedCatalogDeployment::Static(catalogs) = config.require_prepared_catalogs()? else {
+        anyhow::bail!("the probe requires a deployed static catalog");
+    };
+    let Some(PreparedRoleCatalog::Iceberg(catalog)) = catalogs.get(&name) else {
+        anyhow::bail!("the deployed BE has no Iceberg catalog named {name:?}");
+    };
+    let storage = catalog
+        .storage
+        .as_ref()
+        .context("catalog has no deployed S3 filesystem")?;
+    let IcebergS3DeploymentAuthority::Static(material) = storage.authority() else {
+        anyhow::bail!("catalog has no deployed static S3 credential");
+    };
+    let endpoint = storage
+        .endpoint()
+        .context("catalog must configure s3.endpoint for this probe")?;
     let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default())
         .map_err(anyhow::Error::msg)?;
-    let object_store_access = ObjectStoreAccessContext::for_static(
+    let object_store_access = ObjectStoreAccessContext::for_deployment_static(
         ObjectStoreEndpointConfig {
-            endpoint: endpoint.clone(),
-            enable_path_style_access: None,
-            region: None,
+            endpoint: endpoint.to_owned(),
+            enable_path_style_access: Some(storage.path_style_access()),
+            region: storage.region().map(str::to_owned),
             retry_max_times: None,
             retry_min_delay_ms: None,
             retry_max_delay_ms: None,
             timeout_ms: None,
             io_timeout_ms: None,
         },
-        reference,
-        ObjectStoreSecretMaterial {
-            access_key_id: material.access_key_id().clone(),
-            access_key_secret: material.access_key_secret().clone(),
-            session_token: material.session_token().cloned(),
-        },
+        catalog.handle.clone(),
+        material.clone(),
         &pool,
     );
     let access = fs_access_tooling::resolve_tool_location(

@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::sync::Arc;
 
 use super::FragmentId;
 use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
@@ -30,6 +31,7 @@ use novarocks_query_application::api::{NativeScanWork, PlanScanIdentity};
 use novarocks_query_application::coordination::{
     AttemptSchedule, ScheduledFrozenUnits, ScheduledScanAssignment,
 };
+use novarocks_spi::connector::CatalogHandle;
 use novarocks_types::identity::{BackendProcessId, QueryExecutionId, StageId};
 use novarocks_types::{NativeCompatibilityId, UniqueId};
 
@@ -183,6 +185,7 @@ pub(crate) struct BoundManifestTask {
     fragment_id: FragmentId,
     instance_index: usize,
     task_key: UniqueId,
+    catalog_handles: Arc<[CatalogHandle]>,
     scan_work: Box<[BoundManifestScanWork]>,
 }
 
@@ -205,6 +208,10 @@ impl BoundManifestTask {
 
     pub(crate) const fn task_key(&self) -> UniqueId {
         self.task_key
+    }
+
+    pub(crate) const fn catalog_handles(&self) -> &Arc<[CatalogHandle]> {
+        &self.catalog_handles
     }
 
     pub(crate) fn scan_work(&self) -> &[BoundManifestScanWork] {
@@ -307,7 +314,7 @@ impl BoundManifestEdge {
 /// bind endpoint, admission epoch, and compatibility facts into the Task
 /// manifest. There is no API that accepts a later live snapshot at activation.
 pub(crate) struct FrozenAttemptTopology {
-    revision: u64,
+    snapshot: BackendTopologySnapshot,
     eligible_backends: Box<[BackendProcessId]>,
     backends: BTreeMap<BackendProcessId, BoundManifestBackend>,
 }
@@ -316,7 +323,7 @@ impl std::fmt::Debug for FrozenAttemptTopology {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("FrozenAttemptTopology")
-            .field("revision", &self.revision)
+            .field("revision", &self.revision())
             .field("eligible_backends", &self.eligible_backends)
             .finish_non_exhaustive()
     }
@@ -336,7 +343,6 @@ impl FrozenAttemptTopology {
         snapshot: BackendTopologySnapshot,
         requirement: novarocks_query_application::api::NativeAttemptTopologyRequirement,
     ) -> Result<Self, DistributedQueryError> {
-        let revision = snapshot.revision();
         // Retain every exact owner-provided target. Selection constrains this
         // attempt's placement, never the registry's membership snapshot.
         let backends = validate_backend_snapshot(snapshot.targets())?;
@@ -350,7 +356,7 @@ impl FrozenAttemptTopology {
             .collect::<Vec<_>>()
             .into_boxed_slice();
         Ok(Self {
-            revision,
+            snapshot,
             eligible_backends,
             backends,
         })
@@ -361,7 +367,18 @@ impl FrozenAttemptTopology {
     }
 
     pub(crate) const fn revision(&self) -> u64 {
-        self.revision
+        self.snapshot.revision()
+    }
+
+    pub(crate) fn catalog_placement(
+        &self,
+    ) -> Option<novarocks_query_application::api::CatalogPlacementFacts<'_>> {
+        self.snapshot.catalog_management_mode().map(|mode| {
+            novarocks_query_application::api::CatalogPlacementFacts::new(
+                mode,
+                self.snapshot.targets(),
+            )
+        })
     }
 
     fn into_parts(
@@ -371,7 +388,11 @@ impl FrozenAttemptTopology {
         BTreeMap<BackendProcessId, BoundManifestBackend>,
         Box<[BackendProcessId]>,
     ) {
-        (self.revision, self.backends, self.eligible_backends)
+        (
+            self.snapshot.revision(),
+            self.backends,
+            self.eligible_backends,
+        )
     }
 }
 
@@ -385,6 +406,7 @@ impl FrozenAttemptTopology {
 pub(crate) struct TaskManifestBinding {
     execution: QueryExecutionId,
     topology_revision: u64,
+    catalog_management_mode: Option<novarocks_execution_contract::CatalogManagementMode>,
     eligible_backends: Box<[BackendProcessId]>,
     native_template: RequestBoundNativeTemplate,
     tasks: Box<[BoundManifestTask]>,
@@ -627,15 +649,18 @@ impl TaskManifestBinding {
     ) -> Result<Self, DistributedQueryError> {
         let RequestBoundNativeTemplate { execution, .. } = bound_template;
         let facts = ScheduleFacts::from_schedule(schedule);
+        let mode = topology.snapshot.catalog_management_mode();
         let (topology_revision, backends, eligible_backends) = topology.into_parts();
-        Self::bind_facts(
+        let mut binding = Self::bind_facts(
             bound_template,
             execution,
             facts,
             topology_revision,
             backends,
             eligible_backends,
-        )
+        )?;
+        binding.catalog_management_mode = mode;
+        Ok(binding)
     }
 
     fn bind_facts(
@@ -664,7 +689,19 @@ impl TaskManifestBinding {
         let mut bound_tasks = Vec::new();
         let mut task_keys = BTreeSet::new();
 
+        let scheduling = bound_template.template.plan_facts().scheduling();
         for fragment in schedule.fragments {
+            let fragment_facts = scheduling.fragment(fragment.fragment_id).ok_or_else(|| {
+                contract_error(format!(
+                    "scheduled fragment {} is absent from the frozen plan",
+                    fragment.fragment_id
+                ))
+            })?;
+            let catalog_handles = fragment_facts
+                .required_catalogs
+                .iter()
+                .cloned()
+                .collect::<Arc<[_]>>();
             if !scheduled_fragments.insert(fragment.fragment_id) {
                 return Err(contract_error(format!(
                     "attempt manifest repeats scheduled fragment {}",
@@ -787,6 +824,7 @@ impl TaskManifestBinding {
                     fragment_id: fragment.fragment_id,
                     instance_index: task.instance_index,
                     task_key,
+                    catalog_handles: Arc::clone(&catalog_handles),
                     scan_work: bound_scan_work.into_boxed_slice(),
                 });
             }
@@ -864,6 +902,7 @@ impl TaskManifestBinding {
         Ok(Self {
             execution: expected_execution,
             topology_revision,
+            catalog_management_mode: None,
             eligible_backends,
             native_template: bound_template,
             tasks: bound_tasks.into_boxed_slice(),
@@ -885,6 +924,25 @@ impl TaskManifestBinding {
 
     pub(crate) const fn plan(&self) -> novarocks_query_application::api::PlanSeal {
         self.native_template.template.identity.plan
+    }
+
+    pub(crate) const fn catalog_management_mode(
+        &self,
+    ) -> Option<novarocks_execution_contract::CatalogManagementMode> {
+        self.catalog_management_mode
+    }
+
+    pub(crate) fn participation_catalogs(
+        &self,
+    ) -> BTreeMap<ParticipationRef, BTreeSet<CatalogHandle>> {
+        let mut catalogs = BTreeMap::<ParticipationRef, BTreeSet<CatalogHandle>>::new();
+        for task in self.tasks() {
+            catalogs
+                .entry(task.participation())
+                .or_default()
+                .extend(task.catalog_handles().iter().cloned());
+        }
+        catalogs
     }
 
     pub(crate) const fn topology_revision(&self) -> u64 {
@@ -1824,7 +1882,7 @@ fn protocol_fixture_material(
                     return Err(contract_error("finite protocol fixture requires its original empty runtime-split assignments"));
                 }
             }
-            Ok((fragment, SchedulingFragmentFacts { placement: novarocks_physical_plan::StagePlacementPolicy::ScanWork, scans }))
+            Ok((fragment, SchedulingFragmentFacts { placement: novarocks_physical_plan::StagePlacementPolicy::ScanWork, scans, required_catalogs: Default::default() }))
         }).collect::<Result<_, DistributedQueryError>>()?,
         edges: edges.iter().enumerate().map(|(ordinal, edge)| SchedulingEdgeFacts {
             edge_id: ExchangeEdgeId::from_physical_ordinal(u32::try_from(ordinal).expect("fixture edge ordinal"))
@@ -3053,6 +3111,7 @@ mod tests {
                     fragment_id: fragment.id().get(),
                     instance_index: instance,
                     task_key: UniqueId::new(1, ordinal as i64),
+                    catalog_handles: std::sync::Arc::from([]),
                     scan_work: Box::default(),
                 });
             }
@@ -3165,6 +3224,7 @@ mod tests {
                     fragment_id: fragment.id().get(),
                     instance_index: instance,
                     task_key: UniqueId::new(1, ordinal as i64),
+                    catalog_handles: std::sync::Arc::from([]),
                     scan_work: Box::default(),
                 });
                 for node in fragment.nodes().values() {

@@ -19,7 +19,9 @@
 //! create no DTO, buffer, request, resource allowance or authority.
 use super::*;
 use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-use novarocks_execution_contract::{DataStreamPartitionType, ExchangeDeliveryRequirement};
+use novarocks_execution_contract::{
+    CatalogHandle, DataStreamPartitionType, ExchangeDeliveryRequirement,
+};
 use novarocks_types::UniqueId;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -138,20 +140,35 @@ pub fn inbound_header(node: i32, delivery: ExchangeDeliveryRequirement) -> usize
             },
         )
 }
+pub fn catalog_handles(handles: &[CatalogHandle]) -> Result<usize, CreationSizeOverflow> {
+    handles.iter().try_fold(0, |size, handle| {
+        let handle = add(
+            message(1, handle.catalog_name().as_str().len())?,
+            message(2, handle.version().as_bytes().len())?,
+        )?;
+        add(size, message(1, handle)?)
+    })
+}
+
 pub fn descriptor(
     identity: TaskIdentity,
     key: UniqueId,
     dop: usize,
     split_bytes: usize,
     topology: usize,
+    catalogs: Option<&[CatalogHandle]>,
 ) -> Result<usize, CreationSizeOverflow> {
-    add(
+    let mut size = add(
         add(message(1, task(identity)?)?, message(2, unique(key))?)?,
         add(
             add(uint(3, dop as u64), packed(4, split_bytes)?)?,
             message(5, topology)?,
         )?,
-    )
+    )?;
+    if let Some(catalogs) = catalogs {
+        size = add(size, message(7, catalog_handles(catalogs)?)?)?;
+    }
+    Ok(size)
 }
 pub fn metadata(
     participation_ref: ParticipationRef,

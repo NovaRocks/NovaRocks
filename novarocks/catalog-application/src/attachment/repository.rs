@@ -867,7 +867,7 @@ impl CatalogAttachmentRepository {
         instance_id: &ConnectorInstanceId,
         page_size: usize,
     ) -> Result<(), CatalogAttachmentError> {
-        self.observe_references_with(reader, instance_id, page_size, RequestMode::Legacy)
+        Self::observe_references_from(self.store.as_ref(), reader, instance_id, page_size, None)
             .await
     }
     pub async fn observe_references_before_drop_in(
@@ -877,30 +877,31 @@ impl CatalogAttachmentRepository {
         page_size: usize,
         execution: &StateStoreExecutionContext,
     ) -> Result<(), CatalogAttachmentError> {
-        self.observe_references_with(
+        Self::observe_references_from(
+            self.store.as_ref(),
             reader,
             instance_id,
             page_size,
-            RequestMode::Original(execution),
+            Some(execution),
         )
         .await
     }
-    async fn observe_references_with(
-        &self,
+    pub(crate) async fn observe_references_from(
+        store: &dyn novarocks_state_store_api::StateStore,
         reader: &dyn CatalogReferenceReader,
         instance_id: &ConnectorInstanceId,
         page_size: usize,
-        mode: RequestMode<'_>,
+        execution: Option<&StateStoreExecutionContext>,
     ) -> Result<(), CatalogAttachmentError> {
-        let observed = match mode {
-            RequestMode::Legacy => reader
-                .observe_references(self.store.as_ref(), instance_id, page_size)
+        let observed = match execution {
+            None => reader
+                .observe_references(store, instance_id, page_size)
                 .await
                 .map_err(|error| {
                     CatalogAttachmentError::new(CatalogAttachmentErrorKind::Unavailable, error)
                 }),
-            RequestMode::Original(execution) => reader
-                .observe_references_in(self.store.as_ref(), instance_id, page_size, execution)
+            Some(execution) => reader
+                .observe_references_in(store, instance_id, page_size, execution)
                 .await
                 .map_err(store_source),
         };
@@ -1972,11 +1973,4 @@ fn receiving_error(error: crate::CatalogApplicationError) -> CatalogAttachmentEr
         "catalog stable mutation receiving refused",
     )
     .with_source(SharedFailureCause::new(error))
-}
-
-#[cfg(test)]
-impl CatalogAttachmentRepository {
-    pub(crate) fn original_read_fixture() -> original_tests::OriginalReadFixture {
-        original_tests::read_fixture()
-    }
 }

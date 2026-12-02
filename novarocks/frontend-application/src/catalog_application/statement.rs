@@ -41,7 +41,7 @@ use novarocks_sql::semantic::command::{
     ColumnPositionSql, CommandLiteral, IcebergColumnSqlAction, IcebergSchemaSqlChange,
 };
 use novarocks_sql::semantic::{DefaultLiteral, ObjectName, TableColumnDef};
-use novarocks_types::naming::{normalize_identifier, resolve_local_table_name};
+use novarocks_types::naming::resolve_local_table_name;
 use novarocks_types::schema::SqlType;
 
 /// Exact dependencies needed by catalog-drop statements.
@@ -286,8 +286,7 @@ pub(crate) fn execute_drop_catalog_statement(
     catalog_name: &str,
     if_exists: bool,
 ) -> Result<StatementResult, CommandError> {
-    let normalized_catalog = normalize_identifier(catalog_name)?;
-    let instance_id = ConnectorInstanceId::parse(&normalized_catalog)
+    let instance_id = ConnectorInstanceId::parse(catalog_name)
         .map_err(|error| format!("invalid catalog connector instance ID: {error}"))?;
     novarocks_catalog_application::validate_catalog_drop_name(&instance_id).map_err(|error| {
         CommandError::from_failure_cause(novarocks_failure_contract::SharedFailureCause::new(error))

@@ -37,23 +37,18 @@ use std::time::{Duration, Instant};
 
 use crate::{
     CatalogAdmission, CatalogApplicationError, CatalogApplicationErrorKind, CatalogApplicationPort,
-    CatalogAttachment, CatalogAttachmentError, CatalogAttachmentErrorKind,
-    CatalogAttachmentRepository, CatalogAttachmentWakeupSignal, CatalogConfigurationAdmission,
-    CatalogConfigurationObservation, CatalogCreateCommand, CatalogDesiredStateEntry,
-    CatalogDesiredStateSnapshot, CatalogDesiredStateSource, CatalogDesiredStateSourceMode,
-    CatalogDropCommand, CatalogLogicalConfig, CatalogReferenceReader, CatalogRuntimeObservation,
-    CatalogRuntimePublisherSink,
+    CatalogAttachmentError, CatalogAttachmentErrorKind, CatalogAttachmentRepository,
+    CatalogConfigurationAdmission, CatalogConfigurationObservation, CatalogCreateCommand,
+    CatalogDesiredStateEntry, CatalogDesiredStateSnapshot, CatalogDesiredStateSource,
+    CatalogDesiredStateSourceMode, CatalogDropCommand, CatalogLogicalConfig,
+    CatalogReferenceReader, CatalogRuntimeObservation, CatalogRuntimePublisherSink,
 };
 #[cfg(test)]
 use futures::future::BoxFuture;
 use novarocks_spi::connector::{
-    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
-    ConnectorControlResolver, ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole,
-    NodeLocalCredentialReference, StaticCredentialReference,
-    canonicalize_catalog_credential_bindings,
-};
-use novarocks_spi::connector::{
-    ConnectorMaterializationRetryDisposition, MaterializationContext, NormalizedCatalogProperties,
+    CatalogHandle, ConnectorControlResolver, ConnectorInstanceId,
+    ConnectorMaterializationRetryDisposition, ConnectorProviderId, MaterializationContext,
+    NormalizedCatalogProperties,
 };
 use tokio::runtime::{Handle, RuntimeFlavor};
 use uuid::Uuid;
@@ -225,7 +220,7 @@ impl LocalProjection {
 /// process. `None` means this frontend was composed without any source at all
 /// — a role that never serves external catalogs — which is a different thing
 /// from a source that exists and is failing.
-// Design: ADR-0115 (docs/adr/ADR-0115-catalog-desired-state-source-modes.md)
+// Design: ADR-0292 (docs/adr/ADR-0292-install-catalogs-and-credentials-per-native-role.md)
 pub struct CatalogApplicationService {
     source: Option<CatalogDesiredStateSource>,
     control: Arc<ConnectorControlHost>,
@@ -238,6 +233,7 @@ pub struct CatalogApplicationService {
     next_generation: AtomicU64,
     scheduler: ProjectionScheduler,
     reference_reader: Arc<dyn CatalogReferenceReader>,
+    development_reference_store: Option<Arc<dyn novarocks_state_store_api::StateStore>>,
 }
 
 impl CatalogApplicationService {
@@ -258,6 +254,7 @@ impl CatalogApplicationService {
             next_generation: AtomicU64::new(1),
             scheduler: ProjectionScheduler::new(CatalogMaterializationConfig::default()),
             reference_reader,
+            development_reference_store: None,
         }
     }
 
@@ -297,7 +294,16 @@ impl CatalogApplicationService {
             next_generation: AtomicU64::new(1),
             scheduler: ProjectionScheduler::new(materialization_config),
             reference_reader,
+            development_reference_store: None,
         }
+    }
+
+    pub fn with_development_reference_store(
+        mut self,
+        store: Option<Arc<dyn novarocks_state_store_api::StateStore>>,
+    ) -> Self {
+        self.development_reference_store = store;
+        self
     }
 
     fn source(&self) -> Result<&CatalogDesiredStateSource, CatalogApplicationError> {
@@ -309,17 +315,6 @@ impl CatalogApplicationService {
         })
     }
 
-    /// A signal that fires when this process commits a desired-state write.
-    ///
-    /// `None` when the configured source has no writes of ours to announce
-    /// (see [`CatalogDesiredStateSource::attachment_wakeup_signal`]) or when
-    /// this frontend has no source at all. The reconciler that consumes it
-    /// owns a periodic sweep either way, so `None` costs latency, never
-    /// correctness.
-    pub fn attachment_wakeup_signal(&self) -> Option<CatalogAttachmentWakeupSignal> {
-        self.source.as_ref()?.attachment_wakeup_signal()
-    }
-
     /// A complete desired-state projection plus every still-draining local
     /// control generation. `None` means this frontend has not completed a
     /// source enumeration, so pruning must skip the round.
@@ -327,19 +322,6 @@ impl CatalogApplicationService {
         let mut reachable = self.complete_reachable_catalogs.lock().ok()?.clone()?;
         reachable.extend(self.control.reachable_catalog_handles().ok()?);
         Some(reachable)
-    }
-
-    /// The authority a SQL `CREATE`/`DROP CATALOG` writes through.
-    ///
-    /// Admission is a function of the selected source mode, so a deployment
-    /// whose desired state comes from a file or a controller never reaches a
-    /// repository here: it is refused with
-    /// [`CatalogApplicationErrorKind::UnsupportedSourceMode`] instead, which is
-    /// what keeps one truth from having two writers.
-    fn sql_mutation_authority(
-        &self,
-    ) -> Result<&CatalogAttachmentRepository, CatalogApplicationError> {
-        self.source()?.sql_mutation_authority()
     }
 
     fn block_on_catalog<T>(
@@ -589,46 +571,20 @@ impl CatalogApplicationService {
     ///   one catalog's provider failure cannot reach this function's `Result`
     ///   at all — it marks that catalog `Unavailable` and leaves the rest
     ///   serving.
-    pub async fn reconcile_with_page_size(
+    pub async fn reconcile(
         self: &Arc<Self>,
-        page_size: usize,
         worker_count: usize,
     ) -> Result<(), CatalogApplicationError> {
-        self.reconcile_snapshot_with_page_size(page_size, worker_count)
-            .await
-            .map(|_| ())
+        self.reconcile_snapshot(worker_count).await.map(|_| ())
     }
 
     /// Reconciles one complete source snapshot and returns its exact identity
     /// together with this process's materialization counts at the submission
     /// boundary. The source is enumerated exactly once; callers must not
     /// reread it merely to publish bootstrap observability.
-    pub async fn reconcile_snapshot_with_page_size(
+    pub async fn reconcile_snapshot(
         self: &Arc<Self>,
-        page_size: usize,
         worker_count: usize,
-    ) -> Result<(CatalogDesiredStateSnapshot, CatalogProjectionCounts), CatalogApplicationError>
-    {
-        self.reconcile_snapshot_with_execution(page_size, worker_count, None)
-            .await
-    }
-
-    pub async fn reconcile_snapshot_in(
-        self: &Arc<Self>,
-        page_size: usize,
-        worker_count: usize,
-        execution: &dyn novarocks_state_store_api::StateStoreReadExecution,
-    ) -> Result<(CatalogDesiredStateSnapshot, CatalogProjectionCounts), CatalogApplicationError>
-    {
-        self.reconcile_snapshot_with_execution(page_size, worker_count, Some(execution))
-            .await
-    }
-
-    async fn reconcile_snapshot_with_execution(
-        self: &Arc<Self>,
-        page_size: usize,
-        worker_count: usize,
-        execution: Option<&dyn novarocks_state_store_api::StateStoreReadExecution>,
     ) -> Result<(CatalogDesiredStateSnapshot, CatalogProjectionCounts), CatalogApplicationError>
     {
         if worker_count == 0 {
@@ -638,18 +594,7 @@ impl CatalogApplicationService {
             ));
         }
         let source = self.source()?;
-        let snapshot = match execution {
-            Some(execution) => {
-                let transaction = execution.read_transaction_context().map_err(|cause| {
-                    CatalogApplicationError::from_domain(
-                        CatalogApplicationErrorKind::DesiredStateEnumerationIncomplete,
-                        cause,
-                    )
-                })?;
-                source.enumerate_in(page_size, &transaction).await
-            }
-            None => source.enumerate(page_size).await,
-        }?;
+        let snapshot = source.enumerate()?;
         let reachable = snapshot
             .catalog_properties()?
             .into_iter()
@@ -667,8 +612,7 @@ impl CatalogApplicationService {
                 "catalog reachable snapshot lock is poisoned",
             )
         })? = Some(reachable);
-        self.retire_projections_absent_from(source, &snapshot, execution)
-            .await?;
+        self.retire_projections_absent_from(source, &snapshot)?;
 
         // Design: ADR-0131 (docs/adr/ADR-0131-server-composes-provider-role-bindings.md)
         // `worker_count` bounds the local submission fanout only. Each task
@@ -725,11 +669,10 @@ impl CatalogApplicationService {
     /// Re-reading each candidate closes the window rather than narrowing it:
     /// the projection can only exist because desired state was already
     /// committed, so a read issued after observing the projection sees it.
-    async fn retire_projections_absent_from(
+    fn retire_projections_absent_from(
         &self,
         source: &CatalogDesiredStateSource,
         snapshot: &CatalogDesiredStateSnapshot,
-        execution: Option<&dyn novarocks_state_store_api::StateStoreReadExecution>,
     ) -> Result<(), CatalogApplicationError> {
         let candidates = self
             .projections
@@ -745,24 +688,7 @@ impl CatalogApplicationService {
             .map(|(instance_id, projection)| (instance_id.clone(), projection.attachment_id()))
             .collect::<Vec<_>>();
         for (instance_id, attachment_id) in candidates {
-            // Each independent re-read starts one transaction. Its Get/Range
-            // operations keep this context; the prior enumeration cannot
-            // consume this transaction's selected-provider time budget.
-            let located = match execution {
-                Some(execution) => match execution.read_transaction_context() {
-                    Ok(transaction) => {
-                        source
-                            .locate_with_execution(&instance_id, Some(&transaction))
-                            .await
-                    }
-                    Err(cause) => Err(CatalogApplicationError::from_domain(
-                        CatalogApplicationErrorKind::DesiredStateEnumerationIncomplete,
-                        cause,
-                    )),
-                },
-                None => source.locate_with_execution(&instance_id, None).await,
-            };
-            match located {
+            match source.locate(&instance_id) {
                 Ok(Some(entry)) if entry.identity().as_uuid() == attachment_id => {}
                 Ok(_) => self.retire_projection(&instance_id),
                 // Keep serving and retry next cycle: the read failed, so
@@ -1036,7 +962,7 @@ impl CatalogApplicationService {
             if !self.token_is_current(&key, token) {
                 return;
             }
-            match result {
+            let publish = || match result {
                 Ok(binding) => {
                     if self.token_is_current(&key, token) {
                         let completion = if let Err(error) = self.install_created(&entry, binding) {
@@ -1056,7 +982,7 @@ impl CatalogApplicationService {
                         }
                         self.clear_attempt(&key, token);
                     }
-                    return;
+                    false
                 }
                 Err(error)
                     if error.disposition()
@@ -1074,7 +1000,7 @@ impl CatalogApplicationService {
                     }
                     // Keep the exact key as the suppression marker. A new
                     // desired definition has a new key and wakes immediately.
-                    return;
+                    false
                 }
                 Err(error) => {
                     self.mark_unavailable(
@@ -1087,20 +1013,31 @@ impl CatalogApplicationService {
                     for waiter in self.take_completion_waiters(&key, token) {
                         let _ = waiter.send(completion.clone());
                     }
-                    attempts = attempts.saturating_add(1);
-                    let jitter = Duration::from_millis((token.wrapping_add(attempts) % 17) + 1);
-                    tokio::time::sleep(backoff.saturating_add(jitter)).await;
-                    if !self.token_is_current(&key, token) {
-                        return;
-                    }
-                    backoff =
-                        (backoff.saturating_mul(2)).min(self.scheduler.config.retry_max_backoff);
-                    let Some(next) = self.replace_attempt_context(&key, token) else {
-                        return;
-                    };
-                    context = next;
+                    true
                 }
+            };
+            let retry = match self
+                .source
+                .as_ref()
+                .and_then(|source| source.development_authority())
+            {
+                Some(source) => source.with_current(&key, publish).unwrap_or(false),
+                None => publish(),
+            };
+            if !retry {
+                return;
             }
+            attempts = attempts.saturating_add(1);
+            let jitter = Duration::from_millis((token.wrapping_add(attempts) % 17) + 1);
+            tokio::time::sleep(backoff.saturating_add(jitter)).await;
+            if !self.token_is_current(&key, token) {
+                return;
+            }
+            backoff = (backoff.saturating_mul(2)).min(self.scheduler.config.retry_max_backoff);
+            let Some(next) = self.replace_attempt_context(&key, token) else {
+                return;
+            };
+            context = next;
         }
     }
 
@@ -1269,7 +1206,7 @@ impl CatalogApplicationService {
 
 impl CatalogApplicationPort for CatalogApplicationService {
     fn require_catalog_mutation_admission(&self) -> Result<(), CatalogApplicationError> {
-        self.sql_mutation_authority().map(|_| ())
+        self.source()?.require_development_authority().map(|_| ())
     }
 
     fn catalog_activity_sources(
@@ -1308,21 +1245,45 @@ impl CatalogApplicationPort for CatalogApplicationService {
         &self,
         command: CatalogCreateCommand,
     ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
-        self.block_on_catalog(self.create_catalog_with_execution(command, None, None))
+        self.block_on_catalog(self.create_catalog_internal(command, None))
     }
 
     fn drop_catalog(&self, command: CatalogDropCommand) -> Result<(), CatalogApplicationError> {
-        self.block_on_catalog(self.drop_catalog_with_execution(command, None, None))
+        self.block_on_catalog(self.drop_development_catalog(command, None, None))
     }
 
-    fn create_catalog_in<'a>(
+    fn create_catalog_in_memory<'a>(
         &'a self,
         command: CatalogCreateCommand,
-        execution: &'a novarocks_state_store_api::StateStoreExecutionContext,
         receipt: &'a crate::CatalogMutationReceipt,
     ) -> futures::future::BoxFuture<'a, Result<CatalogRuntimeObservation, CatalogApplicationError>>
     {
-        Box::pin(self.create_catalog_with_execution(command, Some(execution), Some(receipt)))
+        Box::pin(async move {
+            let source = self
+                .source()?
+                .development_authority()
+                .ok_or_else(crate::application::memory_mutation_unsupported)?;
+            self.create_development_catalog(source, command, Some(receipt))
+                .await
+        })
+    }
+
+    fn drop_catalog_in_memory<'a>(
+        &'a self,
+        command: CatalogDropCommand,
+        receipt: &'a crate::CatalogMutationReceipt,
+    ) -> futures::future::BoxFuture<'a, Result<(), CatalogApplicationError>> {
+        Box::pin(async move {
+            self.source()?.require_development_authority()?;
+            if self.development_reference_store.is_some() {
+                return Err(CatalogApplicationError::from_domain(
+                    CatalogApplicationErrorKind::Unavailable,
+                    novarocks_state_store_api::StateStoreOriginalUnsupported,
+                ));
+            }
+            self.drop_development_catalog(command, None, Some(receipt))
+                .await
+        })
     }
 
     fn drop_catalog_in<'a>(
@@ -1331,7 +1292,7 @@ impl CatalogApplicationPort for CatalogApplicationService {
         execution: &'a novarocks_state_store_api::StateStoreExecutionContext,
         receipt: &'a crate::CatalogMutationReceipt,
     ) -> futures::future::BoxFuture<'a, Result<(), CatalogApplicationError>> {
-        Box::pin(self.drop_catalog_with_execution(command, Some(execution), Some(receipt)))
+        Box::pin(self.drop_development_catalog(command, Some(execution), Some(receipt)))
     }
 
     fn admit_catalog(&self, instance_id: &ConnectorInstanceId) -> CatalogAdmission {
@@ -1357,77 +1318,80 @@ impl CatalogApplicationPort for CatalogApplicationService {
 }
 
 impl CatalogApplicationService {
-    async fn create_catalog_with_execution(
+    async fn create_catalog_internal(
         &self,
         command: CatalogCreateCommand,
-        execution: Option<&novarocks_state_store_api::StateStoreExecutionContext>,
         receipt: Option<&crate::CatalogMutationReceipt>,
     ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
         crate::validate_catalog_create_name(&command.instance_id)?;
-        let repository = self.sql_mutation_authority()?;
-        let (credential_bindings, provider_properties) =
-            extract_catalog_credential_bindings(command.properties)?;
-        if match execution {
-            Some(execution) => repository.get_in(&command.instance_id, execution).await,
-            None => repository.get(&command.instance_id).await,
-        }
-        .map_err(repository_error)?
-        .is_some()
-        {
-            if !command.if_not_exists {
-                return Err(CatalogApplicationError::new(
-                    CatalogApplicationErrorKind::AlreadyExists,
-                    "catalog attachment already exists",
-                ));
-            }
-            return self
-                .admit_catalog(&command.instance_id)
-                .require_ready(&command.instance_id);
-        }
+        let source = self.source()?.require_development_authority()?;
+        self.create_development_catalog(source, command, receipt)
+            .await
+    }
 
-        let provider_id =
-            catalog_provider_id(command.connector_name.as_deref(), &provider_properties)?;
-        let mut durable_properties = provider_properties;
-        durable_properties.sort_by(|left, right| left.0.cmp(&right.0));
-        let attachment = CatalogAttachment {
-            attachment_id: Uuid::now_v7(),
-            instance_id: command.instance_id,
-            provider_id: provider_id.clone(),
-            display_name: command.display_name,
-            durable_properties,
-            credential_bindings,
-            created_at_ms: chrono::Utc::now().timestamp_millis(),
-        };
-        let candidate_entry = CatalogDesiredStateEntry::from_attachment(&attachment)?;
-        let candidate_properties =
-            candidate_entry.catalog_properties(CatalogDesiredStateSourceMode::DynamicStateStore)?;
-        self.control
-            .role_factory(&provider_id)
-            .map_err(connector_error)?
-            .normalize_and_validate(candidate_properties)
-            .map_err(|error| materialization_error(&error))?;
-        let created = match execution {
-            Some(execution) => match receipt {
-                Some(receipt) => {
-                    repository
-                        .create_in_receiving(attachment, execution, receipt)
-                        .await
-                }
-                None => repository.create_in(attachment, execution).await,
-            },
-            None => repository.create(attachment).await,
+    async fn create_development_catalog(
+        &self,
+        source: &crate::DevMemoryCatalogSource,
+        command: CatalogCreateCommand,
+        receipt: Option<&crate::CatalogMutationReceipt>,
+    ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
+        crate::validate_catalog_create_name(&command.instance_id)?;
+        let instance = &command.instance_id;
+        if source.locate(instance)?.is_some() {
+            if command.if_not_exists {
+                return self.admit_catalog(instance).require_ready(instance);
+            }
+            return Err(CatalogApplicationError::new(
+                CatalogApplicationErrorKind::AlreadyExists,
+                "development dynamic catalog already exists",
+            ));
         }
-        .map_err(repository_error)?;
-        // CREATE uses the exact same keyed scheduler as reconcile. The ticket
-        // observes that attempt's first completion and does not create a
-        // second materialization policy or provider side effect path.
-        let entry = CatalogDesiredStateEntry::from_attachment(&created.attachment)?;
-        let (completion, ticket) = tokio::sync::oneshot::channel();
-        let (submitted, work) = self.submit_materialization(
-            entry,
-            CatalogDesiredStateSourceMode::DynamicStateStore,
-            Some(completion),
+        let provider = catalog_provider_id(command.connector_name.as_deref(), &command.properties)?;
+        let logical = crate::CatalogLogicalConfig::try_new(
+            instance.clone(),
+            provider.clone(),
+            command.display_name,
+            command.properties,
+            Vec::new(),
+            1,
         )?;
+        let prepared = source.prepare_create(logical)?;
+        self.control
+            .role_factory(&provider)
+            .map_err(connector_error)?
+            .normalize_and_validate(prepared.entry().properties().clone())
+            .map_err(|error| materialization_error(&error))?;
+        let entry = match source.publish(prepared) {
+            Ok(entry) => entry,
+            Err(error)
+                if command.if_not_exists
+                    && error.kind() == CatalogApplicationErrorKind::AlreadyExists =>
+            {
+                return self.admit_catalog(instance).require_ready(instance);
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(receipt) = receipt {
+            receipt.record_memory_commit();
+        }
+        self.materialize_created(
+            entry.desired().clone(),
+            CatalogDesiredStateSourceMode::DevMemory,
+        )
+        .await
+    }
+
+    async fn materialize_created(
+        &self,
+        entry: CatalogDesiredStateEntry,
+        mode: CatalogDesiredStateSourceMode,
+    ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
+        let (completion, ticket) = tokio::sync::oneshot::channel();
+        let source = self.source()?.require_development_authority()?;
+        let properties = entry.catalog_properties(mode)?;
+        let (submitted, work) = source.with_current(properties.handle(), || {
+            self.submit_materialization(entry, mode, Some(completion))
+        })??;
         if !submitted {
             return Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Unavailable,
@@ -1448,243 +1412,42 @@ impl CatalogApplicationService {
         .await
     }
 
-    async fn drop_catalog_with_execution(
+    async fn drop_development_catalog(
         &self,
         command: CatalogDropCommand,
         execution: Option<&novarocks_state_store_api::StateStoreExecutionContext>,
         receipt: Option<&crate::CatalogMutationReceipt>,
     ) -> Result<(), CatalogApplicationError> {
         crate::validate_catalog_drop_name(&command.instance_id)?;
-        let repository = self.sql_mutation_authority()?;
-        let Some(existing) = match execution {
-            Some(execution) => repository.get_in(&command.instance_id, execution).await,
-            None => repository.get(&command.instance_id).await,
-        }
-        .map_err(repository_error)?
-        else {
+        let source = self.source()?.require_development_authority()?;
+        let Some(observed) = source.locate(&command.instance_id)? else {
             return if command.if_exists {
                 Ok(())
             } else {
                 Err(CatalogApplicationError::new(
                     CatalogApplicationErrorKind::NotFound,
-                    "catalog attachment was not found",
+                    "development dynamic catalog was not found",
                 ))
             };
         };
-        // Ordering, not atomicity: the reference check runs here, before the
-        // delete and outside it, and the delete below is a single-family
-        // transaction on the catalog attachment record alone.
-        //
-        // The check used to be a scan inside that transaction, which read as a
-        // cross-family serializability fence against MV DDL. It is now an
-        // operational check that can miss — a wiped or unreadable MV
-        // Accelerator observes nothing, and MV DDL elsewhere can land right
-        // after the observation. What escapes it is bounded to an MV whose
-        // catalog is gone, which the MV side already refuses through its
-        // unavailable/fail-closed paths rather than publishing anything wrong
-        // to the lake.
-        match execution {
-            Some(execution) => {
-                repository
-                    .observe_references_before_drop_in(
-                        self.reference_reader.as_ref(),
-                        &command.instance_id,
-                        256,
-                        execution,
-                    )
-                    .await
-            }
-            None => {
-                repository
-                    .observe_references_before_drop(
-                        self.reference_reader.as_ref(),
-                        &command.instance_id,
-                        256,
-                    )
-                    .await
-            }
-        }
-        .map_err(repository_error)?;
-        match execution {
-            Some(execution) => match receipt {
-                Some(receipt) => {
-                    repository
-                        .drop_exact_in_receiving(existing.clone(), execution, receipt)
-                        .await
-                }
-                None => repository.drop_exact_in(existing.clone(), execution).await,
-            },
-            None => repository.drop_exact(existing.clone()).await,
-        }
-        .map_err(repository_error)?;
-        self.retire_projection(&command.instance_id);
-        // Durable deletion is authoritative. A local generation can be absent
-        // or already retiring; either case converges through reconciliation.
-        Ok(())
-    }
-}
-
-type CatalogCredentialBindingExtraction = (Vec<CatalogCredentialBinding>, Vec<(String, String)>);
-
-fn extract_catalog_credential_bindings(
-    properties: Vec<(String, String)>,
-) -> Result<CatalogCredentialBindingExtraction, CatalogApplicationError> {
-    let mut credential_fields = BTreeMap::new();
-    let mut provider_properties = Vec::with_capacity(properties.len());
-    for (key, value) in properties {
-        let normalized = key.to_ascii_lowercase();
-        let recognized = matches!(
-            normalized.as_str(),
-            "credential.catalog-control.consumer-role"
-                | "credential.catalog-control.mode"
-                | "credential.catalog-control.name"
-                | "credential.catalog-control.generation"
-                | "credential.object-store-data.consumer-role"
-                | "credential.object-store-data.mode"
-                | "credential.object-store-data.name"
-                | "credential.object-store-data.generation"
-                | "credential.object-store-metadata.consumer-role"
-                | "credential.object-store-metadata.mode"
-                | "credential.object-store-metadata.name"
-                | "credential.object-store-metadata.generation"
-                | "credential.data-credential-vending.consumer-role"
-                | "credential.data-credential-vending.mode"
-                | "credential.data-credential-vending.name"
-                | "credential.data-credential-vending.generation"
-        );
-        if recognized {
-            if credential_fields.insert(normalized, value).is_some() {
-                return Err(invalid_credential_property(format!(
-                    "duplicate catalog credential property: {key}"
-                )));
-            }
-        } else if normalized.starts_with("credential.") {
-            return Err(invalid_credential_property(format!(
-                "unknown catalog credential property: {key}"
-            )));
-        } else {
-            provider_properties.push((key, value));
-        }
-    }
-
-    let mut bindings = Vec::new();
-    if let Some(binding) = take_credential_binding(
-        &mut credential_fields,
-        "credential.catalog-control",
-        CatalogCredentialPurpose::CatalogControl,
-    )? {
-        bindings.push(binding);
-    }
-    if let Some(binding) = take_credential_binding(
-        &mut credential_fields,
-        "credential.object-store-data",
-        CatalogCredentialPurpose::ObjectStoreData,
-    )? {
-        bindings.push(binding);
-    }
-    if let Some(binding) = take_credential_binding(
-        &mut credential_fields,
-        "credential.object-store-metadata",
-        CatalogCredentialPurpose::ObjectStoreMetadata,
-    )? {
-        bindings.push(binding);
-    }
-    // The execution node's own catalog identity (CAD-1 D1). Declared like any
-    // other binding: the property names a reference, and the material lives in
-    // that role's local registry.
-    if let Some(binding) = take_credential_binding(
-        &mut credential_fields,
-        "credential.data-credential-vending",
-        CatalogCredentialPurpose::DataCredentialVending,
-    )? {
-        bindings.push(binding);
-    }
-    debug_assert!(credential_fields.is_empty());
-    let bindings = canonicalize_catalog_credential_bindings(bindings)
-        .map_err(|error| invalid_credential_property(error.to_string()))?;
-    Ok((bindings, provider_properties))
-}
-
-fn take_credential_binding(
-    fields: &mut BTreeMap<String, String>,
-    prefix: &str,
-    purpose: CatalogCredentialPurpose,
-) -> Result<Option<CatalogCredentialBinding>, CatalogApplicationError> {
-    let role = fields.remove(&format!("{prefix}.consumer-role"));
-    let mode = fields.remove(&format!("{prefix}.mode"));
-    let name = fields.remove(&format!("{prefix}.name"));
-    let generation = fields.remove(&format!("{prefix}.generation"));
-    if role.is_none() && mode.is_none() && name.is_none() && generation.is_none() {
-        return Ok(None);
-    }
-    let role = match role.as_deref() {
-        Some("frontend") => CredentialConsumerRole::Frontend,
-        Some("backend") => CredentialConsumerRole::Backend,
-        Some("frontend-and-backend") => CredentialConsumerRole::FrontendAndBackend,
-        Some(_) => {
-            return Err(invalid_credential_property(
-                "unknown catalog credential consumer role",
-            ));
-        }
-        None => {
-            return Err(invalid_credential_property(
-                "catalog credential binding requires consumer-role",
-            ));
-        }
-    };
-    let mode = match mode.as_deref() {
-        Some("static") => {
-            let name = name.as_deref().ok_or_else(|| {
-                invalid_credential_property("static catalog credential binding requires name")
-            })?;
-            let generation = generation.as_deref().ok_or_else(|| {
-                invalid_credential_property("static catalog credential binding requires generation")
-            })?;
-            CatalogCredentialMode::Static(
-                StaticCredentialReference::try_new(name, generation)
-                    .map_err(|error| invalid_credential_property(error.to_string()))?,
+        if let Some(store) = &self.development_reference_store {
+            CatalogAttachmentRepository::observe_references_from(
+                store.as_ref(),
+                self.reference_reader.as_ref(),
+                &command.instance_id,
+                256,
+                execution,
             )
+            .await
+            .map_err(repository_error)?;
         }
-        Some("node-local") => {
-            let name = name.as_deref().ok_or_else(|| {
-                invalid_credential_property("node-local catalog credential binding requires name")
-            })?;
-            let generation = generation.as_deref().ok_or_else(|| {
-                invalid_credential_property(
-                    "node-local catalog credential binding requires generation",
-                )
-            })?;
-            CatalogCredentialMode::NodeLocal(
-                NodeLocalCredentialReference::try_new(name, generation)
-                    .map_err(|error| invalid_credential_property(error.to_string()))?,
-            )
-        }
-        Some("vended") => {
-            if name.is_some() || generation.is_some() {
-                return Err(invalid_credential_property(
-                    "vended catalog credential binding forbids name and generation",
-                ));
+        source.remove_exact_with(observed.properties().handle(), || {
+            if let Some(receipt) = receipt {
+                receipt.record_memory_commit();
             }
-            CatalogCredentialMode::Vended
-        }
-        Some(_) => {
-            return Err(invalid_credential_property(
-                "unknown catalog credential mode",
-            ));
-        }
-        None => {
-            return Err(invalid_credential_property(
-                "catalog credential binding requires mode",
-            ));
-        }
-    };
-    CatalogCredentialBinding::try_new(purpose, role, mode)
-        .map(Some)
-        .map_err(|error| invalid_credential_property(error.to_string()))
-}
-
-fn invalid_credential_property(message: impl Into<String>) -> CatalogApplicationError {
-    CatalogApplicationError::new(CatalogApplicationErrorKind::InvalidRequest, message)
+            self.retire_projection(&command.instance_id);
+        })
+    }
 }
 
 fn catalog_provider_id(
@@ -1795,6 +1558,10 @@ fn materialization_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_spi::connector::{
+        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
+        CredentialConsumerRole, StaticCredentialReference,
+    };
 
     #[tokio::test]
     async fn reserved_system_catalog_rejection_precedes_source_and_property_admission() {
@@ -1808,7 +1575,7 @@ mod tests {
             for conditional in [false, true] {
                 let instance_id = ConnectorInstanceId::parse(name).unwrap();
                 let create = service
-                    .create_catalog_with_execution(
+                    .create_catalog_internal(
                         CatalogCreateCommand {
                             instance_id: instance_id.clone(),
                             display_name: name.into(),
@@ -1817,13 +1584,12 @@ mod tests {
                             if_not_exists: conditional,
                         },
                         None,
-                        None,
                     )
                     .await
                     .unwrap_err();
                 assert_eq!(create.kind(), CatalogApplicationErrorKind::AlreadyExists);
                 let drop = service
-                    .drop_catalog_with_execution(
+                    .drop_development_catalog(
                         CatalogDropCommand {
                             instance_id,
                             if_exists: conditional,
@@ -1846,104 +1612,7 @@ mod tests {
         assert_eq!(service.projection_count(), 0);
     }
 
-    #[test]
-    fn create_catalog_extracts_node_local_sources_without_retyping_static() {
-        let properties = [
-            ("credential.object-store-data.consumer-role", "backend"),
-            ("credential.object-store-data.mode", "node-local"),
-            ("credential.object-store-data.name", "worker-source"),
-            ("credential.object-store-data.generation", "blue"),
-            ("warehouse", "s3://warehouse/"),
-        ]
-        .into_iter()
-        .map(|(key, value)| (key.to_string(), value.to_string()))
-        .collect();
-        let (bindings, provider) = extract_catalog_credential_bindings(properties).unwrap();
-        assert_eq!(bindings.len(), 1);
-        assert_eq!(
-            bindings[0].node_local_reference().unwrap().name(),
-            "worker-source"
-        );
-        assert!(bindings[0].static_reference().is_none());
-        assert_eq!(
-            provider,
-            vec![("warehouse".to_string(), "s3://warehouse/".to_string())]
-        );
-    }
-
     use std::sync::atomic::AtomicUsize;
-
-    #[tokio::test]
-    async fn reconcile_borrows_one_context_for_enumeration_and_each_independent_reread() {
-        use novarocks_state_store_api::{StateStoreExecutionContext, StateStoreReadExecution};
-        struct ReadRequests {
-            base: StateStoreExecutionContext,
-            issued: Mutex<Vec<Instant>>,
-        }
-        impl StateStoreReadExecution for ReadRequests {
-            fn read_transaction_context(
-                &self,
-            ) -> Result<
-                StateStoreExecutionContext,
-                novarocks_state_store_api::StateStoreExecutionFailure,
-            > {
-                let mut issued = self.issued.lock().unwrap();
-                let fixed = self.base.with_deadline(
-                    self.base.deadline() - Duration::from_secs(10 - issued.len() as u64),
-                );
-                issued.push(fixed.deadline());
-                Ok(fixed)
-            }
-        }
-        let (store, _port, absolute, reads, _) =
-            CatalogAttachmentRepository::original_read_fixture();
-        let repository = CatalogAttachmentRepository::open_in(
-            store,
-            novarocks_state_store_runtime::StateStoreRunPolicy::default(),
-            &absolute,
-        )
-        .await
-        .unwrap();
-        reads.lock().unwrap().clear();
-        let control = Arc::new(
-            ConnectorControlHost::with_role_factories(vec![Arc::new(FailingRoleFactory {
-                disposition: ConnectorMaterializationRetryDisposition::UntilDefinitionChanges,
-                calls: Arc::new(AtomicUsize::new(0)),
-            })])
-            .unwrap(),
-        );
-        let service = Arc::new(CatalogApplicationService::new(
-            CatalogDesiredStateSource::dynamic_state_store(repository),
-            control,
-            Arc::new(TestRuntimePublisher),
-            Handle::current(),
-            Arc::new(TestReferenceReader),
-        ));
-        for name in ["absent-a", "absent-b"] {
-            service.projections.lock().unwrap().insert(
-                ConnectorInstanceId::parse(name).unwrap(),
-                LocalProjection::Unavailable {
-                    attachment_id: Uuid::now_v7(),
-                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                    reason: "original candidate must be reread".into(),
-                },
-            );
-        }
-        let request = ReadRequests {
-            base: absolute,
-            issued: Mutex::new(Vec::new()),
-        };
-        service.reconcile_snapshot_in(1, 1, &request).await.unwrap();
-        let issued = request.issued.lock().unwrap();
-        assert_eq!(
-            issued.len(),
-            3,
-            "one enumeration and two independent read transactions"
-        );
-        assert_eq!(*reads.lock().unwrap(), *issued);
-        assert!(issued.windows(2).all(|pair| pair[0] < pair[1]));
-        assert!(service.projections.lock().unwrap().is_empty());
-    }
 
     #[test]
     fn catalog_boundary_retains_connector_author_facts_and_occurrence() {
@@ -1959,66 +1628,6 @@ mod tests {
         assert_eq!(source.downcast_ref::<ConnectorError>(), Some(&connector));
         let clone = error.clone();
         assert_eq!(clone.source_failure(), Some(source));
-    }
-
-    fn vending_properties() -> Vec<(String, String)> {
-        [
-            ("credential.catalog-control.consumer-role", "frontend"),
-            ("credential.catalog-control.mode", "static"),
-            ("credential.catalog-control.name", "coordinator"),
-            ("credential.catalog-control.generation", "v1"),
-            (
-                "credential.data-credential-vending.consumer-role",
-                "backend",
-            ),
-            ("credential.data-credential-vending.mode", "static"),
-            ("credential.data-credential-vending.name", "executor"),
-            ("credential.data-credential-vending.generation", "v1"),
-            ("warehouse", "s3://warehouse"),
-        ]
-        .into_iter()
-        .map(|(key, value)| (key.to_string(), value.to_string()))
-        .collect()
-    }
-
-    #[test]
-    fn an_execution_node_vending_binding_is_declared_like_any_other() {
-        // CAD-1 D1 reaches a deployment through catalog properties: the property
-        // names a reference, and the material stays in that role's own registry.
-        let (bindings, provider) =
-            extract_catalog_credential_bindings(vending_properties()).expect("bindings");
-        assert_eq!(bindings.len(), 2);
-        assert!(bindings.iter().any(|binding| binding.purpose()
-            == CatalogCredentialPurpose::DataCredentialVending
-            && binding.consumer_role() == CredentialConsumerRole::Backend));
-        assert_eq!(
-            provider,
-            vec![("warehouse".to_string(), "s3://warehouse".to_string())]
-        );
-    }
-
-    #[test]
-    fn the_two_catalog_identities_must_not_name_one_credential() {
-        // CAD-1 D9's residual check, reached through the property surface an
-        // operator actually types. Without it the identity split degrades at
-        // deployment time with nothing to notice it.
-        let mut properties = vending_properties();
-        for (key, value) in properties.iter_mut() {
-            if key == "credential.data-credential-vending.name" {
-                *value = "coordinator".to_string();
-            }
-        }
-        assert!(extract_catalog_credential_bindings(properties).is_err());
-    }
-
-    #[test]
-    fn an_unknown_credential_property_is_still_refused() {
-        let mut properties = vending_properties();
-        properties.push((
-            "credential.data-credential-vending.principal".to_string(),
-            "x".to_string(),
-        ));
-        assert!(extract_catalog_credential_bindings(properties).is_err());
     }
 
     use futures::FutureExt;
@@ -2119,16 +1728,18 @@ mod tests {
     }
 
     fn scheduler_entry(instance: &str) -> CatalogDesiredStateEntry {
-        CatalogDesiredStateEntry::from_attachment(&CatalogAttachment {
-            attachment_id: Uuid::now_v7(),
-            instance_id: ConnectorInstanceId::parse(instance).expect("instance id"),
-            provider_id: ConnectorProviderId::parse("iceberg").expect("provider id"),
-            display_name: instance.to_owned(),
-            durable_properties: vec![("type".to_owned(), "iceberg".to_owned())],
-            credential_bindings: Vec::new(),
-            created_at_ms: 1,
-        })
-        .expect("desired-state entry")
+        CatalogDesiredStateEntry::new(
+            crate::CatalogSourceEntryIdentity::new(Uuid::now_v7()),
+            CatalogLogicalConfig::try_new(
+                ConnectorInstanceId::parse(instance).expect("instance id"),
+                ConnectorProviderId::parse("iceberg").expect("provider id"),
+                instance,
+                vec![("type".to_owned(), "iceberg".to_owned())],
+                Vec::new(),
+                1,
+            )
+            .expect("logical config"),
+        )
     }
 
     fn scheduler_port(factory: Arc<FailingRoleFactory>) -> Arc<CatalogApplicationService> {
@@ -2152,18 +1763,12 @@ mod tests {
         }));
         let entry = scheduler_entry("catalog.scheduler");
         assert!(
-            port.enqueue_materialization(
-                entry.clone(),
-                CatalogDesiredStateSourceMode::DynamicStateStore
-            )
-            .expect("first enqueue")
+            port.enqueue_materialization(entry.clone(), CatalogDesiredStateSourceMode::StaticFile)
+                .expect("first enqueue")
         );
         assert!(
-            port.enqueue_materialization(
-                entry.clone(),
-                CatalogDesiredStateSourceMode::DynamicStateStore
-            )
-            .expect("same key enqueue")
+            port.enqueue_materialization(entry.clone(), CatalogDesiredStateSourceMode::StaticFile)
+                .expect("same key enqueue")
         );
         tokio::time::sleep(Duration::from_millis(260)).await;
         assert!(
@@ -2172,7 +1777,7 @@ mod tests {
         );
         port.retire_projection(entry.config().instance_id());
         let key = entry
-            .catalog_properties(CatalogDesiredStateSourceMode::DynamicStateStore)
+            .catalog_properties(CatalogDesiredStateSourceMode::StaticFile)
             .expect("properties")
             .handle()
             .clone();
@@ -2187,14 +1792,11 @@ mod tests {
             calls: Arc::clone(&calls),
         }));
         let entry = scheduler_entry("catalog.permanent");
-        port.enqueue_materialization(
-            entry.clone(),
-            CatalogDesiredStateSourceMode::DynamicStateStore,
-        )
-        .expect("enqueue");
+        port.enqueue_materialization(entry.clone(), CatalogDesiredStateSourceMode::StaticFile)
+            .expect("enqueue");
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        port.enqueue_materialization(entry, CatalogDesiredStateSourceMode::DynamicStateStore)
+        port.enqueue_materialization(entry, CatalogDesiredStateSourceMode::StaticFile)
             .expect("same permanent key remains suppressed");
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -2305,10 +1907,7 @@ mod tests {
         let entry = scheduler_entry("catalog.steady");
         let instance_id = entry.config().instance_id().clone();
 
-        port.materialize_entry(
-            entry.clone(),
-            CatalogDesiredStateSourceMode::DynamicStateStore,
-        );
+        port.materialize_entry(entry.clone(), CatalogDesiredStateSourceMode::StaticFile);
         // `observation` rather than `admit_catalog`: the latter refuses first
         // on "this frontend has no configured desired-state source", which is
         // a property of this source-free fixture and not of the projection
@@ -2328,7 +1927,7 @@ mod tests {
         let (submitted, work) = port
             .submit_materialization(
                 entry.clone(),
-                CatalogDesiredStateSourceMode::DynamicStateStore,
+                CatalogDesiredStateSourceMode::StaticFile,
                 None,
             )
             .expect("submit the stale reconcile observation");
@@ -2340,10 +1939,7 @@ mod tests {
         ));
 
         for _ in 0..5 {
-            port.materialize_entry(
-                entry.clone(),
-                CatalogDesiredStateSourceMode::DynamicStateStore,
-            );
+            port.materialize_entry(entry.clone(), CatalogDesiredStateSourceMode::StaticFile);
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(
@@ -2359,7 +1955,7 @@ mod tests {
         // The suppression is a function of what is installed, not of what has
         // been seen: with the projection retired, the same entry materializes.
         port.retire_projection(&instance_id);
-        port.materialize_entry(entry, CatalogDesiredStateSourceMode::DynamicStateStore);
+        port.materialize_entry(entry, CatalogDesiredStateSourceMode::StaticFile);
         tokio::time::timeout(Duration::from_secs(2), async {
             while calls.load(Ordering::SeqCst) < 2 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -2424,169 +2020,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn create_catalog_extracts_closed_typed_credential_properties() {
-        let (bindings, properties) = extract_catalog_credential_bindings(vec![
-            ("type".to_string(), "iceberg".to_string()),
-            (
-                "credential.object-store-data.generation".to_string(),
-                "blue".to_string(),
-            ),
-            (
-                "credential.catalog-control.consumer-role".to_string(),
-                "frontend".to_string(),
-            ),
-            (
-                "credential.object-store-data.consumer-role".to_string(),
-                "backend".to_string(),
-            ),
-            (
-                "credential.catalog-control.mode".to_string(),
-                "static".to_string(),
-            ),
-            (
-                "credential.object-store-data.mode".to_string(),
-                "static".to_string(),
-            ),
-            (
-                "credential.catalog-control.name".to_string(),
-                "rest-control".to_string(),
-            ),
-            (
-                "credential.object-store-data.name".to_string(),
-                "warehouse-data".to_string(),
-            ),
-            (
-                "credential.catalog-control.generation".to_string(),
-                "blue".to_string(),
-            ),
-            (
-                "credential.object-store-metadata.consumer-role".to_string(),
-                "frontend".to_string(),
-            ),
-            (
-                "credential.object-store-metadata.mode".to_string(),
-                "static".to_string(),
-            ),
-            (
-                "credential.object-store-metadata.name".to_string(),
-                "warehouse-metadata".to_string(),
-            ),
-            (
-                "credential.object-store-metadata.generation".to_string(),
-                "blue".to_string(),
-            ),
-        ])
-        .expect("typed credential bindings");
-        assert_eq!(
-            properties,
-            vec![("type".to_string(), "iceberg".to_string())]
-        );
-        assert_eq!(bindings.len(), 3);
-        assert_eq!(
-            bindings[0].purpose(),
-            CatalogCredentialPurpose::CatalogControl
-        );
-        assert_eq!(
-            bindings[1].purpose(),
-            CatalogCredentialPurpose::ObjectStoreData
-        );
-        assert_eq!(bindings[1].consumer_role(), CredentialConsumerRole::Backend);
-        assert_eq!(
-            bindings[2].purpose(),
-            CatalogCredentialPurpose::ObjectStoreMetadata
-        );
-        assert_eq!(
-            bindings[2].consumer_role(),
-            CredentialConsumerRole::Frontend
-        );
-    }
-
-    #[test]
-    fn create_catalog_rejects_unknown_partial_and_conflicting_credential_properties() {
-        for properties in [
-            vec![(
-                "credential.object-store-data.typo".to_string(),
-                "static".to_string(),
-            )],
-            vec![(
-                "credential.object-store-data.mode".to_string(),
-                "static".to_string(),
-            )],
-            vec![
-                (
-                    "credential.object-store-data.consumer-role".to_string(),
-                    "frontend-and-backend".to_string(),
-                ),
-                (
-                    "credential.object-store-data.mode".to_string(),
-                    "static".to_string(),
-                ),
-                (
-                    "credential.object-store-data.name".to_string(),
-                    "warehouse-data".to_string(),
-                ),
-                (
-                    "credential.object-store-data.generation".to_string(),
-                    "blue".to_string(),
-                ),
-            ],
-            vec![
-                (
-                    "credential.object-store-data.consumer-role".to_string(),
-                    "frontend-and-backend".to_string(),
-                ),
-                (
-                    "credential.object-store-data.mode".to_string(),
-                    "vended".to_string(),
-                ),
-                (
-                    "credential.object-store-data.name".to_string(),
-                    "forbidden".to_string(),
-                ),
-            ],
-            vec![
-                (
-                    "credential.object-store-data.consumer-role".to_string(),
-                    "frontend-and-backend".to_string(),
-                ),
-                (
-                    "CREDENTIAL.OBJECT-STORE-DATA.CONSUMER-ROLE".to_string(),
-                    "frontend-and-backend".to_string(),
-                ),
-                (
-                    "credential.object-store-data.mode".to_string(),
-                    "vended".to_string(),
-                ),
-            ],
-            vec![
-                (
-                    "credential.object-store-metadata.consumer-role".to_string(),
-                    "frontend".to_string(),
-                ),
-                (
-                    "credential.object-store-metadata.mode".to_string(),
-                    "vended".to_string(),
-                ),
-            ],
-        ] {
-            assert_eq!(
-                extract_catalog_credential_bindings(properties)
-                    .expect_err("invalid credential properties must fail admission")
-                    .kind(),
-                CatalogApplicationErrorKind::InvalidRequest
-            );
-        }
-    }
-
-    #[test]
-    fn create_catalog_allows_an_explicitly_binding_free_local_definition() {
-        let (bindings, properties) =
-            extract_catalog_credential_bindings(vec![("type".to_string(), "local".to_string())])
-                .expect("local catalog definition");
-        assert!(bindings.is_empty());
-        assert_eq!(properties, vec![("type".to_string(), "local".to_string())]);
-    }
     struct DrainingControlResolver {
         entered: tokio::sync::Notify,
         gate: (std::sync::Mutex<bool>, std::sync::Condvar),
@@ -2729,7 +2162,7 @@ mod tests {
                 .unwrap(),
             )
         };
-        let mode = CatalogDesiredStateSourceMode::DynamicStateStore;
+        let mode = CatalogDesiredStateSourceMode::StaticFile;
         let (_, work) = port
             .submit_materialization(entry(old_id, "old"), mode, None)
             .unwrap();
@@ -2874,7 +2307,7 @@ mod tests {
             )
         };
         let first_entry = entry(identity, "v1");
-        let mode = CatalogDesiredStateSourceMode::DynamicStateStore;
+        let mode = CatalogDesiredStateSourceMode::StaticFile;
         let (_, first_work) = port
             .submit_materialization(first_entry.clone(), mode, None)
             .unwrap();
@@ -3473,7 +2906,7 @@ mod tests {
                     .unwrap(),
                 )
             };
-            let mode = CatalogDesiredStateSourceMode::DynamicStateStore;
+            let mode = CatalogDesiredStateSourceMode::StaticFile;
             let (_, work) = port
                 .submit_materialization(entry("v1"), mode, None)
                 .unwrap();

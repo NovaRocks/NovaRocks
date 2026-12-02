@@ -18,7 +18,7 @@
 //! Iceberg materialized-view metadata statement dispatch.
 
 use novarocks_parser::ast::Visit;
-use novarocks_types::naming::normalize_identifier;
+use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 
 /// Analyze the output column types of a MV SELECT SQL without executing it.
 ///
@@ -35,7 +35,7 @@ fn normalize_incremental_mv_base_ref(
     base_ref: &novarocks_types::naming::TableIdentity,
 ) -> Result<(String, String, String), String> {
     Ok((
-        normalize_identifier(&base_ref.catalog)?,
+        normalize_catalog_name(&base_ref.catalog)?,
         normalize_identifier(&base_ref.namespace)?,
         normalize_identifier(&base_ref.table)?,
     ))
@@ -60,7 +60,7 @@ pub(crate) fn validate_incremental_mv_base_ref(
     let actual = {
         let (catalog, namespace, table) = &refs[0];
         (
-            normalize_identifier(catalog).map_err(|e| {
+            normalize_catalog_name(catalog).map_err(|e| {
                 format!("incremental MV refresh stored SQL has invalid catalog reference: {e}")
             })?,
             normalize_identifier(namespace).map_err(|e| {

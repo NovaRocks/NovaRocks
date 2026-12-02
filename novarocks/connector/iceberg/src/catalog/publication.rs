@@ -21,7 +21,7 @@
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorRequestContext};
 use std::time::{Duration, Instant};
 
-pub(crate) const EVIDENCE_TIMEOUT: &str = "novarocks.publication.evidence-timeout-ms";
+pub const EVIDENCE_TIMEOUT: &str = "novarocks.publication.evidence-timeout-ms";
 pub(crate) const FINALIZATION_TIMEOUT: &str = "novarocks.publication.finalization-timeout-ms";
 pub(crate) const RECLAMATION_TIMEOUT: &str = "novarocks.publication.reclamation-timeout-ms";
 pub(crate) const RECLAMATION_FRESHNESS: &str = "novarocks.publication.reclamation-freshness-ms";
@@ -56,18 +56,7 @@ impl CatalogEvidencePolicy {
                 RECLAMATION_FRESHNESS => &mut policy.freshness,
                 _ => continue,
             };
-            let millis = value
-                .parse::<u32>()
-                .ok()
-                .filter(|millis| *millis > 0 && *millis <= i32::MAX as u32)
-                .ok_or_else(|| {
-                    format!("{key} must be an integer in 1..=2147483647 milliseconds")
-                })?;
-            let duration = Duration::from_millis(u64::from(millis));
-            if Instant::now().checked_add(duration).is_none() {
-                return Err(format!("{key} exceeds the monotonic clock range"));
-            }
-            *slot = duration;
+            *slot = parse_publication_budget(key, value)?;
         }
         Ok(policy)
     }
@@ -93,6 +82,19 @@ impl CatalogEvidencePolicy {
     pub(crate) fn begin_reclamation(&self) -> Result<EvidenceContext, ConnectorError> {
         EvidenceContext::new(self.reclamation, EvidencePhase::Reclamation)
     }
+}
+
+pub(crate) fn parse_publication_budget(key: &str, value: &str) -> Result<Duration, String> {
+    let millis = value
+        .parse::<u32>()
+        .ok()
+        .filter(|millis| *millis > 0 && *millis <= i32::MAX as u32)
+        .ok_or_else(|| format!("{key} must be an integer in 1..=2147483647 milliseconds"))?;
+    let duration = Duration::from_millis(u64::from(millis));
+    if Instant::now().checked_add(duration).is_none() {
+        return Err(format!("{key} exceeds the monotonic clock range"));
+    }
+    Ok(duration)
 }
 
 /// The purpose of the original catalog phase grant, not a second authority.

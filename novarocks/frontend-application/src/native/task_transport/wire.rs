@@ -18,19 +18,7 @@
 //! Pure frontend Native wire projections. No scheduling, metrics or logging.
 
 use super::*;
-
-/// The five typed messages one establish carries.
-///
-/// Boxed inside [`OperationWireContent`]: an establish is by far the largest
-/// request in the protocol, and every other variant would otherwise pay for
-/// its size.
-pub struct EstablishWireContent {
-    pub catalog_set: CatalogSet,
-    pub initial_runtime_filter: proto::RuntimeFilterContribution,
-    pub initial_credential: proto::ParticipationCredentialDomain,
-    pub query_options: proto::QueryOptions,
-    pub native_compatibility_id: Option<proto::NativeCompatibilityId>,
-}
+use novarocks_proto_models::catalog::ParticipationCatalogAssignment;
 
 /// Encodes one intent, projecting its own payloads back to the wire.
 ///
@@ -108,32 +96,7 @@ pub fn encode_participation_operation(
 ) -> Result<proto::TaskOperation, String> {
     match request {
         UpdateParticipation::Establish(establish) => {
-            let catalog_set = stored_message::<CatalogSet>(establish.catalog_binding().as_ref())
-                .ok_or("establish catalog binding is not a codec-produced catalog set")?;
-            let filter = stored_message::<proto::RuntimeFilterContribution>(
-                establish.initial_runtime_filter().as_ref(),
-            )
-            .ok_or("establish runtime filter is not a codec-produced contribution")?;
-            let query_options =
-                stored_message::<proto::QueryOptions>(establish.query_options().as_ref())
-                    .ok_or("establish query options are not codec-produced")?;
-            let credential = stored_credential(establish.initial_credential().material().as_ref())
-                .ok_or("establish credential is not codec-produced material")?;
-            Ok(encode_establish_participation(
-                establish,
-                catalog_set.clone(),
-                filter.clone(),
-                proto::ParticipationCredentialDomain {
-                    credential_domain_id: establish
-                        .initial_credential()
-                        .credential_domain_id()
-                        .get(),
-                    epoch: establish.initial_credential().epoch().get(),
-                    descriptors: credential.descriptors().to_vec(),
-                },
-                *query_options,
-                attempt.native_compatibility_id,
-            ))
+            encode_establish_participation_operation(establish, attempt)
         }
         UpdateParticipation::AdvanceDomain(advance) => {
             let domain = codec_domain::encode_neutral_participation_domain(
@@ -151,8 +114,9 @@ pub fn encode_establish_participation_operation(
     establish: &novarocks_execution::task_execution::EstablishParticipation,
     attempt: &AttemptWireFacts,
 ) -> Result<proto::TaskOperation, String> {
-    let catalog_set = stored_message::<CatalogSet>(establish.catalog_binding().as_ref())
-        .ok_or("establish catalog binding is not a codec-produced catalog set")?;
+    let assignment =
+        stored_message::<ParticipationCatalogAssignment>(establish.catalog_binding().as_ref())
+            .ok_or("establish catalog assignment is not codec-produced")?;
     let filter = stored_message::<proto::RuntimeFilterContribution>(
         establish.initial_runtime_filter().as_ref(),
     )
@@ -163,7 +127,7 @@ pub fn encode_establish_participation_operation(
         .ok_or("establish credential is not codec-produced material")?;
     Ok(encode_establish_participation(
         establish,
-        catalog_set.clone(),
+        assignment,
         filter.clone(),
         proto::ParticipationCredentialDomain {
             credential_domain_id: establish.initial_credential().credential_domain_id().get(),

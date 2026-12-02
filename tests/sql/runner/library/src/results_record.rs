@@ -1868,7 +1868,9 @@ mod lifecycle_tests {
                     ("outside", "0.001", 1, "fail"),
                 ] {
                     let base_fe = root.join(format!("{name}-base-fe.toml"));
+                    let base_be = root.join(format!("{name}-base-be.toml"));
                     fs::write(&base_fe, "").unwrap();
+                    fs::write(&base_be, "").unwrap();
                     let launch_dir = root.join(format!("{name}-launch"));
                     fs::create_dir(&launch_dir).unwrap();
                     let failure_dir = root.join("failures");
@@ -1899,6 +1901,8 @@ mod lifecycle_tests {
                         launch_dir.to_str().unwrap(),
                         "--external-fe-config",
                         base_fe.to_str().unwrap(),
+                        "--external-be-config",
+                        base_be.to_str().unwrap(),
                         "--results-file",
                         prepare_output.to_str().unwrap(),
                     ]))

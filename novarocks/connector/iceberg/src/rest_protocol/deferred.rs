@@ -124,6 +124,10 @@ impl FrozenLoadTable {
         &self.metadata
     }
 
+    pub(crate) fn identifier(&self) -> &TableIdent {
+        &self.ident
+    }
+
     /// Materialize the frozen response with the caller's FileIO.
     pub(crate) fn materialize(self, file_io: FileIO) -> crate::iceberg::Result<Table> {
         let builder = Table::builder()

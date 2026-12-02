@@ -21,6 +21,10 @@ mod node_properties;
 mod properties;
 mod references;
 
+mod catalog_batch;
+mod catalog_declaration;
+mod catalog_files;
+mod catalog_scope_files;
 mod declarations;
 mod iceberg;
 mod impact;
@@ -30,6 +34,16 @@ mod report;
 mod resource;
 mod value;
 
+pub use catalog_batch::{
+    PreparedCatalogDeployment, PreparedRoleCatalog, PreparedRoleIcebergCatalog, RoleIcebergCatalog,
+};
+pub use catalog_declaration::{
+    IcebergRoleInputs, PreparedIcebergDeclaration, prepare_iceberg_catalog_definition,
+};
+pub use catalog_files::{CatalogDeploymentConfig, CatalogDeploymentFiles, CatalogFiles};
+pub use catalog_scope_files::{
+    ICEBERG_DATA_SCOPE_FILE, ICEBERG_METADATA_SCOPE_FILE, prepare_iceberg_ecs_scopes,
+};
 pub use declarations::{
     DeclarationRegistry, DefaultPolicy, Policy, PropertyDeclaration, RegistryError, Roles,
     ValueSyntax,

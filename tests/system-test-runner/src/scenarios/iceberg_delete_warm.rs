@@ -133,13 +133,7 @@ impl Scenario for IcebergDeleteWarmConcurrent {
             table_name(&case.table)?;
             cases.push(case.clone());
         }
-        let launch = delete_launch_config(
-            root,
-            rest,
-            true,
-            &rest.endpoints().minio_endpoint,
-            Default::default(),
-        )?;
+        let launch = delete_launch_config(root, rest, true, &rest.endpoints().minio_endpoint)?;
         fixture.input = Some(PreparedWarmInput {
             receipt_path: generated.path,
             receipt_sha256: generated.sha256,

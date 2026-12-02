@@ -19,12 +19,7 @@ use serde::{Deserialize, Deserializer};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::catalog_credential_registry::{
-    CatalogCredentialMaterial, CatalogCredentialRegistry, CatalogCredentialRegistryEntry,
-    IcebergRestBearerCredentialMaterial, IcebergRestOauth2CredentialMaterial,
-    MAX_ROLE_LOCAL_CREDENTIAL_ENTRIES, S3CredentialMaterial,
-};
-use crate::catalog_source_config::{CatalogSourceConfig, preflight_catalog_source};
+use crate::deployment_config::{CatalogDeploymentConfig, PreparedCatalogDeployment};
 use crate::env_reference::resolve_env_references;
 use crate::state_store_config::{StateStoreAppConfig, StateStoreConfig};
 use crate::state_store_limits::StateStoreLimitOverrides;
@@ -37,9 +32,6 @@ use novarocks_memory::{AuthorityConfig, ConfigError as MemoryConfigError};
 use novarocks_native_adapter::FrontendTaskTransportBudget;
 use novarocks_native_trust::NativeTransportMode;
 use novarocks_secret::SecretValue;
-use novarocks_spi::connector::{
-    CatalogCredentialPurpose, NodeLocalCredentialReference, StaticCredentialReference,
-};
 use novarocks_state_store_runtime::StateStoreRunPolicy;
 use novarocks_types::{ClusterRole, NativeEndpoint};
 use novarocks_worker::LeaseBounds;
@@ -51,6 +43,8 @@ pub const DEFAULT_FRONTEND_CLEANUP_TIMEOUT_MS: u64 = 30_000;
 const RETIRED_STARROCKS_CONFIG_ERROR: &str = "[connector.starrocks] is no longer supported; this binary's sealed providers are `iceberg` and `paimon`";
 const RETIRED_MYSQL_PORT_CONFIG_ERROR: &str =
     "standalone_server.mysql_port is retired; use standalone_server.trino_port";
+const RETIRED_CATALOG_SOURCE_ERROR: &str = "[catalog_source] is retired; configure [catalog] and put catalog definitions in the role-local properties directories";
+const RETIRED_CATALOG_CREDENTIAL_REGISTRY_ERROR: &str = "[[connector.credentials]] is retired; configure credentials in each role's catalog properties and same-name extension";
 
 fn default_log_level() -> String {
     "info".to_string()
@@ -435,10 +429,12 @@ pub struct NovaRocksConfig {
     #[serde(default)]
     pub server: ServerConfig,
 
-    /// FE-only closed desired-state source selection. It is validated and, for
-    /// StaticFile, fully parsed by deployable-role preflight.
+    /// Properties for the role's local catalog directory.
     #[serde(default)]
-    pub catalog_source: Option<CatalogSourceConfig>,
+    pub catalog: CatalogDeploymentConfig,
+
+    #[serde(skip)]
+    pub(crate) prepared_catalogs: Option<PreparedCatalogDeployment>,
 
     #[serde(default)]
     pub runtime: RuntimeConfig,
@@ -460,8 +456,12 @@ pub struct NovaRocksConfig {
     #[serde(default)]
     pub standalone_server: Option<StandaloneServerConfig>,
 
-    #[serde(default, deserialize_with = "deserialize_connector_config")]
-    pub connector: ConnectorConfig,
+    #[serde(
+        default,
+        rename = "connector",
+        deserialize_with = "reject_connector_config"
+    )]
+    _connector: (),
 
     #[serde(default)]
     pub cluster: ClusterConfig,
@@ -518,8 +518,20 @@ impl NovaRocksConfig {
                 path.display()
             );
         }
-        preflight_catalog_source(&mut cfg, path)?;
+        validate_frontend_shutdown_timeouts(&cfg)?;
+        cfg.prepared_catalogs =
+            Some(
+                cfg.catalog
+                    .prepare_with_env(cfg.cluster.role, path, None, |key| std::env::var_os(key))?,
+            );
         Ok(cfg)
+    }
+
+    /// Return the immutable role catalog batch admitted by deployable loading.
+    pub fn require_prepared_catalogs(&self) -> Result<&PreparedCatalogDeployment> {
+        self.prepared_catalogs
+            .as_ref()
+            .context("catalog deployment has not passed role preflight")
     }
 }
 
@@ -611,11 +623,19 @@ fn load_resolved_config_value(path: &Path) -> Result<toml::Value> {
 }
 
 fn reject_retired_configuration(value: &toml::Value) -> Result<()> {
-    let has_starrocks = value
-        .get("connector")
-        .and_then(toml::Value::as_table)
-        .is_some_and(|connector| connector.contains_key("starrocks"));
-    anyhow::ensure!(!has_starrocks, RETIRED_STARROCKS_CONFIG_ERROR);
+    let connector = value.get("connector").and_then(toml::Value::as_table);
+    anyhow::ensure!(
+        !connector.is_some_and(|table| table.contains_key("starrocks")),
+        RETIRED_STARROCKS_CONFIG_ERROR,
+    );
+    anyhow::ensure!(
+        value.get("catalog_source").is_none(),
+        RETIRED_CATALOG_SOURCE_ERROR
+    );
+    anyhow::ensure!(
+        !connector.is_some_and(|table| table.contains_key("credentials")),
+        RETIRED_CATALOG_CREDENTIAL_REGISTRY_ERROR,
+    );
     let has_mysql_port = value
         .get("standalone_server")
         .and_then(toml::Value::as_table)
@@ -634,7 +654,6 @@ fn deserialize_loaded_config(path: &Path, value: toml::Value) -> Result<NovaRock
         .with_context(|| format!("deserialize config TOML: {}", path.display()))?;
     validate_state_store_configuration(&cfg)?;
     validate_application_configuration(&cfg)?;
-    validate_connector_credential_configuration(&cfg)?;
     cfg.runtime.native_ingress.validate()?;
     cfg.runtime.exchange_flow_limits()?;
     validate_query_blocking_config(&cfg.runtime)?;
@@ -685,13 +704,14 @@ impl Default for NovaRocksConfig {
             sys_log_roll_mode: default_sys_log_roll_mode(),
             sys_log_roll_num: default_sys_log_roll_num(),
             server: ServerConfig::default(),
-            catalog_source: None,
+            catalog: CatalogDeploymentConfig::default(),
+            prepared_catalogs: None,
             runtime: RuntimeConfig::default(),
             state_store: None,
             application: ApplicationConfig::default(),
             rejected_foundationdb_client: None,
             standalone_server: None,
-            connector: ConnectorConfig::default(),
+            _connector: (),
             cluster: ClusterConfig::default(),
             native_trust: None,
         }
@@ -722,12 +742,22 @@ fn validate_application_configuration(config: &NovaRocksConfig) -> Result<()> {
     Ok(())
 }
 
-fn validate_connector_credential_configuration(config: &NovaRocksConfig) -> Result<()> {
-    config
-        .connector
-        .validate_for_role(config.cluster.role)
-        .map_err(anyhow::Error::msg)
-        .context("validate role-local connector resources")
+fn validate_frontend_shutdown_timeouts(config: &NovaRocksConfig) -> Result<()> {
+    let drain = config.server.frontend_drain_timeout_ms;
+    let cleanup = config.server.frontend_cleanup_timeout_ms;
+    if config.cluster.role == ClusterRole::Be {
+        anyhow::ensure!(
+            drain == DEFAULT_FRONTEND_DRAIN_TIMEOUT_MS
+                && cleanup == DEFAULT_FRONTEND_CLEANUP_TIMEOUT_MS,
+            "frontend drain timeouts are only valid for [cluster].role=fe",
+        );
+    } else {
+        anyhow::ensure!(
+            drain != 0 && cleanup != 0 && drain.checked_add(cleanup).is_some(),
+            "frontend drain and cleanup timeouts must be non-zero and their sum must not overflow",
+        );
+    }
+    Ok(())
 }
 
 #[derive(Clone, Deserialize)]
@@ -802,190 +832,26 @@ impl ServerConfig {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct ConnectorConfig {
-    pub credentials: Vec<CatalogCredentialRegistryEntry>,
-}
-
-impl std::fmt::Debug for ConnectorConfig {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ConnectorConfig")
-            .field("credentials", &self.credentials)
-            .finish()
-    }
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
-struct ConnectorConfigWire {
-    credentials: Vec<ConnectorCredentialEntryWire>,
-    starrocks: Option<toml::Value>,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum CatalogCredentialPurposeWire {
-    CatalogControl,
-    ObjectStoreData,
-    ObjectStoreMetadata,
-    /// `purpose = "data-credential-vending"` in a backend config: the catalog
-    /// identity that node exchanges for its own data credentials (CAD-1 D1).
-    DataCredentialVending,
-}
-
-impl From<CatalogCredentialPurposeWire> for CatalogCredentialPurpose {
-    fn from(value: CatalogCredentialPurposeWire) -> Self {
-        match value {
-            CatalogCredentialPurposeWire::CatalogControl => Self::CatalogControl,
-            CatalogCredentialPurposeWire::ObjectStoreData => Self::ObjectStoreData,
-            CatalogCredentialPurposeWire::ObjectStoreMetadata => Self::ObjectStoreMetadata,
-            CatalogCredentialPurposeWire::DataCredentialVending => Self::DataCredentialVending,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum ConnectorCredentialEntryWire {
-    S3 {
-        purpose: CatalogCredentialPurposeWire,
-        name: String,
-        generation: String,
-        access_key_id: String,
-        access_key_secret: String,
-        session_token: Option<String>,
-    },
-    AliyunEcsRamRole {
-        purpose: CatalogCredentialPurposeWire,
-        name: String,
-        generation: String,
-        role_name: String,
-        scope_prefixes: Vec<String>,
-    },
-    IcebergRestOauth2 {
-        purpose: CatalogCredentialPurposeWire,
-        name: String,
-        generation: String,
-        client_id: String,
-        client_secret: String,
-    },
-    IcebergRestBearer {
-        purpose: CatalogCredentialPurposeWire,
-        name: String,
-        generation: String,
-        token: String,
-    },
-}
-
-impl ConnectorCredentialEntryWire {
-    fn into_entry(self) -> std::result::Result<CatalogCredentialRegistryEntry, String> {
-        let (purpose, name, generation, material) = match self {
-            Self::S3 {
-                purpose,
-                name,
-                generation,
-                access_key_id,
-                access_key_secret,
-                session_token,
-            } => (
-                purpose.into(),
-                name,
-                generation,
-                CatalogCredentialMaterial::S3(S3CredentialMaterial::new(
-                    SecretValue::new(access_key_id),
-                    SecretValue::new(access_key_secret),
-                    session_token.map(SecretValue::new),
-                )?),
-            ),
-            Self::AliyunEcsRamRole {
-                purpose,
-                name,
-                generation,
-                role_name,
-                scope_prefixes,
-            } => {
-                let reference = NodeLocalCredentialReference::try_new(&name, &generation)
-                    .map_err(|error| error.to_string())?;
-                let config =
-                    novarocks_fs::AliyunEcsRamRoleConfig::try_new(&role_name, scope_prefixes)
-                        .map_err(|error| error.to_string())?;
-                return CatalogCredentialRegistryEntry::try_new_node_local(
-                    purpose.into(),
-                    reference,
-                    config,
-                );
-            }
-            Self::IcebergRestOauth2 {
-                purpose,
-                name,
-                generation,
-                client_id,
-                client_secret,
-            } => (
-                purpose.into(),
-                name,
-                generation,
-                CatalogCredentialMaterial::IcebergRestOauth2(
-                    IcebergRestOauth2CredentialMaterial::new(
-                        client_id,
-                        SecretValue::new(client_secret),
-                    )?,
-                ),
-            ),
-            Self::IcebergRestBearer {
-                purpose,
-                name,
-                generation,
-                token,
-            } => (
-                purpose.into(),
-                name,
-                generation,
-                CatalogCredentialMaterial::IcebergRestBearer(
-                    IcebergRestBearerCredentialMaterial::new(SecretValue::new(token))?,
-                ),
-            ),
-        };
-        let reference = StaticCredentialReference::try_new(&name, &generation)
-            .map_err(|error| error.to_string())?;
-        CatalogCredentialRegistryEntry::try_new(purpose, reference, material)
-    }
-}
-
-fn deserialize_connector_config<'de, D: Deserializer<'de>>(
+fn reject_connector_config<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<ConnectorConfig, D::Error> {
-    let wire = ConnectorConfigWire::deserialize(deserializer)?;
-    if wire.credentials.len() > MAX_ROLE_LOCAL_CREDENTIAL_ENTRIES {
-        return Err(serde::de::Error::custom(format!(
-            "connector credential registry exceeds {MAX_ROLE_LOCAL_CREDENTIAL_ENTRIES} entries"
-        )));
+) -> std::result::Result<(), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RetiredConnectorConfig {
+        starrocks: Option<toml::Value>,
+        credentials: Option<toml::Value>,
     }
-    let credentials = wire
-        .credentials
-        .into_iter()
-        .map(ConnectorCredentialEntryWire::into_entry)
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(serde::de::Error::custom)?;
-    // Design: ADR-0139 (docs/adr/ADR-0139-sealed-active-provider-manifest.md)
-    if wire.starrocks.is_some() {
+
+    let retired = RetiredConnectorConfig::deserialize(deserializer)?;
+    if retired.starrocks.is_some() {
         return Err(serde::de::Error::custom(RETIRED_STARROCKS_CONFIG_ERROR));
     }
-    Ok(ConnectorConfig { credentials })
-}
-
-impl ConnectorConfig {
-    pub fn credential_registry(
-        &self,
-        role: ClusterRole,
-    ) -> std::result::Result<CatalogCredentialRegistry, String> {
-        CatalogCredentialRegistry::try_new(role, self.credentials.clone())
+    if retired.credentials.is_some() {
+        return Err(serde::de::Error::custom(
+            RETIRED_CATALOG_CREDENTIAL_REGISTRY_ERROR,
+        ));
     }
-
-    fn validate_for_role(&self, role: ClusterRole) -> std::result::Result<(), String> {
-        self.credential_registry(role).map(|_| ())
-    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -2981,9 +2847,6 @@ mod tests {
         );
     }
     use novarocks_native_adapter::FrontendTaskTransportBudget;
-    use novarocks_spi::connector::{
-        CatalogCredentialPurpose, NodeLocalCredentialReference, StaticCredentialReference,
-    };
     use novarocks_types::ClusterRole;
 
     #[test]
@@ -3305,6 +3168,35 @@ password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
     }
 
     #[test]
+    fn retired_catalog_inputs_are_rejected_before_environment_resolution_for_both_roles() {
+        let config = tempfile::NamedTempFile::new().expect("temporary config");
+        for role in ["fe", "be"] {
+            for (section, migration) in [
+                (
+                    "[catalog_source]\nstatic_file_path = '${ENV:RETIRED_CATALOG_SECRET_MUST_NOT_BE_RESOLVED}'\n",
+                    super::RETIRED_CATALOG_SOURCE_ERROR,
+                ),
+                (
+                    "[[connector.credentials]]\ntoken = '${ENV:RETIRED_CATALOG_SECRET_MUST_NOT_BE_RESOLVED}'\n",
+                    super::RETIRED_CATALOG_CREDENTIAL_REGISTRY_ERROR,
+                ),
+            ] {
+                std::fs::write(
+                    config.path(),
+                    format!("[cluster]\nrole = '{role}'\n{section}"),
+                )
+                .expect("write retired catalog configuration");
+                let error = NovaRocksConfig::load_from_file(config.path())
+                    .err()
+                    .expect("retired catalog configuration must be rejected");
+                let message = format!("{error:#}");
+                assert!(message.contains(migration), "{message}");
+                assert!(!message.contains("RETIRED_CATALOG_SECRET_MUST_NOT_BE_RESOLVED"));
+            }
+        }
+    }
+
+    #[test]
     fn retired_mv_configuration_is_rejected_by_file_loading() {
         let config = tempfile::NamedTempFile::new().expect("temporary config");
         for section in [
@@ -3361,304 +3253,6 @@ password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
                 .mv_refresh_max_touched_groups,
             2
         );
-    }
-
-    #[test]
-    fn connector_credentials_parse_node_local_role_sources_without_acquiring_material() {
-        for (role, purpose, cluster_role) in [
-            ("fe", "object-store-metadata", ClusterRole::Fe),
-            ("be", "object-store-data", ClusterRole::Be),
-        ] {
-            let frontend_endpoint = if role == "be" {
-                "frontend_endpoint = \"127.0.0.1:9070\""
-            } else {
-                ""
-            };
-            let config: NovaRocksConfig = toml::from_str(&format!(
-                r#"
-[cluster]
-role = "{role}"
-{frontend_endpoint}
-[[connector.credentials]]
-purpose = "{purpose}"
-name = "oss-source"
-generation = "blue"
-kind = "aliyun-ecs-ram-role"
-role_name = "novarocks-ecs"
-scope_prefixes = ["s3://novarocks-ci/development/"]
-"#
-            ))
-            .unwrap();
-            let registry = config.connector.credential_registry(cluster_role).unwrap();
-            let purpose = if role == "fe" {
-                CatalogCredentialPurpose::ObjectStoreMetadata
-            } else {
-                CatalogCredentialPurpose::ObjectStoreData
-            };
-            let reference = NodeLocalCredentialReference::try_new("oss-source", "blue").unwrap();
-            let source = registry.resolve_node_local(purpose, &reference).unwrap();
-            assert_eq!(source.role_name(), "novarocks-ecs");
-            assert_eq!(
-                source.scope_prefixes()[0].as_str(),
-                "s3://novarocks-ci/development/"
-            );
-            assert!(
-                registry
-                    .resolve(
-                        purpose,
-                        &StaticCredentialReference::try_new("oss-source", "blue").unwrap()
-                    )
-                    .is_none()
-            );
-        }
-    }
-
-    #[test]
-    fn node_local_startup_config_requires_an_explicit_closed_source_definition() {
-        let valid = r#"
-[cluster]
-role = "be"
-frontend_endpoint = "127.0.0.1:9070"
-[[connector.credentials]]
-purpose = "object-store-data"
-name = "oss-source"
-generation = "blue"
-kind = "aliyun-ecs-ram-role"
-role_name = "novarocks-ecs"
-scope_prefixes = ["s3://novarocks-ci/development/"]
-"#;
-        for invalid in [
-            valid.replace("role_name = \"novarocks-ecs\"", ""),
-            valid.replace("[\"s3://novarocks-ci/development/\"]", "[]"),
-            valid.replace(
-                "s3://novarocks-ci/development/",
-                "s3://novarocks-ci/development",
-            ),
-            valid.replace("object-store-data", "catalog-control"),
-            valid.replace("object-store-data", "data-credential-vending"),
-            format!("{valid}\naccess_key_id = \"must-not-be-a-static-snapshot\"\n"),
-        ] {
-            assert!(toml::from_str::<NovaRocksConfig>(&invalid).is_err());
-        }
-    }
-
-    #[test]
-    fn connector_credentials_parse_closed_s3_entries_and_resolve_exact_generation() {
-        let config: NovaRocksConfig = toml::from_str(
-            r#"
-[cluster]
-role = "be"
-frontend_endpoint = "127.0.0.1:9070"
-
-[[connector.credentials]]
-purpose = "object-store-data"
-name = "warehouse"
-generation = "blue"
-kind = "s3"
-access_key_id = "access"
-access_key_secret = "secret"
-session_token = "token"
-"#,
-        )
-        .expect("parse credential registry");
-        let registry = config
-            .connector
-            .credential_registry(ClusterRole::Be)
-            .expect("BE registry");
-        assert!(
-            registry
-                .resolve(
-                    CatalogCredentialPurpose::ObjectStoreData,
-                    &StaticCredentialReference::try_new("warehouse", "blue").unwrap(),
-                )
-                .and_then(|material| material.as_s3())
-                .is_some()
-        );
-        assert!(
-            registry
-                .resolve(
-                    CatalogCredentialPurpose::ObjectStoreData,
-                    &StaticCredentialReference::try_new("warehouse", "green").unwrap(),
-                )
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn frontend_metadata_credentials_are_explicit_and_generation_exact() {
-        let config: NovaRocksConfig = toml::from_str(
-            r#"
-[cluster]
-role = "fe"
-
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "warehouse-metadata"
-generation = "blue"
-kind = "s3"
-access_key_id = "access"
-access_key_secret = "secret"
-"#,
-        )
-        .expect("parse FE metadata credential registry");
-        let registry = config
-            .connector
-            .credential_registry(ClusterRole::Fe)
-            .expect("FE registry");
-        assert!(
-            registry
-                .resolve(
-                    CatalogCredentialPurpose::ObjectStoreMetadata,
-                    &StaticCredentialReference::try_new("warehouse-metadata", "blue").unwrap(),
-                )
-                .and_then(|material| material.as_s3())
-                .is_some()
-        );
-        assert!(
-            registry
-                .resolve(
-                    CatalogCredentialPurpose::ObjectStoreMetadata,
-                    &StaticCredentialReference::try_new("warehouse-metadata", "green").unwrap(),
-                )
-                .is_none()
-        );
-        assert!(
-            registry
-                .resolve(
-                    CatalogCredentialPurpose::ObjectStoreData,
-                    &StaticCredentialReference::try_new("warehouse-metadata", "blue").unwrap(),
-                )
-                .is_none(),
-            "metadata credentials must not fall back to the data purpose"
-        );
-    }
-
-    #[test]
-    fn connector_credentials_reject_legacy_and_invalid_role_local_startup_config() {
-        let cases = [
-            (
-                "legacy-object-store",
-                r#"
-[connector.object_store]
-endpoint = "http://minio:9000"
-access_key_id = "access"
-access_key_secret = "secret"
-"#,
-                "deserialize config TOML",
-            ),
-            (
-                "backend-catalog-control",
-                r#"
-[cluster]
-role = "be"
-frontend_endpoint = "127.0.0.1:9070"
-
-[[connector.credentials]]
-purpose = "catalog-control"
-name = "rest"
-generation = "blue"
-kind = "iceberg-rest-bearer"
-token = "token"
-"#,
-                "role Be cannot own CatalogControl credential",
-            ),
-            (
-                "backend-object-store-metadata",
-                r#"
-[cluster]
-role = "be"
-frontend_endpoint = "127.0.0.1:9070"
-
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "warehouse-metadata"
-generation = "blue"
-kind = "s3"
-access_key_id = "access"
-access_key_secret = "secret"
-"#,
-                "role Be cannot own ObjectStoreMetadata credential",
-            ),
-            (
-                "duplicate-static-reference",
-                r#"
-[cluster]
-role = "be"
-frontend_endpoint = "127.0.0.1:9070"
-
-[[connector.credentials]]
-purpose = "object-store-data"
-name = "warehouse"
-generation = "blue"
-kind = "s3"
-access_key_id = "access"
-access_key_secret = "secret"
-
-[[connector.credentials]]
-purpose = "object-store-data"
-name = "warehouse"
-generation = "blue"
-kind = "s3"
-access_key_id = "access-2"
-access_key_secret = "secret-2"
-"#,
-                "duplicate ObjectStoreData credential",
-            ),
-            (
-                "wrong-kind",
-                r#"
-[[connector.credentials]]
-purpose = "catalog-control"
-name = "rest"
-generation = "blue"
-kind = "s3"
-access_key_id = "access"
-access_key_secret = "secret"
-"#,
-                "does not accept material kind S3",
-            ),
-            (
-                "metadata-wrong-kind",
-                r#"
-[cluster]
-role = "fe"
-
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "warehouse-metadata"
-generation = "blue"
-kind = "iceberg-rest-bearer"
-token = "token"
-"#,
-                "does not accept material kind IcebergRestBearer",
-            ),
-            (
-                "empty-secret",
-                r#"
-[[connector.credentials]]
-purpose = "object-store-data"
-name = "warehouse"
-generation = "blue"
-kind = "s3"
-access_key_id = "access"
-access_key_secret = ""
-"#,
-                "S3 access key secret must not be empty",
-            ),
-        ];
-
-        for (name, document, expected) in cases {
-            let config = tempfile::NamedTempFile::new().expect("temporary config");
-            std::fs::write(config.path(), document).expect("write config");
-            let error = match NovaRocksConfig::load_from_file(config.path()) {
-                Ok(_) => panic!("invalid credential configuration must fail startup"),
-                Err(error) => error,
-            };
-            assert!(
-                format!("{error:#}").contains(expected),
-                "{name}: expected {expected:?}, got {error:#}"
-            );
-        }
     }
 
     #[test]

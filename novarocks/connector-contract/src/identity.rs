@@ -18,7 +18,6 @@
 use std::{error::Error, fmt, sync::Arc};
 
 const MAX_PROVIDER_ID_BYTES: usize = 64;
-const MAX_INSTANCE_ID_BYTES: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ConnectorIdentityError {
@@ -63,21 +62,22 @@ impl ConnectorProviderId {
 pub struct ConnectorInstanceId(Arc<str>);
 
 impl ConnectorInstanceId {
-    /// Catalog admission preserves the existing case-insensitive SQL behavior.
+    /// Normalize the decoded SQL name without trimming or reparsing it.
     pub fn parse(value: &str) -> Result<Self, ConnectorIdentityError> {
-        if !value.is_ascii() {
-            return Err(ConnectorIdentityError::InvalidInstanceId);
-        }
-        let normalized = value.to_ascii_lowercase();
-        if !is_instance_id(&normalized) {
-            return Err(ConnectorIdentityError::InvalidInstanceId);
-        }
-        Ok(Self(Arc::from(normalized)))
+        Self::normalize_sql_name(value).map(|name| Self(Arc::from(name)))
     }
 
-    /// Native wire ingress accepts only an already-canonical identity.
+    /// Normalize a decoded SQL name for a string-based name resolver.
+    pub fn normalize_sql_name(value: &str) -> Result<String, ConnectorIdentityError> {
+        if value.is_empty() {
+            return Err(ConnectorIdentityError::InvalidInstanceId);
+        }
+        Ok(value.to_lowercase())
+    }
+
+    /// Deployment files and native wire ingress carry the exact canonical name.
     pub fn try_from_canonical(value: &str) -> Result<Self, ConnectorIdentityError> {
-        if !value.is_ascii() || !is_instance_id(value) {
+        if value.is_empty() || value.chars().any(|ch| !ch.to_lowercase().eq([ch])) {
             return Err(ConnectorIdentityError::InvalidCanonicalInstanceId);
         }
         Ok(Self(Arc::from(value)))
@@ -104,16 +104,6 @@ fn is_provider_id(value: &str) -> bool {
         })
 }
 
-fn is_instance_id(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= MAX_INSTANCE_ID_BYTES
-        && (bytes[0].is_ascii_lowercase() || bytes[0] == b'_')
-        && bytes[1..].iter().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'.' | b'-')
-        })
-}
-
 impl novarocks_failure_contract::FailureProjection for ConnectorIdentityError {
     fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
         use novarocks_failure_contract::{FailureClass, FailureFact, FailureReason, domain};
@@ -137,14 +127,33 @@ mod tests {
     #[test]
     fn catalog_admission_normalizes_but_wire_ingress_requires_canonical_form() {
         assert_eq!(
-            ConnectorInstanceId::parse("MyCatalog.Analytics")
+            ConnectorInstanceId::parse(" Café.Catalog-1 ")
                 .unwrap()
                 .as_str(),
-            "mycatalog.analytics"
+            " café.catalog-1 "
         );
         assert_eq!(
-            ConnectorInstanceId::try_from_canonical("MyCatalog.Analytics"),
+            ConnectorInstanceId::try_from_canonical("Café.Catalog-1"),
             Err(ConnectorIdentityError::InvalidCanonicalInstanceId)
+        );
+    }
+
+    #[test]
+    fn canonical_catalog_name_preserves_long_and_non_ascii_values() {
+        let name = format!("9 café.catalog-{}", "東".repeat(64));
+        assert_eq!(
+            ConnectorInstanceId::try_from_canonical(&name)
+                .unwrap()
+                .as_str(),
+            name
+        );
+        assert_eq!(
+            ConnectorInstanceId::try_from_canonical(""),
+            Err(ConnectorIdentityError::InvalidCanonicalInstanceId)
+        );
+        assert_eq!(
+            ConnectorInstanceId::parse(""),
+            Err(ConnectorIdentityError::InvalidInstanceId)
         );
     }
 }

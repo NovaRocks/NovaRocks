@@ -536,21 +536,7 @@ mod tests {
         } else {
             ""
         };
-        let catalog_source = if role == "fe" {
-            let catalogs = path.with_extension("catalogs.toml");
-            std::fs::write(&catalogs, "format_version = 3\ncatalogs = []\n")
-                .expect("write catalog snapshot");
-            format!(
-                "\n[catalog_source]\nstatic_file_path = \"{}\"\n",
-                catalogs
-                    .file_name()
-                    .expect("catalog file name")
-                    .to_string_lossy()
-            )
-        } else {
-            String::new()
-        };
-        std::fs::write(path, format!("{extra}\n[native_trust]\ndeployment_id = \"test-deployment\"\nshared_secret = \"0123456789abcdef0123456789abcdef\"\n\n[server]\nhost = \"{host}\"\ngrpc_port = {grpc}\n{control_port}http_port = {http}\n\n[cluster]\nrole = \"{role}\"\n{frontend_endpoint}{trino}{catalog_source}")).expect("write config");
+        std::fs::write(path, format!("{extra}\n[native_trust]\ndeployment_id = \"test-deployment\"\nshared_secret = \"0123456789abcdef0123456789abcdef\"\n\n[server]\nhost = \"{host}\"\ngrpc_port = {grpc}\n{control_port}http_port = {http}\n\n[cluster]\nrole = \"{role}\"\n{frontend_endpoint}{trino}")).expect("write config");
     }
 
     fn args(values: &[&str]) -> Vec<String> {

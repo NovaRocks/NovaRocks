@@ -5,6 +5,10 @@ domain: [test-fixtures]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0292
+    scope: "Role-local properties replace the v3 snapshot renderer; the equivalent static listing scenario takes over the original evidence. Schema ownership and actual FE identity remain active"
+    link: "ADR-0292-install-catalogs-and-credentials-per-native-role.md"
 date: 2026-11-29
 provenance:
   - "discussion: 2026-11-28, preconfigured test catalogs and retention of the real REST lifecycle oracle"

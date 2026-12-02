@@ -84,11 +84,17 @@ impl LogicalExecutionCore {
             self.scope_cancellation_requested = true;
             return;
         }
-        let published = if self.start.policy.output == LogicalOutputMode::ResultStream {
-            original
-        } else {
-            error.clone()
-        };
+        // A successor placement refusal is the selected terminal result for
+        // every output mode. The old attempt still retains its own failure.
+        let placement_refused = error
+            .execution_failure()
+            .is_some_and(|input| input.is_no_nodes_available());
+        let published =
+            if self.start.policy.output == LogicalOutputMode::ResultStream && !placement_refused {
+                original
+            } else {
+                error.clone()
+            };
         self.conclude_failure_publishing(error, published);
     }
     fn conclude_failure_publishing(

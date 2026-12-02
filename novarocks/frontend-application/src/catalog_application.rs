@@ -351,21 +351,29 @@ impl CatalogApplicationPort for PublishedCatalogApplicationPort {
         self.application.require_catalog_mutation_admission()
     }
 
-    fn create_catalog_in<'a>(
+    fn create_catalog_in_memory<'a>(
         &'a self,
         command: CatalogCreateCommand,
-        execution: &'a novarocks_state_store_api::StateStoreExecutionContext,
         receipt: &'a novarocks_catalog_application::CatalogMutationReceipt,
     ) -> BoxFuture<'a, Result<CatalogRuntimeObservation, CatalogApplicationError>> {
         Box::pin(async move {
             let observation = self
                 .application
-                .create_catalog_in(command, execution, receipt)
+                .create_catalog_in_memory(command, receipt)
                 .await?;
             self.projection.require_exact(&observation)?;
             Ok(observation)
         })
     }
+
+    fn drop_catalog_in_memory<'a>(
+        &'a self,
+        command: CatalogDropCommand,
+        receipt: &'a novarocks_catalog_application::CatalogMutationReceipt,
+    ) -> BoxFuture<'a, Result<(), CatalogApplicationError>> {
+        self.application.drop_catalog_in_memory(command, receipt)
+    }
+
     fn drop_catalog_in<'a>(
         &'a self,
         command: CatalogDropCommand,
@@ -421,30 +429,7 @@ impl CatalogApplicationPort for PublishedCatalogApplicationPort {
     }
 }
 
-/// Process-local health facts for the Frontend-owned catalog projection.
-///
-/// The durable attachment remains in StateStore; these fields only describe
-/// the local controller that projects it into a runtime generation.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct CatalogProjectionMetricsSnapshot {
-    pub projected_catalogs: usize,
-    /// Reconcile rounds that completed against the current generation.
-    ///
-    /// A round, not a poll: there is no cursor and no change feed to poll. Each
-    /// round is a complete authoritative reread, whether a local wakeup or the
-    /// periodic sweep started it.
-    pub successful_rounds: u64,
-    pub failed_rounds: u64,
-    pub resyncs: u64,
-    pub freshness_expiries: u64,
-}
-
-/// Publishes Frontend-owned projection health to the process metrics endpoint.
-pub fn publish_catalog_projection_metrics(snapshot: CatalogProjectionMetricsSnapshot) {
-    crate::catalog_projection_metrics::publish(snapshot);
-}
-
-#[cfg(test)]
+#[cfg(all(test, novarocks_dev_controls))]
 #[path = "catalog_drop_reference_tests.rs"]
 mod drop_reference_tests;
 

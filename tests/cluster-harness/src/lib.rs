@@ -943,6 +943,10 @@ pub struct CrossProcessConfigOverlay {
     /// Per-index BE TOML overlays applied after `be`. Each fragment passes the
     /// same harness-owned-key guard as the common overlay.
     pub be_by_index: BTreeMap<usize, String>,
+    /// Prepared fixture roots for the role TOMLs and their catalog sidecars.
+    pub fe_catalog_root: Option<PathBuf>,
+    pub be_catalog_root: Option<PathBuf>,
+    pub be_catalog_roots: BTreeMap<usize, PathBuf>,
 }
 
 /// Typed inputs for one ephemeral 1FE+NBE cross-process cluster.
@@ -3377,6 +3381,9 @@ pub fn render_cross_process_config(
     if role == ClusterProcessRole::Be {
         root.remove("state_store");
         root.remove("catalog_source");
+        if let Some(catalog) = root.get_mut("catalog").and_then(Value::as_table_mut) {
+            catalog.remove("store");
+        }
     }
 
     project_connector_credentials_for_role(root, role);
@@ -3417,7 +3424,6 @@ fn project_connector_credentials_for_role(
 
 struct CrossProcessLaunchConfig<'a> {
     base_config: &'a str,
-    source_config_dir: &'a Path,
     role: ClusterProcessRole,
     be_index: usize,
     runtime: &'a CrossProcessRuntime,
@@ -3433,7 +3439,6 @@ struct CrossProcessLaunchConfig<'a> {
 fn render_cross_process_launch_config(config: CrossProcessLaunchConfig<'_>) -> Result<String> {
     let CrossProcessLaunchConfig {
         base_config,
-        source_config_dir,
         role,
         be_index,
         runtime,
@@ -3463,7 +3468,6 @@ fn render_cross_process_launch_config(config: CrossProcessLaunchConfig<'_>) -> R
         role == ClusterProcessRole::Fe || !root.contains_key("catalog_source"),
         "cross-process BE config cannot select a catalog source"
     );
-    materialize_static_catalog_snapshot(root, runtime_dir, source_config_dir)?;
     native_trust_fixture.apply_config(root);
     let cluster = table_mut(root, "cluster");
     cluster.insert(
@@ -3525,47 +3529,6 @@ fn render_cross_process_launch_config(config: CrossProcessLaunchConfig<'_>) -> R
     let _ = query_lifecycle_faults_enabled;
     let _ = cleanup_faults_enabled;
     toml::to_string(&value).context("serialize cross-process launch config")
-}
-
-/// Copy a caller-owned static snapshot into the per-launch runtime directory.
-///
-/// The generated FE config then uses a relative path, so Server resolves it
-/// against that isolated config directory instead of the caller's CWD. Dynamic
-/// source mode retains its StateStore path owned below by the harness.
-fn materialize_static_catalog_snapshot(
-    root: &mut toml::map::Map<String, Value>,
-    runtime_dir: &Path,
-    source_config_dir: &Path,
-) -> Result<()> {
-    let Some(source) = root.get_mut("catalog_source").and_then(Value::as_table_mut) else {
-        return Ok(());
-    };
-    if source.get("mode").and_then(Value::as_str) != Some("static-file") {
-        return Ok(());
-    }
-    let configured_path = source
-        .get("static_file_path")
-        .and_then(Value::as_str)
-        .context("static-file catalog source requires static_file_path")?;
-    let configured_path = Path::new(configured_path);
-    let source_path = if configured_path.is_absolute() {
-        configured_path.to_path_buf()
-    } else {
-        source_config_dir.join(configured_path)
-    };
-    let target_path = runtime_dir.join("catalogs.toml");
-    fs::copy(&source_path, &target_path).with_context(|| {
-        format!(
-            "copy static catalog snapshot {} into isolated runtime directory {}",
-            source_path.display(),
-            runtime_dir.display()
-        )
-    })?;
-    source.insert(
-        "static_file_path".to_string(),
-        Value::String("catalogs.toml".to_string()),
-    );
-    Ok(())
 }
 
 struct QueryLifecycleFaultFiles {
@@ -4224,7 +4187,6 @@ impl CrossProcessCluster {
         let render = |role: ClusterProcessRole, be_index: usize| -> Result<String> {
             render_cross_process_launch_config(CrossProcessLaunchConfig {
                 base_config: &base_config,
-                source_config_dir: base_config_path.parent().unwrap_or_else(|| Path::new(".")),
                 role,
                 be_index,
                 runtime: &runtime,
@@ -4266,8 +4228,18 @@ impl CrossProcessCluster {
             })
             .collect::<Vec<_>>();
         for i in 0..cluster_size {
-            let be_config_path = runtime_dir.path().join(format!("be_{i}.toml"));
-            let rendered = render(ClusterProcessRole::Be, i)?;
+            let be_catalog_root = config_overlay
+                .be_catalog_roots
+                .get(&i)
+                .or(config_overlay.be_catalog_root.as_ref())
+                .map(PathBuf::as_path);
+            let be_config_path = role_catalog_config_path(
+                runtime_dir.path(),
+                be_catalog_root,
+                &format!("be_{i}.toml"),
+            )?;
+            let rendered =
+                bind_role_catalog_config(render(ClusterProcessRole::Be, i)?, be_catalog_root)?;
             fs::write(&be_config_path, &rendered)
                 .with_context(|| format!("write {}", be_config_path.display()))?;
             be_config_paths.push(be_config_path);
@@ -4275,8 +4247,15 @@ impl CrossProcessCluster {
         }
 
         // Write FE config.
-        let fe_config_path = runtime_dir.path().join("fe.toml");
-        let rendered_fe_config = render(ClusterProcessRole::Fe, 0)?;
+        let fe_config_path = role_catalog_config_path(
+            runtime_dir.path(),
+            config_overlay.fe_catalog_root.as_deref(),
+            "fe.toml",
+        )?;
+        let rendered_fe_config = bind_role_catalog_config(
+            render(ClusterProcessRole::Fe, 0)?,
+            config_overlay.fe_catalog_root.as_deref(),
+        )?;
         fs::write(&fe_config_path, &rendered_fe_config)
             .with_context(|| format!("write {}", fe_config_path.display()))?;
         let effective_launch_config_evidence =
@@ -6871,8 +6850,27 @@ fn merge_safe_config_overlay(
     {
         bail!("cross-process config overlay cannot modify frontend listener ports");
     }
-    if overlay.contains_key("catalog_source") {
+    ensure!(
+        !(overlay.contains_key("catalog_source") && overlay.contains_key("catalog")),
+        "cross-process config overlay cannot combine catalog sources"
+    );
+    if overlay.contains_key("catalog_source") || overlay.contains_key("catalog") {
         root.remove("catalog_source");
+        root.remove("catalog");
+    }
+    if overlay
+        .get("connector")
+        .and_then(Value::as_table)
+        .is_some_and(|connector| connector.contains_key("credentials"))
+    {
+        // Credentialed legacy fixtures still select their original runtime
+        // through P09. Their replacement uses an explicit role catalog input.
+        root.remove("catalog");
+    }
+    if overlay.contains_key("catalog")
+        && let Some(connector) = root.get_mut("connector").and_then(Value::as_table_mut)
+    {
+        connector.remove("credentials");
     }
     merge_toml_table(root, overlay);
     Ok(())
@@ -6892,6 +6890,61 @@ fn merge_toml_table(
             }
         }
     }
+}
+
+fn role_catalog_directory(runtime: &Path, config_filename: &str) -> PathBuf {
+    runtime.join(format!("{config_filename}.d"))
+}
+
+fn bind_role_catalog_config(rendered: String, fixture: Option<&Path>) -> Result<String> {
+    let Some(fixture) = fixture else {
+        return Ok(rendered);
+    };
+    let mut config: toml::Table = toml::from_str(&rendered)?;
+    let role_catalog = config
+        .get_mut("catalog")
+        .and_then(Value::as_table_mut)
+        .context("fixture role config requires local catalog management")?;
+    let path = role_catalog
+        .get("config_dir")
+        .and_then(Value::as_str)
+        .context("fixture role config requires its prepared catalog directory")?;
+    ensure!(
+        Path::new(path) == fixture.join("catalog"),
+        "fixture role catalog directory differs from its prepared input"
+    );
+    role_catalog.insert("config_dir".to_owned(), Value::String("catalog".to_owned()));
+    toml::to_string(&config).context("serialize frozen role catalog config")
+}
+
+fn role_catalog_config_path(runtime: &Path, fixture: Option<&Path>, toml: &str) -> Result<PathBuf> {
+    let Some(fixture) = fixture else {
+        return Ok(runtime.join(toml));
+    };
+    let role_root = role_catalog_directory(runtime, toml);
+    fs::create_dir(&role_root).context("create fixture role config directory")?;
+    for relative in [
+        "catalog",
+        "novarocks/catalog",
+        "novarocks/catalog-extensions",
+    ] {
+        let source = match fs::read_dir(fixture.join(relative)) {
+            Ok(source) => source,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).context("read fixture catalog sidecars"),
+        };
+        let destination = role_root.join(relative);
+        fs::create_dir_all(&destination)?;
+        for entry in source {
+            let entry = entry?;
+            ensure!(
+                entry.file_type()?.is_file(),
+                "fixture catalog sidecars must be regular files"
+            );
+            fs::copy(entry.path(), destination.join(entry.file_name()))?;
+        }
+    }
+    Ok(role_root.join(toml))
 }
 
 fn resolve_be_environments(
@@ -8861,7 +8914,6 @@ mod tests {
         let fixture = rendered_native_trust_fixture();
         let rendered = render_cross_process_launch_config(CrossProcessLaunchConfig {
             base_config: BASE_CONFIG,
-            source_config_dir: Path::new("/tmp"),
             role: ClusterProcessRole::Be,
             be_index: 0,
             runtime: &runtime,
@@ -8907,7 +8959,6 @@ mod tests {
         fixture.fixture = NativeTrustFixture::automatic_dns();
         let rendered = render_cross_process_launch_config(CrossProcessLaunchConfig {
             base_config: BASE_CONFIG,
-            source_config_dir: Path::new("/tmp"),
             role: ClusterProcessRole::Be,
             be_index: 1,
             runtime: &runtime,
@@ -9018,7 +9069,6 @@ mod tests {
         let render = |fixture: &PreparedNativeTrustFixture, role| {
             render_cross_process_launch_config(CrossProcessLaunchConfig {
                 base_config: BASE_CONFIG,
-                source_config_dir: Path::new("/tmp"),
                 role,
                 be_index: 0,
                 runtime: &runtime,
@@ -9295,7 +9345,6 @@ access_key_secret = "admin123"
 
         let be = render_cross_process_launch_config(CrossProcessLaunchConfig {
             base_config: BASE_CONFIG,
-            source_config_dir: Path::new("/tmp"),
             role: ClusterProcessRole::Be,
             be_index: 0,
             runtime: &runtime,
@@ -9377,7 +9426,6 @@ access_key_secret = "admin123"
 
         let first = render_cross_process_launch_config(CrossProcessLaunchConfig {
             base_config: BASE_CONFIG,
-            source_config_dir: Path::new("/tmp"),
             role: ClusterProcessRole::Fe,
             be_index: 0,
             runtime: &runtime,
@@ -9394,7 +9442,6 @@ access_key_secret = "admin123"
         .unwrap();
         let second = render_cross_process_launch_config(CrossProcessLaunchConfig {
             base_config: BASE_CONFIG,
-            source_config_dir: Path::new("/tmp"),
             role: ClusterProcessRole::Fe,
             be_index: 0,
             runtime: &runtime,
@@ -9435,113 +9482,37 @@ access_key_secret = "admin123"
     }
 
     #[test]
-    fn static_catalog_snapshot_is_copied_to_the_isolated_fe_runtime() {
-        use novarocks_spi::connector::{
-            CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
-            CredentialConsumerRole,
-        };
-        use preconfigured_catalog::{PreconfiguredCatalog, PreconfiguredCatalogSnapshot};
+    fn frozen_role_catalog_files_are_copied_with_the_role_config() {
+        use preconfigured_catalog::{PreparedRoleCatalogDirectory, RoleCatalogFixture};
 
-        let runtime = make_runtime_1be();
-        let root = tempfile::tempdir().expect("create static catalog render root");
-        let source = root.path().join("source");
+        let root = tempfile::tempdir().unwrap();
+        let fixture = PreparedRoleCatalogDirectory::prepare(
+            &root.path().join("fixture"),
+            &[RoleCatalogFixture {
+                name: "fixture_catalog".into(),
+                properties: BTreeMap::from([("connector.name".into(), "iceberg".into())]),
+                extension: Some(BTreeMap::from([(
+                    "iceberg.rest.allowed-credential-origins".into(),
+                    "https://credentials.example".into(),
+                )])),
+                trino_compatible: true,
+            }],
+        )
+        .unwrap();
+        assert!(PreparedRoleCatalogDirectory::prepare(fixture.root(), &[]).is_err());
         let output = root.path().join("runtime");
-        fs::create_dir_all(&source).expect("create static source directory");
-        fs::create_dir_all(&output).expect("create isolated runtime directory");
-        let path = source.join("catalogs.toml");
-        let credential = CatalogCredentialBinding::try_new(
-            CatalogCredentialPurpose::ObjectStoreData,
-            CredentialConsumerRole::Backend,
-            CatalogCredentialMode::Vended,
-        )
-        .expect("valid vended credential binding");
-        let catalog = PreconfiguredCatalog::new(
-            "fixture_iceberg",
-            "iceberg",
-            BTreeMap::from([("type".into(), "iceberg".into())]),
-            vec![credential],
-        )
-        .expect("valid fixture catalog");
-        let property_error = PreconfiguredCatalog::new(
-            "fixture_iceberg",
-            "iceberg",
-            BTreeMap::from([("credential.secret".into(), "unsafe".into())]),
-            Vec::new(),
-        );
-        assert!(
-            property_error.is_err(),
-            "literal secrets cannot be rendered"
-        );
-        let snapshot = PreconfiguredCatalogSnapshot::prepare(&path, &[catalog])
-            .expect("prepare fixture snapshot");
-        assert!(
-            PreconfiguredCatalogSnapshot::prepare(&path, &[]).is_err(),
-            "a fixture must not overwrite its frozen input"
-        );
-        let base_config = r#"
-[state_store]
-provider = "sqlite"
-path = "frontend-state.sqlite"
-cluster_id = "static-harness"
-deployment_owner = "fe-1"
-
-[catalog_source]
-mode = "dynamic-state-store"
-"#;
-        let native_trust_fixture = rendered_native_trust_fixture();
-        let overlay = snapshot.fe_overlay().expect("render fixture FE source");
-        let config = CrossProcessLaunchConfig {
-            base_config,
-            source_config_dir: &source,
-            role: ClusterProcessRole::Fe,
-            be_index: 0,
-            runtime: &runtime,
-            be_advertised_grpc_port: None,
-            be_advertised_control_grpc_port: None,
-            runtime_dir: &output,
-            query_lifecycle_faults_enabled: false,
-            cleanup_faults_enabled: false,
-            overlays: vec![&overlay],
-            native_trust_fixture: &native_trust_fixture,
-        };
-        let rendered = render_cross_process_launch_config(config).expect("render static FE config");
-        let rendered: Value = rendered.parse().expect("parse static FE config");
-        assert_eq!(
-            rendered["catalog_source"]["static_file_path"].as_str(),
-            Some("catalogs.toml")
-        );
-        let copied = fs::read(output.join("catalogs.toml")).expect("read copied snapshot");
-        assert_eq!(copied, fs::read(&path).expect("read original snapshot"));
-        assert_eq!(
-            effective_launch_config::sha256_bytes(&copied),
-            snapshot.sha256()
-        );
-        let loaded = novarocks_catalog_application::load_static_file_snapshot(&path)
-            .expect("load the fixture snapshot through the Server parser");
-        let binding = loaded
-            .logical_configs()
-            .next()
-            .expect("one fixture catalog")
-            .credential_bindings();
-        assert_eq!(binding[0].mode(), &CatalogCredentialMode::Vended);
-
-        let external = snapshot
-            .apply_to_fe_config(base_config)
-            .expect("prepare an external launch config");
-        let external: Value = external.parse().expect("parse external FE config");
-        assert_eq!(
-            external["catalog_source"]["static_file_path"].as_str(),
-            path.to_str()
-        );
-        assert_eq!(external["state_store"]["provider"].as_str(), Some("sqlite"));
-
-        let mut root = rendered.as_table().expect("parse config as table").clone();
-        merge_safe_config_overlay(&mut root, "[catalog_source]\nmode = 'dynamic-state-store'")
-            .expect("select one dynamic catalog source");
-        assert!(
-            root["catalog_source"].get("static_file_path").is_none(),
-            "changing catalog source must remove the previous source's fields"
-        );
+        fs::create_dir(&output).unwrap();
+        for file in ["fe.toml", "be_0.toml"] {
+            let config = role_catalog_config_path(&output, Some(fixture.root()), file).unwrap();
+            let rendered =
+                bind_role_catalog_config(fixture.overlay().unwrap(), Some(fixture.root())).unwrap();
+            let rendered: Value = rendered.parse().unwrap();
+            assert_eq!(rendered["catalog"]["config_dir"].as_str(), Some("catalog"));
+            assert_eq!(
+                PreparedRoleCatalogDirectory::digest(config.parent().unwrap()).unwrap(),
+                fixture.sha256()
+            );
+        }
     }
 
     #[test]
@@ -9989,7 +9960,6 @@ mode = "dynamic-state-store"
         let fixture = rendered_native_trust_fixture();
         let rendered = render_cross_process_launch_config(CrossProcessLaunchConfig {
             base_config: BASE_CONFIG,
-            source_config_dir: Path::new("/tmp"),
             role: ClusterProcessRole::Be,
             be_index: 0,
             runtime: &runtime,
@@ -10018,7 +9988,6 @@ mode = "dynamic-state-store"
         let fixture = rendered_native_trust_fixture();
         let error = render_cross_process_launch_config(CrossProcessLaunchConfig {
             base_config: BASE_CONFIG,
-            source_config_dir: Path::new("/tmp"),
             role: ClusterProcessRole::Be,
             be_index: 0,
             runtime: &runtime,

@@ -77,6 +77,7 @@ fn original() -> ParticipationEstablishment {
         ticket: AdmissionTicketId::try_from_bytes([20; 16]).unwrap(),
         payload: PayloadId(30),
         semantics: EstablishSemanticFacts {
+            requires_task_catalogs: false,
             catalog: ContentFingerprint::from_bytes([40; 16]),
             shared_filter: ContentFingerprint::from_bytes([41; 16]),
             query_options: ContentFingerprint::from_bytes([42; 16]),
@@ -300,7 +301,7 @@ fn materialization_installs_the_initial_domains_only_after_real_success() {
 fn every_immutable_establish_field_conflicts_but_a_new_carrier_is_valid() {
     let mut core = active(700);
     let current = expected(700, CredentialEpoch::FIRST);
-    for changed in 0..8 {
+    for changed in 0..9 {
         let mut candidate = request();
         match changed {
             0 => candidate.request.operation = operation(11),
@@ -314,6 +315,7 @@ fn every_immutable_establish_field_conflicts_but_a_new_carrier_is_valid() {
                 candidate.semantics.initial_lease_valid_for =
                     LeaseValidFor::new(Duration::from_secs(29)).unwrap();
             }
+            8 => candidate.semantics.requires_task_catalogs = true,
             _ => unreachable!(),
         }
         assert!(

@@ -111,6 +111,8 @@ impl fmt::Debug for BoundHeader {
 pub(crate) struct SessionBinding {
     uri: String,
     prefix: Option<String>,
+    deployment_uri: bool,
+    deployment_prefix: bool,
     warehouse: Option<String>,
     /// Sorted by name.
     headers: Vec<BoundHeader>,
@@ -221,6 +223,8 @@ impl SessionBinding {
         Ok(Self {
             uri,
             prefix: merged.get(PROP_PREFIX).cloned(),
+            deployment_uri: false,
+            deployment_prefix: false,
             warehouse: merged.get("warehouse").cloned(),
             headers,
             excluded_protocol_headers,
@@ -230,6 +234,28 @@ impl SessionBinding {
             endpoints: None,
             idempotency: Default::default(),
         })
+    }
+
+    pub(crate) fn record_deployment_path_sources(
+        &mut self,
+        deployed_uri: &str,
+        deployed_prefix: Option<&str>,
+    ) {
+        self.deployment_uri = self.uri == deployed_uri;
+        self.deployment_prefix = deployed_prefix.is_some() && self.prefix() == deployed_prefix;
+    }
+
+    pub(crate) fn private_path_property(
+        &self,
+        access: &crate::catalog_config::IcebergRestDeploymentAccess,
+    ) -> Option<&'static str> {
+        if self.deployment_uri && access.uri_is_private() {
+            Some("iceberg.rest-catalog.uri")
+        } else if self.deployment_prefix && access.prefix_is_private() {
+            Some("iceberg.rest-catalog.prefix")
+        } else {
+            None
+        }
     }
 
     pub(crate) fn set_capabilities(
@@ -620,6 +646,8 @@ mod tests {
         let binding = SessionBinding {
             uri: "http://catalog:8181/api/".to_string(),
             prefix: Some("ws/main".to_string()),
+            deployment_uri: false,
+            deployment_prefix: false,
             warehouse: None,
             headers: Vec::new(),
             excluded_protocol_headers: Vec::new(),

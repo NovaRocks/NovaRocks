@@ -18,19 +18,20 @@
 //! The fixture observes exact service phases; the scenario owns every actor to actual exit.
 
 use super::mv_uea7::{
-    install_static_catalogs, preconfigured_rest_catalog, require_preconfigured_catalog,
+    install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::preconfigured_catalog::PreconfiguredCatalog;
+use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
 use novarocks_cluster_harness::publication::PublicationFixture;
 use novarocks_cluster_harness::publication_service::{CommitOutcome, Hold, HoldStage};
 use novarocks_cluster_harness::{
-    CrossProcessChildEnvironment, CrossProcessConfigOverlay, QueryLifecycleStatementObservation,
-    StatementObservationOnly, TestClusterOwner,
+    CrossProcessChildEnvironment, QueryLifecycleStatementObservation, StatementObservationOnly,
+    TestClusterOwner,
     test_sessions::{ClusterTestSessionPlan, RoleSlot},
 };
+use novarocks_connector_iceberg::catalog_config::PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY;
 use novarocks_test_trino_client::{CancelHandle, PendingStatement, TrinoError};
 use serde_json::{Value, json};
 use std::fs;
@@ -39,6 +40,8 @@ use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+const ACCESS_ENV: &str = "NOVA_PUBLICATION_ACCESS_KEY";
+const SECRET_ENV: &str = "NOVA_PUBLICATION_SECRET_KEY";
 const CATALOG: &str = "publication_catalog";
 const EVIDENCE_MS: u64 = 500;
 const TABLE: &str = "publication_catalog.ns.orders";
@@ -147,20 +150,16 @@ impl Scenario for PublicationScenario {
             self.property,
             Property::ExpiryConcurrency | Property::ManifestReprepare
         ) {
-            launch
-                .config_overlay
-                .fe
-                .as_mut()
-                .expect("fixture FE credentials are supplied")
-                .push_str("\n[runtime]\nquery_blocking_worker_threads = 2\n");
+            launch.config_overlay.fe =
+                Some("[runtime]\nquery_blocking_worker_threads = 2\n".to_owned());
         }
         let catalogs = self
             .property
             .catalogs()
             .iter()
             .map(|&(catalog, budget)| publication_catalog_binding(&fixture, catalog, budget))
-            .collect::<Result<Vec<_>>>()?;
-        install_static_catalogs(root, &mut launch, &catalogs)?;
+            .collect::<Vec<_>>();
+        install_role_local_catalogs(root, &mut launch, &catalogs)?;
         *slot = Some(fixture);
         Ok(launch)
     }
@@ -301,31 +300,11 @@ pub(super) fn publication_role_config(fixture: &PublicationFixture) -> ScenarioL
     let identity = fixture.rest().static_s3_identity();
     let mut child_environment = CrossProcessChildEnvironment::default();
     for role in [&mut child_environment.fe, &mut child_environment.be] {
-        role.insert(
-            "NOVA_PUBLICATION_ACCESS_KEY".into(),
-            identity.access_key_id.clone(),
-        );
-        role.insert(
-            "NOVA_PUBLICATION_SECRET_KEY".into(),
-            identity.secret_access_key.clone(),
-        );
+        role.insert(ACCESS_ENV.into(), identity.access_key_id.clone());
+        role.insert(SECRET_ENV.into(), identity.secret_access_key.clone());
     }
-    let credential = r#"
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "publication-fixture"
-generation = "v1"
-kind = "s3"
-access_key_id = "${ENV:NOVA_PUBLICATION_ACCESS_KEY}"
-access_key_secret = "${ENV:NOVA_PUBLICATION_SECRET_KEY}"
-"#;
     ScenarioLaunchConfig {
         child_environment,
-        config_overlay: CrossProcessConfigOverlay {
-            fe: Some(credential.to_owned()),
-            be: Some(credential.replace("object-store-metadata", "object-store-data")),
-            ..Default::default()
-        },
         ..Default::default()
     }
 }
@@ -334,20 +313,24 @@ pub(super) fn publication_catalog_binding(
     fixture: &PublicationFixture,
     catalog: &str,
     budget: u64,
-) -> Result<PreconfiguredCatalog> {
+) -> RoleCatalogFixture {
     let endpoints = fixture.rest().endpoints();
-    preconfigured_rest_catalog(
+    let mut catalog = role_local_rest_catalog(
         catalog,
         fixture.uri(),
         &endpoints.rest_warehouse,
         &endpoints.minio_endpoint,
-        ("publication-fixture", "v1"),
+        (ACCESS_ENV, SECRET_ENV),
+        Default::default(),
+    );
+    catalog.extension = Some(
         [(
-            "novarocks.publication.evidence-timeout-ms".into(),
+            PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY.into(),
             budget.to_string(),
         )]
         .into(),
-    )
+    );
+    catalog
 }
 fn new_session(context: &ScenarioContext) -> Result<SqlSession> {
     Ok(SqlSession::new(

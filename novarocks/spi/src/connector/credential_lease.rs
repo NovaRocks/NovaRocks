@@ -134,7 +134,7 @@ pub const MAX_CREDENTIALS_ENDPOINT_BYTES: usize = 2 * 1024;
 pub const MAX_CREDENTIAL_ROUTING_HEADERS: usize = 16;
 /// Upper bound on the summed bytes of routing header names and values.
 pub const MAX_CREDENTIAL_ROUTING_HEADER_BYTES: usize = 4 * 1024;
-/// Namespace depth a load-table acquisition path may name.
+/// Namespace depth a table's credential acquisition path may name.
 pub const MAX_CREDENTIAL_NAMESPACE_LEVELS: usize = 16;
 /// Byte bound on one namespace level, table name or table uuid.
 pub const MAX_CREDENTIAL_IDENTIFIER_BYTES: usize = 512;
@@ -238,6 +238,7 @@ impl VendedS3CredentialLeaseEntry {
 /// never a table attribute, cache value, SQL plan field, or native wire value.
 pub struct VendedS3CredentialLeaseContribution {
     entries: Vec<VendedS3CredentialLeaseEntry>,
+    deployment_catalog: Option<CatalogHandle>,
     /// What the provider observed about how this scope can be re-acquired.
     ///
     /// It is announced to consumers rather than kept private because a
@@ -268,9 +269,21 @@ impl VendedS3CredentialLeaseContribution {
         }
         Ok(Self {
             entries,
+            deployment_catalog: None,
             renewal_path,
             refresher: None,
         })
+    }
+
+    /// Mark a response authorized by the provider's installed role-local
+    /// vending configuration. The collector checks the exact request handle.
+    pub fn with_deployment_catalog(mut self, catalog: CatalogHandle) -> Self {
+        self.deployment_catalog = Some(catalog);
+        self
+    }
+
+    pub fn deployment_catalog(&self) -> Option<&CatalogHandle> {
+        self.deployment_catalog.as_ref()
     }
 
     /// Attach the provider-owned, FE-local source for a later refresh. The
@@ -296,7 +309,7 @@ impl VendedS3CredentialLeaseContribution {
 
     pub fn refresh_endpoint(&self) -> Option<&str> {
         match &self.renewal_path {
-            Some(CredentialRenewalPath::CredentialsEndpoint(routing)) => Some(routing.url()),
+            Some(CredentialRenewalPath::CredentialsEndpoint { routing, .. }) => Some(routing.url()),
             _ => None,
         }
     }
@@ -700,10 +713,13 @@ pub struct CredentialLeaseDescriptor {
 /// coordinator observed, never a session of its own (IRU-13a D15).
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum CredentialRenewalPath {
-    CredentialsEndpoint(CredentialRoutingContext),
+    CredentialsEndpoint {
+        routing: CredentialRoutingContext,
+        table: CredentialTableIdentity,
+    },
     LoadTableDelegation {
         routing: CredentialRoutingContext,
-        table: CredentialLoadTableDelegation,
+        table: CredentialTableIdentity,
     },
 }
 
@@ -711,8 +727,15 @@ impl CredentialRenewalPath {
     /// Where and with which public headers a consumer sends its acquisition.
     pub fn routing(&self) -> &CredentialRoutingContext {
         match self {
-            Self::CredentialsEndpoint(routing) | Self::LoadTableDelegation { routing, .. } => {
-                routing
+            Self::CredentialsEndpoint { routing, .. }
+            | Self::LoadTableDelegation { routing, .. } => routing,
+        }
+    }
+
+    pub fn table_identity(&self) -> &CredentialTableIdentity {
+        match self {
+            Self::CredentialsEndpoint { table, .. } | Self::LoadTableDelegation { table, .. } => {
+                table
             }
         }
     }
@@ -838,38 +861,38 @@ fn is_routing_header_value(value: &str) -> bool {
         .all(|byte| byte == b'\t' || (b' '..=b'~').contains(&byte))
 }
 
-/// The exact table a load-table acquisition names.
+/// The exact table an acquisition is scoped to.
 ///
 /// The uuid travels with the identity rather than being re-derived: a later
 /// response that answered for a different table would otherwise install
 /// material for the wrong authority (CAD-1 D11b).
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct CredentialLoadTableDelegation {
+pub struct CredentialTableIdentity {
     namespace: Vec<Arc<str>>,
     table: Arc<str>,
     table_uuid: Arc<str>,
 }
 
-impl CredentialLoadTableDelegation {
+impl CredentialTableIdentity {
     pub fn try_new(
         namespace: Vec<Arc<str>>,
         table: Arc<str>,
         table_uuid: Arc<str>,
     ) -> Result<Self, ConnectorError> {
         if namespace.is_empty() || namespace.len() > MAX_CREDENTIAL_NAMESPACE_LEVELS {
-            return Err(exhausted("credential lease load-table namespace"));
+            return Err(exhausted("credential lease table namespace"));
         }
         if namespace
             .iter()
             .any(|level| level.is_empty() || level.len() > MAX_CREDENTIAL_IDENTIFIER_BYTES)
         {
-            return Err(invalid("credential lease load-table namespace level"));
+            return Err(invalid("credential lease table namespace level"));
         }
         if table.is_empty() || table.len() > MAX_CREDENTIAL_IDENTIFIER_BYTES {
-            return Err(invalid("credential lease load-table name"));
+            return Err(invalid("credential lease table name"));
         }
         if table_uuid.is_empty() || table_uuid.len() > MAX_CREDENTIAL_IDENTIFIER_BYTES {
-            return Err(invalid("credential lease load-table uuid"));
+            return Err(invalid("credential lease table uuid"));
         }
         Ok(Self {
             namespace,
@@ -942,7 +965,7 @@ impl CredentialLeaseDescriptor {
     /// carries.
     pub fn credentials_endpoint(&self) -> Option<&str> {
         match &self.renewal_path {
-            Some(CredentialRenewalPath::CredentialsEndpoint(routing)) => Some(routing.url()),
+            Some(CredentialRenewalPath::CredentialsEndpoint { routing, .. }) => Some(routing.url()),
             _ => None,
         }
     }
@@ -979,14 +1002,15 @@ impl CredentialLeaseDescriptor {
         self.storage_access_domain_id
     }
 
-    /// Refresh may advance only epoch and expiration. Any owner, provider,
-    /// scope, or access-domain change is a new attempt, never a refresh.
+    /// Refresh may advance only epoch and expiration. The original scope and
+    /// acquisition route stay bound to the original attempt.
     pub fn has_same_refresh_scope(&self, other: &Self) -> bool {
         self.lease_id == other.lease_id
             && self.owner == other.owner
             && self.provider == other.provider
             && self.prefixes == other.prefixes
             && self.refresh_capable == other.refresh_capable
+            && self.renewal_path == other.renewal_path
             && self.storage_access_domain_id == other.storage_access_domain_id
     }
 }
@@ -1022,7 +1046,7 @@ mod tests {
         ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedCredentialLeaseSink,
         ConnectorVendedS3CredentialLeaseRefresher, CredentialAcquisitionOwnerId,
         CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider,
-        CredentialLoadTableDelegation, CredentialRenewalPath, CredentialRoutingContext,
+        CredentialRenewalPath, CredentialRoutingContext, CredentialTableIdentity,
         MAX_CREDENTIAL_LEASE_PREFIXES, MAX_CREDENTIAL_ROUTING_HEADER_BYTES,
         MAX_CREDENTIAL_ROUTING_HEADERS, MAX_CREDENTIALS_ENDPOINT_BYTES,
         VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry,
@@ -1136,6 +1160,27 @@ mod tests {
     }
 
     #[test]
+    fn a_direct_endpoint_cannot_refresh_a_different_table_at_the_same_address() {
+        let mut original = descriptor(1, vec![prefix("s3://bucket/a")]);
+        let routing = routing("https://catalog.example.test/v1/credentials", &[]);
+        original.renewal_path = Some(CredentialRenewalPath::CredentialsEndpoint {
+            routing: routing.clone(),
+            table: credential_table(),
+        });
+        let mut replacement = original.clone();
+        replacement.renewal_path = Some(CredentialRenewalPath::CredentialsEndpoint {
+            routing,
+            table: CredentialTableIdentity::try_new(
+                vec![Arc::from("sales")],
+                Arc::from("orders"),
+                Arc::from("8f1d0c6e-0000-4000-8000-000000000002"),
+            )
+            .expect("replacement table"),
+        });
+        assert!(!original.has_same_refresh_scope(&replacement));
+    }
+
+    #[test]
     fn a_provider_local_refresher_does_not_require_a_public_endpoint() {
         let contribution = VendedS3CredentialLeaseContribution::try_new(
             vec![
@@ -1225,7 +1270,7 @@ mod tests {
                 catalog_properties.handle().clone(),
                 entries.len(),
                 match renewal_path {
-                    Some(CredentialRenewalPath::CredentialsEndpoint(routing)) => {
+                    Some(CredentialRenewalPath::CredentialsEndpoint { routing, .. }) => {
                         Some(routing.url().to_string())
                     }
                     Some(CredentialRenewalPath::LoadTableDelegation { table, .. }) => {
@@ -1276,10 +1321,10 @@ mod tests {
                 )
                 .expect("entry"),
             ],
-            Some(CredentialRenewalPath::CredentialsEndpoint(routing(
-                "https://catalog.example.test/v1/credentials",
-                &[],
-            ))),
+            Some(CredentialRenewalPath::CredentialsEndpoint {
+                routing: routing("https://catalog.example.test/v1/credentials", &[]),
+                table: credential_table(),
+            }),
         )
         .expect("contribution");
 
@@ -1298,6 +1343,15 @@ mod tests {
 
     fn header(name: &str, value: &str) -> (Arc<str>, Arc<str>) {
         (Arc::from(name), Arc::from(value))
+    }
+
+    fn credential_table() -> CredentialTableIdentity {
+        CredentialTableIdentity::try_new(
+            vec![std::sync::Arc::from("sales")],
+            std::sync::Arc::from("orders"),
+            std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+        )
+        .expect("table identity")
     }
 
     fn routing(url: &str, headers: &[(&str, &str)]) -> CredentialRoutingContext {
@@ -1443,7 +1497,7 @@ mod tests {
         );
         let delegation = CredentialRenewalPath::LoadTableDelegation {
             routing: routing.clone(),
-            table: CredentialLoadTableDelegation::try_new(
+            table: CredentialTableIdentity::try_new(
                 vec![Arc::from("sales")],
                 Arc::from("orders"),
                 Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
@@ -1456,7 +1510,10 @@ mod tests {
             format!("{delegation:?}"),
             format!(
                 "{:?}",
-                CredentialRenewalPath::CredentialsEndpoint(routing.clone())
+                CredentialRenewalPath::CredentialsEndpoint {
+                    routing: routing.clone(),
+                    table: credential_table(),
+                }
             ),
         ] {
             assert!(rendered.contains("x-project-id"), "{rendered}");
@@ -1476,7 +1533,10 @@ mod tests {
             vec![prefix("s3://bucket/a")],
             10,
             true,
-            Some(CredentialRenewalPath::CredentialsEndpoint(endpoint.clone())),
+            Some(CredentialRenewalPath::CredentialsEndpoint {
+                routing: endpoint.clone(),
+                table: credential_table(),
+            }),
             StorageAccessDomainId::from_bytes([9; 32]),
         )
         .expect("descriptor");
@@ -1494,7 +1554,7 @@ mod tests {
             true,
             Some(CredentialRenewalPath::LoadTableDelegation {
                 routing: endpoint,
-                table: CredentialLoadTableDelegation::try_new(
+                table: CredentialTableIdentity::try_new(
                     vec![Arc::from("sales")],
                     Arc::from("orders"),
                     Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),

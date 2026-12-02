@@ -34,6 +34,7 @@ use novarocks_execution_contract::task_execution::descriptor::{
     TaskDescriptor,
 };
 use novarocks_execution_contract::task_execution::domain::{ExchangeEdgeId, PlanNodeId};
+use novarocks_proto_codec::catalog::{decode_catalog_handles, encode_catalog_handles};
 use novarocks_proto_models::novarocks;
 
 use crate::identity::{decode_task_identity, encode_task_identity};
@@ -427,7 +428,16 @@ pub fn decode_task_descriptor(
     })?;
     let topology = decode_topology(topology, path.clone().field("topology"))?;
 
-    TaskDescriptor::try_new(identity, task_key, pipeline_dop, split_plan_nodes, topology)
+    let descriptor =
+        TaskDescriptor::try_new(identity, task_key, pipeline_dop, split_plan_nodes, topology)
+            .map_err(|error| inconsistent(path.clone(), error.to_string()))?;
+    let Some(handles) = src.catalog_handles.as_ref() else {
+        return Ok(descriptor);
+    };
+    let path = path.field("catalog_handles");
+    let handles = decode_catalog_handles(handles, path.clone())?;
+    descriptor
+        .try_with_catalog_handles(handles.into())
         .map_err(|error| inconsistent(path, error.to_string()))
 }
 
@@ -443,6 +453,7 @@ pub fn encode_task_descriptor(value: &TaskDescriptor) -> novarocks::TaskDescript
             .map(|node| node.get())
             .collect(),
         topology: Some(encode_topology(value.topology())),
+        catalog_handles: value.catalog_handles().map(encode_catalog_handles),
     }
 }
 

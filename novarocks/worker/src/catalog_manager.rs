@@ -29,13 +29,109 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::CatalogManagerConfig;
-use novarocks_spi::connector::{CatalogHandle, CatalogProperties, ConnectorProviderId};
+use novarocks_spi::connector::{
+    CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+};
 use novarocks_spi::connector::{
     ConnectorExecutionRoleBinding, ConnectorExecutionRoleBindingFactory,
     ConnectorMaterializationError, ConnectorMaterializationErrorClass,
     ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
 };
 use novarocks_types::QueryExecutionId;
+
+mod dev_memory;
+pub use dev_memory::{DevMemoryCatalogDefinitions, DevMemoryCatalogSetError};
+
+/// Immutable role-local definitions used by both membership and Task admission.
+pub struct StaticCatalogDefinitions<T> {
+    by_name: BTreeMap<ConnectorInstanceId, (CatalogVersion, T)>,
+}
+
+impl<T> StaticCatalogDefinitions<T> {
+    pub fn try_new(
+        prepared: impl IntoIterator<Item = (CatalogHandle, T)>,
+    ) -> Result<Self, StaticCatalogDefinitionError> {
+        use std::collections::btree_map::Entry;
+        let mut by_name = BTreeMap::new();
+        for (catalog, definition) in prepared {
+            match by_name.entry(catalog.catalog_name().clone()) {
+                Entry::Vacant(entry) => {
+                    entry.insert((catalog.version(), definition));
+                }
+                Entry::Occupied(entry) => {
+                    return Err(StaticCatalogDefinitionError::DuplicateName(
+                        entry.key().clone(),
+                    ));
+                }
+            }
+        }
+        Ok(Self { by_name })
+    }
+
+    pub fn handles(&self) -> impl ExactSizeIterator<Item = CatalogHandle> + '_ {
+        self.by_name
+            .iter()
+            .map(|(name, (version, _))| CatalogHandle::new(name.clone(), *version))
+    }
+
+    pub fn get(&self, handle: &CatalogHandle) -> Result<&T, StaticCatalogDefinitionError> {
+        let (local_version, definition) = self
+            .by_name
+            .get(handle.catalog_name())
+            .ok_or_else(|| StaticCatalogDefinitionError::Missing(handle.clone()))?;
+        if *local_version != handle.version() {
+            return Err(StaticCatalogDefinitionError::VersionMismatch {
+                required: handle.clone(),
+                local_version: *local_version,
+            });
+        }
+        Ok(definition)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StaticCatalogDefinitionError {
+    UnavailableMode,
+    DuplicateName(ConnectorInstanceId),
+    Missing(CatalogHandle),
+    VersionMismatch {
+        required: CatalogHandle,
+        local_version: CatalogVersion,
+    },
+}
+
+impl fmt::Display for StaticCatalogDefinitionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnavailableMode => {
+                formatter.write_str("backend has no static catalog installation")
+            }
+            Self::DuplicateName(name) => write!(
+                formatter,
+                "duplicate static catalog definition for {}",
+                name.as_str()
+            ),
+            Self::Missing(required) => write!(
+                formatter,
+                "no static catalog is installed for {}@{}",
+                required.catalog_name().as_str(),
+                required.version().short_hex()
+            ),
+            Self::VersionMismatch {
+                required,
+                local_version,
+            } => write!(
+                formatter,
+                "static catalog {} requires version {}, local version is {}",
+                required.catalog_name().as_str(),
+                required.version().short_hex(),
+                local_version.short_hex()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StaticCatalogDefinitionError {}
 
 /// Startup-sealed execution-role factories keyed by the closed catalog family.
 /// Each selected factory constructs the entire immutable BE capability binding
@@ -218,6 +314,7 @@ pub struct CatalogManager<T> {
     state: Arc<Mutex<CatalogManagerState<T>>>,
     config: CatalogManagerConfig,
     provider_changed: Arc<Condvar>,
+    static_catalogs: Option<Arc<StaticCatalogDefinitions<Arc<T>>>>,
 }
 
 /// A bounded, provider-neutral view of catalog leases held by admitted
@@ -379,7 +476,40 @@ impl<T> CatalogManager<T> {
             })),
             config,
             provider_changed: Arc::new(Condvar::new()),
+            static_catalogs: None,
         })
+    }
+
+    /// Installs the complete local inventory while the manager is still private.
+    pub fn with_static_catalogs(mut self, catalogs: StaticCatalogDefinitions<Arc<T>>) -> Self {
+        self.static_catalogs = Some(Arc::new(catalogs));
+        self
+    }
+
+    /// Admit a whole requested set against the installed inventory before
+    /// recording any leases. This path never constructs a provider runtime.
+    pub fn acquire_static_catalogs(
+        &self,
+        query: QueryExecutionId,
+        required: &[CatalogHandle],
+    ) -> Result<(), StaticCatalogDefinitionError> {
+        let catalogs = self
+            .static_catalogs
+            .as_ref()
+            .ok_or(StaticCatalogDefinitionError::UnavailableMode)?;
+        for handle in required {
+            catalogs.get(handle)?;
+        }
+        if !required.is_empty() {
+            self.state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .query_reachability
+                .entry(query)
+                .or_default()
+                .extend(required.iter().cloned());
+        }
+        Ok(())
     }
 
     /// Materialize one exact catalog, lease it to `query`, and return the
@@ -619,12 +749,18 @@ impl<T> CatalogManager<T> {
     ) -> Option<Arc<T>> {
         let cell = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state
-                .query_reachability
-                .get(&query)
-                .filter(|handles| handles.contains(handle))
-                .and_then(|_| state.entries.get(handle))
-                .cloned()
+            let handles = state.query_reachability.get(&query)?;
+            if !handles.contains(handle) {
+                return None;
+            }
+            if let Some(runtime) = self
+                .static_catalogs
+                .as_ref()
+                .and_then(|catalogs| catalogs.get(handle).ok())
+            {
+                return Some(Arc::clone(runtime));
+            }
+            state.entries.get(handle).cloned()
         }?;
         let state = cell.state.lock().unwrap_or_else(|error| error.into_inner());
         match &*state {
@@ -891,7 +1027,8 @@ mod tests {
 
     use super::{
         CatalogManager, CatalogManagerError, CatalogPruneResult,
-        ConnectorExecutionRoleBindingFactorySet, remove_ready_candidate_if_current,
+        ConnectorExecutionRoleBindingFactorySet, StaticCatalogDefinitionError,
+        StaticCatalogDefinitions, remove_ready_candidate_if_current,
     };
     use crate::CatalogManagerConfig;
 
@@ -931,6 +1068,90 @@ mod tests {
             ConnectorExecutionRoleBinding::try_new(properties.clone(), None, None)
                 .map_err(Into::into)
         }
+    }
+
+    #[test]
+    fn static_catalog_definitions_manifest_and_lookup_use_the_same_exact_handles() {
+        let handle = |name, byte| {
+            CatalogHandle::new(
+                ConnectorInstanceId::try_from_canonical(name).unwrap(),
+                CatalogVersion::from_bytes([byte; 32]),
+            )
+        };
+        let first = handle(" café.catalog ", 1);
+        let second = handle("orders", 2);
+        let exact = StaticCatalogDefinitions::try_new([
+            (second.clone(), "orders-settings"),
+            (first.clone(), "cafe-settings"),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            exact.handles().collect::<Vec<_>>(),
+            [first.clone(), second.clone()],
+        );
+        assert_eq!(exact.get(&first), Ok(&"cafe-settings"));
+
+        let wrong = handle("orders", 3);
+        assert_eq!(
+            exact.get(&wrong),
+            Err(StaticCatalogDefinitionError::VersionMismatch {
+                required: wrong.clone(),
+                local_version: second.version(),
+            }),
+        );
+        let missing = handle("missing", 2);
+        assert_eq!(
+            exact.get(&missing),
+            Err(StaticCatalogDefinitionError::Missing(missing.clone())),
+        );
+        let duplicate = StaticCatalogDefinitions::try_new([(second.clone(), ()), (wrong, ())]);
+        assert_eq!(
+            duplicate.err(),
+            Some(StaticCatalogDefinitionError::DuplicateName(
+                second.catalog_name().clone(),
+            )),
+        );
+    }
+
+    #[test]
+    fn static_catalogs_are_never_pruned_and_require_a_complete_exact_lease() {
+        let exact = properties(1).handle().clone();
+        let wrong = properties(2).handle().clone();
+        let runtime = Arc::new("local binding");
+        let local =
+            StaticCatalogDefinitions::try_new([(exact.clone(), Arc::clone(&runtime))]).unwrap();
+        let manager = CatalogManager::try_new(CatalogManagerConfig::default())
+            .unwrap()
+            .with_static_catalogs(local);
+        let query = query(1);
+        assert!(matches!(
+            manager.acquire_static_catalogs(query, &[exact.clone(), wrong]),
+            Err(StaticCatalogDefinitionError::VersionMismatch { .. })
+        ));
+        assert!(manager.resolve_for_query(query, &exact).is_none());
+        manager
+            .acquire_static_catalogs(query, std::slice::from_ref(&exact))
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &manager.resolve_for_query(query, &exact).unwrap(),
+            &runtime
+        ));
+        assert!(manager.release_query(query).is_empty());
+        assert!(manager.resolve_for_query(query, &exact).is_none());
+        assert_eq!(
+            manager.prune_unreachable(&BTreeSet::new()),
+            CatalogPruneResult::Pruned {
+                handles: BTreeSet::new()
+            }
+        );
+        manager
+            .acquire_static_catalogs(query, std::slice::from_ref(&exact))
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &manager.resolve_for_query(query, &exact).unwrap(),
+            &runtime
+        ));
     }
 
     #[test]

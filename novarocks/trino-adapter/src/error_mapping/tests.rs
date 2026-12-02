@@ -99,10 +99,12 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("GENERIC_INTERNAL_ERROR", 65536, "INTERNAL_ERROR"),
     ("PAGE_TRANSPORT_ERROR", 65539, "INTERNAL_ERROR"),
     ("PAGE_TRANSPORT_TIMEOUT", 65540, "INTERNAL_ERROR"),
+    ("NO_NODES_AVAILABLE", 65541, "INTERNAL_ERROR"),
     ("REMOTE_TASK_ERROR", 65542, "INTERNAL_ERROR"),
     ("SERVER_SHUTTING_DOWN", 65545, "INTERNAL_ERROR"),
     ("SERVER_STARTING_UP", 65548, "INTERNAL_ERROR"),
     ("REMOTE_HOST_GONE", 65558, "INTERNAL_ERROR"),
+    ("CATALOG_NOT_AVAILABLE", 65565, "INTERNAL_ERROR"),
     (
         "GENERIC_INSUFFICIENT_RESOURCES",
         131072,
@@ -732,6 +734,74 @@ fn execution_facts_retain_their_class_before_dependency_refinement() {
         wire.message,
         "[query.execution.commit_unknown] original execution detail"
     );
+}
+
+#[test]
+fn catalog_placement_refusal_preserves_the_typed_reason_and_detail() {
+    let detail = "Fragment 2 requires 2 backends. Required catalogs: [\"beta\"]";
+    let input = ExecutionFailureInput::new(
+        QueryFailureReason::NoNodesAvailable.failure_fact(),
+        SafeDetail::truncating(detail),
+        ExecutionFailureSite::Coordinator,
+    );
+    let error = QueryExecutionError::from_execution(input.clone());
+    let service = QueryServiceError::from_execution_failure(input);
+    for source in [
+        TrinoErrorSource::Execution {
+            error: &error,
+            sql: "",
+        },
+        TrinoErrorSource::Service {
+            error: &service,
+            sql: "",
+        },
+    ] {
+        let projected = query_error(source);
+        assert_wire(&projected, "NO_NODES_AVAILABLE");
+        assert_eq!(projected.message, detail);
+    }
+}
+
+#[test]
+fn local_catalog_unavailability_has_a_distinct_standard_trino_code() {
+    use novarocks_execution_contract::{
+        TaskFailurePhase, TaskIdentity, descriptor::CATALOG_NOT_AVAILABLE_REASON,
+    };
+    use novarocks_types::{
+        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+    };
+    let execution = QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
+    let task = TaskIdentity::new(
+        execution,
+        StageId::new(1).unwrap(),
+        TaskId::new(1).unwrap(),
+        BackendProcessId::new_v7(),
+    );
+    let detail = "no static catalog is installed for lake";
+    let input = ExecutionFailureInput::new(
+        FailureFact::new(FailureClass::Dependency, CATALOG_NOT_AVAILABLE_REASON),
+        SafeDetail::truncating(detail),
+        ExecutionFailureSite::Task {
+            identity: task,
+            phase: TaskFailurePhase::Preparation,
+        },
+    );
+    let error = QueryExecutionError::from_execution(input.clone());
+    let service = QueryServiceError::from_execution_failure(input);
+    for source in [
+        TrinoErrorSource::Execution {
+            error: &error,
+            sql: "",
+        },
+        TrinoErrorSource::Service {
+            error: &service,
+            sql: "",
+        },
+    ] {
+        let wire = query_error(source);
+        assert_wire(&wire, "CATALOG_NOT_AVAILABLE");
+        assert_eq!(wire.message, detail);
+    }
 }
 
 #[test]

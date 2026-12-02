@@ -29,11 +29,10 @@ use novarocks_query_application::api::LiveBackendTarget;
 use novarocks_spi::connector::{
     CatalogCredentialMode, CatalogCredentialPurpose, CatalogNonSecretProperty, CatalogProperties,
     CatalogStorageAccessDomainInput, ConnectorControlPlanningPin, ConnectorError,
-    ConnectorErrorKind, ConnectorProviderId, ConnectorStorageResolver,
-    ConnectorVendedCredentialLeaseSink, CredentialConsumerRole, CredentialLeaseDescriptor,
-    CredentialLeaseId, CredentialLeaseProvider, CredentialLeaseSecretEnvelope,
-    ResolvedVendedS3Access, StorageAccessRequest, StorageCredentialScopePrefix,
-    VendedS3CredentialLeaseContribution, VendedS3SeedMaterial,
+    ConnectorErrorKind, ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink,
+    CredentialConsumerRole, CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider,
+    CredentialLeaseSecretEnvelope, ResolvedVendedS3Access, StorageAccessRequest,
+    StorageCredentialScopePrefix, VendedS3CredentialLeaseContribution, VendedS3SeedMaterial,
 };
 use novarocks_types::NativeCompatibilityId;
 use sha2::{Digest, Sha256};
@@ -349,31 +348,46 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
         catalog_properties: &CatalogProperties,
         contribution: VendedS3CredentialLeaseContribution,
     ) -> Result<(), ConnectorError> {
-        let binding = catalog_properties
-            .credential_bindings()
-            .iter()
-            .find(|binding| {
-                binding.purpose() == CatalogCredentialPurpose::ObjectStoreData
-                    && binding.consumer_role() == CredentialConsumerRole::Backend
-                    && matches!(binding.mode(), CatalogCredentialMode::Vended)
-            })
-            .cloned()
-            .ok_or_else(|| collector_error("catalog has no vended object-store data binding"))?;
         if catalog_properties.provider_id().as_str() != "iceberg" {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
                 "vended S3 credential collection currently supports Iceberg catalogs only",
             ));
         }
-        let provider_id = ConnectorProviderId::parse("iceberg")
-            .map_err(|error| collector_error(&format!("parse Iceberg provider id: {error}")))?;
+        let provider_id = catalog_properties.provider_id();
+        let owner = catalog_properties.handle();
+        let legacy_binding = if let Some(deployment) = contribution.deployment_catalog() {
+            if deployment != owner
+                || !catalog_properties.credential_bindings().is_empty()
+                || !catalog_properties.execution_properties().is_empty()
+            {
+                return Err(collector_error(
+                    "role-local vended storage contribution differs from its request catalog",
+                ));
+            }
+            None
+        } else {
+            Some(
+                catalog_properties
+                    .credential_bindings()
+                    .iter()
+                    .find(|binding| {
+                        binding.purpose() == CatalogCredentialPurpose::ObjectStoreData
+                            && binding.consumer_role() == CredentialConsumerRole::Backend
+                            && matches!(binding.mode(), CatalogCredentialMode::Vended)
+                    })
+                    .ok_or_else(|| {
+                        collector_error("catalog has no vended object-store data binding")
+                    })?,
+            )
+        };
         let non_secret_properties = catalog_properties
             .execution_properties()
             .iter()
             .map(|property| CatalogNonSecretProperty::try_new(property.key(), property.value()))
             .collect::<Result<Vec<_>, _>>()?;
         // The acquisition path is non-secret -- the coordinator's frozen
-        // routing context and, for load-table, the table identity -- and it is
+        // routing context and exact table identity -- and it is
         // the one fact a consumer needs to acquire for itself, so it rides the
         // descriptor beside the scope it applies to (CAD-1 D1, D2; IRU-13a L15).
         let (entries, renewal_path, provider_refresher) = contribution.into_parts_with_refresher();
@@ -389,34 +403,40 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
         for entry in entries {
             let (prefix, not_after_unix_ms, access_key_id, secret_access_key, session_token) =
                 entry.into_parts();
-            let owner = catalog_properties.handle().clone();
             if !state.scopes.insert((owner.clone(), prefix.clone())) {
                 // The first response-local value is the sole retained value
                 // for this exact attempt scope. The duplicate is dropped here,
                 // never compared, logged, cached, or exported.
                 continue;
             }
-            let access_domain = CatalogStorageAccessDomainInput::try_new(
-                provider_id.clone(),
-                owner.catalog_name().clone(),
-                catalog_properties.config_format_version(),
-                non_secret_properties.clone(),
-                binding.clone(),
-                vec![prefix.clone()],
-            )
-            .map(|input| input.derive_access_domain())?;
-            let lease_id = credential_lease_id(self.execution_id, &owner, &prefix)?;
+            let domain = match legacy_binding {
+                Some(binding) => CatalogStorageAccessDomainInput::try_new(
+                    provider_id.clone(),
+                    owner.catalog_name().clone(),
+                    catalog_properties.config_format_version(),
+                    non_secret_properties.clone(),
+                    binding.clone(),
+                    vec![prefix.clone()],
+                ),
+                None => CatalogStorageAccessDomainInput::try_new_deployment_vended(
+                    provider_id.clone(),
+                    owner,
+                    catalog_properties.config_format_version(),
+                    prefix.clone(),
+                ),
+            }?;
+            let lease_id = credential_lease_id(self.execution_id, owner, &prefix)?;
             let refresh_capable = provider_refresher.is_some();
             let descriptor = CredentialLeaseDescriptor::try_new(
                 lease_id,
                 1,
-                owner,
+                owner.clone(),
                 CredentialLeaseProvider::S3,
                 vec![prefix],
                 not_after_unix_ms,
                 refresh_capable,
                 renewal_path.clone(),
-                access_domain,
+                domain.derive_access_domain(),
             )?;
             let envelope = CredentialLeaseSecretEnvelope::try_new(
                 lease_id,
@@ -1240,6 +1260,59 @@ mod tests {
         .expect("contribution")
     }
 
+    #[test]
+    fn role_local_vending_requires_the_exact_request_generation_and_scope() {
+        let collector = AttemptCredentialLeaseCollector::new(execution_id());
+        let legacy = vended_catalog_properties();
+        let static_catalog = |version| {
+            CatalogProperties::new(
+                CatalogHandle::new(legacy.handle().catalog_name().clone(), version),
+                legacy.provider_id().clone(),
+                1,
+                vec![],
+                vec![],
+            )
+            .unwrap()
+        };
+        let first = static_catalog(CatalogVersion::from_bytes([0x25; 32]));
+        let second = static_catalog(CatalogVersion::from_bytes([0x26; 32]));
+        assert!(
+            collector
+                .offer_vended_s3_credential_lease(&first, vended_contribution("missing"))
+                .is_err()
+        );
+        assert!(
+            collector
+                .offer_vended_s3_credential_lease(
+                    &first,
+                    vended_contribution("foreign").with_deployment_catalog(second.handle().clone()),
+                )
+                .is_err()
+        );
+        let mut domains = Vec::new();
+        for catalog in [&first, &second] {
+            let owner = catalog.handle();
+            collector
+                .offer_vended_s3_credential_lease(
+                    catalog,
+                    vended_contribution("local").with_deployment_catalog(owner.clone()),
+                )
+                .unwrap();
+            let request =
+                StorageAccessRequest::try_new(owner.clone(), "s3://warehouse/data/file").unwrap();
+            domains.push(
+                collector
+                    .resolve_vended_s3(&request)
+                    .unwrap()
+                    .storage_access_domain_id(),
+            );
+            let foreign_scope =
+                StorageAccessRequest::try_new(owner.clone(), "s3://warehouse/other/file").unwrap();
+            assert!(collector.resolve_vended_s3(&foreign_scope).is_err());
+        }
+        assert_ne!(domains[0], domains[1]);
+    }
+
     struct ProviderLocalRefresher;
 
     impl ConnectorVendedS3CredentialLeaseRefresher for ProviderLocalRefresher {
@@ -1281,13 +1354,19 @@ mod tests {
             let properties = vended_catalog_properties();
             let provider: Arc<dyn ConnectorVendedS3CredentialLeaseRefresher> =
                 Arc::new(ProviderLocalRefresher);
-            let path = novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint(
-                novarocks_spi::connector::CredentialRoutingContext::try_new(
+            let path = novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint {
+                routing: novarocks_spi::connector::CredentialRoutingContext::try_new(
                     "https://catalog.example/credentials",
                     [],
                 )
                 .unwrap(),
-            );
+                table: novarocks_spi::connector::CredentialTableIdentity::try_new(
+                    vec![std::sync::Arc::from("sales")],
+                    std::sync::Arc::from("orders"),
+                    std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+                )
+                .unwrap(),
+            };
             // A fresh, broader grant must not replace this exact expired
             // selection. Both enter through the real contribution receiver.
             collector

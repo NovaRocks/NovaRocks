@@ -141,6 +141,11 @@ struct MatchedReference<'a> {
     key: &'a str,
 }
 
+pub(super) enum ReferenceSegment<'a> {
+    Literal(&'a str),
+    Reference { namespace: &'a str, key: &'a str },
+}
+
 /// The value and every matched name are private, including when resolution fails.
 pub(super) struct References<'a> {
     value: &'a str,
@@ -199,32 +204,70 @@ impl<'a> References<'a> {
         }
     }
 
+    /// Reuse the exact spans consumed by resolution when encoding the declaration.
+    pub(super) fn segments(&self) -> impl Iterator<Item = ReferenceSegment<'a>> + '_ {
+        let mut copied_through = 0;
+        let trailing_start = self
+            .matches
+            .last()
+            .map_or(0, |reference| reference.span.end);
+        self.matches
+            .iter()
+            .flat_map(move |reference| {
+                let literal = &self.value[copied_through..reference.span.start];
+                copied_through = reference.span.end;
+                [
+                    (!literal.is_empty()).then_some(ReferenceSegment::Literal(literal)),
+                    Some(ReferenceSegment::Reference {
+                        namespace: reference.namespace,
+                        key: reference.key,
+                    }),
+                ]
+                .into_iter()
+                .flatten()
+            })
+            .chain(
+                (trailing_start < self.value.len())
+                    .then(|| ReferenceSegment::Literal(&self.value[trailing_start..])),
+            )
+    }
+
     pub(super) fn resolve(
         &self,
         namespaces: &EnvNamespaces,
         lookup: &mut impl FnMut(&str) -> Option<OsString>,
     ) -> Result<Cow<'a, str>, ResolveError> {
+        self.resolve_with_substitutions(namespaces, lookup, |_| {})
+    }
+
+    pub(super) fn resolve_with_substitutions(
+        &self,
+        namespaces: &EnvNamespaces,
+        lookup: &mut impl FnMut(&str) -> Option<OsString>,
+        mut record: impl FnMut(Range<usize>),
+    ) -> Result<Cow<'a, str>, ResolveError> {
         if self.matches.is_empty() {
             return Ok(Cow::Borrowed(self.value));
         }
         let mut resolved = String::new();
-        let mut copied_through = 0;
-        for reference in &self.matches {
-            if !namespaces
-                .0
-                .contains(&reference.namespace.to_ascii_lowercase())
-            {
-                return Err(ResolveError::UndeclaredNamespace);
+        for segment in self.segments() {
+            match segment {
+                ReferenceSegment::Literal(text) => resolved.push_str(text),
+                ReferenceSegment::Reference { namespace, key } => {
+                    if !namespaces.0.contains(&namespace.to_ascii_lowercase()) {
+                        return Err(ResolveError::UndeclaredNamespace);
+                    }
+                    let replacement = lookup(key).ok_or(ResolveError::MissingEnvironment)?;
+                    let start = resolved.len();
+                    resolved.push_str(
+                        replacement
+                            .to_str()
+                            .ok_or(ResolveError::NonUtf8Environment)?,
+                    );
+                    record(start..resolved.len());
+                }
             }
-            let replacement = lookup(reference.key).ok_or(ResolveError::MissingEnvironment)?;
-            let replacement = replacement
-                .to_str()
-                .ok_or(ResolveError::NonUtf8Environment)?;
-            resolved.push_str(&self.value[copied_through..reference.span.start]);
-            resolved.push_str(replacement);
-            copied_through = reference.span.end;
         }
-        resolved.push_str(&self.value[copied_through..]);
         Ok(Cow::Owned(resolved))
     }
 }

@@ -272,7 +272,7 @@ impl QueryTableBindingKey {
         selector: QueryTableBindingSelector,
     ) -> Self {
         Self {
-            catalog: catalog.to_ascii_lowercase(),
+            catalog: catalog.to_lowercase(),
             namespace: namespace.to_ascii_lowercase(),
             table: table.to_ascii_lowercase(),
             selector,

@@ -57,6 +57,10 @@ impl BackendHeartbeatResponder {
         self.process_id
     }
 
+    pub(crate) fn descriptor(&self) -> &BackendProcessDescriptor {
+        &self.descriptor
+    }
+
     pub fn respond(
         &self,
         request: proto::HeartbeatRequest,

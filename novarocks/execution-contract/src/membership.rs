@@ -28,6 +28,14 @@ use novarocks_types::{BackendProcessId, NativeCompatibilityId};
 use crate::RuntimeEndpoint;
 use crate::native_result_support::BoundedRootSupport;
 
+mod catalog_manifest;
+
+pub use catalog_manifest::{
+    CATALOG_MANIFEST_ROOT_BYTES, CatalogManifest, CatalogManifestError, CatalogManifestPage,
+    CatalogManifestProgress, CatalogManifestReader, CatalogManifestRoot, VerifiedCatalogManifest,
+};
+pub use novarocks_connector_contract::CatalogManagementMode;
+
 const MAX_DEPLOYMENT_ID_BYTES: usize = 256;
 const MAX_BUILD_IDENTITY_BYTES: usize = 256;
 
@@ -36,6 +44,27 @@ const MAX_BUILD_IDENTITY_BYTES: usize = 256;
 pub enum BackendReportedState {
     Running,
     Draining,
+}
+
+/// The catalog source mode and manifest root frozen for one backend process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CatalogManifestCommitment {
+    mode: CatalogManagementMode,
+    root: CatalogManifestRoot,
+}
+
+impl CatalogManifestCommitment {
+    pub const fn new(mode: CatalogManagementMode, root: CatalogManifestRoot) -> Self {
+        Self { mode, root }
+    }
+
+    pub const fn mode(self) -> CatalogManagementMode {
+        self.mode
+    }
+
+    pub const fn root(self) -> CatalogManifestRoot {
+        self.root
+    }
 }
 
 /// Immutable process facts announced by a backend and confirmed by heartbeat.
@@ -49,6 +78,7 @@ pub struct BackendProcessDescriptor {
     native_compatibility_id: NativeCompatibilityId,
     preparing_positions: usize,
     bounded_root_support: Option<BoundedRootSupport>,
+    catalog_manifest: Option<CatalogManifestCommitment>,
 }
 
 impl BackendProcessDescriptor {
@@ -88,6 +118,7 @@ impl BackendProcessDescriptor {
             native_compatibility_id,
             preparing_positions,
             bounded_root_support: None,
+            catalog_manifest: None,
         })
     }
 
@@ -120,6 +151,26 @@ impl BackendProcessDescriptor {
             .as_ref()
             .ok_or(BackendProcessDescriptorError::MissingRootSupport)
     }
+
+    pub fn with_catalog_manifest(
+        mut self,
+        manifest: CatalogManifestCommitment,
+    ) -> Result<Self, BackendProcessDescriptorError> {
+        if self
+            .catalog_manifest
+            .is_some_and(|current| current != manifest)
+        {
+            return Err(BackendProcessDescriptorError::ConflictingCatalogManifest);
+        }
+        self.catalog_manifest = Some(manifest);
+        Ok(self)
+    }
+
+    /// The field may be absent in an older backend from a different island.
+    pub const fn catalog_manifest(&self) -> Option<CatalogManifestCommitment> {
+        self.catalog_manifest
+    }
+
     pub const fn process_id(&self) -> BackendProcessId {
         self.process_id
     }
@@ -157,6 +208,7 @@ pub enum BackendProcessDescriptorError {
     ConflictingControlEndpoint,
     ConflictingRootSupport,
     MissingRootSupport,
+    ConflictingCatalogManifest,
     DeploymentId,
     BuildIdentity,
 }
@@ -174,6 +226,9 @@ impl fmt::Display for BackendProcessDescriptorError {
             }
             Self::MissingRootSupport => {
                 formatter.write_str("backend does not advertise bounded root delivery")
+            }
+            Self::ConflictingCatalogManifest => {
+                formatter.write_str("backend catalog manifest commitment is immutable")
             }
             Self::PreparingPositions => {
                 formatter.write_str("backend preparation positions must be positive")
@@ -203,9 +258,51 @@ fn validate_text(
 
 #[cfg(test)]
 mod tests {
-    use super::{BackendProcessDescriptor, BackendProcessDescriptorError};
+    use super::{
+        BackendProcessDescriptor, BackendProcessDescriptorError, CatalogManagementMode,
+        CatalogManifestCommitment, CatalogManifestRoot,
+    };
     use crate::RuntimeEndpoint;
     use novarocks_types::{BackendProcessId, NativeCompatibilityId};
+
+    #[test]
+    fn a_backend_cannot_change_its_manifest_mode_or_root() {
+        let descriptor = BackendProcessDescriptor::try_new(
+            BackendProcessId::new_v7(),
+            RuntimeEndpoint::new("be-0.internal", 9060).unwrap(),
+            RuntimeEndpoint::new("be-0.internal", 9061).unwrap(),
+            "warehouse-a",
+            "build",
+            NativeCompatibilityId::new([7; 32]),
+            4096,
+        )
+        .unwrap();
+        let root = CatalogManifestRoot::from_bytes([11; 32]);
+        let first = CatalogManifestCommitment::new(CatalogManagementMode::Static, root);
+        let installed = descriptor.clone().with_catalog_manifest(first).unwrap();
+        assert_eq!(installed.catalog_manifest(), Some(first));
+        assert_ne!(installed, descriptor);
+        assert_eq!(
+            installed.clone().with_catalog_manifest(first),
+            Ok(installed.clone())
+        );
+        for changed in [
+            CatalogManifestCommitment::new(CatalogManagementMode::DevMemory, root),
+            CatalogManifestCommitment::new(
+                CatalogManagementMode::Static,
+                CatalogManifestRoot::from_bytes([12; 32]),
+            ),
+        ] {
+            let independently_projected =
+                descriptor.clone().with_catalog_manifest(changed).unwrap();
+            assert_eq!(independently_projected.process_id(), installed.process_id());
+            assert_ne!(independently_projected, installed);
+            assert_eq!(
+                installed.clone().with_catalog_manifest(changed),
+                Err(BackendProcessDescriptorError::ConflictingCatalogManifest)
+            );
+        }
+    }
 
     #[test]
     fn descriptor_rejects_empty_or_oversized_identity_text() {

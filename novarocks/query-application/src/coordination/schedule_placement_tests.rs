@@ -25,6 +25,7 @@ fn independently_placed_write(work: NativeScanWork) -> ExecutionSchedulingFacts 
         max_instances: NonZeroU32::new(3),
     };
     plan.fragments.push(FragmentSchedulingFacts {
+        required_catalogs: Default::default(),
         fragment_id: 3,
         placement: Placement::Spread {
             max_instances: NonZeroU32::new(2),
@@ -32,6 +33,7 @@ fn independently_placed_write(work: NativeScanWork) -> ExecutionSchedulingFacts 
         scans: Vec::new(),
     });
     plan.fragments.push(FragmentSchedulingFacts {
+        required_catalogs: Default::default(),
         fragment_id: 4,
         placement: Placement::Singleton,
         scans: Vec::new(),
@@ -126,6 +128,7 @@ fn empty_work_and_one_backend_keep_all_required_end_participants() {
 fn follow_sources_reads_only_the_explicit_predecessor_set() {
     let mut plan = independently_placed_write(NativeScanWork::Empty);
     plan.fragments.push(FragmentSchedulingFacts {
+        required_catalogs: Default::default(),
         fragment_id: 5,
         placement: Placement::FollowSources {
             sources: Box::from([FragmentId::new(3)]),
@@ -203,4 +206,235 @@ fn conflicting_stage_policies_refuse_instead_of_silently_overriding_width() {
             .to_string()
             .contains("topological fragment order")
     );
+}
+
+fn catalog(name: &str, version: u8) -> CatalogHandle {
+    use novarocks_spi::connector::{CatalogVersion, ConnectorInstanceId};
+
+    CatalogHandle::new(
+        ConnectorInstanceId::try_from_canonical(name).unwrap(),
+        CatalogVersion::from_bytes([version; 32]),
+    )
+}
+
+fn catalog_backend(
+    index: usize,
+    manifest: Option<(CatalogManagementMode, &[CatalogHandle])>,
+    verified: bool,
+) -> crate::api::LiveBackendTarget {
+    use crate::api::LiveBackendTarget;
+    use novarocks_execution_contract::{
+        AdmissionEpochCapability, BackendProcessDescriptor, CatalogManifest,
+        CatalogManifestCommitment, CatalogManifestProgress, CatalogManifestReader, RuntimeEndpoint,
+    };
+    use novarocks_types::NativeCompatibilityId;
+
+    let process = BackendProcessId::new_v7();
+    let descriptor = BackendProcessDescriptor::try_new(
+        process,
+        RuntimeEndpoint::new("endpoint.test.invalid", 7900).unwrap(),
+        RuntimeEndpoint::new("control.test.invalid", 7901).unwrap(),
+        "deployment",
+        "build",
+        NativeCompatibilityId::new([0x71; 32]),
+        4,
+    )
+    .unwrap();
+    let epoch = AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap();
+    let Some((mode, handles)) = manifest else {
+        assert!(!verified);
+        return LiveBackendTarget::new(index, descriptor, epoch);
+    };
+    let manifest = CatalogManifest::try_from_handles(handles.iter().cloned()).unwrap();
+    let descriptor = descriptor
+        .with_catalog_manifest(CatalogManifestCommitment::new(mode, manifest.root()))
+        .unwrap();
+    let target = LiveBackendTarget::new(index, descriptor, epoch);
+    if !verified {
+        return target;
+    }
+    let page = manifest.page(process, 0, 4096).unwrap();
+    let CatalogManifestProgress::Verified(verified) =
+        CatalogManifestReader::new(process, manifest.root())
+            .accept_page(page)
+            .unwrap()
+    else {
+        panic!("a small manifest fits a single page");
+    };
+    target.with_catalog_manifest(Arc::new(verified)).unwrap()
+}
+
+fn catalog_placement(
+    mode: CatalogManagementMode,
+    plan: &ExecutionSchedulingFacts,
+    targets: &[crate::api::LiveBackendTarget],
+) -> Result<AttemptSchedule, AttemptScheduleError> {
+    let eligible_backends: Vec<_> = targets
+        .iter()
+        .map(|target| target.process_id().unwrap())
+        .collect();
+    build_attempt_schedule_with_catalogs(
+        execution(7),
+        FrontendProcessId::new_v7(),
+        &eligible_backends,
+        plan,
+        Some(CatalogPlacementFacts::new(mode, targets)),
+        #[cfg(novarocks_dev_controls)]
+        Ok(None),
+    )
+}
+
+fn processes(schedule: &AttemptSchedule, fragment_id: u32) -> BTreeSet<BackendProcessId> {
+    schedule
+        .fragments()
+        .iter()
+        .find(|fragment| fragment.fragment_id == fragment_id)
+        .unwrap()
+        .tasks()
+        .iter()
+        .map(|task| task.identity().backend_process_id())
+        .collect()
+}
+
+#[test]
+fn static_scan_and_writer_use_exact_compatible_sets() {
+    let alpha = catalog("alpha", 1);
+    let beta = catalog("beta", 2);
+    let alpha_old = catalog("alpha", 0);
+    let mode = CatalogManagementMode::Static;
+    let targets = [
+        catalog_backend(0, Some((mode, std::slice::from_ref(&alpha))), true),
+        catalog_backend(1, Some((mode, std::slice::from_ref(&beta))), true),
+        catalog_backend(2, Some((mode, &[alpha_old, beta.clone()])), true),
+        catalog_backend(3, Some((mode, std::slice::from_ref(&alpha))), false),
+        catalog_backend(4, Some((CatalogManagementMode::DevMemory, &[])), true),
+        catalog_backend(5, None, false),
+    ];
+    let process = |index: usize| targets[index].process_id().unwrap();
+    let mut plan = independently_placed_write(NativeScanWork::RuntimeSplits {
+        placement: RuntimeSplitPlacement::Spread,
+    });
+    plan.fragments[0].required_catalogs.insert(alpha.clone());
+    plan.fragments[1].required_catalogs.insert(beta.clone());
+    plan.fragments[3].required_catalogs.insert(alpha.clone());
+    let placed = catalog_placement(mode, &plan, &targets).unwrap();
+    assert_eq!(widths(&placed), [1, 2, 2, 1]);
+    assert_eq!(processes(&placed, 1), BTreeSet::from([process(0)]));
+    assert_eq!(
+        processes(&placed, 2),
+        BTreeSet::from([process(1), process(2)])
+    );
+    assert_eq!(processes(&placed, 4), BTreeSet::from([process(0)]));
+    assert!(processes(&placed, 3).is_subset(&BTreeSet::from([process(0), process(1), process(2)])));
+    assert_eq!(placed.edges()[0].producers().len(), 1);
+    assert_eq!(placed.edges()[0].destinations().len(), 2);
+    assert_eq!(placed.edges()[1].destinations().len(), 2);
+
+    // A scan with a writer-layout binding consumes both versions in one Task.
+    plan.fragments[0].required_catalogs.insert(beta);
+    let error = catalog_placement(mode, &plan, &targets)
+        .unwrap_err()
+        .into_query_error();
+    let failure = error.execution_failure().unwrap();
+    assert_eq!(
+        failure.fact(),
+        QueryFailureReason::NoNodesAvailable.failure_fact()
+    );
+    assert_eq!(failure.site(), ExecutionFailureSite::Coordinator);
+    assert!(
+        error
+            .message()
+            .contains("Required catalogs: [\"alpha\", \"beta\"]")
+    );
+    for index in 0..targets.len() {
+        assert!(error.message().contains(&process(index).to_string()));
+    }
+}
+
+#[test]
+fn follow_sources_preserves_explicit_width_across_disjoint_catalog_sets() {
+    let alpha = catalog("alpha", 1);
+    let beta = catalog("beta", 2);
+    let mode = CatalogManagementMode::Static;
+    let targets = [
+        catalog_backend(0, Some((mode, std::slice::from_ref(&alpha))), true),
+        catalog_backend(1, Some((mode, std::slice::from_ref(&alpha))), true),
+        catalog_backend(2, Some((mode, std::slice::from_ref(&beta))), true),
+        catalog_backend(3, Some((mode, std::slice::from_ref(&beta))), true),
+    ];
+    let process = |index: usize| targets[index].process_id().unwrap();
+    let mut plan = independently_placed_write(NativeScanWork::RuntimeSplits {
+        placement: RuntimeSplitPlacement::Spread,
+    });
+    plan.fragments[0].required_catalogs.insert(alpha);
+    plan.fragments[1].required_catalogs.insert(beta);
+    plan.fragments[1].placement = Placement::FollowSources {
+        sources: Box::from([FragmentId::new(1)]),
+    };
+    let placed = catalog_placement(mode, &plan, &targets).unwrap();
+    assert_eq!(widths(&placed), [2, 2, 2, 1]);
+    assert_eq!(
+        processes(&placed, 1),
+        BTreeSet::from([process(0), process(1)])
+    );
+    assert_eq!(
+        processes(&placed, 2),
+        BTreeSet::from([process(2), process(3)])
+    );
+    assert_eq!(placed.edges()[0].producers().len(), 2);
+    assert_eq!(placed.edges()[0].destinations().len(), 2);
+
+    let error = catalog_placement(mode, &plan, &targets[..3])
+        .unwrap_err()
+        .into_query_error();
+    assert_eq!(
+        error.execution_failure().unwrap().fact(),
+        QueryFailureReason::NoNodesAvailable.failure_fact()
+    );
+    assert!(
+        error
+            .message()
+            .contains("Fragment 2 requires 2 backend(s), but 1 match")
+    );
+    assert!(error.message().contains("Required catalogs: [\"beta\"]"));
+    assert!(error.message().contains(&process(0).to_string()));
+    assert!(error.message().contains(&process(1).to_string()));
+    assert!(!error.message().contains(&process(2).to_string()));
+}
+
+#[test]
+fn development_placement_requires_the_mode_and_complete_manifest_even_for_compute() {
+    let alpha = catalog("alpha", 1);
+    let dynamic = CatalogManagementMode::DevMemory;
+    let targets = [
+        catalog_backend(0, Some((dynamic, &[])), true),
+        catalog_backend(1, Some((dynamic, &[])), false),
+        catalog_backend(
+            2,
+            Some((CatalogManagementMode::Static, std::slice::from_ref(&alpha))),
+            true,
+        ),
+        catalog_backend(3, None, false),
+    ];
+    let allowed = targets[0].process_id().unwrap();
+    let mut plan = independently_placed_write(NativeScanWork::Empty);
+    plan.fragments[0].required_catalogs.insert(alpha);
+    let placed = catalog_placement(dynamic, &plan, &targets).unwrap();
+    assert_eq!(widths(&placed), [1, 1, 1, 1]);
+    for fragment in &plan.fragments {
+        assert_eq!(
+            processes(&placed, fragment.fragment_id),
+            BTreeSet::from([allowed])
+        );
+    }
+    plan.fragments[0].required_catalogs.clear();
+    for targets in [&targets[1..], &targets[..0]] {
+        let error = catalog_placement(dynamic, &plan, targets)
+            .unwrap_err()
+            .into_query_error();
+        assert_eq!(
+            error.execution_failure().unwrap().fact(),
+            QueryFailureReason::NoNodesAvailable.failure_fact()
+        );
+    }
 }

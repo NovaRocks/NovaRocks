@@ -351,7 +351,6 @@ impl FrontendMetricsRegistry {
                 .register(collector)
                 .map_err(|error| format!("register frontend metric collector failed: {error}"))?;
         }
-        crate::catalog_projection_metrics::register_collectors(&registry)?;
         dml_publication::register_collectors(&registry)?;
         task_creation::register_collectors(&registry)?;
         native_transport::register_collectors(&registry)?;
@@ -446,8 +445,7 @@ pub(crate) fn publish_frontend_serving_metrics(snapshot: FrontendServingSnapshot
     FRONTEND_BASE_READY.set(snapshot.base_ready() as i64);
     for mode in [
         FrontendCatalogSourceMode::StaticFile,
-        FrontendCatalogSourceMode::DynamicStateStore,
-        FrontendCatalogSourceMode::ManagedController,
+        FrontendCatalogSourceMode::DevMemory,
     ] {
         FRONTEND_CATALOG_SOURCE_MODE
             .with_label_values(&[mode.as_metric_label()])

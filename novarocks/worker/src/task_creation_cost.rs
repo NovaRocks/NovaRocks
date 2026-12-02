@@ -38,6 +38,20 @@ pub(crate) fn structural_bytes(request: &CreateTask) -> usize {
             request.descriptor().split_plan_nodes(),
         ))
         .saturating_add(std::mem::size_of_val(request.initial_domains()));
+    if let Some(handles) = request.descriptor().catalog_handles() {
+        // The codec created an immutable Arc slice and an Arc<str> for each
+        // distinct handle. Both remain with the accepted Task descriptor.
+        let arc_header = 2 * std::mem::size_of::<usize>();
+        bytes = bytes
+            .saturating_add(arc_header)
+            .saturating_add(std::mem::size_of_val(handles));
+        for handle in handles {
+            let name_bytes = handle.catalog_name().as_str().len();
+            bytes = bytes
+                .saturating_add(arc_header)
+                .saturating_add(name_bytes.next_multiple_of(std::mem::align_of::<usize>()));
+        }
+    }
     let topology = request.descriptor().topology();
     bytes = bytes
         .saturating_add(std::mem::size_of_val(topology.outbound()))

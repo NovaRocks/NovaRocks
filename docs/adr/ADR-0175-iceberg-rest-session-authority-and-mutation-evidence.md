@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0292
+    scope: "Rulings 7 and 10 use role-local OAuth2 deployment; ruling 13 retains frozen routes while the deployment must authorize every credential origin. Mutation evidence remains active"
+    link: "ADR-0292-install-catalogs-and-credentials-per-native-role.md"
   - id: ADR-0224
     scope: "Ruling 23 retention of requested property values and the definite-rejection set in ruling 16; authentication, routing, complete JSON validation, attribution and redaction remain active"
     link: "ADR-0224-mv-document-capacity-comes-from-real-boundaries.md"

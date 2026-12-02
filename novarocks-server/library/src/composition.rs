@@ -44,7 +44,9 @@ use novarocks_fs::{
     TokioFileIoRuntime, TokioFileIoSpawner,
 };
 use novarocks_native_adapter::FrontendTaskTransportBudget;
-use novarocks_native_adapter::backend_application::BackendServerConfig;
+use novarocks_native_adapter::backend_application::{
+    BackendCatalogDeployment, BackendServerConfig,
+};
 use novarocks_query_application::coordination::{
     LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig,
 };
@@ -64,7 +66,7 @@ use novarocks_state_store_runtime::{
     StateStoreHostInput, StateStoreProviderRegistration, StateStoreProviderRegistry,
 };
 use novarocks_state_store_sqlite::SqliteStateStoreContribution;
-use novarocks_types::{ClusterRole, NativeCompatibilityId};
+use novarocks_types::NativeCompatibilityId;
 use novarocks_worker::{LeaseBounds, OperationWaitCaps};
 use novarocks_workload_control::WorkloadConfig;
 
@@ -463,8 +465,22 @@ pub fn compose_backend_server_config(
         .map_err(|error| anyhow::anyhow!("parse [cluster].frontend_endpoint: {error}"))?;
     #[cfg(novarocks_dev_controls)]
     let test_slots = crate::provider_test_slots::ProviderTestSlots::default();
+    let catalog_deployment = match config
+        .require_prepared_catalogs()?
+        .static_desired_state_snapshot()?
+    {
+        Some(snapshot) => BackendCatalogDeployment::Static(snapshot.catalog_properties()?),
+        None => {
+            tracing::warn!(
+                role = "be",
+                "Development catalog management ignores static catalog directories"
+            );
+            BackendCatalogDeployment::DevMemory
+        }
+    };
     Ok(BackendServerConfig {
         build_identity: build.native_build_identity.to_owned(),
+        catalog_deployment: Some(catalog_deployment),
         #[cfg(novarocks_dev_controls)]
         test_session: test_session.map(|prepared| {
             let slots = test_slots.clone();
@@ -624,11 +640,19 @@ pub fn compose_frontend_role_config(
     let runtime_config = &config.runtime;
     let runtime_filter_worker_count = NonZeroUsize::new(runtime_config.actual_exec_threads())
         .ok_or_else(|| anyhow::anyhow!("frontend runtime-filter worker count must be nonzero"))?;
-    let catalog_source = config
-        .catalog_source
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("compose frontend server without catalog source preflight"))?
-        .input()?;
+    let deployment = config.require_prepared_catalogs()?;
+    let catalog_source = match deployment.static_desired_state_snapshot()? {
+        Some(snapshot) => {
+            novarocks_catalog_application::CatalogDesiredStateSourceInput::StaticFile(snapshot)
+        }
+        None => {
+            tracing::warn!(
+                role = "fe",
+                "Development catalog management ignores static catalog directories"
+            );
+            novarocks_catalog_application::CatalogDesiredStateSourceInput::DevMemory
+        }
+    };
     let task_execution_budgets = compose_task_execution_budgets(config)?;
     let (logical_supervisor, workload, result_profile, capacity_inputs) =
         compose_frontend_workload_runtime(runtime_config)?;
@@ -715,6 +739,7 @@ pub fn compose_frontend_role_config(
         Duration::from_millis(config.cluster.backend_announce_lease_ttl_ms()),
     )
     .map_err(|error| anyhow::anyhow!("open frontend backend cluster configuration: {error}"))?;
+    let backend_open = backend_open.with_required_catalog_manifest(deployment.mode());
     let trino_listener = novarocks_trino_adapter::TrinoListenerSettings {
         port: trino_settings.trino_port,
         user: trino_settings.user,
@@ -1057,60 +1082,31 @@ fn backend_execution_runtime_config(config: &NovaRocksConfig) -> ExecutionRuntim
 }
 
 pub fn compose_iceberg_execution_resources(
-    config: &NovaRocksConfig,
     runtime: tokio::runtime::Handle,
     write_resources: FsAccessResources,
     scan_io: &ScanIoServices,
-) -> anyhow::Result<IcebergExecutionResources> {
-    // Read and write are I/O views of the same BE storage authority. Moving
-    // reads onto scan I/O must not mint another credential registry or pool.
+    development_catalogs: bool,
+) -> IcebergExecutionResources {
+    // Both I/O views use the same process-owned storage authority. The exact
+    // catalog binding adds deployment authorization after local admission.
     let read_resources =
         write_resources.with_file_io(scan_io.file_runtime(), scan_io.file_io_spawner());
-    let read_binding = compose_iceberg_access_template_from_resources(config, read_resources)?
-        .with_range_service(scan_io.range_service());
-    let write_binding = compose_iceberg_access_template_from_resources(config, write_resources)?;
-    Ok(IcebergExecutionResources::new(
+    let read_binding = IcebergReadBinding::for_role_resources(
+        read_resources,
+        novarocks_types::ClusterRole::Be,
+        development_catalogs,
+    )
+    .with_range_service(scan_io.range_service());
+    let write_binding = IcebergReadBinding::for_role_resources(
+        write_resources,
+        novarocks_types::ClusterRole::Be,
+        development_catalogs,
+    );
+    IcebergExecutionResources::new(
         read_binding,
         write_binding,
         novarocks_connector_iceberg::resources::IcebergCatalogRuntime::new(runtime),
-    ))
-}
-
-fn compose_iceberg_access_template_from_resources(
-    config: &NovaRocksConfig,
-    resources: FsAccessResources,
-) -> anyhow::Result<IcebergReadBinding> {
-    let resolver: std::sync::Arc<
-        dyn novarocks_connector_iceberg::access_binding::IcebergCredentialResolver,
-    > = std::sync::Arc::new(
-        config
-            .connector
-            .credential_registry(ClusterRole::Be)
-            .map_err(|error| anyhow::anyhow!("resolve BE catalog credentials: {error}"))?,
-    );
-    Ok(IcebergReadBinding::with_credential_resolver(
-        resources, resolver,
-    ))
-}
-
-/// Build the FE-only Iceberg metadata access template. Its resolver selects
-/// only `ObjectStoreMetadata`; execution-data bindings remain unavailable to
-/// planning FileIO.
-pub(crate) fn compose_iceberg_metadata_access_template(
-    config: &NovaRocksConfig,
-    resources: FsAccessResources,
-) -> anyhow::Result<IcebergReadBinding> {
-    let resolver: std::sync::Arc<
-        dyn novarocks_connector_iceberg::access_binding::IcebergCredentialResolver,
-    > = std::sync::Arc::new(
-        config
-            .connector
-            .credential_registry(ClusterRole::Fe)
-            .map_err(|error| anyhow::anyhow!("resolve FE metadata credentials: {error}"))?,
-    );
-    Ok(IcebergReadBinding::with_metadata_credential_resolver(
-        resources, resolver,
-    ))
+    )
 }
 
 pub fn compose_connector_file_planning_resources(

@@ -21,6 +21,13 @@ use crate::ConnectorInstanceId;
 
 pub const CATALOG_VERSION_BYTES: usize = 32;
 
+/// The source of catalog definitions installed in a deployment role.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum CatalogManagementMode {
+    Static,
+    DevMemory,
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CatalogVersion([u8; CATALOG_VERSION_BYTES]);
 

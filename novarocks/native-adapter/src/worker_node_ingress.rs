@@ -585,6 +585,16 @@ fn encode_create(
         WorkerCreateReply::Root(WorkerControlReplyBody::Verdict(result)) => {
             encode_result(operation, *result)
         }
+        WorkerCreateReply::MissingCatalogMetadata => Ok(encode_receipt(
+            operation,
+            OperationResult::Verdict {
+                outcome: OperationOutcome::InvalidStateOrRequest,
+                detail: Some(novarocks_execution_contract::SafeDetail::truncating(
+                    "Task descriptor requires its exact catalog handle subset",
+                )),
+                acknowledgement: None,
+            },
+        )),
         _ => Err(Status::internal(
             "original Create reply has another body shape",
         )),

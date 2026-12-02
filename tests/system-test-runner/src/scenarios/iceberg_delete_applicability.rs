@@ -22,7 +22,7 @@ use super::connector::{
     resource_baseline,
 };
 use super::mv_uea7::{
-    install_static_catalogs, preconfigured_rest_catalog, require_preconfigured_catalog,
+    install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
@@ -33,7 +33,6 @@ use novarocks_cluster_harness::fixture_run::{RUN_CONTEXT_ENV, RUN_STORAGE_ENV, R
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -150,7 +149,6 @@ pub(super) fn delete_launch_config(
     rest: &IsolatedIcebergRestFixture,
     cache: bool,
     s3_endpoint: &str,
-    properties: BTreeMap<String, String>,
 ) -> Result<ScenarioLaunchConfig> {
     let identity = rest.static_s3_identity();
     let mut child = connector_reader_environment();
@@ -160,19 +158,19 @@ pub(super) fn delete_launch_config(
     }
     let mut launch = ScenarioLaunchConfig {
         child_environment: child,
-        config_overlay: credential_overlay_with_cache(cache),
+        config_overlay: cache_overlay(cache),
         ..Default::default()
     };
     let endpoints = rest.endpoints();
-    let catalog = preconfigured_rest_catalog(
+    let catalog = role_local_rest_catalog(
         CATALOG,
         &endpoints.rest_uri,
         &endpoints.rest_warehouse,
         s3_endpoint,
-        ("uea4g-fixture", "v1"),
-        properties,
-    )?;
-    install_static_catalogs(root, &mut launch, &[catalog])?;
+        (ACCESS_ENV, SECRET_ENV),
+        Default::default(),
+    );
+    install_role_local_catalogs(root, &mut launch, &[catalog])?;
     Ok(launch)
 }
 
@@ -181,20 +179,15 @@ pub(super) fn table_name(raw: &str) -> Result<String> {
     ensure!(parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')), "fixture table must contain three exact identifiers");
     Ok(format!("{CATALOG}.{}.{}", parts[1], parts[2]))
 }
-fn credential_overlay_with_cache(enabled: bool) -> CrossProcessConfigOverlay {
+fn cache_overlay(enabled: bool) -> CrossProcessConfigOverlay {
     let cache = if enabled {
         "[runtime.cache]\npage_cache_enable = true\nparquet_page_cache_enable = true\ndatacache_enable = true\n"
     } else {
         CACHE
     };
-    let role_config = |purpose| {
-        format!(
-            "[[connector.credentials]]\npurpose = \"{purpose}\"\nname = \"uea4g-fixture\"\ngeneration = \"v1\"\nkind = \"s3\"\naccess_key_id = \"${{ENV:{ACCESS_ENV}}}\"\naccess_key_secret = \"${{ENV:{SECRET_ENV}}}\"\n"
-        ) + cache
-    };
     CrossProcessConfigOverlay {
-        fe: Some(role_config("object-store-metadata")),
-        be: Some(role_config("object-store-data")),
+        fe: Some(cache.to_owned()),
+        be: Some(cache.to_owned()),
         ..Default::default()
     }
 }
@@ -354,13 +347,7 @@ impl Scenario for IcebergDeleteApplicability {
             anomaly,
             proxy,
         });
-        delete_launch_config(
-            root,
-            &fixture.rest,
-            false,
-            input.proxy.endpoint(),
-            BTreeMap::new(),
-        )
+        delete_launch_config(root, &fixture.rest, false, input.proxy.endpoint())
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

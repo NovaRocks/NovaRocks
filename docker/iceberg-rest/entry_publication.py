@@ -30,12 +30,42 @@ import fixture_runtime as runtime
 SCHEMA = 2
 # Presentation changes get a fresh immutable identity without rewriting files
 # still pinned by an existing consumer. Readers verify older schema-2 records.
-RENDERER_REVISION = 9
+RENDERER_REVISION = 10
+ROLE_CATALOGS_REVISION = 10
 LEGACY_CATALOG_SQL = "ice-rest-catalog.sql"
+_LEGACY_ROLE_CONFIGS = ("fe.toml", "be.toml")
+_PUBLICATION_LINKS = tuple(name for name in runtime.ENTRY_FILES if name not in _LEGACY_ROLE_CONFIGS)
+_ROLE_INPUTS = (
+    "catalog/ice_rest.properties",
+    "catalog/ice_rest_mv.properties",
+    "novarocks/catalog-extensions/ice_rest.properties",
+    "novarocks/catalog-extensions/ice_rest_mv.properties",
+    "novarocks/catalog-extensions/storage-scope.json",
+    "novarocks/catalog/ice_hadoop.properties",
+)
 
 
-def _files_for_renderer(revision):
-    return (*runtime.ENTRY_FILES, LEGACY_CATALOG_SQL) if revision < 8 else runtime.ENTRY_FILES
+def role_config_path(role):
+    return f"roles/{role}/{role}.toml"
+
+
+def files_for_renderer(revision):
+    if revision < 8:
+        return (*runtime.ENTRY_FILES, LEGACY_CATALOG_SQL)
+    if revision < ROLE_CATALOGS_REVISION:
+        return runtime.ENTRY_FILES
+    return (*_PUBLICATION_LINKS, *(
+        name for role in ("fe", "be")
+        for name in (role_config_path(role), *(f"roles/{role}/{part}" for part in _ROLE_INPUTS))
+    ))
+
+
+def _publication_file(directory, name):
+    path = directory / name
+    parents = Path(name).parents
+    if not path.is_file() or path.is_symlink() or any((directory / part).is_symlink() for part in parents):
+        raise runtime.RuntimeFailure("IncompletePublication", name)
+    return path
 
 
 def _hash(path):
@@ -58,11 +88,11 @@ def read(entry: Path):
     if runtime.digest(metadata) != directory.name:
         raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "publication metadata changed")
     files = runtime.read_json(directory / "files.json")
-    if set(files) != set(_files_for_renderer(metadata.get("renderer_revision", 0))):
+    if set(files) != set(files_for_renderer(metadata.get("renderer_revision", 0))):
         raise runtime.RuntimeFailure("IncompletePublication", "publication file set differs")
     for name, expected in files.items():
-        path = directory / name
-        if not path.is_file() or path.is_symlink() or _hash(path) != expected:
+        path = _publication_file(directory, name)
+        if _hash(path) != expected:
             raise runtime.RuntimeFailure("IncompletePublication", name)
     return {**metadata, "published_dir": str(directory)}
 
@@ -88,27 +118,29 @@ def publish(entry: Path, metadata, renderer, *, hook=lambda name: None):
         runtime.atomic_json(staging / "entry.json", value)
         renderer(context, staging)
         hashes = {}
-        for name in _files_for_renderer(value["renderer_revision"]):
-            path = staging / name
-            if not path.is_file() or path.is_symlink():
-                raise runtime.RuntimeFailure("IncompletePublication", name)
-            hashes[name] = _hash(path)
+        for name in files_for_renderer(value["renderer_revision"]):
+            hashes[name] = _hash(_publication_file(staging, name))
         runtime.atomic_json(staging / "files.json", hashes)
-        for path in staging.iterdir():
+        paths = [staging / name for name in (*hashes, "entry.json", "files.json")]
+        directories = {staging}
+        for path in paths:
             with path.open("rb") as handle:
                 os.fsync(handle.fileno())
-        runtime.fsync_directory(staging)
+            directories.update(parent for parent in path.parents if staging in parent.parents)
+        for path in sorted(directories, key=lambda directory: len(directory.parts), reverse=True):
+            runtime.fsync_directory(path)
         hook("publication.prepared")
         if directory.exists():
             if runtime.read_json(directory / "entry.json") != value or runtime.read_json(directory / "files.json") != hashes:
                 raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "immutable publication differs")
             for name, expected in hashes.items():
-                if (directory / name).is_symlink() or _hash(directory / name) != expected:
+                if _hash(_publication_file(directory, name)) != expected:
                     raise runtime.RuntimeFailure("IncompletePublication", name)
         else:
             os.rename(staging, directory)
             runtime.fsync_directory(directory.parent)
-        for name in runtime.ENTRY_FILES:
+        links = runtime.ENTRY_FILES if value["renderer_revision"] < ROLE_CATALOGS_REVISION else _PUBLICATION_LINKS
+        for name in links:
             link = entry / name
             target = "published/" + name
             if link.is_symlink() and os.readlink(link) == target:
@@ -121,9 +153,12 @@ def publish(entry: Path, metadata, renderer, *, hook=lambda name: None):
         temporary = entry / (".published-" + uuid.uuid4().hex)
         temporary.symlink_to(Path("publications") / identity)
         os.replace(temporary, entry / "published")
-        if value["renderer_revision"] >= 8:
-            retired = entry / LEGACY_CATALOG_SQL
-            if retired.is_symlink() and os.readlink(retired) == "published/" + LEGACY_CATALOG_SQL:
+        retired_links = [LEGACY_CATALOG_SQL] if value["renderer_revision"] >= 8 else []
+        if value["renderer_revision"] >= ROLE_CATALOGS_REVISION:
+            retired_links.extend(_LEGACY_ROLE_CONFIGS)
+        for name in retired_links:
+            retired = entry / name
+            if retired.is_symlink() and os.readlink(retired) == "published/" + name:
                 retired.unlink()
         runtime.fsync_directory(entry)
         config = value["config"]

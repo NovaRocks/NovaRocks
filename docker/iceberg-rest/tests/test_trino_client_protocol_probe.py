@@ -232,14 +232,16 @@ class ReferenceInputTests(unittest.TestCase):
         validated = b"JDBC_PROBE_OK validated=true server_version=server-build\n"
         json_values = b"JDBC_JSON_OK direct=true nested=true sql_null=true json_null=true\n"
         variant = b"JDBC_VARIANT_OK object=true embedded_null=true sql_null=true result_closed=true\n"
+        show = b"JDBC_SHOW_OK catalogs=true filtered=true tables=true functions=true\n"
         named = b"JDBC_PREPARED_OK explicitPrepare=true\n"
         immediate = b"JDBC_PREPARED_OK explicitPrepare=false\n"
         for output, error in [
-            (validated + json_values + variant + named + immediate, None),
-            (validated + json_values + variant + named, "prepared mode"),
-            (validated + json_values + variant + immediate, "prepared mode"),
-            (validated + json_values + named + immediate, "Variant object"),
-            (validated + variant + named + immediate, "direct and nested JSON"),
+            (validated + json_values + variant + show + named + immediate, None),
+            (validated + json_values + variant + show + named, "prepared mode"),
+            (validated + json_values + variant + show + immediate, "prepared mode"),
+            (validated + json_values + show + named + immediate, "Variant object"),
+            (validated + variant + show + named + immediate, "direct and nested JSON"),
+            (validated + json_values + variant + named + immediate, "SHOW metadata and rows"),
             (b"JDBC_PROBE_OK version=server-build\n", "validated HEAD"),
             (b"JDBC_PROBE_OK validated=false server_version=server-build\n", "validated HEAD"),
             (b"JDBC_PROBE_OK validated=true server_version=\n", "validated HEAD"),
@@ -256,6 +258,7 @@ class ReferenceInputTests(unittest.TestCase):
                     value.jdbc()
                     self.assertEqual(write.call_args.args[1]["status"], "PASS")
                     self.assertEqual(write.call_args.args[1]["json"], ["direct", "nested", "sql_null", "json_null"])
+                    self.assertEqual(write.call_args.args[1]["show"], ["catalogs", "filtered", "tables", "functions"])
                 else:
                     with self.assertRaisesRegex(probe.ProbeFailure, error):
                         value.jdbc()

@@ -5,6 +5,10 @@ domain: [provider-spi, distributed-query-lifecycle]
 status: active
 supersedes: [ADR-0120]
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0292
+    scope: "Backend installation and reconstruction are bound to role-local deployment, while the original runtime pin, provider proof and retirement remain active"
+    link: "ADR-0292-install-catalogs-and-credentials-per-native-role.md"
 date: 2026-08-29
 provenance:
   - "discussion: 2026-08-28 query-leased catalog runtime lifecycle"

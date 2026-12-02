@@ -17,6 +17,7 @@
 
 //! Validated generated catalog carriers.
 
+use novarocks_execution_contract::CatalogManagementMode;
 use prost::Message;
 
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
@@ -24,9 +25,9 @@ use novarocks_proto_models::catalog as wire;
 use novarocks_spi::connector::{
     CATALOG_VERSION_BYTES, CatalogCredentialBinding, CatalogCredentialMode,
     CatalogCredentialPurpose, CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion,
-    ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole, MAX_CATALOG_SET_BYTES,
-    MAX_CATALOGS_PER_QUERY, MAX_PRUNE_CATALOG_SET_BYTES, MAX_REACHABLE_CATALOGS_PER_PRUNE,
-    NodeLocalCredentialReference, StaticCredentialReference,
+    ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole, DevMemoryCatalogDefinition,
+    MAX_CATALOG_SET_BYTES, MAX_CATALOGS_PER_QUERY, MAX_PRUNE_CATALOG_SET_BYTES,
+    MAX_REACHABLE_CATALOGS_PER_PRUNE, NodeLocalCredentialReference, StaticCredentialReference,
 };
 
 /// One exact, validated query-wide catalog contribution.
@@ -270,6 +271,193 @@ impl PruneCatalogsResponse {
     }
 }
 
+/// Encode a canonical handle set as a present message even if it is empty.
+pub fn encode_catalog_handles(handles: &[CatalogHandle]) -> wire::CatalogHandles {
+    wire::CatalogHandles {
+        handles: handles.iter().map(encode_catalog_handle).collect(),
+    }
+}
+
+/// Decode exact handles before the typed owner consumes a request.
+pub fn decode_catalog_handles(
+    raw: &wire::CatalogHandles,
+    root: FieldPath,
+) -> Result<Vec<CatalogHandle>, ProtocolError> {
+    let mut handles = Vec::with_capacity(raw.handles.len());
+    let root = root.field("handles");
+    for (index, raw) in raw.handles.iter().enumerate() {
+        let path = root.clone().index(index);
+        let handle = decode_catalog_handle_ref(raw, path.clone())?;
+        if handles.last().is_some_and(|previous| previous >= &handle) {
+            return Err(invalid(
+                path,
+                "catalog handles must be strictly ordered and unique",
+            ));
+        }
+        handles.push(handle);
+    }
+    Ok(handles)
+}
+
+/// Catalog binding of one participation after structural and canonical checks.
+#[derive(Debug)]
+pub enum ParticipationCatalogAssignment {
+    Static(Vec<CatalogHandle>),
+    DevMemory {
+        required: Vec<CatalogHandle>,
+        definitions: Vec<DevMemoryCatalogDefinition>,
+    },
+}
+
+impl ParticipationCatalogAssignment {
+    pub fn from_proto(
+        raw: &wire::ParticipationCatalogAssignment,
+        path: FieldPath,
+    ) -> Result<Self, ProtocolError> {
+        use wire::participation_catalog_assignment::Mode;
+
+        match raw.mode.as_ref().ok_or_else(|| {
+            missing(
+                path.clone().field("mode"),
+                "catalog assignment must declare a source mode",
+            )
+        })? {
+            Mode::StaticHandles(handles) => Ok(Self::Static(decode_catalog_handles(
+                handles,
+                path.field("static_handles"),
+            )?)),
+            Mode::DevMemory(assigned) => {
+                let path = path.field("dev_memory");
+                let required_path = path.clone().field("required_handles");
+                let required = assigned.required_handles.as_ref().ok_or_else(|| {
+                    missing(
+                        required_path.clone(),
+                        "development catalog assignment requires its exact handle set",
+                    )
+                })?;
+                let required = decode_catalog_handles(required, required_path)?;
+                if assigned.definitions.len() != required.len() {
+                    return Err(invalid(
+                        path.field("definitions"),
+                        "development definitions must match the assigned handle set",
+                    ));
+                }
+                let definitions = assigned
+                    .definitions
+                    .iter()
+                    .zip(&required)
+                    .enumerate()
+                    .map(|(index, (raw, expected))| {
+                        decode_development_definition(
+                            raw,
+                            expected,
+                            path.clone().field("definitions").index(index),
+                        )
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(Self::DevMemory {
+                    required,
+                    definitions,
+                })
+            }
+        }
+    }
+
+    pub const fn mode(&self) -> CatalogManagementMode {
+        match self {
+            Self::Static(_) => CatalogManagementMode::Static,
+            Self::DevMemory { .. } => CatalogManagementMode::DevMemory,
+        }
+    }
+
+    pub fn into_proto(self) -> wire::ParticipationCatalogAssignment {
+        use wire::participation_catalog_assignment::Mode;
+
+        let mode = match self {
+            Self::Static(handles) => Mode::StaticHandles(encode_catalog_handles(&handles)),
+            Self::DevMemory {
+                required,
+                definitions,
+            } => Mode::DevMemory(wire::DevelopmentCatalogAssignment {
+                required_handles: Some(encode_catalog_handles(&required)),
+                definitions: definitions
+                    .iter()
+                    .map(encode_development_definition)
+                    .collect(),
+            }),
+        };
+        wire::ParticipationCatalogAssignment { mode: Some(mode) }
+    }
+}
+
+fn encode_development_definition(
+    definition: &DevMemoryCatalogDefinition,
+) -> wire::DevelopmentCatalogDefinition {
+    let properties = definition.properties();
+    wire::DevelopmentCatalogDefinition {
+        handle: Some(encode_catalog_handle(properties.handle())),
+        provider_id: properties.provider_id().as_str().to_owned(),
+        config_format_version: properties.config_format_version(),
+        execution_properties: properties
+            .execution_properties()
+            .iter()
+            .map(|property| wire::CatalogProperty {
+                key: property.key().to_owned(),
+                value: property.value().to_owned(),
+            })
+            .collect(),
+    }
+}
+
+fn decode_development_definition(
+    raw: &wire::DevelopmentCatalogDefinition,
+    expected: &CatalogHandle,
+    path: FieldPath,
+) -> Result<DevMemoryCatalogDefinition, ProtocolError> {
+    let handle_path = path.clone().field("handle");
+    let handle = raw.handle.as_ref().ok_or_else(|| {
+        missing(
+            handle_path.clone(),
+            "development definition requires a handle",
+        )
+    })?;
+    let handle = decode_catalog_handle_ref(handle, handle_path.clone())?;
+    if &handle != expected {
+        return Err(invalid(
+            handle_path,
+            "development definition has a different assigned catalog handle",
+        ));
+    }
+    let provider = ConnectorProviderId::parse(&raw.provider_id)
+        .map_err(|error| invalid(path.clone().field("provider_id"), error.to_string()))?;
+    let mut properties = Vec::with_capacity(raw.execution_properties.len());
+    for (index, raw) in raw.execution_properties.iter().enumerate() {
+        let property_path = path.clone().field("execution_properties").index(index);
+        let property = CatalogProperty::new(&raw.key, &raw.value)
+            .map_err(|error| invalid(property_path.clone(), error.to_string()))?;
+        if properties
+            .last()
+            .is_some_and(|previous: &CatalogProperty| previous.key() >= property.key())
+        {
+            return Err(invalid(
+                property_path,
+                "development catalog properties must be strictly ordered and unique",
+            ));
+        }
+        properties.push(property);
+    }
+    let properties = CatalogProperties::new(
+        handle,
+        provider,
+        raw.config_format_version,
+        properties,
+        Vec::new(),
+    )
+    .map_err(|error| invalid(path.clone(), error.to_string()))?;
+    DevMemoryCatalogDefinition::try_new(expected, properties)
+        .map_err(|error| invalid(path, error.to_string()))
+}
+
 pub fn encode_catalog_handle(handle: &CatalogHandle) -> wire::CatalogHandle {
     wire::CatalogHandle {
         catalog_name: handle.catalog_name().as_str().to_owned(),
@@ -281,9 +469,16 @@ pub fn decode_catalog_handle(
     raw: wire::CatalogHandle,
     root: FieldPath,
 ) -> Result<CatalogHandle, ProtocolError> {
+    decode_catalog_handle_ref(&raw, root)
+}
+
+fn decode_catalog_handle_ref(
+    raw: &wire::CatalogHandle,
+    root: FieldPath,
+) -> Result<CatalogHandle, ProtocolError> {
     let catalog_name = ConnectorInstanceId::try_from_canonical(&raw.catalog_name)
         .map_err(|error| invalid(root.clone().field("catalog_name"), error.to_string()))?;
-    let version: [u8; CATALOG_VERSION_BYTES] = raw.version.try_into().map_err(|_| {
+    let version: [u8; CATALOG_VERSION_BYTES] = raw.version.as_slice().try_into().map_err(|_| {
         invalid(
             root.field("version"),
             "catalog version must contain exactly 32 bytes",
@@ -652,6 +847,26 @@ mod tests {
             )),
         };
         assert!(decode_catalog_credential_binding(smuggled, FieldPath::root("binding")).is_err());
+    }
+
+    #[test]
+    fn catalog_handle_preserves_the_complete_canonical_name() {
+        let name = format!("café catalog-{}.schema", "東".repeat(64));
+        let handle = CatalogHandle::new(
+            ConnectorInstanceId::try_from_canonical(&name).unwrap(),
+            CatalogVersion::from_bytes([7; CATALOG_VERSION_BYTES]),
+        );
+        let encoded = encode_catalog_handle(&handle);
+        assert_eq!(encoded.catalog_name, name);
+        assert_eq!(
+            decode_catalog_handle(encoded, FieldPath::root("handle")).unwrap(),
+            handle,
+        );
+        for invalid_name in ["", "Café"] {
+            let mut raw = encode_catalog_handle(&handle);
+            raw.catalog_name = invalid_name.into();
+            assert!(decode_catalog_handle(raw, FieldPath::root("handle")).is_err());
+        }
     }
 
     #[test]

@@ -6,6 +6,9 @@ status: active
 supersedes: [ADR-0149]
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0292
+    scope: "Locally installed catalog authority replaces purpose/name/generation credential references, while original consumers still drive renewal"
+    link: "ADR-0292-install-catalogs-and-credentials-per-native-role.md"
   - id: ADR-0201
     scope: "NodeLocal references identify role-local acquisition definitions rather than independently downscoped cloud principals; Static, Vended and consumer-owned renewal remain effective"
     link: "ADR-0201-role-local-node-credential-sources.md"

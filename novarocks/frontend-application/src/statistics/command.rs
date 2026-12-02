@@ -22,7 +22,7 @@ use crate::statistics::application::{
     StatisticsTableTarget,
 };
 use novarocks_sql::semantic::StatisticsSqlCommand;
-use novarocks_types::naming::normalize_identifier;
+use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 use std::sync::Arc;
 #[derive(Clone)]
 pub struct StatisticsCommandExecutor {
@@ -46,7 +46,7 @@ fn statistics_application_target(
         }
     };
     Ok(StatisticsTableTarget {
-        catalog: normalize_identifier(catalog)?,
+        catalog: normalize_catalog_name(catalog)?,
         namespace: normalize_identifier(namespace)?,
         table: normalize_identifier(table)?,
     })

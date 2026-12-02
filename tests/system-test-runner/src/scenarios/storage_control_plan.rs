@@ -17,8 +17,7 @@
 
 //! Storage consumers declare one exact authority intent before role startup.
 use super::{
-    ConnectorRead, ConnectorSqlOutcome, VENDED_EXECUTION_CREDENTIAL_GENERATION,
-    VENDED_EXECUTION_CREDENTIAL_NAME, connector_bigint_rows, connector_integer_rows,
+    ConnectorRead, ConnectorSqlOutcome, connector_bigint_rows, connector_integer_rows,
     connector_sql_outcome, publish_connector_result, run_original_connector_pending,
 };
 use crate::actors::sql::{SqlSession, StatementFailure};
@@ -40,20 +39,21 @@ pub(super) const REFRESH_HELD_TOKEN: &str = "storage-refresh-held";
 pub(super) const FAULT_PRIME_TOKEN: &str = "storage-fault-prime";
 pub(super) const FAULT_READ_TOKEN: &str = "storage-fault-read";
 pub(super) const FAULT_FOLLOWUP_TOKEN: &str = "storage-fault-followup";
+const DEPLOYMENT_CREDENTIAL_ENDPOINT: &str = "deployment-credentials-endpoint";
 
 #[derive(Clone)]
 pub(super) struct AuthorityIntent {
     pub catalog: String,
+    pub namespace: String,
+    pub table: String,
     pub scope: String,
     pub endpoint: String,
     pub close: bool,
 }
 impl AuthorityIntent {
     fn target(&self) -> Value {
-        json!({"catalog":self.catalog,"scope":self.scope,
-            "principal_name":VENDED_EXECUTION_CREDENTIAL_NAME,
-            "principal_generation":VENDED_EXECUTION_CREDENTIAL_GENERATION,
-            "capability":"credentials-endpoint","endpoint":self.endpoint})
+        json!({"catalog":self.catalog,"namespace":self.namespace,"table":self.table,"scope":self.scope,
+            "capability":DEPLOYMENT_CREDENTIAL_ENDPOINT,"endpoint":self.endpoint})
     }
 }
 #[derive(Clone)]
@@ -258,8 +258,8 @@ pub(super) fn identity(context: &ScenarioContext, inputs: &Inputs) -> Result<Aut
                 .collect::<BTreeMap<_, _>>();
             if fields.get("catalog") != Some(&inputs.intent.catalog.as_str())
                 || fields.get("scope") != Some(&inputs.intent.scope.as_str())
-                || fields.get("principal") != Some(&"vended-rest-execution:v1")
-                || fields.get("path") != Some(&"credentials-endpoint")
+                || fields.get("principal") != Some(&"none")
+                || fields.get("path") != Some(&DEPLOYMENT_CREDENTIAL_ENDPOINT)
             {
                 continue;
             }
@@ -1104,6 +1104,8 @@ mod tests {
     fn authority(close: bool) -> AuthorityIntent {
         AuthorityIntent {
             catalog: "cad2_vended_catalog".into(),
+            namespace: "cad2_vended_db".into(),
+            table: "cad2_vended_data".into(),
             scope: "s3://warehouse/exact/".into(),
             endpoint: "http://127.0.0.1:30001/_fixture/vended-credentials/refresh".into(),
             close,
@@ -1137,14 +1139,11 @@ mod tests {
         let frozen = &parameters["target"];
         assert_eq!(frozen.as_object().unwrap().len(), 6);
         assert_eq!(frozen["catalog"], target.catalog);
+        assert_eq!(frozen["namespace"], target.namespace);
+        assert_eq!(frozen["table"], target.table);
         assert_eq!(frozen["scope"], target.scope);
         assert_eq!(frozen["endpoint"], target.endpoint);
-        assert_eq!(frozen["principal_name"], VENDED_EXECUTION_CREDENTIAL_NAME);
-        assert_eq!(
-            frozen["principal_generation"],
-            VENDED_EXECUTION_CREDENTIAL_GENERATION
-        );
-        assert_eq!(frozen["capability"], "credentials-endpoint");
+        assert_eq!(frozen["capability"], DEPLOYMENT_CREDENTIAL_ENDPOINT);
     }
 
     #[test]

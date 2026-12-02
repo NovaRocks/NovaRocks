@@ -86,6 +86,9 @@ impl S3RequestSigner {
         let material = match source {
             ObjectStoreCredentialSource::Static {
                 material: value, ..
+            }
+            | ObjectStoreCredentialSource::DeploymentStatic {
+                material: value, ..
             } => {
                 let access_key_id = value.access_key_id.expose_secret().to_owned();
                 let secret_access_key = value.access_key_secret.expose_secret().to_owned();

@@ -1,0 +1,136 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use anyhow::{Result, anyhow};
+use novarocks_config_value::parse_boolean;
+use novarocks_connector_iceberg::catalog_config::{
+    IcebergCatalogConfiguration, IcebergCatalogDeploymentSettings, IcebergCatalogKind,
+    IcebergOAuth2DeploymentInput, IcebergRestDeploymentAuthentication,
+    IcebergRestDeploymentHeaders, IcebergRestDeploymentInput, PreparedIcebergRestDeployment,
+    REST_SERVER_ROUTING_HEADERS_PROPERTY, prepare_hms_deployment_configuration,
+    prepare_role_rest_deployment_configuration,
+};
+use novarocks_types::ClusterRole;
+
+use super::{
+    IcebergRoleInputs, OAUTH_EXCHANGE, OAUTH_REFRESH, PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY,
+    REST_URI,
+};
+
+const REST_HTTP_HEADERS: &str = "iceberg.rest-catalog.http-headers";
+
+impl IcebergRoleInputs {
+    pub fn prepare_rest(&self) -> Result<Option<PreparedIcebergRestDeployment>> {
+        if self.kind != IcebergCatalogKind::Rest {
+            return Ok(None);
+        }
+        let headers =
+            self.for_provider(REST_HTTP_HEADERS)
+                .map(|input| IcebergRestDeploymentHeaders {
+                    value: input.value,
+                    private_ranges: self.private_ranges(REST_HTTP_HEADERS),
+                });
+        let authentication = if self.oauth2 {
+            IcebergRestDeploymentAuthentication::OAuth2(IcebergOAuth2DeploymentInput {
+                credential: self.value("iceberg.rest-catalog.oauth2.credential"),
+                token: self.value("iceberg.rest-catalog.oauth2.token"),
+                server_uri: self.for_provider("iceberg.rest-catalog.oauth2.server-uri"),
+                scope: self.value("iceberg.rest-catalog.oauth2.scope"),
+                token_refresh_enabled: self.optional_boolean(OAUTH_REFRESH)?,
+                token_exchange_enabled: self.optional_boolean(OAUTH_EXCHANGE)?,
+            })
+        } else {
+            IcebergRestDeploymentAuthentication::None
+        };
+        let mut prepared = prepare_role_rest_deployment_configuration(IcebergRestDeploymentInput {
+            role: self.role,
+            uri: self.for_provider(REST_URI),
+            warehouse: self.for_provider("iceberg.rest-catalog.warehouse"),
+            prefix: self.for_provider("iceberg.rest-catalog.prefix"),
+            http_headers: headers,
+            server_routing_headers: self.value(REST_SERVER_ROUTING_HEADERS_PROPERTY),
+            allowed_credential_origins: self.credential_origins.clone(),
+            vended_credentials_enabled: self.vended,
+            authentication,
+        })
+        .map_err(|error| self.provider_error(error.property_key(), error))?;
+        self.apply_settings(&mut prepared.catalog)?;
+        Ok(Some(prepared))
+    }
+
+    /// Only the frontend owns Hive metastore access. Workers use the
+    /// role-local storage inputs for the actual task.
+    pub fn prepare_hms_control(&self) -> Result<Option<IcebergCatalogConfiguration>> {
+        if self.kind != IcebergCatalogKind::Hive || self.role != ClusterRole::Fe {
+            return Ok(None);
+        }
+        let mut prepared = prepare_hms_deployment_configuration(
+            self.for_provider("hive.metastore.uri"),
+            self.for_provider("hms.warehouse"),
+            self.value("hive.metastore.authentication.type"),
+        )
+        .map_err(|error| self.provider_error(error.property_key(), error))?;
+        self.apply_settings(&mut prepared)?;
+        Ok(Some(prepared))
+    }
+
+    fn apply_settings(&self, configuration: &mut IcebergCatalogConfiguration) -> Result<()> {
+        configuration
+            .apply_deployment_settings(IcebergCatalogDeploymentSettings {
+                max_partitions_per_writer: self.value("iceberg.max-partitions-per-writer"),
+                target_max_file_size: self.value("iceberg.target-max-file-size"),
+                add_files_enabled: self.value("iceberg.add-files-procedure.enabled"),
+                expire_snapshots_min_retention: self
+                    .value("iceberg.expire-snapshots.min-retention"),
+                remove_orphan_files_min_retention: self
+                    .value("iceberg.remove-orphan-files.min-retention"),
+                parquet_max_read_block_row_count: self.value("parquet.max-read-block-row-count"),
+                parquet_max_read_block_size: self.value("parquet.max-read-block-size"),
+                publication_evidence_timeout: self.value(PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY),
+            })
+            .map_err(|error| self.provider_error(error.property_key(), error))
+    }
+
+    fn value(&self, key: &str) -> Option<&str> {
+        self.for_provider(key).map(|input| input.value)
+    }
+
+    fn optional_boolean(&self, key: &str) -> Result<Option<bool>> {
+        self.value(key)
+            .map(|value| {
+                parse_boolean(value).map_err(|_| self.provider_error(key, "requires true or false"))
+            })
+            .transpose()
+    }
+
+    fn provider_error(&self, key: &str, reason: impl std::fmt::Display) -> anyhow::Error {
+        if let Some(property) = self.properties.get(key) {
+            anyhow!(
+                "{}:{} property {key}: {reason}",
+                property.source.display(),
+                property.line
+            )
+        } else {
+            anyhow!(
+                "catalog {} property {key}: {reason}",
+                self.handle.catalog_name().as_str()
+            )
+        }
+    }
+}
+
+mod storage;

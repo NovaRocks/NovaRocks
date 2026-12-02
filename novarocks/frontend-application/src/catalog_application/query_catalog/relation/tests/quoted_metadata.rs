@@ -182,7 +182,7 @@ impl InstalledIcebergCatalog {
             Arc::new(MvCatalogReferenceReader),
         ));
         let application = projection.bind_application(owner.clone());
-        owner.reconcile_with_page_size(16, 1).await.unwrap();
+        owner.reconcile(1).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             while !matches!(
                 application.admit_catalog_configuration(&ice()),

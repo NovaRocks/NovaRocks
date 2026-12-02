@@ -19,6 +19,7 @@
 //! codecs. These fixtures create no Native execution or resource authority.
 use super::wire_size as size;
 use super::*;
+use crate::domain::MANAGED_CATALOG_DOMAIN_TAG;
 use crate::domain::{WireContent, WireCredential, stored_credential, stored_message};
 use novarocks_execution_contract::task_execution::{
     domain::{
@@ -61,24 +62,17 @@ fn control(invoice: size::SizeResult, actual: novarocks::TaskOperation) {
         batch.encoded_len()
     );
 }
-fn catalog(width: usize) -> catalog::CatalogSet {
-    if width == 0 {
-        return catalog::CatalogSet::default();
-    }
-    catalog::CatalogSet {
-        catalogs: vec![catalog::CatalogProperties {
-            handle: Some(catalog::CatalogHandle {
-                catalog_name: "c".repeat(width),
-                version: vec![0x71; 32],
-            }),
-            provider_id: "iceberg".into(),
-            config_format_version: 1,
-            execution_properties: vec![catalog::CatalogProperty {
-                key: "k".into(),
-                value: "v".repeat(width),
-            }],
-            credential_bindings: vec![],
-        }],
+fn catalog(width: usize) -> catalog::ParticipationCatalogAssignment {
+    use catalog::participation_catalog_assignment::Mode;
+    let handles = (width != 0)
+        .then(|| catalog::CatalogHandle {
+            catalog_name: "c".repeat(width),
+            version: vec![0x71; 32],
+        })
+        .into_iter()
+        .collect();
+    catalog::ParticipationCatalogAssignment {
+        mode: Some(Mode::StaticHandles(catalog::CatalogHandles { handles })),
     }
 }
 fn contribution(value: u32) -> novarocks::RuntimeFilterContribution {
@@ -153,9 +147,9 @@ fn establish_request(
     )
 }
 fn encoded_establish(value: &EstablishParticipation) -> novarocks::TaskOperation {
-    let catalog = stored_message::<catalog::CatalogSet>(value.catalog_binding().as_ref())
-        .unwrap()
-        .clone();
+    let catalog =
+        stored_message::<catalog::ParticipationCatalogAssignment>(value.catalog_binding().as_ref())
+            .unwrap();
     let filter = stored_message::<novarocks::RuntimeFilterContribution>(
         value.initial_runtime_filter().as_ref(),
     )
@@ -209,10 +203,7 @@ fn acquire_establish_and_renew_match_original_wire_at_scalar_and_nested_length_b
         };
         let value = establish_request(
             participation,
-            Arc::new(WireContent::new(
-                ESTABLISH_CATALOG_DOMAIN_TAG,
-                catalog(width),
-            )),
+            Arc::new(WireContent::new(MANAGED_CATALOG_DOMAIN_TAG, catalog(width))),
             Arc::new(WireContent::new(
                 ESTABLISH_FILTER_DOMAIN_TAG,
                 contribution(width as u32),
@@ -229,6 +220,154 @@ fn acquire_establish_and_renew_match_original_wire_at_scalar_and_nested_length_b
         // remain present, while their scalar/empty repeated fields are omitted.
         assert_eq!(value.initial_lease_sequence(), LeaseSequence::INITIAL);
     }
+}
+
+#[test]
+fn managed_catalog_assignments_have_exact_establish_and_advance_wire_sizes() {
+    use catalog::participation_catalog_assignment::Mode;
+    use novarocks_execution_contract::CatalogManagementMode;
+
+    let handles = catalog::CatalogHandles {
+        handles: vec![catalog::CatalogHandle {
+            catalog_name: "lake".into(),
+            version: vec![7; 32],
+        }],
+    };
+    let property = |key: &str, value: &str| catalog::CatalogProperty {
+        key: key.into(),
+        value: value.into(),
+    };
+    let definition = catalog::DevelopmentCatalogDefinition {
+        handle: Some(handles.handles[0].clone()),
+        provider_id: "iceberg".into(),
+        config_format_version: 1,
+        execution_properties: vec![
+            property("iceberg.catalog.type", "rest"),
+            property("uri", "http://catalog.example"),
+        ],
+    };
+    for (mode, expected) in [
+        (
+            Mode::StaticHandles(catalog::CatalogHandles::default()),
+            CatalogManagementMode::Static,
+        ),
+        (
+            Mode::StaticHandles(handles.clone()),
+            CatalogManagementMode::Static,
+        ),
+        (
+            Mode::DevMemory(catalog::DevelopmentCatalogAssignment {
+                required_handles: Some(handles.clone()),
+                definitions: vec![definition.clone()],
+            }),
+            CatalogManagementMode::DevMemory,
+        ),
+    ] {
+        let (participation, _) = pair(1);
+        let catalog = catalog::ParticipationCatalogAssignment { mode: Some(mode) };
+        let content: Arc<dyn CodecOwnedContent> =
+            Arc::new(WireContent::new(MANAGED_CATALOG_DOMAIN_TAG, catalog));
+        let value = establish_request(
+            participation,
+            Arc::clone(&content),
+            Arc::new(WireContent::new(
+                ESTABLISH_FILTER_DOMAIN_TAG,
+                contribution(0),
+            )),
+            Arc::new(WireContent::new(
+                ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+                novarocks::QueryOptions::default(),
+            )),
+            credential(1, false),
+            1000,
+        )
+        .with_required_task_catalogs(true);
+        let actual = encoded_establish(&value);
+        let DecodedOperation::UpdateParticipation(decoded) =
+            decode_operation(&actual, FieldPath::root("request")).unwrap()
+        else {
+            panic!("encoded Establish must decode as an update");
+        };
+        let DecodedUpdateParticipation::Establish(decoded) = &decoded else {
+            panic!("encoded Establish must stay an Establish");
+        };
+        assert_eq!(decoded.catalog_assignment_mode(), expected);
+        ordinary(size::establish(&value), actual);
+
+        let domain = ParticipationDomainUpdate::CatalogBinding {
+            version: DomainVersion::new(1).unwrap(),
+            payload: Arc::clone(&content),
+        };
+        let wire =
+            crate::domain::encode_neutral_participation_domain(&domain, FieldPath::root("domain"))
+                .unwrap();
+        let decoded =
+            crate::domain::decode_participation_domain(&wire, FieldPath::root("domain")).unwrap();
+        let ParticipationDomainUpdate::CatalogBinding { payload, .. } = decoded.as_neutral() else {
+            panic!("catalog Advance must retain its original domain");
+        };
+        assert_eq!(content.fingerprint(), payload.fingerprint());
+        assert_eq!(
+            wire.encoded_len(),
+            size::participation_domain(&domain).unwrap()
+        );
+        let advance =
+            AdvanceParticipationDomain::new(TaskOperationId::new_v7(), participation, domain);
+        ordinary(
+            size::advance(&advance),
+            encode_advance_participation_domain(&advance, wire),
+        );
+    }
+}
+
+#[test]
+fn catalog_wire_rejects_absent_carriers_and_bad_dev_replay_without_value_details() {
+    use catalog::participation_catalog_assignment::Mode;
+    use novarocks_proto_codec::catalog::ParticipationCatalogAssignment;
+    let path = FieldPath::root("catalog");
+    assert!(decode_catalog_assignment(None, path.clone()).is_err());
+    let handle = catalog::CatalogHandle {
+        catalog_name: "lake".into(),
+        version: vec![1; 32],
+    };
+    let dev = |handle: catalog::CatalogHandle, supplied: catalog::CatalogHandle, value: &str| {
+        catalog::ParticipationCatalogAssignment {
+            mode: Some(Mode::DevMemory(catalog::DevelopmentCatalogAssignment {
+                required_handles: Some(catalog::CatalogHandles {
+                    handles: vec![handle],
+                }),
+                definitions: vec![catalog::DevelopmentCatalogDefinition {
+                    handle: Some(supplied),
+                    provider_id: "iceberg".into(),
+                    config_format_version: 1,
+                    execution_properties: vec![
+                        catalog::CatalogProperty {
+                            key: "iceberg.catalog.type".into(),
+                            value: "rest".into(),
+                        },
+                        catalog::CatalogProperty {
+                            key: "uri".into(),
+                            value: value.into(),
+                        },
+                    ],
+                }],
+            })),
+        }
+    };
+    let mut wrong = handle.clone();
+    wrong.version.fill(2);
+    assert!(
+        ParticipationCatalogAssignment::from_proto(
+            &dev(handle.clone(), wrong, "http://catalog.example"),
+            path.clone()
+        )
+        .is_err()
+    );
+    let forbidden = "http://user:secret-marker@catalog.example";
+    let error =
+        ParticipationCatalogAssignment::from_proto(&dev(handle.clone(), handle, forbidden), path)
+            .unwrap_err();
+    assert!(!error.to_string().contains("secret-marker"));
 }
 
 #[test]
@@ -543,7 +682,7 @@ fn a_numeric_length_or_foreign_type_is_not_a_codec_produced_source() {
         );
     }
     let good_catalog: Arc<dyn CodecOwnedContent> =
-        Arc::new(WireContent::new(ESTABLISH_CATALOG_DOMAIN_TAG, catalog(0)));
+        Arc::new(WireContent::new(MANAGED_CATALOG_DOMAIN_TAG, catalog(0)));
     let good_filter: Arc<dyn CodecOwnedContent> = Arc::new(WireContent::new(
         ESTABLISH_FILTER_DOMAIN_TAG,
         contribution(0),

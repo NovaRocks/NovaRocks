@@ -33,7 +33,7 @@ use novarocks_parser::{
 use novarocks_spi::connector::{
     ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorObjectKind, DropPolicy,
 };
-use novarocks_types::naming::normalize_identifier;
+use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 
 use crate::view_service::{DEFAULT_CATALOG, build_query_result};
 
@@ -85,7 +85,7 @@ pub(crate) fn resolve_external_target_parts(
         _ => return Err(format!("invalid view name: {}", parts.join("."))),
     };
     let target = ViewTarget {
-        catalog: normalize_identifier(&catalog)?,
+        catalog: normalize_catalog_name(&catalog)?,
         database: normalize_identifier(&database)?,
         view: normalize_identifier(&view)?,
     };
