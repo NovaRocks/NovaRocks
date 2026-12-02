@@ -25,8 +25,9 @@ for identifier in "$namespace" "$table"; do
 done
 repository=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)
 source_dir="$repository/tests/sql/fixtures"
-scala=$(mktemp "${TMPDIR:-/tmp}/novarocks-table-changes-XXXXXXXX.scala")
-trap 'rm -f "$scala"' EXIT
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/novarocks-table-changes-XXXXXXXX")
+scala="$scratch/input.scala"
+trap 'rm -f "$scala"; rmdir "$scratch"' EXIT
 cat "$source_dir/iru5-commit-interop/SparkCommitInterop.scala" \
     "$source_dir/iceberg-table-changes/generate.scala" > "$scala"
 cat >> "$scala" <<SCALA
