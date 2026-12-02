@@ -19,7 +19,7 @@ set -euo pipefail
 phase=${1:?fixture phase}
 namespace=${2:?namespace}
 table=${3:?table}
-case "$phase" in normal|history|rejected|expire) ;; *) exit 2 ;; esac
+case "$phase" in normal|history|rejected|expire|ranges) ;; *) exit 2 ;; esac
 for identifier in "$namespace" "$table"; do
     [[ "$identifier" =~ ^[a-z0-9_]+$ ]] || exit 2
 done

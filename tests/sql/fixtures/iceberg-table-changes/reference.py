@@ -95,18 +95,21 @@ def verify(owner, container, phase, namespace, table):
         named = ("iceberg.system.table_changes(end_snapshot_id => BIGINT '104', "
                  f"schema_name => '{namespace}', start_snapshot_id => BIGINT '101', "
                  f"table_name => '{table}')")
-        for invocation in [f"{function}, BIGINT '101', BIGINT '104')", named]:
+        positional = f"{function}, BIGINT '101', BIGINT '104')"
+        for invocation in [positional, named]:
             sql = f'SELECT * FROM TABLE({invocation}) t("id", "business", "kind", "commit", "at", "ord")'
             columns, rows = query(owner, container, sql)
             observed_columns = [(column["name"], column["type"]) for column in columns]
-            if (observed_columns != expected_columns
-                    or columns[4]["typeSignature"] != {
-                        "rawType": "timestamp with time zone",
-                        "arguments": [{"kind": "LONG", "value": 3}],
-                    }
-                    or Counter(map(tuple, rows)) != expected):
+            if observed_columns != expected_columns or Counter(map(tuple, rows)) != expected:
                 raise RuntimeError(f"Trino event result differs: columns={columns}, rows={rows}")
             print(json.dumps({"columns": columns, "rows": rows}, sort_keys=True))
+        # This server omits the default datetime precision from the HTTP signature.
+        columns, rows = query(owner, container, f"""
+            SELECT DISTINCT typeof(_change_timestamp) FROM TABLE({positional})
+        """)
+        if rows != [["timestamp(3) with time zone"]]:
+            raise RuntimeError(f"Trino event timestamp precision differs: {rows}")
+        print(json.dumps({"timestamp_type": rows[0][0]}, sort_keys=True))
         _, rows = query(owner, container, f"SELECT count(*) FROM TABLE({function}, BIGINT '96', BIGINT '103'))")
         if rows != [[0]]:
             raise RuntimeError(f"Replace-only window is not empty: {rows}")

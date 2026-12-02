@@ -40,10 +40,11 @@ object TableChangesFixture {
     new BaseTable(operations, t.name())
   }
 
-  private def file(t: Table, label: String, values: Seq[Long], region: Option[Int] = None): DataFile = {
+  private def file(t: Table, label: String, values: Seq[Long], region: Option[Int] = None,
+      properties: Map[String, String] = Map.empty): DataFile = {
     val tuple = new PartitionData(t.spec().partitionType())
     region.foreach(value => tuple.set(0, Int.box(value)))
-    val writer = new GenericAppenderFactory(t.schema(), t.spec())
+    val writer = new GenericAppenderFactory(t.schema(), t.spec()).setAll(properties.asJava)
       .newDataWriter(EncryptedFiles.plainAsEncryptedOutput(
         Iru5SparkCommitInterop.output(t, label, ".parquet")), FileFormat.PARQUET, tuple)
     try values.foreach { id =>
@@ -171,5 +172,29 @@ object TableChangesFixture {
     t.expireSnapshots().expireSnapshotId(190L).cleanExpiredFiles(false).commit()
     t.refresh()
     require(t.snapshot(190L) == null)
+  }
+
+  def ranges(spark: SparkSession, name: String): Unit = {
+    spark.sql(s"CREATE TABLE $name (order_id BIGINT, _change_type STRING) USING iceberg " +
+      "TBLPROPERTIES ('format-version'='2', 'read.split.target-size'='8192')")
+    val t = Iru5SparkCommitInterop.table(spark, name)
+    fixed(t, 201).newFastAppend().appendFile(file(t, "range-start", Seq.empty)).commit()
+    observed(t, 201, None, "append")
+    val ids = (0L until 8192L).toVector
+    val grouped = file(t, "row-groups", ids, properties = Map(
+      "write.parquet.row-group-size-bytes" -> "8192",
+      "write.parquet.row-group-check-min-record-count" -> "100",
+      "write.parquet.row-group-check-max-record-count" -> "100",
+      "write.parquet.compression-codec" -> "uncompressed",
+      "parquet.enable.dictionary" -> "false"
+    ))
+    fixed(t, 202).newFastAppend().appendFile(grouped).commit()
+    val appended = observed(t, 202, Some(201L), "append")
+    val files = appended.addedDataFiles(t.io()).asScala.toVector
+    require(files.map(_.location()) == Vector(grouped.location()))
+    val offsets = files.head.splitOffsets().asScala.toVector
+    require(offsets.size > 1)
+    require(rows(t, grouped, t.schema())(_.get(0, classOf[java.lang.Long]).longValue()) == ids)
+    println(s"TRC10_RANGES path=${grouped.location()} offsets=$offsets rows=${ids.size}")
   }
 }

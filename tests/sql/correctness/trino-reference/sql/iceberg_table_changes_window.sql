@@ -140,3 +140,22 @@ SELECT _change_ordinal FROM TABLE(ice_rest.system.table_changes('${case_db}', 't
 -- query 23
 -- @skip_result_check=true
 DROP TABLE ice_rest.${case_db}.trc10_${uuid0};
+
+-- query 24
+-- @result_contains=TRC10_FIXTURE_READY
+shell: "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-table-changes/prepare.sh" ranges ${case_db} trc10_ranges_${uuid0}
+
+-- query 25
+-- @result_contains=TRC10_NOVA_RANGES_OK
+-- @be_log_count_at_least=NOVAROCKS_CONNECTOR_UNIT_READER_OPEN,2
+-- @be_log_count_at_least=NOVAROCKS_CONNECTOR_UNIT_READER_CLOSE,2
+-- @be_log_count_at_least=NOVAROCKS_CONNECTOR_PAGE_SOURCE_OPEN,2
+SELECT IF(count(*) = 8192 AND count(DISTINCT id) = 8192 AND min(id) = 0 AND max(id) = 8191
+          AND count_if(business = 'paid' AND kind = 'insert' AND commit_id = 202 AND ord = 0) = 8192,
+          'TRC10_NOVA_RANGES_OK', 'unexpected rows from Parquet ranges')
+FROM TABLE(ice_rest.system.table_changes('${case_db}', 'trc10_ranges_${uuid0}', BIGINT '201', BIGINT '202'))
+AS e(id, business, kind, commit_id, at, ord);
+
+-- query 26
+-- @skip_result_check=true
+DROP TABLE ice_rest.${case_db}.trc10_ranges_${uuid0};
