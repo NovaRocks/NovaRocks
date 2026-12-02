@@ -133,8 +133,8 @@ pub struct ExchangeSourceFactory {
     observed_edge: Option<(u32, u32)>,
 }
 
-/// The receiver registry owns the exact schema and decoded chunks. A source
-/// driver needs only routing facts, never another schema owner.
+/// The receiver registry owns the exact schema and retains immutable Units.
+/// Each source driver uses that schema to decode the Units it claims.
 #[derive(Clone, Copy)]
 struct ExchangeSourceIdentity {
     node_id: i32,
@@ -143,8 +143,8 @@ struct ExchangeSourceIdentity {
 impl ExchangeSourceFactory {
     /// Build the source for a compiled ExchangeSource (local-compiler
     /// output). Its builder validates the frozen local node's supported shape.
-    /// The receiver registry supplies exact typed chunks; no expression arena
-    /// or duplicate expected schema is constructed for this driver.
+    /// The receiver registry supplies the frozen decode contract; the driver
+    /// constructs neither an expression arena nor a second expected schema.
     pub(crate) fn new_compiled(node_id: i32, binding: ExchangeBinding) -> Self {
         Self {
             name: format!("EXCHANGE_SOURCE (id={node_id})"),
@@ -202,6 +202,8 @@ impl ExchangeSourceFactory {
             logged_first_none: false,
             #[cfg(novarocks_dev_controls)]
             last_partial_eos_marker_count: 0,
+            #[cfg(novarocks_dev_controls)]
+            empty_polls: 0,
             receiver_mem_tracker_ready: false,
             receiver_mem_tracker_root: None,
             #[cfg(novarocks_dev_controls)]
@@ -250,6 +252,8 @@ struct ExchangeSourceOperator {
     logged_first_none: bool,
     #[cfg(novarocks_dev_controls)]
     last_partial_eos_marker_count: usize,
+    #[cfg(novarocks_dev_controls)]
+    empty_polls: u64,
     receiver_mem_tracker_ready: bool,
     receiver_mem_tracker_root: Option<Arc<crate::runtime::mem_tracker::MemTracker>>,
     #[cfg(novarocks_dev_controls)]
@@ -629,13 +633,14 @@ impl ExchangeSourceOperator {
                 .snapshot(receiver_key(self.binding.key));
             exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
                 format!(
-                    "event=source_finished task_key={} node_id={} driver_id={} expected_senders={} snapshot={:?} source_generation={}",
+                    "event=source_finished task_key={} node_id={} driver_id={} expected_senders={} snapshot={:?} source_generation={} empty_polls={}",
                     self.binding.key.task_key_uuid(),
                     self.node.node_id,
                     self.driver_id,
                     self.binding.expected_senders,
                     snapshot,
                     self.source_observable.generation(),
+                    self.empty_polls,
                 )
             });
         }
@@ -664,6 +669,7 @@ impl ExchangeSourceOperator {
             .as_ref()
             .filter(|observer| observer.is_active())
         {
+            self.empty_polls = self.empty_polls.saturating_add(1);
             let snapshot = self
                 .binding
                 .receiver_port

@@ -266,6 +266,8 @@ struct UnitConstruction<'a> {
     temporary: &'a dyn InputConstructionOwner,
     control: Option<&'a dyn novarocks_functions::KernelEvaluationControl>,
     ordinary_work: Option<&'a novarocks_memory::Account>,
+    #[cfg(novarocks_dev_controls)]
+    body_copied_bytes: usize,
 }
 
 impl UnitConstruction<'_> {
@@ -332,6 +334,10 @@ impl UnitObserver for UnitConstruction<'_> {
                 )
             })?;
         output.extend_from_slice(body);
+        #[cfg(novarocks_dev_controls)]
+        {
+            self.body_copied_bytes += body.len();
+        }
         let output = output.into();
         self.checkpoint()?;
         self.check_actual_backing()?;
@@ -511,6 +517,8 @@ pub(crate) fn prepare_recipe(
         temporary: temporary.as_ref(),
         control: None,
         ordinary_work: None,
+        #[cfg(novarocks_dev_controls)]
+        body_copied_bytes: 0,
     };
     let count = if output_columns.is_empty() {
         schema.slots().len()
@@ -599,6 +607,8 @@ pub(crate) fn encode(
         temporary: temporary.as_ref(),
         control: Some(control),
         ordinary_work: None,
+        #[cfg(novarocks_dev_controls)]
+        body_copied_bytes: 0,
     };
     if recipe.declarations.len() != chunk.chunk_schema().slots().len() {
         return Err(failure::contract(
@@ -644,10 +654,19 @@ pub(crate) fn decode(
         &ValueTypeStorageLifetime::pure(),
         None,
     )?;
-    Ok(vec![chunk])
+    Ok(vec![chunk.chunk])
 }
 
-pub(crate) fn decode_retained(
+#[derive(Debug)]
+pub(super) struct DecodedExchangeUnit {
+    pub(super) chunk: Chunk,
+    /// Bytes actually copied into aligned IPC bodies. Arrow repair allocations
+    /// and later output construction have separate owners.
+    #[cfg(novarocks_dev_controls)]
+    pub(super) body_copied_bytes: usize,
+}
+
+pub(super) fn decode_retained(
     recipe: &ExchangeRecipe,
     wire: &RetainedExchangeUnit,
     expected: &ChunkSchemaRef,
@@ -655,7 +674,7 @@ pub(crate) fn decode_retained(
     control: &dyn novarocks_functions::KernelEvaluationControl,
     funding: Option<ExchangeConstructionFunding>,
     ordinary_work: Option<&novarocks_memory::Account>,
-) -> Result<Chunk, ExchangeFailure> {
+) -> Result<DecodedExchangeUnit, ExchangeFailure> {
     if !wire.accepts_decode_funding(funding.as_ref()) {
         return Err(failure::contract(
             "exchange wire and decoder do not share the original funding",
@@ -693,7 +712,7 @@ fn decode_chunk(
     control: Option<&dyn novarocks_functions::KernelEvaluationControl>,
     backing: &ValueTypeStorageLifetime,
     ordinary_work: Option<&novarocks_memory::Account>,
-) -> Result<Chunk, ExchangeFailure> {
+) -> Result<DecodedExchangeUnit, ExchangeFailure> {
     let begin = || -> Result<_, ExchangeFailure> {
         if let Some(control) = control {
             control
@@ -718,6 +737,8 @@ fn decode_chunk(
         // nested geometry work and retained array backing traversal.
         control: None,
         ordinary_work,
+        #[cfg(novarocks_dev_controls)]
+        body_copied_bytes: 0,
     };
     let batch = novarocks_arrow_batch_codec::decode_unit(&recipe.value, bytes, &mut observer)
         .map_err(|error| codec_error(error, failure::ArrowOperation::Decode))?;
@@ -794,5 +815,9 @@ fn decode_chunk(
         // The legacy fixture projection still creates a one-item Vec.
         output.request(Layout::new::<Chunk>())?;
     }
-    Ok(chunk)
+    Ok(DecodedExchangeUnit {
+        chunk,
+        #[cfg(novarocks_dev_controls)]
+        body_copied_bytes: observer.body_copied_bytes,
+    })
 }

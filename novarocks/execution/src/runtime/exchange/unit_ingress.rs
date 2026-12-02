@@ -299,6 +299,7 @@ impl Receiver {
         event: &str,
         stream: ExchangeStreamIdentity,
         sequence: ExchangeUnitSequence,
+        details: impl FnOnce() -> String,
     ) {
         // Observers may synchronize a bounded test. Never invoke one while
         // holding the queue or slot lock needed by an independent replay.
@@ -308,13 +309,22 @@ impl Receiver {
             .expect("exchange receiver lock")
             .test_observer
             .clone();
+        let destination = stream.destination();
+        let execution = destination.query_execution_id();
         emit_exchange_snapshot_marker(observer.as_deref(), || {
             format!(
-                "event={event} sequence={} source_task_key={} destination_task_key={} node_id={}",
+                "event={event} execution_id={}:{}:{} sequence={} source_task_key={} sender_ordinal={} destination_task_key={} destination_stage={} destination_task={} node_id={}{}",
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get(),
                 sequence.get(),
                 stream.source().task_key(),
+                stream.source().sender_ordinal(),
                 stream.destination_task_key(),
+                destination.stage_id().get(),
+                destination.task_id().get(),
                 stream.destination_node().get(),
+                details(),
             )
         });
     }
@@ -803,6 +813,8 @@ impl Receiver {
                 Ok(receipt)
             }
             ExchangeSlotAdmission::Prepare(mut lease) => {
+                #[cfg(novarocks_dev_controls)]
+                let preparing_at = Instant::now();
                 let sequence = lease.sequence();
                 let (wire, mut funding) = lease
                     .take_funding()
@@ -917,6 +929,14 @@ impl Receiver {
                         novarocks_failpoint::observation_marker::EXCHANGE_CUSTODY_COMMITTED,
                         stream,
                         sequence,
+                        || {
+                            format!(
+                                " wire_bytes={} wire_copied_bytes={} prepare_and_commit_ns={}",
+                                frame.payload.len(),
+                                frame.payload.len(),
+                                preparing_at.elapsed().as_nanos(),
+                            )
+                        },
                     );
                 }
                 receipt
@@ -1095,14 +1115,15 @@ impl ExchangeReceiverPin {
             return self.poll_unit_eof(owner, expected_senders);
         };
 
-        let started = Instant::now();
         let actual_decode = owner.slots.observe_decoder();
         #[cfg(novarocks_dev_controls)]
         self.receiver.observe_unit(
             novarocks_failpoint::observation_marker::EXCHANGE_DECODE_BEGIN,
             stream,
             sequence,
+            || format!(" wire_bytes={}", payload.as_slice().len()),
         );
+        let started = Instant::now();
         let decode = || {
             online_unit::decode_retained(
                 &owner.expected.recipe,
@@ -1121,14 +1142,15 @@ impl ExchangeReceiverPin {
                 .and_then(|result| result),
             None => decode(),
         };
-        let checked = decoded.and_then(|chunk| {
+        let checked = decoded.and_then(|unit| {
             if let Some(account) = &owner.delivery {
                 account
                     .check_work_publication()
                     .map_err(publication_failure)?;
             }
-            Ok(chunk)
+            Ok(unit)
         });
+        let decode_ns = started.elapsed().as_nanos();
         drop(payload);
         drop(actual_decode);
         #[cfg(novarocks_dev_controls)]
@@ -1136,9 +1158,17 @@ impl ExchangeReceiverPin {
             novarocks_failpoint::observation_marker::EXCHANGE_DECODE_EXITED,
             stream,
             sequence,
+            || match &checked {
+                Ok(unit) => format!(
+                    " rows={} decode_ns={decode_ns} codec_body_copied_bytes={}",
+                    unit.chunk.len(),
+                    unit.body_copied_bytes,
+                ),
+                Err(_) => format!(" decode_ns={decode_ns} outcome=failed"),
+            },
         );
         let mut chunk = match checked {
-            Ok(chunk) => chunk,
+            Ok(unit) => unit.chunk,
             Err(failure) => {
                 #[cfg(novarocks_dev_controls)]
                 if let Some(account) = &owner.delivery
@@ -1167,9 +1197,7 @@ impl ExchangeReceiverPin {
             chunk.transfer_to(&tracker);
             st = self.receiver.mu.lock().expect("exchange receiver lock");
         }
-        st.recv_deserialize_ns = st
-            .recv_deserialize_ns
-            .saturating_add(started.elapsed().as_nanos());
+        st.recv_deserialize_ns = st.recv_deserialize_ns.saturating_add(decode_ns);
         st.recv_chunks = st.recv_chunks.saturating_add(1);
         st.recv_rows = st.recv_rows.saturating_add(chunk.len() as u128);
         Ok(ExchangeUnitPoll::Unit(ExchangeInputUnit {

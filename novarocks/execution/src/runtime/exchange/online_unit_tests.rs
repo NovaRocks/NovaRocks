@@ -105,7 +105,7 @@ fn consumed_unit_observes_driver_cancellation_and_preserves_fixed_values() {
         None,
     )
     .unwrap();
-    let column = decoded.record_batch().column(0);
+    let column = decoded.chunk.record_batch().column(0);
     let values = column.as_any().downcast_ref::<Int64Array>().unwrap();
     assert_eq!(
         values.iter().collect::<Vec<_>>(),
@@ -151,8 +151,8 @@ fn fixed_decode_bound_excludes_variable_width_and_keeps_zero_column_rows() {
         None,
     )
     .unwrap();
-    assert_eq!(decoded.record_batch().num_columns(), 0);
-    assert_eq!(decoded.record_batch().num_rows(), 3);
+    assert_eq!(decoded.chunk.record_batch().num_columns(), 0);
+    assert_eq!(decoded.chunk.record_batch().num_rows(), 3);
 }
 
 #[test]
