@@ -26,16 +26,22 @@ pub(crate) fn validate_fragment_parameter_resource_usage(
     fragment: &Fragment,
     limits: PlanLimits,
     semantic_items: usize,
-) -> Result<(), ValidationErrors> {
+    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+) -> Result<(), crate::FragmentPackageError> {
     let mut errors = ValidationContext::for_construction(limits);
     let mut usage = CutResourcePreflight::new();
-    usage.add_fragment(fragment, &mut errors);
+    usage
+        .add_fragment_observed(fragment, &mut errors, work)
+        .map_err(crate::FragmentPackageError::Control)?;
     usage.add_items(semantic_items);
     usage.validate("package.resources", &mut errors);
+    work.flush().map_err(crate::FragmentPackageError::Control)?;
     if errors.is_empty() {
         Ok(())
     } else {
-        Err(ValidationErrors::from_collector(errors))
+        Err(crate::FragmentPackageError::Structure(
+            ValidationErrors::from_collector(errors),
+        ))
     }
 }
 

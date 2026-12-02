@@ -32,6 +32,9 @@ use novarocks_type_contract::{
 };
 use std::collections::BTreeMap;
 
+type StructureAdmission<'a> =
+    dyn FnMut(&ControlOwnedResourceFacts) -> Result<(), CompileControlError> + 'a;
+
 /// Exact sparse owners produced by a receiving composition. This input is not
 /// a published Package or a substitute for its original requests and proofs.
 /// The caller admits these maps, arrays and validator scratch before entry.
@@ -96,9 +99,7 @@ impl Fragment {
         input: FragmentStructureInput,
         limits: PlanLimits,
         work: &mut CompileCheckpoints<'_>,
-        mut admit: Option<
-            &mut dyn FnMut(&ControlOwnedResourceFacts) -> Result<(), CompileControlError>,
-        >,
+        mut admit: Option<&mut StructureAdmission<'_>>,
     ) -> Result<Self, FragmentStructureError> {
         let mut errors = ValidationContext::for_construction(limits);
         // Public maps preserve sparse keys, but each key must still name

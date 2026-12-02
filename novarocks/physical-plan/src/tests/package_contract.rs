@@ -2970,10 +2970,16 @@ fn extraction_reference_preallocation_uses_the_existing_fragment_profile_boundar
     let remaining = crate::MAX_FRAGMENT_DYNAMIC_ITEMS - actual.items;
     // Counts come from the allocation-free observed walk. Test the real
     // preallocation gate without allocating millions of repeated references.
+    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        &Control,
+        novarocks_type_contract::CompilePhase::Validate,
+    )
+    .unwrap();
     crate::validation::validate_fragment_parameter_resource_usage(
         &fragment,
         PlanLimits::FROZEN,
         remaining,
+        &mut work,
     )
     .unwrap();
     for count in [remaining + 1, usize::MAX] {
@@ -2981,8 +2987,12 @@ fn extraction_reference_preallocation_uses_the_existing_fragment_profile_boundar
             &fragment,
             PlanLimits::FROZEN,
             count,
+            &mut work,
         )
         .unwrap_err();
+        let FragmentPackageError::Structure(errors) = errors else {
+            panic!("unexpected preallocation refusal {errors}");
+        };
         assert!(errors.errors().iter().any(|error| {
             error.path() == "package.resources" && error.message().contains("dynamic items")
         }));

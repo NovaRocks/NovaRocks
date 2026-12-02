@@ -648,10 +648,7 @@ fn validate_plan_resources_core(
     mode: crate::constants::ConstantValidationMode,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), crate::ConstantReferenceError> {
-    validate_plan_resource_types(plan, errors, || {
-        work.step()?;
-        work.flush()
-    })?;
+    validate_plan_resource_types(plan, errors, || work.step())?;
     for fragment in plan.fragments().values() {
         // Selected expansion shares the actual fragment's baseline envelope.
         // The closed package separately accounts its retained constant pools.
@@ -734,28 +731,30 @@ fn validate_plan_resource_types<E>(
     // Each fragment retains its own resource walker and diagnostic envelope.
     for fragment in plan.fragments().values() {
         observe()?;
-        fragment_usage(fragment, errors);
+        fragment_usage_core(fragment, errors, &mut PlainTypeValidation(&mut observe))?;
     }
     if let Some(result) = plan.result_port() {
         for (index, field) in result.fields.iter().enumerate() {
             observe()?;
-            validate_value_type(
+            validate_value_type_core(
                 &field.ty,
                 &format!("result.fields[{index}].type"),
                 &mut ResourceUsage::limited(usize::MAX, usize::MAX),
                 errors,
-            );
+                &mut PlainTypeValidation(&mut observe),
+            )?;
         }
     }
     for (id, filter) in plan.runtime_filters() {
         observe()?;
         let (ty, suffix) = runtime_filter_domain_type(filter);
-        validate_value_type(
+        validate_value_type_core(
             ty,
             &format!("runtime_filters[{}].{suffix}", id.get()),
             &mut ResourceUsage::limited(usize::MAX, usize::MAX),
             errors,
-        );
+            &mut PlainTypeValidation(&mut observe),
+        )?;
     }
     Ok(())
 }
@@ -786,10 +785,10 @@ fn add_constant_pool_usage(
                 resource_count(facts.array_nodes),
                 resource_count(facts.buffer_count),
             ]);
-            usage.add_byte_counts([
-                resource_count(facts.retained_buffer_capacity_bytes),
-                resource_count(facts.metadata_bytes),
-            ]);
+            // The backing already belongs to its ConstantPool owner. The
+            // wire author funds the selected copy and the receiver funds
+            // fresh storage before allocating it.
+            usage.add_bytes(resource_count(facts.metadata_bytes));
             work.step()?;
         }
         if usage.exhausted() {
@@ -1328,7 +1327,9 @@ fn add_node_usage_core<P: TypeValidationPolicy>(
             }
         }
         NodeKind::Values { rows } => {
-            usage.add_items(rows.len());
+            // The node encoder and funded receiver account the actual row
+            // backing. Cell references still belong to this fragment's
+            // expression validation.
             for row in rows {
                 if usage.exhausted() {
                     return Ok(());
@@ -2394,7 +2395,8 @@ mod constant_resource_tests {
             .unwrap();
         let usage = measured(&aliases, &Control::good()).unwrap();
         let owner_items = facts.rows + facts.array_nodes + facts.buffer_count;
-        let owner_bytes = facts.retained_buffer_capacity_bytes + facts.metadata_bytes;
+        assert!(facts.retained_buffer_capacity_bytes > 0);
+        let owner_bytes = facts.metadata_bytes;
         assert_eq!(usage.items, 2 + usize::try_from(owner_items).unwrap());
         assert_eq!(usage.bytes, usize::try_from(owner_bytes).unwrap());
         let separate = pool();

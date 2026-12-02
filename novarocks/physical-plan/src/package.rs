@@ -1013,14 +1013,21 @@ fn extract_fragment_packages_observed(
         // The complete plan has no ownership of the external frozen call
         // table. Admit this necessary subset of the eventual package profile
         // before copying its potentially repeated environment references.
+        let mut preallocation = CompileCheckpoints::try_new(control, CompilePhase::Validate)
+            .map_err(FragmentPackageExtractionError::Control)?;
         crate::validation::validate_fragment_parameter_resource_usage(
             fragment,
             profile.plan_limits,
             parameter_preallocation_items(fragment, counts),
+            &mut preallocation,
         )
-        .map_err(|error| {
-            FragmentPackageExtractionError::Local(FragmentPackageError::Structure(error))
+        .map_err(|error| match error {
+            FragmentPackageError::Control(cause) => FragmentPackageExtractionError::Control(cause),
+            other => FragmentPackageExtractionError::Local(other),
         })?;
+        preallocation
+            .finish()
+            .map_err(FragmentPackageExtractionError::Control)?;
         let references = fragment_parameter_references(fragment, counts.total, control)
             .map_err(extraction_parameter_error)?;
         let parameters = plan
