@@ -546,11 +546,11 @@ select arrays_overlap([json_parse('{"addr": 1}'), json_parse('{"addr": 2}')],
 
 -- query 113
 USE ${case_db};
-select arrays_overlap( cast ('[40360,40361]' as array<int>), [40360]);
+select arrays_overlap(ARRAY[40360, 40361], ARRAY[40360]);
 
 -- query 114
 USE ${case_db};
-select arrays_overlap( cast ('null' as array<int>), [40360]);
+select arrays_overlap(CAST(NULL AS ARRAY(INTEGER)), ARRAY[40360]);
 
 -- query 115
 USE ${case_db};
@@ -560,6 +560,7 @@ select arrays_overlap([MAP(ARRAY[1, 2, 3], ARRAY[2, 3, 4]), MAP(ARRAY[3, 4], ARR
 USE ${case_db};
 select arrays_overlap([row(1,2,3), row(3,4,5), row(4,5,6)], [row(3,4,5)]);
 
+-- With no common non-null element, a NULL element makes the result unknown.
 -- query 117
 USE ${case_db};
 select arrays_overlap([1, null], [4, 3]);

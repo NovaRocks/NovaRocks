@@ -25,12 +25,12 @@ branch	v
 2	2
 
 -- query 14
--- legacy
+-- types	varchar
 allowed_null_policy
 1
 
 -- query 15
--- legacy
+-- types	varchar
 same_physical_type
 1
 

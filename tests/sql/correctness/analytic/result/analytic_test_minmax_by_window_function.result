@@ -1,74 +1,74 @@
 -- query 2
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 40960	838881280
 
 -- query 3
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 40960	838881280
 
 -- query 4
--- legacy
+-- types	bigint	decimal(38, 0)
 _col0	_col1
 40960	838881280
 
 -- query 5
--- legacy
+-- types	bigint	varchar
 _col0	_col1
 40960	9999
 
 -- query 6
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 40960	40960
 
 -- query 8
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 40960	838881280
 
 -- query 9
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 40960	838881280
 
 -- query 10
--- legacy
+-- types	bigint	decimal(38, 0)
 _col0	_col1
 40960	838881280
 
 -- query 11
--- legacy
+-- types	bigint	varchar
 _col0	_col1
 40960	9999
 
 -- query 12
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 40960	40960
 
 -- query 13
--- legacy
+-- types	bigint
 _col0
 40960
 
 -- query 14
--- legacy
+-- types	bigint
 _col0
 40960
 
 -- query 15
--- legacy
+-- types	bigint
 _col0
 40960
 
 -- query 16
--- legacy
+-- types	bigint
 _col0
 40960
 
 -- query 17
--- legacy
+-- types	bigint
 _col0
 40960

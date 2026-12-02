@@ -1427,7 +1427,7 @@ impl PreparedCastRecipe {
             {
                 true
             }
-            CastBody::Trino(body) => body.may_raise(),
+            CastBody::Trino(body) => body.may_raise(self.source.data_type()),
             CastBody::ExtendedScalar(body) => body.may_raise(
                 self.source.data_type(),
                 self.decimal_overflow_policy,

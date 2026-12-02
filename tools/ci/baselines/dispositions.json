@@ -12,16 +12,6 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:aggregate/agg_test_array_agg",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "Missing installed pure implementation for builtin.scalar/map/dynamic-v1; owner B7, B8, I1, I5; remove after capability repair and native verification",
-      "owner": "B7, B8, I1, I5",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:aggregate/agg_test_count_distinct",
       "failure": {
         "class": "error_code",
@@ -33,26 +23,6 @@
     },
     {
       "unit": "sql-case:aggregate/agg_test_percentile_approx_weighted",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "Missing installed pure implementation for builtin.scalar/map/dynamic-v1; owner B7, B8, I1, I5; remove after capability repair and native verification",
-      "owner": "B7, B8, I1, I5",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:analytic/analytic_test_minmax_by_window_function",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "Missing installed pure implementation for builtin.scalar/map/dynamic-v1; owner B7, B8, I1, I5; remove after capability repair and native verification",
-      "owner": "B7, B8, I1, I5",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:analytic/analytic_test_window_functions_with_complex_types",
       "failure": {
         "class": "error_code",
         "code": "sql.analyze.unavailable_implementation"
@@ -129,16 +99,6 @@
       },
       "reason": "Missing installed pure implementation for builtin.scalar/__struct_subfield/dynamic-v1; owner B8, I1, I5; remove after capability repair and native verification",
       "owner": "B8, I1, I5",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:complex-type/complex_test_array_contains",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "Native 1FE+3BE passed the complete prefix through step 200, including the original recursive ROW write at step 197 and the MAP and mixed-domain checks. Step 201 statement 2 refuses the selected contains_sequence overload on ARRAY(JSON) with sql.analyze.unavailable_implementation. F7 owns JSON keys in the original array relation. Preserve the step 201 result and the unexecuted steps 202–240. Remove only after the complete case and actual cleanup pass.",
-      "owner": "7B3F F7",
       "expires": "2026-12-15"
     },
     {
@@ -372,16 +332,6 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_float",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/min_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 6 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_insert_only",
       "failure": {
         "class": "error_code",
@@ -508,16 +458,6 @@
         "code": "sql.analyze.unavailable_implementation"
       },
       "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/min_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 4 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
-      "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:iceberg-ivm/iceberg_ivm_mv_dependency_graph",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/sum_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 7; 3 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
       "owner": "UEA-7B4",
       "expires": "2026-12-15"
     },
@@ -802,16 +742,6 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:complex-type/complex_in_predicate",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "The original case reaches statement 1 and the frozen selected overload builtin.scalar/map/dynamic-v1 is refused for its selected carrier. No independent failed oracle or cleanup violation accompanies this refusal. Restore the named capability and pass the unchanged native case before removing this record.",
-      "owner": "UEA-5E B7",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:complex-type/complex_test_arrays_overlap",
       "failure": {
         "class": "error_code",
@@ -829,26 +759,6 @@
       },
       "reason": "The unchanged complete native case refuses the exact selected overload `builtin.aggregate/sum_state/derived-v1` with sql.analyze.unavailable_implementation; the installed pure implementation is absent. Actual first-refusal handoff to UEA-5E B1a, under accepted B1b-10, not the historical generic B1/B7 label. Raw case remains FAIL at step 2; 6 required oracle(s) are unfulfilled in this execution. Preserve every original result/expected-error oracle, unexecuted suffix and raw earlier failure. Evidence: p10-ledger-disposition-proposal/mapping.json and p10-v3-sql-isolated-01/sql.results.jsonl. Remove only after the same complete original native 1FE+3BE case passes all required oracles and its original lifecycle cleanup; no inference of System, affected_rows or final CI completion. RWM-10d routes the recorded missing state implementation to UEA-7B4. The original deadline remains pending a confirmed milestone.",
       "owner": "UEA-7B4",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:complex-type/complex_test_array",
-      "failure": {
-        "class": "error_code",
-        "code": "query.execution.unsupported"
-      },
-      "reason": "The unchanged case reaches nested ARRAY comparison at statement 5; the frozen prepared comparison recipe accepts flat physical leaves and refuses this List carrier. No independent failed oracle or cleanup violation accompanies it. Restore nested comparison semantics and pass the unchanged full case before removal. Native b722 and TST-G9b1 c30 both refuse unchanged step 5; the typed FE Coordinator projection now reports query.execution.unsupported. Original failure, repair owner and exit requirement remain.",
-      "owner": "UEA-5E B7",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:join/join_array_type",
-      "failure": {
-        "class": "error_code",
-        "code": "query.execution.unsupported"
-      },
-      "reason": "The unchanged case first refuses at statement 4: its ARRAY comparison is retained as the original nested-loop predicate and the exact prepared comparison recipe supports flat leaves, not List carriers. Frozen optimizer/lowering and typed source projection identify the B7 nested comparison capability before runtime. No other failed oracle or cleanup violation accompanies it. Restore this capability and pass the entire unchanged native case and all original positive/negative oracles before removal. Actual source 70fce8ee795bf4af335afa2d131e1f378289177d. Native b722 and TST-G9b1 c30 both refuse unchanged step 4; the typed FE Coordinator projection now reports query.execution.unsupported. Original failure, repair owner and exit requirement remain.",
-      "owner": "UEA-5E B7",
       "expires": "2026-12-15"
     },
     {
@@ -921,20 +831,6 @@
       "owner": "UEA-5E B7",
       "exit_condition": "UEA-5E B7 restores builtin.scalar/map/dynamic-v1; rerun this original complete native1FE+3BE case with all original result, expected-error, fault, lifecycle and cleanup assertions passing, then remove this quarantine.",
       "review_by": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:join/join_struct_type",
-      "reason": "The original wrong-field-count oracle at statement 3 passes with TYPE_MISMATCH. Native 1FE+3BE now passes analysis of the non-NULL ROW VARCHAR child and reaches the Iceberg assignment of the JSON leaf in s4 to the stored String field at statement 4. The observed sql.analyze.type_mismatch belongs to the F6 persisted JSON fixture migration. Preserve the original SQL, result and error assertions, and prior failures.",
-      "owner": "7B3F F6",
-      "exit_condition": "F6 preserves the fixture through explicit JSON text storage and typed parsing. Rerun the complete original native 1FE+3BE case with its wrong-field-count assertion, all remaining result and error assertions, and actual lifecycle cleanup passing, then remove this quarantine.",
-      "review_by": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:complex-type/schema_free_exchange_depth64_map",
-      "owner": "CAP-1C",
-      "review_by": "2026-12-15",
-      "reason": "User ruling on 2026-11-03 permits exact blocked depth64 cases to be temporarily ignored without imposing new limits. The original 1FE+3BE attempts 20261103T111804Z-candidate-2381d00-dev-sql-f97868 and 20261103T112438Z-dev-sql-derived-inputs-distribution-7318c3 stopped at the missing MAP constructor. B7a installs that owner. Native query 2 now stops in FE compilation with query.execution.resource_exhausted. The isolated compiled-statement reproducer retains Flow(TooDeep) at the existing 96-position dependency depth, with both a MAP call and a value ARRAY call per level. The 2026-11-27 F9 native 1FE+3BE dev checkpoint reproduced query.execution.resource_exhausted at query 2 with successful cleanup. CAP-1C owns the expression-control boundary. The original partitioned and broadcast result and plan oracles remain outstanding.",
-      "exit_condition": "Review the expression control depth and subsequent supported value path. Run the complete original positive logical64 case under native 1FE+3BE in both placements, verify all value/type and plan oracles and actual cleanup, then remove this exact quarantine."
     },
     {
       "unit": "sql-case:mv-storage-contract/mv_storage_contract_postcommit_projection_failure",

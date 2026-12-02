@@ -18,6 +18,11 @@ fe_alive
 fe_alive
 1
 
+-- query 5
+-- types	integer
+a
+1
+
 -- query 6
 -- types	integer
 fe_alive

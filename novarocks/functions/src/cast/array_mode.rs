@@ -21,7 +21,7 @@ use super::*;
 use crate::{SelectedValues, Selection, opaque_memory::OpaqueRetainedCharge, selected_copy};
 use arrow_array::{ArrayRef, ListArray, new_empty_array, new_null_array};
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
-use novarocks_type_contract::ArrayCastFailureMode;
+use novarocks_type_contract::{ArrayCastFailureMode, ValueKind};
 use std::{alloc::Layout, sync::Arc};
 
 fn recipe(
@@ -149,6 +149,13 @@ pub(super) fn prepare_common(
             false,
             Some(ArrayCastFailureMode::ReportError),
         ));
+    }
+    if matches!(
+        (source.value_type().kind(), result.value_type().kind()),
+        (ValueKind::Map { .. }, ValueKind::Map { .. })
+            | (ValueKind::Struct(_), ValueKind::Struct(_))
+    ) {
+        return super::trino::prepare_value(source, result, TrinoCastMode::Implicit, work);
     }
     if matches!(
         (source.data_type(), result.data_type()),

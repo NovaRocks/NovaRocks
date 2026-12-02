@@ -322,58 +322,58 @@ true	false	false	true	false	true	NULL	NULL	false	true	false	true
 true	false	false	true	false	true	NULL	NULL	false	true	NULL	NULL
 
 -- query 25
--- legacy
+-- types	boolean	boolean	boolean
 _col0	_col1	_col2
 NULL	NULL	NULL
-0	0	0
-0	0	0
-0	0	1
-0	0	0
-0	1	0
-0	0	0
-0	0	1
-0	0	1
-0	0	0
-0	0	0
-1	0	0
-1	0	1
+NULL	NULL	NULL
+false	NULL	false
+false	NULL	false
+false	NULL	false
+false	NULL	false
+false	NULL	false
+false	NULL	false
+false	NULL	true
+false	NULL	true
+false	NULL	true
+true	NULL	true
+true	false	false
 
 -- query 26
--- legacy
+-- types	boolean	boolean	boolean
 _col0	_col1	_col2
 NULL	NULL	NULL
-0	1	1
-0	1	1
-1	1	1
-1	1	1
-1	1	0
-1	1	1
-1	0	1
-1	1	1
-1	1	0
-1	1	0
-1	1	1
-1	1	1
+NULL	NULL	NULL
+false	NULL	true
+false	true	true
+true	NULL	false
+true	NULL	false
+true	NULL	false
+true	NULL	true
+true	NULL	true
+true	NULL	true
+true	NULL	true
+true	NULL	true
+true	NULL	true
 
 -- query 27
--- legacy
+-- types	boolean	boolean	boolean	boolean	boolean	boolean
 _col0	_col1	_col2	_col3	_col4	_col5
 NULL	NULL	NULL	NULL	NULL	NULL
-0	1	NULL	NULL	0	1
-0	1	NULL	NULL	0	1
-0	1	NULL	NULL	1	0
-0	1	NULL	NULL	1	0
-0	1	NULL	NULL	1	0
-0	1	NULL	NULL	1	0
-0	1	NULL	NULL	1	0
-0	1	NULL	NULL	1	0
-0	1	NULL	NULL	1	0
-0	1	NULL	NULL	1	0
-0	1	0	1	0	1
-1	0	0	1	0	1
+false	true	NULL	NULL	NULL	NULL
+false	true	NULL	NULL	NULL	NULL
+false	true	NULL	NULL	NULL	NULL
+false	true	NULL	NULL	true	false
+false	true	NULL	NULL	true	false
+false	true	NULL	NULL	true	false
+false	true	NULL	NULL	true	false
+false	true	NULL	NULL	true	false
+false	true	NULL	NULL	true	false
+false	true	NULL	NULL	true	false
+false	true	false	true	false	true
+true	false	false	true	false	true
 
 -- query 28
--- legacy
+-- types	boolean	boolean	boolean	boolean	boolean	boolean
 _col0	_col1	_col2	_col3	_col4	_col5
 NULL	NULL	NULL	NULL	NULL	NULL
 NULL	NULL	NULL	NULL	NULL	NULL
@@ -390,7 +390,7 @@ NULL	NULL	NULL	NULL	NULL	NULL
 NULL	NULL	NULL	NULL	NULL	NULL
 
 -- query 29
--- legacy
+-- types	boolean	boolean	boolean	boolean	boolean	boolean
 _col0	_col1	_col2	_col3	_col4	_col5
 NULL	NULL	NULL	NULL	NULL	NULL
 NULL	NULL	NULL	NULL	NULL	NULL
@@ -407,24 +407,24 @@ NULL	NULL	NULL	NULL	NULL	NULL
 NULL	NULL	NULL	NULL	NULL	NULL
 
 -- query 32
--- legacy
+-- types	boolean	boolean	boolean	boolean	boolean	boolean
 _col0	_col1	_col2	_col3	_col4	_col5
 NULL	NULL	NULL	NULL	NULL	NULL
-0	1	0	1	1	0
-0	1	0	1	0	1
-0	1	0	1	0	1
-0	1	0	1	0	1
-0	1	0	1	0	1
-0	1	0	1	0	1
-0	1	0	1	0	1
-0	1	0	1	0	1
-0	1	0	1	0	1
-1	0	0	1	0	1
-1	0	0	1	0	1
-1	0	0	1	0	1
+false	true	false	true	true	false
+false	true	false	true	false	true
+false	true	false	true	false	true
+false	true	false	true	false	true
+false	true	false	true	false	true
+false	true	false	true	false	true
+false	true	false	true	false	true
+false	true	false	true	false	true
+false	true	false	true	false	true
+true	false	false	true	false	true
+true	false	false	true	false	true
+true	false	false	true	false	true
 
 -- query 33
--- legacy
+-- types	boolean	boolean	boolean	boolean	boolean	boolean
 _col0	_col1	_col2	_col3	_col4	_col5
 NULL	NULL	NULL	NULL	NULL	NULL
 NULL	NULL	NULL	NULL	NULL	NULL
@@ -441,7 +441,7 @@ NULL	NULL	NULL	NULL	NULL	NULL
 NULL	NULL	NULL	NULL	NULL	NULL
 
 -- query 34
--- legacy
+-- types	boolean	boolean	boolean	boolean	boolean	boolean
 _col0	_col1	_col2	_col3	_col4	_col5
 NULL	NULL	NULL	NULL	NULL	NULL
 NULL	NULL	NULL	NULL	NULL	NULL
@@ -458,126 +458,126 @@ NULL	NULL	NULL	NULL	NULL	NULL
 NULL	NULL	NULL	NULL	NULL	NULL
 
 -- query 35
--- legacy
+-- types	boolean	boolean	boolean	boolean	boolean	boolean
 _col0	_col1	_col2	_col3	_col4	_col5
 NULL	NULL	NULL	NULL	NULL	NULL
-0	1	0	1	0	1
-0	1	0	1	0	1
-0	1	0	1	0	1
-0	1	0	1	0	1
-0	1	0	1	0	1
-0	1	0	1	1	0
-0	1	0	1	0	1
-0	1	0	1	0	1
-0	1	0	1	0	1
-1	0	0	1	0	1
-1	0	0	1	0	1
-1	0	0	1	0	1
+false	true	false	true	false	true
+false	true	false	true	false	true
+false	true	false	true	false	true
+false	true	false	true	false	true
+false	true	false	true	false	true
+false	true	false	true	true	false
+false	true	false	true	false	true
+false	true	false	true	false	true
+false	true	false	true	false	true
+true	false	false	true	false	true
+true	false	false	true	false	true
+true	false	false	true	false	true
 
 -- query 36
--- legacy
+-- types	boolean	boolean	boolean
 _col0	_col1	_col2
 NULL	NULL	NULL
-0	0	1
-0	0	1
-0	0	1
-0	1	0
-0	0	0
-0	0	0
-0	0	1
-0	0	0
-1	0	1
-1	0	1
-1	0	0
-1	0	1
+false	NULL	false
+false	NULL	true
+false	false	false
+false	false	false
+false	false	true
+false	false	true
+false	true	false
+false	true	true
+true	NULL	false
+true	false	NULL
+true	false	true
+true	false	true
 
 -- query 37
--- legacy
+-- types	boolean	boolean
 _col0	_col1
 NULL	NULL
 NULL	NULL
 NULL	NULL
 NULL	NULL
-NULL	1
-NULL	NULL
-NULL	1
-NULL	NULL
-NULL	1
 NULL	NULL
 NULL	NULL
-NULL	1
-0	1
+NULL	NULL
+NULL	true
+NULL	true
+NULL	true
+NULL	true
+false	NULL
+false	true
 
 -- query 38
--- legacy
+-- types	boolean
 _col0
 NULL
-0
-0
-0
-0
-0
-0
-0
-0
-0
-0
-0
-1
+NULL
+NULL
+NULL
+NULL
+false
+false
+false
+false
+false
+false
+true
+true
 
 -- query 39
--- legacy
+-- types	boolean
 _col0
 NULL
-0
-1
-1
-1
-1
-1
-1
-1
-1
-1
-1
-1
+NULL
+NULL
+NULL
+NULL
+false
+false
+true
+true
+true
+true
+true
+true
 
 -- query 40
--- legacy
+-- types	boolean
 _col0
 NULL
-0
-0
-0
-0
-0
-0
-0
-0
-0
-0
-0
-0
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
 
 -- query 41
--- legacy
+-- types	boolean
 _col0
 NULL
-0
-0
-0
-0
-0
-0
-0
-0
-0
-0
-0
-0
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
 
 -- query 43
--- legacy
+-- types	boolean	boolean
 _col0	_col1
 NULL	NULL
 NULL	NULL
@@ -594,7 +594,7 @@ NULL	NULL
 NULL	NULL
 
 -- query 44
--- legacy
+-- types	boolean	boolean
 _col0	_col1
 NULL	NULL
 NULL	NULL
@@ -611,69 +611,69 @@ NULL	NULL
 NULL	NULL
 
 -- query 47
--- legacy
+-- types	boolean
 _col0
 NULL
-0
-0
-0
-0
-0
-0
-0
-0
-0
-0
-0
-1
+NULL
+NULL
+NULL
+NULL
+false
+false
+false
+false
+false
+false
+false
+true
 
 -- query 48
--- legacy
+-- types	boolean
 _col0
 NULL
-0
-1
-1
-1
-1
-1
-1
-1
-1
-1
-1
-1
+NULL
+NULL
+NULL
+NULL
+false
+true
+true
+true
+true
+true
+true
+true
 
 -- query 49
--- legacy
+-- types	boolean
 _col0
 NULL
-0
-0
-0
-0
-0
-0
-0
-0
-0
-0
-0
-1
+NULL
+NULL
+NULL
+NULL
+NULL
+false
+false
+false
+false
+false
+false
+true
 
 -- query 50
--- legacy
+-- types	boolean
 _col0
 NULL
-0
-1
-1
-1
-1
-1
-1
-1
-1
-1
-1
-1
+NULL
+NULL
+NULL
+NULL
+NULL
+false
+true
+true
+true
+true
+true
+true

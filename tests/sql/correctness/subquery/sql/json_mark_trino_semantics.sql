@@ -92,5 +92,5 @@ SELECT JSON '"\ud800"' IN (SELECT JSON '"\uD800"') AS included;
 SELECT JSON '1e9999' IN (JSON '1') AS included;
 -- JSON membership requires JSON on both sides.
 -- @expect_sql_code=sql.analyze.unsupported_query_shape
--- @expect_error=JSON IN subquery requires uncorrelated scalar JSON operands
+-- @expect_error=JSON IN requires uncorrelated scalar JSON operands
 SELECT JSON '1' IN (SELECT CAST(NULL AS VARIANT)) AS included;

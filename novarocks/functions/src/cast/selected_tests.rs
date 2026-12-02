@@ -569,7 +569,7 @@ fn explicit_cast_to_ordinary_view_uses_the_original_selected_text_backing() {
 
 mod view_cast_regressions {
     use super::*;
-    use arrow_array::{BinaryViewArray, StringViewArray};
+    use arrow_array::{BinaryViewArray, Int64Array, StringViewArray};
     use novarocks_type_contract::{
         CharacterKind, CharacterType, ValueKind, ValueLayout, ValueTypeRef,
         ValueTypeStorageLifetime,
@@ -655,6 +655,36 @@ mod view_cast_regressions {
                 _ => unreachable!(),
             };
             assert_eq!(data.value(1).as_ptr(), original.as_ptr());
+        }
+    }
+
+    #[test]
+    fn bounded_integer_rendering_keeps_the_exact_row_error_boundary() {
+        let input: ArrayRef = Arc::new(Int64Array::from(vec![i64::MIN]));
+        let source = ty(DataType::Int64);
+        for (length, may_raise) in [(19, true), (20, false)] {
+            let target = bounded_character(CharacterKind::Varchar, length, &DataType::Utf8View);
+            let recipe = prepare_explicit(&source, &target);
+            assert_eq!(recipe.static_own_effects().may_raise_row_error, may_raise);
+            let result = recipe
+                .evaluate_selected(
+                    EvaluatedArgument::Column(&input),
+                    Selection::all(1),
+                    &[],
+                    &Control::default(),
+                )
+                .unwrap();
+            if may_raise {
+                assert_eq!(result.errors().len(), 1);
+            } else {
+                assert!(result.errors().is_empty());
+                let values = result
+                    .values()
+                    .as_any()
+                    .downcast_ref::<StringViewArray>()
+                    .unwrap();
+                assert_eq!(values.value(0), "-9223372036854775808");
+            }
         }
     }
 

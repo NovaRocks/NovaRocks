@@ -54,7 +54,7 @@ n	square	cc
 5	25	125
 
 -- query 5
--- types	varchar	bigint
+-- types	varchar(4)	bigint
 source	n
 cte1	1
 cte1	2
@@ -147,7 +147,7 @@ employee_id	name
 1	Alicia
 
 -- query 16
--- legacy
+-- types	integer	varchar	varchar	bigint	bigint
 employee_id	name	title	steps	id
 10	Judy	Senior Engineer	0	10
 7	Grace	Engineering Manager	1	10
