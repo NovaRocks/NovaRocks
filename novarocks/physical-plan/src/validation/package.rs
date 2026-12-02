@@ -142,7 +142,6 @@ fn validate_package_core(
             }
             error => crate::FragmentPackageError::Constant(error),
         })?;
-    // Unit-owned control representation is counted by add_fragment above.
     usage.add_items(semantic_items);
     usage.add_items(input.scans.len());
     for scan in input.scans.values() {

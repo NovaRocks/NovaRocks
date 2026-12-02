@@ -796,12 +796,10 @@ fn fragment_usage_core<P: TypeValidationPolicy>(
         let Some(unit) = &node.expressions else {
             continue;
         };
-        // The original unit owns and validates the root and root-use rosters.
+        // Each unit owns and validates its roots, regions, uses, and argument edges.
         usage.add_item_counts([
             unit.definitions().len(),
             unit.ports().len(),
-            unit.control_flow().regions().len(),
-            unit.control_flow().use_reference_count(),
             unit.claims().len(),
             unit.requests().len(),
             unit.control_expansions().records().len(),
