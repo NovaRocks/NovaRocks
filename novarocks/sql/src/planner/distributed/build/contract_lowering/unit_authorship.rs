@@ -355,10 +355,19 @@ impl ContractLoweringVisitor<'_> {
         )>,
     ) -> Result<FragmentUnitAuthorship, ContractLoweringError> {
         let fragment = builder.id();
+        // The relation roster is charged for its backing capacity.
+        let mut relation_count = 0;
+        for (target, _) in &requests {
+            self.work.step()?;
+            relation_count += usize::from(matches!(
+                target,
+                neutral_requests::RequestTarget::Relation(_)
+            ));
+        }
         let mut relations = Vec::new();
         self.work.flush()?;
         relations
-            .try_reserve_exact(requests.len())
+            .try_reserve_exact(relation_count)
             .map_err(|_| CompileControlError::ResourceExhausted)?;
         for (target, request) in requests {
             self.work.step()?;

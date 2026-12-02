@@ -671,6 +671,74 @@ fn neutral_sql_transfer_success_and_ordinary_refusal_preserve_every_original_con
     }
 }
 
+#[test]
+fn neutral_sql_relation_roster_reserves_only_relation_requests() {
+    use super::super::{
+        ContractLoweringVisitor, FragmentSink, scalar_emission, unstatable_runtime_filters,
+    };
+
+    let scalar = plan(scalar::lower_call(
+        scalar::text("MiXeD"),
+        DecimalOverflowPolicy::OutputNull,
+    ));
+    let mut mixed = scalar.clone();
+    mixed.children[0] = relational::table_fixture(vec![relational::list_value(1)], true).0;
+
+    for (source, relation_count) in [(&scalar, 0), (&mixed, 1)] {
+        let control = Control::default();
+        let mut visitor = ContractLoweringVisitor::new(
+            version(),
+            dop(),
+            None,
+            crate::functions::builtin_sql_function_catalog().snapshot(),
+            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            scalar::policy(),
+            &control,
+        )
+        .unwrap();
+        visitor.unstatable_runtime_filters =
+            unstatable_runtime_filters(source, &mut visitor.work).unwrap();
+        let root = visitor.lower_node(source).unwrap();
+        visitor
+            .complete_fragment(root.fragment, root.node, FragmentSink::Result)
+            .unwrap();
+        visitor.rebind_unpublished_nullability().unwrap();
+        let parameters = scalar_emission::freeze_semantic_parameters(std::mem::take(
+            &mut visitor.semantic_parameters,
+        ))
+        .unwrap();
+        visitor.admit_original_definitions(&parameters).unwrap();
+        let mut requests = transfer_neutral_requests_observed(
+            &visitor.call_sources,
+            &mut visitor.work,
+            |value, work| {
+                visitor
+                    .constant_emission
+                    .register(value, value.value_type(), work)
+            },
+        )
+        .unwrap();
+        let fragment_requests = requests.remove(&root.fragment).unwrap();
+        assert!(requests.is_empty());
+        assert_eq!(fragment_requests.len(), 1 + relation_count);
+        let mut builder = visitor.fragments.remove(&root.fragment).unwrap();
+        let authored = visitor
+            .seal_node_units(&mut builder, &parameters, fragment_requests)
+            .unwrap();
+        assert_eq!(authored.relations.len(), relation_count);
+        assert_eq!(authored.relations.capacity(), relation_count);
+        assert_eq!(
+            authored
+                .effects
+                .values()
+                .map(|effect| effect.unit().requests().len())
+                .sum::<usize>(),
+            1
+        );
+        visitor.work.finish().unwrap();
+    }
+}
+
 // This negative fixture corrupts an actual completed emitter journal. It does
 // not mint a checked source or weaken the ordinary production source gate.
 #[derive(Clone, Copy, Debug)]
