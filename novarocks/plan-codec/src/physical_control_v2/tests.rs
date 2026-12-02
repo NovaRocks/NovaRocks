@@ -806,24 +806,17 @@ fn count_and_edge_limits_are_checked_before_malformed_dto_projection() {
             );
         }
     }
-    for dto in [
-        wire::ExpressionControl {
-            regions: vec![wire::EvaluationRegion::default(); MAX_CONTROL_DEFINITIONS + 1],
+    let dto = wire::ExpressionControl {
+        uses: vec![wire::ExpressionUse {
+            argument_use_ids: vec![0; MAX_CONTROL_USE_REFERENCES],
             ..Default::default()
-        },
-        wire::ExpressionControl {
-            uses: vec![wire::ExpressionUse {
-                argument_use_ids: vec![0; MAX_CONTROL_USE_REFERENCES],
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
-    ] {
-        assert_eq!(
-            decode_expression_control(&definitions, &dto, &Control::default()).unwrap_err(),
-            too_many
-        );
-    }
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        decode_expression_control(&definitions, &dto, &Control::default()).unwrap_err(),
+        too_many
+    );
     // Equality at the reference bound reaches mandatory-field validation. This
     // malformed probe does not assert that its graph is a valid program.
     let dto = wire::ExpressionControl {
@@ -916,38 +909,31 @@ fn valid_reference_budget_boundary_roundtrips_and_one_more_edge_fails_before_pro
 }
 
 #[test]
-fn region_count_equality_reaches_shape_checks_but_overflow_does_not_project() {
+fn standalone_control_regions_keep_their_shape_past_the_old_definition_count() {
+    use novarocks_type_contract::MAX_CONTROL_DEFINITIONS;
+
     let (definitions, _) = eager_pair_fixture();
-    let dto = wire::ExpressionControl {
-        regions: vec![wire::EvaluationRegion::default(); MAX_CONTROL_DEFINITIONS],
+    let mut dto = wire::ExpressionControl {
+        regions: (0..=u32::try_from(MAX_CONTROL_DEFINITIONS).unwrap())
+            .map(|id| wire::EvaluationRegion {
+                id,
+                parent_region_id: None,
+                guard: None,
+            })
+            .collect(),
         ..Default::default()
     };
+    let control = Control::default();
+    let flow = decode_expression_control(&definitions, &dto, &control).unwrap();
+    assert_eq!(flow.regions().len(), MAX_CONTROL_DEFINITIONS + 1);
+    assert!(flow.uses().is_empty());
+    assert_eq!(encode_expression_control(&flow, &control).unwrap(), dto);
+
+    dto.regions.push(wire::EvaluationRegion::default());
     assert_eq!(
         decode_expression_control(&definitions, &dto, &Control::default()).unwrap_err(),
         ControlCodecError::Flow(ExpressionControlFlowError::DuplicateIdentity)
     );
-    // These equality probes are malformed DTOs, not accepted programs. Each
-    // over-limit count must reject before projecting a single dynamic item.
-    for dto in [
-        wire::ExpressionControl {
-            regions: vec![wire::EvaluationRegion::default(); MAX_CONTROL_DEFINITIONS + 1],
-            ..Default::default()
-        },
-        wire::ExpressionControl {
-            uses: vec![wire::ExpressionUse::default(); MAX_CONTROL_USE_REFERENCES + 1],
-            ..Default::default()
-        },
-    ] {
-        let control = Control::default();
-        assert_eq!(
-            decode_expression_control(&definitions, &dto, &control).unwrap_err(),
-            ControlCodecError::Flow(ExpressionControlFlowError::TooManyItems)
-        );
-        assert_eq!(
-            *control.observations.lock().unwrap(),
-            [(CompilePhase::Decode, 0), (CompilePhase::Decode, 0)]
-        );
-    }
 }
 
 #[path = "failure_tail_tests.rs"]

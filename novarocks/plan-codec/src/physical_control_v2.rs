@@ -25,7 +25,7 @@ use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, ControlShape, EvaluationDemand,
     EvaluationRegionId, ExpressionControlFlow, ExpressionControlFlowError, ExpressionEffectContext,
     ExpressionEvaluationRegion, ExpressionInvocation, ExpressionUseId, GuardKind,
-    MAX_CONTROL_DEFINITIONS, MAX_CONTROL_USE_REFERENCES, PureCompileControl, RegionGuard,
+    MAX_CONTROL_USE_REFERENCES, PureCompileControl, RegionGuard,
 };
 use std::{alloc::Layout, fmt};
 mod resources;
@@ -563,14 +563,6 @@ fn boxed<T>(
     }
     Ok(v)
 }
-fn original_decode_header(input: &wire::ExpressionControl) -> Result<(), ControlCodecError> {
-    if input.regions.len() > MAX_CONTROL_DEFINITIONS
-        || input.uses.len() > MAX_CONTROL_USE_REFERENCES
-    {
-        return Err(ExpressionControlFlowError::TooManyItems.into());
-    }
-    Ok(())
-}
 fn decode_parts_model_core(
     input: &wire::ExpressionControl,
     b: usize,
@@ -1060,8 +1052,10 @@ fn project_decode_core<P: ControlPartsProjection>(
 ) -> Result<ControlProjectionParts, P::Error> {
     projection.gate(m)?;
     (|| {
-        original_decode_header(input)?;
         let mut references = input.uses.len();
+        if references > MAX_CONTROL_USE_REFERENCES {
+            return Err(ControlCodecError::Flow(ExpressionControlFlowError::TooManyItems).into());
+        }
         for invocation in &input.uses {
             references = references
                 .checked_add(invocation.argument_use_ids.len())
