@@ -848,6 +848,8 @@ impl Scenario for MvConcurrentExternalRefresh {
                 )?),
                 FeLaunchIntent::Ordinary,
                 FeLaunchIntent::Ordinary,
+                // The final reuse-by-name check restarts actor A again.
+                FeLaunchIntent::Ordinary,
             ],
         )
         .map(Some)

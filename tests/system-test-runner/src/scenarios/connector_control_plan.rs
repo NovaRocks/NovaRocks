@@ -526,16 +526,14 @@ fn materialized_inserts(
     ranges.into_iter().map(|range|Spec::observed(format!("INSERT INTO {catalog}.{database}.{table} SELECT sequential_number FROM TABLE(sequence({range}))"),&[MATERIAL])).collect()
 }
 
-pub(super) fn observed_fixture(
+pub(super) fn populate_observed_fixture(
     context: &mut ScenarioContext,
     owner: &Owner,
     control: &mut SqlSession,
     catalog: &str,
     database: &str,
     table: &str,
-    warehouse: &Path,
 ) -> Result<()> {
-    super::create_catalog(control, catalog, warehouse)?;
     control.execute(format!("CREATE SCHEMA {catalog}.{database}"))?;
     control.execute(format!(
         "CREATE TABLE {catalog}.{database}.{table} (v BIGINT)"

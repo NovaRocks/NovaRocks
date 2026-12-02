@@ -3309,11 +3309,15 @@ fn debug_close_counter(record: &BTreeMap<String, String>, field: &str) -> Result
         .with_context(|| format!("parse debug close {field}"))
 }
 
-/// Proves a Frontend restart reconstructs its durable catalog projection
+/// Proves a Frontend restart reconstructs its static catalog projection
 /// without invalidating catalog runtimes retained by the live Backends.
 #[derive(Default)]
 struct CatalogFeRestartCache {
     controls: connector_control_plan::Owner,
+}
+
+impl CatalogFeRestartCache {
+    const CATALOG: &'static str = "catalog_fe_restart_cache";
 }
 
 impl Scenario for CatalogFeRestartCache {
@@ -3334,8 +3338,15 @@ impl Scenario for CatalogFeRestartCache {
         CrossProcessChildEnvironment::default()
     }
 
-    fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
-        Ok(connector_control_plan::launch_config())
+    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+        let catalog = super::static_catalog_placement::new_catalog(
+            scenario_root,
+            Self::CATALOG,
+            "catalog-fe-restart-warehouse",
+        )?;
+        let mut launch = connector_control_plan::launch_config();
+        install_role_local_catalogs(scenario_root, &mut launch, &[catalog])?;
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -3365,18 +3376,17 @@ impl Scenario for CatalogFeRestartCache {
         let (user, port) = sql_endpoint(context);
         let mut control = SqlSession::new(&user, port, context.deadline())?;
         (|| -> Result<()> {
-            const CATALOG: &str = "catalog_fe_restart_cache";
+            const CATALOG: &str = CatalogFeRestartCache::CATALOG;
             const DATABASE: &str = "catalog_fe_restart_db";
             const TABLE: &str = "catalog_fe_restart_data";
-            let warehouse = create_warehouse(context, "catalog-fe-restart-cache")?;
-            connector_control_plan::observed_fixture(
+            require_preconfigured_catalog(&mut control, CATALOG, context.deadline())?;
+            connector_control_plan::populate_observed_fixture(
                 context,
                 &self.controls,
                 &mut control,
                 CATALOG,
                 DATABASE,
                 TABLE,
-                &warehouse,
             )?;
 
             context.action("warm the exact catalog runtime on every Backend");
