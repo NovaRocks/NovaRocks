@@ -5,7 +5,7 @@
 // to you under the Apache License, Version 2.0.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use novarocks_fs::FileCancellation;
@@ -143,6 +143,40 @@ fn read_relation(
         .error_for_status()
         .with_context(|| format!("REST did not return MV metadata at {url}"))?
         .json()?)
+}
+
+/// Resolve the public view named by the V11 directive to the fixture's exact
+/// result table before arming the real JDBC publication hook.
+pub(crate) fn publication_service_storage_target(
+    target: &str,
+    deadline: Instant,
+) -> Result<String> {
+    let (namespace, view_name) = target
+        .split_once('.')
+        .context("V11 publication hold requires namespace.view")?;
+    let namespace = rest_identifier(namespace)?;
+    let view_name = rest_identifier(view_name)?;
+    let rest =
+        std::env::var("NOVAROCKS_ICEBERG_REST_URI").context("isolated REST URI is unavailable")?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    ensure!(
+        !remaining.is_zero(),
+        "V11 publication hold deadline expired"
+    );
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(remaining.min(Duration::from_secs(10)))
+        .build()?;
+    let response = read_relation(&client, &rest, &[namespace], "views", view_name)?;
+    let current = view::read(&response)
+        .with_context(|| format!("resolve the V11 publication storage for {target}"))?;
+    let storage = rest_identifier(current.storage_table)?;
+    ensure!(
+        current.storage_namespace == [namespace] && storage.starts_with("__novarocks_mv_storage_"),
+        "V11 {target} does not name its fixture's private result table"
+    );
+    Ok(format!("{namespace}.{storage}"))
 }
 
 pub(crate) fn parse_expectation(directive: &str) -> Result<GraphExpectation<'_>> {

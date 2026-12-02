@@ -3985,7 +3985,12 @@ fn run_case_observed(
         }
         let mut publication_service_hold = match step.meta.publication_service_hold.as_ref() {
             Some(directive) => match ctx.publication_service_control.as_ref() {
-                Some(control) => match control.arm(&directive.table) {
+                Some(control) => match mv_rest_document_graph::publication_service_storage_target(
+                    &directive.table,
+                    step_deadline,
+                )
+                .and_then(|storage| control.arm(&storage))
+                {
                     Ok(hold) => Some(hold),
                     Err(error) => {
                         case_failed = true;

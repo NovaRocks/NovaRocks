@@ -154,9 +154,9 @@ fn install_current_projection(
 }
 
 /// Borrowed services for one original Current projection; owns no request state.
-pub(crate) struct CurrentProjectionServices<'a, 'readiness> {
+pub(crate) struct CurrentProjectionServices<'a> {
     pub(crate) entrance: &'a ManagementEntrance,
-    pub(crate) readiness: &'a crate::mv::domain::readiness::MvReadinessExecution<'readiness>,
+    pub(crate) readiness: &'a crate::mv::domain::readiness::MvReadinessExecution,
     pub(crate) connector_control: &'a dyn novarocks_spi::connector::ConnectorControlResolver,
     pub(crate) metadata_cpu: &'a CurrentProjectionMetadataCpu,
     pub(crate) registration: &'a CurrentProjectionCapture,
@@ -166,7 +166,7 @@ pub(crate) struct CurrentProjectionServices<'a, 'readiness> {
 /// keeps `registration` and this exact F in its stable Action/Management source;
 /// a returned business result does not close the registration child.
 async fn install_current_projection_async_in(
-    services: CurrentProjectionServices<'_, '_>,
+    services: CurrentProjectionServices<'_>,
     catalog: CatalogHandle,
     target: novarocks_mv_application::product::MvTarget,
     operation_id: uuid::Uuid,
@@ -202,7 +202,7 @@ async fn install_current_projection_async_in(
 
 pub(crate) async fn install_created_current_projection_async_in(
     entrance: &ManagementEntrance,
-    readiness: &crate::mv::domain::readiness::MvReadinessExecution<'_>,
+    readiness: &crate::mv::domain::readiness::MvReadinessExecution,
     connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
     catalog: CatalogHandle,
     target: novarocks_mv_application::product::MvTarget,
@@ -233,7 +233,7 @@ pub(crate) async fn install_created_current_projection_async_in(
 
 pub(crate) async fn install_admitted_current_projection_async_in(
     entrance: &ManagementEntrance,
-    readiness: &crate::mv::domain::readiness::MvReadinessExecution<'_>,
+    readiness: &crate::mv::domain::readiness::MvReadinessExecution,
     connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
     catalog: CatalogHandle,
     target: novarocks_mv_application::product::MvTarget,
@@ -264,7 +264,7 @@ pub(crate) async fn install_admitted_current_projection_async_in(
 
 pub(crate) async fn install_published_current_projection_async_in(
     entrance: &ManagementEntrance,
-    readiness: &crate::mv::domain::readiness::MvReadinessExecution<'_>,
+    readiness: &crate::mv::domain::readiness::MvReadinessExecution,
     connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
     catalog: CatalogHandle,
     target: novarocks_mv_application::product::MvTarget,
@@ -304,7 +304,7 @@ pub(crate) struct CommittedMvMarker {
 }
 
 pub(crate) async fn install_marked_current_projection_async_in(
-    services: CurrentProjectionServices<'_, '_>,
+    services: CurrentProjectionServices<'_>,
     catalog: CatalogHandle,
     expected: Arc<
         novarocks_mv_application::persistence::keyed_documents::MvKeyedDocumentProjection,

@@ -46,7 +46,6 @@ use std::sync::Arc;
 /// leaves. This reader can observe and check a target before any write begins.
 pub(crate) struct MvCreatePreparationInput {
     pub(crate) operation: novarocks_spi::connector::ConnectorMutationOperationId,
-    pub(crate) cancellation: novarocks_query_application::cancellation::QueryCancellationView,
 
     pub(crate) ports: IcebergMvCorePorts,
     pub(crate) planning: ConnectorControlPlanningPin,
@@ -80,16 +79,9 @@ async fn prepare_create_inner(
         );
     }
     let names = NamedCreate::new(&lease, &target, input.operation);
-    let entrance = input
-        .ports
-        .management_entrance()
-        .map_err(PreparationError::user)?;
-    let name = entrance
-        .acquire_public_mv_mutation([PublicMvMutationKey::Name(names.view.clone())], async {
-            let _ = input.cancellation.cancelled().await;
-        })
-        .await
-        .map_err(name_error)?;
+    let name = io
+        .acquire_public_mv_key(&input.ports, PublicMvMutationKey::Name(names.view.clone()))
+        .await?;
     let mut names_owned = vec![name];
     input.context.original_operation_control().check_active()?;
     let capabilities = io.view_capabilities(&lease, input.context.clone()).await?;
@@ -119,18 +111,14 @@ async fn prepare_create_inner(
             ConnectorObjectKind::MaterializedView { .. } if input.statement.replace => {
                 let catalog = lease.binding().catalog_handle()?.clone();
                 names_owned.push(
-                    entrance
-                        .acquire_public_mv_mutation(
-                            [PublicMvMutationKey::View {
-                                catalog,
-                                uuid: existing.version.uuid,
-                            }],
-                            async {
-                                let _ = input.cancellation.cancelled().await;
-                            },
-                        )
-                        .await
-                        .map_err(name_error)?,
+                    io.acquire_public_mv_key(
+                        &input.ports,
+                        PublicMvMutationKey::View {
+                            catalog,
+                            uuid: existing.version.uuid,
+                        },
+                    )
+                    .await?,
                 );
                 Some(observe_replace_target(&lease, existing, input.context.clone(), io).await?)
             }
@@ -307,17 +295,6 @@ async fn prepare_create_inner(
         names: Arc::new(names_owned),
         replacement: replacement.map(Arc::new),
     })
-}
-
-fn name_error(
-    error: novarocks_mv_application::management::ManagementAdmissionError,
-) -> MvApplicationError {
-    let cause = novarocks_failure_contract::SharedFailureCause::new(error);
-    MvApplicationError::new(
-        crate::mv::domain::application::MvApplicationErrorKind::Unavailable,
-        cause.detail(),
-    )
-    .with_original_failure(cause)
 }
 
 async fn observe_replace_target(
@@ -592,7 +569,6 @@ mod tests {
                 operation: novarocks_spi::connector::ConnectorMutationOperationId::from_bytes(
                     *uuid::Uuid::now_v7().as_bytes(),
                 ),
-                cancellation: cancellation.clone(),
                 ports,
                 planning,
                 current_catalog: Some("ice".into()),

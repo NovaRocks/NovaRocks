@@ -45,7 +45,10 @@ use crate::mv::domain::refresh::pending_fence::PendingFence;
 use crate::mv::domain::staged_create::{
     AdmittedMvPublication, CurrentProjectionCapture, MvPublicationAdmissionReceiving,
 };
-use novarocks_mv_application::management::ManagementDependencySet;
+use novarocks_mv_application::management::{
+    ManagementAdmissionError, ManagementDependencySet, ManagementEntrance, PublicMvMutationKey,
+    PublicMvMutationObligation,
+};
 use novarocks_mv_application::persistence::keyed_documents::{
     MvKeyedDocumentProjection, MvKeyedObservedCurrentDocuments, StoredKeyedMvProjection,
 };
@@ -62,6 +65,10 @@ use novarocks_spi::connector::read_stack::{
     reason = "The complete request stays in the original Arc-owned gate slot and its single loan, then moves into the existing boxed operation; inline variants avoid another request allocation."
 )]
 enum Request {
+    AcquirePublicMvMutation {
+        entrance: ManagementEntrance,
+        key: PublicMvMutationKey,
+    },
     InstallNamedCurrent {
         source: IcebergMvCorePorts,
         observed: Box<crate::mv::domain::lake_rebuild::NamedCurrent>,
@@ -167,6 +174,7 @@ enum Request {
     },
 }
 enum Response {
+    AcquirePublicMvMutation(Result<PublicMvMutationObligation, MvApplicationError>),
     InstallNamedCurrent(Box<Result<StoredKeyedMvProjection, MvApplicationError>>),
     LoadReady(Box<Result<Option<LoadedKeyedMvProjection>, MvApplicationError>>),
     ObserveCurrent(Box<Result<MvKeyedObservedCurrentDocuments, MvApplicationError>>),
@@ -305,10 +313,7 @@ struct SourceWindowControl {
 }
 
 pub(crate) struct MvRefreshPreparationIo {
-    public_mutation: Option<Mutex<Vec<(
-        novarocks_mv_application::management::PublicMvMutationKey,
-        novarocks_mv_application::management::PublicMvMutationObligation,
-    )>>>,
+    public_mutation: Option<Mutex<Vec<(PublicMvMutationKey, PublicMvMutationObligation)>>>,
     pending_fence: OnceLock<(
         Arc<PendingFence>,
         ConnectorControlPlanningPin,
@@ -399,7 +404,7 @@ impl MvRefreshPreparationIo {
     pub(super) async fn acquire_public_mv_mutation(
         &self,
         source: &IcebergMvCorePorts,
-        key: novarocks_mv_application::management::PublicMvMutationKey,
+        key: PublicMvMutationKey,
     ) -> Result<(), MvApplicationError> {
         let Some(retained) = &self.public_mutation else {
             return Ok(());
@@ -412,19 +417,30 @@ impl MvRefreshPreparationIo {
         {
             return Ok(());
         }
-        let entrance = source.management_entrance().map_err(contract_error)?;
-        let cancellation = self.services.cancellation.clone();
-        let obligation = entrance
-            .acquire_public_mv_mutation([key.clone()], async move {
-                let _ = cancellation.cancelled().await;
-            })
-            .await
-            .map_err(|error| contract_error(error.to_string()))?;
+        let obligation = self.acquire_public_mv_key(source, key.clone()).await?;
         retained
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push((key, obligation));
         Ok(())
+    }
+
+    pub(crate) async fn acquire_public_mv_key(
+        &self,
+        source: &IcebergMvCorePorts,
+        key: PublicMvMutationKey,
+    ) -> Result<PublicMvMutationObligation, MvApplicationError> {
+        let entrance = source
+            .management_entrance()
+            .map_err(contract_error)?
+            .clone();
+        let Response::AcquirePublicMvMutation(result) = self
+            .exchange(Request::AcquirePublicMvMutation { entrance, key })
+            .await
+        else {
+            panic!("MV gate returned another response to public mutation admission");
+        };
+        result
     }
 
     #[cfg(novarocks_dev_controls)]
@@ -626,6 +642,22 @@ impl MvRefreshPreparationIo {
             let current_metadata_cpu = Arc::clone(&self.current_metadata_cpu);
             let operation: Operation = Box::pin(async move {
                 match request {
+                    Request::AcquirePublicMvMutation { entrance, key } => {
+                        let mut cancellation = std::pin::pin!(services.cancellation.cancelled());
+                        let wait = std::future::poll_fn(|cx| {
+                            let _runtime = services.runtime.enter();
+                            cancellation.as_mut().poll(cx).map(drop)
+                        });
+                        let result = entrance.acquire_public_mv_mutation([key], wait).await
+                            .map_err(|error| match error {
+                                ManagementAdmissionError::Cancelled => MvApplicationError::new(
+                                    MvApplicationErrorKind::ShutdownCancelled,
+                                    "MV statement was cancelled while waiting for the public name or view",
+                                ),
+                                error => contract_error(error.to_string()),
+                            });
+                        Response::AcquirePublicMvMutation(result)
+                    }
                     Request::ContentStatistics {
                         planning_pin,
                         request,

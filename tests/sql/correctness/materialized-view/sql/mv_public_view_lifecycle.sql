@@ -16,8 +16,6 @@
 -- under the License.
 
 -- @sequential=true
-
--- @sequential=true
 -- @order_sensitive=true
 -- @tags=mv,iceberg,lake_native,lifecycle
 -- Exercise public Iceberg view versions while the private result table stays in place.

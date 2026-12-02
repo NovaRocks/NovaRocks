@@ -53,9 +53,12 @@ pub(crate) struct MvCandidateReader {
     reader: ProductCandidateReader,
     service: MvKeyedReadinessService,
     management: std::sync::Arc<novarocks_mv_application::management::ManagementEntrance>,
+    #[cfg(test)]
     handle: tokio::runtime::Handle,
+    #[cfg(test)]
     execution: CandidateExecution,
 }
+#[cfg(test)]
 #[derive(Clone)]
 enum CandidateExecution {
     Legacy,
@@ -63,9 +66,9 @@ enum CandidateExecution {
 }
 
 /// Borrower only: the caller keeps the same Source/Root in stable custody.
-pub(crate) struct MvReadinessExecution<'a> {
-    port: &'a MvReadinessPort,
-    execution: std::sync::Arc<dyn novarocks_state_store_api::StateStoreExecutionRequests>,
+pub(crate) struct MvReadinessExecution {
+    #[cfg(test)]
+    candidate_reader: MvCandidateReader,
     service: ProductReadinessExecution,
 }
 
@@ -129,20 +132,22 @@ impl MvReadinessPort {
     }
 
     #[cfg(test)]
-    pub(crate) fn in_execution<'a>(
-        &'a self,
-        execution: &'a novarocks_state_store_api::StateStoreExecutionContext,
-    ) -> MvReadinessExecution<'a> {
+    pub(crate) fn in_execution(
+        &self,
+        execution: &novarocks_state_store_api::StateStoreExecutionContext,
+    ) -> MvReadinessExecution {
         self.in_requests(std::sync::Arc::new(execution.clone()))
     }
     pub(crate) fn in_requests(
         &self,
         execution: std::sync::Arc<dyn novarocks_state_store_api::StateStoreExecutionRequests>,
-    ) -> MvReadinessExecution<'_> {
+    ) -> MvReadinessExecution {
         MvReadinessExecution {
-            port: self,
-            service: self.service.in_requests(std::sync::Arc::clone(&execution)),
-            execution,
+            #[cfg(test)]
+            candidate_reader: self
+                .candidate_reader()
+                .in_requests(std::sync::Arc::clone(&execution)),
+            service: self.service.in_requests(execution),
         }
     }
 
@@ -154,7 +159,9 @@ impl MvReadinessPort {
             reader: self.service.candidate_reader(),
             service: self.service.clone(),
             management: self.management.clone(),
+            #[cfg(test)]
             handle: self.handle.clone(),
+            #[cfg(test)]
             execution: CandidateExecution::Legacy,
         }
     }
@@ -166,6 +173,14 @@ impl MvReadinessPort {
             Ok(_) => tokio::task::block_in_place(|| self.handle.block_on(future)),
             Err(_) => self.handle.block_on(future),
         }
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(super) fn block_on_test_observation<T>(
+        &self,
+        future: impl std::future::Future<Output = T>,
+    ) -> T {
+        self.block_on(future)
     }
 
     pub(crate) fn observe_current_and_install(
@@ -182,7 +197,7 @@ impl MvReadinessPort {
 
     pub(crate) async fn cascade_scope_projections(
         &self,
-        source: Option<&MvReadinessExecution<'_>>,
+        source: Option<&MvReadinessExecution>,
     ) -> Result<Vec<LoadedKeyedMvProjection>, MvRepositoryError> {
         match source {
             Some(source) => source.service.list_ready_projections().await,
@@ -192,7 +207,7 @@ impl MvReadinessPort {
 
     pub(crate) async fn cascade_scope_dependencies(
         &self,
-        source: Option<&MvReadinessExecution<'_>>,
+        source: Option<&MvReadinessExecution>,
         projection: &LoadedKeyedMvProjection,
     ) -> Result<Vec<StoredMvDependency>, MvRepositoryError> {
         match source {
@@ -279,7 +294,7 @@ impl MvReadinessPort {
     }
 }
 
-impl MvReadinessExecution<'_> {
+impl MvReadinessExecution {
     pub(crate) async fn observe_named_current_and_install(
         &self,
         observed: super::lake_rebuild::NamedCurrent,
@@ -313,10 +328,9 @@ impl MvReadinessExecution<'_> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn candidate_reader(&self) -> MvCandidateReader {
-        self.port
-            .candidate_reader()
-            .in_requests(std::sync::Arc::clone(&self.execution))
+        self.candidate_reader.clone()
     }
     pub(crate) async fn observe_current_and_install(
         &self,
@@ -394,10 +408,13 @@ impl MvCandidateReader {
                 .candidate_reader(),
             service: self.service.clone(),
             management: self.management.clone(),
+            #[cfg(test)]
             handle: self.handle.clone(),
+            #[cfg(test)]
             execution: CandidateExecution::Original,
         }
     }
+    #[cfg(test)]
     fn require_legacy_sync(&self) -> Result<(), MvRepositoryError> {
         match &self.execution {
             CandidateExecution::Legacy => Ok(()),
@@ -407,6 +424,7 @@ impl MvCandidateReader {
             )),
         }
     }
+    #[cfg(test)]
     fn block_on<T>(&self, future: impl std::future::Future<Output = T>) -> T {
         let handle = &self.handle;
         match tokio::runtime::Handle::try_current() {
@@ -427,19 +445,6 @@ impl MvCandidateReader {
     ) -> Result<Vec<StoredKeyedMvProjection>, MvRepositoryError> {
         self.reader.list_candidate_definitions().await
     }
-    pub(crate) fn observe_current(
-        &self,
-        lease: &novarocks_spi::connector::document_storage::ConnectorDocumentStorage,
-        request: novarocks_spi::connector::document_storage::KeyedDocumentObservationRequest,
-    ) -> Result<
-        novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-        String,
-    > {
-        self.require_legacy_sync()
-            .map_err(|error| error.to_string())?;
-        self.block_on(self.observe_current_async(lease, request))
-    }
-
     /// Legacy MV preparation still renders at its pre-Action String boundary.
     pub(crate) async fn observe_current_async(
         &self,

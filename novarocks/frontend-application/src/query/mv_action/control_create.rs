@@ -267,7 +267,6 @@ impl MvCreateStepOriginal {
                 operation: novarocks_spi::connector::ConnectorMutationOperationId::from_bytes(
                     *self.operation.as_bytes(),
                 ),
-                cancellation: cancellation.clone(),
                 ports: self.input.ports.clone(),
                 planning,
                 current_catalog: self.input.current_catalog.clone(),
