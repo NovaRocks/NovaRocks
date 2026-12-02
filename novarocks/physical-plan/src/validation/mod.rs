@@ -555,6 +555,12 @@ trait FragmentStructureScratch {
     fn step(&mut self) -> Result<(), Self::Error>;
     fn flush(&mut self) -> Result<(), Self::Error>;
     fn indexes(&mut self, fragment: &Fragment) -> Result<FragmentValidationIndexes, Self::Error>;
+    fn scan_output_matches(
+        &mut self,
+        node: &crate::PhysicalNode,
+        indexes: &FragmentValidationIndexes,
+        values: impl ExactSizeIterator<Item = ValueId>,
+    ) -> Result<bool, Self::Error>;
     fn unit(
         &mut self,
         fragment: &Fragment,
@@ -612,6 +618,14 @@ impl FragmentStructureScratch for PlainFragmentScratch<'_, '_> {
             None => Ok(FragmentValidationIndexes::new(fragment)),
         }
     }
+    fn scan_output_matches(
+        &mut self,
+        node: &crate::PhysicalNode,
+        indexes: &FragmentValidationIndexes,
+        values: impl ExactSizeIterator<Item = ValueId>,
+    ) -> Result<bool, Self::Error> {
+        indexes.scan_output_matches(node, values, self.work.as_deref_mut())
+    }
     fn node_graph(
         &mut self,
         fragment: &Fragment,
@@ -660,6 +674,14 @@ impl FragmentStructureScratch for CallerFragmentScratch<'_, '_> {
 
     fn indexes(&mut self, fragment: &Fragment) -> Result<FragmentValidationIndexes, Self::Error> {
         FragmentValidationIndexes::new_in(fragment, self.resources, self.admit, self.work)
+    }
+    fn scan_output_matches(
+        &mut self,
+        node: &crate::PhysicalNode,
+        indexes: &FragmentValidationIndexes,
+        values: impl ExactSizeIterator<Item = ValueId>,
+    ) -> Result<bool, Self::Error> {
+        indexes.scan_output_matches_in(node, values, self.resources, self.admit, self.work)
     }
     fn node_graph(
         &mut self,
@@ -816,7 +838,7 @@ fn validate_fragment_structure_into_core<S: FragmentStructureScratch>(
     scratch.flush()?;
     for node in fragment.nodes().values() {
         scratch.unit(fragment, node, errors)?;
-        validate_node(fragment, node, &indexes, errors);
+        validate_node(fragment, node, &indexes, errors, scratch)?;
         if errors.is_saturated() {
             errors.mark_truncated();
             return Ok(());

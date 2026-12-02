@@ -295,10 +295,10 @@ fn scan_provider_occurrences_create_their_own_shared_port_and_real_quantum() {
         panic!("scan must have one own port")
     };
     assert!(!Arc::ptr_eq(port, &borrowed.output_ports[&NodeId::new(0)]));
-    assert_eq!(
-        port.tree_occurrences(),
-        &BTreeMap::from([(ValueId::new(7), 161), (ValueId::new(9), 160)])
-    );
+    assert!(port.same_occurrences(&ValuePortIndex::Tree(BTreeMap::from([
+        (ValueId::new(7), 161),
+        (ValueId::new(9), 160),
+    ]))));
     let trace = control.trace.lock().unwrap().clone();
     let quantum = trace
         .iter()
@@ -339,6 +339,95 @@ fn observed_ports_keep_the_same_occurrences_as_the_funded_tree() {
     assert_eq!(
         values.iter().filter(|id| **id == ValueId::new(9)).count(),
         160
+    );
+}
+
+#[test]
+fn scan_coverage_reuses_the_two_exact_ports_and_keeps_malformed_node_owners() {
+    fn provider_values(node: &PhysicalNode) -> impl ExactSizeIterator<Item = ValueId> + '_ {
+        let NodeKind::Scan {
+            provider_outputs, ..
+        } = &node.kind
+        else {
+            panic!("expected Scan");
+        };
+        provider_outputs.iter().map(|(_, value)| *value)
+    }
+
+    let id = NodeId::new(0);
+    let mut parts = scan_fixture(320).into_parts();
+    let node = parts.nodes.get_mut(&id).unwrap();
+    let mut outputs = provider_values(node).collect::<Vec<_>>();
+    outputs.reverse();
+    node.output.columns = outputs.into_boxed_slice();
+    let fragment: Fragment = parts.into();
+    let node = &fragment.nodes()[&id];
+
+    let control = Control::default();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let mut counter = ControlResourceCounter::default();
+    let indexes =
+        FragmentValidationIndexes::new_in(&fragment, &mut counter, &mut |_| Ok(()), &mut work)
+            .unwrap();
+    let indexed = counter.facts();
+    assert!(
+        indexes
+            .scan_output_matches_in(
+                node,
+                provider_values(node),
+                &mut counter,
+                &mut |_| Ok(()),
+                &mut work,
+            )
+            .unwrap()
+    );
+    let compared = counter.facts();
+    assert_eq!(
+        compared.allocation_requests_upper_bound,
+        indexed.allocation_requests_upper_bound
+    );
+    assert_eq!(
+        compared.allocation_request_bytes_upper_bound,
+        indexed.allocation_request_bytes_upper_bound
+    );
+    assert!(compared.cumulative_work_upper_bound > indexed.cumulative_work_upper_bound);
+
+    // The comparison sees repeated IDs and late control on the borrowed port
+    // records without rebuilding them.
+    let compare = |control: &Control| {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate).unwrap();
+        indexes.scan_output_matches(node, provider_values(node), Some(&mut work))
+    };
+    let control = Control::default();
+    assert_eq!(compare(&control), Ok(true));
+    let trace = control.trace.into_inner().unwrap();
+    assert_eq!(trace.last(), Some(&66));
+    let at = trace.len() - 1;
+    for cause in CAUSES {
+        let control = Control {
+            refusal: Some((at, cause.clone())),
+            ..Control::default()
+        };
+        assert_eq!(compare(&control), Err(cause));
+        assert_eq!(control.trace.into_inner().unwrap(), trace);
+    }
+
+    let mut parts = fragment.into_parts();
+    let mut other = parts.nodes[&id].clone();
+    other.output.columns[0] = other.output.columns[1];
+    parts.nodes.insert(NodeId::new(1), other);
+    let malformed: Fragment = parts.into();
+    let indexes = FragmentValidationIndexes::new(&malformed);
+    assert!(indexes.exact_scan_ports(&malformed.nodes()[&id]).is_none());
+    let node = &malformed.nodes()[&id];
+    assert_eq!(
+        indexes.scan_output_matches(node, provider_values(node), None),
+        Ok(true)
+    );
+    let other = &malformed.nodes()[&NodeId::new(1)];
+    assert_eq!(
+        indexes.scan_output_matches(other, provider_values(other), None),
+        Ok(false)
     );
 }
 

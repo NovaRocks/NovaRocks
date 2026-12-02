@@ -280,12 +280,13 @@ pub(crate) fn validate_value(
     }
 }
 
-pub(crate) fn validate_node(
+pub(super) fn validate_node<S: FragmentStructureScratch>(
     fragment: &Fragment,
     node: &PhysicalNode,
     indexes: &FragmentValidationIndexes,
     errors: &mut ValidationContext,
-) {
+    scratch: &mut S,
+) -> Result<(), S::Error> {
     let path = format!(
         "fragments[{}].nodes[{}]",
         fragment.id().get(),
@@ -380,16 +381,17 @@ pub(crate) fn validate_node(
     }
     validate_node_arity(node, &path, errors);
     validate_node_semantics(fragment, node, indexes, &path, errors);
-    validate_node_output_closure(fragment, node, indexes, &path, errors);
+    validate_node_output_closure(fragment, node, indexes, &path, errors, scratch)
 }
 
-pub(crate) fn validate_node_output_closure(
+fn validate_node_output_closure<S: FragmentStructureScratch>(
     fragment: &Fragment,
     node: &PhysicalNode,
     indexes: &FragmentValidationIndexes,
     path: &str,
     errors: &mut ValidationContext,
-) {
+    scratch: &mut S,
+) -> Result<(), S::Error> {
     let input_columns = node
         .inputs
         .first()
@@ -415,13 +417,13 @@ pub(crate) fn validate_node_output_closure(
         NodeKind::HashJoin { .. } | NodeKind::NestLoopJoin { .. }
     ) {
         validate_join_output_closure(fragment, node, indexes, path, errors);
-        return;
+        return Ok(());
     }
     let exact = match &node.kind {
         NodeKind::Scan {
             provider_outputs, ..
         } => {
-            validate_scan_output_coverage(node, provider_outputs, path, errors);
+            validate_scan_output_coverage(node, provider_outputs, indexes, path, errors, scratch)?;
             None
         }
         NodeKind::Filter { .. }
@@ -557,27 +559,25 @@ pub(crate) fn validate_node_output_closure(
             ));
         }
     }
+    Ok(())
 }
 
-pub(crate) fn validate_scan_output_coverage(
+fn validate_scan_output_coverage<S: FragmentStructureScratch>(
     node: &PhysicalNode,
     provider_outputs: &[(ProviderColumnReference, ValueId)],
+    indexes: &FragmentValidationIndexes,
     path: &str,
     errors: &mut ValidationContext,
-) {
-    let expected = ValuePortIndex::new(
-        &provider_outputs
-            .iter()
-            .map(|(_, value)| *value)
-            .collect::<Vec<_>>(),
-    );
-    let actual = ValuePortIndex::new(&node.output.columns);
-    if !actual.same_occurrences(&expected) {
+    scratch: &mut S,
+) -> Result<(), S::Error> {
+    let values = provider_outputs.iter().map(|(_, value)| *value);
+    if !scratch.scan_output_matches(node, indexes, values)? {
         errors.push(ValidationError::new(
             path,
             "scan output port does not exactly cover its provider value occurrences",
         ));
     }
+    Ok(())
 }
 
 pub(crate) fn validate_join_output_closure(

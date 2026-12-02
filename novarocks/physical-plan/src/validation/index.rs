@@ -72,7 +72,11 @@ impl IndexAdmission<'_, '_> {
 
 impl ValuePortIndex {
     pub(crate) fn new(values: &[ValueId]) -> Self {
-        Self::new_core(values, None).expect("plain value-port indexing is infallible")
+        Self::new_plain(values.iter().copied())
+    }
+
+    fn new_plain(values: impl Iterator<Item = ValueId>) -> Self {
+        Self::build_core(values, None).expect("plain value-port indexing is infallible")
     }
 
     fn new_core(
@@ -83,11 +87,11 @@ impl ValuePortIndex {
             owner.counter.tree::<ValueId, usize>(values.len())?;
             owner.gate()?;
         }
-        Self::build_core(values, admission)
+        Self::build_core(values.iter().copied(), admission)
     }
 
     fn build_core(
-        values: &[ValueId],
+        values: impl Iterator<Item = ValueId>,
         mut admission: Option<&mut IndexAdmission<'_, '_>>,
     ) -> Result<Self, ControlResourceError> {
         let mut occurrences = BTreeMap::new();
@@ -95,7 +99,7 @@ impl ValuePortIndex {
             if let Some(owner) = admission.as_deref_mut() {
                 owner.work.flush()?;
             }
-            *occurrences.entry(*value).or_default() += 1;
+            *occurrences.entry(value).or_default() += 1;
             if let Some(owner) = admission.as_deref_mut() {
                 owner.work.step()?;
                 owner.work.flush()?;
@@ -121,6 +125,23 @@ impl ValuePortIndex {
         Ok(Self::Sorted(sorted))
     }
 
+    fn new_funded_sorted(
+        values: impl ExactSizeIterator<Item = ValueId>,
+        owner: &mut IndexAdmission<'_, '_>,
+    ) -> Result<Self, ControlResourceError> {
+        let count = values.len();
+        let height = (usize::BITS - count.leading_zeros()) as usize;
+        owner.counter.buffer::<ValueId>(count, 1)?;
+        // One copy plus one extraction/swap per item, and up to two heap
+        // traversals per item at the actual input height.
+        owner
+            .counter
+            .work(control_resource_mul(count, 2 + 2 * height)?)?;
+        owner.work.flush()?;
+        owner.gate()?;
+        Ok(Self::new_observed(values, owner.work)?)
+    }
+
     pub(crate) fn contains(&self, value: &ValueId) -> bool {
         match self {
             Self::Tree(occurrences) => occurrences.contains_key(value),
@@ -141,6 +162,35 @@ impl ValuePortIndex {
         }
     }
 
+    fn occurrences(&self) -> impl Iterator<Item = ValueId> + '_ {
+        let (tree, sorted) = match self {
+            Self::Tree(tree) => (Some(tree), &[][..]),
+            Self::Sorted(values) => (None, values.as_slice()),
+        };
+        tree.into_iter()
+            .flat_map(|tree| tree.iter())
+            .flat_map(|(&id, &count)| std::iter::repeat_n(id, count))
+            .chain(sorted.iter().copied())
+    }
+
+    fn same_occurrences_in(
+        &self,
+        other: &Self,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<bool, CompileControlError> {
+        let mut left = self.occurrences();
+        let mut right = other.occurrences();
+        loop {
+            let next = left.next();
+            let equal = next == right.next();
+            work.step()?;
+            if !equal || next.is_none() {
+                work.flush()?;
+                return Ok(equal);
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn tree_occurrences(&self) -> &BTreeMap<ValueId, usize> {
         let Self::Tree(occurrences) = self else {
@@ -154,6 +204,7 @@ pub(crate) struct FragmentValidationIndexes {
     pub(crate) output_ports: BTreeMap<NodeId, Arc<ValuePortIndex>>,
     pub(crate) visible_inputs: BTreeMap<NodeId, VisibleInputIndex>,
     pub(crate) projected_inputs: BTreeMap<ValueId, (NodeId, usize)>,
+    exact_node_ids: bool,
 }
 
 pub(crate) enum VisibleInputIndex {
@@ -211,6 +262,7 @@ impl FragmentValidationIndexes {
         mut admission: Option<IndexAdmission<'_, '_>>,
         mut observed: Option<&mut CompileCheckpoints<'_>>,
     ) -> Result<Self, ControlResourceError> {
+        let mut exact_node_ids = true;
         let output_ports = if let Some(owner) = admission.as_mut() {
             let count = fragment.nodes().len();
             owner.counter.tree::<NodeId, Arc<ValuePortIndex>>(count)?;
@@ -230,7 +282,8 @@ impl FragmentValidationIndexes {
             )?)?;
             owner.gate()?;
             let mut ports = BTreeMap::new();
-            for node in fragment.nodes().values() {
+            for (&id, node) in fragment.nodes() {
+                exact_node_ids &= id == node.id;
                 let port = ValuePortIndex::new_core(node.data_output_columns(), Some(owner))?;
                 owner.work.flush()?;
                 let port = Arc::new(port);
@@ -245,7 +298,8 @@ impl FragmentValidationIndexes {
             ports
         } else if let Some(work) = observed.as_deref_mut() {
             let mut ports = BTreeMap::new();
-            for node in fragment.nodes().values() {
+            for (&id, node) in fragment.nodes() {
+                exact_node_ids &= id == node.id;
                 work.step()?;
                 let port =
                     ValuePortIndex::new_observed(node.data_output_columns().iter().copied(), work)?;
@@ -257,8 +311,9 @@ impl FragmentValidationIndexes {
             // Preserve the original Plain bulk-build/sort strategy.
             fragment
                 .nodes()
-                .values()
-                .map(|node| {
+                .iter()
+                .map(|(&id, node)| {
+                    exact_node_ids &= id == node.id;
                     (
                         node.id,
                         Arc::new(ValuePortIndex::new(node.data_output_columns())),
@@ -327,6 +382,7 @@ impl FragmentValidationIndexes {
             output_ports,
             visible_inputs,
             projected_inputs,
+            exact_node_ids,
         })
     }
 
@@ -341,36 +397,16 @@ impl FragmentValidationIndexes {
             provider_outputs, ..
         } = &node.kind
         {
-            if let Some(work) = observed {
-                let values = provider_outputs.iter().map(|(_, value)| *value);
+            let values = provider_outputs.iter().map(|(_, value)| *value);
+            let port = if let Some(owner) = admission.as_deref_mut() {
+                owner.counter.arc::<ValuePortIndex>(1)?;
+                ValuePortIndex::new_funded_sorted(values, owner)?
+            } else if let Some(work) = observed {
                 let port = ValuePortIndex::new_observed(values, work)?;
                 work.flush()?;
-                return Ok(VisibleInputIndex::One(Arc::new(port)));
-            }
-            let values = if let Some(owner) = admission.as_deref_mut() {
-                let count = provider_outputs.len();
-                owner.counter.buffer::<ValueId>(count, 1)?;
-                owner.counter.tree::<ValueId, usize>(count)?;
-                owner.counter.arc::<ValuePortIndex>(1)?;
-                owner.counter.work(count)?;
-                owner.gate()?;
-                let mut values = Vec::new();
-                owner.reserve(&mut values, count)?;
-                for value in provider_outputs.iter().map(|(_, value)| *value) {
-                    values.push(value);
-                    owner.work.step()?;
-                }
-                values
+                port
             } else {
-                provider_outputs
-                    .iter()
-                    .map(|(_, value)| *value)
-                    .collect::<Vec<_>>()
-            };
-            let port = if admission.is_some() {
-                ValuePortIndex::build_core(&values, admission.as_deref_mut())?
-            } else {
-                ValuePortIndex::new(&values)
+                ValuePortIndex::new_plain(values)
             };
             if let Some(owner) = admission.as_deref_mut() {
                 owner.work.flush()?;
@@ -443,6 +479,65 @@ impl FragmentValidationIndexes {
             }
         };
         Ok(visible)
+    }
+
+    fn exact_scan_ports(&self, node: &PhysicalNode) -> Option<(&ValuePortIndex, &ValuePortIndex)> {
+        // Malformed maps can retain a different node's last-win lookup at
+        // this ID. That lookup cannot prove this node's full frozen output.
+        if !self.exact_node_ids || node.data_output_columns().len() != node.output.columns.len() {
+            return None;
+        }
+        let VisibleInputIndex::One(provider) = self.visible_input(node.id)? else {
+            return None;
+        };
+        Some((self.output(node.id)?, provider))
+    }
+
+    pub(super) fn scan_output_matches(
+        &self,
+        node: &PhysicalNode,
+        values: impl ExactSizeIterator<Item = ValueId>,
+        work: Option<&mut CompileCheckpoints<'_>>,
+    ) -> Result<bool, CompileControlError> {
+        if let Some(work) = work {
+            if let Some((actual, expected)) = self.exact_scan_ports(node) {
+                return actual.same_occurrences_in(expected, work);
+            }
+            let actual = ValuePortIndex::new_observed(node.output.columns.iter().copied(), work)?;
+            let expected = ValuePortIndex::new_observed(values, work)?;
+            return actual.same_occurrences_in(&expected, work);
+        }
+        if let Some((actual, expected)) = self.exact_scan_ports(node) {
+            return Ok(actual.same_occurrences(expected));
+        }
+        let actual = ValuePortIndex::new(&node.output.columns);
+        Ok(actual.same_occurrences(&ValuePortIndex::new_plain(values)))
+    }
+
+    pub(super) fn scan_output_matches_in(
+        &self,
+        node: &PhysicalNode,
+        values: impl ExactSizeIterator<Item = ValueId>,
+        counter: &mut ControlResourceCounter,
+        admit: &mut dyn FnMut(&ControlOwnedResourceFacts) -> Result<(), CompileControlError>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<bool, ControlResourceError> {
+        let visits = control_resource_add(node.output.columns.len().min(values.len()), 1)?;
+        counter.work(control_resource_mul(visits, 4)?)?;
+        work.flush()?;
+        admit(&counter.facts())?;
+        if let Some((actual, expected)) = self.exact_scan_ports(node) {
+            return Ok(actual.same_occurrences_in(expected, work)?);
+        }
+        let mut admission = IndexAdmission {
+            counter,
+            admit,
+            work,
+        };
+        let actual =
+            ValuePortIndex::new_funded_sorted(node.output.columns.iter().copied(), &mut admission)?;
+        let expected = ValuePortIndex::new_funded_sorted(values, &mut admission)?;
+        Ok(actual.same_occurrences_in(&expected, admission.work)?)
     }
 
     pub(crate) fn output(&self, node: NodeId) -> Option<&ValuePortIndex> {
