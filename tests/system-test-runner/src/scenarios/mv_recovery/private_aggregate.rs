@@ -25,6 +25,8 @@ mod distinct_present;
 mod floating_extrema_refusal;
 mod hll_conformance;
 mod join_empty_scope;
+mod l3_cold;
+pub(super) use l3_cold::AggregateResetColdRecovery;
 mod scoped_extrema;
 
 use super::*;
@@ -475,6 +477,7 @@ fn create_result(
     conn: &mut SqlSession,
     rest: &str,
 ) -> Result<(String, String)> {
+    select_catalog_and_database(context, conn, MvExternallyTriggeredRefresh::CATALOG)?;
     execute(
         context,
         conn,

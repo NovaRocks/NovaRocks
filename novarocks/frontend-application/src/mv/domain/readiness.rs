@@ -25,8 +25,6 @@ use crate::mv::activity::canonical_mv_target;
 use novarocks_mv_application::dependency::MvDependencyObjectIdentity;
 use novarocks_mv_application::persistence::dependency::StoredMvDependency;
 use novarocks_mv_application::persistence::keyed_documents::StoredKeyedMvProjection;
-#[cfg(test)]
-use novarocks_mv_application::readiness::MvKeyedProjectionDeleteGuard;
 use novarocks_mv_application::repository::MvRepositoryError;
 use novarocks_mv_application::state_store_repository::keyed::LoadedKeyedMvProjection;
 #[cfg(test)]
@@ -329,17 +327,6 @@ impl MvReadinessExecution {
     {
         self.service.projection_inventory().await
     }
-    #[cfg(test)]
-    pub(crate) async fn delete_after_provider_drop(
-        &self,
-        operation: Uuid,
-        guard: MvKeyedProjectionDeleteGuard,
-    ) -> Result<MvKeyedProjectionInstallOutcome, MvProjectionError> {
-        self.service
-            .delete_after_provider_drop(operation, guard)
-            .await
-    }
-
     pub(crate) async fn retire_storage_projection(
         &self,
         operation: Uuid,

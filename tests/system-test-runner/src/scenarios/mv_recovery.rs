@@ -51,6 +51,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(MvStateStoreRestart::default()),
         Box::new(MvExternallyTriggeredRefresh::default()),
+        Box::new(private_aggregate::AggregateResetColdRecovery::default()),
         Box::new(MvConcurrentExternalRefresh::default()),
         Box::new(private_aggregate::AggregateConformance::empty_scope()),
         Box::new(private_aggregate::AggregateConformance::join_empty_scope()),
@@ -377,6 +378,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             !unrelated.release()?,
             "cold refresh reached the unrelated denied table"
         );
+        select_catalog_and_database(context, &mut conn, Self::CATALOG)?;
         execute(
             context,
             &mut conn,
@@ -1262,6 +1264,7 @@ fn verify_hot_named_observations(
         let full = format!("{CATALOG}.{schema}");
         for sql in [
             format!("CREATE SCHEMA {full}"),
+            format!("USE {full}"),
             format!("CREATE TABLE {full}.source (k INTEGER) WITH (format_version = 3)"),
             format!("INSERT INTO {full}.source VALUES (17)"),
             format!("CREATE MATERIALIZED VIEW {full}.new_mv AS SELECT k FROM {full}.source"),
@@ -1400,6 +1403,7 @@ fn verify_distinct_pending_rebuild(
             .cloned()
             .collect())
     };
+    select_catalog_and_database(context, a, CATALOG)?;
     for sql in [
         "CREATE TABLE system_mv_concurrent.ns.distinct_source (k1 INTEGER, v2 BIGINT, payload VARCHAR) WITH (format_version = 3)",
         "INSERT INTO system_mv_concurrent.ns.distinct_source SELECT -id, -id, to_hex(sha256(to_utf8(CAST(id AS VARCHAR)))) FROM TABLE(sequence(1, 4096)) AS cold(id)",
@@ -2194,6 +2198,9 @@ impl Scenario for MvNameGraceRestart {
     }
 }
 
+mod storage_oracle;
+use storage_oracle::{CapturedStorage, StorageRowOracle};
+
 struct MvContentEffect {
     owner: MvNameGraceRestart,
     kind: RetainedMvCommit,
@@ -2339,27 +2346,43 @@ impl Scenario for MvContentEffect {
         const TARGET: &str = "orders_mv";
         const READ: &str = "SELECT k1, v2 FROM orders_mv ORDER BY k1";
         require_three_backends(context)?;
-        let (rest_uri, proxy) = {
+        let (rest_uri, proxy, row_reader) = {
             let fixture = self
                 .owner
                 .fixture
                 .lock()
                 .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
             let (rest, proxy) = fixture.as_ref().context("managed MV fixture is missing")?;
-            (rest.rest_uri().to_owned(), proxy.control()?)
+            (
+                rest.rest_uri().to_owned(),
+                proxy.control()?,
+                (self.kind == RetainedMvCommit::Retirement)
+                    .then(|| StorageRowOracle::new(rest))
+                    .transpose()?,
+            )
         };
 
         let mut conn = connect(context)?;
         prepare_content_effect_source(context, &mut conn, CATALOG)?;
 
-        if self.kind == RetainedMvCommit::Retirement {
+        let storage = CapturedStorage::capture(context, &rest_uri, TARGET)?;
+        if let Some(row_reader) = row_reader.as_ref() {
             self.run_refresh_with_missing_insert(context, &mut conn)?;
+            let partial = storage.load(context, &rest_uri)?;
+            storage.assert_rows(
+                context,
+                row_reader,
+                &partial,
+                &[(2, 20)],
+                ["k1", "v2"],
+                "injected-insert-missing",
+            )?;
             assert_rows(
                 context,
                 &mut conn,
                 READ,
-                &[(2, 20)],
-                "verify the original target is missing the injected row",
+                &[(2, 20), (3, 30)],
+                "public V expands to the original source bag after the injected missing row",
             )?;
             execute(
                 context,
@@ -2370,17 +2393,16 @@ impl Scenario for MvContentEffect {
             assert_content_refresh_explain(context, &mut conn, "ContentLocate")?;
         }
 
-        let original = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
+        let original = storage.load(context, &rest_uri)?;
         if self.unknown {
             return observe_unknown_content_effect(
-                context, &mut conn, &rest_uri, &proxy, self.kind, &original,
+                context, &mut conn, &rest_uri, &proxy, self.kind, &storage, &original,
             );
         }
         let original_snapshot = original["current-snapshot-id"]
             .as_i64()
             .context("the original visible MV has no Current snapshot")?;
-        let storage = current_mv_storage_name(context, &rest_uri, "ns", TARGET)?;
-        let fault = proxy.retain_mv_commit("ns", &storage, self.kind)?;
+        let fault = proxy.retain_mv_commit("ns", &storage.name, self.kind)?;
         let deadline = context.deadline();
         let old_refresh = spawn_refresh(
             context.sql_user().to_owned(),
@@ -2431,7 +2453,7 @@ impl Scenario for MvContentEffect {
                 "read the successor publication",
             )?;
         }
-        let successor = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
+        let successor = storage.load(context, &rest_uri)?;
         let successor_snapshot = successor["current-snapshot-id"]
             .as_i64()
             .context("the replacement FE produced no Current snapshot")?;
@@ -2475,7 +2497,7 @@ impl Scenario for MvContentEffect {
                 && trace.matches("request-forwarded").count() == 1,
             "old publication did not encounter one actual conditional conflict: {trace}"
         );
-        let after_release = load_mv_storage_metadata(context, &rest_uri, "ns", TARGET)?;
+        let after_release = storage.load(context, &rest_uri)?;
         assert_rest_snapshot_state_unchanged(&successor, &after_release)?;
         if self.kind == RetainedMvCommit::PendingMarker {
             let marker_properties = |metadata: &serde_json::Value| {
@@ -2520,7 +2542,14 @@ impl Scenario for MvContentEffect {
                 &mut conn,
                 "SELECT k1, v2 FROM orders WHERE v2 > 0 ORDER BY k1",
                 &[(2, 20), (4, 40)],
-                "prove a reader does not use the retired target",
+                "prove a rewritten reader does not use the retired target",
+            )?;
+            assert_rows(
+                context,
+                &mut conn,
+                READ,
+                &[(2, 20), (4, 40)],
+                "public V expands to the latest source bag after retirement",
             )
         } else {
             assert_rows(
@@ -2604,6 +2633,7 @@ fn observe_unknown_content_effect(
     rest_uri: &str,
     proxy: &FixtureControl,
     kind: RetainedMvCommit,
+    storage: &CapturedStorage,
     original: &serde_json::Value,
 ) -> Result<()> {
     const TARGET: &str = "orders_mv";
@@ -2627,12 +2657,11 @@ fn observe_unknown_content_effect(
     } else {
         PublicationFault::AfterCommitBeforeResponse
     };
-    let storage = current_mv_storage_name(context, rest_uri, "ns", TARGET)?;
-    let fault = proxy.fault_mv_commit("ns", &storage, kind, response_fault)?;
+    let fault = proxy.fault_mv_commit("ns", &storage.name, kind, response_fault)?;
     context.action("drop the original MV response after its exact REST effect commits");
     let response = conn.execute(MvContentEffect::REFRESH);
     let evidence = fault.finish()?;
-    let committed = load_mv_storage_metadata(context, rest_uri, "ns", TARGET)?;
+    let committed = storage.load(context, rest_uri)?;
     let committed_snapshot = committed["current-snapshot-id"]
         .as_i64()
         .context("REST did not retain the current MV snapshot")?;
@@ -2739,9 +2768,16 @@ fn observe_unknown_content_effect(
                 .contains("requires an explicit rebuild"),
             "the next refresh did not confirm the original retirement: {next}"
         );
-        let after = load_mv_storage_metadata(context, rest_uri, "ns", TARGET)?;
+        let after = storage.load(context, rest_uri)?;
         assert_rest_snapshot_state_unchanged(&committed, &after)?;
-        return require_local_content_effect_count(context, conn, "0");
+        require_local_content_effect_count(context, conn, "0")?;
+        return assert_rows(
+            context,
+            conn,
+            READ,
+            &[(2, 20)],
+            "read the current source through V after the durable retirement",
+        );
     }
     ensure!(
         kind == RetainedMvCommit::Publication
@@ -2932,7 +2968,7 @@ impl Scenario for MvContentPendingRecovery {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let (rest_uri, proxy) = {
+        let (rest_uri, proxy, row_reader) = {
             let fixture = self
                 .fixture
                 .lock()
@@ -2946,6 +2982,9 @@ impl Scenario for MvContentPendingRecovery {
                     .proxy
                     .as_ref()
                     .map(|proxy| proxy.control())
+                    .transpose()?,
+                (self.mode != ContentRecoveryMode::Budget)
+                    .then(|| StorageRowOracle::new(&fixture.rest))
                     .transpose()?,
             )
         };
@@ -3060,10 +3099,12 @@ impl Scenario for MvContentPendingRecovery {
             );
         }
         assert_content_refresh_explain(context, &mut conn, "ContentLocate")?;
+        let storage = CapturedStorage::capture(context, &rest_uri, Self::TARGET)?;
+        let row_reader = row_reader.context("missing physical storage projection reader")?;
 
         let before_enumeration = proxy
             .as_ref()
-            .map(|proxy| content_catalog_observation(context, &rest_uri, proxy))
+            .map(|proxy| content_catalog_observation(context, &rest_uri, proxy, &storage))
             .transpose()?;
         context.action("close the exact content target scan before its original end");
         let failed = conn
@@ -3084,17 +3125,27 @@ impl Scenario for MvContentPendingRecovery {
             ) && line.contains(Self::CLOSE_TOKEN)),
             "the exact content-target control did not consume its grant"
         );
+        let unchanged = storage.load(context, &rest_uri)?;
+        storage.assert_rows(
+            context,
+            &row_reader,
+            &unchanged,
+            &[(1, 10), (2, 20)],
+            ["k1", "v2"],
+            "no-publication-after-incomplete-target-scan",
+        )?;
         assert_rows(
             context,
             &mut conn,
-            "SELECT k1, v2 FROM orders_mv ORDER BY k1",
-            &[(1, 10), (2, 20)],
-            "prove no data publication after incomplete target enumeration",
+            Self::MV_READ,
+            &[(2, 20), (3, 30)],
+            "public V expands to the current source while S is Pending",
         )?;
         assert_content_refresh_explain(context, &mut conn, "StrictRecovery")?;
         let original_pending =
             if let Some((proxy, (before, counts))) = proxy.as_ref().zip(before_enumeration) {
-                let (after, after_counts) = content_catalog_observation(context, &rest_uri, proxy)?;
+                let (after, after_counts) =
+                    content_catalog_observation(context, &rest_uri, proxy, &storage)?;
                 assert_rest_snapshot_state_unchanged(&before, &after)?;
                 require_content_commit_count(counts, after_counts, 1)?;
                 let properties = after["properties"]
@@ -3122,7 +3173,7 @@ impl Scenario for MvContentPendingRecovery {
                 "change a storage property while the original content window is Pending",
                 "ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES gc_enabled = false",
             )?;
-            let changed = load_mv_storage_metadata(context, &rest_uri, "ns", Self::TARGET)?;
+            let changed = storage.load(context, &rest_uri)?;
             let (key, value) = original_pending
                 .as_ref()
                 .context("original Pending marker")?;
@@ -3150,7 +3201,7 @@ impl Scenario for MvContentPendingRecovery {
         // This interval contains only the explicitly submitted strict replay.
         let before_replay = proxy
             .as_ref()
-            .map(|proxy| content_catalog_observation(context, &rest_uri, proxy))
+            .map(|proxy| content_catalog_observation(context, &rest_uri, proxy, &storage))
             .transpose()?;
         let before_pruning = context.handle().fe_server_info_log()?;
         let refreshed = if self.mode == ContentRecoveryMode::Restart {
@@ -3163,7 +3214,8 @@ impl Scenario for MvContentPendingRecovery {
         if let Some(((proxy, (before, counts)), (key, value))) =
             proxy.as_ref().zip(before_replay).zip(original_pending)
         {
-            let (after, after_counts) = content_catalog_observation(context, &rest_uri, proxy)?;
+            let (after, after_counts) =
+                content_catalog_observation(context, &rest_uri, proxy, &storage)?;
             let (snapshot, record) = current_content_publication(&after)?;
             ensure!(
                 before["properties"].get(key.as_str()) == Some(&value)
@@ -3184,17 +3236,25 @@ impl Scenario for MvContentPendingRecovery {
                 }))?,
             )?;
         }
+        let metadata = storage.load(context, &rest_uri)?;
         if self.mode == ContentRecoveryMode::SlotChange {
-            let metadata = load_mv_storage_metadata(context, &rest_uri, "ns", Self::TARGET)?;
             ensure!(
                 metadata["properties"]["gc.enabled"] == "false",
                 "strict recovery did not retain the storage property change"
             );
         }
+        storage.assert_rows(
+            context,
+            &row_reader,
+            &metadata,
+            &[(2, 20), (3, 30)],
+            ["k1", "v2"],
+            "strict-replay-publication",
+        )?;
         assert_rows(
             context,
             &mut conn,
-            "SELECT k1, v2 FROM orders_mv ORDER BY k1",
+            Self::MV_READ,
             &[(2, 20), (3, 30)],
             "compare the recovered MV with the independently derived source rows",
         )?;
@@ -3216,7 +3276,15 @@ impl Scenario for MvContentPendingRecovery {
             && let Some(proxy) = proxy
         {
             for window in &COMMITTED_CONTENT_WINDOWS {
-                conn = Self::restart_at_content_commit(context, conn, &rest_uri, &proxy, window)?;
+                conn = Self::restart_at_content_commit(
+                    context,
+                    conn,
+                    &rest_uri,
+                    &proxy,
+                    &storage,
+                    &row_reader,
+                    window,
+                )?;
             }
         }
         Ok(())
@@ -3324,6 +3392,8 @@ impl MvContentPendingRecovery {
         mut conn: SqlSession,
         rest_uri: &str,
         proxy: &FixtureControl,
+        storage: &CapturedStorage,
+        row_reader: &StorageRowOracle,
         window: &CommittedContentWindow,
     ) -> Result<SqlSession> {
         execute(
@@ -3334,7 +3404,8 @@ impl MvContentPendingRecovery {
         )?;
         execute(context, &mut conn, "add the replacement row", window.append)?;
         assert_content_refresh_explain(context, &mut conn, "ContentLocate")?;
-        let (baseline, counts_before) = content_catalog_observation(context, rest_uri, proxy)?;
+        let (baseline, counts_before) =
+            content_catalog_observation(context, rest_uri, proxy, storage)?;
         let trigger = FileTrigger::create(
             &context
                 .scenario_root()
@@ -3361,7 +3432,8 @@ impl MvContentPendingRecovery {
             "observe the ContentLocate Action holding its actual commit",
         )?;
 
-        let (committed, counts_held) = content_catalog_observation(context, rest_uri, proxy)?;
+        let (committed, counts_held) =
+            content_catalog_observation(context, rest_uri, proxy, storage)?;
         let (snapshot, record) = current_content_publication(&committed)?;
         let (_, baseline_publication) = current_content_publication(&baseline)?;
         let committed_snapshot = committed["snapshots"]
@@ -3438,20 +3510,31 @@ impl MvContentPendingRecovery {
             Self::CATALOG,
             Self::TARGET,
         )?;
-        let observed = load_mv_storage_metadata(context, rest_uri, "ns", Self::TARGET)?;
+        let observed = storage.load(context, rest_uri)?;
         let (_, observed_record) = current_content_publication(&observed)?;
         ensure!(
             observed_record == record,
             "the replacement FE did not observe the exact committed ContentLocate publication"
         );
-        let storage = current_mv_storage_name(context, rest_uri, "ns", Self::TARGET)?;
-        let before_no_change = proxy.mutation_counts("ns", &storage);
+        storage.assert_rows(
+            context,
+            row_reader,
+            &observed,
+            &window.expected,
+            ["k1", "v2"],
+            window.phase,
+        )?;
+        let before_no_change = proxy.mutation_counts("ns", &storage.name);
         let completion = require_no_change_refresh(context, &mut conn, Self::REFRESH)?;
         ensure!(
-            load_mv_storage_metadata(context, rest_uri, "ns", Self::TARGET)? == observed,
+            storage.load(context, rest_uri)? == observed,
             "an exact post-restart refresh changed the original publication"
         );
-        require_content_commit_count(before_no_change, proxy.mutation_counts("ns", &storage), 0)?;
+        require_content_commit_count(
+            before_no_change,
+            proxy.mutation_counts("ns", &storage.name),
+            0,
+        )?;
         assert_rows(
             context,
             &mut conn,
@@ -3514,12 +3597,11 @@ fn content_catalog_observation(
     context: &ScenarioContext,
     rest_uri: &str,
     proxy: &FixtureControl,
+    storage: &CapturedStorage,
 ) -> Result<(serde_json::Value, MutationCounts)> {
-    let target = MvContentPendingRecovery::TARGET;
-    let storage = current_mv_storage_name(context, rest_uri, "ns", target)?;
     Ok((
-        load_metadata(context, rest_uri, "ns", &storage)?,
-        proxy.mutation_counts("ns", &storage),
+        storage.load(context, rest_uri)?,
+        proxy.mutation_counts("ns", &storage.name),
     ))
 }
 
@@ -4343,6 +4425,7 @@ fn source_window_interleavings(
     conn: &mut SqlSession,
     catalog: &str,
     rest: &str,
+    row_reader: &StorageRowOracle,
 ) -> Result<()> {
     for (label, mode, phase) in [
         ("first", "first", "source-pinned"),
@@ -4352,6 +4435,7 @@ fn source_window_interleavings(
         let source = format!("window_{label}_source");
         let mv = format!("window_{label}_mv");
         create_window_fixture(context, conn, &source, &mv)?;
+        let storage = CapturedStorage::capture(context, rest, &mv)?;
         let expected = if mode == "first" {
             vec![(1, 10), (2, 20)]
         } else {
@@ -4392,21 +4476,21 @@ fn source_window_interleavings(
             before["table-uuid"] == after["table-uuid"] && old_to != window_snapshot(&after)?,
             "append did not advance the same original source object"
         );
-        assert_rows(
-            context,
-            conn,
-            &format!("SELECT k1,v2 FROM {mv} ORDER BY k1"),
-            &expected,
-            "held refresh must read exactly its original To rows",
-        )?;
-        require_window_watermark(
+        let held_release = window_metadata(
             context,
             rest,
-            &mv,
-            old_to,
+            &storage.name,
             &format!("{label}-published-old-to"),
         )?;
-        refresh(context, conn, &mv)?;
+        storage.assert_rows(
+            context,
+            row_reader,
+            &held_release,
+            &expected,
+            ["k1", "v2"],
+            &format!("{label}-original-to-rows"),
+        )?;
+        require_window_metadata_watermark(&held_release, old_to)?;
         let mut all = expected;
         all.push((next, next as i64 * 10));
         assert_rows(
@@ -4414,24 +4498,44 @@ fn source_window_interleavings(
             conn,
             &format!("SELECT k1,v2 FROM {mv} ORDER BY k1"),
             &all,
-            "only the next refresh includes the late append",
+            "public V expands to include the late append before the next refresh",
         )?;
-        require_window_watermark(
+        refresh(context, conn, &mv)?;
+        let next_publication = window_metadata(
             context,
             rest,
-            &mv,
-            window_snapshot(&after)?,
+            &storage.name,
             &format!("{label}-published-next-to"),
         )?;
+        storage.assert_rows(
+            context,
+            row_reader,
+            &next_publication,
+            &all,
+            ["k1", "v2"],
+            &format!("{label}-next-to-rows"),
+        )?;
+        assert_rows(
+            context,
+            conn,
+            &format!("SELECT k1,v2 FROM {mv} ORDER BY k1"),
+            &all,
+            "read the refreshed V including the late append",
+        )?;
+        require_window_metadata_watermark(&next_publication, window_snapshot(&after)?)?;
     }
     for label in ["uuid", "endpoint"] {
         let source = format!("window_{label}_source");
         let mv = format!("window_{label}_mv");
         create_window_fixture(context, conn, &source, &mv)?;
+        let storage = CapturedStorage::capture(context, rest, &mv)?;
         refresh(context, conn, &mv)?;
-        let storage = current_mv_storage_name(context, rest, "ns", &mv)?;
-        let target_before =
-            window_metadata(context, rest, &storage, &format!("{label}-target-before"))?;
+        let target_before = window_metadata(
+            context,
+            rest,
+            &storage.name,
+            &format!("{label}-target-before"),
+        )?;
         execute(
             context,
             conn,
@@ -4523,17 +4627,30 @@ fn source_window_interleavings(
         let target_after = window_metadata(
             context,
             rest,
-            &storage,
+            &storage.name,
             &format!("{label}-target-after-failure"),
         )?;
         require_window_publication_unchanged(&target_before, &target_after)?;
-        wait_window_target_cleanup(context, rest, &mv, &target_before, label)?;
+        wait_window_target_cleanup(context, rest, &storage.name, &target_before, label)?;
+        storage.assert_rows(
+            context,
+            row_reader,
+            &target_after,
+            &[(1, 10), (2, 20)],
+            ["k1", "v2"],
+            &format!("{label}-previous-publication-preserved"),
+        )?;
+        let current_source = if label == "uuid" {
+            &[(9, 90)][..]
+        } else {
+            &[(1, 10), (2, 20), (3, 30), (4, 40)][..]
+        };
         assert_rows(
             context,
             conn,
             &format!("SELECT k1,v2 FROM {mv} ORDER BY k1"),
-            &[(1, 10), (2, 20)],
-            "failed prepared Source must preserve the complete previous publication",
+            current_source,
+            "public V expands to the exact current source after the prepared refresh fails",
         )?;
     }
     Ok(())
@@ -4738,8 +4855,12 @@ fn require_window_watermark(
 ) -> Result<()> {
     let storage = current_mv_storage_name(context, rest, "ns", mv)?;
     let metadata = window_metadata(context, rest, &storage, label)?;
-    let graph = super::mv_uea7_documents::wire::Graph::from_metadata(&metadata)?;
-    let record = window_record(&metadata)?;
+    require_window_metadata_watermark(&metadata, expected)
+}
+
+fn require_window_metadata_watermark(metadata: &serde_json::Value, expected: i64) -> Result<()> {
+    let graph = super::mv_uea7_documents::wire::Graph::from_metadata(metadata)?;
+    let record = window_record(metadata)?;
     ensure!(
         graph.record_snapshot_watermarks(&record)? == [Some(expected)],
         "MV publication did not retain its exact original Source To watermark"
@@ -4751,7 +4872,8 @@ fn require_window_publication_unchanged(
     after: &serde_json::Value,
 ) -> Result<()> {
     ensure!(
-        before["current-snapshot-id"] == after["current-snapshot-id"]
+        before["table-uuid"] == after["table-uuid"]
+            && before["current-snapshot-id"] == after["current-snapshot-id"]
             && window_record(before)? == window_record(after)?,
         "failed source refresh changed target main or exact P"
     );
@@ -4766,7 +4888,7 @@ fn require_window_publication_unchanged(
 fn wait_window_target_cleanup(
     context: &ScenarioContext,
     rest: &str,
-    mv: &str,
+    storage: &str,
     before: &serde_json::Value,
     label: &str,
 ) -> Result<()> {
@@ -4774,13 +4896,12 @@ fn wait_window_target_cleanup(
         .as_object()
         .context("target has no original ref inventory")?;
     let mut observation = 0usize;
-    let storage = current_mv_storage_name(context, rest, "ns", mv)?;
     loop {
         context.remaining("observe actual failed-write target ref cleanup")?;
         let after = window_metadata(
             context,
             rest,
-            &storage,
+            storage,
             &format!("{label}-cleanup-{observation}"),
         )?;
         require_window_publication_unchanged(before, &after)?;
@@ -4941,17 +5062,22 @@ impl Scenario for MvCurrentDependencyRecheck {
 
         require_three_backends(context)?;
         let catalog = "system_mv_dependency_recheck";
-        let rest_uri = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .rest_uri()
-            .to_owned();
+        let (rest_uri, row_reader) = {
+            let fixture = self
+                .fixture
+                .lock()
+                .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?;
+            let fixture = fixture
+                .as_ref()
+                .context("managed MV fixture is missing after cluster launch")?;
+            (
+                fixture.rest_uri().to_owned(),
+                StorageRowOracle::new(fixture)?,
+            )
+        };
         let mut conn = connect(context)?;
         setup_orders_fixture_rest(context, &mut conn, catalog, true)?;
-        source_window_interleavings(context, &mut conn, catalog, &rest_uri)?;
+        source_window_interleavings(context, &mut conn, catalog, &rest_uri, &row_reader)?;
         execute(
             context,
             &mut conn,
@@ -5297,6 +5423,19 @@ impl Scenario for MvFirstRefreshStaging {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let catalog = "system_mv_staging";
+        let (rest_uri, row_reader) = {
+            let fixture = self
+                .fixture
+                .lock()
+                .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?;
+            let fixture = fixture
+                .as_ref()
+                .context("managed MV fixture is missing after cluster launch")?;
+            (
+                fixture.rest_uri().to_owned(),
+                StorageRowOracle::new(fixture)?,
+            )
+        };
         let mut conn = connect(context)?;
         setup_orders_fixture_rest(context, &mut conn, catalog, true)?;
 
@@ -5306,7 +5445,17 @@ impl Scenario for MvFirstRefreshStaging {
             "create first-refresh projection MV",
             "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v2 FROM orders",
         )?;
+        let storage = CapturedStorage::capture(context, &rest_uri, "orders_mv")?;
         refresh(context, &mut conn, "orders_mv")?;
+        let publication = storage.load(context, &rest_uri)?;
+        storage.assert_rows(
+            context,
+            &row_reader,
+            &publication,
+            &[(1, 10), (2, 20)],
+            ["k1", "v2"],
+            "staged-projection-first-refresh",
+        )?;
         assert_rows(
             context,
             &mut conn,
@@ -5321,7 +5470,17 @@ impl Scenario for MvFirstRefreshStaging {
             "create first-refresh aggregate MV",
             "CREATE MATERIALIZED VIEW orders_agg_mv AS SELECT k1, SUM(v2) AS total_v2 FROM orders GROUP BY k1",
         )?;
+        let storage = CapturedStorage::capture(context, &rest_uri, "orders_agg_mv")?;
         refresh(context, &mut conn, "orders_agg_mv")?;
+        let publication = storage.load(context, &rest_uri)?;
+        storage.assert_rows(
+            context,
+            &row_reader,
+            &publication,
+            &[(1, 10), (2, 20)],
+            ["k1", "total_v2"],
+            "staged-aggregate-first-refresh",
+        )?;
         assert_rows(
             context,
             &mut conn,
@@ -5336,6 +5495,9 @@ impl Scenario for MvFirstRefreshStaging {
             "create MV used to prove failed first refresh is not published",
             "CREATE MATERIALIZED VIEW orders_start_fault_mv AS SELECT k1, v2 FROM orders",
         )?;
+        let storage = CapturedStorage::capture(context, &rest_uri, "orders_start_fault_mv")?;
+        let before = storage.load(context, &rest_uri)?;
+        storage.require_unpublished(context, &before, "before-first-refresh")?;
         // The refresh has to fail from inside a task that was really admitted
         // and really started, because that is what leaves a staged main
         // snapshot behind for the publication rule to discard. A refused
@@ -5418,12 +5580,14 @@ impl Scenario for MvFirstRefreshStaging {
                  count stayed at {injected_baseline}"
             );
         }
+        let after = storage.load(context, &rest_uri)?;
+        storage.require_unpublished(context, &after, "after-failed-first-refresh")?;
         assert_rows(
             context,
             &mut conn,
             "SELECT k1, v2 FROM orders_start_fault_mv ORDER BY k1",
-            &[],
-            "verify failed first refresh never publishes a partial main snapshot",
+            &[(1, 10), (2, 20)],
+            "public V expands to the source after its first refresh fails",
         )?;
         context.action("validated native first-refresh staging publishes no partial main snapshot");
         Ok(())

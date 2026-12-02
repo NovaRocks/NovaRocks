@@ -13,7 +13,9 @@ use super::{
     codec::keyed::*,
     codec::*,
     documents::MvDocumentError,
+    exact_revision::restore_exact_query_revision,
     identity::{DocumentRevision, PublicationIdentity},
+    publication_facts::MvPublicationInputs,
     resolution::{
         ApplicablePublication, current_publication_records, resolve_applicable_publication,
     },
@@ -58,6 +60,7 @@ impl MvKeyedVersions {
         &self,
         interpretation: &InterpretationDocument,
         public: &MvPublicViewObservation,
+        inputs: &MvPublicationInputs,
     ) -> Result<Self, MvDocumentError> {
         let binding = self.binding_document.view.as_ref().ok_or_else(|| {
             MvDocumentError::Contract("MV publication lacks its view binding".into())
@@ -65,11 +68,11 @@ impl MvKeyedVersions {
         if binding.definition_digest != public.definition_digest {
             return contract("MV publication definition differs from its observed view");
         }
-        if let Some(uuid) = binding.view_uuid {
-            if uuid != public.version.uuid {
-                return contract("MV publication belongs to a different public view");
-            }
-            return Ok(self.clone());
+        if binding
+            .view_uuid
+            .is_some_and(|uuid| uuid != public.version.uuid)
+        {
+            return contract("MV publication belongs to a different public view");
         }
         let mut document = self.binding_document.clone();
         document
@@ -77,6 +80,34 @@ impl MvKeyedVersions {
             .as_mut()
             .expect("validated view binding")
             .view_uuid = Some(public.version.uuid);
+        let inputs = inputs.inputs();
+        if inputs.len() != document.occurrences.len() {
+            return contract("MV publication does not cover every source occurrence");
+        }
+        // The B attached to this publication identifies the endpoints the
+        // write actually read. Its other source facts come from admission.
+        for (occurrence, input) in document.occurrences.iter_mut().zip(inputs) {
+            if occurrence.occurrence_id != input.relation_occurrence_id
+                || occurrence.object_id != input.object_id
+            {
+                return contract("MV publication input differs from its admitted source");
+            }
+            let revision =
+                restore_exact_query_revision(&input.object_id, &input.native_data_version)?;
+            let visibility = match revision.canonical_read_point() {
+                Some(ConnectorCanonicalReadPoint::Snapshot(None)) => {
+                    SourceEndpointVisibility::NoSnapshot
+                }
+                Some(ConnectorCanonicalReadPoint::Snapshot(Some(snapshot_id))) => {
+                    SourceEndpointVisibility::Unproven { snapshot_id }
+                }
+                _ => return contract("MV publication input is not an exact snapshot endpoint"),
+            };
+            occurrence.endpoint_visibility = Some(visibility);
+        }
+        if document == self.binding_document {
+            return Ok(self.clone());
+        }
         build_view_keyed_versions(
             interpretation,
             document,

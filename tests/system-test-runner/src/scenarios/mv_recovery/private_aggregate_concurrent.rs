@@ -145,6 +145,7 @@ impl Race {
         let target = format!("aggregate_race_{label}_mv");
         let source_sql = qualified(&source);
         let target_sql = qualified(&target);
+        select_catalog_and_database(context, setup, CATALOG)?;
         execute(
             context,
             setup,
@@ -504,6 +505,7 @@ pub(super) fn verify_state_lineage_races(
 ) -> Result<()> {
     verify_compaction_race(context, a, b, fixture, &actor_a, &actor_b)?;
     actor_a.port = context.trino_port();
+    select_catalog_and_database(context, a, CATALOG)?;
     join_vector::verify(context, a, b, fixture.rest_uri(), &actor_a, &actor_b)?;
     partition_isolation::verify(context, a, b, fixture, peer, &actor_a, &actor_b)
 }

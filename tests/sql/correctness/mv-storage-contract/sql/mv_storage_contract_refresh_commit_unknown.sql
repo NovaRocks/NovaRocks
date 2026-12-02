@@ -44,7 +44,7 @@ SET SESSION "ice_rest".incremental_refresh_enabled = false;
 -- query 8
 -- @retry_count=1
 -- @publication_catalog_fault=table-commit,after-commit-before-response-hide-table-load
--- @publication_catalog_fault_target=namespace=ns_${uuid0},table=target_mv
+-- @publication_catalog_fault_target=namespace=ns_${uuid0},view=target_mv
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Failed to commit the transaction during refresh materialized view: [CommitUnknown]
 REFRESH MATERIALIZED VIEW target_mv;

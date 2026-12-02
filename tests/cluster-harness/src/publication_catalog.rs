@@ -706,6 +706,10 @@ impl PublicationCatalogFixture {
 }
 
 impl FixtureControl {
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
     /// Start recording on a fresh artifact path before giving this listener
     /// to a cluster. The file remains available after fixture shutdown.
     pub fn begin_request_recording(&self, path: &Path) -> Result<()> {
@@ -1184,7 +1188,9 @@ async fn arm_next_fault(
         );
     let exact_table_supported = if exact_effect {
         exact_effect_supported
-    } else if lost_response {
+    } else if lost_response
+        || request.fault == PublicationFault::BeforeRequirementCheckHoldForConcurrentShell
+    {
         table_commit
     } else if retain_through_exit || request.fault == PublicationFault::AfterCommitBeforeResponse {
         request.action == PublicationAction::CatalogMutation

@@ -3090,6 +3090,8 @@ fn preserve_suite_failure_snapshot(ctx: &SuiteRunContext, phase: &str, stdout_lo
 fn arm_publication_catalog_fault(
     step: &SqlStep,
     ctx: &SuiteRunContext,
+    step_deadline: Instant,
+    guard: Option<&namespace_guard::NamespaceGuard>,
 ) -> Result<publication_catalog::FixtureFaultGuard> {
     let directive = step
         .meta
@@ -3100,12 +3102,27 @@ fn arm_publication_catalog_fault(
         .as_ref()
         .context("publication fault arm requires its original fixture")?;
     match &step.meta.publication_catalog_fault_target {
-        Some(target) => control.arm_next_for_table(
-            directive.action.as_str(),
-            directive.fault.as_str(),
-            &target.namespace,
-            &target.table,
-        ),
+        Some(PublicationCatalogFaultTarget::Table { namespace, table }) => control
+            .arm_next_for_table(
+                directive.action.as_str(),
+                directive.fault.as_str(),
+                namespace,
+                table,
+            ),
+        Some(PublicationCatalogFaultTarget::MaterializedViewStorage(view)) => {
+            let storage = iceberg_view_fixture::publication_fault_storage(
+                view,
+                guard.context("publication MV storage fault requires the original case guard")?,
+                control.uri(),
+                step_deadline,
+            )?;
+            control.arm_next_for_table(
+                directive.action.as_str(),
+                directive.fault.as_str(),
+                &view.namespace,
+                &storage,
+            )
+        }
         None => control.arm_next(directive.action.as_str(), directive.fault.as_str()),
     }
 }
@@ -3962,7 +3979,12 @@ fn run_case_observed(
             && step.meta.publication_catalog_fault_timing
                 != Some(PublicationCatalogFaultTiming::AfterFrontendExit)
         {
-            match arm_publication_catalog_fault(step, ctx) {
+            match arm_publication_catalog_fault(
+                step,
+                ctx,
+                step_deadline,
+                target_session.namespace_guard(),
+            ) {
                 Ok(guard) => {
                     let _ = writeln!(
                         log,
@@ -3985,12 +4007,18 @@ fn run_case_observed(
         }
         let mut publication_service_hold = match step.meta.publication_service_hold.as_ref() {
             Some(directive) => match ctx.publication_service_control.as_ref() {
-                Some(control) => match mv_rest_document_graph::publication_service_storage_target(
-                    &directive.table,
-                    step_deadline,
-                )
-                .and_then(|storage| control.arm(&storage))
-                {
+                Some(control) => match directive
+                    .table
+                    .split_once('.')
+                    .context("MV publication hold requires namespace.view")
+                    .and_then(|(namespace, view_name)| {
+                        let storage = mv_rest_document_graph::publication_storage_target(
+                            namespace,
+                            view_name,
+                            step_deadline,
+                        )?;
+                        control.arm(&format!("{namespace}.{storage}"))
+                    }) {
                     Ok(hold) => Some(hold),
                     Err(error) => {
                         case_failed = true;
@@ -4320,6 +4348,7 @@ fn run_case_observed(
                     if let Err(error) = run_post_step_server_actions(
                         step,
                         ctx,
+                        step_deadline,
                         &mut target_session,
                         &mut publication_catalog_fault_guard,
                         &mut log,
@@ -4875,6 +4904,7 @@ fn run_case_observed(
                     if let Err(error) = run_post_step_server_actions(
                         step,
                         ctx,
+                        step_deadline,
                         &mut target_session,
                         &mut publication_catalog_fault_guard,
                         &mut log,
@@ -5161,6 +5191,7 @@ fn run_case_observed(
                 if let Err(error) = run_post_step_server_actions(
                     step,
                     ctx,
+                    step_deadline,
                     &mut target_session,
                     &mut publication_catalog_fault_guard,
                     &mut log,
@@ -5957,6 +5988,7 @@ fn validate_dml_cluster_jobs(cases: &[SqlCase], jobs: usize, mode: ClusterMode) 
 fn run_post_step_server_actions(
     step: &SqlStep,
     ctx: &SuiteRunContext,
+    step_deadline: Instant,
     session: &mut TrinoCaseSession,
     publication_fault: &mut Option<publication_catalog::FixtureFaultGuard>,
     log: &mut String,
@@ -5969,6 +6001,7 @@ fn run_post_step_server_actions(
             "after-frontend-exit timing requires the original explicit frontend restart"
         );
         let mut called = false;
+        let namespace_guard = session.namespace_guard().cloned();
         let result = {
             let mut after_exit = || {
                 ensure!(
@@ -5980,7 +6013,12 @@ fn run_post_step_server_actions(
                     publication_fault.is_none(),
                     "publication fault is already armed"
                 );
-                *publication_fault = Some(arm_publication_catalog_fault(step, ctx)?);
+                *publication_fault = Some(arm_publication_catalog_fault(
+                    step,
+                    ctx,
+                    step_deadline,
+                    namespace_guard.as_ref(),
+                )?);
                 Ok(())
             };
             restart_frontend_after_step(
@@ -6266,6 +6304,17 @@ fn validate_lnp_3d_mv_accelerator_preflight(
     Ok(())
 }
 
+fn is_physical_occ_hold(suite_name: &str, fault: Option<PublicationCatalogFaultDirective>) -> bool {
+    suite_name == "mv-storage-physical-occ"
+        && matches!(
+            fault,
+            Some(PublicationCatalogFaultDirective {
+                action: PublicationCatalogAction::TableCommit,
+                fault: PublicationCatalogFault::BeforeRequirementCheckHoldForConcurrentShell,
+            })
+        )
+}
+
 fn validate_publication_catalog_directives(
     suite_name: &str,
     cases: &[SqlCase],
@@ -6322,8 +6371,19 @@ fn validate_publication_catalog_directives(
                     "after-commit-before-response-hide-table-load requires an exact table target and one primary query attempt"
                 );
             }
+            let physical_occ_hold =
+                is_physical_occ_hold(suite_name, step.meta.publication_catalog_fault);
+            if physical_occ_hold
+                && !matches!(
+                    &step.meta.publication_catalog_fault_target,
+                    Some(PublicationCatalogFaultTarget::MaterializedViewStorage(_))
+                )
+            {
+                bail!("the MV physical OCC hold requires an exact public view target");
+            }
             if step.meta.publication_catalog_fault_target.is_some()
                 && !scoped_lost_response
+                && !physical_occ_hold
                 && !matches!(
                     step.meta.publication_catalog_fault,
                     Some(PublicationCatalogFaultDirective {
@@ -6333,7 +6393,7 @@ fn validate_publication_catalog_directives(
                 )
             {
                 bail!(
-                    "publication_catalog_fault_target requires table-load,corrupt-package or table-commit,after-commit-before-response-hide-table-load"
+                    "publication_catalog_fault_target requires an exact table fault or the MV physical OCC hold"
                 );
             }
             if !publication_catalog_fixture_suite(suite_name) {
@@ -8562,10 +8622,11 @@ mod tests {
             action: PublicationCatalogAction::TableLoad,
             fault: PublicationCatalogFault::CorruptPackage,
         });
-        case.steps[0].meta.publication_catalog_fault_target = Some(PublicationCatalogFaultTarget {
-            namespace: "owned_ns".into(),
-            table: "a_mv".into(),
-        });
+        case.steps[0].meta.publication_catalog_fault_target =
+            Some(PublicationCatalogFaultTarget::Table {
+                namespace: "owned_ns".into(),
+                table: "a_mv".into(),
+            });
         assert!(valid(&case, ClusterMode::CrossProcess, Mode::Verify).is_err());
         case.steps[0].meta.restart_fe_after_step = true;
         assert!(valid(&case, ClusterMode::CrossProcess, Mode::Verify).is_ok());
@@ -8607,10 +8668,11 @@ mod tests {
             )
         };
         assert!(valid(&case).is_err());
-        case.steps[0].meta.publication_catalog_fault_target = Some(PublicationCatalogFaultTarget {
-            namespace: "owned_ns".into(),
-            table: "t".into(),
-        });
+        case.steps[0].meta.publication_catalog_fault_target =
+            Some(PublicationCatalogFaultTarget::Table {
+                namespace: "owned_ns".into(),
+                table: "t".into(),
+            });
         assert!(valid(&case).is_ok());
         case.steps[0].meta.retry_count = Some(2);
         assert!(valid(&case).is_err());
@@ -8794,7 +8856,7 @@ mod tests {
     #[test]
     fn exact_publication_target_requires_the_original_table_load_fault() {
         let mut case = test_case_with_meta(QueryMeta {
-            publication_catalog_fault_target: Some(PublicationCatalogFaultTarget {
+            publication_catalog_fault_target: Some(PublicationCatalogFaultTarget::Table {
                 namespace: "owned_ns".into(),
                 table: "a_mv".into(),
             }),
@@ -11164,7 +11226,7 @@ oss_sk = "private-secret"
                 action: PublicationCatalogAction::TableLoad,
                 fault: PublicationCatalogFault::CorruptPackage,
             }),
-            publication_catalog_fault_target: Some(PublicationCatalogFaultTarget {
+            publication_catalog_fault_target: Some(PublicationCatalogFaultTarget::Table {
                 namespace: "owned_ns".into(),
                 table: "a_mv".into(),
             }),

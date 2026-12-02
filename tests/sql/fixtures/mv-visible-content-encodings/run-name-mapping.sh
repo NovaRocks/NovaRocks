@@ -55,9 +55,9 @@ try {
 } catch { case failure: Throwable => failure.printStackTrace(); System.exit(1) }
 SCALA
 if ! "$workspace/docker/iceberg-rest/spark-shell.sh" "$scala" > "$log" 2>&1 ||
-  ! grep -Fxq "$marker" "$log"; then
+  ! grep -Fxq "$marker" < <(tr '\r' '\n' < "$log"); then
   tail -80 "$log" >&2
   exit 1
 fi
-grep '^UEA4G_RECEIPT ' "$log" > "$evidence/observations.jsonl"
+tr '\r' '\n' < "$log" | grep '^UEA4G_RECEIPT ' > "$evidence/observations.jsonl"
 printf '%s\n' "$marker"

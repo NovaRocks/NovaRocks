@@ -202,11 +202,6 @@ pub(crate) fn try_execute_document_expiry(
         .test_controls()
         .ok_or("MV document expiry requires an active finite test grant")?
         .claim_document_expiry(&call.catalog, &call.namespace, &call.mv, &call.token)?;
-    let target = novarocks_mv_application::product::MvTarget::from_parts(
-        Some(&call.catalog),
-        &call.namespace,
-        &call.mv,
-    );
     let instance = ConnectorInstanceId::parse(&call.catalog).map_err(|e| e.to_string())?;
     let public_identity = ConnectorViewIdentity {
         instance_id: instance.clone(),
@@ -250,6 +245,11 @@ pub(crate) fn try_execute_document_expiry(
     let initial = resolve_current_view_documents(*initial_documents, catalog.clone(), &public)
         .map_err(|error| format!("decode original MV document expiry Current: {error}"))?;
     let table = initial.view.table.clone();
+    let storage_target = novarocks_mv_application::product::MvTarget::from_parts(
+        Some(table.instance_id.as_str()),
+        &table.namespace,
+        &table.table,
+    );
     let object_id = initial.view.object_id.clone();
     let documents = control
         .derive_document_storage_lease()
@@ -359,7 +359,7 @@ pub(crate) fn try_execute_document_expiry(
         ResolvedCatalogMutation::KnownCommitted(completed) => {
             on_committed(
                 catalog,
-                target,
+                storage_target,
                 &public,
                 operation_uuid,
                 context.clone().after_external_effect(),

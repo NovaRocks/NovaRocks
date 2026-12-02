@@ -134,24 +134,6 @@ pub(crate) fn validate_source_snapshot(
 }
 
 impl MvRefreshPreparationIo {
-    pub(crate) async fn table_metadata(
-        &self,
-        controls: &dyn ConnectorControlResolver,
-        table: &TableIdentity,
-        context: &ConnectorRequestContext,
-    ) -> Result<(ConnectorControlPlanningPin, ConnectorTableMetadata), ConnectorError> {
-        let lease = crate::connector::metadata_binding_typed(controls, &table.catalog)?;
-        let metadata = self
-            .metadata(
-                &lease,
-                context.clone(),
-                &table.namespace,
-                &table.table,
-                ConnectorTableResolution::StrictBaseTable,
-            )
-            .await?;
-        Ok((lease, metadata))
-    }
     pub(crate) async fn target_binding_with_lease(
         &self,
         storage: &dyn MvStorageObservationPort,

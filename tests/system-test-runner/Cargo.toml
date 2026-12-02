@@ -66,6 +66,7 @@ sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
 toml.workspace = true
 tonic = { workspace = true, features = ["transport"] }
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

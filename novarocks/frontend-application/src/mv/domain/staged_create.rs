@@ -974,7 +974,7 @@ impl AdmittedMvPublication {
         };
         let versions = match &self.public_view {
             Some(public) => versions
-                .for_view_publication(&self.interpretation, public)
+                .for_view_publication(&self.interpretation, public, inputs)
                 .map_err(|error| error.to_string())?,
             None => versions,
         };

@@ -3294,10 +3294,12 @@ mod session_tests {
                             action: PublicationCatalogAction::TableLoad,
                             fault: PublicationCatalogFault::CorruptPackage,
                         }),
-                        publication_catalog_fault_target: Some(PublicationCatalogFaultTarget {
-                            namespace: "owned_ns".into(),
-                            table: "a_mv".into(),
-                        }),
+                        publication_catalog_fault_target: Some(
+                            PublicationCatalogFaultTarget::Table {
+                                namespace: "owned_ns".into(),
+                                table: "a_mv".into(),
+                            },
+                        ),
                         publication_catalog_fault_timing: Some(
                             PublicationCatalogFaultTiming::AfterFrontendExit,
                         ),
@@ -3413,10 +3415,12 @@ mod session_tests {
                             action: PublicationCatalogAction::TableLoad,
                             fault: PublicationCatalogFault::CorruptPackage,
                         }),
-                        publication_catalog_fault_target: Some(PublicationCatalogFaultTarget {
-                            namespace: "owned_ns".into(),
-                            table: "a_mv".into(),
-                        }),
+                        publication_catalog_fault_target: Some(
+                            PublicationCatalogFaultTarget::Table {
+                                namespace: "owned_ns".into(),
+                                table: "a_mv".into(),
+                            },
+                        ),
                         publication_catalog_fault_timing: Some(
                             PublicationCatalogFaultTiming::AfterFrontendExit,
                         ),

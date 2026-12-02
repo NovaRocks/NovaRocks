@@ -243,7 +243,7 @@ async fn drop_ordinary_view(
     use crate::catalog::catalog_request::CatalogPublicationRequest;
     use crate::catalog_control::views::current;
     use crate::rest_protocol::view_metadata::ViewObjectKind;
-    use novarocks_spi::connector::{ConnectorViewMetadata, ConnectorViewRequest};
+    use novarocks_spi::connector::ConnectorViewRequest;
 
     let provider = &original.provider;
     let request = &original.request;

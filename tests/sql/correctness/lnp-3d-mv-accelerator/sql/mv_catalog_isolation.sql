@@ -12,8 +12,8 @@
 -- @sequential=true
 -- @order_sensitive=true
 -- @tags=mv,iceberg,rest,minio,lnp-3d,accelerator,package-isolation
--- A corrupt REST response fails an exact target observation. The other table
--- remains usable and a later exact observation sees the original publication.
+-- A corrupt private storage response makes only the named MV state unavailable.
+-- The source stays usable and a later exact observation sees the original publication.
 
 -- query 1
 -- @skip_result_check=true
@@ -31,10 +31,14 @@ SELECT 1;
 
 -- query 3
 -- @publication_catalog_fault=table-load,corrupt-package
--- @publication_catalog_fault_target=namespace=ns_${uuid0},table=a_mv
--- @expect_trino_error=REMOTE_TASK_ERROR,INTERNAL_ERROR
--- @expect_error=[query.execution.dependency] pure compilation failed in its source domain
-SELECT name FROM system.runtime.materialized_view_states
+-- @publication_catalog_fault_target=namespace=ns_${uuid0},view=a_mv
+-- @skip_result_check=true
+-- @result_rows_where=name=a_mv
+-- @result_rows_count=1
+-- @result_rows_expect=manageability=UNAVAILABLE
+-- @result_rows_expect=has_reason=true
+SELECT name, manageability, length(manageability_reason) > 0 AS has_reason
+FROM system.runtime.materialized_view_states
 WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'a_mv';
 
 -- query 4

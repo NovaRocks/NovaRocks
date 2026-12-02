@@ -261,7 +261,7 @@ impl ControlSource {
             )
             .await
             {
-                tracing::warn!(?table, ?object, detail = %error.message(), "MV DROP private storage cleanup failed");
+                tracing::warn!(?table, ?object, outcome = ?error.kind(), detail = %error.message(), "MV DROP private storage cleanup failed");
             }
         }
     }

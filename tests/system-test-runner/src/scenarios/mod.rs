@@ -58,6 +58,7 @@ mod result_delivery_trino_protocol;
 mod result_delivery_trino_retention;
 mod result_delivery_trino_rows;
 mod role_local_rest_identity;
+mod role_local_rest_mv;
 mod runtime_filter;
 mod show_metadata_type_signatures;
 mod sql_client;
@@ -136,6 +137,7 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     ));
     scenarios.push(Box::new(static_catalog_placement::StaticCatalogPlacement));
     scenarios.push(Box::<role_local_rest_identity::RoleLocalRestIdentity>::default());
+    scenarios.push(Box::<role_local_rest_mv::RoleLocalRestMv>::default());
     scenarios.push(Box::new(sql_client::SharedSqlClient::default()));
     scenarios.push(Box::new(sql_client_ctas::SharedCtasCount::default()));
     scenarios.push(Box::new(query_tool::QueryTool));

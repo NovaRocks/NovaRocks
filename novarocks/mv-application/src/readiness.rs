@@ -660,13 +660,6 @@ impl MvKeyedProjectionDeleteGuard {
     pub fn has_projection(&self) -> bool {
         self.expected.is_some()
     }
-    pub fn expected_target_object_id(
-        &self,
-    ) -> Option<&novarocks_spi::connector::ConnectorTableObjectId> {
-        self.expected
-            .as_ref()
-            .map(|e| &e.projection.facts.source_revision().target_object_id)
-    }
 }
 pub type MvKeyedDropReadiness = MvDropReadiness<MvKeyedProjectionDeleteGuard>;
 #[async_trait::async_trait]

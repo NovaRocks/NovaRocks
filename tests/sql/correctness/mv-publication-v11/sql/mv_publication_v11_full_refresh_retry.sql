@@ -40,7 +40,7 @@ CREATE MATERIALIZED VIEW target_mv AS SELECT k, v FROM fact;
 
 -- query 5
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,slot-changes=0,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,slot-changes=0,full-refreshes=1,view=true
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 6
@@ -133,6 +133,7 @@ import sys
 
 before = json.load(open(sys.argv[1]))
 after = json.load(sys.stdin)["metadata"]
+assert before["table-uuid"] == after["table-uuid"], "MV storage UUID changed"
 old = before["current-snapshot-id"]
 prior = {s["snapshot-id"]: s for s in before["snapshots"]}
 actual = {s["snapshot-id"]: s for s in after["snapshots"]}
@@ -183,6 +184,7 @@ import sys
 
 before = json.load(open(sys.argv[1]))
 after = json.load(sys.stdin)["metadata"]
+assert before["table-uuid"] == after["table-uuid"], "MV storage UUID changed"
 old = before["current-snapshot-id"]
 prior = {s["snapshot-id"]: s for s in before["snapshots"]}
 actual = {s["snapshot-id"]: s for s in after["snapshots"]}

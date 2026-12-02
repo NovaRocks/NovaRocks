@@ -276,7 +276,7 @@ async fn prepare_refresh_binding_candidate_with_replay(
     stored: &StoredKeyedMvProjection,
     target: &MvTargetBinding,
     schema: &MvSchemaValidationObservation,
-    replay: Option<&BTreeMap<u32, novarocks_spi::connector::ConnectorExactSemanticRevision>>,
+    replay: Option<&crate::mv::domain::refresh::recovery::StrictRecovery>,
     context: &novarocks_spi::connector::ConnectorRequestContext,
 ) -> Result<RefreshBindingObservation, RefreshError> {
     use crate::mv::domain::persistence::source_bindings::{
@@ -381,33 +381,6 @@ async fn prepare_refresh_binding_candidate_with_replay(
             cause: Box::new(cause),
         }
     };
-    let old = stored.facts.interpretation();
-    if old.is_aggregate() {
-        return Ok(incompatible(
-            ConnectorError::new(
-                ConnectorErrorKind::Unsupported,
-                "Legacy aggregate MV storage requires DROP and CREATE",
-            )
-            .into(),
-        ));
-    }
-    if !old.is_aggregate()
-        && old.target.fields.iter().any(|field| {
-            use novarocks_mv_application::persistence::codec::PhysicalFieldLogicalIdentity as Field;
-            matches!(
-                field.logical_identity,
-                Field::ApplyKey(_) | Field::Branch(_)
-            ) && exact
-                .fields
-                .iter()
-                .any(|current| current.field_id == field.target_field_id && !current.nullable)
-        })
-    {
-        return Ok(incompatible(ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
-            "Legacy MV storage requires hidden maintenance fields that the visible result cannot supply",
-        ).into()));
-    }
     observed.document.aggregate_state = stored.facts.binding().aggregate_state.clone();
     let interpretation = if observed.document.aggregate_state.is_some() {
         build_mv_refresh_private_aggregate_interpretation(definition, &sql, exact)
@@ -461,6 +434,26 @@ async fn prepare_refresh_binding_candidate_with_replay(
     }
     let mapping = build_storage_mapping(&sql, &requests, mapped.columns)
         .map_err(|error| RefreshError::user(error.to_string()))?;
+    if let Some(replay) = replay {
+        // A replay recompiles the baseline binding. The captured source windows
+        // validate current metadata and reopen the original endpoints separately.
+        let baseline = &replay.baseline.versions.binding_document.occurrences;
+        if observed.document.occurrences.len() != baseline.len()
+            || observed
+                .document
+                .occurrences
+                .iter()
+                .zip(baseline)
+                .any(|(current, prior)| current.occurrence_id != prior.occurrence_id)
+        {
+            return Err(RefreshError::user(
+                "MV strict recovery compiled different source occurrences",
+            ));
+        }
+        for (current, prior) in observed.document.occurrences.iter_mut().zip(baseline) {
+            current.endpoint_visibility = prior.endpoint_visibility;
+        }
+    }
     let versions = build_view_keyed_versions(
         &interpretation,
         observed.document.clone(),
@@ -468,7 +461,14 @@ async fn prepare_refresh_binding_candidate_with_replay(
         stored.facts.versions().aggregate_layout.clone(),
     )
     .map_err(|error| RefreshError::user(error.to_string()))?;
-    io.install_analyzed_refresh_sources(source, &sql, &bindings, &observed, replay, context)?;
+    io.install_analyzed_refresh_sources(
+        source,
+        &sql,
+        &bindings,
+        &observed,
+        replay.map(|proof| &proof.targets),
+        context,
+    )?;
     io.captured_sources()
         .capture_views(bindings.freeze_statement_views().await?)?;
     Ok(RefreshBindingObservation::Complete(Box::new(
@@ -532,13 +532,6 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             connector_context,
         )
         .await?;
-    }
-    if observed_current.interpretation.is_aggregate() {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
-            "Legacy aggregate MV storage requires DROP and CREATE",
-        )
-        .into());
     }
     let aggregate_state = observed_current.root_aggregate_state_binding().map_err(
         crate::query_execution::mv_assembly::refresh_preparation::io_gate::document_error,
@@ -674,7 +667,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 &mv_definition,
                 &target_binding,
                 &target_schema_observation,
-                Some(&proof.targets),
+                Some(&proof),
                 connector_context,
             )
             .await?

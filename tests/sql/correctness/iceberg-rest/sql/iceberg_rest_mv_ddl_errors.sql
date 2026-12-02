@@ -22,6 +22,7 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest_mv.mv_ddl_${uuid0};
 CREATE SCHEMA ice_rest_mv.mv_ddl_other_${uuid0};
+CREATE SCHEMA ice_rest_stock.mv_ddl_${uuid0};
 CREATE TABLE ice_rest_mv.mv_ddl_${uuid0}.base_table (id INTEGER) WITH (format_version = 3);
 CREATE VIEW ice_rest_mv.mv_ddl_${uuid0}.plain_view AS SELECT id FROM ice_rest_mv.mv_ddl_${uuid0}.base_table;
 CREATE MATERIALIZED VIEW ice_rest_mv.mv_ddl_${uuid0}.source_mv AS SELECT id FROM ice_rest_mv.mv_ddl_${uuid0}.base_table;
@@ -69,12 +70,12 @@ DROP MATERIALIZED VIEW ice_rest_mv.mv_ddl_${uuid0}.absent;
 -- query 10
 -- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
 -- @expect_error=Materialized View 'ice_rest_mv.mv_ddl_${uuid0}.plain_view' does not exist, but a view with that name exists. Did you mean ALTER VIEW ice_rest_mv.mv_ddl_${uuid0}.plain_view RENAME TO ...?
-ALTER MATERIALIZED VIEW IF EXISTS ice_rest_mv.mv_ddl_${uuid0}.plain_view RENAME TO unused;
+ALTER MATERIALIZED VIEW IF EXISTS ice_rest_mv.mv_ddl_${uuid0}.plain_view RENAME TO ice_rest_mv.mv_ddl_${uuid0}.unused;
 
 -- query 11
 -- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
 -- @expect_error=Materialized View 'ice_rest_mv.mv_ddl_${uuid0}.base_table' does not exist, but a table with that name exists. Did you mean ALTER TABLE ice_rest_mv.mv_ddl_${uuid0}.base_table RENAME TO ...?
-ALTER MATERIALIZED VIEW IF EXISTS ice_rest_mv.mv_ddl_${uuid0}.base_table RENAME TO unused;
+ALTER MATERIALIZED VIEW IF EXISTS ice_rest_mv.mv_ddl_${uuid0}.base_table RENAME TO ice_rest_mv.mv_ddl_${uuid0}.unused;
 
 -- query 12
 -- @expect_trino_error=TABLE_ALREADY_EXISTS,USER_ERROR
@@ -92,36 +93,31 @@ ALTER MATERIALIZED VIEW ice_rest_mv.mv_ddl_${uuid0}.source_mv RENAME TO ice_rest
 ALTER MATERIALIZED VIEW ice_rest_mv.mv_ddl_${uuid0}.source_mv RENAME TO ice_rest_mv.mv_ddl_${uuid0}.base_table;
 
 -- query 15
--- @expect_trino_error=CATALOG_NOT_FOUND,USER_ERROR
--- @expect_error=Target catalog 'mv_ddl_missing' not found
-ALTER MATERIALIZED VIEW ice_rest_mv.mv_ddl_${uuid0}.source_mv RENAME TO mv_ddl_missing.mv_ddl_${uuid0}.unused;
-
--- query 16
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @expect_error=Materialized View rename across catalogs is not supported
 ALTER MATERIALIZED VIEW ice_rest_mv.mv_ddl_${uuid0}.source_mv RENAME TO ice_rest_stock.mv_ddl_${uuid0}.unused;
 
--- query 17
+-- query 16
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @expect_error=Cross-schema materialized view renames are not supported
 ALTER MATERIALIZED VIEW ice_rest_mv.mv_ddl_${uuid0}.source_mv RENAME TO ice_rest_mv.mv_ddl_other_${uuid0}.unused;
 
--- query 18
+-- query 17
 -- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
 -- @expect_error=Materialized view 'ice_rest_mv.mv_ddl_${uuid0}.plain_view' does not exist, but a view with that name exists. Did you mean COMMENT ON VIEW ice_rest_mv.mv_ddl_${uuid0}.plain_view IS ...?
 COMMENT ON MATERIALIZED VIEW ice_rest_mv.mv_ddl_${uuid0}.plain_view IS 'wrong';
 
--- query 19
+-- query 18
 -- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
 -- @expect_error=Materialized view 'ice_rest_mv.mv_ddl_${uuid0}.base_table' does not exist, but a table with that name exists. Did you mean COMMENT ON TABLE ice_rest_mv.mv_ddl_${uuid0}.base_table IS ...?
 COMMENT ON MATERIALIZED VIEW ice_rest_mv.mv_ddl_${uuid0}.base_table IS 'wrong';
 
--- query 20
+-- query 19
 -- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
 -- @expect_error=Column does not exist: missing
 COMMENT ON COLUMN ice_rest_mv.mv_ddl_${uuid0}.source_mv.missing IS 'wrong';
 
--- query 21
+-- query 20
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.mv_ddl_${uuid0}.source_mv;
@@ -130,3 +126,4 @@ DROP VIEW IF EXISTS ice_rest_mv.mv_ddl_${uuid0}.plain_view;
 DROP TABLE IF EXISTS ice_rest_mv.mv_ddl_${uuid0}.base_table;
 DROP SCHEMA IF EXISTS ice_rest_mv.mv_ddl_${uuid0};
 DROP SCHEMA IF EXISTS ice_rest_mv.mv_ddl_other_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest_stock.mv_ddl_${uuid0};

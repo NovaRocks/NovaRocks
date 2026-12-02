@@ -18,7 +18,7 @@
 -- @sequential=true
 -- @order_sensitive=true
 -- @tags=mv,iceberg,ivm,a11,aggregate,base_rename
--- A referenced rename makes the original definition stale and preserves the published bag.
+-- The stale definition cannot be read by name. The original S publication and its rows remain.
 
 -- query 1
 -- @skip_result_check=true
@@ -63,6 +63,8 @@ INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW('east', 30), ROW('north', 7);
 REFRESH MATERIALIZED VIEW agg_mv_${uuid0};
 
 -- query 7
+-- @expect_trino_error=INVALID_VIEW,USER_ERROR
+-- @expect_error=Column 'amount' cannot be resolved.
 SELECT region, c_amount, s FROM agg_mv_${uuid0} ORDER BY region;
 
 -- query 8
@@ -72,6 +74,36 @@ GROUP BY region
 ORDER BY region;
 
 -- query 9
+-- @result_contains=MV_ORIGINAL_AGGREGATE_STORAGE_RETAINED
+shell: set -eu
+probe="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py"
+target="$(python3 "$probe" '${iceberg_rest_uri}' 'ns_${uuid0}' 'agg_mv_${uuid0}')"
+storage="${target##*/}"
+curl --silent --show-error --max-time 15 --fail "$target" | python3 -c '
+import json
+import sys
+
+metadata = json.load(sys.stdin)["metadata"]
+record = "novarocks.doc.v2.record.novarocks.mv~publication"
+(current,) = [snap for snap in metadata["snapshots"] if snap["snapshot-id"] == metadata["current-snapshot-id"]]
+assert [snap for snap in metadata["snapshots"] if record in snap["summary"]] == [current]
+assert current["summary"][record].startswith("2.")
+'
+script="$(mktemp "${TMPDIR:-/tmp}/novarocks-a11-retained-XXXXXX.scala")"
+trap 'rm -f "$script"' EXIT
+cat > "$script" <<SPARK_SCALA
+try {
+  val rows = spark.sql("SELECT region, c_amount, s FROM ice_rest.ns_${uuid0}.$storage ORDER BY region")
+    .collect().toVector.map(row => (row.getString(0), row.getLong(1), row.getLong(2)))
+  require(rows == Vector(("east", 2L, 30L), ("west", 1L, 5L)), rows.toString)
+  println("MV_ORIGINAL_AGGREGATE_STORAGE_RETAINED")
+} catch {
+  case error: Throwable => error.printStackTrace(); System.exit(1)
+}
+SPARK_SCALA
+"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$script"
+
+-- query 10
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW agg_mv_${uuid0};

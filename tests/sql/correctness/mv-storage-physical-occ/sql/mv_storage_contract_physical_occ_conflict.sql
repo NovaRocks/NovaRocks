@@ -40,7 +40,7 @@ CREATE MATERIALIZED VIEW mv_conflict AS SELECT k, v FROM fact;
 
 -- query 5
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_conflict,publications=1,slot-changes=0,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.mv_conflict,publications=1,slot-changes=0,full-refreshes=1,view=true
 REFRESH MATERIALIZED VIEW mv_conflict;
 
 -- query 6
@@ -52,6 +52,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('west', 20);
 -- exact parent and publishes all rows from the original source.
 -- @skip_result_check=true
 -- @publication_catalog_fault=table-commit,before-requirement-check-hold-for-concurrent-shell
+-- @publication_catalog_fault_target=namespace=ns_${uuid0},view=mv_conflict
 -- @publication_catalog_concurrent_shell=set -eu; s_name=$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" "${iceberg_rest_uri}" 'ns_${uuid0}' 'mv_conflict' --name); tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "DELETE FROM ice_rest.ns_${uuid0}.$s_name WHERE k = 'east';" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 USE ice_rest.ns_${uuid0};
 SET SESSION "ice_rest".incremental_refresh_enabled = false;
