@@ -31,6 +31,8 @@ pub enum ReferenceInput {
     TrinoImage,
     TrinoJdbcDriver,
     TrinoHelmDirectories,
+    TrinoPythonClient,
+    MysqlClientImage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +61,20 @@ pub struct TrinoHelmDirectoriesRef {
     pub rendered_sha256: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PythonEnvironmentRef {
+    pub path: PathBuf,
+    pub version: String,
+    pub platform: String,
+    pub abi: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MysqlClientImageRef {
+    pub alias: String,
+    pub image_id: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedReference {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,6 +83,10 @@ pub struct ResolvedReference {
     pub trino_jdbc_driver: Option<ArtifactRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trino_helm_directories: Option<TrinoHelmDirectoriesRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trino_python_client: Option<PythonEnvironmentRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mysql_client_image: Option<MysqlClientImageRef>,
 }
 
 impl ResolvedReference {
@@ -83,6 +103,14 @@ impl ResolvedReference {
             trino_helm_directories: inputs
                 .contains(&ReferenceInput::TrinoHelmDirectories)
                 .then(|| self.trino_helm_directories.clone())
+                .flatten(),
+            trino_python_client: inputs
+                .contains(&ReferenceInput::TrinoPythonClient)
+                .then(|| self.trino_python_client.clone())
+                .flatten(),
+            mysql_client_image: inputs
+                .contains(&ReferenceInput::MysqlClientImage)
+                .then(|| self.mysql_client_image.clone())
                 .flatten(),
         }
     }
@@ -250,6 +278,8 @@ pub(crate) fn resolve_with_builder(
                 format!("artifact:{}", artifact_name.expect("driver declaration"))
             }
             ReferenceInput::TrinoHelmDirectories => format!("directory:{TRINO_HELM_DIRECTORIES}"),
+            ReferenceInput::TrinoPythonClient => "python:trino-client".to_owned(),
+            ReferenceInput::MysqlClientImage => "mysql-client-image".to_owned(),
         };
         // Keep both channels and the original invocation even if spawn or JSON decoding fails.
         let evidence_root = repo_root.join("logs/reference-inputs");
@@ -261,11 +291,17 @@ pub(crate) fn resolve_with_builder(
         let result_path = directory.join("result.json");
         let stdout_path = directory.join("stdout.log");
         let stderr_path = directory.join("stderr.log");
-        let mut command = novarocks_test_support::ManagedCommand::new(builder);
+        let mut command = if *input == ReferenceInput::MysqlClientImage {
+            novarocks_test_support::ManagedCommand::new(
+                repo_root.join("docker/mysql-state-store/resolve-image.sh"),
+            )
+        } else {
+            let mut command = novarocks_test_support::ManagedCommand::new(builder);
+            command.arg("--consumer").arg(&consumer);
+            command
+        };
         command
             .current_dir(repo_root)
-            .arg("--consumer")
-            .arg(&consumer)
             .arg("--result")
             .arg(&result_path)
             .terminate_at(budget.work_deadline(), budget.deadline())
@@ -330,6 +366,29 @@ pub(crate) fn resolve_with_builder(
                             "sha256",
                         )?
                         .to_owned(),
+                    });
+                }
+                ReferenceInput::TrinoPythonClient => {
+                    let environment = &value["python_environments"]["trino-client"];
+                    // Keep the venv's invocation path. Canonicalizing bin/python
+                    // would resolve its symlink to the base interpreter.
+                    let path = PathBuf::from(required_string(environment, "path")?);
+                    ensure!(
+                        path.is_absolute() && path.is_file(),
+                        "fixture builder Python path is not an existing absolute file: {}",
+                        path.display()
+                    );
+                    resolved.trino_python_client = Some(PythonEnvironmentRef {
+                        path,
+                        version: required_string(environment, "version")?.to_owned(),
+                        platform: required_string(environment, "platform")?.to_owned(),
+                        abi: required_string(environment, "abi")?.to_owned(),
+                    });
+                }
+                ReferenceInput::MysqlClientImage => {
+                    resolved.mysql_client_image = Some(MysqlClientImageRef {
+                        alias: required_string(&value, "alias")?.to_owned(),
+                        image_id: required_string(&value, "image_id")?.to_owned(),
                     });
                 }
             }

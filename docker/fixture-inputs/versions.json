@@ -116,6 +116,42 @@
       "sha1": "1b3f339717b59c433491ad4cbe93a5fdab8a1d3e",
       "sha256": "44d918d371fd68bded77725cf9bb1f85e6dec595d36ac156a1f42b135641f830"
     },
+    "trino-python/lz4-4.4.5-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl": {
+      "url": "https://files.pythonhosted.org/packages/f1/01/d52c7b11eaa286d49dae619c0eec4aabc0bf3cda7a7467eb77c62c4471f3/lz4-4.4.5-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "bytes": 1368661,
+      "sha256": "0bba042ec5a61fa77c7e380351a61cb768277801240249841defd2ff0a10742f",
+      "sha1": "4e6b9f886f487ba9196ad6a18115407478165f9c"
+    },
+    "trino-python/orjson-3.11.5-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl": {
+      "url": "https://files.pythonhosted.org/packages/51/30/cc2d69d5ce0ad9b84811cdf4a0cd5362ac27205a921da524ff42f26d65e0/orjson-3.11.5-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "bytes": 138983,
+      "sha256": "fa1863e75b92891f553b7922ce4ee10ed06db061e104f2b7815de80cdcb135ad",
+      "sha1": "ae97ebd7235c5476bdc7ae5623f0f1176c9add7b"
+    },
+    "trino-python/python_dateutil-2.9.0.post0-py2.py3-none-any.whl": {
+      "url": "https://files.pythonhosted.org/packages/ec/57/56b9bcc3c9c6a792fcbaf139543cee77261f3651ca9da0c93f5c1221264b/python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
+      "bytes": 229892,
+      "sha256": "a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427",
+      "sha1": "323a8e8de7e00a254fadae9c77b1264d56525178"
+    },
+    "trino-python/pytz-2025.2-py2.py3-none-any.whl": {
+      "url": "https://files.pythonhosted.org/packages/81/c4/34e93fe5f5429d7570ec1fa436f1986fb1f00c3e0f43a589fe2bbcd22c3f/pytz-2025.2-py2.py3-none-any.whl",
+      "bytes": 509225,
+      "sha256": "5ddf76296dd8c44c26eb8f4b6f35488f3ccbf6fbbd7adee0b7262d43f0ec2f00",
+      "sha1": "fe7938b9d92a0da600ee2af52538405e769fbca4"
+    },
+    "trino-python/trino-0.340.0-py3-none-any.whl": {
+      "url": "https://files.pythonhosted.org/packages/4f/de/5c2f5b12816c4c88ba4f41299a2cedbc4b3a2f1375ecc8f2229b07afe75d/trino-0.340.0-py3-none-any.whl",
+      "bytes": 63877,
+      "sha256": "908aa292d7216e79370581f1fb089e8052d08a5f48e839c6f6713a4fa2998e1c",
+      "sha1": "154a5eafd76d6be618217b95ea44553f88eef82b"
+    },
+    "trino-python/zstandard-0.25.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl": {
+      "url": "https://files.pythonhosted.org/packages/31/dc/cc50210e11e465c975462439a492516a73300ab8caa8f5e0902544fd748b/zstandard-0.25.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "bytes": 5560402,
+      "sha256": "e09bb6252b6476d8d56100e8147b803befa9a12cea144bbe629dd508800d1ad0",
+      "sha1": "28190545f4c6329e6d194170c926297c9ed2f082"
+    },
     "paimon-spark.jar": {
       "url": "https://repo.maven.apache.org/maven2/org/apache/paimon/paimon-spark-3.5/1.3.1/paimon-spark-3.5-1.3.1.jar",
       "bytes": 41895267,
@@ -886,6 +922,71 @@
     }
   },
   "python_environments": {
+    "trino-client": {
+      "python_version": "3.14",
+      "distribution": "trino",
+      "definition_files": [
+        "docker/fixture-inputs/python_environment.py",
+        "docker/fixture-inputs/provision.py"
+      ],
+      "packages": {
+        "certifi": "2026.10.23",
+        "charset-normalizer": "3.5.2",
+        "idna": "3.20",
+        "lz4": "4.4.5",
+        "orjson": "3.11.5",
+        "pip": "26.2.2",
+        "python-dateutil": "2.9.0.post0",
+        "pytz": "2025.2",
+        "requests": "2.34.2",
+        "six": "1.17.0",
+        "trino": "0.340.0",
+        "tzlocal": "5.4.5",
+        "urllib3": "2.8.0",
+        "zstandard": "0.25.0"
+      },
+      "package_artifacts": {
+        "certifi": "oss-python/certifi-2026.10.23-py3-none-any.whl",
+        "charset-normalizer": "oss-python/charset_normalizer-3.5.2-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+        "idna": "oss-python/idna-3.20-py3-none-any.whl",
+        "lz4": "trino-python/lz4-4.4.5-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+        "orjson": "trino-python/orjson-3.11.5-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+        "pip": "oss-python/pip-26.2.2-py3-none-any.whl",
+        "python-dateutil": "trino-python/python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
+        "pytz": "trino-python/pytz-2025.2-py2.py3-none-any.whl",
+        "requests": "oss-python/requests-2.34.2-py3-none-any.whl",
+        "six": "oss-python/six-1.17.0-py2.py3-none-any.whl",
+        "trino": "trino-python/trino-0.340.0-py3-none-any.whl",
+        "tzlocal": "oss-python/tzlocal-5.4.5-py3-none-any.whl",
+        "urllib3": "oss-python/urllib3-2.8.0-py3-none-any.whl",
+        "zstandard": "trino-python/zstandard-0.25.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
+      },
+      "artifacts": [
+        "oss-python/certifi-2026.10.23-py3-none-any.whl",
+        "oss-python/charset_normalizer-3.5.2-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+        "oss-python/idna-3.20-py3-none-any.whl",
+        "trino-python/lz4-4.4.5-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+        "trino-python/orjson-3.11.5-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+        "oss-python/pip-26.2.2-py3-none-any.whl",
+        "trino-python/python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
+        "trino-python/pytz-2025.2-py2.py3-none-any.whl",
+        "oss-python/requests-2.34.2-py3-none-any.whl",
+        "oss-python/six-1.17.0-py2.py3-none-any.whl",
+        "trino-python/trino-0.340.0-py3-none-any.whl",
+        "oss-python/tzlocal-5.4.5-py3-none-any.whl",
+        "oss-python/urllib3-2.8.0-py3-none-any.whl",
+        "trino-python/zstandard-0.25.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
+      ],
+      "bootstrap_artifacts": [
+        "oss-python/pip-26.2.2-py3-none-any.whl"
+      ],
+      "pip_artifact": "oss-python/pip-26.2.2-py3-none-any.whl",
+      "variants": {
+        "linux/amd64": {
+          "platform": "linux/amd64"
+        }
+      }
+    },
     "oss-sdk": {
       "python_version": "3.14",
       "definition_files": [

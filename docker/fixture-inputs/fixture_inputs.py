@@ -113,10 +113,14 @@ def validate_python_recipe(name: str, item: dict, declared_artifacts: dict) -> N
     if (not isinstance(package_artifacts, dict) or set(package_artifacts) != set(item["packages"])
             or set(package_artifacts.values()) != set(artifacts)):
         raise FixtureInputError(f"fixture Python package artifacts are incomplete: {name}")
-    for key in ("wheelhouse",):
-        value = item.get(key)
+    distribution = item.get("distribution")
+    if "distribution" in item:
+        if not isinstance(distribution, str) or distribution not in item["packages"]:
+            raise FixtureInputError(f"fixture Python distribution is not a locked package: {name}")
+    else:
+        value = item.get("wheelhouse")
         if not isinstance(value, str) or not value:
-            raise FixtureInputError(f"missing fixture Python {key}: {name}")
+            raise FixtureInputError(f"missing fixture Python wheelhouse: {name}")
         require_relative(value)
     if not isinstance(item.get("definition_files"), list) or not item["definition_files"]:
         raise FixtureInputError(f"fixture Python environment lacks definition custody: {name}")

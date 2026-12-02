@@ -115,7 +115,7 @@ fn execution_quiescence_observation(rows: &[Value]) -> Result<ExecutionQuiescenc
     })
 }
 
-fn idle_snapshot(
+pub(super) fn idle_snapshot(
     context: &mut ScenarioContext,
     client: &Client,
     sample_tag: &str,

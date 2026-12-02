@@ -64,7 +64,8 @@ impl ScenarioSettlement {
     }
 
     pub(crate) fn teardown(&self, scenario: &dyn Scenario) -> Result<()> {
-        let result = scenario.teardown();
+        let cluster_exited = self.record.borrow()["cluster"]["shutdown"] == "ok";
+        let result = scenario.teardown_with_cluster_exit(cluster_exited);
         self.record.borrow_mut()["fixture"]["teardown"] = json!({
             "status": if result.is_ok() { "ok" } else { "failed" },
             "error": result.as_ref().err().map(|error| format!("{error:#}")),
@@ -234,6 +235,7 @@ mod tests {
                 path: "/declared/driver.jar".into(),
                 sha256: "driver-hash".into(),
             }),
+            ..ResolvedReference::default()
         };
         for fixture_fails in [false, true] {
             let root = tempfile::tempdir().unwrap();
