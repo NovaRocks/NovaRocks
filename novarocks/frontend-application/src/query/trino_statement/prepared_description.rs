@@ -26,7 +26,7 @@ use novarocks_query_application::{
     session_control::{GovernedActionContext, GovernedStatementAction, StatementActionValue},
     sql::trino_admission::{TrinoDescriptionAction, TrinoDescriptionKind, TrinoStatementSource},
 };
-use novarocks_result_contract::{ClientPresentationFamily, TrinoJsonFacts};
+use novarocks_result_contract::{ClientPresentationFamily, NativeRenderType, TrinoJsonFacts};
 use novarocks_spi::connector::ConnectorIoAdmissionPort;
 use novarocks_sql::compiler::{
     ConstantValidation, SqlCapturedCatalogPreparation, SqlDescribedColumn, SqlFunctionCatalog,
@@ -671,8 +671,16 @@ impl DescriptionCpuInput {
     }
 }
 
-fn type_text(value: &FunctionValueType, facts: TrinoJsonFacts) -> Result<String, String> {
+fn type_text(
+    value: &FunctionValueType,
+    mut facts: TrinoJsonFacts,
+    kind: TrinoDescriptionKind,
+) -> Result<String, String> {
     let field = novarocks_sql::compiler::render_field_for_declaration(value)?;
+    // DESCRIBE INPUT and compound DESCRIBE OUTPUT values report the logical
+    // type name. Only a scalar NUMBER in DESCRIBE OUTPUT has a VARCHAR fallback.
+    facts.number |= matches!(kind, TrinoDescriptionKind::Input)
+        || !matches!(field.native_type, NativeRenderType::Number);
     novarocks_trino_adapter::described_type_name(&field.native_type, facts)
 }
 
@@ -684,7 +692,7 @@ fn input_result(
     let mut retained = DescriptionBound::new(rows, 2)?;
     let mut types = Vec::with_capacity(rows);
     for parameter in parameters {
-        let text = type_text(&parameter, facts)?;
+        let text = type_text(&parameter, facts, TrinoDescriptionKind::Input)?;
         retained.add_text(&text)?;
         types.push(text);
     }
@@ -707,7 +715,7 @@ fn output_result(
     let mut sizes = Vec::with_capacity(rows);
     let mut aliases = Vec::with_capacity(rows);
     for field in columns {
-        let ty = type_text(&field.value_type, facts)?;
+        let ty = type_text(&field.value_type, facts, TrinoDescriptionKind::Output)?;
         sizes.push(field.trino_type_size());
         aliases.push(field.aliased);
         let (catalog, schema, table) = field.origin.map_or_else(
@@ -821,7 +829,66 @@ fn local_result(columns: Vec<ResultField>, arrays: Vec<ArrayRef>) -> Result<Quer
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_result_contract::NativeRenderType;
+
+    #[test]
+    fn prepared_number_description_downgrades_only_scalar_output() {
+        let number = FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            novarocks_type_contract::ValueLogicalType::Number,
+        )
+        .unwrap();
+        let storage = ValueTypeStorageLifetime::pure();
+        let list = FunctionValueType::try_from_value(
+            ValueTypeRef::try_new(
+                ValueKind::List(number.value_type().clone()),
+                true,
+                storage.clone(),
+            )
+            .unwrap(),
+            ValueLayout::try_new(
+                &DataType::List(Arc::new(number.try_to_field("item").unwrap())),
+                storage,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let types = |result: &QueryResult, column| {
+            result.batches[0]
+                .column(column)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap()
+                .iter()
+                .map(|value| value.unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        for capable in [false, true] {
+            let facts = TrinoJsonFacts {
+                number: capable,
+                ..TrinoJsonFacts::default()
+            };
+            let input = input_result(vec![number.clone(), list.clone()], facts).unwrap();
+            assert_eq!(types(&input, 1), ["number", "array(number)"]);
+            let output = output_result(
+                [number.clone(), list.clone()]
+                    .into_iter()
+                    .map(|value_type| SqlDescribedColumn {
+                        name: "v".into(),
+                        origin: None,
+                        value_type,
+                        aliased: true,
+                    })
+                    .collect(),
+                facts,
+            )
+            .unwrap();
+            assert_eq!(
+                types(&output, 4),
+                [if capable { "number" } else { "varchar" }, "array(number)"]
+            );
+        }
+    }
 
     #[test]
     fn prepared_statement_metadata_uses_final_text_and_exact_empty_shape() {

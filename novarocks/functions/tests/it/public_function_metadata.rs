@@ -307,3 +307,61 @@ fn derived_owner_publishes_distinct_real_call_shapes() {
         }));
     }
 }
+
+#[test]
+fn public_binary_word_and_encoding_overloads_match_trino() {
+    let catalog = shared_installed_builtin_owner_catalogue();
+    let expected = BTreeSet::from([
+        ("from_base32", "varbinary", "varbinary"),
+        ("from_base32", "varchar(x)", "varbinary"),
+        ("from_base64url", "varbinary", "varbinary"),
+        ("from_base64url", "varchar(x)", "varbinary"),
+        ("from_big_endian_32", "varbinary", "integer"),
+        ("from_big_endian_64", "varbinary", "bigint"),
+        ("from_ieee754_32", "varbinary", "real"),
+        ("from_ieee754_64", "varbinary", "double"),
+        ("to_base32", "varbinary", "varchar"),
+        ("to_base64url", "varbinary", "varchar"),
+        ("to_big_endian_32", "integer", "varbinary"),
+        ("to_ieee754_32", "real", "varbinary"),
+        ("to_ieee754_64", "double", "varbinary"),
+    ]);
+    let names = expected
+        .iter()
+        .map(|(name, _, _)| *name)
+        .collect::<BTreeSet<_>>();
+    let mut observed = BTreeSet::new();
+    for overload in catalog
+        .public_function_overloads()
+        .filter(|row| names.contains(row.name))
+    {
+        assert_eq!(overload.kind, FunctionKind::Scalar);
+        assert!(overload.deterministic);
+        assert!(observed.insert((overload.name, overload.argument_types, overload.return_type)));
+    }
+    assert_eq!(observed, expected);
+}
+
+#[test]
+fn radix_bits_and_numeric_text_publish_exact_signatures() {
+    let catalog = shared_installed_builtin_owner_catalogue();
+    let expected = BTreeSet::from([
+        ("bit_count", "bigint, bigint", "bigint"),
+        ("to_base", "bigint, bigint", "varchar(64)"),
+        ("from_base", "varchar(x), bigint", "bigint"),
+        ("parse_data_size", "varchar(x)", "decimal(38,0)"),
+        ("parse_presto_data_size", "varchar(x)", "decimal(38,0)"),
+        ("format_number", "bigint", "varchar"),
+        ("format_number", "double", "varchar"),
+    ]);
+    let mut actual = BTreeSet::new();
+    for row in catalog
+        .public_function_overloads()
+        .filter(|row| expected.iter().any(|(name, _, _)| row.name == *name))
+    {
+        assert_eq!(row.kind, FunctionKind::Scalar);
+        assert!(row.deterministic);
+        assert!(actual.insert((row.name, row.argument_types, row.return_type)));
+    }
+    assert_eq!(actual, expected);
+}

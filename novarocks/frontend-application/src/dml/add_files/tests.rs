@@ -113,6 +113,7 @@ fn context() -> RequestContext {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: true,
+                    number: false,
                 },
             ),
         ),

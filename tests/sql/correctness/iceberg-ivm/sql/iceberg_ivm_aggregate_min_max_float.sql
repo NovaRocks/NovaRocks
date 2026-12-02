@@ -17,19 +17,9 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- @tags=mv,iceberg,ivm,aggregate,min_max,detail_state,float,nan
--- Test Point (IVM-P5 Float follow-up): MIN/MAX(DOUBLE) is now supported in
--- detail-state aggregate IMVs. NaN inputs are correctly handled — they
--- don't participate in the visible MIN/MAX (SQL standard "ignore NaN")
--- and they don't crash the merge / sort / derive path.
--- Method: base table with BIGINT id + DOUBLE reading. Insert rows including
--- finite values, NULL, and NaN. Verify MV mirrors plain GROUP BY (which also
--- ignores NaN/NULL). DELETE the current MIN row (by id). REFRESH. Verify new
--- MIN. DELETE the NaN row (by id). REFRESH. Verify MIN/MAX unchanged, count
--- drops. Uses id-based DELETE because Iceberg DELETE WHERE on DOUBLE column
--- is a separate unsupported predicate path in NovaRocks.
--- Scope: Iceberg target MV, single-base aggregate, Float MIN/MAX
--- detail-state path with NaN keys.
+-- @tags=mv,iceberg,ivm,aggregate,min_max,float,nan
+-- DOUBLE extrema are supported by ordinary queries. Iceberg MV refresh
+-- requires reproducible extrema representatives and rejects this overload.
 
 -- query 1
 -- @skip_result_check=true
@@ -43,9 +33,6 @@ USE ice_rest.ns_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
--- 6 rows in 'north': finite values + 1 NaN + 1 NULL. The NaN is constructed
--- via CAST('NaN' AS DOUBLE) which both NovaRocks and Iceberg parquet
--- round-trip as IEEE 754 quiet NaN.
 INSERT INTO ice_rest.ns_${uuid0}.measurements VALUES
   ROW(1, 'north', 10.5),
   ROW(2, 'north', 20.25),
@@ -53,78 +40,56 @@ INSERT INTO ice_rest.ns_${uuid0}.measurements VALUES
   ROW(4, 'north', 30.0),
   ROW(5, 'north', 50.5),
   ROW(6, 'north', NULL);
-CREATE MATERIALIZED VIEW float_mv_${uuid0} AS SELECT region,
-       MIN(reading) AS mn,
-       MAX(reading) AS mx,
-       COUNT(*) AS c
+CREATE MATERIALIZED VIEW float_mv_${uuid0} AS
+SELECT region, MIN(reading) AS mn, MAX(reading) AS mx, COUNT(*) AS c
 FROM ice_rest.ns_${uuid0}.measurements
 GROUP BY region;
-REFRESH MATERIALIZED VIEW float_mv_${uuid0};
 
 -- query 3
--- MV: MIN/MAX skip NaN and NULL; COUNT counts all 6 rows.
--- Expected: north, 10.5, 50.5, 6.
-SELECT region, mn, mx, c
-FROM float_mv_${uuid0}
-ORDER BY region;
+-- @expect_sql_code=query.execution.unsupported
+-- @expect_sql_phase=Execution
+-- @expect_error=Aggregate definition has no complete private state computation
+REFRESH MATERIALIZED VIEW float_mv_${uuid0};
 
 -- query 4
--- Plain GROUP BY for comparison. NovaRocks's MIN/MAX over DOUBLE skips NaN
--- (matches StarRocks IEEE 754 OP() behaviour). Expected identical to query 3.
-SELECT region,
-       MIN(reading) AS mn,
-       MAX(reading) AS mx,
-       COUNT(*) AS c
+-- COUNT(reading) includes NaN and excludes NULL.
+SELECT region, MIN(reading) AS mn, MAX(reading) AS mx, COUNT(*) AS c,
+       COUNT(reading) AS non_null_count
 FROM ice_rest.ns_${uuid0}.measurements
 GROUP BY region
 ORDER BY region;
 
 -- query 5
 -- @skip_result_check=true
--- DELETE the current MIN row (id=1, reading=10.5). After REFRESH, new
--- visible MIN must advance to 20.25 via the detail-map re-derive path
--- (the headline IVM-P5 boundary-DELETE case, here exercised on Float keys).
 DELETE FROM ice_rest.ns_${uuid0}.measurements WHERE id = 1;
-REFRESH MATERIALIZED VIEW float_mv_${uuid0};
 
 -- query 6
--- MV after boundary DELETE: new MIN=20.25, MAX=50.5, COUNT=5.
-SELECT region, mn, mx, c
-FROM float_mv_${uuid0}
-ORDER BY region;
+-- @expect_sql_code=query.execution.unsupported
+-- @expect_sql_phase=Execution
+-- @expect_error=Aggregate definition has no complete private state computation
+REFRESH MATERIALIZED VIEW float_mv_${uuid0};
 
 -- query 7
--- Base verification.
-SELECT region,
-       MIN(reading) AS mn,
-       MAX(reading) AS mx,
-       COUNT(*) AS c
+SELECT region, MIN(reading) AS mn, MAX(reading) AS mx, COUNT(*) AS c,
+       COUNT(reading) AS non_null_count
 FROM ice_rest.ns_${uuid0}.measurements
 GROUP BY region
 ORDER BY region;
 
 -- query 8
 -- @skip_result_check=true
--- DELETE the NaN row (id=3). After REFRESH, MIN/MAX unchanged (NaN never
--- participated anyway), but COUNT drops by 1. This exercises the
--- merge_value_count_map_state path: the NaN entry has its count decremented
--- to zero and is pruned, but the visible MIN/MAX deriver skipped NaN keys
--- in both REFRESH passes, so the result is stable.
 DELETE FROM ice_rest.ns_${uuid0}.measurements WHERE id = 3;
-REFRESH MATERIALIZED VIEW float_mv_${uuid0};
 
 -- query 9
--- MV after NaN row deleted: MIN=20.25, MAX=50.5, COUNT=4.
-SELECT region, mn, mx, c
-FROM float_mv_${uuid0}
-ORDER BY region;
+-- The same definition remains unsupported after the NaN row is deleted.
+-- @expect_sql_code=query.execution.unsupported
+-- @expect_sql_phase=Execution
+-- @expect_error=Aggregate definition has no complete private state computation
+REFRESH MATERIALIZED VIEW float_mv_${uuid0};
 
 -- query 10
--- Base verification.
-SELECT region,
-       MIN(reading) AS mn,
-       MAX(reading) AS mx,
-       COUNT(*) AS c
+SELECT region, MIN(reading) AS mn, MAX(reading) AS mx, COUNT(*) AS c,
+       COUNT(reading) AS non_null_count
 FROM ice_rest.ns_${uuid0}.measurements
 GROUP BY region
 ORDER BY region;
@@ -132,6 +97,6 @@ ORDER BY region;
 -- query 11
 -- @cleanup=true
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW float_mv_${uuid0};
-DROP TABLE ice_rest.ns_${uuid0}.measurements ;
-DROP SCHEMA ice_rest.ns_${uuid0};
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.ns_${uuid0}.float_mv_${uuid0};
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.measurements;
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};

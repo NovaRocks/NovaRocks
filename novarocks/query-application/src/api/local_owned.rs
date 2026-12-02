@@ -393,6 +393,7 @@ mod tests {
                 parametric_interval: false,
                 variant: true,
                 variant_binary: true,
+                number: false,
             }),
         )
     }
@@ -619,7 +620,8 @@ mod tests {
                     parametric_datetime: true,
                     parametric_interval: false,
                     variant: true,
-                    variant_binary: true
+                    variant_binary: true,
+                    number: false,
                 })
             )
             .is_err()
@@ -639,7 +641,8 @@ mod tests {
                     parametric_datetime: true,
                     parametric_interval: false,
                     variant: true,
-                    variant_binary: true
+                    variant_binary: true,
+                    number: false,
                 })
             )
             .is_err()
@@ -673,6 +676,7 @@ mod tests {
                 parametric_interval: false,
                 variant: true,
                 variant_binary: true,
+                number: false,
             }),
         )
         .unwrap()
@@ -749,6 +753,7 @@ mod tests {
             parametric_interval: false,
             variant: false,
             variant_binary: false,
+            number: false,
         });
         let result =
             LocalResultProducer::try_new(&root.owner.scope(), window.retain_alias(), family)
@@ -875,6 +880,7 @@ mod tests {
                 parametric_interval: false,
                 variant: true,
                 variant_binary: true,
+                number: false,
             }),
         )
         .unwrap()
@@ -934,6 +940,7 @@ mod tests {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: true,
+                    number: false,
                 }),
             )
             .unwrap();

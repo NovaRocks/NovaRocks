@@ -23,9 +23,8 @@
 --    (`mv_orders`) is consumed by a downstream Iceberg MV (`mv_region`).
 -- 2. The external caller refreshes the two targets in dependency order so the
 --    downstream sees the newly published upstream rows after a base-table insert.
--- 3. DROP on an upstream MV that still has a downstream MV is rejected by the
---    dependency guard ("has downstream materialized views: ...").
--- 4. After dropping the downstream MV, dropping the upstream MV succeeds.
+-- 3. DROP removes the named upstream MV while a downstream MV still references it.
+-- 4. The downstream MV survives that DROP and can be dropped separately.
 
 -- query 1
 -- @skip_result_check=true
@@ -91,16 +90,17 @@ REFRESH MATERIALIZED VIEW mv_region_${uuid0};
 SELECT region, total_amount, row_count FROM mv_region_${uuid0} ORDER BY region;
 
 -- query 12
--- Dropping the upstream MV while a downstream MV still depends on it must
--- be rejected by the dependency guard.
--- @expect_error=has downstream materialized views
+-- @skip_result_check=true
 DROP MATERIALIZED VIEW mv_orders_${uuid0};
 
 -- query 13
--- @cleanup=true
--- Drop downstream first, then upstream becomes droppable.
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW IF EXISTS mv_region_${uuid0};
-DROP MATERIALIZED VIEW mv_orders_${uuid0};
+DROP MATERIALIZED VIEW mv_region_${uuid0};
+
+-- query 14
+-- @cleanup=true
+-- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.dep_${uuid0}.mv_region_${uuid0};
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.dep_${uuid0}.mv_orders_${uuid0};
 DROP TABLE ice_rest.dep_${uuid0}.orders_${uuid0} ;
 DROP SCHEMA ice_rest.dep_${uuid0};

@@ -7,3 +7,8 @@ sorted_arr	joined_arr
 -- types	varchar	varchar
 element_error	replaced_null
 NULL	missing,one
+
+-- query 5
+-- types	varchar	varchar
+with_null	without_null
+-1E+1|<null>|2.5|NaN	-1E+1|2.5|NaN

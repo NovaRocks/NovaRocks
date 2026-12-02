@@ -119,3 +119,8 @@ json
 -- types	varchar	varchar	varchar	varchar
 exists_type	value_type	text_type	json_type
 boolean	bigint	varchar	json
+
+-- query 31
+-- types	varchar	varchar	varchar	varchar	varchar	varchar	varchar
+bit_type	radix_type	decoded_type	bytes_type	alias_type	integer_format_type	double_format_type
+bigint	varchar(64)	bigint	decimal(38,0)	decimal(38,0)	varchar	varchar

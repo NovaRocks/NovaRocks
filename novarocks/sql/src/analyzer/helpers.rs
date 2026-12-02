@@ -38,6 +38,7 @@ pub(crate) fn sql_logical_projection(
     use novarocks_types::schema::SqlType as S;
     match logical {
         V::Json => Some(S::Json),
+        V::Number => Some(S::Number),
         V::Hll => Some(S::Hll),
         V::Bitmap => Some(S::Bitmap),
         V::Variant => Some(S::Variant),

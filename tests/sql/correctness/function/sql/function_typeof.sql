@@ -172,3 +172,13 @@ SELECT typeof(JSON_EXISTS('{"a":1}', 'lax $.a')) AS exists_type,
        typeof(JSON_VALUE('{"a":1}', 'lax $.a' RETURNING BIGINT)) AS value_type,
        typeof(JSON_QUERY('{"a":[1]}', 'lax $.a')) AS text_type,
        typeof(JSON_QUERY(JSON '{"a":[1]}', 'lax $.a')) AS json_type;
+
+-- query 31
+SELECT typeof(bit_count(-7, 4)) AS bit_type,
+       typeof(to_base(n, 2)) AS radix_type,
+       typeof(from_base('10', 2)) AS decoded_type,
+       typeof(parse_data_size('0.9B')) AS bytes_type,
+       typeof(parse_presto_data_size('0.9B')) AS alias_type,
+       typeof(format_number(BIGINT '1')) AS integer_format_type,
+       typeof(format_number(DOUBLE '1')) AS double_format_type
+FROM (VALUES BIGINT '-9223372036854775808') AS t(n);

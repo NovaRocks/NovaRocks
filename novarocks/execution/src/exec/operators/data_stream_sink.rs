@@ -304,7 +304,10 @@ mod data_stream_sink_hash_partition {
 
     use crate::exec::hash_table::key_builder::{
         canonical_group_key_crc32_hash, canonical_group_key_fnv_hash,
+        canonical_typed_group_key_hash_observed,
     };
+    use crate::exec::hash_table::partition_keys::number_partition_leaf_hash;
+    use novarocks_type_contract::ValueLogicalType;
     use novarocks_types::largeint;
     use novarocks_value_arrays::{ByteLayout, access::ByteSource};
 
@@ -1271,7 +1274,7 @@ mod data_stream_sink_hash_partition {
                 }
                 if let Some(ty) = declaration.filter(|ty| ty.contains_temporal()) {
                     for (row, total) in crc32_hashes.iter_mut().enumerate() {
-                        let part = crate::exec::hash_table::key_builder::canonical_temporal_group_key_hash_observed(
+                        let part = canonical_typed_group_key_hash_observed(
                             array, row, ty, true, checkpoint,
                         )?;
                         *total = total.wrapping_add(part.unwrap_or(0) as u32);
@@ -1304,13 +1307,38 @@ mod data_stream_sink_hash_partition {
                     }
                     continue;
                 }
-                if let Some(ty) = declaration.filter(|ty| ty.contains_temporal()) {
+                if let Some(ty) =
+                    declaration.filter(|ty| ty.domain() == Some(ValueLogicalType::Number))
+                {
+                    let source = ByteSource::parse(array, ByteLayout::LargeBinary, None)
+                        .map_err(ExecutionFailure::from_domain)?;
                     for (row, total) in fnv_hashes.iter_mut().enumerate() {
-                        let part = crate::exec::hash_table::key_builder::canonical_temporal_group_key_hash_observed(
+                        if row.is_multiple_of(256) {
+                            checkpoint()?;
+                        }
+                        let leaf = match source.value(row).map_err(ExecutionFailure::from_domain)? {
+                            Some(bytes) => number_partition_leaf_hash(bytes)?,
+                            None if ty.nullable() => 0,
+                            None => return Err(stream_contract("required NUMBER key is NULL")),
+                        };
+                        let part = (FNV_SEED ^ leaf).wrapping_mul(FNV_PRIME);
+                        *total = (*total ^ part).wrapping_mul(FNV_PRIME);
+                    }
+                    continue;
+                }
+                if let Some(ty) =
+                    declaration.filter(|ty| ty.contains_temporal() || ty.contains_number_leaf())
+                {
+                    let legacy_temporal_fold = !ty.contains_number_leaf();
+                    for (row, total) in fnv_hashes.iter_mut().enumerate() {
+                        let part = canonical_typed_group_key_hash_observed(
                             array, row, ty, false, checkpoint,
                         )?;
-                        *total = (*total ^ part.unwrap_or(FNV_SEED.wrapping_mul(FNV_PRIME)))
-                            .wrapping_mul(FNV_PRIME);
+                        let part = match part {
+                            Some(leaf) if legacy_temporal_fold => leaf,
+                            leaf => (FNV_SEED ^ leaf.unwrap_or(0)).wrapping_mul(FNV_PRIME),
+                        };
+                        *total = (*total ^ part).wrapping_mul(FNV_PRIME);
                     }
                     continue;
                 }
@@ -1470,6 +1498,109 @@ mod data_stream_sink_hash_partition {
             }
         }
     }
+
+    #[test]
+    fn number_partition_keys_preserve_v1_placement_for_scalar_and_nested_nulls() {
+        use super::CompiledPartitionRoute;
+        use crate::exec::hash_table::partition_keys::native_tuple_hashes_observed;
+        use arrow::{
+            array::LargeBinaryArray,
+            buffer::{NullBuffer, OffsetBuffer},
+            datatypes::Field,
+        };
+        use novarocks_type_contract::{
+            FunctionValueType, Number, NumberError, PartitionHashAlgorithm,
+        };
+        use novarocks_types::SlotId;
+        use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
+
+        let number = FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            ValueLogicalType::Number,
+        )
+        .unwrap();
+        let route = CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::NativeExchangeV1);
+        assert!(route.admits_key(number.data_type(), &number));
+        assert!(!CompiledPartitionRoute::Ordinary.admits_key(number.data_type(), &number));
+        for domain in [
+            ValueLogicalType::Physical,
+            ValueLogicalType::Json,
+            ValueLogicalType::Variant,
+        ] {
+            let other =
+                FunctionValueType::try_with_logical_type(DataType::LargeBinary, true, domain)
+                    .unwrap();
+            assert!(!route.admits_key(other.data_type(), &other));
+        }
+
+        let values = ["1.0", "1.00", "NaN", "NaN"]
+            .map(|text| Number::parse_observed::<NumberError>(text, || Ok(())).unwrap());
+        let bytes = values.iter().map(|number| Some(number.as_bytes()));
+        let scalar: ArrayRef = Arc::new(LargeBinaryArray::from(
+            bytes.clone().chain([None; 4]).collect::<Vec<_>>(),
+        ));
+        let item = Arc::new(number.try_to_field("item").unwrap());
+        let nested_type = FunctionValueType::try_from_field(&Field::new(
+            "numbers",
+            DataType::List(item.clone()),
+            true,
+        ))
+        .unwrap();
+        let DataType::List(item) = nested_type.data_type() else {
+            unreachable!("checked list binding");
+        };
+        let nested: ArrayRef = Arc::new(ListArray::new(
+            item.clone(),
+            OffsetBuffer::new((0_i32..=8).collect::<Vec<_>>().into()),
+            Arc::new(LargeBinaryArray::from(
+                bytes
+                    .chain([None, None, Some(b"invalid".as_slice()), None])
+                    .collect::<Vec<_>>(),
+            )),
+            Some(NullBuffer::from(vec![
+                true, true, true, true, true, true, false, false,
+            ])),
+        ));
+        let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
+        for (array, ty) in [(scalar, number), (nested, nested_type)] {
+            let rows = array.len();
+            let source = crate::exec::chunk::typed_fixture::columns(
+                &["key"],
+                &[SlotId::new(1)],
+                std::slice::from_ref(&ty),
+                vec![array.clone()],
+                rows,
+            );
+            let arrays = [array];
+            let owner = factory.begin_input_construction(&source).unwrap();
+            let typed = native_tuple_hashes_observed(
+                &arrays,
+                std::slice::from_ref(&ty),
+                &ReachableRows::all(rows),
+                &mut ValueConversionContext::default(),
+                owner.as_ref(),
+                &|| Ok(()),
+            )
+            .unwrap();
+            for pair in typed.as_slice().chunks_exact(2) {
+                assert_eq!(pair[0], pair[1]);
+            }
+            let placement = partition_chunk_by_hash_arrays_created_with(
+                &source,
+                &arrays,
+                |_| Ok(ty.value_type()),
+                7,
+                false,
+                &|| Ok(()),
+                |_, selection| Ok(selection.to_vec()),
+            )
+            .unwrap();
+            for (index, hash) in typed.as_slice().iter().enumerate() {
+                assert!(placement[(hash.unwrap() % 7) as usize].contains(&(index as u32)));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1499,6 +1630,20 @@ impl CompiledPartitionRoute {
             ) | Self::HierarchicalV1
                 | Self::ConditionalKeyV1
         )
+    }
+
+    fn admits_key(
+        self,
+        carrier: &DataType,
+        declaration: &novarocks_type_contract::FunctionValueType,
+    ) -> bool {
+        use novarocks_type_contract::{PartitionHashAlgorithm, ValueLogicalType, contains_variant};
+
+        let variant_route = matches!(self, Self::OrdinaryHash(algorithm) if algorithm.is_variant());
+        let number_key = self == Self::OrdinaryHash(PartitionHashAlgorithm::NativeExchangeV1)
+            && declaration.logical_type() == ValueLogicalType::Number;
+        (self.uses_typed_hash() || carrier != &DataType::LargeBinary || number_key)
+            && (variant_route || !contains_variant(declaration.value_type()))
     }
 }
 
@@ -2902,17 +3047,7 @@ impl DataStreamSinkOperator {
                     selected_rows.as_deref(),
                     ctx.value_conversions(),
                 )?;
-                // Preserve the ordinary path's exact historical refusal.
-                // New routes use the signed logical type rather than guessing
-                // VARIANT from a plain binary carrier.
-                let variant_route = matches!(
-                    state.keys.route, CompiledPartitionRoute::OrdinaryHash(algorithm) if algorithm.is_variant()
-                );
-                if (!state.keys.route.uses_typed_hash()
-                    && matches!(array.data_type(), DataType::LargeBinary))
-                    || (!variant_route
-                        && novarocks_type_contract::contains_variant(ty.value_type()))
-                {
+                if !state.keys.route.admits_key(array.data_type(), &ty) {
                     return Err(stream_contract(
                         "VARIANT is not supported in HASH_PARTITIONED partition keys",
                     ));

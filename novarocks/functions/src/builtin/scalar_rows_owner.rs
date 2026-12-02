@@ -28,6 +28,8 @@ use novarocks_type_contract::{
 };
 
 use super::catalogue::BuiltinScalarResolver;
+use super::numeric_text::{self, NumericTextOp};
+use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_control::{compile_failure, invalid};
 use crate::variant_value::access;
 use crate::{
@@ -48,6 +50,9 @@ pub(super) enum Operation {
     Bar,
     Bucket,
     SplitToMap,
+    FromBase,
+    ToBase,
+    NumericText(NumericTextOp),
     Vector(super::vector_distance_owner::Operation),
     VariantAccess(access::Operation),
 }
@@ -60,6 +65,12 @@ pub(super) fn operation(name: &str) -> Option<Operation> {
         "bar" => Operation::Bar,
         "width_bucket" => Operation::Bucket,
         "split_to_map" => Operation::SplitToMap,
+        "from_base" => Operation::FromBase,
+        "to_base" => Operation::ToBase,
+        "parse_data_size" | "parse_presto_data_size" => {
+            Operation::NumericText(NumericTextOp::ParseDataSize)
+        }
+        "format_number" => Operation::NumericText(NumericTextOp::FormatNumber),
         access::SUBSCRIPT => Operation::VariantAccess(access::Operation::Subscript),
         access::IS_NULL => Operation::VariantAccess(access::Operation::IsNull),
         name => Operation::Vector(super::vector_distance_owner::operation(name)?),
@@ -78,6 +89,9 @@ pub(super) fn effects(operation: Operation) -> FunctionEffectDeclaration {
             Operation::AssertTrue
             | Operation::Bucket
             | Operation::SplitToMap
+            | Operation::FromBase
+            | Operation::ToBase
+            | Operation::NumericText(NumericTextOp::ParseDataSize)
             | Operation::Vector(_)
             | Operation::VariantAccess(access::Operation::Subscript) => {
                 FunctionIntrinsicRowError::MayRaise
@@ -89,6 +103,9 @@ pub(super) fn effects(operation: Operation) -> FunctionEffectDeclaration {
             Operation::Bar
             | Operation::Bucket
             | Operation::SplitToMap
+            | Operation::FromBase
+            | Operation::ToBase
+            | Operation::NumericText(_)
             | Operation::Vector(_)
             | Operation::VariantAccess(_) => FunctionNullBehavior::Strict,
             _ => FunctionNullBehavior::CalledOnNull,
@@ -325,6 +342,11 @@ impl PreparedScalarKernel for PreparedScalarRows {
             {
                 std::mem::size_of::<ScalarTextRowInstance>()
             }
+            Operation::ToBase => std::mem::size_of::<ScalarTextRowInstance>(),
+            Operation::NumericText(_) => {
+                std::mem::size_of::<NumericTextInstance>()
+                    + HostAggregateAllocator::metadata_allocation_bytes()
+            }
             _ => std::mem::size_of::<ScalarRowsInstance>(),
         }
     }
@@ -349,6 +371,13 @@ impl PreparedScalarKernel for PreparedScalarRows {
                     allocator,
                 })
             }
+            Operation::ToBase => Box::new(ScalarTextRowInstance {
+                operation: self.operation,
+                allocator,
+            }),
+            Operation::NumericText(operation) => {
+                Box::new(NumericTextInstance::try_new(operation, allocator)?)
+            }
             _ => Box::new(ScalarRowsInstance(self.operation)),
         })
     }
@@ -372,7 +401,12 @@ impl ScalarKernelInstance for ScalarRowsInstance {
             }
             Operation::Bar => TrinoSynopse::Bar.evaluate(input, control, None),
             Operation::Bucket => TrinoSynopse::WidthBucket.evaluate(input, control, None),
-            Operation::SplitToMap | Operation::Uuid | Operation::VariantAccess(_) => {
+            Operation::FromBase => super::radix_conversion::parse(input, control),
+            Operation::SplitToMap
+            | Operation::ToBase
+            | Operation::NumericText(_)
+            | Operation::Uuid
+            | Operation::VariantAccess(_) => {
                 Err(invalid("scalar row operation does not match its instance"))
             }
         }
@@ -380,6 +414,58 @@ impl ScalarKernelInstance for ScalarRowsInstance {
 
     fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
+    }
+}
+
+struct NumericTextInstance {
+    operation: NumericTextOp,
+    host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    allocator: Option<HostAggregateAllocator>,
+}
+
+impl NumericTextInstance {
+    fn try_new(
+        operation: NumericTextOp,
+        host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Self, KernelFailure> {
+        let allocator = host
+            .as_ref()
+            .map(|host| {
+                if host.opaque_allocation_host().is_none() {
+                    return Err(invalid("numeric text requires an opaque allocation host"));
+                }
+                HostAggregateAllocator::try_new(Arc::clone(host))
+            })
+            .transpose()?;
+        Ok(Self {
+            operation,
+            host,
+            allocator,
+        })
+    }
+}
+
+impl ScalarKernelInstance for NumericTextInstance {
+    fn evaluate<'a>(
+        &mut self,
+        input: ScalarCallInput<'_, 'a>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<SelectedValues<'a>, KernelFailure> {
+        numeric_text::evaluate(
+            self.operation,
+            input,
+            control,
+            self.host.as_ref(),
+            self.allocator.as_ref(),
+        )
+    }
+
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self
+                .allocator
+                .as_ref()
+                .map_or(0, HostAggregateAllocator::metadata_bytes)
     }
 }
 
@@ -403,6 +489,9 @@ impl ScalarKernelInstance for ScalarTextRowInstance {
                 control,
                 self.allocator.as_ref(),
             ),
+            Operation::ToBase => {
+                super::radix_conversion::format(input, control, self.allocator.as_ref())
+            }
             _ => Err(invalid(
                 "scalar text row operation does not match its instance",
             )),
@@ -485,7 +574,9 @@ impl ScalarRowsOwner {
             })?;
             let result_type = match self.operation {
                 Operation::AssertTrue => DataType::Boolean,
-                Operation::TypeOf | Operation::Bar => {
+                Operation::TypeOf
+                | Operation::Bar
+                | Operation::NumericText(NumericTextOp::FormatNumber) => {
                     let carrier = contract.result_type().data_type();
                     if !matches!(carrier, DataType::Utf8 | DataType::Utf8View) {
                         return Err(invalid(
@@ -495,7 +586,21 @@ impl ScalarRowsOwner {
                     carrier.clone()
                 }
                 Operation::Uuid => DataType::FixedSizeBinary(16),
-                Operation::Bucket => DataType::Int64,
+                Operation::Bucket | Operation::FromBase => DataType::Int64,
+                Operation::NumericText(NumericTextOp::ParseDataSize) => DataType::Decimal128(38, 0),
+                Operation::ToBase => {
+                    let novarocks_type_contract::ValueKind::BoundedCharacter(character) =
+                        contract.result_type().value_type().kind()
+                    else {
+                        return Err(invalid("to_base requires a bounded VARCHAR result"));
+                    };
+                    if character.kind() != novarocks_type_contract::CharacterKind::Varchar
+                        || character.length() != 64
+                    {
+                        return Err(invalid("to_base requires VARCHAR(64)"));
+                    }
+                    DataType::Utf8View
+                }
                 Operation::SplitToMap => {
                     super::split_to_map::result_fields(contract.result_type().data_type())?;
                     contract.result_type().data_type().clone()

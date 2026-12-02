@@ -251,7 +251,8 @@ SET SESSION disable_optimizer_rules = '';
 -- Groups A and B both have rank()=1 (one row each), so selecting across both groups
 -- WITHOUT a partition filter makes the scalar return 2 rows → AssertOneRow error.
 -- ===========================================================================
--- @expect_error=assert_num_rows failed
+-- @expect_sql_code=query.execution.invalid_data
+-- @expect_error=Data failure (reason 7:316)
 SELECT (
     SELECT score
     FROM (
@@ -266,7 +267,8 @@ SELECT (
 SET SESSION disable_optimizer_rules = 'RankingWindowPredicatePushdown';
 
 -- Case 8 rule OFF — same error must fire.
--- @expect_error=assert_num_rows failed
+-- @expect_sql_code=query.execution.invalid_data
+-- @expect_error=Data failure (reason 7:316)
 SELECT (
     SELECT score
     FROM (

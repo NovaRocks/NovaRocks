@@ -29,7 +29,8 @@ use crate::exec::chunk::type_compatibility::check_exact;
 use crate::exec::chunk::type_compatibility::retag_column;
 use arrow::array::{
     Array, ArrayRef, Decimal128Array, FixedSizeBinaryArray, FixedSizeListArray, Int8Array,
-    LargeListArray, ListArray, MapArray, PrimitiveArray, StructArray, UInt64Array,
+    LargeBinaryArray, LargeListArray, ListArray, MapArray, PrimitiveArray, StructArray,
+    UInt64Array,
 };
 use arrow::compute::{SortColumn, SortOptions};
 #[cfg(test)]
@@ -42,6 +43,7 @@ use arrow::record_batch::RecordBatch;
 use arrow_buffer::Buffer;
 #[cfg(test)]
 use arrow_buffer::OffsetBuffer;
+use novarocks_type_contract::{NUMBER_ORDER_KEY_WIDTH, NumberRef, ValueLogicalType};
 use novarocks_value_arrays::{
     ValueError, ValueFailure, ValueViolation, decode::PreparedTemporalArray,
     reachability::ReachableRows,
@@ -380,10 +382,35 @@ fn normalize_sort_key_array_body<E: From<SortKeyFailure>>(
     reachable: &ReachableRows<'_>,
     observe: &mut impl FnMut(SortKeyConstruction<'_>) -> Result<(), E>,
 ) -> Result<ArrayRef, E> {
-    if let SortKeyDeclaration::Value(declared) = declaration
-        && let Some(ty) = declared.temporal()
-    {
-        return normalize_temporal_sort_key(values, ty, declared.nullable(), reachable, observe);
+    if let SortKeyDeclaration::Value(declared) = declaration {
+        if let Some(ty) = declared.temporal() {
+            return normalize_temporal_sort_key(
+                values,
+                ty,
+                declared.nullable(),
+                reachable,
+                observe,
+            );
+        }
+        if declared.domain() == Some(ValueLogicalType::Number) {
+            let source = values
+                .as_any()
+                .downcast_ref::<LargeBinaryArray>()
+                .ok_or(SortKeyFailure::PhysicalWrapper("LargeBinaryArray"))?;
+            return build_ordered_sort_key::<NUMBER_ORDER_KEY_WIDTH, E>(
+                values,
+                reachable,
+                observe,
+                |row| {
+                    if source.is_null(row) {
+                        return Ok(None);
+                    }
+                    let value = NumberRef::decode(source.value(row))
+                        .map_err(SortKeyFailure::NumberValue)?;
+                    Ok(Some(value.order_bytes()))
+                },
+            );
+        }
     }
     match values.data_type() {
         DataType::Null => {
@@ -652,7 +679,6 @@ fn normalize_temporal_sort_key<E: From<SortKeyFailure>>(
     reachable: &ReachableRows<'_>,
     observe: &mut impl FnMut(SortKeyConstruction<'_>) -> Result<(), E>,
 ) -> Result<ArrayRef, E> {
-    const WIDTH: usize = 12;
     let source = PreparedTemporalArray::bind(declaration, values.as_ref(), nullable)
         .map_err(SortKeyFailure::Value)?;
     if matches!(
@@ -674,6 +700,18 @@ fn normalize_temporal_sort_key<E: From<SortKeyFailure>>(
             })?;
         return Ok(Arc::clone(values));
     }
+    build_ordered_sort_key(values, reachable, observe, |row| {
+        let key = source.relation_key(row).map_err(SortKeyFailure::Value)?;
+        Ok(key.map(|key| key.order_bytes()))
+    })
+}
+
+fn build_ordered_sort_key<const WIDTH: usize, E: From<SortKeyFailure>>(
+    values: &ArrayRef,
+    reachable: &ReachableRows<'_>,
+    observe: &mut impl FnMut(SortKeyConstruction<'_>) -> Result<(), E>,
+    mut order_bytes: impl FnMut(usize) -> Result<Option<[u8; WIDTH]>, SortKeyFailure>,
+) -> Result<ArrayRef, E> {
     let count = values
         .len()
         .checked_mul(WIDTH)
@@ -694,9 +732,9 @@ fn normalize_temporal_sort_key<E: From<SortKeyFailure>>(
     reachable
         .for_each(&mut |row| {
             observe(SortKeyConstruction::Work(1))?;
-            if let Some(key) = source.relation_key(row).map_err(SortKeyFailure::Value)? {
+            if let Some(key) = order_bytes(row)? {
                 let start = row * WIDTH;
-                buffer[start..start + WIDTH].copy_from_slice(&key.order_bytes());
+                buffer[start..start + WIDTH].copy_from_slice(&key);
             }
             Ok(())
         })
@@ -939,6 +977,35 @@ mod tests {
         .unwrap();
         indices.values().to_vec()
     }
+    #[test]
+    fn declared_number_sort_uses_numeric_order_with_nan_last() {
+        use novarocks_type_contract::{Number, ValueKind};
+
+        let data = ["NaN", "-2", "1.00", "Infinity", "-10", "-Infinity", "0"];
+        let numbers = data.map(|value| value.parse::<Number>().unwrap());
+        let source = Arc::new(LargeBinaryArray::from(
+            numbers
+                .iter()
+                .map(|value| Some(value.as_bytes()))
+                .chain([None])
+                .collect::<Vec<_>>(),
+        )) as ArrayRef;
+        let declared = novarocks_type_contract::ValueTypeRef::try_new(
+            ValueKind::Nominal(ValueLogicalType::Number),
+            true,
+            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        )
+        .unwrap();
+        let keys = normalize_sort_key_array_observed::<SortKeyFailure>(
+            &source,
+            Some(&declared),
+            Some(true),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(actual_sort_order(keys), vec![7, 5, 4, 1, 6, 2, 3, 0]);
+    }
+
     #[test]
     fn typed_sort_fixed16_plain_and_uuid_remain_bytes_while_largeint_is_signed() {
         use novarocks_type_contract::{ValueKind, ValueLogicalType};

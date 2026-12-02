@@ -95,8 +95,8 @@ SELECT
     if (idx % 15 = 0, idx, null),
     idx,
     if (idx % 16 = 0, idx, null),
-    concat('str-', idx),
-    if (idx % 17 = 0, concat('str-', idx), null)
+    concat('str-', CAST(idx AS VARCHAR)),
+    if (idx % 17 = 0, concat('str-', CAST(idx AS VARCHAR)), null)
 FROM ${case_db}.__row_util;
 
 -- ============================================================

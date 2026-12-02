@@ -73,6 +73,11 @@ fn write_key<A: Allocator + Clone, E>(
             emit_header(emit, 4, bytes.len())?;
             emit_bytes(emit, bytes, work)?;
         }
+        Value::Number(value) => {
+            let bytes = value.xxhash64_input();
+            emit_header(emit, 8, bytes.len())?;
+            emit_bytes(emit, bytes, work)?;
+        }
         Value::Variant(value) => {
             emit(&[5])?;
             matchable = write_variant(value, work, emit)?;

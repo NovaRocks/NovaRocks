@@ -212,6 +212,7 @@ impl Fixture {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: true,
+                    number: false,
                 },
             ),
         )
@@ -299,6 +300,7 @@ impl Fixture {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: true,
+                    number: false,
                 },
             ),
             binding,

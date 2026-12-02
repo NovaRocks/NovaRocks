@@ -35,7 +35,8 @@ FROM ${case_db}.cse_filter_t
 WHERE (a + b) > 6 AND (a + b) < 20
 ORDER BY a;
 
--- @explain_contains=__cse_0
+-- A guarded comparison operand must keep its original evaluation scope.
+-- @explain_not_contains=__cse_
 -- @result_not_contains=__cse_
 SELECT a, b
 FROM ${case_db}.cse_filter_t

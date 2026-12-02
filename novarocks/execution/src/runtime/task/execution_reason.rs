@@ -685,6 +685,7 @@ pub(crate) enum ExecutionReason {
     SetOperationStageContract = 671,
     #[cfg(test)]
     MvAggregateStateInconsistent = 672,
+    SortKeyNumberValue = 673,
 }
 impl ExecutionReason {
     pub(crate) const fn code(self) -> NonZeroU16 {

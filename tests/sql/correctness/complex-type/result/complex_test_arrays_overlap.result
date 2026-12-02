@@ -433,69 +433,69 @@ _col0
 false
 
 -- query 113
--- legacy
+-- types	boolean
 _col0
-1
+true
 
 -- query 114
--- legacy
+-- types	boolean
 _col0
 NULL
 
 -- query 115
--- legacy
+-- types	boolean
 _col0
-1
+true
 
 -- query 116
--- legacy
+-- types	boolean
 _col0
-1
+true
 
 -- query 117
--- legacy
+-- types	boolean
 _col0
-0
+NULL
 
 -- query 118
--- legacy
+-- types	boolean
 _col0
-0
+NULL
 
 -- query 121
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
-1	NULL	["a","c","b",null]	0
-2	NULL	["a","c","b"]	0
-3	NULL	["a","c"]	0
-4	NULL	["a"]	0
+1	NULL	["a","c","b",null]	false
+2	NULL	["a","c","b"]	false
+3	NULL	["a","c"]	false
+4	NULL	["a"]	false
 
 -- query 122
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
-1	NULL	["a","c","b",null]	0
-2	NULL	["a","c","b"]	0
-3	NULL	["a","c"]	0
-4	NULL	["a"]	0
+1	NULL	["a","c","b",null]	false
+2	NULL	["a","c","b"]	false
+3	NULL	["a","c"]	false
+4	NULL	["a"]	false
 
 -- query 123
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
-1	NULL	["a","c","b",null]	1
-2	NULL	["a","c","b"]	1
-3	NULL	["a","c"]	1
-4	NULL	["a"]	1
+1	NULL	["a","c","b",null]	NULL
+2	NULL	["a","c","b"]	NULL
+3	NULL	["a","c"]	NULL
+4	NULL	["a"]	NULL
 
 -- query 124
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
-1	NULL	["a","c","b",null]	1
-2	NULL	["a","c","b"]	1
-3	NULL	["a","c"]	1
-4	NULL	["a"]	1
+1	NULL	["a","c","b",null]	NULL
+2	NULL	["a","c","b"]	NULL
+3	NULL	["a","c"]	NULL
+4	NULL	["a"]	NULL
 
 -- query 125
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
 1	NULL	["a","c","b",null]	NULL
 2	NULL	["a","c","b"]	NULL
@@ -503,7 +503,7 @@ k1	a1	a2	_col3
 4	NULL	["a"]	NULL
 
 -- query 126
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
 1	NULL	["a","c","b",null]	NULL
 2	NULL	["a","c","b"]	NULL
@@ -511,23 +511,23 @@ k1	a1	a2	_col3
 4	NULL	["a"]	NULL
 
 -- query 127
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
-1	NULL	["a","c","b",null]	0
-2	NULL	["a","c","b"]	0
-3	NULL	["a","c"]	0
-4	NULL	["a"]	0
+1	NULL	["a","c","b",null]	false
+2	NULL	["a","c","b"]	false
+3	NULL	["a","c"]	false
+4	NULL	["a"]	false
 
 -- query 128
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
-1	NULL	["a","c","b",null]	0
-2	NULL	["a","c","b"]	0
-3	NULL	["a","c"]	0
-4	NULL	["a"]	0
+1	NULL	["a","c","b",null]	false
+2	NULL	["a","c","b"]	false
+3	NULL	["a","c"]	false
+4	NULL	["a"]	false
 
 -- query 129
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
 1	NULL	["a","c","b",null]	NULL
 2	NULL	["a","c","b"]	NULL
@@ -535,7 +535,7 @@ k1	a1	a2	_col3
 4	NULL	["a"]	NULL
 
 -- query 130
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
 1	NULL	["a","c","b",null]	NULL
 2	NULL	["a","c","b"]	NULL
@@ -543,31 +543,31 @@ k1	a1	a2	_col3
 4	NULL	["a"]	NULL
 
 -- query 131
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
-1	NULL	["a","c","b",null]	1
-2	NULL	["a","c","b"]	0
-3	NULL	["a","c"]	0
-4	NULL	["a"]	0
+1	NULL	["a","c","b",null]	NULL
+2	NULL	["a","c","b"]	NULL
+3	NULL	["a","c"]	NULL
+4	NULL	["a"]	NULL
 
 -- query 132
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
-1	NULL	["a","c","b",null]	1
-2	NULL	["a","c","b"]	0
-3	NULL	["a","c"]	0
-4	NULL	["a"]	0
+1	NULL	["a","c","b",null]	NULL
+2	NULL	["a","c","b"]	NULL
+3	NULL	["a","c"]	NULL
+4	NULL	["a"]	NULL
 
 -- query 133
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
-1	NULL	["a","c","b",null]	1
-2	NULL	["a","c","b"]	1
-3	NULL	["a","c"]	1
-4	NULL	["a"]	1
+1	NULL	["a","c","b",null]	true
+2	NULL	["a","c","b"]	true
+3	NULL	["a","c"]	true
+4	NULL	["a"]	true
 
 -- query 134
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
 1	NULL	["a","c","b",null]	NULL
 2	NULL	["a","c","b"]	NULL
@@ -575,17 +575,17 @@ k1	a1	a2	_col3
 4	NULL	["a"]	NULL
 
 -- query 135
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
-1	NULL	["a","c","b",null]	1
-2	NULL	["a","c","b"]	1
-3	NULL	["a","c"]	1
-4	NULL	["a"]	1
+1	NULL	["a","c","b",null]	true
+2	NULL	["a","c","b"]	true
+3	NULL	["a","c"]	true
+4	NULL	["a"]	true
 
 -- query 136
--- legacy
+-- types	integer	array(varchar)	array(varchar)	boolean
 k1	a1	a2	_col3
-1	NULL	["a","c","b",null]	1
-2	NULL	["a","c","b"]	1
-3	NULL	["a","c"]	1
-4	NULL	["a"]	1
+1	NULL	["a","c","b",null]	true
+2	NULL	["a","c","b"]	true
+3	NULL	["a","c"]	true
+4	NULL	["a"]	true

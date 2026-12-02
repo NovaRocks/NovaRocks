@@ -135,7 +135,7 @@ impl PreparedCompositeComparisonRecipe {
         Self::is_composite(ty)
             || matches!(
                 ty.logical_type(),
-                ValueLogicalType::Json | ValueLogicalType::Variant
+                ValueLogicalType::Json | ValueLogicalType::Variant | ValueLogicalType::Number
             )
     }
 
@@ -160,6 +160,10 @@ impl PreparedCompositeComparisonRecipe {
     ) -> Result<Option<Self>, ComparisonPrepareError> {
         if Self::uses_integer_array_equality(operator, operands)
             || !operands.into_iter().any(Self::uses_typed_key_relation)
+            || (operator.comparison().is_some_and(|kind| kind.is_ordering())
+                && operands
+                    .into_iter()
+                    .all(|ty| ty.logical_type() == ValueLogicalType::Number))
         {
             return Ok(None);
         }

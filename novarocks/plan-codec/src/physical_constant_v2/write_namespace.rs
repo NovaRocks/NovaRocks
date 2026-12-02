@@ -326,7 +326,7 @@ pub fn encode_constant_namespace_input_derived_in<H>(
     }
     for ((id, pool), binding) in pools.entries().iter().zip(bindings) {
         work.step().map_err(Error::from)?;
-        super::validate_json_constant(pool, work)?;
+        super::validate_nominal_binary_constant(pool, work)?;
         if *id != binding.pool {
             return Err(shape(
                 "constant namespace writer binding order differs from original pools",

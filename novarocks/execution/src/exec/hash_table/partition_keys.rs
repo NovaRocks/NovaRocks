@@ -31,7 +31,8 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, TimeUnit};
 use novarocks_type_contract::{
-    FunctionValueType, KeyRelation, PartitionHashAlgorithm, ValueTypeStorageLifetime,
+    FunctionValueType, KeyRelation, PartitionHashAlgorithm, ValueLogicalType,
+    ValueTypeStorageLifetime,
 };
 use novarocks_value_arrays::{
     ByteLayout, ValueError, ValueFailure, ValueViolation,
@@ -220,6 +221,11 @@ fn structure(owner: &dyn InputConstructionOwner, value: ValueStructure) -> Execu
 
 fn combine(accumulator: u64, value: u64) -> u64 {
     (accumulator ^ value).wrapping_mul(FNV_PRIME)
+}
+
+pub(crate) fn number_partition_leaf_hash(bytes: &[u8]) -> ExecutionResult<u64> {
+    let bytes = super::key_builder::checked_number_key_bytes(bytes)?;
+    Ok(BYTE_HASH.hash_bytes(bytes))
 }
 
 /// One base hash per selected logical row. Excluded rows remain None and their
@@ -491,21 +497,21 @@ fn append_native_column<const UNORDERED_MAP: bool>(
             if value.is_none() && !ty.nullable() {
                 return Err(invariant(ValueViolation::RequiredNull));
             }
-            let leaf = if value.is_none() {
-                None
-            } else {
-                Some(
-                    hash_row_observed(
-                        &decoded,
-                        row,
-                        BYTE_HASH,
-                        NullHash::PreserveSeed,
-                        &mut |_| checkpoint(),
-                    )
-                    .map_err(original_failure)?,
+            let leaf = match value {
+                None => 0,
+                Some(bytes) if ty.logical_type() == ValueLogicalType::Number => {
+                    number_partition_leaf_hash(bytes)?
+                }
+                Some(_) => hash_row_observed(
+                    &decoded,
+                    row,
+                    BYTE_HASH,
+                    NullHash::PreserveSeed,
+                    &mut |_| checkpoint(),
                 )
+                .map_err(original_failure)?,
             };
-            let component = combine(FNV_SEED, leaf.unwrap_or(0));
+            let component = combine(FNV_SEED, leaf);
             *accumulator = combine(*accumulator, component);
         }
     } else if matches!(array.data_type(), DataType::List(field)
@@ -535,7 +541,7 @@ fn append_native_column<const UNORDERED_MAP: bool>(
                 |accumulator, leaf| combine(accumulator, combine(FNV_SEED, leaf.unwrap_or(0))),
             );
         }
-        let temporal_children = semantic.contains_temporal();
+        let typed_children = semantic.contains_temporal() || semantic.contains_number_leaf();
         for (row, hash) in hashes.iter_mut().enumerate() {
             if row.is_multiple_of(256) {
                 checkpoint()?;
@@ -546,8 +552,8 @@ fn append_native_column<const UNORDERED_MAP: bool>(
             if normalized_root_is_null(array.as_ref(), row) && !ty.nullable() {
                 return Err(invariant(ValueViolation::RequiredNull));
             }
-            let leaf = if temporal_children {
-                super::key_builder::canonical_temporal_group_key_hash_observed(
+            let leaf = if typed_children {
+                super::key_builder::canonical_typed_group_key_hash_observed(
                     array, row, semantic, false, checkpoint,
                 )?
             } else {

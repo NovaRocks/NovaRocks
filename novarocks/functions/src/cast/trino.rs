@@ -18,6 +18,7 @@
 //! Standard SQL conversion using the existing prepared CAST and selected ABI.
 
 use super::*;
+use crate::unicode_decimal::bmp_decimal_digit;
 use arrow_schema::DataType;
 use novarocks_failure_contract::{FailureClass, FailureFact, FailureProjection, kernel_reason};
 use novarocks_type_contract::{
@@ -218,13 +219,23 @@ impl UuidConversion {
 }
 
 impl Scalar {
-    pub(super) fn may_raise(self) -> bool {
+    pub(super) fn may_raise(self, source_type: &DataType) -> bool {
         match self {
             Self::Character {
                 check_truncation, ..
             } => check_truncation,
             Self::ParseNumber(_) | Self::ParseBoolean => true,
-            Self::Render { max_length } => max_length.is_some(),
+            Self::Render { max_length } => max_length.is_some_and(|limit| {
+                // The minimum signed value has the longest decimal spelling.
+                let longest = match source_type {
+                    DataType::Int8 => 4,
+                    DataType::Int16 => 6,
+                    DataType::Int32 => 11,
+                    DataType::Int64 => 20,
+                    _ => return true,
+                };
+                limit < longest
+            }),
             Self::Temporal(operation) => operation.may_raise(),
             Self::Uuid(operation) => operation.may_raise(),
             Self::Numeric { source, target } => match (source, target) {
@@ -275,7 +286,7 @@ pub(super) fn prepare(
     outcome
 }
 
-fn prepare_value(
+pub(super) fn prepare_value(
     source: &FunctionValueType,
     result: &FunctionValueType,
     mode: TrinoCastMode,
@@ -449,6 +460,10 @@ fn prepare_value(
     if !context_allows(from, to, mode) {
         return Err(CastPrepareError::Illegal);
     }
+    if let Some(operation) = super::number::prepare(source, result)? {
+        recipe.body = CastBody::Number(operation);
+        return Ok(recipe);
+    }
     if let Some(operation) = super::json_mode::bind(source, result, work)? {
         recipe.body = CastBody::NativeJson(operation);
         return Ok(recipe);
@@ -461,9 +476,8 @@ fn prepare_value(
     }
     let from_number = Numeric::from_kind(from);
     let to_number = Numeric::from_kind(to);
-    let text_layout = |ty: &DataType| matches!(ty, Utf8 | DataType::Utf8View);
-    if (from_text.is_some() && !text_layout(source.data_type()))
-        || (to_text.is_some() && !text_layout(result.data_type()))
+    if (from_text.is_some() && !text_carrier(source.data_type()))
+        || (to_text.is_some() && !text_carrier(result.data_type()))
     {
         return Err(CastPrepareError::Unsupported);
     }
@@ -833,6 +847,10 @@ impl FailureProjection for ConversionFailure {
     }
 }
 
+pub(super) fn text_carrier(ty: &DataType) -> bool {
+    matches!(ty, DataType::Utf8 | DataType::Utf8View)
+}
+
 pub(super) fn is_text_array(array: &dyn Array) -> bool {
     match array.data_type() {
         DataType::Utf8 => array.as_any().is::<StringArray>(),
@@ -972,6 +990,49 @@ fn read_number(array: &dyn Array, row: usize, ty: Numeric) -> Result<Number, Ker
     })
 }
 
+pub(super) fn number_input_text(
+    array: &dyn Array,
+    row: usize,
+    ty: Numeric,
+) -> Result<crate::json_value::FixedText<64>, KernelFailure> {
+    use crate::json_value::{FixedText, java_double_decimal, java_real_decimal};
+    use std::fmt::Write as _;
+
+    let mut text = FixedText::new();
+    let decimal = match read_number(array, row, ty)? {
+        Number::Integer(value) => (i128::from(value), 0),
+        Number::Decimal(value, scale) => (value, i32::from(scale)),
+        Number::Real(value) if value.is_finite() => {
+            let (value, scale) = java_real_decimal(value);
+            (i128::from(value), scale)
+        }
+        Number::Double(value) if value.is_finite() => {
+            let (value, scale) = java_double_decimal(value).expect("finite DOUBLE decimal");
+            (i128::from(value), scale)
+        }
+        Number::Real(value) => return nonfinite_number_input(f64::from(value)),
+        Number::Double(value) => return nonfinite_number_input(value),
+    };
+    write!(text, "{}e{}", decimal.0, -decimal.1)
+        .map_err(|_| internal("Numeric NUMBER input exceeded its text bound"))?;
+    Ok(text)
+}
+
+fn nonfinite_number_input(value: f64) -> Result<crate::json_value::FixedText<64>, KernelFailure> {
+    use std::fmt::Write as _;
+    let mut text = crate::json_value::FixedText::new();
+    let spelling = if value.is_nan() {
+        "NaN"
+    } else if value.is_sign_negative() {
+        "-Infinity"
+    } else {
+        "+Infinity"
+    };
+    text.write_str(spelling)
+        .map_err(|_| internal("NUMBER special value exceeded its text bound"))?;
+    Ok(text)
+}
+
 fn convert_character(
     value: &str,
     target: TextKind,
@@ -1085,7 +1146,7 @@ fn parse_decimal_outcome(
                 break;
             }
             _ => {
-                let Some(digit) = array_text::digit(ch, work)? else {
+                let Some(digit) = bmp_decimal_digit(ch, work)? else {
                     return Ok(DecimalInput::Invalid);
                 };
                 saw_digit = true;
@@ -1150,7 +1211,7 @@ fn parse_exponent(
     let mut exponent = 0_i64;
     for ch in value.chars() {
         work.step()?;
-        let Some(digit) = array_text::digit(ch, work)? else {
+        let Some(digit) = bmp_decimal_digit(ch, work)? else {
             return Ok(None);
         };
         exponent = exponent * 10 + digit;

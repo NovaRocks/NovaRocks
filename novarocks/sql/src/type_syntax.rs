@@ -98,6 +98,7 @@ fn declaration_syntax(declaration: &SqlType) -> Result<ast::TypeName, TypeSyntax
             return parameterized_type(name, vec![number_argument(character.length())]);
         }
         SqlType::Json => "JSON",
+        SqlType::Number => "NUMBER",
         SqlType::Binary => "VARBINARY",
         SqlType::Bitmap => "BITMAP",
         SqlType::Hll => "HLL",

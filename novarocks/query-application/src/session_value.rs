@@ -255,6 +255,7 @@ mod tests {
                 parametric_interval: false,
                 variant: true,
                 variant_binary: true,
+                number: false,
             }),
         )
         .unwrap();
@@ -295,6 +296,7 @@ mod tests {
                 parametric_interval: false,
                 variant: true,
                 variant_binary: true,
+                number: false,
             }),
         )
         .unwrap();
@@ -310,7 +312,8 @@ mod tests {
                     parametric_datetime: true,
                     parametric_interval: false,
                     variant: true,
-                    variant_binary: true
+                    variant_binary: true,
+                    number: false,
                 })
             )
             .unwrap()
@@ -334,6 +337,7 @@ mod tests {
                 parametric_interval: false,
                 variant: true,
                 variant_binary: true,
+                number: false,
             });
         for (catalog, schema) in [
             (None, None),
@@ -385,6 +389,7 @@ mod tests {
             parametric_interval: false,
             variant: true,
             variant_binary: false,
+            number: true,
         });
         let value = SessionValue::try_new(
             Some("`Unknown_Lake`"),
@@ -437,6 +442,7 @@ mod tests {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: true,
+                    number: false,
                 }),
             )
             .unwrap_err();
@@ -455,6 +461,7 @@ mod tests {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: true,
+                    number: false,
                 }),
             )
             .unwrap_err();
@@ -479,6 +486,7 @@ mod tests {
                 parametric_interval: false,
                 variant: true,
                 variant_binary: true,
+                number: false,
             }),
         )
         .unwrap();
@@ -497,7 +505,8 @@ mod tests {
                     parametric_datetime: true,
                     parametric_interval: false,
                     variant: true,
-                    variant_binary: true
+                    variant_binary: true,
+                    number: false,
                 }
             ))
         );

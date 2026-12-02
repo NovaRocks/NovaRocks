@@ -26,6 +26,7 @@ use novarocks_result_contract::{
 use novarocks_result_render::{
     ArrowTrinoJsonEncoder, BoundedClientRowEncoder, RenderErrorKind as E, RenderTurnStatus,
 };
+use novarocks_type_contract::{CharacterKind, CharacterType};
 use std::sync::Arc;
 #[path = "support/native_json.rs"]
 mod native_json_fixture;
@@ -65,6 +66,7 @@ fn encoder(batch: RecordBatch, fields: Vec<RenderField>) -> ArrowTrinoJsonEncode
                         parametric_interval: false,
                         variant: true,
                         variant_binary: false,
+                        number: false,
                     },
                 ),
                 cols,
@@ -114,6 +116,147 @@ fn row(payload: &[u8]) -> Vec<u8> {
     out.extend_from_slice(payload);
     out
 }
+
+fn single_entry_map(keys: ArrayRef, values: ArrayRef) -> ArrayRef {
+    let entries = StructArray::new(
+        vec![
+            Arc::new(Field::new("keys", keys.data_type().clone(), false)),
+            Arc::new(Field::new("values", values.data_type().clone(), true)),
+        ]
+        .into(),
+        vec![keys, values],
+        None,
+    );
+    Arc::new(MapArray::new(
+        Arc::new(Field::new("entries", entries.data_type().clone(), false)),
+        OffsetBuffer::new(ScalarBuffer::from(vec![0, 1])),
+        entries,
+        None,
+        false,
+    ))
+}
+
+#[test]
+fn bounded_varchar_values_write_the_evaluated_text_in_nested_json() {
+    let text = format!("-1{}", "0".repeat(63));
+    let values: ArrayRef = Arc::new(StringViewArray::from(vec![text.as_str()]));
+    let element = Arc::new(Field::new("text", DataType::Utf8View, false));
+    let list = Arc::new(ListArray::new(
+        element.clone(),
+        OffsetBuffer::new(ScalarBuffer::from(vec![0, 1])),
+        values.clone(),
+        None,
+    ));
+    let member = Arc::new(StructArray::new(
+        vec![element].into(),
+        vec![values.clone()],
+        None,
+    ));
+    let map = single_entry_map(Arc::new(StringArray::from(vec!["k"])), values);
+    let varchar = field(
+        N::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, 64).unwrap()),
+        P::TrinoValue,
+        false,
+    );
+    let fields = vec![
+        field(N::List(Box::new(varchar.clone())), P::TrinoValue, true),
+        field(
+            N::Struct(vec![NamedRenderField {
+                name: "text".into(),
+                field: varchar.clone(),
+            }]),
+            P::TrinoValue,
+            true,
+        ),
+        field(
+            N::Map {
+                key: Box::new(field(N::String, P::TrinoValue, false)),
+                value: Box::new(RenderField {
+                    nullable: true,
+                    ..varchar
+                }),
+            },
+            P::TrinoValue,
+            true,
+        ),
+    ];
+    let expected = format!(r#"[["{text}"],["{text}"],{{"k":"{text}"}}]"#);
+    assert_eq!(
+        encode(encoder(input(vec![list, member, map]), fields), 9).0,
+        row(expected.as_bytes())
+    );
+}
+
+#[test]
+fn bounded_varchar_map_keys_check_direct_and_nested_width() {
+    let text = format!("-1{}", "0".repeat(63));
+    let keys: ArrayRef = Arc::new(StringViewArray::from(vec![text.as_str()]));
+    let member: ArrayRef = Arc::new(StructArray::new(
+        vec![Arc::new(Field::new("text", DataType::Utf8View, false))].into(),
+        vec![keys.clone()],
+        None,
+    ));
+    let varchar = field(
+        N::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, 64).unwrap()),
+        P::TrinoValue,
+        false,
+    );
+    let composite = field(
+        N::Struct(vec![NamedRenderField {
+            name: "text".into(),
+            field: varchar.clone(),
+        }]),
+        P::TrinoValue,
+        false,
+    );
+    for (keys, key) in [(keys, varchar), (member, composite)] {
+        let map = single_entry_map(keys, Arc::new(Int32Array::from(vec![1])));
+        let map_field = field(
+            N::Map {
+                key: Box::new(key),
+                value: Box::new(field(N::SignedInteger(32), P::TrinoValue, true)),
+            },
+            P::TrinoValue,
+            true,
+        );
+        let error = encoder(input(vec![map]), vec![map_field])
+            .step(&mut [0; 128])
+            .unwrap_err();
+        assert_eq!(error.kind, E::InvalidValue);
+    }
+}
+
+#[test]
+fn bounded_character_json_preserves_char_padding_and_varchar_streaming() {
+    let character = field(
+        N::BoundedCharacter(CharacterType::new(CharacterKind::Char, 2).unwrap()),
+        P::TrinoValue,
+        true,
+    );
+    let short = input(vec![Arc::new(StringViewArray::from(vec!["é"]))]);
+    assert_eq!(
+        encode(encoder(short, vec![character.clone()]), 5).0,
+        row("[\"é \"]".as_bytes())
+    );
+    let long = input(vec![Arc::new(StringViewArray::from(vec!["é中a"]))]);
+    let error = encoder(long, vec![character])
+        .step(&mut [0; 128])
+        .unwrap_err();
+    assert_eq!(error.kind, E::InvalidValue);
+
+    let text = format!("é\"\\\n{}", "x".repeat(V::SEGMENT_BYTES));
+    let escaped = format!(r#"["é\"\\\n{}"]"#, "x".repeat(V::SEGMENT_BYTES));
+    let varchar = field(
+        N::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, 64).unwrap()),
+        P::TrinoValue,
+        true,
+    );
+    let batch = input(vec![Arc::new(StringViewArray::from(vec![text.as_str()]))]);
+    let (actual, turns) = encode(encoder(batch, vec![varchar]), 127);
+    assert!(turns.len() > 1);
+    assert_eq!(actual, row(escaped.as_bytes()));
+}
+
 #[test]
 fn small_threshold_keeps_exact_json_payload_boundaries() {
     for total in [
@@ -225,6 +368,7 @@ fn repeated_occurrences_and_dictionary() {
                     parametric_interval: false,
                     variant: true,
                     variant_binary: false,
+                    number: false,
                 },
             ),
             cols,
@@ -412,7 +556,8 @@ fn native_and_dynamic_depth_boundaries() {
                     parametric_datetime: true,
                     parametric_interval: false,
                     variant: true,
-                    variant_binary: true
+                    variant_binary: true,
+                    number: false,
                 }
             ),
             vec![RenderColumn {
@@ -544,6 +689,7 @@ fn elements_reset_between_passes_and_sum_occurrences() {
                         parametric_interval: false,
                         variant: true,
                         variant_binary: false,
+                        number: false,
                     },
                 ),
                 cols,
@@ -577,6 +723,7 @@ fn wide_columns_and_many_small_rows() {
                         parametric_interval: false,
                         variant: true,
                         variant_binary: false,
+                        number: false,
                     },
                 ),
                 cols,

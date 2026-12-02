@@ -4540,8 +4540,10 @@ name = "novarocks-type-contract"
 version = "0.1.0"
 dependencies = [
  "arrow-schema",
+ "icu_properties",
  "novarocks-failure-contract",
  "novarocks-result-contract",
+ "num-bigint 0.5.1",
 ]
 
 [[package]]

@@ -115,7 +115,7 @@ fn json_constants_validate_only_reachable_nominal_cells() {
         let mut pools = p::ConstantPools::empty();
         pools.insert(p::ConstantPoolId::new(1), pool).unwrap();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
-        let result = super::validate_json_constants_in(&pools, &mut work);
+        let result = super::validate_nominal_binary_constants_in(&pools, &mut work);
         if valid {
             assert!(matches!(
                 result,
@@ -1448,4 +1448,109 @@ fn json_path_package_requires_its_function_guard_and_environment_owners() {
         refused(&missing_environment),
         PackageDecodeError::Package(p::FragmentPackageError::Parameter(_)),
     ));
+}
+
+#[test]
+fn number_constants_roundtrip_and_reject_damaged_carriers() {
+    use arrow::array::{Array, ArrayRef, LargeBinaryArray, ListArray, StructArray};
+    use arrow::buffer::OffsetBuffer;
+    use arrow::datatypes::{DataType, Field};
+    use novarocks_type_contract::{
+        FunctionValueType, Number, NumberError, ValueField, ValueKind, ValueLayout,
+        ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
+    };
+    use std::sync::Arc;
+
+    let control = Control::default();
+    let storage = ValueTypeStorageLifetime::pure();
+    let value_type = |kind| ValueTypeRef::try_new(kind, true, storage.clone()).unwrap();
+    let number_type = value_type(ValueKind::Nominal(ValueLogicalType::Number));
+    let values = [
+        "12345678901234567890123456789012345678901",
+        "0",
+        "NaN",
+        "-Infinity",
+        "+Infinity",
+    ]
+    .map(|text| text.parse::<Number>().unwrap());
+    let mut items = values
+        .iter()
+        .map(|value| Some(value.as_bytes()))
+        .chain([None])
+        .collect::<Vec<_>>();
+
+    let package = |array: ArrayRef, value| {
+        let layout = ValueLayout::try_new(array.data_type(), storage.clone()).unwrap();
+        let ty = FunctionValueType::try_from_value(value, layout).unwrap();
+        let pool = p::ConstantPool::try_new(
+            Arc::new(Field::new("c", array.data_type().clone(), true)),
+            ty,
+            array.to_data(),
+            crate::physical_package_v2::CONSTANT_POLICY_FIXTURE,
+            CompilePhase::Validate,
+            &control,
+        )
+        .unwrap();
+        values_package_with_pool(array.len(), 1, pool)
+    };
+
+    let rows = |items: &[Option<&[u8]>], covered| {
+        let list = ListArray::new(
+            Arc::new(Field::new("item", DataType::LargeBinary, true)),
+            OffsetBuffer::from_lengths([items.len()]),
+            Arc::new(LargeBinaryArray::from(items.to_vec())),
+            None,
+        );
+        let array = StructArray::new(
+            vec![Arc::new(Field::new(
+                "numbers",
+                list.data_type().clone(),
+                true,
+            ))]
+            .into(),
+            vec![Arc::new(list)],
+            Some(vec![covered].into()),
+        );
+        let list_type = value_type(ValueKind::List(number_type.clone()));
+        let ty = value_type(ValueKind::Struct(Box::from([ValueField::new(
+            "numbers",
+            list_type,
+            storage.clone(),
+        )])));
+        (Arc::new(array) as ArrayRef, ty)
+    };
+    let flat = Arc::new(LargeBinaryArray::from(items.clone())) as ArrayRef;
+    let (nested, nested_type) = rows(&items, true);
+    let model = model();
+    for (array, ty) in [(flat, number_type.clone()), (nested, nested_type)] {
+        let mut bytes = encode(&package(Arc::clone(&array), ty.clone())).unwrap();
+        let decoded = decode_fragment_package(&bytes, &model, &decode_limits(), &control).unwrap();
+        let pool = &decoded.constants().entries()[&p::ConstantPoolId::new(0)];
+        assert_eq!(pool.value_type().value_type(), &ty);
+        assert_eq!(pool.array().to_data(), array.to_data());
+        let wide = values[0].as_bytes();
+        let at = bytes
+            .windows(wide.len())
+            .position(|slice| slice == wide)
+            .unwrap();
+        bytes[at] = 2;
+        assert!(matches!(
+            decode_fragment_package(&bytes, &model, &decode_limits(), &control),
+            Err(PackageDecodeError::Constant(
+                PhysicalConstantCodecError::NumberValue(NumberError::InvalidCarrier)
+            )),
+        ));
+    }
+
+    items[0] = Some(b"\x02\x00\x40\x01");
+    let (array, ty) = rows(&items, true);
+    assert!(matches!(
+        encode(&package(array, ty)),
+        Err(PackageEncodeError::Constant(
+            PhysicalConstantCodecError::NumberValue(NumberError::InvalidCarrier)
+        )),
+    ));
+    let (array, ty) = rows(&items, false);
+    let bytes = encode(&package(array, ty)).unwrap();
+    decode_fragment_package(&bytes, &model, &decode_limits(), &control).unwrap();
 }

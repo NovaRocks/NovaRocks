@@ -110,6 +110,8 @@ fn render_exact_declarations_match(render: &RenderField, value: &ValueTypeRef) -
         (R::Json, _) | (_, ValueKind::Nominal(ValueLogicalType::Json)) => false,
         (R::Uuid, ValueKind::Nominal(ValueLogicalType::Uuid)) => true,
         (R::Uuid, _) | (_, ValueKind::Nominal(ValueLogicalType::Uuid)) => false,
+        (R::Number, ValueKind::Nominal(ValueLogicalType::Number)) => true,
+        (R::Number, _) | (_, ValueKind::Nominal(ValueLogicalType::Number)) => false,
         (R::BoundedCharacter(render), ValueKind::BoundedCharacter(declared)) => render == declared,
         (R::BoundedCharacter(_), _) | (_, ValueKind::BoundedCharacter(_)) => false,
         (R::Temporal(render), ValueKind::Temporal(declared)) => *render == (*declared).into(),
@@ -172,7 +174,7 @@ fn render_carrier_matches(
         | (R::String | R::BoundedCharacter(_), D::Utf8 | D::LargeUtf8 | D::Utf8View)
         | (R::Binary, D::Binary | D::BinaryView)
         | (R::Opaque(_), D::Binary)
-        | (R::Json | R::Variant, D::LargeBinary)
+        | (R::Json | R::Variant | R::Number, D::LargeBinary)
         | (R::Date, D::Date32) => true,
         (
             R::Decimal {

@@ -260,6 +260,7 @@ impl ColumnRefFactory {
             ValueLogicalType::Variant => Some(SqlType::Variant),
             ValueLogicalType::LargeInt => Some(SqlType::LargeInt),
             ValueLogicalType::Uuid => Some(SqlType::Uuid),
+            ValueLogicalType::Number => Some(SqlType::Number),
             _ => None,
         }
     }

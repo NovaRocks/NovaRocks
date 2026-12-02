@@ -472,6 +472,63 @@ fn array_common_allows_lossless_datetime_precision_across_carriers() {
 }
 
 #[test]
+fn array_common_checks_map_and_row_members_in_the_selected_domain() {
+    let map = |key, value| {
+        physical(
+            DataType::Map(
+                Arc::new(Field::new(
+                    "entries",
+                    DataType::Struct(
+                        [
+                            Field::new("key", key, false),
+                            Field::new("value", value, true),
+                        ]
+                        .to_vec()
+                        .into(),
+                    ),
+                    false,
+                )),
+                false,
+            ),
+            true,
+        )
+    };
+    let row = |name, field| {
+        physical(
+            DataType::Struct(vec![Field::new(name, field, true)].into()),
+            true,
+        )
+    };
+    for (source, target, allowed) in [
+        (
+            map(DataType::Null, DataType::Null),
+            map(DataType::Utf8View, DataType::Int32),
+            true,
+        ),
+        (
+            row("", DataType::Int32),
+            row("amount", DataType::Int64),
+            true,
+        ),
+        (
+            row("", DataType::Utf8View),
+            row("amount", DataType::Int64),
+            false,
+        ),
+    ] {
+        assert_eq!(
+            array_common_coercion_types_valid_observed::<Infallible>(
+                &nested(&source, false),
+                &nested(&target, false),
+                || Ok(())
+            )
+            .unwrap(),
+            allowed
+        );
+    }
+}
+
+#[test]
 fn array_common_does_not_promote_temporal_integer_carriers() {
     use crate::{TemporalPrecision, TemporalType};
 

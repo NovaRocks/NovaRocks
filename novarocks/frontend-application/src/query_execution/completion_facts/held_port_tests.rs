@@ -486,6 +486,7 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
                         parametric_interval: false,
                         variant: false,
                         variant_binary: false,
+                        number: false,
                     },
                 ),
             ),

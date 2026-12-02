@@ -28,7 +28,7 @@ mod render;
 pub use build::{Input, encode, parse};
 pub use codec::{Container, Entries, Entry, Kind, Lookup, Node, Number, Scalar};
 pub use novarocks_json_value_format::VERSION;
-pub(crate) use number::{FixedText, number_digits, write_scalar_text};
+pub(crate) use number::{FixedText, java_real_decimal, number_digits, write_scalar_text};
 pub use number::{java_double_decimal, write_scalar_cast};
 pub use render::{TextCursor, TextEvent, format};
 
@@ -36,6 +36,31 @@ use crate::KernelFailure;
 use std::fmt;
 
 pub const MAX_DEPTH: usize = 1024;
+
+/// Convert a checked SQL NUMBER to the native JSON NUMBER item.
+pub(crate) fn encode_sql_number(
+    value: novarocks_type_contract::NumberRef<'_>,
+    work: &mut impl JsonWork,
+) -> Result<Vec<u8>, JsonError> {
+    use novarocks_type_contract::NumberClass;
+
+    let coefficient;
+    let number = match value.class() {
+        NumberClass::Finite => {
+            let (negative, scale, magnitude) =
+                value.finite_parts().ok_or(JsonValueError::Scalar)?;
+            coefficient = number::Coefficient::from_magnitude(magnitude, negative)?;
+            Number::Finite {
+                scale: i32::from(scale),
+                coefficient: coefficient.as_bytes(),
+            }
+        }
+        NumberClass::NegativeInfinity => Number::NegativeInfinity,
+        NumberClass::PositiveInfinity => Number::PositiveInfinity,
+        NumberClass::NaN => Number::NaN,
+    };
+    encode(Input::Scalar(Scalar::Number(number)), work)
+}
 
 /// Errors at the native value boundary. External text syntax errors and
 /// failures reported by the actual query owner remain separate.

@@ -287,6 +287,7 @@ fn type_name_to_sql_type(data_type: &ast::TypeName) -> Result<SqlType, LiteralFa
         "boolean" | "bool" => Ok(SqlType::Boolean),
         "varchar" | "char" | "character" | "string" | "text" => Ok(SqlType::String),
         "json" | "jsonb" => Ok(SqlType::Json),
+        "number" if generic.arguments.is_empty() => Ok(SqlType::Number),
         "varbinary" | "binary" => Ok(SqlType::Binary),
         "bitmap" => Ok(SqlType::Bitmap),
         "hll" => Ok(SqlType::Hll),
@@ -562,7 +563,7 @@ pub fn sql_type_to_arrow_type(sql_type: &SqlType) -> Result<DataType, String> {
         SqlType::Float => Ok(DataType::Float32),
         SqlType::Double => Ok(DataType::Float64),
         SqlType::String | SqlType::BoundedCharacter(_) => Ok(DataType::Utf8View),
-        SqlType::Json => Ok(DataType::LargeBinary),
+        SqlType::Json | SqlType::Number => Ok(DataType::LargeBinary),
         SqlType::Binary => Ok(DataType::BinaryView),
         SqlType::Bitmap | SqlType::Hll | SqlType::Object | SqlType::Percentile => {
             Ok(DataType::Binary)
@@ -611,6 +612,17 @@ fn sql_type_to_arrow_field(
 ) -> Result<Field, String> {
     use novarocks_types::logical::{LogicalType as L, field_with_logical_type};
     let field = Field::new(name, sql_type_to_arrow_type(sql_type)?, nullable);
+    if *sql_type == SqlType::Number {
+        use novarocks_type_contract::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
+
+        let marker = ValueLogicalType::Number
+            .metadata_value()
+            .expect("nominal NUMBER metadata");
+        return Ok(field.with_metadata(std::collections::HashMap::from([(
+            NR_LOGICAL_TYPE_KEY.to_owned(),
+            marker.to_owned(),
+        )])));
+    }
     let logical = match sql_type {
         SqlType::Json => Some(L::Json),
         SqlType::Hll => Some(L::Hll),

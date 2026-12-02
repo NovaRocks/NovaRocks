@@ -44,6 +44,11 @@ false	false	true
 matched
 true
 
+-- query 12
+-- types	boolean
+matched
+true
+
 -- query 13
 -- types	boolean	boolean
 same_date	same_string

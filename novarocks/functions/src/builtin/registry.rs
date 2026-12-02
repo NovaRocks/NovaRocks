@@ -162,12 +162,33 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
             TypeSpec::Utf8,
         ),
         ("to_big_endian_64", vec![TypeSpec::Int64], TypeSpec::Binary),
+        ("to_big_endian_32", vec![TypeSpec::Int32], TypeSpec::Binary),
+        (
+            "from_big_endian_32",
+            vec![TypeSpec::Binary],
+            TypeSpec::Int32,
+        ),
+        (
+            "from_big_endian_64",
+            vec![TypeSpec::Binary],
+            TypeSpec::Int64,
+        ),
+        ("to_ieee754_32", vec![TypeSpec::Float32], TypeSpec::Binary),
+        ("from_ieee754_32", vec![TypeSpec::Binary], TypeSpec::Float32),
+        ("to_ieee754_64", vec![TypeSpec::Float64], TypeSpec::Binary),
+        ("from_ieee754_64", vec![TypeSpec::Binary], TypeSpec::Float64),
         ("to_hex", vec![TypeSpec::Binary], TypeSpec::Utf8),
         ("from_hex", vec![varchar.clone()], TypeSpec::Binary),
         ("from_hex", vec![TypeSpec::Binary], TypeSpec::Binary),
+        ("to_base32", vec![TypeSpec::Binary], TypeSpec::Utf8),
+        ("from_base32", vec![varchar.clone()], TypeSpec::Binary),
+        ("from_base32", vec![TypeSpec::Binary], TypeSpec::Binary),
         ("to_base64", vec![TypeSpec::Binary], TypeSpec::Utf8),
         ("from_base64", vec![varchar.clone()], TypeSpec::Binary),
         ("from_base64", vec![TypeSpec::Binary], TypeSpec::Binary),
+        ("to_base64url", vec![TypeSpec::Binary], TypeSpec::Utf8),
+        ("from_base64url", vec![varchar.clone()], TypeSpec::Binary),
+        ("from_base64url", vec![TypeSpec::Binary], TypeSpec::Binary),
         ("hmac_md5", vec![TypeSpec::Binary; 2], TypeSpec::Binary),
         ("hmac_sha1", vec![TypeSpec::Binary; 2], TypeSpec::Binary),
         ("hmac_sha256", vec![TypeSpec::Binary; 2], TypeSpec::Binary),
@@ -460,13 +481,53 @@ fn register_string_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // ---------------------------------------------------------------------------
 
 fn register_numeric_fns(m: &mut HashMap<String, Vec<Signature>>) {
+    use super::signature::CharacterWidth;
+    use novarocks_type_contract::CharacterKind;
+
+    let varchar = |width| TypeSpec::Character(CharacterKind::Varchar, width);
+    add(
+        m,
+        "to_base",
+        Signature::new(
+            vec![TypeSpec::Int64, TypeSpec::Int64],
+            varchar(CharacterWidth::Fixed(64)),
+        )
+        .with_argument_coercion(),
+    );
+    add(
+        m,
+        "from_base",
+        Signature::new(
+            vec![varchar(CharacterWidth::Argument("x")), TypeSpec::Int64],
+            TypeSpec::Int64,
+        )
+        .with_argument_coercion(),
+    );
+    for name in ["parse_data_size", "parse_presto_data_size"] {
+        add(
+            m,
+            name,
+            Signature::new(
+                vec![varchar(CharacterWidth::Argument("x"))],
+                TypeSpec::Decimal128(38, 0),
+            )
+            .with_argument_coercion(),
+        );
+    }
+    for argument in [TypeSpec::Int64, TypeSpec::Float64] {
+        add(
+            m,
+            "format_number",
+            Signature::new(vec![argument], TypeSpec::Utf8).with_argument_coercion(),
+        );
+    }
     for name in ["abs", "ceil", "ceiling", "floor", "sign"] {
         add_for_every(m, name, NUMERIC_PRESERVING_TYPES, |ty| {
             Signature::new(vec![ty.clone()], ty.clone()).with_argument_coercion()
         });
         let result = match name {
             "abs" => TypeSpec::Decimal128Of("D"),
-            "sign" => TypeSpec::DecimalSign,
+            "sign" => TypeSpec::Decimal128(1, 0),
             _ => TypeSpec::DecimalIntegralOf("D"),
         };
         add(
@@ -924,6 +985,12 @@ fn register_map_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // ---------------------------------------------------------------------------
 
 fn register_bitwise_fns(m: &mut HashMap<String, Vec<Signature>>) {
+    add(
+        m,
+        "bit_count",
+        Signature::new(vec![TypeSpec::Int64, TypeSpec::Int64], TypeSpec::Int64)
+            .with_argument_coercion(),
+    );
     for name in ["bitwise_and", "bitwise_or", "bitwise_xor"] {
         add(
             m,
