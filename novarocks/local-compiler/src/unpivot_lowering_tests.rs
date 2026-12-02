@@ -799,7 +799,7 @@ fn unpivot_complete_lowering_preserves_ordered_roles_repeated_sources_constants_
         let LocalConstant::Int32List(values) = &mapping.constants[1] else {
             panic!("actual Int32List");
         };
-        assert_eq!(values, &vec![index as i32, -2]);
+        assert_eq!(values.as_ref(), &[index as i32, -2]);
         let LocalConstant::Utf8Map(entries) = &mapping.constants[2] else {
             panic!("actual Utf8Map");
         };
@@ -996,7 +996,7 @@ fn unpivot_special_reference_borrows_nonnullable_source_under_nullable_joined_ou
         panic!("compiled Unpivot")
     };
     assert!(
-        matches!(&value_mappings[0].constants[1], LocalConstant::Int32List(values) if values == &vec![0,-2])
+        matches!(&value_mappings[0].constants[1], LocalConstant::Int32List(values) if values.as_ref() == [0, -2])
     );
     let LocalConstant::Scalar { expr_id, nullable } = &value_mappings[1].constants[1] else {
         panic!("individual Scalar NULL")
@@ -1155,7 +1155,7 @@ fn unpivot_wide_actual_mapping_compilation_crosses_quantum_and_keeps_entry_tail_
     assert_eq!(value_mappings.len(), 320);
     for index in [0, 1, 255, 256, 319] {
         assert!(
-            matches!(&value_mappings[index].constants[1],LocalConstant::Int32List(values)if values==&vec![index as i32,-2])
+            matches!(&value_mappings[index].constants[1], LocalConstant::Int32List(values) if values.as_ref() == [index as i32, -2])
         );
     }
     let expected = trace.events.into_inner().unwrap();

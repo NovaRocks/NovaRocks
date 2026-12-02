@@ -1132,7 +1132,7 @@ impl CompiledFinishStatistics {
                                 "expands an Int32List constant into {literal_type:?}"
                             )));
                         }
-                        LiteralSource::Int32List(Arc::from(values.as_slice()))
+                        LiteralSource::Int32List(Arc::clone(values))
                     }
                     UnpivotConstant::Utf8Map(entries) => {
                         if map_entries_field(literal_type).is_none() {
@@ -1140,7 +1140,7 @@ impl CompiledFinishStatistics {
                                 "expands a Utf8Map constant into {literal_type:?}"
                             )));
                         }
-                        LiteralSource::Utf8Map(Arc::from(entries.as_slice()))
+                        LiteralSource::Utf8Map(Arc::clone(entries))
                     }
                 });
             }

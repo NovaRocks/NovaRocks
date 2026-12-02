@@ -656,13 +656,14 @@ pub(crate) struct FinishLoweringInput<'a> {
 /// Lower one admitted finish over its writer multiplex and optional summary. The finish
 /// reads the receiver's layout unchanged as its multiplex relation and
 /// publishes its root relation with the frozen relation names.
-pub(crate) fn lower_finish_with_creation<H>(
+pub(crate) fn lower_finish_with_creation<H, P: crate::project_metadata::ProjectMetadataScope>(
     package: &FragmentPackage,
     node: &PhysicalNode,
     id: ProgramNodeId,
     input: FinishLoweringInput<'_>,
     control: &dyn PureCompileControl,
     creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    metadata: &mut crate::project_metadata::ProjectMetadataMode<'_, P>,
 ) -> Result<LoweredFinish, crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = (|| {
@@ -696,6 +697,7 @@ pub(crate) fn lower_finish_with_creation<H>(
             },
             &mut work,
             creation,
+            metadata,
         )?;
         let mut channels = Vec::new();
         reserve_vec(

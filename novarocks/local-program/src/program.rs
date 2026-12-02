@@ -146,8 +146,8 @@ pub enum UnpivotConstant {
         expr_id: ProgramRootRef,
         nullable: bool,
     },
-    Int32List(Vec<i32>),
-    Utf8Map(Vec<(Arc<str>, Arc<str>)>),
+    Int32List(Arc<[i32]>),
+    Utf8Map(Arc<[(Arc<str>, Arc<str>)]>),
 }
 
 #[derive(Clone, Debug)]
@@ -2924,7 +2924,7 @@ mod tests {
                     WriterGroupedUnpivotMapping {
                         grouping_key: 0,
                         input_value_slot_id: SlotId::new(1),
-                        constants: vec![UnpivotConstant::Int32List(vec![2])],
+                        constants: vec![UnpivotConstant::Int32List(Arc::from([2]))],
                     },
                     WriterGroupedUnpivotMapping {
                         grouping_key: 1,
@@ -2985,7 +2985,7 @@ mod tests {
             })
             .is_ok()
         );
-        assert!(make_program(UnpivotConstant::Utf8Map(vec![])).is_ok());
+        assert!(make_program(UnpivotConstant::Utf8Map(Arc::from([]))).is_ok());
         for index in [1, usize::MAX] {
             assert!(matches!(
                 make_program(UnpivotConstant::Scalar {

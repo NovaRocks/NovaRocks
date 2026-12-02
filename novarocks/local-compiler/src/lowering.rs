@@ -1967,6 +1967,7 @@ fn lower_with_creation<
                     },
                     work.control(),
                     creation,
+                    metadata,
                 )?;
                 source_requirements.push(lowered.requirement);
                 channels.extend(lowered.channels);

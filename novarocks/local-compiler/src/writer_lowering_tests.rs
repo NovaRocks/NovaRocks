@@ -2182,7 +2182,7 @@ fn finish_final_calls_and_the_grouped_unpivot_lower_onto_their_relations() {
         else {
             panic!("mapping {mapping} keeps its list, scalar and map constants");
         };
-        assert_eq!(fields, &vec![mapping as i32 + 1]);
+        assert_eq!(fields.as_ref(), &[mapping as i32 + 1]);
         assert!(properties.is_empty());
         assert!(!nullable);
         // The blob type is the actual node-unit constant root, preserving its CV source.

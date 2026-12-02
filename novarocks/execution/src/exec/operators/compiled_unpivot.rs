@@ -303,7 +303,7 @@ impl CompiledUnpivotProcessorFactory {
                                 output_type(target)
                             )));
                         }
-                        LiteralSource::Int32List(Arc::from(values.as_slice()))
+                        LiteralSource::Int32List(Arc::clone(values))
                     }
                     UnpivotConstant::Utf8Map(entries) => {
                         if map_entries_field(output_type(target)).is_none()
@@ -317,7 +317,7 @@ impl CompiledUnpivotProcessorFactory {
                                 output_type(target)
                             )));
                         }
-                        LiteralSource::Utf8Map(Arc::from(entries.as_slice()))
+                        LiteralSource::Utf8Map(Arc::clone(entries))
                     }
                 };
                 sources.push(source);

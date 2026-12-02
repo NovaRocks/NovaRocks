@@ -1239,47 +1239,13 @@ fn build_recursive_node(
                 Some(novarocks_local_program::StaticSinkProgram::RootResult(contract))
                     if contract.kind()==novarocks_result_contract::RootOutputKind::InternalFacts(novarocks_result_contract::InternalResultDomain::StatisticsArtifactV1));
             if statistics_root {
-                let mappings = value_mappings
-                    .iter()
-                    .map(|mapping| {
-                        Ok(crate::exec::node::unpivot::UnpivotValueMapping {
-                            input_value_slot_id: mapping.input_value_slot_id,
-                            constants: mapping
-                                .constants
-                                .iter()
-                                .map(|value| match value {
-                                    novarocks_local_program::UnpivotConstant::Scalar {
-                                        expr_id,
-                                        nullable,
-                                    } => Ok(crate::exec::node::unpivot::UnpivotConstant::Scalar {
-                                        expr_id: *expr_id,
-                                        nullable: *nullable,
-                                    }),
-                                    novarocks_local_program::UnpivotConstant::Int32List(values) => {
-                                        Ok(crate::exec::node::unpivot::UnpivotConstant::Int32List(
-                                            values.clone(),
-                                        ))
-                                    }
-                                    novarocks_local_program::UnpivotConstant::Utf8Map(values) => {
-                                        Ok(crate::exec::node::unpivot::UnpivotConstant::Utf8Map(
-                                            values
-                                                .iter()
-                                                .map(|(k, v)| (k.to_string(), v.to_string()))
-                                                .collect(),
-                                        ))
-                                    }
-                                })
-                                .collect::<ExecutionResult<Vec<_>>>()?,
-                        })
-                    })
-                    .collect::<ExecutionResult<Vec<_>>>()?;
                 let node = &program.graph().nodes()[id.index()];
                 ctx.add_factory(&mut build.pipeline, Box::new(
                     crate::exec::operators::StatisticsMaterializerFactory::try_new_compiled(
                         Arc::clone(program),
                         *value_output_slot_id,
                         literal_output_slot_ids.clone(),
-                        mappings,
+                        value_mappings.clone(),
                         program.graph().nodes()[input.index()]
                             .output_layout()
                             .slots(),

@@ -530,8 +530,9 @@ fn original_work_funds_selected_unpivot_collections_before_copy() {
     let bytes = selected_unpivot_collections_package();
     let mut compiler = interpreter();
     compiler.decode_limits = PackageDecodeLimits::FROZEN;
+    let roster = Layout::array::<(Arc<str>, Arc<str>)>(UNPIVOT_MAP_ENTRIES).unwrap();
     let mut quote =
-        std::mem::size_of::<(Arc<str>, Arc<str>)>() * UNPIVOT_MAP_ENTRIES + ATTRIBUTION_TOKEN_BYTES;
+        roster.size() + arc_layout(roster).unwrap().size() + 2 * ATTRIBUTION_TOKEN_BYTES;
     for index in 0..UNPIVOT_MAP_ENTRIES {
         for bytes in [6, unpivot_map_text(index).len()] {
             let text = Layout::array::<u8>(bytes).unwrap();
@@ -594,7 +595,7 @@ fn original_work_funds_selected_unpivot_collections_before_copy() {
             else {
                 panic!("expected the original list then map");
             };
-            assert_eq!(list.as_slice(), &[2, -7, 0]);
+            assert_eq!(list.as_ref(), &[2, -7, 0]);
             assert_eq!(map.len(), UNPIVOT_MAP_ENTRIES);
             for (index, (key, value)) in map.iter().enumerate() {
                 assert_eq!(key.as_ref(), format!("k{index:05}"));

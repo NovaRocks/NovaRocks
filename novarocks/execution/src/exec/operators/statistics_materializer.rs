@@ -1380,12 +1380,12 @@ mod tests {
         let mapping = UnpivotValueMapping {
             input_value_slot_id: SlotId::new(99),
             constants: vec![
-                UnpivotConstant::Int32List(ids),
+                UnpivotConstant::Int32List(ids.into()),
                 UnpivotConstant::Scalar {
                     expr_id,
                     nullable: false,
                 },
-                UnpivotConstant::Utf8Map(Vec::new()),
+                UnpivotConstant::Utf8Map(Arc::from([])),
             ],
         };
         StatisticsMaterializerFactory::from_test_facts(

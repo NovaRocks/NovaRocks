@@ -15,27 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_local_program::ProgramRootRef;
+pub use novarocks_local_program::{UnpivotConstant, UnpivotMapping as UnpivotValueMapping};
 use novarocks_types::SlotId;
 
 #[derive(Clone, Debug)]
 pub struct UnpivotPassthroughColumn {
     pub input_slot_id: SlotId,
     pub output_slot_id: SlotId,
-}
-
-#[derive(Clone, Debug)]
-pub struct UnpivotValueMapping {
-    pub input_value_slot_id: SlotId,
-    pub constants: Vec<UnpivotConstant>,
-}
-
-#[derive(Clone, Debug)]
-pub enum UnpivotConstant {
-    Scalar {
-        expr_id: ProgramRootRef,
-        nullable: bool,
-    },
-    Int32List(Vec<i32>),
-    Utf8Map(Vec<(String, String)>),
 }

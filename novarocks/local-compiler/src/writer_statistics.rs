@@ -33,9 +33,17 @@
 //! body; this compiler never reconstructs a substitute context.
 
 use crate::{
-    aggregate::kernel_phase, assert_rows::reserve_vec, expressions::ExpressionLoweringError,
+    aggregate::kernel_phase,
+    assert_rows::reserve_vec,
+    expressions::ExpressionLoweringError,
     lowering::FragmentCompileError,
+    project_metadata::{ProjectMetadataMode, ProjectMetadataScope},
+    unpivot::{
+        collection_layout, collection_requests, count_copy_request, reserve_collection,
+        seal_collection,
+    },
 };
+use novarocks_constant_contract::SelectedUtf8Map;
 use novarocks_functions::{
     AggregateBindingSelection, AggregateKernelPhase, AggregateOverloadIdentity, ConstantError,
     FunctionBindingSelection, FunctionResultType, PureCallSpecialization,
@@ -53,7 +61,8 @@ use novarocks_physical_plan::{
     WriterRelationFieldRole, WriterRelationSchema, WriterTarget,
 };
 use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, FunctionKind, FunctionValueType,
+    CompileCheckpoints, CompileControlError, CompilePhase, CompleteMetadataRequestFacts,
+    FunctionKind, FunctionValueType, ValueSchemaCreation, owned_resources::layout::arc_layout,
 };
 use novarocks_types::SlotId;
 use std::{collections::BTreeMap, sync::Arc};
@@ -401,12 +410,13 @@ pub(crate) fn finish_statistics_slots(spec: &WriterFinishSpec) -> usize {
 }
 
 /// Lower one admitted finish's final calls and grouped Unpivot.
-pub(crate) fn lower_finish_statistics<H>(
+pub(crate) fn lower_finish_statistics<H, P: ProjectMetadataScope>(
     package: &FragmentPackage,
     spec: &WriterFinishSpec,
     channels: FinishStatisticsChannels<'_>,
     work: &mut CompileCheckpoints<'_>,
     creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    metadata: &mut ProjectMetadataMode<'_, P>,
 ) -> Result<LoweredFinishStatistics, crate::FragmentCreationError<H>> {
     let Some(unpivot) = &spec.grouped_unpivot else {
         return Ok(LoweredFinishStatistics {
@@ -556,6 +566,8 @@ pub(crate) fn lower_finish_statistics<H>(
                 value_type(*output)?,
                 channels.expressions,
                 work,
+                creation,
+                metadata,
             )?);
             work.step()?;
         }
@@ -639,14 +651,16 @@ fn collection_domain(
 /// constant is the root definition its `FinishUnpivotConstant` root
 /// evaluates; a collection constant is copied from the package's checked
 /// constant pools.
-fn lower_constant(
+fn lower_constant<H, P: ProjectMetadataScope>(
     package: &FragmentPackage,
     node: NodeId,
     constant: &SourceConstant,
     output: &FunctionValueType,
     expressions: &crate::expressions::RootMap,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<UnpivotConstant, FragmentCompileError> {
+    creation: &mut ValueSchemaCreation<'_, H>,
+    metadata: &mut ProjectMetadataMode<'_, P>,
+) -> Result<UnpivotConstant, crate::FragmentCreationError<H>> {
     match constant {
         SourceConstant::Scalar(id) => {
             let definition = crate::expressions::bound_root(package, node, *id)?;
@@ -657,12 +671,14 @@ fn lower_constant(
             ) {
                 return Err(FragmentCompileError::Invalid(
                     "writer grouped Unpivot scalar source is not a static constant",
-                ));
+                )
+                .into());
             }
             if definition.ty.nullable() && !output.nullable() {
                 return Err(FragmentCompileError::Invalid(
                     "writer grouped Unpivot constant narrows its Root field",
-                ));
+                )
+                .into());
             }
             work.flush()?;
             let same = definition
@@ -673,7 +689,8 @@ fn lower_constant(
             if !same {
                 return Err(FragmentCompileError::Invalid(
                     "writer grouped Unpivot constant differs from its Root field",
-                ));
+                )
+                .into());
             }
             Ok(UnpivotConstant::Scalar {
                 expr_id: *expressions.get(id).ok_or(FragmentCompileError::Invalid(
@@ -696,19 +713,26 @@ fn lower_constant(
             let selected = selected.ok_or(FragmentCompileError::Invalid(
                 "writer grouped Unpivot Int32List constant is NULL",
             ))?;
-            let mut copied = Vec::new();
-            reserve_vec(&mut copied, selected.len(), work)?;
-            for index in 0..selected.len() {
-                let item = selected
-                    .item_observed(index, work)
-                    .map_err(collection_error)?
-                    .ok_or(FragmentCompileError::Invalid(
-                        "writer grouped Unpivot Int32List item is NULL",
-                    ))?;
-                copied.push(item);
-                work.step()?;
-            }
-            Ok(UnpivotConstant::Int32List(copied))
+            metadata.materialize_unpivot_collection(
+                work,
+                |_| Ok(collection_requests::<i32, H>(selected.len())?.facts()),
+                |work| {
+                    let mut copied = reserve_collection::<i32, H>(selected.len(), work, creation)?;
+                    for index in 0..selected.len() {
+                        let item = selected
+                            .item_observed(index, work)
+                            .map_err(collection_error)?
+                            .ok_or(FragmentCompileError::Invalid(
+                                "writer grouped Unpivot Int32List item is NULL",
+                            ))?;
+                        copied.push(item);
+                        work.step()?;
+                    }
+                    Ok(UnpivotConstant::Int32List(seal_collection(
+                        copied, work, creation,
+                    )?))
+                },
+            )
         }
         SourceConstant::Utf8Map(reference) => {
             let value = package
@@ -724,27 +748,67 @@ fn lower_constant(
             let selected = selected.ok_or(FragmentCompileError::Invalid(
                 "writer grouped Unpivot Utf8Map constant is NULL",
             ))?;
-            let mut copied = Vec::new();
-            reserve_vec(&mut copied, selected.len(), work)?;
-            for index in 0..selected.len() {
-                let (key, value) = selected
-                    .item_observed(index, work)
-                    .map_err(collection_error)?;
-                let key = key.ok_or(FragmentCompileError::Invalid(
-                    "writer grouped Unpivot Utf8Map key is NULL",
-                ))?;
-                let value = value.ok_or(FragmentCompileError::Invalid(
-                    "writer grouped Unpivot Utf8Map value is NULL",
-                ))?;
-                work.flush()?;
-                let entry: (Arc<str>, Arc<str>) = (Arc::from(key), Arc::from(value));
-                work.flush()?;
-                copied.push(entry);
-                work.step()?;
-            }
-            Ok(UnpivotConstant::Utf8Map(copied))
+            metadata.materialize_unpivot_collection(
+                work,
+                |work| grouped_map_requests(&selected, work),
+                |work| {
+                    let mut copied = reserve_collection::<(Arc<str>, Arc<str>), H>(
+                        selected.len(),
+                        work,
+                        creation,
+                    )?;
+                    for index in 0..selected.len() {
+                        let (key, value) = grouped_map_entry(&selected, index, work)?;
+                        let mut copy_text = |text: &str| {
+                            let layout = arc_layout(collection_layout::<u8>(text.len())?)?;
+                            crate::creation::request(layout, creation, work)?;
+                            let value = Arc::from(text);
+                            work.flush()?;
+                            Ok::<_, crate::FragmentCreationError<H>>(value)
+                        };
+                        copied.push((copy_text(key)?, copy_text(value)?));
+                        work.step()?;
+                    }
+                    Ok(UnpivotConstant::Utf8Map(seal_collection(
+                        copied, work, creation,
+                    )?))
+                },
+            )
         }
     }
+}
+
+fn grouped_map_entry<'a>(
+    selected: &'a SelectedUtf8Map<'_>,
+    index: usize,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(&'a str, &'a str), FragmentCompileError> {
+    let (key, value) = selected
+        .item_observed(index, work)
+        .map_err(collection_error)?;
+    let key = key.ok_or(FragmentCompileError::Invalid(
+        "writer grouped Unpivot Utf8Map key is NULL",
+    ))?;
+    let value = value.ok_or(FragmentCompileError::Invalid(
+        "writer grouped Unpivot Utf8Map value is NULL",
+    ))?;
+    Ok((key, value))
+}
+
+fn grouped_map_requests<H>(
+    selected: &SelectedUtf8Map<'_>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<CompleteMetadataRequestFacts, crate::FragmentCreationError<H>> {
+    let mut requests = collection_requests::<(Arc<str>, Arc<str>), H>(selected.len())?;
+    for index in 0..selected.len() {
+        let (key, value) = grouped_map_entry(selected, index, work)?;
+        for text in [key, value] {
+            let layout = arc_layout(collection_layout::<u8>(text.len())?)?;
+            count_copy_request(&mut requests, layout)?;
+        }
+        work.step()?;
+    }
+    Ok(requests.facts())
 }
 
 /// Prepare every frozen writer Partial and Final call of the fragment through

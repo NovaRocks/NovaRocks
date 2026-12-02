@@ -481,14 +481,7 @@ fn lower_core_with_creation<H, P: ProjectMetadataScope>(
                     ))?;
                     metadata.materialize_unpivot_collection::<_, crate::FragmentCreationError<H>>(
                         work,
-                        |_| {
-                            let mut requests = MetadataRequestSum::default();
-                            count_copy_request(
-                                &mut requests,
-                                collection_layout::<i32>(selected.len())?,
-                            )?;
-                            Ok(requests.facts())
-                        },
+                        |_| Ok(collection_requests::<i32, H>(selected.len())?.facts()),
                         |work| {
                             let mut copied =
                                 reserve_collection::<i32, H>(selected.len(), work, creation)?;
@@ -500,7 +493,9 @@ fn lower_core_with_creation<H, P: ProjectMetadataScope>(
                                 copied.push(item);
                                 work.step()?;
                             }
-                            Ok(UnpivotConstant::Int32List(copied))
+                            Ok(UnpivotConstant::Int32List(seal_collection(
+                                copied, work, creation,
+                            )?))
                         },
                     )?
                 }
@@ -533,7 +528,9 @@ fn lower_core_with_creation<H, P: ProjectMetadataScope>(
                                 ));
                                 work.step()?;
                             }
-                            Ok(UnpivotConstant::Utf8Map(copied))
+                            Ok(UnpivotConstant::Utf8Map(seal_collection(
+                                copied, work, creation,
+                            )?))
                         },
                     )?
                 }
@@ -631,16 +628,26 @@ fn special_source_domain(
     Ok(())
 }
 
-fn collection_layout<T>(len: usize) -> Result<Layout, CompileControlError> {
+pub(crate) fn collection_layout<T>(len: usize) -> Result<Layout, CompileControlError> {
     Layout::array::<T>(len).map_err(|_| CompileControlError::ResourceExhausted)
 }
 
-fn count_copy_request(
+pub(crate) fn count_copy_request(
     sum: &mut MetadataRequestSum,
     layout: Layout,
 ) -> Result<(), CompileControlError> {
     sum.allocation(layout, 1)
         .map_err(|_| CompileControlError::ResourceExhausted)
+}
+
+pub(crate) fn collection_requests<T, H>(
+    len: usize,
+) -> Result<MetadataRequestSum, crate::FragmentCreationError<H>> {
+    let mut requests = MetadataRequestSum::default();
+    let storage = collection_layout::<T>(len)?;
+    count_copy_request(&mut requests, storage)?;
+    count_copy_request(&mut requests, arc_layout(storage)?)?;
+    Ok(requests)
 }
 
 fn map_entry<'a>(
@@ -660,11 +667,7 @@ fn utf8_map_requests<H>(
     selected: &SelectedUtf8Map<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<CompleteMetadataRequestFacts, crate::FragmentCreationError<H>> {
-    let mut sum = MetadataRequestSum::default();
-    count_copy_request(
-        &mut sum,
-        collection_layout::<(Arc<str>, Arc<str>)>(selected.len())?,
-    )?;
+    let mut sum = collection_requests::<(Arc<str>, Arc<str>), H>(selected.len())?;
     for index in 0..selected.len() {
         let (key, value) = map_entry(selected, index, work)?;
         for text in [key, value] {
@@ -677,7 +680,7 @@ fn utf8_map_requests<H>(
     Ok(sum.facts())
 }
 
-fn reserve_collection<T, H>(
+pub(crate) fn reserve_collection<T, H>(
     len: usize,
     work: &mut CompileCheckpoints<'_>,
     creation: &mut ValueSchemaCreation<'_, H>,
@@ -688,6 +691,18 @@ fn reserve_collection<T, H>(
     let reserved = output.try_reserve_exact(len);
     reservation_exit(reserved, work)?;
     Ok(output)
+}
+
+pub(crate) fn seal_collection<T, H>(
+    items: Vec<T>,
+    work: &mut CompileCheckpoints<'_>,
+    creation: &mut ValueSchemaCreation<'_, H>,
+) -> Result<Arc<[T]>, crate::FragmentCreationError<H>> {
+    let storage = collection_layout::<T>(items.len())?;
+    crate::creation::request(arc_layout(storage)?, creation, work)?;
+    let sealed = Arc::from(items);
+    work.flush()?;
+    Ok(sealed)
 }
 
 fn copy_text<H>(
