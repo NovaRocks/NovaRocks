@@ -153,9 +153,11 @@ impl Control {
         let (catalog, rest) = table.split_once('.').context("fixture catalog absent")?;
         let (namespace, name) = rest.split_once('.').context("fixture namespace absent")?;
         let id = phase.snapshot;
-        let selection = historical
-            .then(|| format!(" FOR VERSION AS OF {id}"))
-            .unwrap_or_default();
+        let selection = if historical {
+            format!(" FOR VERSION AS OF {id}")
+        } else {
+            String::new()
+        };
         let all = check == (Check::Rows { all: true });
         let condition = if all { "" } else { " WHERE p = 1" };
         let prefix = if check == Check::Profile {

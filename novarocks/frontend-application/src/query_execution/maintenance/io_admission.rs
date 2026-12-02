@@ -2779,7 +2779,6 @@ mod original_governor_tests {
         reserve(&mut new_work, 1536).unwrap();
         assert_eq!(floor(), 128 + 1536);
         drop(new_work);
-        drop(reserve);
         assert!(source.poll_quiescent(&root.owner, &mut cx).is_ready());
         drive_original(&mut driver);
         drop(source);
