@@ -701,7 +701,7 @@ impl<'a> super::AnalyzerContext<'a> {
         // Build scope
         let mut scope = self.new_scope();
         let crate::planner::table::ScanSource::Sql(source) = &mut table_def.source;
-        let mv_view_columns = source.mv_view_columns.take();
+        let mv_view_columns = source.mv_view.take().map(|view| view.storage_ordinals);
         let qualifier = alias_name.as_deref().unwrap_or_else(|| {
             if mv_view_columns.is_some() {
                 &tbl

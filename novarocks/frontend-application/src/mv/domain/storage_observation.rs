@@ -919,7 +919,10 @@ mod tests {
             &context(1024),
         )
         .unwrap();
-        assert_eq!(observed.table_object_id(), &object_id(b"exact-object"));
+        assert_eq!(
+            observed.exact_schema().object_id,
+            object_id(b"exact-object")
+        );
         assert_eq!(observed.exact_schema().metadata_version, version);
         assert_eq!(
             observed.exact_schema().schema_version.as_bytes(),

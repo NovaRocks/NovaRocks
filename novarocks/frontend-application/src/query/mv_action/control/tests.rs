@@ -128,7 +128,7 @@ async fn same_nonclone_drop_guard_uses_only_applied_finite_requests_after_root_c
     let service =
         MvKeyedReadinessService::new(repository.clone(), Arc::new(ProcessRuntime::default()));
     let view = service.in_requests(requests.clone());
-    let target = MvTarget::from_parts(Some("c"), "db", "mv");
+    let target = novarocks_mv_application::product::MvTarget::from_parts(Some("c"), "db", "mv");
     let facts =
         crate::mv::domain::test_admission::sample_keyed_projection(target.clone(), Some(10));
     drive(

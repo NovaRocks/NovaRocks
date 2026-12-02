@@ -405,6 +405,7 @@ struct Fixture {
     catalog: CatalogHandle,
     target: MvTarget,
     managed: ManagedMvTarget,
+    public: novarocks_spi::connector::ConnectorCurrentView,
 }
 
 impl Fixture {
@@ -412,9 +413,13 @@ impl Fixture {
         let (catalog, _) = keyed_view_fixture(Some(17), true);
         let target = MvTarget::from_parts(Some("ice"), "sales", "mv");
         let facts = KeyedProjectionFixture::new(target.clone(), Some(17))
-            .build()
+            .build_view_backed()
             .unwrap();
         let observed = observed_current_keyed(&facts, catalog.clone());
+        let public = novarocks_mv_application::persistence::test_support::fixture_public_view(
+            &observed.view.table,
+            facts.definition(),
+        );
         let descriptor = ConnectorInstanceDescriptor {
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
             instance_id: observed.view.table.instance_id.clone(),
@@ -481,6 +486,7 @@ impl Fixture {
             catalog,
             target,
             managed,
+            public,
         }
     }
 
@@ -497,6 +503,7 @@ impl Fixture {
         ManagedTargetCurrentSource {
             entrance: &self.entrance,
             connector_control: &self.resolver,
+            public: &self.public,
             published: None,
             convergence,
         }
@@ -663,7 +670,7 @@ async fn original_current_source_borrows_the_same_pending_capture_and_exact_admi
     let (release, gate) = tokio::sync::oneshot::channel();
     *fixture.caps.async_capture_gate.lock().unwrap() = Some(gate);
     let source = OriginalManagedTargetCurrentSource {
-        public: None,
+        public: Some(&fixture.public),
         entrance: &fixture.entrance,
         connector_control: &fixture.resolver,
         published: None,
@@ -729,7 +736,7 @@ async fn original_current_source_keeps_the_actual_keyed_provider_cause() {
     *fixture.caps.project_refusal.lock().unwrap() = Some(refusal);
     let registration = CurrentProjectionCapture::new();
     let source = OriginalManagedTargetCurrentSource {
-        public: None,
+        public: Some(&fixture.public),
         entrance: &fixture.entrance,
         connector_control: &fixture.resolver,
         published: None,

@@ -1618,7 +1618,7 @@ fn catalog_lookup_target_matches_table(
     use crate::planner::table::{ScanSource, SqlScanKind, SqlTableVersionSelector};
 
     let ScanSource::Sql(source) = &table.planner.source;
-    if source.mv_view_columns.is_some() {
+    if source.mv_view.is_some() {
         return matches!(need.target, CatalogLookupTarget::Table { .. })
             && need.version().is_none()
             && source.table.catalog == need.relation.catalog

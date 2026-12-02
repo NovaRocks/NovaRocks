@@ -506,11 +506,13 @@ pub fn project_public_mv_storage(
     storage_names: &[String],
     snapshot: i64,
 ) -> Result<ResolvedAnalyzerTable, String> {
-    use crate::planner::table::{ScanSource, SqlScanKind, SqlTableVersionSelector};
+    use crate::planner::table::{
+        ScanSource, SqlMvViewProjection, SqlScanKind, SqlTableIdentity, SqlTableVersionSelector,
+    };
     let ScanSource::Sql(source) = &mut materialization.planner.source;
     if !matches!(source.kind, SqlScanKind::FrozenInputSet { version: SqlTableVersionSelector::Snapshot(id) } if id == snapshot)
         || source.table.catalog != identity.catalog
-        || source.mv_view_columns.is_some()
+        || source.mv_view.is_some()
         || columns.len() != storage_names.len()
     {
         return Err("Public MV output does not identify its exact frozen storage scan".into());
@@ -545,7 +547,14 @@ pub fn project_public_mv_storage(
         .planner
         .iceberg_row_lineage_metadata_columns
         .clear();
-    source.mv_view_columns = Some(ordinals.into_boxed_slice());
+    source.mv_view = Some(SqlMvViewProjection {
+        identity: SqlTableIdentity {
+            catalog: identity.catalog.clone(),
+            namespace: identity.namespace.clone(),
+            table: identity.table.clone(),
+        },
+        storage_ordinals: ordinals.into_boxed_slice(),
+    });
     Ok(materialization)
 }
 
@@ -1093,7 +1102,10 @@ mod tests {
         let ScanSource::Sql(projected) = &projection.planner.source;
         assert_eq!(projected.table.table, "orders");
         assert_eq!(
-            projected.mv_view_columns.as_deref(),
+            projected
+                .mv_view
+                .as_ref()
+                .map(|view| view.storage_ordinals.as_ref()),
             Some([1, 0].as_slice())
         );
         assert!(project_public_mv_storage(original, &public, &columns, &fields, 421).is_err());

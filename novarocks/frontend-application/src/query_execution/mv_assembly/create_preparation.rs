@@ -42,6 +42,17 @@ use novarocks_spi::connector::{
 };
 use std::sync::Arc;
 
+fn unsupported_mv_create(message: &'static str) -> PreparationError {
+    let error = ConnectorError::new(ConnectorErrorKind::Unsupported, message);
+    let cause = novarocks_failure_contract::SharedFailureCause::from_static_detail(error, message);
+    MvApplicationError::new(
+        crate::mv::domain::application::MvApplicationErrorKind::Engine,
+        message,
+    )
+    .with_original_failure(cause)
+    .into()
+}
+
 /// Original SQL, exact operation identity and already selected application
 /// leaves. This reader can observe and check a target before any write begins.
 pub(crate) struct MvCreatePreparationInput {
@@ -86,12 +97,9 @@ async fn prepare_create_inner(
     input.context.original_operation_control().check_active()?;
     let capabilities = io.view_capabilities(&lease, input.context.clone()).await?;
     if !capabilities.load {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
+        return Err(unsupported_mv_create(
             "Catalog does not support loading Iceberg views",
-        )
-        .with_public_failure_detail()
-        .into());
+        ));
     }
     let existing = io
         .current_view(
@@ -140,12 +148,9 @@ async fn prepare_create_inner(
                 .into());
             }
             _ => {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::Unsupported,
+                return Err(unsupported_mv_create(
                     "Existing object is not a Materialized View",
-                )
-                .with_public_failure_detail()
-                .into());
+                ));
             }
         }
     } else {
@@ -160,12 +165,9 @@ async fn prepare_create_inner(
             .await
         {
             Ok(_) => {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::Unsupported,
+                return Err(unsupported_mv_create(
                     "Existing table is not a Materialized View",
-                )
-                .with_public_failure_detail()
-                .into());
+                ));
             }
             Err(error) if error.kind() == ConnectorErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
@@ -178,10 +180,9 @@ async fn prepare_create_inner(
         capabilities.create
     };
     if !supports_write || !capabilities.storage_table {
-        return Err(ConnectorError::new(ConnectorErrorKind::Unsupported,
-            "Catalog does not support creating Iceberg materialized views with a storage-table identifier")
-            .with_public_failure_detail()
-            .into());
+        return Err(unsupported_mv_create(
+            "Catalog does not support creating Iceberg materialized views with a storage-table identifier",
+        ));
     }
     let canonical = crate::mv::domain::analysis::canonicalize_iceberg_mv_select_query(
         &input.statement.select_query,

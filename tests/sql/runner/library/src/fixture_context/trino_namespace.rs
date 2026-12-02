@@ -357,6 +357,20 @@ impl Visit for NamespaceFields<'_> {
             TrinoStatement::Analyze(s) => self.table_name(&s.table_name),
             TrinoStatement::CreateMaterializedView(s) => self.table_name(&s.name),
             TrinoStatement::DropMaterializedView(s) => self.table_name(&s.name),
+            TrinoStatement::RenameMaterializedView(s) => {
+                self.table_name(&s.source);
+                self.table_name(&s.target);
+            }
+            TrinoStatement::Comment(s) => {
+                if s.kind == CommentKind::Column {
+                    match s.name.parts.as_slice() {
+                        [schema, _, _] | [_, schema, _, _] => self.ident(schema),
+                        _ => {}
+                    }
+                    return;
+                }
+                self.table_name(&s.name);
+            }
             TrinoStatement::CreateBranch(s) => self.table_name(&s.table_name),
             TrinoStatement::DropBranch(s) => self.table_name(&s.table_name),
             TrinoStatement::AddColumn(s) => self.table_name(&s.name),
