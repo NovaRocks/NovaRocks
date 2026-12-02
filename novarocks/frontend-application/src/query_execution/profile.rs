@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::outcome::FragmentProfileSet;
 use novarocks_execution::task_execution::FinalTaskInfo;
+use novarocks_physical_plan::FragmentId;
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionRef;
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use novarocks_spi::connector::read_stack::SplitSourceProfile;
@@ -62,10 +63,8 @@ const SCAN_CONJUNCT_OUTPUT_ROWS: &str = "ScanConjunctOutputRows";
 
 /// One runtime profile tree together with the fragment its facts belong to.
 ///
-/// The attribution travels beside the tree rather than inside the root node's
-/// display name, because only the producer of a tree knows which fragment it
-/// describes. A fragment profiler names its own root plan node; a task names a
-/// task, and only the frontend can map that task's stage back to a fragment.
+/// The sealed FragmentId travels beside the tree. Plan node IDs are local to
+/// a fragment, so a root plan node cannot identify the fragment that owns it.
 ///
 /// A tree that describes no single fragment -- the frontend's own split
 /// assignment counters, one participant's runtime-filter contribution --
@@ -75,17 +74,15 @@ const SCAN_CONJUNCT_OUTPUT_ROWS: &str = "ScanConjunctOutputRows";
 /// fails that check far from the place that guessed it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FragmentProfileTree {
-    fragment_root_plan_node_id: Option<i32>,
+    fragment_id: Option<FragmentId>,
     tree: RuntimeProfileTree,
 }
 
 impl FragmentProfileTree {
-    /// A tree whose facts belong to the fragment whose root (output) plan node
-    /// is `root_plan_node_id` -- the same id EXPLAIN ANALYZE keys a
-    /// `PLAN FRAGMENT` by.
-    pub(crate) const fn for_fragment(root_plan_node_id: i32, tree: RuntimeProfileTree) -> Self {
+    /// A tree whose facts belong to one sealed plan fragment.
+    pub(crate) const fn for_fragment(fragment_id: FragmentId, tree: RuntimeProfileTree) -> Self {
         Self {
-            fragment_root_plan_node_id: Some(root_plan_node_id),
+            fragment_id: Some(fragment_id),
             tree,
         }
     }
@@ -93,13 +90,13 @@ impl FragmentProfileTree {
     /// A tree that belongs to no single fragment.
     pub(crate) const fn unattributed(tree: RuntimeProfileTree) -> Self {
         Self {
-            fragment_root_plan_node_id: None,
+            fragment_id: None,
             tree,
         }
     }
 
-    pub(crate) const fn fragment_root_plan_node_id(&self) -> Option<i32> {
-        self.fragment_root_plan_node_id
+    pub(crate) const fn fragment_id(&self) -> Option<FragmentId> {
+        self.fragment_id
     }
 
     pub(crate) fn has_runtime_statistics(&self) -> bool {
@@ -182,15 +179,11 @@ impl ProfileTerminalBuilder {
     /// carried are absent rather than zero -- a renderer that keys on them
     /// finds nothing, which is the honest answer.
     ///
-    /// `fragment_root_plan_node_id` is the fragment this task ran, supplied by
-    /// the caller because only it can resolve one: the projection the backend
-    /// publishes carries per-operator plan-node ids and nothing that names the
-    /// fragment, and the frontend holds both the task's stage and the sealed
-    /// plan that stage came from.
+    /// The caller resolves `fragment_id` from the Task's frozen provenance.
     pub(crate) fn apply_task_operator_statistics(
         &mut self,
         info: &FinalTaskInfo,
-        fragment_root_plan_node_id: i32,
+        fragment_id: FragmentId,
     ) -> Result<(), DistributedQueryError> {
         if info.operator_statistics().is_empty() && !info.operator_statistics_truncated() {
             return Ok(());
@@ -261,7 +254,7 @@ impl ProfileTerminalBuilder {
             }
         }
         self.profiles.push(FragmentProfileTree::for_fragment(
-            fragment_root_plan_node_id,
+            fragment_id,
             task.to_native_tree(),
         ));
         Ok(())
@@ -272,7 +265,7 @@ impl ProfileTerminalBuilder {
     pub(crate) fn apply_missing_task_information(
         &mut self,
         identity: novarocks_execution_contract::TaskIdentity,
-        fragment_root_plan_node_id: i32,
+        fragment_id: FragmentId,
     ) {
         let task = RuntimeProfile::new(format!(
             "Task (stage={} task={})",
@@ -282,7 +275,7 @@ impl ProfileTerminalBuilder {
         task.child(COMMON_METRICS)
             .counter_set(FINAL_TASK_INFO_UNAVAILABLE, ProfileUnit::Unit, 1);
         self.profiles.push(FragmentProfileTree::for_fragment(
-            fragment_root_plan_node_id,
+            fragment_id,
             task.to_native_tree(),
         ));
     }
@@ -666,12 +659,27 @@ pub(crate) fn collect_actuals_by_plan_node_id_multi(
     collect_actuals_by_plan_node_id_from_profile_trees(&trees)
 }
 
+#[cfg(test)]
 pub(crate) fn collect_actuals_by_plan_node_id_from_profile_trees(
     trees: &[RuntimeProfileTree],
 ) -> HashMap<i32, ActualMetrics> {
     let mut actuals = HashMap::new();
     for tree in trees {
         collect_native_tree_rec(&tree.root, &mut actuals);
+    }
+    actuals
+}
+
+pub(crate) fn collect_per_fragment_actuals(
+    profiles: &[FragmentProfileTree],
+) -> HashMap<FragmentId, HashMap<i32, ActualMetrics>> {
+    let mut actuals = HashMap::new();
+    for profile in profiles {
+        if let Some(fragment_id) = profile.fragment_id()
+            && profile.has_runtime_statistics()
+        {
+            collect_native_tree_rec(&profile.tree.root, actuals.entry(fragment_id).or_default());
+        }
     }
     actuals
 }
@@ -796,24 +804,16 @@ pub(crate) fn format_join_key_work_from_profile_trees(trees: &[RuntimeProfileTre
     lines
 }
 
-/// Per-fragment attribution (W0'b): group each profile tree by the fragment's root (output)
-/// plan-node id its producer named, merging every instance of the same fragment. The renderer maps
-/// each `PLAN FRAGMENT` to the same id via `fragment.root.node_id` and prints the matching summary.
-/// Reuses `summarize_one_tree` so the math matches the query-level summary exactly.
-///
-/// A tree that names no fragment contributes nothing. It is not attributed to a representative
-/// operator id: that key would name a real plan node the facts do not belong to, and EXPLAIN
-/// ANALYZE -- which requires every fragment key to be a fragment *root* of the sealed plan --
-/// would then reject the whole render with an error naming a node id nothing here chose.
+/// Merge each Task into its original sealed fragment summary.
 pub(crate) fn collect_per_fragment_profile_summaries(
     profiles: &[FragmentProfileTree],
-) -> HashMap<i32, DistributedProfileSummary> {
-    let mut by_fragment: HashMap<i32, DistributedProfileSummary> = HashMap::new();
+) -> HashMap<FragmentId, DistributedProfileSummary> {
+    let mut by_fragment = HashMap::new();
     for profile in profiles {
         if !profile.has_runtime_statistics() {
             continue;
         }
-        let Some(fragment_key) = profile.fragment_root_plan_node_id() else {
+        let Some(fragment_key) = profile.fragment_id() else {
             continue;
         };
         let one = summarize_one_tree(&profile.tree);
@@ -1066,7 +1066,7 @@ mod tests {
         DICT_UNSUPPORTED_COLUMNS, ProfileTerminalBuilder, UNIQUE_METRICS,
         collect_actuals_by_plan_node_id, collect_actuals_by_plan_node_id_from_profile_trees,
         collect_actuals_by_plan_node_id_multi,
-        collect_distributed_profile_summary_from_profile_trees,
+        collect_distributed_profile_summary_from_profile_trees, collect_per_fragment_actuals,
         collect_per_fragment_profile_summaries, merge_actual_metrics, native_counter,
     };
     use novarocks_execution::runtime::profile::{ProfileUnit, Profiler};
@@ -1074,6 +1074,7 @@ mod tests {
         FinalTaskInfo, OperatorStatistics, SafeDetail, TaskIdentity, TaskOutputFacts, TaskState,
         TaskStatus, TaskStatusVersion,
     };
+    use novarocks_physical_plan::FragmentId;
     use novarocks_proto_codec::lifecycle::{
         AttemptId, QueryExecutionId, QueryTerminalProfileContributionTelemetry,
     };
@@ -1184,8 +1185,8 @@ mod tests {
         assert_eq!(profiles.len(), 2);
         // A participant's filter totals span every fragment it ran, so neither
         // tree names a fragment.
-        assert_eq!(profiles[0].fragment_root_plan_node_id(), None);
-        assert_eq!(profiles[1].fragment_root_plan_node_id(), None);
+        assert_eq!(profiles[0].fragment_id(), None);
+        assert_eq!(profiles[1].fragment_id(), None);
         assert!(
             profiles[0]
                 .tree
@@ -1254,7 +1255,7 @@ mod tests {
         assert_eq!(profiles.len(), 1);
         // Split assignment runs on the frontend, before any fragment, so its
         // counters belong to the query rather than to one fragment.
-        assert_eq!(profiles[0].fragment_root_plan_node_id(), None);
+        assert_eq!(profiles[0].fragment_id(), None);
         assert_eq!(profiles[0].tree.root.name, "FrontendSplitAssignment");
         let common = profiles[0]
             .tree
@@ -1896,12 +1897,13 @@ mod tests {
     }
 
     #[test]
-    fn collects_per_fragment_profile_summaries_keyed_by_fragment_root_node() {
-        // Fragment A: keyed by the root (output) plan-node id = 9, read from the
-        // `execute_fragment (plan_node_id=9)` tree root; two instances merge.
-        // The `Pipeline (id=0)` / `PipelineDriver (id=0)` wrapper nodes carry counters (as in real
-        // trees) so they are serialized — guarding against a regression to a min-over-nodes key,
-        // which would mis-key on the wrapper `(id=0)` instead of the real fragment root.
+    fn collects_per_fragment_metrics_with_reused_plan_node_ids() {
+        // Both fragments have root node 9 and scan node 4. Only the two
+        // instances explicitly attributed to fragment A may be merged.
+        use super::FragmentProfileTree;
+
+        let a_id = FragmentId::new(0);
+        let b_id = FragmentId::new(1);
         let make_a = |active: i64, blocked: i64| {
             let p = Profiler::new("execute_fragment (plan_node_id=9)");
             let pipeline = p.child("Pipeline (id=0)");
@@ -1912,36 +1914,34 @@ mod tests {
             add_operator_metrics(&driver, "SCAN (plan_node_id=4)", 1, 0, 0);
             p.to_native_tree()
         };
-        // Fragment B: root (output) plan-node id = 2.
         let make_b = || {
-            let p = Profiler::new("execute_fragment (plan_node_id=2)");
+            let p = Profiler::new("execute_fragment (plan_node_id=9)");
             let pipeline = p.child("Pipeline (id=0)");
             pipeline.counter_set("DriverTotalTime", ProfileUnit::TimeNs, 1);
             let driver = pipeline.child("PipelineDriver (id=0)");
             driver.counter_set("DriverBlockedTime", ProfileUnit::TimeNs, 300);
-            add_operator_metrics(&driver, "SCAN (plan_node_id=2)", 1, 5_000, 0);
+            add_operator_metrics(&driver, "SCAN (plan_node_id=4)", 7, 5_000, 0);
             p.to_native_tree()
         };
 
-        let trees = [make_a(10_000, 100), make_a(20_000, 200), make_b()]
-            .into_iter()
-            .map(|tree| {
-                let root_plan_node_id = super::parse_plan_node_id(&tree.root.name)
-                    .expect("the fixture root names its fragment's plan node");
-                super::FragmentProfileTree::for_fragment(root_plan_node_id, tree)
-            })
-            .collect::<Vec<_>>();
+        let trees = [
+            FragmentProfileTree::for_fragment(a_id, make_a(10_000, 100)),
+            FragmentProfileTree::for_fragment(a_id, make_a(20_000, 200)),
+            FragmentProfileTree::for_fragment(b_id, make_b()),
+        ];
         let by_fragment = collect_per_fragment_profile_summaries(&trees);
-
         assert_eq!(by_fragment.len(), 2);
-        let a = by_fragment.get(&9).expect("fragment root node 9");
+        let a = &by_fragment[&a_id];
         assert_eq!(a.task_count, 2);
         assert_eq!(a.operator_active_time_ns, 30_000);
         assert_eq!(a.driver_blocked_time_ns, 300);
-        let b = by_fragment.get(&2).expect("fragment root node 2");
+        let b = &by_fragment[&b_id];
         assert_eq!(b.task_count, 1);
         assert_eq!(b.operator_active_time_ns, 5_000);
         assert_eq!(b.driver_blocked_time_ns, 300);
+        let actuals = collect_per_fragment_actuals(&trees);
+        assert_eq!(actuals[&a_id][&4].output_rows, 2);
+        assert_eq!(actuals[&b_id][&4].output_rows, 7);
     }
 
     #[test]
@@ -1957,10 +1957,10 @@ mod tests {
             BackendProcessId::new_v7(),
         );
         let mut builder = ProfileTerminalBuilder::new();
-        builder.apply_missing_task_information(identity, 7);
+        builder.apply_missing_task_information(identity, FragmentId::new(7));
         let profiles = builder.finish().into_profiles();
         assert_eq!(profiles.len(), 1);
-        assert_eq!(profiles[0].fragment_root_plan_node_id(), Some(7));
+        assert_eq!(profiles[0].fragment_id(), Some(FragmentId::new(7)));
         assert_eq!(profiles[0].tree.root.name, "Task (stage=2 task=4)");
         let common = &profiles[0].tree.root.children[0];
         assert_eq!(common.name, COMMON_METRICS);
@@ -2078,7 +2078,7 @@ mod tests {
                         )]),
                     ],
                 ),
-                7,
+                FragmentId::new(7),
             )
             .expect("task operator statistics");
 
@@ -2126,7 +2126,7 @@ mod tests {
                             OperatorStatistics::new(4, SafeDetail::new("OtherOperator").unwrap()),
                         ],
                     ),
-                    7,
+                    FragmentId::new(7),
                 )
                 .unwrap();
         }
@@ -2153,21 +2153,8 @@ mod tests {
         );
     }
 
-    /// On the task protocol a profile tree's root names a task, not a plan
-    /// node, so nothing in the tree itself says which fragment it belongs to.
-    /// The fragment key must therefore be the one the caller supplies from the
-    /// sealed plan.
-    ///
-    /// The guard is that the key is *not* derivable from the tree: this task
-    /// ran the fragment rooted at plan node 7 while carrying operators 3 and 5,
-    /// so any rule that picks a representative operator id lands on a node that
-    /// is not a fragment root. `render_distributed_explain_analyze` refuses a
-    /// fragment key that is not a fragment root of the sealed plan, so such a
-    /// key does not degrade the output -- it fails every EXPLAIN ANALYZE on the
-    /// task protocol, with an error naming a node id nothing deliberately
-    /// chose.
     #[test]
-    fn a_task_profile_is_keyed_by_its_fragment_root_and_not_by_an_operator_it_carries() {
+    fn a_task_profile_keeps_the_fragment_supplied_by_the_caller() {
         let mut builder = ProfileTerminalBuilder::new();
         builder
             .apply_task_operator_statistics(
@@ -2183,7 +2170,7 @@ mod tests {
                             .with_wall_time(std::time::Duration::from_nanos(4_000)),
                     ],
                 ),
-                7,
+                FragmentId::new(7),
             )
             .expect("task operator statistics");
         // A second task of the same stage: two instances of one fragment merge
@@ -2199,7 +2186,7 @@ mod tests {
                             .with_wall_time(std::time::Duration::from_nanos(1_000)),
                     ],
                 ),
-                7,
+                FragmentId::new(7),
             )
             .expect("task operator statistics");
 
@@ -2218,10 +2205,10 @@ mod tests {
         let by_fragment = collect_per_fragment_profile_summaries(&profiles);
         assert_eq!(
             by_fragment.keys().copied().collect::<Vec<_>>(),
-            vec![7],
-            "the only fragment key is the sealed fragment root the caller named"
+            vec![FragmentId::new(7)],
+            "the only fragment key is the sealed fragment the caller named"
         );
-        let fragment = by_fragment.get(&7).expect("fragment root node 7");
+        let fragment = &by_fragment[&FragmentId::new(7)];
         assert_eq!(fragment.task_count, 2);
         assert_eq!(fragment.operator_active_time_ns, 15_000);
     }
