@@ -55,6 +55,95 @@ mod validation_error_tests {
     }
 
     #[test]
+    fn parameter_validation_observes_nodes_without_environment_references() {
+        use novarocks_type_contract::{CompilePhase, PureCompileControl};
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct Control {
+            trace: Mutex<Vec<u32>>,
+            stop: Option<CompileControlError>,
+        }
+        impl PureCompileControl for Control {
+            fn checkpoint(
+                &self,
+                phase: CompilePhase,
+                units: u32,
+            ) -> Result<(), CompileControlError> {
+                assert_eq!(phase, CompilePhase::Validate);
+                self.trace.lock().unwrap().push(units);
+                if units == 65
+                    && let Some(stop) = &self.stop
+                {
+                    return Err(stop.clone());
+                }
+                Ok(())
+            }
+        }
+
+        let mut builder = crate::FragmentBuilder::new(FragmentId::new(17));
+        let mut root = builder.reserve_node_id().unwrap();
+        let value = builder
+            .add_value(
+                ValueType::new(DataType::Int64, false),
+                ValueOrigin::NodeOutput {
+                    node: root,
+                    output_ordinal: 0,
+                },
+            )
+            .unwrap();
+        builder
+            .add_values(root, Box::default(), Box::from([value]))
+            .unwrap();
+        for _ in 0..320 {
+            let node = builder.reserve_node_id().unwrap();
+            builder.add_limit(node, root, Some(1), 0).unwrap();
+            root = node;
+        }
+        let fragment = builder
+            .finish_structure(
+                root,
+                FragmentSink::Noop,
+                crate::PipelineDopDomain {
+                    min: 1,
+                    max: 1,
+                    requires_power_of_two: false,
+                },
+                PlanLimits::FROZEN,
+                &PlainValidationControl,
+                crate::StagePlacementPolicy::Singleton,
+            )
+            .unwrap();
+        let parameters = SemanticParameters::default();
+        let validate = |stop| {
+            let control = Control {
+                stop,
+                ..Control::default()
+            };
+            let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+            let mut errors = ValidationContext::new();
+            let result =
+                validate_fragment_parameters_in(&fragment, &parameters, &mut errors, &mut work);
+            assert!(errors.is_empty());
+            (result, control.trace.into_inner().unwrap())
+        };
+        assert_eq!(validate(None), (Ok(()), vec![0, 256, 65]));
+        for cause in [
+            CompileControlError::Cancelled,
+            CompileControlError::DeadlineExceeded,
+            CompileControlError::from_domain(
+                novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+            ),
+        ] {
+            assert_eq!(
+                validate(Some(cause.clone())),
+                (Err(cause), vec![0, 256, 65])
+            );
+        }
+        assert_eq!(validate(None), (Ok(()), vec![0, 256, 65]));
+    }
+
+    #[test]
     fn occurrence_indexes_preserve_duplicate_mapping_semantics() {
         let source = ValueId::new(1);
         let other_source = ValueId::new(2);

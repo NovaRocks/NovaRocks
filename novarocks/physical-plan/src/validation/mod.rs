@@ -58,7 +58,9 @@ pub(crate) use summary::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_type_contract::{
+    CompileCheckpoints, CompileControlError, SemanticParameterRef, SemanticParameters,
+};
 
 use crate::resource::{
     MAX_PLAN_DERIVED_CUT_BYTES, MAX_PLAN_DERIVED_CUT_ITEMS, validate_fragment_cut_resources,
@@ -271,6 +273,47 @@ fn observe_cut<T, V: PlanValidationObservation>(
     })
 }
 
+pub(crate) fn validate_fragment_parameters_in(
+    fragment: &Fragment,
+    parameters: &SemanticParameters,
+    errors: &mut ValidationContext,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    let mut require_environment =
+        |environment: &[SemanticParameterRef], work: &mut CompileCheckpoints<'_>| {
+            work.step()?;
+            for &reference in environment {
+                work.step()?;
+                if let Err(error) = parameters.require(reference) {
+                    errors.push(ValidationError::new(
+                        format!("fragments[{}].parameters", fragment.id().get()),
+                        error.to_string(),
+                    ));
+                }
+                if errors.is_saturated() {
+                    return Ok(false);
+                }
+            }
+            Ok::<_, CompileControlError>(true)
+        };
+    for call in fragment.calls().entries().values() {
+        if !require_environment(&call.effects.environment, work)? {
+            return work.flush();
+        }
+    }
+    for node in fragment.nodes().values() {
+        work.step()?;
+        if let Some(unit) = &node.expressions {
+            for call in unit.claims().values() {
+                if !require_environment(&call.effects.environment, work)? {
+                    return work.flush();
+                }
+            }
+        }
+    }
+    work.flush()
+}
+
 fn validate_plan_with_limits_core<V: PlanValidationObservation>(
     plan: &PhysicalPlan,
     limits: PlanLimits,
@@ -309,24 +352,9 @@ fn validate_plan_with_limits_core<V: PlanValidationObservation>(
 
     for fragment in plan.fragments().values() {
         observation.observe(|work| validate_fragment_into(fragment, &mut errors, Some(work)))?;
-        for reference in fragment.calls().parameter_references().chain(
-            fragment
-                .nodes()
-                .values()
-                .filter_map(|n| n.expressions.as_ref())
-                .flat_map(|u| u.claims().values())
-                .flat_map(|call| call.effects.environment.iter().copied()),
-        ) {
-            if let Err(error) = plan.parameters().require(reference) {
-                errors.push(ValidationError::new(
-                    format!("fragments[{}].parameters", fragment.id().get()),
-                    error.to_string(),
-                ));
-            }
-            if errors.is_saturated() {
-                break;
-            }
-        }
+        observation.observe(|work| {
+            validate_fragment_parameters_in(fragment, plan.parameters(), &mut errors, work)
+        })?;
         if errors.is_saturated() {
             errors.mark_truncated();
             return Err(ValidationErrors::from_collector(errors).into());

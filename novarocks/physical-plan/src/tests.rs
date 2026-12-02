@@ -860,6 +860,13 @@ fn assert_fragment_graph_late_control(plan: &PhysicalPlan) {
     for fragment in plan.fragments().values() {
         crate::validation::validate_fragment_into(fragment, &mut errors, Some(&mut graph_work))
             .unwrap();
+        crate::validation::validate_fragment_parameters_in(
+            fragment,
+            plan.parameters(),
+            &mut errors,
+            &mut graph_work,
+        )
+        .unwrap();
     }
     crate::validation::validate_edges_in(plan, &mut errors, &mut graph_work).unwrap();
     let after_edges = graph_control.units.lock().unwrap().len();
