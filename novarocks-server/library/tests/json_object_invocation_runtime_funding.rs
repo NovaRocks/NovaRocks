@@ -20,7 +20,7 @@
     reason = "Integration tests own and join their threads and runtime tasks; see ADR-0218."
 )]
 
-//! Verify physical ownership and the original Task's funding for selected JSON.
+//! Verify physical ownership of selected JSON and membership backing.
 #[path = "support/shift_runtime_funding.rs"]
 mod support;
 
@@ -623,6 +623,73 @@ fn nonterminal_json_wildcard_peaks_in_original_work_and_refunds_before_publicati
     assert_eq!(work.work_committed_bytes(), Some(baseline));
     assert_eq!(binding.authority().funding_domains_created(), domains);
     binding.check_publication().unwrap();
+    runtime.shutdown_driver_execution().unwrap();
+}
+
+#[test]
+fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
+    use arrow::{array::Int64Array, record_batch::RecordBatch};
+    use novarocks_sql_testkit::{installed_builtin_owner_catalogue, signed_inlist_source};
+    use novarocks_test_compile_to_execute::programs::compiled_signed_inlist_root;
+
+    let _isolated = JSON_TEST_OWNER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let _allocator = novarocks_server_application::memory_observation::snapshot();
+    const ROWS: usize = 256;
+    const CANDIDATES: usize = 512;
+    let candidates = (1..=CANDIDATES)
+        .map(|offset| format!("k + BIGINT '{offset}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!("SELECT k IN ({candidates}) FROM t0");
+    let (program, site) = compiled_signed_inlist_root(
+        &signed_inlist_source(&sql, DataType::Int64),
+        &installed_builtin_owner_catalogue(),
+    );
+    let unit = program.unit(site.unit).unwrap();
+    let root = unit.root(site.root).unwrap();
+    let schema = unit.scope(root.scope).unwrap().schema().clone();
+    let input = RecordBatch::try_new(
+        schema,
+        vec![Arc::new(Int64Array::from_iter_values(0..ROWS as i64))],
+    )
+    .unwrap();
+    let binding = binding_with_limit(415, Some(512 << 10));
+    let runtime = runtime_for_names(&binding, &["__operator_add"]);
+    let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
+        program,
+        site,
+        Arc::clone(&runtime),
+        task(&binding),
+        Some(binding.clone()),
+    )
+    .unwrap();
+
+    let work = binding.account();
+    let baseline = work.work_committed_bytes().unwrap();
+    let prior_peak = work.work_peak_committed_bytes().unwrap();
+    let domains = binding.authority().funding_domains_created();
+    let output = binding
+        .run_attributed(|| frame.evaluate(&input))
+        .unwrap()
+        .unwrap();
+    let actual = output.as_any().downcast_ref::<BooleanArray>().unwrap();
+    assert_eq!(actual.len(), ROWS);
+    assert!(actual.iter().all(|value| value == Some(false)));
+
+    // Every candidate evaluates to a distinct BIGINT array with a real
+    // backing above the allocator's attribution threshold. Retaining all
+    // candidate batches would push the original Work peak past this bound.
+    let candidate_bytes = (ROWS * size_of::<i64>()) as u64;
+    let peak = work.work_peak_committed_bytes().unwrap();
+    assert!(peak >= prior_peak + candidate_bytes, "Work peak was {peak}");
+    assert!(peak < baseline + candidate_bytes * CANDIDATES as u64);
+    binding.check_publication().unwrap();
+    drop(output);
+    drop(frame);
+    assert_eq!(work.work_committed_bytes(), Some(baseline));
+    assert_eq!(binding.authority().funding_domains_created(), domains);
     runtime.shutdown_driver_execution().unwrap();
 }
 
