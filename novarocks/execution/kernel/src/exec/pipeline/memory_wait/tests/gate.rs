@@ -28,11 +28,12 @@ use crate::exec::pipeline::{
     operator::{BlockedReason, Operator, OperatorLifecycle},
     operator_factory::OperatorFactory,
     shape::StepOperator,
-    step::{InputResult, NextStep, StepResult},
+    step::{AdmissionNext, InputResult, NextStep, StepResult, WaitFact, WaitReason},
 };
 use crate::runtime::{
-    execution_runtime::test_execution_runtime,
-    node_memory::{MemoryPressure, MemoryWaitPhase},
+    execution_runtime::{ExecutionRuntime, test_execution_runtime},
+    node_memory::{MemoryPressure, MemoryWaitPhase, ReleaseDependency},
+    observable::Observable,
     query_memory::QueryMemoryBinding,
     runtime_state::RuntimeState,
     task::ExecutionResult,
@@ -43,7 +44,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::num::NonZeroU64;
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 struct RetainedBlock(NonNull<u8>);
 
@@ -68,9 +69,15 @@ impl Drop for RetainedBlock {
     }
 }
 
+struct SinkCredit {
+    writable: AtomicBool,
+    event: Arc<Observable>,
+}
+
 struct RetainingSink {
     block: Option<RetainedBlock>,
     rows: Arc<AtomicUsize>,
+    credit: Option<Arc<SinkCredit>>,
 }
 
 impl OperatorLifecycle for RetainingSink {
@@ -85,6 +92,20 @@ impl StepOperator for RetainingSink {
     }
 
     fn try_push(&mut self, _ctx: &mut DriverStep<'_>, input: RawInput) -> InputResult {
+        if let Some(credit) = self.credit.as_ref() {
+            let observed_generation = credit.event.generation();
+            if self.rows.load(Ordering::Relaxed) != 0 && !credit.writable.load(Ordering::Acquire) {
+                return InputResult::Deferred {
+                    input,
+                    next: AdmissionNext::Wait(WaitFact {
+                        reason: WaitReason::Output,
+                        observable: credit.event.clone(),
+                        observed_generation,
+                        deadline: None,
+                    }),
+                };
+            }
+        }
         self.block.get_or_insert_with(RetainedBlock::allocate);
         let rows = input.rows();
         self.rows.fetch_add(rows, Ordering::Relaxed);
@@ -115,50 +136,80 @@ pub(super) fn chunk(value: i32) -> Chunk {
     Chunk::new_with_chunk_schema(batch, chunk_schema)
 }
 
+struct ExchangeFixture {
+    runtime: Arc<ExecutionRuntime>,
+    work: novarocks_memory::Account,
+    exchange: Arc<LocalExchanger>,
+    rows: Arc<AtomicUsize>,
+    driver: PipelineDriver,
+}
+
+fn attributed_exchange_driver(
+    query_id: QueryId,
+    credit: Option<Arc<SinkCredit>>,
+) -> ExchangeFixture {
+    let runtime = test_execution_runtime();
+    let authority = runtime.memory_authority();
+    let work = authority
+        .create_governed_work(
+            novarocks_memory::ExternalRef::NONE,
+            NonZeroU64::new(8 << 20).unwrap(),
+        )
+        .unwrap();
+    let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
+    let memory = QueryMemoryBinding::try_new(execution, authority.clone(), work.clone()).unwrap();
+    let state = RuntimeState::for_local_execution(
+        None,
+        None,
+        Some(query_id),
+        None,
+        None,
+        None,
+        Some(runtime.clone()),
+    )
+    .with_query_memory(Some(memory));
+    let exchange =
+        LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
+    exchange.accept(None, chunk(1)).unwrap();
+    let rows = Arc::new(AtomicUsize::new(0));
+    let operators: Vec<Box<dyn Operator>> = vec![
+        LocalExchangeSourceFactory::new(1, 1, exchange.clone()).create(1, 0),
+        Box::new(RetainingSink {
+            block: None,
+            rows: rows.clone(),
+            credit,
+        }),
+    ];
+    let driver = PipelineDriver::new(0, operators, None, Vec::new(), Arc::new(state), None);
+    let node = runtime.node_memory();
+    node.observe_pressure(MemoryPressure {
+        revision: 1,
+        target_bytes: authority.capacity_bytes(),
+        over_target: true,
+    });
+    node.set_enforcement(true);
+    ExchangeFixture {
+        runtime,
+        work,
+        exchange,
+        rows,
+        driver,
+    }
+}
+
 #[test]
 fn local_exchange_observes_empty_eof_without_dequeuing_while_gated() {
     for close in [false, true] {
-        let runtime = test_execution_runtime();
+        let query_id = QueryId::new(17, if close { 15 } else { 14 });
+        let ExchangeFixture {
+            runtime,
+            work,
+            exchange,
+            rows,
+            mut driver,
+        } = attributed_exchange_driver(query_id, None);
         let authority = runtime.memory_authority();
         let node = runtime.node_memory();
-        let work = authority
-            .create_governed_work(
-                novarocks_memory::ExternalRef::NONE,
-                NonZeroU64::new(8 << 20).unwrap(),
-            )
-            .unwrap();
-        let query_id = QueryId::new(17, if close { 15 } else { 14 });
-        let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
-        let memory =
-            QueryMemoryBinding::try_new(execution, authority.clone(), work.clone()).unwrap();
-        let state = RuntimeState::for_local_execution(
-            None,
-            None,
-            Some(query_id),
-            None,
-            None,
-            None,
-            Some(runtime.clone()),
-        )
-        .with_query_memory(Some(memory));
-        let exchange =
-            LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
-        exchange.accept(None, chunk(1)).unwrap();
-        let rows = Arc::new(AtomicUsize::new(0));
-        let operators: Vec<Box<dyn Operator>> = vec![
-            LocalExchangeSourceFactory::new(1, 1, exchange.clone()).create(1, 0),
-            Box::new(RetainingSink {
-                block: None,
-                rows: rows.clone(),
-            }),
-        ];
-        let mut driver = PipelineDriver::new(0, operators, None, Vec::new(), Arc::new(state), None);
-        node.observe_pressure(MemoryPressure {
-            revision: 1,
-            target_bytes: authority.capacity_bytes(),
-            over_target: true,
-        });
-        node.set_enforcement(true);
         assert_eq!(driver.process(TURN), DriverState::Ready);
         let before = exchange.stats_snapshot().partitions[0].popped_chunks;
         assert_eq!(before, 1);
@@ -202,4 +253,59 @@ fn local_exchange_observes_empty_eof_without_dequeuing_while_gated() {
         assert!(node.waits().is_empty());
         runtime.shutdown_driver_execution().unwrap();
     }
+}
+
+#[test]
+fn sink_credit_alone_drains_the_original_edge_while_source_intake_is_closed() {
+    let credit = Arc::new(SinkCredit {
+        writable: AtomicBool::new(false),
+        event: Arc::new(Observable::new()),
+    });
+    let ExchangeFixture {
+        runtime,
+        work,
+        exchange,
+        rows,
+        mut driver,
+    } = attributed_exchange_driver(QueryId::new(17, 16), Some(credit.clone()));
+    exchange.accept(None, chunk(2)).unwrap();
+    exchange.accept(None, chunk(3)).unwrap();
+    assert_eq!(driver.process(TURN), DriverState::Ready);
+    assert_eq!(
+        driver.process(TURN),
+        DriverState::Blocked(BlockedReason::Memory)
+    );
+    let node = runtime.node_memory();
+    assert!(node.release_activities(None).iter().any(|activity| {
+        activity.work == work.id()
+            && activity.dependency.contains(&ReleaseDependency::InputEdge {
+                receiver: 1,
+                rows: 1,
+            })
+    }));
+
+    let (frontier, original, _) = driver.blocked_observable_snapshot().unwrap();
+    let balance = node.watch_availability();
+    credit.writable.store(true, Ordering::Release);
+    credit.event.notify_observers();
+    assert_ne!(frontier.generation(), original);
+    assert!(!balance.is_ready());
+    assert_eq!(
+        driver.process(TURN),
+        DriverState::Blocked(BlockedReason::Memory)
+    );
+    assert_eq!(rows.load(Ordering::Relaxed), 2);
+    assert_eq!(exchange.partition_buffered_chunks(0), Some((1, 1)));
+    assert_eq!(exchange.stats_snapshot().partitions[0].popped_chunks, 2);
+
+    node.observe_pressure(MemoryPressure {
+        revision: 2,
+        target_bytes: runtime.memory_authority().capacity_bytes(),
+        over_target: false,
+    });
+    assert!(exchange.finish_producer());
+    assert_eq!(driver.process(TURN), DriverState::Finished);
+    assert_eq!(rows.load(Ordering::Relaxed), 3);
+    assert!(node.waits().is_empty());
+    runtime.shutdown_driver_execution().unwrap();
 }

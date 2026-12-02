@@ -1270,7 +1270,8 @@ impl PipelineDriver {
                 registration: None,
             });
             self.blocked_observable = None;
-            self.finish_blocked_interval();
+            // The just-computed data decision was superseded before parking.
+            self.blocked_since = None;
             self.state = DriverState::Ready;
             return DriverState::Ready;
         }
@@ -2097,6 +2098,7 @@ impl PipelineDriver {
                 continue;
             }
             if let Some(AdmissionNext::Wait(wait)) = self.operators[downstream_idx].admission_next()
+                && wait.reason == super::step::WaitReason::Memory
                 && !wait.is_ready()
             {
                 continue;
