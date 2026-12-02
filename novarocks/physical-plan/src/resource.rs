@@ -357,12 +357,6 @@ fn fragment_cut_usage(
         Err(never) => match never {},
     }
 }
-fn plan_usage(plan: &PhysicalPlan, errors: &mut ValidationContext) -> ResourceUsage {
-    match plan_usage_core(plan, errors, &mut PlainTypeValidation) {
-        Ok(usage) => usage,
-        Err(never) => match never {},
-    }
-}
 #[cfg(test)]
 fn add_runtime_filter_usage(
     filter: &RuntimeFilter,
@@ -557,18 +551,14 @@ fn add_writer_result_cut_usage_core<P: TypeValidationPolicy>(
 }
 
 pub(crate) fn validate_plan_resources(plan: &PhysicalPlan, errors: &mut ValidationContext) {
-    let usage = plan_usage(plan, errors);
-    validate_usage(
-        "resources",
-        usage,
-        MAX_PLAN_DYNAMIC_ITEMS,
-        MAX_PLAN_DYNAMIC_BYTES,
-        errors,
-    );
+    match validate_plan_resource_types(plan, errors, || Ok::<_, std::convert::Infallible>(())) {
+        Ok(()) => (),
+        Err(never) => match never {},
+    }
 }
 
-/// The caller owns entry/completion and keeps the original control. The old
-/// structure collector is shared; only this explicit port admits pool facts.
+/// The caller owns entry/completion and keeps the original control. Selected
+/// UNPIVOT expansion is checked against each fragment's existing envelope.
 pub(crate) fn validate_plan_resources_observed(
     plan: &PhysicalPlan,
     errors: &mut ValidationContext,
@@ -601,16 +591,16 @@ fn validate_plan_resources_core(
     mode: crate::constants::ConstantValidationMode,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), crate::ConstantReferenceError> {
-    let mut usage = plan_usage(plan, errors);
-    add_constant_pool_usage(plan.constants(), &mut usage, work)?;
+    validate_plan_resource_types(plan, errors, || {
+        work.step()?;
+        work.flush()
+    })?;
     for fragment in plan.fragments().values() {
-        // Reuse the original fragment author for its baseline. Only selected
-        // consumer expansion is added to the already counted plan baseline;
-        // checked retained backing remains counted once by the pool author.
+        // Selected expansion shares the actual fragment's baseline envelope.
+        // The closed package separately accounts its retained constant pools.
         work.flush()?;
         let mut fragment_usage = fragment_usage(fragment, errors);
         work.flush()?;
-        let before = fragment_usage;
         add_unpivot_source_usage(fragment, plan.constants(), &mut fragment_usage, mode, work)?;
         validate_usage(
             "constants.fragment.resources",
@@ -619,20 +609,8 @@ fn validate_plan_resources_core(
             MAX_FRAGMENT_DYNAMIC_BYTES,
             errors,
         );
-        usage.add_items(fragment_usage.items.saturating_sub(before.items));
-        usage.add_bytes(fragment_usage.bytes.saturating_sub(before.bytes));
         work.step()?;
-        if usage.exhausted() {
-            break;
-        }
     }
-    validate_usage(
-        "resources",
-        usage,
-        MAX_PLAN_DYNAMIC_ITEMS,
-        MAX_PLAN_DYNAMIC_BYTES,
-        errors,
-    );
     Ok(())
 }
 
@@ -689,84 +667,39 @@ fn add_unpivot_source_usage(
     )
 }
 
-fn plan_usage_core<P: TypeValidationPolicy>(
+fn validate_plan_resource_types<E>(
     plan: &PhysicalPlan,
     errors: &mut ValidationContext,
-    policy: &mut P,
-) -> Result<ResourceUsage, P::Error> {
-    let mut usage = ResourceUsage::limited(MAX_PLAN_DYNAMIC_ITEMS, MAX_PLAN_DYNAMIC_BYTES);
-    usage.add_item_counts([
-        plan.fragments().len(),
-        plan.edges().len(),
-        plan.runtime_filters().len(),
-        plan.annotations().len(),
-        plan.write_layouts().len(),
-    ]);
-    for recipe in plan.write_layouts().values() {
-        if usage.exhausted() {
-            break;
-        }
-        usage.add_items(recipe.inputs().len());
-        usage.add_bytes(std::mem::size_of_val(recipe.inputs()));
-        add_encoded_payload_usage(recipe.payload(), &mut usage);
-    }
+    mut observe: impl FnMut() -> Result<(), E>,
+) -> Result<(), E> {
+    // Keep the original type diagnostics before later structural stages.
+    // Each fragment retains its own resource walker and diagnostic envelope.
     for fragment in plan.fragments().values() {
-        if usage.exhausted() {
-            break;
-        }
-        usage.merge(fragment_usage_core(fragment, errors, policy)?);
-    }
-    for edge in plan.edges().values() {
-        if usage.exhausted() {
-            break;
-        }
-        usage.add_item_counts([
-            edge.source.projection.len(),
-            edge.destination.receive_mapping.len(),
-            edge.partitioning.routing_only.len(),
-            distribution_items(&edge.partitioning.source),
-            distribution_items(&edge.partitioning.destination),
-        ]);
+        observe()?;
+        fragment_usage(fragment, errors);
     }
     if let Some(result) = plan.result_port() {
-        if let Some(schema) = &result.scalar_schema {
-            usage.add_item_counts([schema.type_nodes()]);
-            usage.add_byte_counts([schema.backing_bytes()]);
-        }
-        usage.add_item_counts([result.output.columns.len(), result.fields.len()]);
         for (index, field) in result.fields.iter().enumerate() {
-            if usage.exhausted() {
-                break;
-            }
-            usage.add_byte_counts([field.name.len(), field.alias.as_deref().map_or(0, str::len)]);
-            validate_value_type_core(
+            observe()?;
+            validate_value_type(
                 &field.ty,
                 &format!("result.fields[{index}].type"),
-                &mut usage,
+                &mut ResourceUsage::limited(usize::MAX, usize::MAX),
                 errors,
-                policy,
-            )?;
+            );
         }
     }
     for (id, filter) in plan.runtime_filters() {
-        if usage.exhausted() {
-            break;
-        }
-        add_runtime_filter_usage_core(
-            filter,
-            &format!("runtime_filters[{}]", id.get()),
-            &mut usage,
+        observe()?;
+        let (ty, suffix) = runtime_filter_domain_type(filter);
+        validate_value_type(
+            ty,
+            &format!("runtime_filters[{}].{suffix}", id.get()),
+            &mut ResourceUsage::limited(usize::MAX, usize::MAX),
             errors,
-            policy,
-        )?;
+        );
     }
-    for annotation in plan.annotations() {
-        if usage.exhausted() {
-            break;
-        }
-        usage.add_byte_counts([annotation.key.len(), annotation.value.len()]);
-    }
-    Ok(usage)
+    Ok(())
 }
 
 fn add_constant_pool_usage(
@@ -775,7 +708,7 @@ fn add_constant_pool_usage(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), CompileControlError> {
     // This O(1) count occurs before any deduplication scratch allocation. It
-    // shares the existing plan/package item limit with all earlier facts.
+    // shares the existing package item limit with all earlier facts.
     usage.add_items(pools.entries().len());
     work.step()?;
     if usage.exhausted() {
@@ -1711,6 +1644,13 @@ fn add_sink_usage(sink: &FragmentSink, usage: &mut ResourceUsage) {
     }
 }
 
+fn runtime_filter_domain_type(filter: &RuntimeFilter) -> (&ValueType, &'static str) {
+    match &filter.domain {
+        RuntimeFilterDomain::Membership { ty, .. } => (ty, "domain.type"),
+        RuntimeFilterDomain::Ordered { key, .. } => (&key.ty, "domain.key.type"),
+    }
+}
+
 fn add_runtime_filter_usage_core<P: TypeValidationPolicy>(
     filter: &RuntimeFilter,
     path: &str,
@@ -1721,21 +1661,11 @@ fn add_runtime_filter_usage_core<P: TypeValidationPolicy>(
     if usage.exhausted() {
         return Ok(());
     }
-    match &filter.domain {
-        RuntimeFilterDomain::Membership { ty, .. } => {
-            validate_value_type_core(ty, &format!("{path}.domain.type"), usage, errors, policy)?;
-        }
-        RuntimeFilterDomain::Ordered { key, .. } => {
-            usage.add_items(1);
-            validate_value_type_core(
-                &key.ty,
-                &format!("{path}.domain.key.type"),
-                usage,
-                errors,
-                policy,
-            )?;
-        }
+    if matches!(filter.domain, RuntimeFilterDomain::Ordered { .. }) {
+        usage.add_items(1);
     }
+    let (ty, suffix) = runtime_filter_domain_type(filter);
+    validate_value_type_core(ty, &format!("{path}.{suffix}"), usage, errors, policy)?;
     if usage.exhausted() {
         return Ok(());
     }
@@ -2225,6 +2155,10 @@ fn validate_decimal_core<P: TypeValidationPolicy>(
 }
 
 #[cfg(test)]
+#[path = "resource/plan_totals_tests.rs"]
+mod plan_totals_tests;
+
+#[cfg(test)]
 #[path = "resource/usage_type_owned_tests.rs"]
 mod usage_type_owned_tests;
 
@@ -2467,11 +2401,12 @@ mod constant_resource_tests {
             .unwrap();
         let control = Control::good();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-        let mut usage = ResourceUsage::limited(MAX_PLAN_DYNAMIC_ITEMS, MAX_PLAN_DYNAMIC_BYTES);
-        usage.add_items(MAX_PLAN_DYNAMIC_ITEMS - 1);
+        let mut usage =
+            ResourceUsage::limited(MAX_FRAGMENT_DYNAMIC_ITEMS, MAX_FRAGMENT_DYNAMIC_BYTES);
+        usage.add_items(MAX_FRAGMENT_DYNAMIC_ITEMS - 1);
         add_constant_pool_usage(&pools, &mut usage, &mut work).unwrap();
         work.finish().unwrap();
-        assert_eq!(usage.items, MAX_PLAN_DYNAMIC_ITEMS + 1);
+        assert_eq!(usage.items, MAX_FRAGMENT_DYNAMIC_ITEMS + 1);
         assert_eq!(usage.bytes, 0);
         // Only the completed O(1) table-length addition was performed. No
         // backing deduplication visit (and therefore no tree insertion) ran.
