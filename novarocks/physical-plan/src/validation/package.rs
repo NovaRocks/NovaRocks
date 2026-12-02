@@ -118,8 +118,12 @@ fn validate_package_core(
             )
             .map_err(crate::package::package_resource_error)?;
     } else {
-        usage.add_fragment(fragment, &mut errors);
-        usage.add_cuts(fragment, &input.cuts, &mut errors);
+        usage
+            .add_fragment_observed(fragment, &mut errors, work)
+            .map_err(crate::FragmentPackageError::Control)?;
+        usage
+            .add_cuts_observed(fragment, &input.cuts, &mut errors, work)
+            .map_err(crate::FragmentPackageError::Control)?;
     }
     usage
         .add_constants_observed(&input.constants, work)

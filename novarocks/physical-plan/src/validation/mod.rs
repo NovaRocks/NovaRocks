@@ -537,10 +537,10 @@ pub(crate) fn validate_provider_read_occurrences(
 pub(crate) fn validate_fragment_into(
     fragment: &Fragment,
     errors: &mut ValidationContext,
-    work: Option<&mut CompileCheckpoints<'_>>,
+    mut work: Option<&mut CompileCheckpoints<'_>>,
 ) -> Result<(), CompileControlError> {
     let previous_errors = errors.len();
-    validate_fragment_resources(fragment, errors);
+    validate_fragment_resources(fragment, errors, work.as_deref_mut())?;
     if errors.len() != previous_errors {
         return Ok(());
     }

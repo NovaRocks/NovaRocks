@@ -73,6 +73,21 @@ impl CutResourcePreflight {
         self.usage.merge(fragment_usage(fragment, errors));
     }
 
+    pub(crate) fn add_fragment_observed(
+        &mut self,
+        fragment: &Fragment,
+        errors: &mut ValidationContext,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), CompileControlError> {
+        self.usage.merge(fragment_usage_core(
+            fragment,
+            errors,
+            &mut PlainTypeValidation(|| work.step()),
+        )?);
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(crate) fn add_cuts(
         &mut self,
         fragment: &Fragment,
@@ -80,6 +95,22 @@ impl CutResourcePreflight {
         errors: &mut ValidationContext,
     ) {
         self.usage.merge(fragment_cut_usage(fragment, cuts, errors));
+    }
+
+    pub(crate) fn add_cuts_observed(
+        &mut self,
+        fragment: &Fragment,
+        cuts: &FragmentCuts,
+        errors: &mut ValidationContext,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), CompileControlError> {
+        self.usage.merge(fragment_cut_usage_core(
+            fragment,
+            cuts,
+            errors,
+            &mut PlainTypeValidation(|| work.step()),
+        )?);
+        Ok(())
     }
 
     /// Each original fragment type occurrence uses the caller's same two-law author.
@@ -315,16 +346,19 @@ impl ResourceUsage {
     }
 }
 
-pub(crate) fn validate_fragment_resources(fragment: &Fragment, errors: &mut ValidationContext) {
+pub(crate) fn validate_fragment_resources(
+    fragment: &Fragment,
+    errors: &mut ValidationContext,
+    work: Option<&mut CompileCheckpoints<'_>>,
+) -> Result<(), CompileControlError> {
     let path = format!("fragments[{}].resources", fragment.id().get());
-    let usage = fragment_usage(fragment, errors);
-    validate_usage(
-        &path,
-        usage,
-        MAX_FRAGMENT_DYNAMIC_ITEMS,
-        MAX_FRAGMENT_DYNAMIC_BYTES,
-        errors,
-    );
+    let mut usage = CutResourcePreflight::new();
+    match work {
+        Some(work) => usage.add_fragment_observed(fragment, errors, work)?,
+        None => usage.add_fragment(fragment, errors),
+    }
+    usage.validate(&path, errors);
+    Ok(())
 }
 
 pub(crate) fn validate_fragment_cut_resources(
@@ -344,7 +378,11 @@ pub(crate) fn validate_fragment_cut_resources(
 
 // Plain entry points keep their original scopes and diagnostic order.
 fn fragment_usage(fragment: &Fragment, errors: &mut ValidationContext) -> ResourceUsage {
-    match fragment_usage_core(fragment, errors, &mut PlainTypeValidation) {
+    match fragment_usage_core(
+        fragment,
+        errors,
+        &mut PlainTypeValidation(no_type_observation),
+    ) {
         Ok(usage) => usage,
         Err(never) => match never {},
     }
@@ -354,7 +392,12 @@ fn fragment_cut_usage(
     cuts: &FragmentCuts,
     errors: &mut ValidationContext,
 ) -> ResourceUsage {
-    match fragment_cut_usage_core(fragment, cuts, errors, &mut PlainTypeValidation) {
+    match fragment_cut_usage_core(
+        fragment,
+        cuts,
+        errors,
+        &mut PlainTypeValidation(no_type_observation),
+    ) {
         Ok(usage) => usage,
         Err(never) => match never {},
     }
@@ -366,7 +409,13 @@ fn add_runtime_filter_usage(
     usage: &mut ResourceUsage,
     errors: &mut ValidationContext,
 ) {
-    match add_runtime_filter_usage_core(filter, path, usage, errors, &mut PlainTypeValidation) {
+    match add_runtime_filter_usage_core(
+        filter,
+        path,
+        usage,
+        errors,
+        &mut PlainTypeValidation(no_type_observation),
+    ) {
         Ok(()) => (),
         Err(never) => match never {},
     }
@@ -378,7 +427,13 @@ fn add_aggregate_binding_usage(
     usage: &mut ResourceUsage,
     errors: &mut ValidationContext,
 ) {
-    match add_aggregate_binding_usage_core(binding, path, usage, errors, &mut PlainTypeValidation) {
+    match add_aggregate_binding_usage_core(
+        binding,
+        path,
+        usage,
+        errors,
+        &mut PlainTypeValidation(no_type_observation),
+    ) {
         Ok(()) => (),
         Err(never) => match never {},
     }
@@ -601,7 +656,8 @@ fn validate_plan_resources_core(
         // Selected expansion shares the actual fragment's baseline envelope.
         // The closed package separately accounts its retained constant pools.
         work.flush()?;
-        let mut fragment_usage = fragment_usage(fragment, errors);
+        let mut fragment_usage =
+            fragment_usage_core(fragment, errors, &mut PlainTypeValidation(|| work.step()))?;
         work.flush()?;
         add_unpivot_source_usage(fragment, plan.constants(), &mut fragment_usage, mode, work)?;
         validate_usage(
@@ -1797,11 +1853,15 @@ trait TypeValidationPolicy {
     ) -> Result<(), Self::Error>;
 }
 
-struct PlainTypeValidation;
-impl TypeValidationPolicy for PlainTypeValidation {
-    type Error = std::convert::Infallible;
+struct PlainTypeValidation<F>(F);
+fn no_type_observation() -> Result<(), std::convert::Infallible> {
+    Ok(())
+}
+
+impl<F: FnMut() -> Result<(), E>, E> TypeValidationPolicy for PlainTypeValidation<F> {
+    type Error = E;
     fn visit(&mut self) -> Result<(), Self::Error> {
-        Ok(())
+        (self.0)()
     }
     fn message(
         &mut self,
@@ -1925,7 +1985,13 @@ fn validate_value_type(
     usage: &mut ResourceUsage,
     errors: &mut ValidationContext,
 ) {
-    match validate_value_type_core(ty, path, usage, errors, &mut PlainTypeValidation) {
+    match validate_value_type_core(
+        ty,
+        path,
+        usage,
+        errors,
+        &mut PlainTypeValidation(no_type_observation),
+    ) {
         Ok(()) => {}
         Err(never) => match never {},
     }

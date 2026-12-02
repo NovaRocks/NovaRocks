@@ -548,13 +548,12 @@ fn validate_fragment_constants_core(
     mode: ConstantValidationMode,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ConstantReferenceError> {
-    // A whole plan has one table spanning peer fragments; its enclosing
-    // plan gate accounts that table. Only a closed local package owns it
-    // within this fragment envelope.
+    // A complete plan holds one table shared by its fragments. The closed
+    // local package can account just the pools retained by this fragment.
     if require_closed {
         let mut errors = crate::validation::ValidationContext::new();
         let mut usage = crate::resource::CutResourcePreflight::new();
-        usage.add_fragment(fragment, &mut errors);
+        usage.add_fragment_observed(fragment, &mut errors, work)?;
         usage.add_constants_observed(pools, work)?;
         match mode {
             ConstantValidationMode::Plain => {

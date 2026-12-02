@@ -163,7 +163,7 @@ impl Fragment {
         });
         work.flush()?;
         let mut usage = crate::resource::CutResourcePreflight::new();
-        usage.add_fragment(&fragment, &mut errors);
+        usage.add_fragment_observed(&fragment, &mut errors, work)?;
         usage.validate("fragment.structure.resources", &mut errors);
         work.step()?;
         work.flush()?;

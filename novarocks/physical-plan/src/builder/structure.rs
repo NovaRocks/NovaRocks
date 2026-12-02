@@ -94,7 +94,7 @@ impl FragmentBuilder {
             // the temporary construction input owns no replacement array.
             work.flush()?;
             let mut usage = crate::resource::CutResourcePreflight::new();
-            usage.add_fragment(&source, &mut errors);
+            usage.add_fragment_observed(&source, &mut errors, &mut work)?;
             usage.add_items(runtime_filters.len());
             usage.validate("fragment.structure.resources", &mut errors);
             work.step()?;

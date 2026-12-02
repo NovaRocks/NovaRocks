@@ -544,7 +544,7 @@ impl FrozenFragmentCalls {
             let mut errors = ValidationContext::with_limits(*limits);
             let mut source = CutResourcePreflight::new();
             work.flush()?;
-            source.add_fragment(fragment, &mut errors);
+            source.add_fragment_observed(fragment, &mut errors, work)?;
             work.step()?;
             work.flush()?;
             // Unit-owned control and scalar claim collections were counted by
