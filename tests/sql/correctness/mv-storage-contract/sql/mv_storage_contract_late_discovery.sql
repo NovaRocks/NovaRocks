@@ -121,13 +121,13 @@ FROM ice_rest.ns_${uuid0}.z_count
 ORDER BY region;
 
 -- query 19
--- @mv_rest_document_graph=ns_${uuid0}.a_total,publications=1,slot-changes=0,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.a_total,publications=1,view=true,slot-changes=0,full-refreshes=1
 -- @expect_update_count=0
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.a_total;
 
 -- query 20
--- @mv_rest_document_graph=ns_${uuid0}.z_count,publications=1,slot-changes=0,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.z_count,publications=1,view=true,slot-changes=0,full-refreshes=1
 -- @expect_update_count=0
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.z_count;

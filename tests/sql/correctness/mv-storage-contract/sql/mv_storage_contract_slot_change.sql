@@ -29,7 +29,7 @@ CREATE MATERIALIZED VIEW first_storage_mv AS SELECT k, v FROM fact;
 
 -- query 6
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.first_storage_mv,publications=0,slot-changes=0,table-commits=2
+-- @mv_rest_document_graph=ns_${uuid0}.first_storage_mv,publications=0,view=true,slot-changes=0,table-commits=2
 ALTER MATERIALIZED VIEW first_storage_mv SET PROPERTIES gc_enabled = false;
 
 -- query 7
@@ -53,7 +53,7 @@ ALTER MATERIALIZED VIEW first_storage_mv SET PROPERTIES gc_enabled = true;
 
 -- query 11
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.first_storage_mv,publications=1,slot-changes=0,full-refreshes=1,table-commits=5
+-- @mv_rest_document_graph=ns_${uuid0}.first_storage_mv,publications=1,view=true,slot-changes=0,full-refreshes=1,table-commits=5
 REFRESH MATERIALIZED VIEW first_storage_mv;
 
 -- query 12
@@ -156,7 +156,7 @@ ALTER MATERIALIZED VIEW unknown_storage_mv SET PROPERTIES gc_enabled = false;
 -- query 18
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.unknown_storage_mv,publications=1,slot-changes=0,table-commits=3,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.unknown_storage_mv,publications=1,view=true,slot-changes=0,table-commits=3,full-refreshes=1
 REFRESH MATERIALIZED VIEW unknown_storage_mv;
 
 -- query 19

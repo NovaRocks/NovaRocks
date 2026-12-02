@@ -184,31 +184,22 @@ fn decode_node(node: proto::SourceTreeNode) -> Result<BoundSourceTreeNode, Persi
 pub(super) fn encode_visibility(
     value: SourceEndpointVisibility,
 ) -> proto::SourceEndpointVisibility {
-    use proto::source_endpoint_visibility::Evidence;
-
-    let evidence = match value {
-        SourceEndpointVisibility::NoSnapshot => Evidence::NoSnapshot(true),
-        SourceEndpointVisibility::Unproven { snapshot_id } => {
-            Evidence::UnprovenSnapshotId(snapshot_id)
-        }
-    };
-    proto::SourceEndpointVisibility {
-        evidence: Some(evidence),
+    match value {
+        SourceEndpointVisibility::Unproven => proto::SourceEndpointVisibility {
+            unproven_at_publication_endpoint: Some(true),
+        },
     }
 }
 
 pub(super) fn decode_visibility(
     value: proto::SourceEndpointVisibility,
 ) -> Result<SourceEndpointVisibility, PersistenceCodecError> {
-    use proto::source_endpoint_visibility::Evidence;
-
-    match required(value.evidence, "binding.occurrence.endpoint_visibility")? {
-        Evidence::NoSnapshot(true) => Ok(SourceEndpointVisibility::NoSnapshot),
-        Evidence::NoSnapshot(false) => Err(malformed("no-snapshot evidence must be present")),
-        Evidence::UnprovenSnapshotId(snapshot_id) => {
-            Ok(SourceEndpointVisibility::Unproven { snapshot_id })
-        }
+    if value.unproven_at_publication_endpoint != Some(true) {
+        return Err(malformed(
+            "binding must declare unproven endpoint visibility",
+        ));
     }
+    Ok(SourceEndpointVisibility::Unproven)
 }
 
 pub(super) fn validate_view(
@@ -336,8 +327,7 @@ mod tests {
         binding.occurrences[1] = crate::persistence::test_support::relation(8, 13, "o2");
         for occurrence in &mut binding.occurrences {
             occurrence.complete_name_mapping = Some(Bytes::from_static(b"full provider mapping"));
-            occurrence.endpoint_visibility =
-                Some(SourceEndpointVisibility::Unproven { snapshot_id: 9 });
+            occurrence.endpoint_visibility = Some(SourceEndpointVisibility::Unproven);
             for path in &mut occurrence.paths {
                 path.read_declaration = Some(Bytes::from_static(b"provider path declaration"));
             }
@@ -385,17 +375,15 @@ mod tests {
         assert_eq!(binding.format_version(), VIEW_BINDING_FORMAT_VERSION);
         let encoded = encode_binding(&binding).unwrap();
         assert_eq!(decode_binding(encoded.as_bytes()).unwrap(), binding);
-        let mut new_endpoint = binding.clone();
-        new_endpoint.occurrences[0].endpoint_visibility =
-            Some(SourceEndpointVisibility::Unproven { snapshot_id: 10 });
-        new_endpoint.occurrences[0].complete_name_mapping =
+        let mut changed_mapping = binding.clone();
+        changed_mapping.occurrences[0].complete_name_mapping =
             Some(Bytes::from_static(b"modified full provider mapping"));
         assert_eq!(
-            new_endpoint.digests().resolution,
+            changed_mapping.digests().resolution,
             binding.digests().resolution
         );
         assert_ne!(
-            encode_binding(&new_endpoint).unwrap().revision(),
+            encode_binding(&changed_mapping).unwrap().revision(),
             encoded.revision()
         );
         println!("B4 test fixture {}", hex::encode(encoded.as_bytes()));

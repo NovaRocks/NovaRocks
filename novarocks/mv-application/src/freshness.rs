@@ -19,6 +19,7 @@
 
 use crate::persistence::codec::{
     BindingDocument, BindingOccurrence, PublicationInput, SourceEndpointVisibility,
+    keyed::DataVersionFormat,
 };
 use crate::persistence::exact_revision::{
     persist_exact_connector_revision, restore_exact_query_revision,
@@ -113,23 +114,21 @@ pub fn mv_row_visibility(
     })
 }
 
-/// Tie an endpoint declaration to the exact, provider-authorized source revision.
-pub fn source_visibility_matches_revision(
+/// Check that the source revision belongs to this binding. Its snapshot is
+/// carried by the publication or the live provider observation.
+pub fn binding_covers_source_revision(
     occurrence: &BindingOccurrence,
     revision: &ConnectorExactSemanticRevision,
 ) -> Result<bool, ConnectorError> {
     let (object, _) = persist_exact_connector_revision(revision)?;
     Ok(object == occurrence.object_id
-        && match occurrence.endpoint_visibility {
-            Some(SourceEndpointVisibility::NoSnapshot) => {
-                revision.canonical_read_point() == Some(ConnectorCanonicalReadPoint::Snapshot(None))
-            }
-            Some(SourceEndpointVisibility::Unproven { snapshot_id }) => {
-                revision.canonical_read_point()
-                    == Some(ConnectorCanonicalReadPoint::Snapshot(Some(snapshot_id)))
-            }
-            None => false,
-        })
+        && occurrence.endpoint_visibility == Some(SourceEndpointVisibility::Unproven)
+        && DataVersionFormat::from_issued_fact(revision.data_version())
+            .is_ok_and(|format| format == occurrence.data_version)
+        && matches!(
+            revision.canonical_read_point(),
+            Some(ConnectorCanonicalReadPoint::Snapshot(_))
+        ))
 }
 
 /// Compare the exact consumed read declarations, resolved SQL field uses,
@@ -147,7 +146,7 @@ pub fn mv_read_binding_matches(published: &BindingDocument, current: &BindingDoc
             == Ok(MvRowVisibility::Equivalent)
 }
 
-/// Check one P input and the current observation against their own B endpoints.
+/// Check one exact P input and the current observation against their B declarations.
 /// The caller may use the returned From revision for a Provider change window.
 pub fn mv_read_source_from_revision(
     published: &BindingOccurrence,
@@ -157,13 +156,13 @@ pub fn mv_read_source_from_revision(
 ) -> Result<Option<ConnectorExactSemanticRevision>, ConnectorError> {
     if published.occurrence_id != input.relation_occurrence_id
         || current.occurrence_id != published.occurrence_id
-        || !source_visibility_matches_revision(current, to)?
+        || !binding_covers_source_revision(current, to)?
     {
         return Ok(None);
     }
     let from = restore_exact_query_revision(&input.object_id, &input.native_data_version)?;
     if from.object_identity() != to.object_identity()
-        || !source_visibility_matches_revision(published, &from)?
+        || !binding_covers_source_revision(published, &from)?
     {
         return Ok(None);
     }
@@ -259,11 +258,9 @@ mod tests {
     fn row_visibility_uses_full_mapping_even_for_count_star() {
         let mut published = occurrence(1);
         published.paths.clear();
-        published.endpoint_visibility =
-            Some(SourceEndpointVisibility::Unproven { snapshot_id: 41 });
+        published.endpoint_visibility = Some(SourceEndpointVisibility::Unproven);
         published.complete_name_mapping = Some(bytes::Bytes::from_static(b"mapping"));
         let mut current = published.clone();
-        current.endpoint_visibility = Some(SourceEndpointVisibility::Unproven { snapshot_id: 42 });
         assert_eq!(
             mv_row_visibility(&[published.clone()], &[current.clone()]),
             Ok(MvRowVisibility::Equivalent)
@@ -283,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_source_revision_authenticates_the_binding_endpoint() {
+    fn binding_checks_the_object_and_each_publication_carries_its_own_snapshot() {
         use novarocks_spi::connector::{ConnectorProviderId, ConnectorTableObjectId};
         let object =
             ConnectorTableObjectId::try_new(bytes::Bytes::from_static(b"iceberg object")).unwrap();
@@ -296,8 +293,9 @@ mod tests {
         let (object_id, native_data_version) = persist_exact_connector_revision(&revision).unwrap();
         let mut published = occurrence(1);
         published.object_id = object_id.clone();
-        published.endpoint_visibility =
-            Some(SourceEndpointVisibility::Unproven { snapshot_id: 17 });
+        published.data_version =
+            DataVersionFormat::from_issued_fact(revision.data_version()).unwrap();
+        published.endpoint_visibility = Some(SourceEndpointVisibility::Unproven);
         let input = PublicationInput {
             relation_occurrence_id: 1,
             object_id,
@@ -307,10 +305,20 @@ mod tests {
             mv_read_source_from_revision(&published, &input, &published, &revision).unwrap(),
             Some(revision.clone())
         );
-        let mut current = published.clone();
-        current.endpoint_visibility = Some(SourceEndpointVisibility::Unproven { snapshot_id: 18 });
+        let advanced = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
+            ConnectorProviderId::parse("iceberg").unwrap(),
+            &object,
+            Some(18),
+        )
+        .unwrap();
         assert_eq!(
-            mv_read_source_from_revision(&published, &input, &current, &revision).unwrap(),
+            mv_read_source_from_revision(&published, &input, &published, &advanced).unwrap(),
+            Some(revision)
+        );
+        let mut current = published.clone();
+        current.endpoint_visibility = None;
+        assert_eq!(
+            mv_read_source_from_revision(&published, &input, &current, &advanced).unwrap(),
             None
         );
     }

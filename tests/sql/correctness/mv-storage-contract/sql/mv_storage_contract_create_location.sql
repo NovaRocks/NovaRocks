@@ -24,13 +24,13 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('seed', 1);
 
 -- query 4
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.explicit_mv,publications=0,slot-changes=0,table-commits=1
+-- @mv_rest_document_graph=ns_${uuid0}.explicit_mv,publications=0,view=true,slot-changes=0,table-commits=1
 USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW explicit_mv WITH (location = '${iceberg_rest_warehouse}/a18-explicit-${uuid0}') AS SELECT k, v FROM fact;
 
 -- query 5
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.default_mv,publications=0,slot-changes=0,table-commits=1
+-- @mv_rest_document_graph=ns_${uuid0}.default_mv,publications=0,view=true,slot-changes=0,table-commits=1
 CREATE MATERIALIZED VIEW default_mv AS SELECT k, v FROM fact;
 
 -- query 6

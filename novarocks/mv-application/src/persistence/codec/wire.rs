@@ -371,7 +371,7 @@ const BINDING_OCCURRENCE: &[Field] = &[
     bytes(15),
     message(16, Schema::SourceEndpointVisibility),
 ];
-const SOURCE_ENDPOINT_VISIBILITY: &[Field] = &[boolean(1), scalar(2)];
+const SOURCE_ENDPOINT_VISIBILITY: &[Field] = &[boolean(3)];
 const BOUND_SOURCE_PATH: &[Field] = &[
     repeated_message(1, Schema::BoundSourceNode),
     bytes(2),

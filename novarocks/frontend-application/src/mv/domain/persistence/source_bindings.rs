@@ -40,10 +40,10 @@ use novarocks_mv_application::persistence::{
     identity::{FieldIdentity, ObjectIdentity},
 };
 use novarocks_spi::connector::{
-    ConnectorExactSemanticRevision, ConnectorIcebergViewVersion, ConnectorReadSelector,
-    ConnectorRequestContext, ConnectorTableObjectId, MvSourceEndpointVisibility,
-    MvSourceFieldCoordinate, MvSourceFieldKind, MvSourceFieldPath, MvSourceObjectKind,
-    MvSourceSchemaObservation, MvStorageObservationPort,
+    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorIcebergViewVersion,
+    ConnectorReadSelector, ConnectorRequestContext, ConnectorTableObjectId,
+    MvSourceEndpointVisibility, MvSourceFieldCoordinate, MvSourceFieldKind, MvSourceFieldPath,
+    MvSourceObjectKind, MvSourceSchemaObservation, MvStorageObservationPort,
 };
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::planning::mv::{
@@ -232,6 +232,19 @@ fn observe_binding(
                 "MV source facts differ from the original query binding",
             ));
         }
+        if view_input.is_some() {
+            let observed_snapshot = match fact.endpoint_visibility {
+                MvSourceEndpointVisibility::NoSnapshot => None,
+                MvSourceEndpointVisibility::Unproven { snapshot_id } => Some(snapshot_id),
+            };
+            if revision.canonical_read_point()
+                != Some(ConnectorCanonicalReadPoint::Snapshot(observed_snapshot))
+            {
+                return Err(invalid(
+                    "MV provider row visibility does not describe the original source snapshot",
+                ));
+            }
+        }
         let format =
             DataVersionFormat::from_issued_fact(revision.data_version()).map_err(codec_failure)?;
         let (object_id, _) = persist_exact_connector_revision(&revision)
@@ -346,12 +359,9 @@ fn observe_binding(
                     .as_ref()
                     .map(|mapping| mapping.canonical_bytes().clone())
             }),
-            endpoint_visibility: view_input.as_ref().map(|_| match fact.endpoint_visibility {
-                MvSourceEndpointVisibility::NoSnapshot => SourceEndpointVisibility::NoSnapshot,
-                MvSourceEndpointVisibility::Unproven { snapshot_id } => {
-                    SourceEndpointVisibility::Unproven { snapshot_id }
-                }
-            }),
+            endpoint_visibility: view_input
+                .as_ref()
+                .map(|_| SourceEndpointVisibility::Unproven),
         });
         let identity = format!(
             "{}.{}.{}",

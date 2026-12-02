@@ -394,7 +394,7 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
         let version = build_aggregate_state_layout_version(&layout).unwrap();
         let mut binding = fixture.binding.clone();
         binding.aggregate_state = Some(state_binding(&version, state, storage_uuid));
-        prepare_fixture_view_binding(&mut binding, None, &public).unwrap();
+        prepare_fixture_view_binding(&mut binding, &public).unwrap();
         build_view_keyed_versions(
             &fixture.interpretation,
             binding,

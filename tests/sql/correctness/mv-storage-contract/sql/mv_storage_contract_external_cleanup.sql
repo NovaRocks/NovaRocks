@@ -86,7 +86,7 @@ printf '%s\n' "$spark_out" | grep -F MV_EXTERNAL_CLEANUP_OK
 -- The retained P's old dependencies are still in current properties; no old
 -- metadata log or document sidecar is needed. Counts remain cumulative at REST.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.__NR_PRIVATE_RESULT__,publications=1,slot-changes=0,table-commits=4
+-- @mv_rest_document_graph=ns_${uuid0}.cleanup_mv,publications=1,view=true,slot-changes=0,table-commits=4
 -- @result_rows_where=name=cleanup_mv
 -- @result_rows_count=1
 -- @result_rows_expect=manageability=MANAGEABLE
@@ -95,7 +95,7 @@ SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_
 -- query 8
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.__NR_PRIVATE_RESULT__,publications=1,slot-changes=0,table-commits=4
+-- @mv_rest_document_graph=ns_${uuid0}.cleanup_mv,publications=1,view=true,slot-changes=0,table-commits=4
 REFRESH MATERIALIZED VIEW cleanup_mv;
 
 -- query 9
@@ -143,7 +143,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW rewrite_mv;
 
 -- query 13
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.__NR_PRIVATE_RESULT__,publications=3,slot-changes=0,external-replaces=1,full-refreshes=3,full-refresh-last=true,logical-rows=3,total-records=3,source=fact
+-- @mv_rest_document_graph=ns_${uuid0}.rewrite_mv,publications=3,view=true,slot-changes=0,external-replaces=1,full-refreshes=3,full-refresh-last=true,logical-rows=3,total-records=3,source=fact
 REFRESH MATERIALIZED VIEW rewrite_mv;
 
 -- query 14

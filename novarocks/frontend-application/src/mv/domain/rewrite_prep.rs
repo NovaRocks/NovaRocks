@@ -587,8 +587,7 @@ mod tests {
             source_nodes: Vec::new(),
         });
         for occurrence in &mut published.occurrences {
-            occurrence.endpoint_visibility =
-                Some(SourceEndpointVisibility::Unproven { snapshot_id: 11 });
+            occurrence.endpoint_visibility = Some(SourceEndpointVisibility::Unproven);
         }
         assert!(mv_read_binding_matches(&published, &published));
         let output = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(

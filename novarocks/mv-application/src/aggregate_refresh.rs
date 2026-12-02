@@ -20,7 +20,8 @@
 //! FE statement supplies source windows and performs the chosen work.
 
 use novarocks_spi::connector::{
-    ConnectorAggregateStateHead, ConnectorAggregateStateHistory, ConnectorAggregateStateObservation,
+    ConnectorAggregateStateHead, ConnectorAggregateStateHistory,
+    ConnectorAggregateStateObservation, DocumentIdentity,
 };
 
 use crate::persistence::{
@@ -28,7 +29,7 @@ use crate::persistence::{
         AggregateStateGeneration, AggregateStateRecord, AggregateStateUpdate,
         decode_aggregate_state_record, resolve_aggregate_state_layout,
     },
-    codec::{PublicationInput, keyed::KeyedPublicationDocument},
+    codec::{BindingDocument, PublicationInput, keyed::KeyedPublicationDocument},
     documents::MvDocumentError,
 };
 
@@ -135,25 +136,33 @@ impl AggregateRefreshBaseline {
         })
     }
 
-    /// Keep the physical T head for its next conditional write even when
-    /// the observed state cannot be used as a source or result baseline.
+    /// Keep the physical T head for its next conditional write. A leading
+    /// state supplies its own source endpoints only when its author used the
+    /// exact current B, independently of the binding used by the visible P.
     pub fn require_view_generation(
         &mut self,
-        versions: &crate::persistence::keyed_documents::MvKeyedVersions,
+        binding_revision: DocumentIdentity,
+        binding: &BindingDocument,
         first_publication: bool,
     ) {
-        let binding = &versions.binding_document;
-        let matches = self.latest.as_ref().is_some_and(|latest| {
-            latest.generation == AggregateStateGeneration::from_binding(binding)
-                && (!first_publication
-                    || (latest.update == AggregateStateUpdate::Complete
-                        && latest
-                            .validate_against_binding(versions.binding.identity(), binding)
-                            .is_ok()))
-        });
-        if !matches {
+        let Some(latest) = self
+            .latest
+            .as_ref()
+            .filter(|latest| latest.generation == AggregateStateGeneration::from_binding(binding))
+        else {
             self.from = None;
             self.published = PublishedState::Replace;
+            return;
+        };
+        if (first_publication || !matches!(self.published, PublishedState::Unchanged(_)))
+            && ((first_publication && latest.update != AggregateStateUpdate::Complete)
+                || latest
+                    .validate_against_binding(binding_revision, binding)
+                    .is_err())
+        {
+            // A full replacement still owes the original leading-window
+            // withdrawal verification when that window is available.
+            self.from = None;
         }
     }
 
@@ -251,6 +260,106 @@ fn invalid(message: &'static str) -> MvDocumentError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leading_state_must_have_used_the_current_complete_name_mapping() {
+        use crate::persistence::{
+            aggregate_state::{AggregateStateBinding, AggregateStateLayoutReference},
+            codec::keyed::encode_binding,
+            exact_revision::{persist_exact_connector_revision, restore_persisted_object},
+            identity::DocumentRevision,
+            keyed_documents::keyed_view_fixture,
+            test_support::{MvDocumentFixture, fixture_public_view, prepare_fixture_view_binding},
+        };
+        use bytes::Bytes;
+        use novarocks_spi::connector::{
+            ConnectorExactSemanticRevision, ConnectorMutationOperationId, ConnectorProviderId,
+            aggregate_state_table_name,
+        };
+        use uuid::Uuid;
+
+        let layout = AggregateStateLayoutReference {
+            revision: DocumentIdentity::from_bytes([1; 32]),
+            digest: DocumentRevision::from_canonical_bytes(b"layout"),
+        };
+        let operation = ConnectorMutationOperationId::from_bytes([2; 16]);
+        let fixture = MvDocumentFixture::new();
+        let (_, storage) = keyed_view_fixture(Some(5), true);
+        let public = fixture_public_view(&storage.table, &fixture.definition);
+        let mut binding = fixture.binding;
+        prepare_fixture_view_binding(&mut binding, &public).unwrap();
+        binding.aggregate_state = Some(AggregateStateBinding {
+            table_name: aggregate_state_table_name(operation),
+            table_uuid: Uuid::from_bytes([3; 16]),
+            storage_uuid: Uuid::from_bytes([4; 16]),
+            layout,
+        });
+        let mut original = binding.clone();
+        original.occurrences[0].complete_name_mapping = Some(Bytes::from_static(b"old map"));
+        binding.occurrences[0].complete_name_mapping = Some(Bytes::from_static(b"new map"));
+        let identity = |document: &BindingDocument| {
+            DocumentIdentity::from_bytes(*encode_binding(document).unwrap().revision().as_bytes())
+        };
+        let endpoint = |snapshot| {
+            binding
+                .occurrences
+                .iter()
+                .map(|occurrence| {
+                    let object = restore_persisted_object(&occurrence.object_id).unwrap();
+                    let revision =
+                        ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
+                            ConnectorProviderId::parse("iceberg").unwrap(),
+                            &object,
+                            Some(snapshot),
+                        )
+                        .unwrap();
+                    let (object_id, native_data_version) =
+                        persist_exact_connector_revision(&revision).unwrap();
+                    PublicationInput {
+                        relation_occurrence_id: occurrence.occurrence_id,
+                        object_id,
+                        native_data_version,
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let window = AggregateStateWindow { from: 5, to: 6 };
+        let mut baseline = AggregateRefreshBaseline {
+            head: Some(6),
+            latest: Some(AggregateStateRecord {
+                generation: AggregateStateGeneration::from_binding(&original),
+                operation,
+                update: AggregateStateUpdate::Incremental,
+                binding: identity(&original),
+                layout,
+                from: Some(endpoint(10)),
+                to: endpoint(11),
+            }),
+            from: Some(endpoint(11)),
+            published: PublishedState::Incremental(window),
+        };
+        let mut exact = baseline.clone();
+        exact.require_view_generation(identity(&original), &original, false);
+        assert_eq!(exact.from, baseline.from);
+
+        baseline.require_view_generation(identity(&binding), &binding, false);
+        assert!(baseline.from.is_none());
+        assert_eq!(baseline.head, Some(window.to));
+        assert!(
+            baseline
+                .effects(AggregateStateWrite::None, true, true)
+                .is_err()
+        );
+        assert_eq!(
+            baseline
+                .effects(AggregateStateWrite::Complete, false, true)
+                .unwrap(),
+            AggregateRefreshEffects {
+                verify_before_state_write: Some(window),
+                publication: AggregateResultPublication::Replace,
+            }
+        );
+    }
 
     #[test]
     fn replayable_prefix_is_checked_before_either_kind_of_new_state_write() {

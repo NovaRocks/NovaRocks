@@ -62,7 +62,7 @@ print("MV_EXTERNAL_REQUEST_FROZEN", snapshot)
 
 -- query 4
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,slot-changes=0,full-refreshes=2,full-refresh-last=true
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,view=true,slot-changes=0,full-refreshes=2,full-refresh-last=true
 SET SESSION "ice_rest".incremental_refresh_enabled = false;
 REFRESH MATERIALIZED VIEW target_mv;
 RESET SESSION "ice_rest".incremental_refresh_enabled;

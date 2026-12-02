@@ -737,11 +737,11 @@ fn graph_links_private_binding_to_the_exact_layout_and_its_own_publication() {
 }
 
 const B4_HEX: &str = concat!(
-    "08041ad201080712086963655f726573741a07746573745f6e732206736f757263652a05696e707574320e69",
+    "08041ad101080712086963655f726573741a07746573745f6e732206736f757263652a05696e707574320e69",
     "6365626572673a736f75726365380142240a07696365626572671215636f6e6e6563746f722d736e61707368",
     "6f742d6964180120094a0e696365626572673a736f757263655201615a06626967696e746204726561646a35",
     "0a110a01611000180122087175616e746974791206626967696e741800221670726f76696465722d72656164",
-    "3a636f6c756d6e2d61720a6f6363757272656e63657a0a613d7175616e7469747982010310f6012211080012",
+    "3a636f6c756d6e2d61720a6f6363757272656e63657a0a613d7175616e7469747982010218012211080012",
     "05746f74616c1a06626967696e7432660a20505eb93ae3d3e7d417305adbe4619809245fd2212b9d30aa65d1",
     "349e1960f660122065656565656565656565656565656565656565656565656565656565656565651a206f6f",
     "6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f42770a2064646464646464646464",
@@ -761,7 +761,20 @@ fn manual_b4_preserves_ordered_uses_and_rejects_damaged_source_facts() {
     assert_eq!(v.reset_operation_id, Some([b'r'; 16]));
     assert_eq!(v.uses.len(), 2);
     let source = b.view_sources().unwrap();
-    assert!(source.contains("UnprovenSnapshot(123)"));
+    assert!(source.contains("UnprovenAtPublicationEndpoint"));
+    let visibility = [0x82, 0x01, 0x02, 0x18, 0x01];
+    let offset = raw
+        .windows(visibility.len())
+        .position(|v| v == visibility)
+        .unwrap();
+    for invalid in [[0x08, 1], [0x10, 2], [0x18, 0], [0x18, 2]] {
+        let mut damaged = raw.clone();
+        damaged[offset + 3..offset + 5].copy_from_slice(&invalid);
+        assert!(
+            wire::binding(&damaged).is_err(),
+            "accepted B4 visibility {invalid:?}"
+        );
+    }
     assert!(source.contains("Arguments([1, 1]), UnionAll([0, 2])"));
     assert!(source.contains("query_path: [(6, Some(0))], location: (2, None, None)"));
     for (field, index, error) in [
@@ -961,7 +974,7 @@ fn independent_reader_decodes_the_emitted_b4_producer_vector() {
     assert_eq!(raw.len(), 1243);
     assert_eq!(
         crate::results_record::digest(&raw),
-        "48b7761c2310e35eb7dafdce0db761970a49bc5be871533dbccea95cfd301edc"
+        "aaa716338b410b79120ed08128899aca1609fc29bead1544b49380a36a6c728d"
     );
     let b = wire::binding(&raw).unwrap();
     let view = b.view.as_ref().unwrap();

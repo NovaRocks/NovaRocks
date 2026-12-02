@@ -1201,12 +1201,11 @@ fn binding_descriptors(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
                 );
             }
             let visibility = required_proto(&occurrence_fields, 16)?;
-            idl_shape(visibility, &[(1, 0, false), (2, 0, false)], &[])?;
+            idl_shape(visibility, &[(3, 0, false)], &[3])?;
             let visible = proto_fields(visibility)?;
             ensure!(
-                matches!(visible.as_slice(), [(1, present)] if present == &[1])
-                    || matches!(visible.as_slice(), [(2, _)]),
-                "B4 occurrence has ambiguous visibility"
+                matches!(visible.as_slice(), [(3, present)] if present == &[1]),
+                "B4 visibility is missing its static publication-endpoint marker"
             );
             let mut fields = occurrence_fields.into_iter();
             ensure!(
@@ -1581,7 +1580,7 @@ mod tests {
                 (11, b"type-fact".as_slice()),
                 (12, b"declarations-fact".as_slice()),
                 (14, b"occurrence-fact".as_slice()),
-                (16, &[16, 34]),
+                (16, &[0x18, 1]),
             ] {
                 fixture_bytes(tag, value, &mut occurrence);
             }
@@ -1609,6 +1608,19 @@ mod tests {
             "0111111111111111111111111111111111000000000000002a010000000000000007000200090100000000000000110009010000000000000011",
         );
         assert_eq!(binding_bounds(&b).unwrap(), [9, 9]);
+        let visibility = [0x82, 0x01, 0x02, 0x18, 0x01];
+        let offset = b
+            .windows(visibility.len())
+            .position(|v| v == visibility)
+            .unwrap();
+        for invalid in [[0x08, 1], [0x10, 2], [0x18, 0], [0x18, 2]] {
+            let mut damaged = b.clone();
+            damaged[offset + 3..offset + 5].copy_from_slice(&invalid);
+            assert!(
+                binding_bounds(&damaged).is_err(),
+                "accepted B4 visibility {invalid:?}"
+            );
+        }
         let mut wrong_kind = vec![10, 1, 1];
         wrong_kind.extend_from_slice(&b[2..]);
         assert!(binding_bounds(&wrong_kind).is_err());

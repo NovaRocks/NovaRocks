@@ -276,7 +276,7 @@ async fn prepare_refresh_binding_candidate_with_replay(
     stored: &StoredKeyedMvProjection,
     target: &MvTargetBinding,
     schema: &MvSchemaValidationObservation,
-    replay: Option<&crate::mv::domain::refresh::recovery::StrictRecovery>,
+    replay: Option<&BTreeMap<u32, novarocks_spi::connector::ConnectorExactSemanticRevision>>,
     context: &novarocks_spi::connector::ConnectorRequestContext,
 ) -> Result<RefreshBindingObservation, RefreshError> {
     use crate::mv::domain::persistence::source_bindings::{
@@ -434,26 +434,6 @@ async fn prepare_refresh_binding_candidate_with_replay(
     }
     let mapping = build_storage_mapping(&sql, &requests, mapped.columns)
         .map_err(|error| RefreshError::user(error.to_string()))?;
-    if let Some(replay) = replay {
-        // A replay recompiles the baseline binding. The captured source windows
-        // validate current metadata and reopen the original endpoints separately.
-        let baseline = &replay.baseline.versions.binding_document.occurrences;
-        if observed.document.occurrences.len() != baseline.len()
-            || observed
-                .document
-                .occurrences
-                .iter()
-                .zip(baseline)
-                .any(|(current, prior)| current.occurrence_id != prior.occurrence_id)
-        {
-            return Err(RefreshError::user(
-                "MV strict recovery compiled different source occurrences",
-            ));
-        }
-        for (current, prior) in observed.document.occurrences.iter_mut().zip(baseline) {
-            current.endpoint_visibility = prior.endpoint_visibility;
-        }
-    }
     let versions = build_view_keyed_versions(
         &interpretation,
         observed.document.clone(),
@@ -461,14 +441,7 @@ async fn prepare_refresh_binding_candidate_with_replay(
         stored.facts.versions().aggregate_layout.clone(),
     )
     .map_err(|error| RefreshError::user(error.to_string()))?;
-    io.install_analyzed_refresh_sources(
-        source,
-        &sql,
-        &bindings,
-        &observed,
-        replay.map(|proof| &proof.targets),
-        context,
-    )?;
+    io.install_analyzed_refresh_sources(source, &sql, &bindings, &observed, replay, context)?;
     io.captured_sources()
         .capture_views(bindings.freeze_statement_views().await?)?;
     Ok(RefreshBindingObservation::Complete(Box::new(
@@ -667,7 +640,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 &mv_definition,
                 &target_binding,
                 &target_schema_observation,
-                Some(&proof),
+                Some(&proof.targets),
                 connector_context,
             )
             .await?
@@ -1545,7 +1518,7 @@ pub(super) fn refresh_row_visibility_proven(
     observed: &crate::mv::domain::persistence::source_bindings::MvObservedBinding,
 ) -> bool {
     use novarocks_mv_application::{
-        freshness::{MvRowVisibility, mv_row_visibility, source_visibility_matches_revision},
+        freshness::{MvRowVisibility, binding_covers_source_revision, mv_row_visibility},
         persistence::exact_revision::restore_exact_query_revision,
     };
     let Some(publication) = previous.publication.as_ref() else {
@@ -1563,7 +1536,7 @@ pub(super) fn refresh_row_visibility_proven(
                     && restore_exact_query_revision(&input.object_id, &input.native_data_version)
                         .ok()
                         .is_some_and(|revision| {
-                            source_visibility_matches_revision(occurrence, &revision) == Ok(true)
+                            binding_covers_source_revision(occurrence, &revision) == Ok(true)
                         })
             })
         && current.iter().all(|occurrence| {
@@ -1571,7 +1544,7 @@ pub(super) fn refresh_row_visibility_proven(
                 .revisions
                 .get(&occurrence.occurrence_id)
                 .is_some_and(|revision| {
-                    source_visibility_matches_revision(occurrence, revision) == Ok(true)
+                    binding_covers_source_revision(occurrence, revision) == Ok(true)
                 })
         })
 }

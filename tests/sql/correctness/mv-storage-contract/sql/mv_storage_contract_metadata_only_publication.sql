@@ -43,13 +43,13 @@ INSERT INTO ice_rest.ns_${uuid0}.fact (k, v) VALUES ROW('east', 10), ROW('discar
 
 -- query 5
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_filtered,publications=0,slot-changes=0
+-- @mv_rest_document_graph=ns_${uuid0}.mv_filtered,publications=0,view=true,slot-changes=0
 USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW mv_filtered AS SELECT k, v FROM fact WHERE v > 0;
 
 -- query 6
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_filtered,publications=1,slot-changes=0,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.mv_filtered,publications=1,view=true,slot-changes=0,full-refreshes=1
 REFRESH MATERIALIZED VIEW mv_filtered;
 
 -- query 7
@@ -64,7 +64,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW mv_filtered;
 
 -- query 9
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.mv_filtered,publications=2,slot-changes=0,metadata-only-last=true,full-refreshes=1,table-commits=4
+-- @mv_rest_document_graph=ns_${uuid0}.mv_filtered,publications=2,view=true,slot-changes=0,metadata-only-last=true,full-refreshes=1,table-commits=4
 REFRESH MATERIALIZED VIEW mv_filtered;
 
 -- query 10

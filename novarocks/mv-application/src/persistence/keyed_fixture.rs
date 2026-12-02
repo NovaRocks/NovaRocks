@@ -102,7 +102,7 @@ impl KeyedProjectionFixture {
         };
         let public = if view_backed {
             let public = fixture_public_view(&view.table, &self.definition);
-            prepare_fixture_view_binding(&mut self.binding, self.publication.as_ref(), &public)?;
+            prepare_fixture_view_binding(&mut self.binding, &public)?;
             Some(public)
         } else {
             None
@@ -232,41 +232,15 @@ fn fixture_view_with_observation(
 
 pub(crate) fn prepare_fixture_view_binding(
     binding: &mut crate::persistence::codec::BindingDocument,
-    publication: Option<&crate::persistence::codec::keyed::KeyedPublicationDocument>,
     public: &novarocks_spi::connector::ConnectorCurrentView,
 ) -> Result<(), String> {
     use crate::persistence::codec::{
         BoundFieldUse, BoundSourceTreeNode, BoundUseLocation, SourceEndpointVisibility,
         ViewBindingFacts,
     };
-    use crate::persistence::exact_revision::restore_exact_query_revision;
-    use novarocks_spi::connector::ConnectorCanonicalReadPoint;
-
     let mut source_nodes = Vec::new();
     for occurrence in &mut binding.occurrences {
-        let input = publication.and_then(|publication| {
-            publication
-                .inputs
-                .iter()
-                .find(|input| input.relation_occurrence_id == occurrence.occurrence_id)
-        });
-        occurrence.endpoint_visibility = Some(match input {
-            Some(input) => {
-                let exact =
-                    restore_exact_query_revision(&input.object_id, &input.native_data_version)
-                        .map_err(|error| error.to_string())?;
-                match exact.canonical_read_point() {
-                    Some(ConnectorCanonicalReadPoint::Snapshot(Some(snapshot_id))) => {
-                        SourceEndpointVisibility::Unproven { snapshot_id }
-                    }
-                    Some(ConnectorCanonicalReadPoint::Snapshot(None)) => {
-                        SourceEndpointVisibility::NoSnapshot
-                    }
-                    None => return Err("fixture lacks a canonical source snapshot".into()),
-                }
-            }
-            None => SourceEndpointVisibility::NoSnapshot,
-        });
+        occurrence.endpoint_visibility = Some(SourceEndpointVisibility::Unproven);
         for path in &mut occurrence.paths {
             path.read_declaration
                 .get_or_insert_with(|| bytes::Bytes::from_static(b"fixture field reading"));

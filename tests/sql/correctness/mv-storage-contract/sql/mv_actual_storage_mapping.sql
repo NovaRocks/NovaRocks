@@ -18,12 +18,12 @@ INSERT INTO source_table VALUES (1, DECIMAL '1234567890.01'), (2, DECIMAL '-0.17
 
 -- query 2
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=0,decimal-mapping=price
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=0,view=true,decimal-mapping=price
 CREATE MATERIALIZED VIEW target_mv AS SELECT id, price FROM source_table;
 
 -- query 3
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,full-refreshes=1,source=source_table,logical-rows=3,decimal-mapping=price
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,full-refreshes=1,source=source_table,logical-rows=3,decimal-mapping=price
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 4

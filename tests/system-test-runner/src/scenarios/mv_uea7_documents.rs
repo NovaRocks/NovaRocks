@@ -1652,7 +1652,8 @@ impl Documents {
             count == Some(302),
             "300-refresh output lost source rows: {count:?}"
         );
-        let logical_rows = graph.record_logical_rows(&current_record(&stable)?)?;
+        let current = current_record(&stable)?;
+        let logical_rows = graph.record_logical_rows(&current)?;
         ensure!(
             logical_rows == count,
             "publication logical rows differ from the complete MV: P={logical_rows:?} actual={count:?}"
@@ -1674,11 +1675,59 @@ impl Documents {
             graph.record_bytes.len() == 300 && snapshots.len() == graph.snapshots.len(),
             "300 refreshes must retain exactly one original publication per refresh"
         );
+        let source = load_metadata(context, rest, NS, "orders")?;
+        let source_uuid = source["table-uuid"]
+            .as_str()
+            .context("continuous refresh source has no table UUID")?;
+        ensure!(
+            graph.record_iceberg_source_uuids(&current)? == [source_uuid],
+            "the ordinary binding names another source table"
+        );
+        let mut source_by_id = BTreeMap::new();
+        for snapshot in source["snapshots"]
+            .as_array()
+            .context("continuous refresh source has no snapshot history")?
+        {
+            let id = snapshot["snapshot-id"]
+                .as_i64()
+                .context("source history contains a snapshot without its ID")?;
+            ensure!(
+                source_by_id.insert(id, snapshot).is_none(),
+                "source history repeats snapshot {id}"
+            );
+        }
+        let mut source_id = source["current-snapshot-id"]
+            .as_i64()
+            .context("continuous refresh source has no Current")?;
+        ensure!(
+            source["refs"]["main"]["snapshot-id"].as_i64() == Some(source_id),
+            "source Current differs from its main ref"
+        );
+        let mut source_endpoints = Vec::with_capacity(300);
+        for _ in 0..300 {
+            let snapshot = source_by_id
+                .get(&source_id)
+                .with_context(|| format!("source main history lacks snapshot {source_id}"))?;
+            ensure!(
+                snapshot["summary"]["operation"] == "append"
+                    && snapshot["summary"]["added-records"].as_str() == Some("1"),
+                "source snapshot {source_id} is not one original insertion"
+            );
+            source_endpoints.push(source_id);
+            source_id = snapshot["parent-snapshot-id"]
+                .as_i64()
+                .context("source snapshot has no original parent")?;
+        }
+        source_endpoints.reverse();
+        fs::write(
+            artifact(context, "continuous-refresh-source")?.join("metadata.json"),
+            serde_json::to_vec_pretty(&source)?,
+        )?;
         let mut previous = None;
         let mut publications = BTreeSet::new();
         let mut sessions = BTreeSet::new();
         let mut history = snapshots.iter().zip(&graph.snapshots);
-        for index in 0..300 {
+        for (index, source_to) in source_endpoints.into_iter().enumerate() {
             let (snapshot, (id, record)) = history
                 .next()
                 .with_context(|| format!("continuous refresh {index} has no snapshot"))?;
@@ -1714,6 +1763,11 @@ impl Documents {
                         .and_then(|value| value.parse::<u64>().ok())
                         == Some(rows),
                 "refresh {index} must publish a newly written record of the first binding with the exact row total"
+            );
+            let watermark = graph.record_snapshot_watermarks(record)?;
+            ensure!(
+                watermark == [Some(source_to)],
+                "refresh {index} preserved {watermark:?} instead of original source To {source_to}"
             );
             previous = Some(*id);
         }

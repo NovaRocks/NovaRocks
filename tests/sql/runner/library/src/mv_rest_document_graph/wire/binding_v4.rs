@@ -53,11 +53,8 @@ pub(super) struct ReadPath<'a> {
     pub declaration: &'a [u8],
 }
 
-#[derive(Debug, Eq, PartialEq)]
-pub(in crate::mv_rest_document_graph) enum EndpointVisibility {
-    NeverSnapshotted,
-    UnprovenSnapshot(i64),
-}
+#[derive(Debug)]
+pub(in crate::mv_rest_document_graph) struct UnprovenAtPublicationEndpoint;
 
 pub(super) fn view_binding<'a>(
     data: &'a [u8],
@@ -310,15 +307,13 @@ pub(super) fn read_path(raw: &[u8]) -> Result<ReadPath<'_>> {
     })
 }
 
-pub(super) fn visibility(raw: &[u8]) -> Result<EndpointVisibility> {
-    let fields = proto(raw, &[(1, 0), (2, 0)], &[])?;
-    Ok(match fields.as_slice() {
-        [(1, Field::Int(1))] => EndpointVisibility::NeverSnapshotted,
-        [(2, Field::Int(n))] => {
-            EndpointVisibility::UnprovenSnapshot(((n >> 1) as i64) ^ -((n & 1) as i64))
-        }
-        _ => bail!("B4 endpoint has ambiguous row visibility"),
-    })
+pub(super) fn visibility(raw: &[u8]) -> Result<UnprovenAtPublicationEndpoint> {
+    let fields = proto(raw, &[(3, 0)], &[])?;
+    ensure!(
+        matches!(fields.as_slice(), [(3, Field::Int(1))]),
+        "B4 visibility is missing its static publication-endpoint marker"
+    );
+    Ok(UnprovenAtPublicationEndpoint)
 }
 
 /// Independent ordered resolution digest, computed from observed source facts.

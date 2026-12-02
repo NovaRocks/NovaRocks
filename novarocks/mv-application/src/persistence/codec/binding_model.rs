@@ -80,8 +80,8 @@ pub enum BoundSourceTreeNode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceEndpointVisibility {
-    NoSnapshot,
-    Unproven { snapshot_id: i64 },
+    /// The binding makes no positive claim about deletes at the exact endpoint in P.
+    Unproven,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

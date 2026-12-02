@@ -56,12 +56,12 @@ USE ice_rest.ns_${uuid0};
 -- query 6
 -- The source is empty at CREATE and still empty at the first refresh.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.readings_total,publications=0,slot-changes=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_total,publications=0,view=true,slot-changes=0
 CREATE MATERIALIZED VIEW readings_total AS SELECT sensor, SUM(value) AS total FROM readings GROUP BY sensor;
 
 -- query 7
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.readings_total,publications=1,slot-changes=0,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.readings_total,publications=1,view=true,slot-changes=0,full-refreshes=1
 REFRESH MATERIALIZED VIEW readings_total;
 
 -- query 8
@@ -83,7 +83,7 @@ INSERT INTO ice_rest.ns_${uuid0}.readings VALUES ROW('a', 10), ROW('a', 20), ROW
 -- The appended rows are the entire visible source. This small fixture uses
 -- an ordinary cost-selected complete refresh for its second publication.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.readings_total,publications=2,slot-changes=0,full-refreshes=2,full-refresh-last=true,logical-rows=2,total-records=2
+-- @mv_rest_document_graph=ns_${uuid0}.readings_total,publications=2,view=true,slot-changes=0,full-refreshes=2,full-refresh-last=true,logical-rows=2,total-records=2
 REFRESH MATERIALIZED VIEW readings_total;
 
 -- query 12
@@ -92,12 +92,12 @@ SELECT sensor, total FROM readings_total ORDER BY sensor;
 -- query 13
 -- AVG stores its state and shows its value; the two are not the same columns.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.readings_avg,publications=0,slot-changes=0
+-- @mv_rest_document_graph=ns_${uuid0}.readings_avg,publications=0,view=true,slot-changes=0
 CREATE MATERIALIZED VIEW readings_avg AS SELECT sensor, AVG(value) AS mean FROM readings GROUP BY sensor;
 
 -- query 14
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.readings_avg,publications=1,slot-changes=0,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.readings_avg,publications=1,view=true,slot-changes=0,full-refreshes=1
 REFRESH MATERIALIZED VIEW readings_avg;
 
 -- query 15
@@ -110,7 +110,7 @@ INSERT INTO ice_rest.ns_${uuid0}.readings VALUES ROW('a', 60), ROW('b', 3);
 -- query 17
 -- @skip_result_check=true
 -- The entire original AVG To remains cheaper than a signed change plus repair.
--- @mv_rest_document_graph=ns_${uuid0}.readings_avg,publications=2,slot-changes=0,full-refreshes=2,full-refresh-last=true,logical-rows=2,total-records=2
+-- @mv_rest_document_graph=ns_${uuid0}.readings_avg,publications=2,view=true,slot-changes=0,full-refreshes=2,full-refresh-last=true,logical-rows=2,total-records=2
 REFRESH MATERIALIZED VIEW readings_avg;
 
 -- query 18

@@ -577,7 +577,7 @@ pub(super) struct AggregateBinding {
 pub(super) struct Occurrence<'a> {
     id: u32,
     read_paths: Vec<binding_v4::ReadPath<'a>>,
-    visibility: Option<binding_v4::EndpointVisibility>,
+    visibility: Option<binding_v4::UnprovenAtPublicationEndpoint>,
     name_mapping: Option<&'a [u8]>,
     pub namespace: &'a str,
     pub table: &'a str,

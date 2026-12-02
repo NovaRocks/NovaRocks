@@ -26,13 +26,13 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10), ROW('east', 10), R
 
 -- query 5
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=0,slot-changes=0,table-commits=1
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=0,view=true,slot-changes=0,table-commits=1
 USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW target_mv AS SELECT k, v FROM fact;
 
 -- query 6
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,slot-changes=0,table-commits=2,full-refreshes=1,full-refresh-last=true,logical-rows=3,total-records=3
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,slot-changes=0,table-commits=2,full-refreshes=1,full-refresh-last=true,logical-rows=3,total-records=3
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 7
@@ -43,7 +43,7 @@ SET SESSION "ice_rest".incremental_refresh_enabled = false;
 -- query 8
 -- @skip_result_check=true
 -- @publication_catalog_fault=table-commit,after-commit-before-response
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,slot-changes=0,table-commits=3,full-refreshes=2,full-refresh-last=true,logical-rows=5,total-records=5
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,view=true,slot-changes=0,table-commits=3,full-refreshes=2,full-refresh-last=true,logical-rows=5,total-records=5
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 9

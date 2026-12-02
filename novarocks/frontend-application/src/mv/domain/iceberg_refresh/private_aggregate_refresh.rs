@@ -486,7 +486,11 @@ pub(crate) async fn plan_private_aggregate_refresh(
             Err(error) => return Err(error.into()),
         }
     }
-    baseline.require_view_generation(&candidate.versions, first_view_publication);
+    baseline.require_view_generation(
+        candidate.versions.binding.identity(),
+        &candidate.versions.binding_document,
+        first_view_publication,
+    );
     input.force_full |= replace_state_layout
         || (!first_view_publication
             && !super::refresh_row_visibility_proven(&input.observed_current, &candidate.observed));

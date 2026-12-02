@@ -74,40 +74,28 @@ impl MvKeyedVersions {
         {
             return contract("MV publication belongs to a different public view");
         }
+        let inputs = inputs.inputs();
+        if inputs.len() != self.binding_document.occurrences.len() {
+            return contract("MV publication does not cover every source occurrence");
+        }
+        for (occurrence, input) in self.binding_document.occurrences.iter().zip(inputs) {
+            let revision =
+                restore_exact_query_revision(&input.object_id, &input.native_data_version)?;
+            if occurrence.occurrence_id != input.relation_occurrence_id
+                || !crate::freshness::binding_covers_source_revision(occurrence, &revision)?
+            {
+                return contract("MV publication input differs from its admitted source");
+            }
+        }
+        if binding.view_uuid.is_some() {
+            return Ok(self.clone());
+        }
         let mut document = self.binding_document.clone();
         document
             .view
             .as_mut()
             .expect("validated view binding")
             .view_uuid = Some(public.version.uuid);
-        let inputs = inputs.inputs();
-        if inputs.len() != document.occurrences.len() {
-            return contract("MV publication does not cover every source occurrence");
-        }
-        // The B attached to this publication identifies the endpoints the
-        // write actually read. Its other source facts come from admission.
-        for (occurrence, input) in document.occurrences.iter_mut().zip(inputs) {
-            if occurrence.occurrence_id != input.relation_occurrence_id
-                || occurrence.object_id != input.object_id
-            {
-                return contract("MV publication input differs from its admitted source");
-            }
-            let revision =
-                restore_exact_query_revision(&input.object_id, &input.native_data_version)?;
-            let visibility = match revision.canonical_read_point() {
-                Some(ConnectorCanonicalReadPoint::Snapshot(None)) => {
-                    SourceEndpointVisibility::NoSnapshot
-                }
-                Some(ConnectorCanonicalReadPoint::Snapshot(Some(snapshot_id))) => {
-                    SourceEndpointVisibility::Unproven { snapshot_id }
-                }
-                _ => return contract("MV publication input is not an exact snapshot endpoint"),
-            };
-            occurrence.endpoint_visibility = Some(visibility);
-        }
-        if document == self.binding_document {
-            return Ok(self.clone());
-        }
         build_view_keyed_versions(
             interpretation,
             document,
@@ -2239,6 +2227,44 @@ mod view_document_tests {
     use std::sync::Arc;
 
     #[test]
+    fn ordinary_source_advances_change_the_publication_inputs_without_rewriting_the_binding() {
+        use crate::persistence::exact_revision::restore_persisted_object;
+        use std::collections::BTreeMap;
+
+        let (catalog, documents) = keyed_view_fixture(Some(17), true);
+        let current = resolve_current_keyed_documents(documents, catalog).unwrap();
+        let public = current.public_view.as_ref().unwrap();
+        let versions = &current.versions;
+        let mut prior_inputs = None;
+        for snapshot in [None, Some(17), Some(18)] {
+            let revisions: BTreeMap<_, _> = versions
+                .binding_document
+                .occurrences
+                .iter()
+                .map(|occurrence| {
+                    let object = restore_persisted_object(&occurrence.object_id).unwrap();
+                    let revision =
+                        ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
+                            ConnectorProviderId::parse("iceberg").unwrap(),
+                            &object,
+                            snapshot,
+                        )
+                        .unwrap();
+                    (occurrence.occurrence_id, revision)
+                })
+                .collect();
+            let inputs =
+                MvPublicationInputs::freeze(&versions.binding_document, &revisions).unwrap();
+            assert_ne!(prior_inputs.as_ref(), Some(&inputs));
+            let published = versions
+                .for_view_publication(&current.interpretation, public, &inputs)
+                .unwrap();
+            assert_eq!(published.binding, versions.binding);
+            prior_inputs = Some(inputs);
+        }
+    }
+
+    #[test]
     fn view_publications_decode_their_own_bindings_and_require_the_current_definition_to_serve() {
         let fixture = MvDocumentFixture::new();
         let (catalog, original) = keyed_view_fixture(Some(17), true);
@@ -2248,8 +2274,7 @@ mod view_document_tests {
             .unwrap();
         let mut binding = fixture.binding;
         for occurrence in &mut binding.occurrences {
-            occurrence.endpoint_visibility =
-                Some(SourceEndpointVisibility::Unproven { snapshot_id: 17 });
+            occurrence.endpoint_visibility = Some(SourceEndpointVisibility::Unproven);
             for path in &mut occurrence.paths {
                 path.read_declaration = Some(Bytes::from_static(b"original field reading"));
             }
