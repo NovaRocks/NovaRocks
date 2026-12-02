@@ -337,6 +337,8 @@ impl PreparedReadManifestList {
         }
         let list =
             crate::manifest::decode_manifest_list(&bytes, metadata).map_err(raw_read_failure)?;
+        drop(bytes);
+        drop(raw_backing);
         active()?;
         let slots = metadata
             .partition_specs_iter()
@@ -381,8 +383,6 @@ impl PreparedReadManifestList {
         } else {
             (None, 0)
         };
-        drop(bytes);
-        drop(raw_backing);
         let mut spec_ids = Vec::new();
         spec_ids
             .try_reserve_exact(slots)
@@ -522,13 +522,14 @@ async fn load_candidate_manifest_list(
         )));
     }
     let list = crate::manifest::decode_manifest_list(&bytes, table.metadata()).map_err(io_error)?;
+    drop(bytes);
+    drop(raw);
+    context.check_active().map_err(original)?;
     let live = crate::manifest::target_query::descriptor_bytes(list.entries().iter())
         .map_err(|error| scan_resource_error(error.to_string()))?;
     if let Some(live) = NonZeroU64::new(live) {
         owned.reserve(live).await.map_err(original)?;
     }
-    drop(bytes);
-    drop(raw);
     Ok((list, backing))
 }
 
