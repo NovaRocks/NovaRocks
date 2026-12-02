@@ -1180,7 +1180,9 @@ fn add_node_usage_core<P: TypeValidationPolicy>(
             }
             add_relation_usage_core(relation, &format!("{path}.relation"), usage, errors, policy)?;
         }
-        NodeKind::Project { expressions } => usage.add_items(expressions.len()),
+        // Project pairs and their output order are checked against the sealed
+        // unit and funded by the node codec and the actual channel author.
+        NodeKind::Project { .. } => {}
         NodeKind::Aggregate { .. } => {}
         NodeKind::HashJoin {
             condition,

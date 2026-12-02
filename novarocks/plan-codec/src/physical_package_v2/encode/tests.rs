@@ -391,6 +391,139 @@ fn wide_filter_keeps_each_original_predicate_ordinal() {
 }
 
 #[test]
+fn wide_project_keeps_each_original_output_occurrence() {
+    use novarocks_expression_contract::{ExprKind, RootScope};
+    use novarocks_type_contract::EvaluationDemand;
+    use std::{collections::BTreeMap, sync::Arc};
+
+    let control = Control::default();
+    let id = p::FragmentId::new(1);
+    let mut fragment = p::FragmentBuilder::new(id);
+    let source = fragment.reserve_node_id().unwrap();
+    let ty = p::ValueType::new(arrow::datatypes::DataType::Boolean, false);
+    let value = fragment
+        .add_value(
+            ty.clone(),
+            p::ValueOrigin::NodeOutput {
+                node: source,
+                output_ordinal: 0,
+            },
+        )
+        .unwrap();
+    fragment
+        .add_values(source, Box::default(), Box::from([value]))
+        .unwrap();
+
+    let mut expected = Vec::new();
+    let mut parent = source;
+    for width in [16_384, 1] {
+        let project = fragment.reserve_node_id().unwrap();
+        let unit = fragment.unit(project).unwrap();
+        let input = unit.add(None, ty.clone(), ExprKind::input(value)).unwrap();
+        let expressions: Box<[_]> = (0..width)
+            .map(|_| {
+                let root = unit
+                    .root(input, EvaluationDemand::Value, RootScope::Port(0))
+                    .unwrap();
+                (root, value)
+            })
+            .collect();
+        fragment
+            .add_project(
+                project,
+                parent,
+                expressions.clone(),
+                vec![value; width].into_boxed_slice(),
+            )
+            .unwrap();
+        let ports = fragment.node_ports(project).unwrap();
+        let draft = fragment.take_unit_builder(project).unwrap();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        let unit = draft
+            .seal(ports, &mut work)
+            .unwrap()
+            .finish(BTreeMap::new(), &mut work)
+            .unwrap();
+        work.finish().unwrap();
+        fragment.install_unit(project, Arc::new(unit)).unwrap();
+        expected.push((project, expressions));
+        parent = project;
+    }
+
+    let mut plan = p::PlanBuilder::new(p::PlanVersionId::try_new([7; 16]).unwrap());
+    plan.add_fragment(
+        fragment
+            .finish_structure(
+                parent,
+                p::FragmentSink::Result,
+                p::PipelineDopDomain {
+                    min: 1,
+                    max: 1,
+                    requires_power_of_two: false,
+                },
+                p::PlanLimits::FROZEN,
+                &control,
+                p::StagePlacementPolicy::Singleton,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    plan.set_result_port(p::ResultPort {
+        scalar_schema: None,
+        fragment: id,
+        output: p::OutputPort {
+            node: parent,
+            columns: Box::from([value]),
+        },
+        fields: Box::from([p::ResultField {
+            domain: p::ResultValueDomain::Plain,
+            name: "value".into(),
+            alias: None,
+            value,
+            ty,
+        }]),
+    })
+    .unwrap();
+    let plan = plan.finish_observed(&control).unwrap();
+    let pruning = BTreeMap::from([(
+        id,
+        p::FrozenFragmentPruning::try_new(id, Vec::new(), &control).unwrap(),
+    )]);
+    let packages = p::extract_fragment_packages_input_derived(
+        &plan,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &pruning,
+        p::PlanLimits::FROZEN,
+        &control,
+    )
+    .unwrap();
+    let encoded = encode_fragment_package(&packages[&id], &control)
+        .unwrap()
+        .encode_to_vec();
+    let model = FragmentDecodeResourceModel::try_new(&control).unwrap();
+    let decoded = crate::physical_package_v2::decode_fragment_package(
+        &encoded,
+        &model,
+        &crate::physical_package_v2::PackageDecodeLimits::FROZEN,
+        &control,
+    )
+    .unwrap();
+    for (project, expected) in expected {
+        let node = &decoded.fragment().nodes()[&project];
+        let p::NodeKind::Project { expressions } = &node.kind else {
+            panic!("expected an identity Project");
+        };
+        assert_eq!(expressions, &expected);
+        assert_eq!(
+            node.expressions.as_ref().unwrap().roots().len(),
+            expected.len()
+        );
+        assert!(node.output.columns.iter().all(|&column| column == value));
+    }
+}
+
+#[test]
 fn whole_package_preserves_declared_keyed_assertion_violation() {
     use crate::physical_package_v2::{decode_fragment_package, test_support};
     use novarocks_failure_contract::sql_reason;
