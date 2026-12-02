@@ -780,7 +780,7 @@ fn verify_files(root: &Path, expected: &BTreeMap<String, String>) -> Result<()> 
             } else {
                 let name = path_text(path.strip_prefix(root)?)?;
                 ensure!(kind.is_file(), "invalid frozen role file {name}");
-                let digest = format!("{:x}", Sha256::digest(fs::read(path)?));
+                let digest = format!("{:x}", Sha256::digest(fs::read(&path)?));
                 ensure!(
                     expected.get(name) == Some(&digest),
                     "unexpected or changed frozen role file: {name}"

@@ -23,7 +23,7 @@ use crate::actors::sql::SqlSession;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
-    CrossProcessConfigOverlay,
+    CrossProcessConfigOverlay, TestClusterOwner,
     process_resources::ProcessLaunchIdentity,
     test_sessions::{ClusterTestSessionPlan, RoleSlot},
 };
