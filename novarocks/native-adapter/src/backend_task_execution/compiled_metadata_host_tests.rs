@@ -118,6 +118,57 @@ fn project(program: &LocalProgram) -> ProgramNodeId {
 }
 
 #[test]
+fn compiled_native_refuses_original_revision_57_before_funded_types_or_lowering() {
+    use crate::backend_task_execution::TypeMaterializationJournal;
+    use novarocks_plan_codec::physical_package_metadata_v2::PackageMetadataCodecError;
+    use novarocks_plan_codec::physical_package_v2::PackageDecodeError;
+
+    struct DecodeOnly;
+    impl PureCompileControl for DecodeOnly {
+        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            assert!(phase != CompilePhase::LowerProgram || units == 0);
+            Ok(())
+        }
+    }
+
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../plan-codec/src/physical_package_v2/decode/fixtures/",
+        "revision_57_constant_result_package.pb"
+    ));
+    let binding = binding(64 << 20);
+    let owner = NativeNodePreparation::new(preparation_identity(&binding));
+    let loan = owner.loan();
+    let tracker = MemTracker::new_root("native adjacent revision fixture");
+    let before = binding.account().committed_bytes();
+    let mut types = TypeMaterializationJournal::default();
+    let mut projects = ProjectMetadataJournal::default();
+    let error = compile_native_package_with_funding_for_test(
+        &interpreter(),
+        bytes,
+        CompiledTaskOptions {
+            pipeline_dop: NonZeroUsize::MIN,
+        },
+        Arc::clone(&tracker),
+        &DecodeOnly,
+        &mut TypeMaterializationHost::new(&binding, &loan, &mut types),
+        &mut ProjectMetadataHost::new(&binding, &loan, &mut projects),
+    )
+    .unwrap_err();
+
+    assert!(matches!(
+        error,
+        CompiledPackageError::Decode(PackageDecodeError::Metadata(
+            PackageMetadataCodecError::PlanContractRevision { required: 57 }
+        ))
+    ));
+    assert!(types.current_namespace.is_none());
+    assert!(projects.phase.is_none());
+    assert_eq!(binding.account().committed_bytes(), before);
+    assert_eq!(tracker.current(), 0);
+}
+
+#[test]
 fn project_metadata_real_native_compile_and_schema_share_one_binding() {
     let binding = binding(64 << 20);
     let owner = NativeNodePreparation::new(preparation_identity(&binding));
