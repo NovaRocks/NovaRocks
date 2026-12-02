@@ -156,9 +156,10 @@ fn flow_observation_keeps_retired_preparing_positions_until_actual_lease_exit() 
             retained.live_instances,
             retained.closed_instances,
             retained.in_use,
+            retained.preparing,
             retained.decoding
         ),
-        (1, 1, 1, 1)
+        (1, 1, 1, 1, 0)
     );
     assert_eq!(retained.replayed_items, 1);
     drop(lease);
@@ -168,10 +169,11 @@ fn flow_observation_keeps_retired_preparing_positions_until_actual_lease_exit() 
             exited.live_instances,
             exited.in_use,
             exited.preparing,
+            exited.decoding,
             exited.floating_in_use,
             exited.pending_demands
         ),
-        (0, 0, 0, 0, 0)
+        (0, 0, 0, 0, 0, 0)
     );
     assert_eq!(exited.replayed_items, 1);
 }
