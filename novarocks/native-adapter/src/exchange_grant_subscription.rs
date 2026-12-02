@@ -191,7 +191,7 @@ impl ExchangeUnitStateListener for PublisherListener {
             // The caller can be a query's decode or consumption turn. The
             // per-peer feed holds changes from any of that peer's queries.
             match &publisher.observation {
-                Some(owner) => owner.run(|| feed.push(observation)),
+                Some(owner) => owner.run_service(|| feed.push(observation)),
                 None => feed.push(observation),
             }
         }

@@ -732,7 +732,7 @@ impl ProcessPool {
 
 struct RegistryCore {
     limits: ExchangeFlowLimits,
-    directory_observation: Option<novarocks_memory::LaneShards>,
+    registry_observation: Option<novarocks_memory::LaneShards>,
     directory: Mutex<HashMap<ExchangeReceiverKey, Arc<SlotInstance>>>,
     pool: Mutex<ProcessPool>,
     refund_waiters: Mutex<HashMap<InstanceIdentity, Weak<SlotInstance>>>,
@@ -745,8 +745,8 @@ struct RegistryCore {
 }
 
 impl RegistryCore {
-    fn with_directory_owner<T>(&self, step: impl FnOnce() -> T) -> T {
-        match &self.directory_observation {
+    fn with_registry_owner<T>(&self, step: impl FnOnce() -> T) -> T {
+        match &self.registry_observation {
             Some(observation) => observation.run_service(step),
             None => step(),
         }
@@ -805,7 +805,10 @@ impl RegistryCore {
             && !state.demand.is_empty()
             && state.in_use < self.limits.instance_max_slots()
         {
-            pool.enqueue(instance);
+            // The shared indices can retain their backing after this Work
+            // exits. Attribute growth to the process registry even when the
+            // caller is publishing a grant in its original Work scope.
+            self.with_registry_owner(|| pool.enqueue(instance));
         } else {
             pool.remove(instance.identity);
         }
@@ -1005,7 +1008,9 @@ impl RegistryCore {
         {
             watchers.remove(&instance.identity);
         } else {
-            watchers.insert(instance.identity, Arc::downgrade(instance));
+            self.with_registry_owner(|| {
+                watchers.insert(instance.identity, Arc::downgrade(instance));
+            });
         }
     }
 
@@ -1111,7 +1116,7 @@ impl ExchangeSlotRegistry {
         Self {
             core: Arc::new(RegistryCore {
                 limits,
-                directory_observation: observation,
+                registry_observation: observation,
                 directory: Mutex::new(HashMap::new()),
                 pool: Mutex::new(ProcessPool::default()),
                 refund_waiters: Mutex::new(HashMap::new()),
@@ -1170,7 +1175,7 @@ impl ExchangeSlotRegistry {
         // Reserve process-held indices before creating any Task-owned stream
         // records. The directory lock serializes registration and its index
         // reservations. Observers and retired instances only remove entries.
-        self.core.with_directory_owner(|| {
+        self.core.with_registry_owner(|| {
             directory.reserve(registrations.len());
             let mut observed = self
                 .core

@@ -280,6 +280,76 @@ fn peer(stream: ExchangeStreamIdentity) -> Arc<ClientPeer> {
     })
 }
 
+fn tagged_allocation_origin() -> novarocks_memory::lane::RecordRef {
+    use novarocks_memory::attribution::AttributingAllocator;
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(1024, 8).unwrap();
+    // SAFETY: this nonzero allocation is released below with this exact layout.
+    let block = unsafe { allocator.alloc(layout) };
+    assert!(!block.is_null());
+    // SAFETY: the allocator initialized the tag after the requested bytes.
+    let origin = unsafe { novarocks_memory::lane::RecordRef::read(block.add(layout.size())) };
+    // SAFETY: release this one original block through the same allocator.
+    unsafe { allocator.dealloc(block, layout) };
+    origin
+}
+
+#[test]
+fn feed_publication_uses_the_service_origin_inside_query_work() {
+    use novarocks_memory::{AccountKind, ExternalRef, lane::RecordRef};
+    use std::sync::OnceLock;
+    use std::task::{Wake, Waker};
+    use tokio_stream::Stream;
+
+    #[derive(Default)]
+    struct FeedWake(OnceLock<RecordRef>);
+    impl Wake for FeedWake {
+        fn wake(self: Arc<Self>) {
+            self.0.set(tagged_allocation_origin()).unwrap();
+        }
+    }
+
+    let authority = crate::backend_test_support::test_memory_authority();
+    let service = authority
+        .create_account(AccountKind::Service, ExternalRef::NONE)
+        .unwrap();
+    let owner = service.create_lane_shards();
+    let expected = owner.explicit_owner().reference().unwrap();
+    let work = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(32_768).unwrap())
+        .unwrap();
+    let base = base_stream();
+    let port = Arc::new(TestPort::default());
+    let publisher = ExchangeGrantPublisher::install(port.clone(), Some(&owner)).unwrap();
+    let mut stream = publisher.subscribe(subscription(base, 1), None).unwrap();
+    let wake = Arc::new(FeedWake::default());
+    let waker = Waker::from(wake.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(matches!(
+        Pin::new(&mut stream).poll_next(&mut cx),
+        Poll::Ready(Some(Ok(batch))) if batch.snapshot_complete
+    ));
+    assert!(Pin::new(&mut stream).poll_next(&mut cx).is_pending());
+
+    work.run_work_scope(|| {
+        let caller = tagged_allocation_origin();
+        assert_ne!(caller, expected);
+        port.observe(base, facts(1, 1));
+        assert_eq!(wake.0.get().copied(), Some(expected));
+        assert_eq!(tagged_allocation_origin(), caller);
+    })
+    .unwrap();
+    let Poll::Ready(Some(Ok(delta))) = Pin::new(&mut stream).poll_next(&mut cx) else {
+        panic!("the original peer feed did not receive the update");
+    };
+    let decoded =
+        codec::decode_grant_batch(&delta, subscription(base, 1), FieldPath::root("test")).unwrap();
+    assert_eq!(decoded.states[0].stream, base);
+    assert_eq!(decoded.states[0].facts, facts(1, 1));
+}
+
 #[tokio::test]
 async fn snapshot_pages_complete_before_retirement_and_coalesced_live_deltas() {
     let base = base_stream();
@@ -917,8 +987,6 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
     };
     use novarocks_native_trust::{NativeIncomingAdapter, NativeProcessIdentity};
     use novarocks_proto_codec::native_rpc::NativeEndpointDomain;
-    use std::alloc::{GlobalAlloc, Layout, System};
-
     let authority = crate::backend_test_support::test_memory_authority();
     let peer_service = authority
         .create_account(
@@ -1035,16 +1103,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
                 if let ExchangeGrantNotice::Facts(facts) = notice
                     && let Some(sender) = notice_tx.lock().unwrap().take()
                 {
-                    let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
-                    let layout = Layout::from_size_align(1024, 8).unwrap();
-                    // SAFETY: use the exact same allocator and layout to release below.
-                    let block = unsafe { allocator.alloc(layout) };
-                    assert!(!block.is_null());
-                    // SAFETY: the tagged allocation contains the initialized source tail.
-                    let source = unsafe { novarocks_memory::lane::RecordRef::read(block.add(layout.size())) };
-                    // SAFETY: release that one original block with its original layout.
-                    unsafe { allocator.dealloc(block, layout) };
-                    let _ = sender.send((facts, source));
+                    let _ = sender.send((facts, tagged_allocation_origin()));
                 }
             })).unwrap();
             let (facts, source) = notice_rx.await.unwrap();
