@@ -31,7 +31,7 @@ enum PhysicalReason {
     IdentityZeroPlanVersion = 1,
     IdentityEmptyStableIdentity = 2,
     IdentityStableIdentityTooLong = 3,
-    PredicateSourceTooDeep = 50,
+    // PredicateSourceTooDeep used reason 50 before the path limit was retired.
     PredicateSourceInvalidFragment = 51,
     PredicateSourceInvalidSite = 52,
     PredicateSourceNotSearchPredicate = 53,
