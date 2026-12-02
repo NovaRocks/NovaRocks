@@ -915,8 +915,10 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.unknown_catalog" | "sql.admit.show_catalog_not_found" => CatalogNotFound,
         "sql.analyze.unknown_schema" | "sql.admit.show_schema_not_found" => SchemaNotFound,
         "sql.analyze.unknown_table" | "sql.admit.show_table_not_found" => TableNotFound,
-        "sql.admit.show_missing_catalog" => MissingCatalogName,
-        "sql.admit.show_missing_schema" => MissingSchemaName,
+        "sql.admit.show_missing_catalog" | "sql.admit.mv_rename_missing_catalog" => {
+            MissingCatalogName
+        }
+        "sql.admit.show_missing_schema" | "sql.admit.mv_rename_missing_schema" => MissingSchemaName,
         "sql.admit.show_name_too_long" => Syntax,
         "sql.admit.kill_query_arguments" => InvalidArguments,
         "sql.admit.kill_query_argument_type" => TypeMismatch,

@@ -117,25 +117,6 @@ pub(crate) struct MvViewBindingInput<'a> {
     pub(crate) nested: &'a BTreeMap<SqlTableBindingId, MvNestedViewObservation>,
 }
 
-#[cfg(test)]
-#[cfg(test)]
-pub(crate) fn observe_mv_binding(
-    observer: &dyn MvStorageObservationPort,
-    sql_facts: &SqlMvCreatePersistenceFacts,
-    bindings: &QueryTableBindingStore,
-    require_current_nested_publication: bool,
-    context: ConnectorRequestContext,
-) -> Result<MvObservedBinding, MvApplicationError> {
-    observe_binding(
-        observer,
-        sql_facts,
-        bindings,
-        require_current_nested_publication,
-        context,
-        None,
-    )
-}
-
 pub(crate) fn observe_mv_view_binding(
     observer: &dyn MvStorageObservationPort,
     sql_facts: &SqlMvCreatePersistenceFacts,
@@ -143,24 +124,6 @@ pub(crate) fn observe_mv_view_binding(
     require_current_nested_publication: bool,
     context: ConnectorRequestContext,
     view_input: MvViewBindingInput<'_>,
-) -> Result<MvObservedBinding, MvApplicationError> {
-    observe_binding(
-        observer,
-        sql_facts,
-        bindings,
-        require_current_nested_publication,
-        context,
-        Some(view_input),
-    )
-}
-
-fn observe_binding(
-    observer: &dyn MvStorageObservationPort,
-    sql_facts: &SqlMvCreatePersistenceFacts,
-    bindings: &QueryTableBindingStore,
-    require_current_nested_publication: bool,
-    context: ConnectorRequestContext,
-    view_input: Option<MvViewBindingInput<'_>>,
 ) -> Result<MvObservedBinding, MvApplicationError> {
     let mut dependencies = sql_facts
         .view_dependencies()
@@ -192,11 +155,9 @@ fn observe_binding(
         })?;
         let lease = binding.admission.exact_planning_pin().map_err(invalid)?;
         let mut requested_paths = relation.field_paths().iter().collect::<Vec<_>>();
-        if view_input.is_some() {
-            requested_paths.extend(relation.proof_paths());
-            requested_paths.sort_unstable();
-            requested_paths.dedup();
-        }
+        requested_paths.extend(relation.proof_paths());
+        requested_paths.sort_unstable();
+        requested_paths.dedup();
         let request = requested_paths
             .iter()
             .map(|path| MvSourceFieldPath {
@@ -232,18 +193,16 @@ fn observe_binding(
                 "MV source facts differ from the original query binding",
             ));
         }
-        if view_input.is_some() {
-            let observed_snapshot = match fact.endpoint_visibility {
-                MvSourceEndpointVisibility::NoSnapshot => None,
-                MvSourceEndpointVisibility::Unproven { snapshot_id } => Some(snapshot_id),
-            };
-            if revision.canonical_read_point()
-                != Some(ConnectorCanonicalReadPoint::Snapshot(observed_snapshot))
-            {
-                return Err(invalid(
-                    "MV provider row visibility does not describe the original source snapshot",
-                ));
-            }
+        let observed_snapshot = match fact.endpoint_visibility {
+            MvSourceEndpointVisibility::NoSnapshot => None,
+            MvSourceEndpointVisibility::Unproven { snapshot_id } => Some(snapshot_id),
+        };
+        if revision.canonical_read_point()
+            != Some(ConnectorCanonicalReadPoint::Snapshot(observed_snapshot))
+        {
+            return Err(invalid(
+                "MV provider row visibility does not describe the original source snapshot",
+            ));
         }
         let format =
             DataVersionFormat::from_issued_fact(revision.data_version()).map_err(codec_failure)?;
@@ -258,34 +217,25 @@ fn observe_binding(
             .map_err(invalid)?,
         );
         if fact.object_kind == MvSourceObjectKind::MaterializedView {
-            if let Some(view_input) = &view_input {
-                let qualified = format!(
-                    "{}.{}.{}",
-                    metadata.identity.instance_id.as_str(),
-                    metadata.identity.namespace,
-                    metadata.identity.table,
-                );
-                let upstream = view_input
-                    .nested
-                    .get(&relation.binding())
-                    .ok_or_else(|| upstream_unavailable(&qualified))?;
-                if upstream.storage_object != fact.object_id
-                    || upstream.snapshot != schema.selected_snapshot_id()
-                    || (require_current_nested_publication
-                        && (upstream.publication_snapshot.is_none()
-                            || upstream.publication_snapshot != upstream.snapshot))
-                {
-                    return Err(upstream_unavailable(&qualified));
-                }
-                dependencies.push(nested_view_dependency(&fact, &object_id, upstream.version));
-            } else {
-                return Err(upstream_unavailable(&format!(
-                    "{}.{}.{}",
-                    metadata.identity.instance_id.as_str(),
-                    metadata.identity.namespace,
-                    metadata.identity.table,
-                )));
+            let qualified = format!(
+                "{}.{}.{}",
+                metadata.identity.instance_id.as_str(),
+                metadata.identity.namespace,
+                metadata.identity.table,
+            );
+            let upstream = view_input
+                .nested
+                .get(&relation.binding())
+                .ok_or_else(|| upstream_unavailable(&qualified))?;
+            if upstream.storage_object != fact.object_id
+                || upstream.snapshot != schema.selected_snapshot_id()
+                || (require_current_nested_publication
+                    && (upstream.publication_snapshot.is_none()
+                        || upstream.publication_snapshot != upstream.snapshot))
+            {
+                return Err(upstream_unavailable(&qualified));
             }
+            dependencies.push(nested_view_dependency(&fact, &object_id, upstream.version));
         }
         let mut paths = fact
             .paths
@@ -317,17 +267,13 @@ fn observe_binding(
                         })
                     })
                     .collect::<Result<Vec<_>, MvApplicationError>>()?;
-                if view_input.is_some() {
-                    let ids = nodes.iter().map(|node| node.field_id.clone()).collect();
-                    observed_paths.insert((occurrence_id, requested.clone()), ids);
-                }
+                let ids = nodes.iter().map(|node| node.field_id.clone()).collect();
+                observed_paths.insert((occurrence_id, requested.clone()), ids);
                 Ok(BoundSourcePath {
                     nodes,
                     leaf_type: path.leaf_type,
                     whole_subtree: path.whole_subtree,
-                    read_declaration: view_input
-                        .as_ref()
-                        .map(|_| path.read_declaration.canonical_bytes().clone()),
+                    read_declaration: Some(path.read_declaration.canonical_bytes().clone()),
                 })
             })
             .collect::<Result<Vec<_>, MvApplicationError>>()?;
@@ -354,14 +300,11 @@ fn observe_binding(
                 read_declarations: fact.read_declarations_fact.canonical_bytes().clone(),
             },
             paths,
-            complete_name_mapping: view_input.as_ref().and_then(|_| {
-                fact.complete_name_mapping
-                    .as_ref()
-                    .map(|mapping| mapping.canonical_bytes().clone())
-            }),
-            endpoint_visibility: view_input
+            complete_name_mapping: fact
+                .complete_name_mapping
                 .as_ref()
-                .map(|_| SourceEndpointVisibility::Unproven),
+                .map(|mapping| mapping.canonical_bytes().clone()),
+            endpoint_visibility: Some(SourceEndpointVisibility::Unproven),
         });
         let identity = format!(
             "{}.{}.{}",
@@ -422,16 +365,12 @@ fn observe_binding(
                 .collect::<Result<_, _>>()
         })
         .transpose()?;
-    let view = view_input
-        .map(|view| {
-            bind_field_uses(
-                view.target,
-                sql_facts.field_uses(),
-                &observed_paths,
-                &context,
-            )
-        })
-        .transpose()?;
+    let view = bind_field_uses(
+        view_input.target,
+        sql_facts.field_uses(),
+        &observed_paths,
+        &context,
+    )?;
     Ok(MvObservedBinding {
         relations,
         document: BindingDocument {
@@ -439,7 +378,7 @@ fn observe_binding(
             outputs,
             dependencies,
             aggregate_state: None,
-            view,
+            view: Some(view),
         },
         revisions,
         direct_output_sources,

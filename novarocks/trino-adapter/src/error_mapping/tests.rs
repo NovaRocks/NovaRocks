@@ -190,8 +190,12 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.analyze.unknown_catalog" | "sql.admit.show_catalog_not_found" => "CATALOG_NOT_FOUND",
         "sql.analyze.unknown_schema" | "sql.admit.show_schema_not_found" => "SCHEMA_NOT_FOUND",
         "sql.analyze.unknown_table" | "sql.admit.show_table_not_found" => "TABLE_NOT_FOUND",
-        "sql.admit.show_missing_catalog" => "MISSING_CATALOG_NAME",
-        "sql.admit.show_missing_schema" => "MISSING_SCHEMA_NAME",
+        "sql.admit.show_missing_catalog" | "sql.admit.mv_rename_missing_catalog" => {
+            "MISSING_CATALOG_NAME"
+        }
+        "sql.admit.show_missing_schema" | "sql.admit.mv_rename_missing_schema" => {
+            "MISSING_SCHEMA_NAME"
+        }
         "sql.admit.show_name_too_long" => "SYNTAX_ERROR",
         "sql.admit.kill_query_arguments" => "INVALID_ARGUMENTS",
         "sql.admit.kill_query_argument_type" => "TYPE_MISMATCH",

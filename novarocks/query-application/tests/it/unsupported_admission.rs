@@ -9,7 +9,7 @@ use novarocks_query_application::{
         property_evaluation::table,
         trino_admission::{
             TrinoQueryAction, TrinoStatementAction, TrinoStatementPreparation,
-            admit_trino_statement,
+            admit_trino_statement, admit_trino_statement_in_namespace,
         },
         trino_table_command,
     },
@@ -307,7 +307,8 @@ fn materialized_view_ddl_admission_preserves_the_supported_grammar_witnesses() {
         }
         let sql = fields[5];
         let statement = parse_statement(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
-        match (fields[2], admit_trino_statement(sql, statement)) {
+        let action = admit_trino_statement_in_namespace(sql, statement, Some("lake"), Some("ns"));
+        match (fields[2], action) {
             ("17", Ok(Prepare(Prep::CommentMaterializedView(node)))) => {
                 let expected = (!sql.ends_with("IS NULL")).then_some("note");
                 assert_eq!(node.comment.as_deref(), expected, "{sql}");

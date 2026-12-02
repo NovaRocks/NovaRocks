@@ -30,7 +30,7 @@ pub(in crate::catalog_control) enum Stage {
 }
 
 pub(in crate::catalog_control) enum Output {
-    Preflight(PreparationResult<CreatePreflightFacts>),
+    Preflight(PreparationResult<Box<CreatePreflightFacts>>),
     Freeze(PreparationResult<PreparedCreate>),
 }
 
@@ -65,14 +65,17 @@ impl Work {
             return;
         };
         let value = match &self.stage {
-            Stage::Preflight => Output::Preflight(prepare_create_preflight(
-                &original.provider,
-                &original.request,
-                table,
-                columns,
-                comment.as_deref(),
-                properties,
-            )),
+            Stage::Preflight => Output::Preflight(
+                prepare_create_preflight(
+                    &original.provider,
+                    &original.request,
+                    table,
+                    columns,
+                    comment.as_deref(),
+                    properties,
+                )
+                .map(Box::new),
+            ),
             Stage::Freeze(facts) => Output::Freeze(freeze_ordinary_create(
                 &original.provider,
                 &original.request,
@@ -116,7 +119,9 @@ pub(super) async fn preflight(
         .await
         .map_err(CreatePreparationFailure::Source)?
     {
-        Output::Preflight(result) => result.map_err(CreatePreparationFailure::Provider),
+        Output::Preflight(result) => result
+            .map(|facts| *facts)
+            .map_err(CreatePreparationFailure::Provider),
         _ => Err(CreatePreparationFailure::Source(internal(
             "CREATE CPU preflight returned another phase",
         ))),

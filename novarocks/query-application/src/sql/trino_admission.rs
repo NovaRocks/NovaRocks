@@ -49,6 +49,18 @@ const UNKNOWN_TYPE: ErrorCodeDescriptor = ErrorCodeDescriptor {
     status: ErrorCodeStatus::Active,
 };
 
+const MV_RENAME_MISSING_CATALOG: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.admit.mv_rename_missing_catalog"),
+    phase: ErrorPhase::Admit,
+    status: ErrorCodeStatus::Active,
+};
+
+const MV_RENAME_MISSING_SCHEMA: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.admit.mv_rename_missing_schema"),
+    phase: ErrorPhase::Admit,
+    status: ErrorCodeStatus::Active,
+};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShowAdmitError {
     MissingCatalog,
@@ -96,6 +108,8 @@ pub const TRINO_STATEMENT_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     NOT_IN_TRANSACTION,
     PROCEDURE_NOT_REGISTERED,
     UNKNOWN_TYPE,
+    MV_RENAME_MISSING_CATALOG,
+    MV_RENAME_MISSING_SCHEMA,
     ShowAdmitError::MissingCatalog.descriptor(),
     ShowAdmitError::MissingSchema.descriptor(),
     ShowAdmitError::CatalogNotFound.descriptor(),
@@ -531,6 +545,27 @@ fn select_trino_statement_owner(
             Prepare(Preparation::RefreshMaterializedView(node))
         }
         Statement::RenameMaterializedView(node) => {
+            let missing = match (node.source.parts.len(), current_catalog, current_schema) {
+                (1, _, None) => Some((
+                    MV_RENAME_MISSING_SCHEMA,
+                    "Schema must be specified when session schema is not set",
+                )),
+                (1 | 2, None, _) => Some((
+                    MV_RENAME_MISSING_CATALOG,
+                    "Catalog must be specified when session catalog is not set",
+                )),
+                _ => None,
+            };
+            if let Some((descriptor, message)) = missing {
+                return Err(QueryServiceError::from_user_error(
+                    UserError::from_descriptor(
+                        descriptor,
+                        message,
+                        Some(span.to_user_error_location(source)),
+                        RetryClass::Never,
+                    ),
+                ));
+            }
             Prepare(Preparation::RenameMaterializedView(node))
         }
         Statement::MaterializedViewExecute(node) => {

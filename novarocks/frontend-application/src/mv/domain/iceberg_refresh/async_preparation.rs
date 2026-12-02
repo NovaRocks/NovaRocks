@@ -483,15 +483,22 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     let eligibility = observed_current.eligibility();
     let has_active_obligation =
         eligibility.strict_recovery_required || eligibility.explicit_rebuild_required;
+    // A physical replacement can leave a different main without rewriting P.
+    // The original Pending must still prove an exact, equivalent window.
+    let can_prove_pending = eligibility.strict_recovery_required
+        && !eligibility.explicit_rebuild_required
+        && !observed_current.interpretation.is_aggregate()
+        && target_binding.current_snapshot_id().is_some();
     if !stmt.is_explicit_rebuild()
         && has_active_obligation
+        && !can_prove_pending
         && matches!(
             observed_current.applicable_publication(),
             ApplicablePublication::Unattributed
         )
     {
         return Err(RefreshError::user(
-            "Materialized view storage has no attributable publication and an active obligation; explicitly rebuild the materialized view",
+            "Materialized view storage has no attributable publication and an active obligation; the target requires an explicit rebuild",
         ));
     }
     let current_layout = crate::mv::domain::storage_observation::observe_schema_validation(
