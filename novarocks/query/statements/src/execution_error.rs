@@ -174,8 +174,11 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         {
             K::InvalidCastArgument
         } else if self.fact().class() == FailureClass::Data
-            && self.fact().reason()
-                == novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT
+            && matches!(
+                self.fact().reason(),
+                novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT
+                    | novarocks_failure_types::connector_reason::TABLE_FUNCTION_ARGUMENT_INVALID
+            )
         {
             K::InvalidFunctionArgument
         } else if self.fact().class() == FailureClass::Data
@@ -1018,7 +1021,7 @@ mod boundary_tests {
     }
 
     #[test]
-    fn invalid_function_argument_requires_the_original_kernel_data_reason() {
+    fn invalid_function_argument_requires_an_original_typed_data_reason() {
         let reason = novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
         assert_eq!(reason.domain(), domain::KERNEL.get());
         assert_eq!(reason.code(), 45);
@@ -1036,6 +1039,15 @@ mod boundary_tests {
             execution_descriptor_for_code(expected.descriptor.code),
             Some(expected)
         );
+        let table_function = ExecutionFailureInput::new(
+            FailureFact::new(
+                FailureClass::Data,
+                novarocks_failure_contract::connector_reason::TABLE_FUNCTION_ARGUMENT_INVALID,
+            ),
+            SafeDetail::truncating("snapshot has expired"),
+            ExecutionFailureSite::Coordinator,
+        );
+        assert_eq!(table_function.descriptor(), expected);
         for detail in [
             "unrelated numeric overflow",
             "invalid encoding",

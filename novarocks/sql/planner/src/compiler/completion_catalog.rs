@@ -56,6 +56,8 @@ pub(super) struct CatalogCompletionState {
     discovery_round: bool,
     exchange_budget: Option<super::completion::CatalogExchangeBudget>,
     next_need_ordinal: u32,
+    has_table_changes: bool,
+    table_changes: std::sync::Arc<[super::TableChangesFact]>,
 }
 
 impl CatalogCompletionState {
@@ -166,6 +168,7 @@ impl CatalogCompletionState {
                 CatalogLookupTarget::Table { mode: lookup_mode },
             )?;
         }
+        let has_table_changes = collector.has_table_changes;
         let (needs, next_need_ordinal) = collector.finish()?;
         Ok(Self {
             query: Box::new(query),
@@ -185,6 +188,8 @@ impl CatalogCompletionState {
             exchange_budget: None,
             needs,
             next_need_ordinal,
+            has_table_changes,
+            table_changes: std::sync::Arc::from([]),
         })
     }
 
@@ -216,6 +221,90 @@ impl CatalogCompletionState {
 
     pub(super) const fn next_need_ordinal(&self) -> u32 {
         self.next_need_ordinal
+    }
+
+    pub(super) const fn has_table_changes(&self) -> bool {
+        self.has_table_changes
+    }
+
+    pub(super) fn prepare_table_changes(
+        &self,
+        functions: std::sync::Arc<dyn super::SqlFunctionCatalog>,
+        sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+        semantics: &crate::sql_mode::SqlSemanticSettings,
+        policy: novarocks_functions::ConstantValidation,
+        parameters: Option<&super::SqlPreparedParameters>,
+        control: &super::SqlCompileControl,
+    ) -> Result<Box<[super::TableChangesNeed]>, SqlCompileError> {
+        if !self.has_table_changes {
+            return Ok(Box::default());
+        }
+        use super::table_changes::{TableChangesPlanningInput, prepare_calls};
+        let catalog = self.completed_catalog()?;
+        let catalog = super::SqlPlannerTableSnapshot::new(&catalog);
+        let input = TableChangesPlanningInput {
+            catalog: &catalog,
+            qualifications: &self.qualifications,
+            functions,
+            sealed_functions,
+            semantics,
+            policy,
+            control,
+        };
+        let mut needs = prepare_calls(
+            &self.query,
+            self.current_catalog.as_deref(),
+            &self.current_database,
+            parameters,
+            None,
+            &input,
+            self.next_need_ordinal,
+        )?
+        .into_vec();
+        let mut views = self.discovered_views.values().collect::<Vec<_>>();
+        views.sort_by_cached_key(|view| view.identity.fqn());
+        for view in views {
+            let Ok(query) = novarocks_parser::parser::parse_query(&view.raw_sql) else {
+                continue;
+            };
+            let Ok(query) = crate::analyzer::query_prepass::preanalyze(query) else {
+                continue;
+            };
+            let next = self
+                .next_need_ordinal
+                .checked_add(u32::try_from(needs.len()).map_err(|_| {
+                    SqlCompileError::InvalidRequest("too many table_changes calls".into())
+                })?)
+                .ok_or_else(|| {
+                    SqlCompileError::InvalidRequest("too many table_changes calls".into())
+                })?;
+            needs.extend(prepare_calls(
+                &query,
+                Some(&view.default_catalog),
+                &view.default_database,
+                None,
+                Some(&view.identity),
+                &input,
+                next,
+            )?);
+        }
+        Ok(needs.into_boxed_slice())
+    }
+
+    pub(super) fn install_table_changes(
+        &mut self,
+        facts: Box<[super::TableChangesFact]>,
+    ) -> Result<(), SqlCompileError> {
+        self.next_need_ordinal = self
+            .next_need_ordinal
+            .checked_add(u32::try_from(facts.len()).map_err(|_| {
+                SqlCompileError::InvalidRequest("too many table_changes facts".into())
+            })?)
+            .ok_or_else(|| {
+                SqlCompileError::InvalidRequest("too many table_changes facts".into())
+            })?;
+        self.table_changes = std::sync::Arc::from(facts);
+        Ok(())
     }
 
     pub(super) fn definition_database(&self) -> Result<&str, SqlCompileError> {
@@ -261,6 +350,7 @@ impl CatalogCompletionState {
         collector.qualifications = Some(&self.qualifications);
         collector.exact_catalog = true;
         collector.collect_query(&self.query, &CteScope::default())?;
+        self.has_table_changes = collector.has_table_changes;
         let (needs, next) = collector.finish()?;
         self.keys = needs.iter().map(CatalogFactKey::from_need).collect();
         self.all_needs = needs.to_vec();
@@ -376,6 +466,7 @@ impl CatalogCompletionState {
             // same collector still captures every other legal dependency.
             child.defer_semantic_refusals = true;
             child.collect_query(&query, &CteScope::default())?;
+            self.has_table_changes |= child.has_table_changes;
             let keys = std::mem::take(&mut child.keys);
             let (needs, next) = child.finish()?;
             collector.keys = keys;
@@ -424,6 +515,7 @@ impl CatalogCompletionState {
         catalog.qualifications = self.qualifications.clone();
         catalog.root_local_view_shadow = self.root_local_view_shadow;
         catalog.definition_target = self.definition_target.clone();
+        catalog.table_changes = self.table_changes.clone();
         Ok(catalog)
     }
 
@@ -524,6 +616,7 @@ struct CatalogNeedCollector<'a> {
     qualification_requests: Option<BTreeSet<ConnectorInstanceId>>,
     qualifications: Option<&'a CatalogQualifications>,
     statement_relation: Option<&'a ast::Table>,
+    has_table_changes: bool,
 }
 
 impl<'a> CatalogNeedCollector<'a> {
@@ -546,6 +639,7 @@ impl<'a> CatalogNeedCollector<'a> {
             qualification_requests: None,
             qualifications: None,
             statement_relation: None,
+            has_table_changes: false,
         }
     }
 
@@ -774,6 +868,20 @@ impl<'a> CatalogNeedCollector<'a> {
             ast::Relation::TableSubquery(node) => self.collect_query(&node.query, scope),
             ast::Relation::Lateral(node) => self.collect_query(&node.query, scope),
             ast::Relation::TableFunction(invocation) => {
+                if super::table_changes::is_table_changes(&invocation.name) {
+                    self.has_table_changes = true;
+                    if let Some(catalogs) = &mut self.qualification_requests
+                        && let Some(catalog) = super::table_changes::catalog_candidate(
+                            &invocation.name,
+                            self.current_catalog,
+                        )
+                    {
+                        catalogs.insert(catalog);
+                    }
+                    // Its scalar arguments are prepared only after the owning
+                    // catalog resolves the function. They have no row sources.
+                    return Ok(());
+                }
                 self.collect_typed_internal_table_function_need(invocation)?;
                 for argument in &invocation.arguments {
                     match &argument.value {
@@ -1318,6 +1426,7 @@ pub(super) struct FactBackedCatalog {
     definition_target: Option<TableIdentity>,
     entries: HashMap<CatalogFactKey, CatalogEntry>,
     qualifications: CatalogQualifications,
+    table_changes: std::sync::Arc<[super::TableChangesFact]>,
 }
 
 impl FactBackedCatalog {
@@ -1387,6 +1496,7 @@ impl FactBackedCatalog {
             definition_target: None,
             entries,
             qualifications: CatalogQualifications::default(),
+            table_changes: std::sync::Arc::from([]),
         })
     }
 
@@ -1615,6 +1725,24 @@ impl FactBackedCatalog {
 }
 
 impl PlannerTableProvider for FactBackedCatalog {
+    fn resolve_table_changes(
+        &self,
+        invocation: &ast::TableFunctionInvocation,
+        catalog: Option<&str>,
+        stored_view: Option<&TableIdentity>,
+    ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
+        let missing = || super::table_changes::function_not_found(&invocation.name);
+        let instance = super::table_changes::catalog_candidate(
+            &invocation.name,
+            catalog.or(self.current_catalog.as_deref()),
+        )
+        .ok_or_else(missing)?;
+        self.table_changes
+            .iter()
+            .find_map(|fact| fact.resolve(invocation, &instance, stored_view))
+            .ok_or_else(missing)
+    }
+
     fn resolve_table_version_for_analysis(
         &self,
         catalog: Option<&str>,

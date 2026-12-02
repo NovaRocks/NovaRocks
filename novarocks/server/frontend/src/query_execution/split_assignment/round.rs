@@ -24,6 +24,8 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use novarocks_proto_codec::lifecycle::QueryExecutionId;
@@ -78,6 +80,7 @@ pub(crate) struct RoundSplitAssignment {
     closed: bool,
     /// Next source considered for one bounded enumeration operation.
     next_source: usize,
+    waiting_sources: BTreeMap<usize, Arc<SplitBatchReadiness>>,
     started_at: Instant,
     initial_dynamic_filter_wait_cap: Duration,
 }
@@ -88,6 +91,7 @@ pub(crate) enum RoundSplitEnumeration {
     /// Every remaining source is temporarily blocked by feedback or task
     /// backpressure. The owner parks outside Connector admission.
     Idle(Duration),
+    WaitingForSource,
     Finished,
 }
 
@@ -99,6 +103,7 @@ pub(crate) struct RoundSplitEnumerationRequest {
     started_at: Instant,
     initial_dynamic_filter_wait_cap: Duration,
     source: RoundSplitSource,
+    readiness: Option<Arc<SplitBatchReadiness>>,
 }
 
 impl RoundSplitEnumerationRequest {
@@ -118,6 +123,23 @@ pub(crate) struct RoundSplitEnumerationResult {
         SplitAssignmentDriverError,
     >,
     pub(crate) source: RoundSplitSource,
+    waiting: Option<Arc<SplitBatchReadiness>>,
+}
+
+struct SplitBatchReadiness {
+    changed: AtomicBool,
+    pump: Waker,
+}
+
+impl Wake for SplitBatchReadiness {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.changed.store(true, Ordering::Release);
+        self.pump.wake_by_ref();
+    }
 }
 
 impl RoundSplitAssignment {
@@ -157,6 +179,7 @@ impl RoundSplitAssignment {
             stop,
             closed: false,
             next_source: 0,
+            waiting_sources: BTreeMap::new(),
             started_at: Instant::now(),
             initial_dynamic_filter_wait_cap,
         }
@@ -213,13 +236,23 @@ impl RoundSplitAssignment {
     /// The process supervisor calls this under one ordinary permit. It never
     /// sends a TaskUpdate or waits for an acknowledgement; the serial owner
     /// adopts the returned batch first and starts transport work separately.
+    #[cfg(test)]
     pub(crate) fn enumerate_once(
         &mut self,
+    ) -> Result<RoundSplitEnumeration, SplitAssignmentDriverError> {
+        self.enumerate_with_wake(None)
+    }
+
+    pub(crate) fn enumerate_with_wake(
+        &mut self,
+        wake: Option<&Waker>,
     ) -> Result<RoundSplitEnumeration, SplitAssignmentDriverError> {
         if self.closed || self.stop.is_stopped() {
             return Err(SplitAssignmentDriverError::Closed);
         }
         let mut pending = false;
+        let mut wait_for_source = false;
+        let mut wait_for_capacity = false;
         let mut feedback_wait_deadline = None;
         let source_count = self.sources.len();
         let mut selected = None;
@@ -234,6 +267,15 @@ impl RoundSplitAssignment {
             }
             pending = true;
             if self.driver.is_backpressured(scan) {
+                wait_for_capacity = true;
+                continue;
+            }
+            if self
+                .waiting_sources
+                .get(&index)
+                .is_some_and(|ready| !ready.changed.load(Ordering::Acquire))
+            {
+                wait_for_source = true;
                 continue;
             }
             let source = self.sources[index]
@@ -285,6 +327,9 @@ impl RoundSplitAssignment {
             if !pending {
                 return Ok(RoundSplitEnumeration::Finished);
             }
+            if wait_for_source && !wait_for_capacity && feedback_wait_deadline.is_none() {
+                return Ok(RoundSplitEnumeration::WaitingForSource);
+            }
             let wait = feedback_wait_deadline.map_or(IDLE_PUMP_BACKOFF, |deadline| {
                 deadline
                     .saturating_duration_since(Instant::now())
@@ -296,6 +341,16 @@ impl RoundSplitAssignment {
         let source = self.sources[index]
             .take()
             .expect("the selected source remains owned by the round");
+        let readiness = wake.filter(|_| dynamic_filter.is_some()).map(|wake| {
+            let readiness = self.waiting_sources.remove(&index).unwrap_or_else(|| {
+                Arc::new(SplitBatchReadiness {
+                    changed: AtomicBool::new(false),
+                    pump: wake.clone(),
+                })
+            });
+            readiness.changed.store(false, Ordering::Release);
+            readiness
+        });
         Ok(RoundSplitEnumeration::Ready(Box::new(
             RoundSplitEnumerationRequest {
                 slot: index,
@@ -303,6 +358,7 @@ impl RoundSplitAssignment {
                 dynamic_filter,
                 started_at: self.started_at,
                 initial_dynamic_filter_wait_cap: self.initial_dynamic_filter_wait_cap,
+                readiness,
             },
         )))
     }
@@ -327,6 +383,7 @@ impl RoundSplitAssignment {
         use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
         use novarocks_query::execution_error::QueryFailureReason;
         let scan = request.source.scan;
+        let mut waiting = None;
         let batch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let Some(dynamic_filter) = request.dynamic_filter.as_ref() else {
                 let requested = request
@@ -339,11 +396,24 @@ impl RoundSplitAssignment {
                     (!requested.is_zero()).then(|| request.started_at + requested);
                 return Ok(None);
             };
-            request
-                .source
-                .source
-                .next_batch(DEFAULT_PUMP_BATCH_SIZE, dynamic_filter)
-                .map(Some)
+            let source = &mut request.source.source;
+            let Some(readiness) = &request.readiness else {
+                return source
+                    .next_batch(DEFAULT_PUMP_BATCH_SIZE, dynamic_filter)
+                    .map(Some);
+            };
+            let waker = Waker::from(Arc::clone(readiness));
+            match source.poll_next_batch(
+                &mut Context::from_waker(&waker),
+                DEFAULT_PUMP_BATCH_SIZE,
+                dynamic_filter,
+            ) {
+                Poll::Ready(batch) => batch.map(Some),
+                Poll::Pending => {
+                    waiting = request.readiness.take();
+                    Ok(None)
+                }
+            }
         }))
         .map_err(|original| {
             if let Some(retained) = retained {
@@ -370,6 +440,7 @@ impl RoundSplitAssignment {
             slot: request.slot,
             source: request.source,
             batch,
+            waiting,
         }
     }
 
@@ -394,6 +465,9 @@ impl RoundSplitAssignment {
             "an enumerated source can be adopted only once"
         );
         *slot = Some(result.source);
+        if let Some(waiting) = result.waiting {
+            self.waiting_sources.insert(result.slot, waiting);
+        }
         result.batch.map(|batch| batch.map(|batch| (scan, batch)))
     }
 

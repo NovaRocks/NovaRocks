@@ -37,7 +37,7 @@ use novarocks_sql::compiler::{
     CatalogRelationFact, ExplainLevel, ExplainRenderBudget, SqlCompilation, SqlCompileControl,
     SqlCompileError, SqlCompileProgress, SqlCompletedPlan, SqlFactBatch,
     SqlFinalPlanCompileRequest, SqlFunctionCatalog, SqlLogicalExplainCatalog,
-    SqlPlanningEnvironment, SqlSessionContext,
+    SqlPlanningEnvironment, SqlSessionContext, TableChangesNeed,
 };
 use std::sync::{
     Arc, Mutex,
@@ -211,12 +211,88 @@ impl TableSequenceArgumentsInput {
     }
 }
 
+struct TableChangesArgumentsInput {
+    interpreter: Arc<crate::RequiredConstantInterpreter>,
+    capacity: novarocks_query_application::admitted_query_context::QueryResultCapacityBinding,
+    need: novarocks_sql::compiler::TableChangesNeed,
+}
+
+pub(crate) enum TableChangesPreparationTarget {
+    Explain(SqlLogicalExplainCatalog),
+    Description {
+        catalog: novarocks_sql::compiler::SqlCapturedCatalogPreparation,
+        parameters: Arc<novarocks_sql::compiler::SqlPreparedParameters>,
+    },
+}
+
+pub(crate) struct TableChangesPreparationInput {
+    pub(crate) target: TableChangesPreparationTarget,
+    pub(crate) functions: Arc<dyn SqlFunctionCatalog>,
+    pub(crate) sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    pub(crate) policy: novarocks_functions::ConstantValidation,
+}
+
+impl TableChangesPreparationInput {
+    fn prepare(
+        self,
+    ) -> Result<(TableChangesPreparationTarget, Box<[TableChangesNeed]>), SqlCompileError> {
+        let needs = match &self.target {
+            TableChangesPreparationTarget::Explain(catalog) => {
+                catalog.prepare_table_changes(self.functions, self.sealed_functions, self.policy)
+            }
+            TableChangesPreparationTarget::Description {
+                catalog,
+                parameters,
+            } => catalog.prepare_description_table_changes(
+                parameters,
+                self.functions,
+                self.sealed_functions,
+                self.policy,
+            ),
+        }?;
+        Ok((self.target, needs))
+    }
+}
+
+impl TableChangesArgumentsInput {
+    fn evaluate(self) -> Result<novarocks_sql::compiler::TableChangesSelectors, SqlCompileError> {
+        use novarocks_sql::compiler::SqlConstantEvaluationError;
+        let window = self
+            .capacity
+            .try_window_alias()
+            .map_err(super::super::required_constant_eval::work_error_to_compile)?;
+        let scope = self.capacity.scope();
+        let evaluate = |prepared| {
+            self.interpreter
+                .evaluate_prepared(prepared, scope, &window)
+                .map_err(|error| match error {
+                    SqlConstantEvaluationError::Control(error) => SqlCompileError::from(error),
+                    SqlConstantEvaluationError::Constant(error) => SqlCompileError::from(error),
+                    SqlConstantEvaluationError::Source(source)
+                    | SqlConstantEvaluationError::Outer(source) => {
+                        SqlCompileError::CompilationSource(source)
+                    }
+                })
+        };
+        let [schema, table, start, end] = self.need.arguments();
+        self.need.selectors([
+            evaluate(schema)?,
+            evaluate(table)?,
+            evaluate(start)?,
+            evaluate(end)?,
+        ])
+    }
+}
+
 enum PlanningCpuInput {
     QueryContexts(Box<crate::query::session_property_computation::QueryContextsCpuInput>),
     PreparedDescription(
         Box<crate::query::trino_statement::prepared_description::DescriptionCpuInput>,
     ),
     TableSequenceArguments(Box<TableSequenceArgumentsInput>),
+    TableChangesArguments(Box<TableChangesArgumentsInput>),
+    TableChangesPreparation(Box<TableChangesPreparationInput>),
+    TableChangesDescription(Box<super::table_changes::TableChangesDescriptionInput>),
     SessionProperties(Box<crate::query::session_property_computation::SessionPropertyCpuInput>),
     QuerySessionProperties(
         Box<crate::query::session_property_computation::QuerySessionPropertyCpuInput>,
@@ -263,6 +339,11 @@ enum PlanningCpuOutput {
     ),
     TableSequenceArguments(
         Result<Vec<novarocks_sql::compiler::TableSequenceArgumentFact>, SqlCompileError>,
+    ),
+    TableChangesArguments(Result<novarocks_sql::compiler::TableChangesSelectors, SqlCompileError>),
+    TableChangesDescription(Result<Vec<novarocks_types::schema::ColumnDef>, SqlCompileError>),
+    TableChangesPreparation(
+        Box<Result<(TableChangesPreparationTarget, Box<[TableChangesNeed]>), SqlCompileError>>,
     ),
     AnalyzeColumns(
         Result<
@@ -419,6 +500,15 @@ impl PlanningCpuOriginal {
             }
             PlanningCpuInput::TableSequenceArguments(input) => {
                 PlanningCpuOutput::TableSequenceArguments(input.evaluate())
+            }
+            PlanningCpuInput::TableChangesArguments(input) => {
+                PlanningCpuOutput::TableChangesArguments(input.evaluate())
+            }
+            PlanningCpuInput::TableChangesDescription(input) => {
+                PlanningCpuOutput::TableChangesDescription(input.describe())
+            }
+            PlanningCpuInput::TableChangesPreparation(input) => {
+                PlanningCpuOutput::TableChangesPreparation(Box::new(input.prepare()))
             }
             PlanningCpuInput::AnalyzeProperties(input) => {
                 PlanningCpuOutput::AnalyzeColumns(input.run())
@@ -1199,6 +1289,56 @@ impl FrontendPlanningCpuSource {
         )));
         let PlanningCpuOutput::TableSequenceArguments(result) = self.receive().await? else {
             panic!("table sequence arguments returned another CPU phase");
+        };
+        Ok(result)
+    }
+
+    pub(super) async fn table_changes_arguments(
+        &self,
+        interpreter: Arc<crate::RequiredConstantInterpreter>,
+        capacity: novarocks_query_application::admitted_query_context::QueryResultCapacityBinding,
+        need: novarocks_sql::compiler::TableChangesNeed,
+    ) -> Result<
+        Result<novarocks_sql::compiler::TableChangesSelectors, SqlCompileError>,
+        StatementNativeHealthFailure,
+    > {
+        self.install(PlanningCpuInput::TableChangesArguments(Box::new(
+            TableChangesArgumentsInput {
+                interpreter,
+                capacity,
+                need,
+            },
+        )));
+        let PlanningCpuOutput::TableChangesArguments(result) = self.receive().await? else {
+            panic!("table_changes arguments returned another CPU phase");
+        };
+        Ok(result)
+    }
+
+    pub(crate) async fn prepare_table_changes(
+        &self,
+        input: TableChangesPreparationInput,
+    ) -> Result<
+        Result<(TableChangesPreparationTarget, Box<[TableChangesNeed]>), SqlCompileError>,
+        StatementNativeHealthFailure,
+    > {
+        self.install(PlanningCpuInput::TableChangesPreparation(Box::new(input)));
+        let PlanningCpuOutput::TableChangesPreparation(result) = self.receive().await? else {
+            panic!("table_changes preparation returned another CPU phase");
+        };
+        Ok(*result)
+    }
+
+    pub(super) async fn table_changes_description(
+        &self,
+        input: super::table_changes::TableChangesDescriptionInput,
+    ) -> Result<
+        Result<Vec<novarocks_types::schema::ColumnDef>, SqlCompileError>,
+        StatementNativeHealthFailure,
+    > {
+        self.install(PlanningCpuInput::TableChangesDescription(Box::new(input)));
+        let PlanningCpuOutput::TableChangesDescription(result) = self.receive().await? else {
+            panic!("table_changes description returned another CPU phase");
         };
         Ok(result)
     }

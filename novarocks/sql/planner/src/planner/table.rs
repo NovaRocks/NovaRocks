@@ -129,6 +129,11 @@ pub enum SqlScanKind {
         from_snapshot_id: i64,
         to_snapshot_id: i64,
     },
+    TableChanges {
+        occurrence: novarocks_parser::Span,
+        start_snapshot_id: i64,
+        end_snapshot_id: i64,
+    },
     MvContentTarget {
         target_table_uuid: String,
         target_snapshot_id: i64,
@@ -656,7 +661,8 @@ impl TableCompletionRetainedBytes {
             | SqlScanKind::Data { .. }
             | SqlScanKind::FrozenInputSet { .. }
             | SqlScanKind::Metadata { .. }
-            | SqlScanKind::Delta { .. } => {}
+            | SqlScanKind::Delta { .. }
+            | SqlScanKind::TableChanges { .. } => {}
         }
     }
 

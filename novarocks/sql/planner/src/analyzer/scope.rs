@@ -481,11 +481,64 @@ impl AnalyzerScope {
         name: &str,
         span: Span,
     ) -> Result<(ColumnId, FunctionValueType), AnalyzeError> {
+        self.check_table_changes_name_collision(qualifier, name, span)?;
         let (id, value) = self
             .resolve_value_type(qualifier, name)
             .map_err(|message| AnalyzeError::unknown_column(message, span))?;
         self.check_read_column(id, &[], span)?;
         Ok((id, value))
+    }
+
+    /// A table_changes relation permits same-name result occurrences. Bind the
+    /// occurrences for star and aliases, and reject singular references to a
+    /// name that still denotes two columns.
+    pub(super) fn mark_table_changes_name_collisions(&self) {
+        let mut first = HashMap::new();
+        let mut collisions = Vec::new();
+        for (_, _, id, _, name) in &self.ordered {
+            if let Some(name) = name
+                && let Some(previous) = first.insert(name.to_lowercase(), *id)
+            {
+                collisions.extend([previous, *id]);
+            }
+        }
+        self.factory
+            .borrow_mut()
+            .mark_ambiguous_table_changes_columns(collisions);
+    }
+
+    pub(super) fn check_table_changes_name_collision(
+        &self,
+        qualifier: Option<&str>,
+        name: &str,
+        span: Span,
+    ) -> Result<(), AnalyzeError> {
+        let factory = self.factory.borrow();
+        let marked = factory.ambiguous_table_changes_columns();
+        if marked.is_empty() {
+            return Ok(());
+        }
+        let name_lower = name.to_lowercase();
+        let qualifier = qualifier.map(str::to_lowercase);
+        let mut matches = self.ordered.iter().filter_map(|(owner, _, id, _, field)| {
+            (marked.contains(id)
+                && qualifier
+                    .as_ref()
+                    .is_none_or(|qualifier| owner.as_ref() == Some(qualifier))
+                && field
+                    .as_ref()
+                    .is_some_and(|field| field.to_lowercase() == name_lower))
+            .then_some(*id)
+        });
+        if let Some(first) = matches.next()
+            && matches.any(|id| id != first)
+        {
+            return Err(AnalyzeError::ambiguous_name(
+                format!("Column '{name}' is ambiguous"),
+                span,
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn check_read_column(

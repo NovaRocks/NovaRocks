@@ -1296,35 +1296,36 @@ fn unsupported_scan_shapes_are_refused_explicitly() {
         },
         "scan output differs from its ordered provider outputs",
     );
-    for kind in [
-        ConnectorReadRelationKind::TableFunction,
-        ConnectorReadRelationKind::MergeTable,
-    ] {
-        refused(
-            Spec {
-                kind,
-                ..Spec::slice()
-            },
-            "provider relation other than a table",
-        );
-    }
+    refused(
+        Spec {
+            kind: ConnectorReadRelationKind::MergeTable,
+            ..Spec::slice()
+        },
+        "provider relation other than a table",
+    );
 }
 
 #[test]
-fn change_window_uses_the_frozen_provider_work_unit_and_exact_output_types() {
-    let source = Spec {
-        kind: ConnectorReadRelationKind::ChangeWindow,
-        ..Spec::slice()
-    };
-    let program = compile(source).expect("a frozen ChangeWindow compiles through the scan owner");
-    assert_eq!(program.scan_inputs().len(), 1);
-    let graph = program.graph();
-    let scan = graph
-        .nodes()
-        .iter()
-        .find(|node| matches!(node.kind(), ProgramNodeKind::Scan { .. }))
-        .expect("a provider scan");
-    assert_eq!(scan.output_layout().schema().as_ref(), &public_schema());
+fn change_reads_use_the_frozen_provider_work_unit_and_exact_output_types() {
+    for kind in [
+        ConnectorReadRelationKind::ChangeWindow,
+        ConnectorReadRelationKind::TableFunction,
+    ] {
+        let source = Spec {
+            kind,
+            ..Spec::slice()
+        };
+        let program =
+            compile(source).expect("a frozen change read compiles through the scan owner");
+        assert_eq!(program.scan_inputs().len(), 1);
+        let graph = program.graph();
+        let scan = graph
+            .nodes()
+            .iter()
+            .find(|node| matches!(node.kind(), ProgramNodeKind::Scan { .. }))
+            .expect("a provider scan");
+        assert_eq!(scan.output_layout().schema().as_ref(), &public_schema());
+    }
 }
 
 #[test]

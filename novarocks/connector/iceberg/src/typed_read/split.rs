@@ -862,6 +862,10 @@ impl IcebergSplit {
         &self.read_domain
     }
 
+    pub(super) fn path_arc(&self) -> Arc<str> {
+        Arc::clone(&self.path)
+    }
+
     pub fn path(&self) -> &str {
         &self.path
     }

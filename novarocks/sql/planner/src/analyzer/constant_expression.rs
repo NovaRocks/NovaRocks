@@ -143,6 +143,19 @@ pub(crate) fn author_standalone(
 pub(crate) fn prepare(
     request: RequiredConstantRequest<'_>,
 ) -> Result<PreparedRequiredConstant, SqlCompileError> {
+    prepare_with_eligibility(request, RequiredConstantEligibility::Property)
+}
+
+pub(crate) fn prepare_table_argument(
+    request: RequiredConstantRequest<'_>,
+) -> Result<PreparedRequiredConstant, SqlCompileError> {
+    prepare_with_eligibility(request, RequiredConstantEligibility::TableArgument)
+}
+
+fn prepare_with_eligibility(
+    request: RequiredConstantRequest<'_>,
+    eligibility: RequiredConstantEligibility,
+) -> Result<PreparedRequiredConstant, SqlCompileError> {
     let RequiredConstantRequest {
         input,
         target,
@@ -173,11 +186,28 @@ pub(crate) fn prepare(
                 expression,
                 control,
                 "required constants cannot contain subqueries",
-            )?;
-            (
-                context.analyze_expr(expression, &context.new_scope())?,
-                expression.span(),
             )
+            .map_err(|error| {
+                if eligibility == RequiredConstantEligibility::TableArgument
+                    && error.control_error().is_none()
+                {
+                    AnalyzeError::expression_not_constant(error.message(), expression.span())
+                } else {
+                    error
+                }
+            })?;
+            let analyzed = context
+                .analyze_expr(expression, &context.new_scope())
+                .map_err(|error| {
+                    if eligibility == RequiredConstantEligibility::TableArgument
+                        && error.kind() == crate::analyze_error::AnalyzeErrorKind::UnknownColumn
+                    {
+                        AnalyzeError::expression_not_constant(error.message(), expression.span())
+                    } else {
+                        error
+                    }
+                })?;
+            (analyzed, expression.span())
         }
         RequiredConstantInput::Materialized(value) => {
             super::helpers::validate_value_type(value.value_type(), control)?;
@@ -196,7 +226,7 @@ pub(crate) fn prepare(
         expression,
         target,
         span,
-        RequiredConstantEligibility::Property,
+        eligibility,
         functions,
         sealed_functions,
         sql_semantics,
@@ -344,7 +374,20 @@ fn prepare_typed(
     // The target admits NULL until the application checks the actual result.
     // This does not erase a possible NULL produced by an ordinary CAST.
     let result_type = required_target_value_type(&expression.value_type, target, control)?;
-    validate_implicit_target(&expression.value_type, &result_type, target, span, control)?;
+    validate_implicit_target(&expression.value_type, &result_type, target, span, control).map_err(
+        |error| {
+            if eligibility == RequiredConstantEligibility::TableArgument
+                && error.control_error().is_none()
+            {
+                AnalyzeError::type_mismatch(
+                    "Table function argument cannot be implicitly converted to its declared type",
+                    span,
+                )
+            } else {
+                error
+            }
+        },
+    )?;
     let finalizer = super::BindingFinalizer::new(
         functions.as_ref(),
         effects,

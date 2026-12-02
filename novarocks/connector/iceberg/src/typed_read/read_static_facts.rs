@@ -179,10 +179,17 @@ fn project(
                 work,
             )
         }
-        IcebergRuntimeRelation::TableFunction(_) => Err(unsupported(
-            "iceberg table-function relations do not publish final static read facts",
-        )
-        .into()),
+        IcebergRuntimeRelation::TableFunction(handle) => {
+            let frozen = work.opaque(|| handle.to_proto().encode_to_vec())?;
+            static_facts_from_bytes(
+                b"iceberg-final-static-table-changes-v1",
+                &frozen,
+                &frozen,
+                unconstrained_read_properties(work)?,
+                ConnectorReadArtifactCoverage::NoArtifactInputs,
+                work,
+            )
+        }
         IcebergRuntimeRelation::MergeTable(_) => Err(unsupported(
             "iceberg merge relations do not publish final static read facts",
         )
@@ -348,36 +355,34 @@ mod tests {
             .unwrap(),
         )
     }
-    fn unsupported_function() -> IcebergRuntimeRelation {
+    fn table_changes() -> IcebergRuntimeRelation {
         let table = table_handle();
-        let schema = table.parse_table_schema().unwrap();
-        let columns = schema
-            .as_struct()
-            .fields()
-            .iter()
-            .map(|field| IcebergColumnHandle::base_column(field))
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
         IcebergRuntimeRelation::TableFunction(
             TableChangesFunctionHandle::try_new(TableChangesFunctionHandleParams {
                 schema_table_name: table.schema_table_name().clone(),
                 table_schema_json: table.table_schema_json().to_string(),
-                columns,
+
                 name_mapping_json: None,
-                start_snapshot_id: 41,
-                end_snapshot_id: 42,
+                read_identity: crate::typed_read::TableChangesReadIdentity::try_new(
+                    uuid::Uuid::from_u128(1),
+                    [42; 32],
+                    41,
+                    42,
+                )
+                .unwrap(),
             })
             .unwrap(),
         )
     }
 
     #[test]
-    fn compile_source_facts_match_the_actual_legacy_author_for_all_four_producers() {
+    fn compile_source_facts_match_the_actual_legacy_author() {
         for relation in [
             IcebergRuntimeRelation::Table(table_handle()),
             system(IcebergSystemTableType::Files),
             system(IcebergSystemTableType::Snapshots),
             change(),
+            table_changes(),
         ] {
             let control = Control::default();
             let actual = iceberg_final_static_facts_for_compile(&relation, &control).unwrap();
@@ -453,7 +458,21 @@ mod tests {
     #[test]
     fn unsupported_source_preserves_first_authored_error_and_prior_control_prefix() {
         use novarocks_failure_types::FailureProjection;
-        let relation = unsupported_function();
+
+        let table = table_handle();
+        let insert = super::super::IcebergInsertTableHandle::try_new(
+            super::super::IcebergInsertTableHandleParams {
+                schema_table_name: table.schema_table_name().clone(),
+                table_schema_json: table.table_schema_json().to_string(),
+                table_location: table.table_location().to_string(),
+                format_version: table.format_version(),
+                spec_id: None,
+            },
+        )
+        .unwrap();
+        let relation = IcebergRuntimeRelation::MergeTable(
+            super::super::IcebergMergeTableHandle::try_new(table, insert).unwrap(),
+        );
         let original = iceberg_final_static_facts(&relation).unwrap_err();
         let baseline = Control::default();
         let Err(ReadStaticFactsError::Source(actual)) =

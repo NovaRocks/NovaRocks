@@ -445,6 +445,7 @@ fn assertion(
 fn has_scan_label(source: &ScanSource) -> bool {
     matches!(source, ScanSource::Sql(source) if matches!(source.kind,
         SqlScanKind::Delta { .. }
+        | SqlScanKind::TableChanges { .. }
         | SqlScanKind::FrozenInputSet {
             version: crate::planner::table::SqlTableVersionSelector::Snapshot(_),
         }
@@ -456,6 +457,14 @@ impl fmt::Display for ScanLabel<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let ScanSource::Sql(source) = self.0;
         match &source.kind {
+            SqlScanKind::TableChanges {
+                start_snapshot_id,
+                end_snapshot_id,
+                ..
+            } => write!(
+                out,
+                "IcebergTableChanges start_snapshot_id={start_snapshot_id} end_snapshot_id={end_snapshot_id}"
+            ),
             SqlScanKind::Delta {
                 from_snapshot_id,
                 to_snapshot_id,

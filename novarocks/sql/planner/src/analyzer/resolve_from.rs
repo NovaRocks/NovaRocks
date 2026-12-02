@@ -1121,6 +1121,33 @@ impl<'a> super::AnalyzerContext<'a> {
         invocation: &ast::TableFunctionInvocation,
         alias: Option<RelationAlias<'_>>,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
+        if crate::compiler::table_changes::is_table_changes(&invocation.name) {
+            let resolved = self.catalog.resolve_table_changes(invocation, None, None)?;
+            let alias_name = alias.map(|alias| alias.name.value.clone());
+            let column_aliases = alias
+                .map(|alias| alias.columns.to_vec())
+                .unwrap_or_default();
+            let alias_span = alias.map_or(invocation.span, |alias| alias.span);
+            let mut scope = self.new_scope();
+            let column_ids = scope.add_table(
+                alias_name.as_deref(),
+                &resolved.catalog.columns,
+                self.control,
+            )?;
+            scope.apply_column_aliases(&column_aliases, alias_span)?;
+            scope.mark_table_changes_name_collisions();
+            return Ok((
+                Relation::Scan(ScanRelation {
+                    database: resolved.catalog.identity.namespace,
+                    table: resolved.planner,
+                    alias: alias_name,
+                    column_ids,
+                    column_aliases,
+                    alias_span,
+                }),
+                scope,
+            ));
+        }
         if !invocation.copartitioning.is_empty() {
             return Err(AnalyzeError::unsupported_expression(
                 "table function copartitioning is not supported",

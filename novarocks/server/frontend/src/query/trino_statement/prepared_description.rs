@@ -570,6 +570,41 @@ async fn run_description(
             .continue_catalog(facts.into_boxed_slice())
             .map_err(sql_error)?;
     }
+    if preparation.has_table_changes() {
+        use crate::query_execution::completion_facts::{
+            TableChangesPreparationInput, TableChangesPreparationTarget as Target,
+        };
+        let (target, needs) = cpu
+            .prepare_table_changes(TableChangesPreparationInput {
+                target: Target::Description {
+                    catalog: preparation,
+                    parameters: Arc::clone(&job.parameters),
+                },
+                functions: job.compiler.description_functions(),
+                sealed_functions: job.compiler.sealed_functions(),
+                policy: job.compiler.constant_policy(),
+            })
+            .await
+            .map_err(|failure| {
+                *health = Some(failure);
+                internal_error("Description table_changes preparation has no proven exit")
+            })?
+            .map_err(sql_error)?;
+        let Target::Description {
+            catalog: prepared, ..
+        } = target
+        else {
+            unreachable!("table_changes returned the same Description state");
+        };
+        preparation = prepared;
+        let facts = catalog
+            .resolve_table_changes(needs.clone())
+            .await
+            .map_err(sql_error)?;
+        preparation
+            .continue_table_changes(&needs, facts)
+            .map_err(sql_error)?;
+    }
     bindings.seal_catalog_observations().await;
     let family = session
         .presentation()

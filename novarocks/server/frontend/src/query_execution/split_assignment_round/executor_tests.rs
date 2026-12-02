@@ -53,7 +53,11 @@ use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorRead
 use novarocks_types::{AttemptId, QueryId, UniqueId};
 use std::{
     num::NonZeroU64,
-    sync::{atomic::AtomicUsize, mpsc},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
+    task::{Context, Poll},
     time::{Duration, Instant},
 };
 
@@ -603,4 +607,213 @@ async fn refused_failure_publication_is_primary_and_never_retried_while_original
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_timer_wakes_the_original_executor_without_an_external_event() {
     run_case(false, true).await;
+}
+
+/// A pending connector operation registers against the original round. Its
+/// close enters that same operation once and does not complete before it exits.
+struct HeldBatch {
+    released: Arc<AtomicBool>,
+    ready: Arc<futures::task::AtomicWaker>,
+    closes: Arc<AtomicUsize>,
+    close_entry: Option<mpsc::SyncSender<()>>,
+}
+impl ConnectorReadSplitSource for HeldBatch {
+    fn next_batch(
+        &mut self,
+        _: usize,
+        _: &ConnectorReadDynamicFilterSnapshot,
+    ) -> Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError> {
+        panic!("the round must poll the pending-capable source")
+    }
+    fn poll_next_batch(
+        &mut self,
+        cx: &mut Context<'_>,
+        _: usize,
+        _: &ConnectorReadDynamicFilterSnapshot,
+    ) -> Poll<Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError>> {
+        self.ready.register(cx.waker());
+        if self.released.load(Ordering::Acquire) {
+            Poll::Ready(Ok(ConnectorSplitBatch::finished()))
+        } else {
+            Poll::Pending
+        }
+    }
+    fn is_finished(&self) -> bool {
+        false
+    }
+    fn close(&mut self) -> Result<(), ConnectorError> {
+        panic!("the round must drive actual pending close")
+    }
+    fn poll_close(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), ConnectorError>> {
+        self.ready.register(cx.waker());
+        if let Some(entered) = self.close_entry.take() {
+            entered.send(()).expect("observe the original close poll");
+        }
+        if !self.released.load(Ordering::Acquire) {
+            return Poll::Pending;
+        }
+        self.closes.fetch_add(1, Ordering::AcqRel);
+        Poll::Ready(Ok(()))
+    }
+}
+
+struct ReadyBatch(Arc<AtomicUsize>);
+impl ConnectorReadSplitSource for ReadyBatch {
+    fn next_batch(
+        &mut self,
+        _: usize,
+        _: &ConnectorReadDynamicFilterSnapshot,
+    ) -> Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError> {
+        Ok(ConnectorSplitBatch::finished())
+    }
+    fn is_finished(&self) -> bool {
+        false
+    }
+    fn close(&mut self) -> Result<(), ConnectorError> {
+        self.0.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+}
+
+#[test]
+fn pending_source_allows_another_scan_and_wakes_its_original_round() {
+    struct WakeCount(AtomicUsize);
+    impl std::task::Wake for WakeCount {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    let released = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(futures::task::AtomicWaker::new());
+    let closes = Arc::new(AtomicUsize::new(0));
+    let wake = Arc::new(WakeCount(AtomicUsize::new(0)));
+    let waker = std::task::Waker::from(Arc::clone(&wake));
+    let execution =
+        QueryExecutionId::new(QueryId::new(19, 29), AttemptId::new(1).unwrap()).unwrap();
+    let scans = [7, 8].map(|node| ScanNodeKey::new(1_u32, node));
+    let feedback =
+        Arc::new(RuntimeFilterFeedbackState::new(execution, Default::default()).unwrap());
+    let source = |scan, raw| RoundSplitSource {
+        scan,
+        source: SupervisedSplitSource::fixture(raw),
+        encoder: Arc::new(NeverEncode),
+        feedback: Arc::clone(&feedback),
+        feedback_bindings: Vec::new(),
+        initial_wait_initialized: true,
+        initial_wait_deadline: None,
+        _backing: None,
+    };
+    let mut assignment = RoundSplitAssignment::new(
+        execution,
+        Arc::new(NeverSend),
+        BTreeMap::new(),
+        1,
+        vec![
+            source(
+                scans[0],
+                Box::new(HeldBatch {
+                    released: Arc::clone(&released),
+                    ready: Arc::clone(&ready),
+                    closes: Arc::clone(&closes),
+                    close_entry: None,
+                }),
+            ),
+            source(scans[1], Box::new(ReadyBatch(Arc::clone(&closes)))),
+        ],
+        TaskUpdateRetryPolicy::default(),
+        Duration::ZERO,
+    );
+    let mut next = || {
+        let RoundSplitEnumeration::Ready(request) =
+            assignment.enumerate_with_wake(Some(&waker)).unwrap()
+        else {
+            panic!("expected a source to poll")
+        };
+        assignment
+            .adopt_enumeration(RoundSplitAssignment::enumerate_source(*request))
+            .unwrap()
+    };
+    assert!(next().is_none(), "A must still own its held I/O");
+    assert_eq!(next().unwrap().0, scans[1], "B can hand off its batch");
+    released.store(true, Ordering::Release);
+    ready.wake();
+    assert_eq!(wake.0.load(Ordering::Acquire), 1);
+    assert_eq!(
+        next().unwrap().0,
+        scans[0],
+        "the actual notification resumes A"
+    );
+    assignment.close_with_profile().unwrap();
+    assert_eq!(closes.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn close_drains_held_source_before_retiring_the_round() {
+    let execution =
+        QueryExecutionId::new(QueryId::new(19, 30), AttemptId::new(1).unwrap()).unwrap();
+    let released = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(futures::task::AtomicWaker::new());
+    let closes = Arc::new(AtomicUsize::new(0));
+    let (entered, wait_entered) = mpsc::sync_channel(1);
+    let source = RoundSplitSource {
+        scan: ScanNodeKey::new(1_u32, 7),
+        source: SupervisedSplitSource::fixture(Box::new(HeldBatch {
+            released: Arc::clone(&released),
+            ready: Arc::clone(&ready),
+            closes: Arc::clone(&closes),
+            close_entry: Some(entered),
+        })),
+        encoder: Arc::new(NeverEncode),
+        feedback: Arc::new(RuntimeFilterFeedbackState::new(execution, Default::default()).unwrap()),
+        feedback_bindings: Vec::new(),
+        initial_wait_initialized: true,
+        initial_wait_deadline: None,
+        _backing: None,
+    };
+    let mut round = RoundSplitAssignment::new(
+        execution,
+        Arc::new(NeverSend),
+        BTreeMap::new(),
+        1,
+        vec![source],
+        TaskUpdateRetryPolicy::default(),
+        Duration::ZERO,
+    );
+    let RoundSplitEnumeration::Ready(request) = round
+        .enumerate_with_wake(Some(std::task::Waker::noop()))
+        .unwrap()
+    else {
+        panic!("expected source poll")
+    };
+    assert!(
+        round
+            .adopt_enumeration(RoundSplitAssignment::enumerate_source(*request))
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        round
+            .enumerate_with_wake(Some(std::task::Waker::noop()))
+            .unwrap(),
+        RoundSplitEnumeration::WaitingForSource
+    ));
+
+    let (done, wait_done) = mpsc::sync_channel(1);
+    let job = std::thread::spawn(move || {
+        let result = round.close_with_profile();
+        done.send(result).unwrap();
+    });
+    let reached = wait_entered.recv_timeout(Duration::from_secs(2));
+    let early = wait_done.try_recv();
+    released.store(true, Ordering::Release);
+    ready.wake();
+    assert!(reached.is_ok());
+    assert!(matches!(early, Err(mpsc::TryRecvError::Empty)));
+    wait_done
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap()
+        .unwrap();
+    job.join().unwrap();
+    assert_eq!(closes.load(Ordering::Acquire), 1);
 }

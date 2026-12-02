@@ -1,0 +1,255 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use arrow::datatypes::DataType;
+use novarocks_spi::connector::{ConnectorProviderBinding, ConnectorProviderId};
+use novarocks_sql::{
+    analyze_error::AnalyzeErrorKind,
+    binding::SqlTableBindingAllocator,
+    compiler::{
+        CatalogQualification, CatalogQualifications, SqlCompileControl, SqlCompileError,
+        SqlCompileProgress, SqlCompileProgressError, SqlCompiler, SqlFactBatch, SqlNeedBatch,
+        TableChangesFact, TableChangesSelectors,
+    },
+};
+use novarocks_type_contract::FunctionValueType;
+use novarocks_types::{naming::TableIdentity, schema::ColumnDef};
+
+pub(super) fn qualifications(provider: &str) -> CatalogQualifications {
+    let provider = ConnectorProviderId::parse(provider).unwrap();
+    let descriptor =
+        ConnectorProviderBinding::try_new(provider.clone(), "ice", [17; 16], "fixture-selection")
+            .unwrap();
+    let binding = descriptor.binding_key().clone();
+    let mut qualified = CatalogQualifications::default();
+    qualified
+        .record(
+            binding.instance_id.clone(),
+            CatalogQualification::Ready { provider, binding },
+        )
+        .unwrap();
+    qualified
+}
+
+fn start(
+    sql: &str,
+    provider: &str,
+    control: &SqlCompileControl,
+) -> Result<SqlCompileProgress, SqlCompileProgressError> {
+    let mut session = super::fixtures::session(Default::default(), true);
+    session.current_catalog = Some("ice".into());
+    let request = super::fixtures::table_free_request(sql, session, control)
+        .with_catalog_qualifications(qualifications(provider));
+    SqlCompiler::start(request.try_into_completion()?, control)
+}
+
+fn finish_description(
+    sql: &str,
+    control: &SqlCompileControl,
+) -> Result<SqlCompileProgress, SqlCompileProgressError> {
+    let SqlCompileProgress::Incomplete(compilation) = start(sql, "iceberg", control)? else {
+        panic!("table_changes must request an exact catalog description");
+    };
+    let SqlNeedBatch::TableChanges(needs) = compilation.needs() else {
+        panic!(
+            "expected only table_changes needs, received {:?}",
+            compilation.needs()
+        );
+    };
+    assert_eq!(needs.len(), 1, "one original table_changes occurrence");
+    let mut bindings = SqlTableBindingAllocator::new_unique().unwrap();
+    let binding = bindings.allocate().unwrap();
+    let column = |name: &str, ty| {
+        ColumnDef::from_value_type(name.into(), FunctionValueType::new(ty, false), None).unwrap()
+    };
+    let fact = TableChangesFact::new(
+        &needs[0],
+        &TableChangesSelectors {
+            relation: TableIdentity::new("ice", "fixture", "events"),
+            start_snapshot_id: 1,
+            end_snapshot_id: 2,
+        },
+        binding,
+        vec![
+            column("_change_type", DataType::Utf8),
+            column("_change_type", DataType::Utf8),
+            column("_change_ordinal", DataType::Int32),
+        ],
+    )?;
+    SqlCompiler::finish(
+        compilation,
+        SqlFactBatch::TableChanges(Box::new([fact])),
+        control,
+    )
+}
+
+#[test]
+fn table_changes_has_no_statistics_request_and_binds_duplicate_columns_by_occurrence() {
+    let control = SqlCompileControl::unbounded();
+    let sql = "SELECT ordinal, event_type, business_type FROM
+        TABLE(system.table_changes('fixture', 'events', 1, 2)) AS e(business_type, event_type, ordinal)";
+    let SqlCompileProgress::Incomplete(compilation) = finish_description(sql, &control).unwrap()
+    else {
+        panic!("expected provider read request");
+    };
+    let SqlNeedBatch::ProviderReads(needs) = compilation.needs() else {
+        panic!(
+            "event source must never request ordinary snapshot statistics, received {:?}",
+            compilation.needs()
+        );
+    };
+    let [need] = needs.as_ref() else {
+        panic!("one event source")
+    };
+    let mut positions = need
+        .columns()
+        .iter()
+        .map(|col| col.relation_column_index().unwrap())
+        .collect::<Vec<_>>();
+    positions.sort_unstable();
+    assert_eq!(positions, [0, 1, 2]);
+    assert!(need.predicates().is_empty());
+}
+
+#[test]
+fn table_changes_direct_reference_to_duplicate_name_is_ambiguous() {
+    let control = SqlCompileControl::unbounded();
+    let result = finish_description(
+        "SELECT _change_type FROM TABLE(ice.system.table_changes('fixture', 'events', 1, 2))",
+        &control,
+    );
+    let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) = result else {
+        panic!("expected ambiguity for duplicate name");
+    };
+    assert_eq!(error.kind(), AnalyzeErrorKind::AmbiguousName);
+}
+
+#[test]
+fn table_changes_resolves_function_before_binding_its_arguments() {
+    let control = SqlCompileControl::unbounded();
+    let sql = "SELECT * FROM TABLE(ice.system.table_changes('fixture', 'events', 1 / 0, 2))";
+    let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) =
+        start(sql, "paimon", &control)
+    else {
+        panic!("expected FUNCTION_NOT_FOUND");
+    };
+    assert_eq!(error.kind(), AnalyzeErrorKind::UnknownFunction);
+}
+
+#[test]
+fn table_changes_requests_one_description_per_call_and_reuses_a_cte_call() {
+    let control = SqlCompileControl::unbounded();
+    let sql = "WITH old_window AS (
+        SELECT * FROM TABLE(ice.system.table_changes('fixture', 'events', 1, 2))
+    ), new_window AS (
+        SELECT * FROM TABLE(ice.system.table_changes(
+            table_name => 'events', end_snapshot_id => 4,
+            schema_name => CURRENT_SCHEMA, start_snapshot_id => 3))
+    )
+    SELECT * FROM old_window
+    UNION ALL SELECT * FROM old_window
+    UNION ALL SELECT * FROM new_window";
+    let SqlCompileProgress::Incomplete(compilation) = start(sql, "iceberg", &control).unwrap()
+    else {
+        panic!("table_changes needs its original descriptions");
+    };
+    let SqlNeedBatch::TableChanges(needs) = compilation.needs() else {
+        panic!("expected only table_changes needs");
+    };
+    let [older, newer] = needs.as_ref() else {
+        panic!("only the two actual call sites should be prepared");
+    };
+    assert_ne!(older.span(), newer.span());
+    assert_ne!(older.id(), newer.id());
+}
+
+#[test]
+fn table_changes_reports_typed_argument_binding_errors() {
+    let control = SqlCompileControl::unbounded();
+    for (arguments, expected) in [
+        ("'fixture', 'events', 1", AnalyzeErrorKind::MissingArgument),
+        (
+            "'fixture', 'events', start_snapshot_id => 1, end_snapshot_id => 2",
+            AnalyzeErrorKind::InvalidArgument,
+        ),
+        (
+            "schema_name => 'fixture', table_name => 'events',
+             start_snapshot_id => 1, start_snapshot_id => 2",
+            AnalyzeErrorKind::InvalidFunctionArgument,
+        ),
+        (
+            "schema_name => 'fixture', table_name => 'events',
+             start_snapshot_id => 1, unknown => 2",
+            AnalyzeErrorKind::InvalidFunctionArgument,
+        ),
+        (
+            "'fixture', 'events', '1', 2",
+            AnalyzeErrorKind::TypeMismatch,
+        ),
+    ] {
+        let sql = format!("SELECT * FROM TABLE(ice.system.table_changes({arguments}))");
+        let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) =
+            start(&sql, "iceberg", &control)
+        else {
+            panic!("expected typed argument error: {arguments}");
+        };
+        assert_eq!(error.kind(), expected, "{arguments}: {error}");
+        assert!(error.span().is_some());
+    }
+}
+
+#[test]
+fn table_changes_types_selectors_from_the_original_execute_bindings() {
+    use novarocks_parser::parser::{parse_expression, parse_statement};
+    use novarocks_sql::compiler::{SqlCompileIntent, SqlPreparedParameters, SqlStatementInput};
+    use std::sync::Arc;
+
+    let sql = "SELECT * FROM TABLE(ice.system.table_changes('fixture', 'events', ?, 9))";
+    let statement = parse_statement(sql).unwrap();
+    let control = SqlCompileControl::unbounded();
+    let run = |value: &str| {
+        let parameters = SqlPreparedParameters::bind(
+            &statement,
+            vec![parse_expression(value).unwrap()],
+            Arc::from(value),
+        )
+        .unwrap();
+        let request = super::fixtures::plan_request(
+            SqlStatementInput::parsed_query(novarocks_sql_testkit::parse_query(sql))
+                .with_prepared_parameters(Arc::new(parameters)),
+            SqlCompileIntent::Query,
+            super::fixtures::session(Default::default(), true),
+            &control,
+        )
+        .with_catalog_qualifications(qualifications("iceberg"));
+        SqlCompiler::start(request.try_into_completion()?, &control)
+    };
+    let SqlCompileProgress::Incomplete(compilation) = run("7").unwrap() else {
+        panic!("bound arguments still require the original table_changes observation");
+    };
+    let SqlNeedBatch::TableChanges(needs) = compilation.needs() else {
+        panic!("a bound BIGINT must proceed to the table_changes fact owner");
+    };
+    assert_eq!(
+        needs[0].arguments()[2].value_type().data_type(),
+        &DataType::Int64
+    );
+    let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) = run("'7'") else {
+        panic!("a bound VARCHAR must be rejected against the BIGINT argument declaration");
+    };
+    assert_eq!(error.kind(), AnalyzeErrorKind::TypeMismatch);
+}

@@ -143,6 +143,25 @@ impl FrontendCompletionCustody {
         }
     }
 
+    pub(crate) async fn resolve_table_changes(
+        &self,
+        needs: Box<[novarocks_sql::compiler::TableChangesNeed]>,
+    ) -> Result<
+        Box<[novarocks_sql::compiler::TableChangesFact]>,
+        novarocks_sql::compiler::SqlCompileError,
+    > {
+        use novarocks_sql::compiler::{SqlCompileError, SqlFactBatch, SqlNeedBatch};
+        match self
+            .resolve_analysis_facts(SqlNeedBatch::TableChanges(needs))
+            .await?
+        {
+            SqlFactBatch::TableChanges(answer) => Ok(answer),
+            _ => Err(SqlCompileError::Compilation(
+                "completion table_changes port returned another fact family".into(),
+            )),
+        }
+    }
+
     /// Evaluate table arguments on the installed statement owner before the
     /// original DML planner proceeds to statistics and optimization.
     pub(crate) async fn analyze_dml_source(

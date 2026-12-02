@@ -41,6 +41,7 @@ pub use prepared_description::{SqlDescribedColumn, SqlPreparedDescription};
 mod prepared_parameters;
 pub use prepared_parameters::{PreparedContextNeed, PreparedParameterError, SqlPreparedParameters};
 mod required_constant;
+pub(crate) mod table_changes;
 pub(crate) mod table_sequence;
 pub use required_constant::{
     PreparedRequiredConstant, RequiredConstantEligibility, RequiredConstantInput,
@@ -50,6 +51,9 @@ pub use required_constant::{
 #[cfg(novarocks_dev_controls)]
 pub use required_constant::{
     SqlStandaloneScalarColumn, SqlStandaloneScalarRequest, author_standalone_scalar_for_test,
+};
+pub use table_changes::{
+    TableChangesFact, TableChangesInvocation, TableChangesNeed, TableChangesSelectors,
 };
 pub use table_sequence::{TableSequenceArgumentFact, TableSequenceArgumentNeed};
 

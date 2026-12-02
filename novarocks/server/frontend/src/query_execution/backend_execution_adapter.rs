@@ -2326,10 +2326,11 @@ impl ProductionManifestAttemptProjection {
             projection_message("original metadata I/O source exited before Backend initialization")
         };
         let (connector_context, metadata_preparation) = match &self.metadata_io {
-            OriginalAttemptMetadataSource::Read(original) => (
-                connector_context.with_io_admission(original.upgrade().ok_or_else(unavailable)?),
-                None,
-            ),
+            OriginalAttemptMetadataSource::Read(original) => {
+                let original = original.upgrade().ok_or_else(unavailable)?;
+                let preparation = original.original().as_ref().map(Arc::downgrade);
+                (connector_context.with_io_admission(original), preparation)
+            }
             OriginalAttemptMetadataSource::Computation(original) => (
                 connector_context.with_io_admission(original.upgrade().ok_or_else(unavailable)?),
                 Some(original.clone()),

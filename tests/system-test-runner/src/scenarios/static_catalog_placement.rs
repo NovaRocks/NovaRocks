@@ -128,7 +128,47 @@ impl Scenario for StaticCatalogPlacement {
             &[3, 4, 9],
         )?;
 
+        session.execute("CREATE TABLE cfg_a.ns.events (id BIGINT)")?;
+        session.execute("INSERT INTO cfg_a.ns.events VALUES (10)")?;
+        session.execute("INSERT INTO cfg_a.ns.events VALUES (20)")?;
+        let snapshots = "cfg_a.ns.\"events$snapshots\"";
+        let start = one_integer(
+            &mut session,
+            format!("SELECT snapshot_id FROM {snapshots} WHERE parent_id IS NULL"),
+        )?;
+        let end = one_integer(
+            &mut session,
+            format!("SELECT snapshot_id FROM {snapshots} WHERE parent_id = {start}"),
+        )?;
+        let before_events = context.handle().launched_backend_topology()?;
+        assert_rows(
+            &mut session,
+            &format!(
+                "SELECT id FROM TABLE(cfg_a.system.table_changes('ns', 'events', {start}, {end}))"
+            ),
+            &[20],
+        )?;
+        let after_events = context.handle().launched_backend_topology()?;
+        ensure!(
+            before_events
+                .iter()
+                .zip(&after_events)
+                .enumerate()
+                .all(|(index, (before, after))| {
+                    before.process_id == after.process_id
+                        && if index == 0 {
+                            after.scheduled_fragments > before.scheduled_fragments
+                        } else {
+                            after.scheduled_fragments == before.scheduled_fragments
+                        }
+                }),
+            "file events must dispatch only to the backend with the exact catalog: before={before_events:?}; after={after_events:?}"
+        );
+
         let before = context.handle().launched_backend_topology()?;
+        let missing_event_catalog = format!(
+            "SELECT id FROM TABLE(cfg_absent.system.table_changes('ns', 'events', {start}, {end}))"
+        );
         for (query, catalogs) in [
             (
                 "SELECT id FROM cfg_absent.ns.source ORDER BY id",
@@ -138,6 +178,7 @@ impl Scenario for StaticCatalogPlacement {
                 "SELECT id FROM (SELECT id FROM cfg_a.ns.source UNION ALL SELECT id FROM cfg_b.ns.source) t ORDER BY id",
                 &["cfg_a", "cfg_b"][..],
             ),
+            (missing_event_catalog.as_str(), &["cfg_absent"][..]),
         ] {
             let denied = session
                 .execute(query)
@@ -194,7 +235,7 @@ impl Scenario for StaticCatalogPlacement {
             &[3, 4, 9],
         )?;
         context.action(
-            "Verified disjoint scan placement, partitioned writes, empty input, zero dispatch on a missing catalog, BE replacement and FE restart",
+            "Verified disjoint scan and file event placement, partitioned writes, empty input, zero dispatch on a missing catalog, BE replacement and FE restart",
         );
         Ok(())
     }
@@ -290,6 +331,15 @@ fn assert_rows(session: &mut SqlSession, query: &str, expected: &[i64]) -> Resul
         "{query} returned {rows:?}, expected {expected:?}"
     );
     Ok(())
+}
+
+fn one_integer(session: &mut SqlSession, query: String) -> Result<i64> {
+    let rows = sql::integer_column(&session.execute(&query)?)?;
+    ensure!(
+        rows.len() == 1,
+        "{query} must return one snapshot ID: {rows:?}"
+    );
+    Ok(rows[0])
 }
 
 fn dispatches(rows: &[BackendTopologyRow]) -> Vec<(&str, u64)> {

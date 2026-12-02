@@ -4868,6 +4868,7 @@ mod tests {
                 SqlScanKind::Delta { .. } => 5,
                 SqlScanKind::MvTargetState { .. } => 6,
                 SqlScanKind::MvContentTarget { .. } => 9,
+                SqlScanKind::TableChanges { .. } => 10,
             }])
         {
             ordinal = ordinal.wrapping_mul(16_777_619) ^ u32::from(byte);

@@ -38,7 +38,7 @@ use novarocks_spi::connector::read_stack::{
 };
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 
-use crate::iceberg::spec::{NestedField, Schema, Type};
+use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
 
 /// Maximum nesting depth of a column identity tree, mirroring the wire bound.
 pub const MAX_COLUMN_IDENTITY_DEPTH: usize = novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
@@ -277,6 +277,77 @@ pub struct IcebergColumnHandle {
     nullable: bool,
     comment: Option<Arc<str>>,
     scalar_integer_domain: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
+    table_changes_role: Option<TableChangesColumnRole>,
+}
+
+/// A column produced by the file event carried in a table_changes split.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum TableChangesColumnRole {
+    ChangeType,
+    VersionId,
+    Timestamp,
+    Ordinal,
+}
+
+impl TableChangesColumnRole {
+    pub const fn temporal_type(self) -> Option<novarocks_type_contract::TemporalType> {
+        use novarocks_type_contract::{TemporalPrecision, TemporalType};
+        match self {
+            Self::Timestamp => {
+                let Ok(precision) = TemporalPrecision::new(3) else {
+                    unreachable!()
+                };
+                Some(TemporalType::TimestampWithTimeZone(precision))
+            }
+            _ => None,
+        }
+    }
+
+    pub const ALL: [Self; 4] = [
+        Self::ChangeType,
+        Self::VersionId,
+        Self::Timestamp,
+        Self::Ordinal,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ChangeType => "_change_type",
+            Self::VersionId => "_change_version_id",
+            Self::Timestamp => "_change_timestamp",
+            Self::Ordinal => "_change_ordinal",
+        }
+    }
+
+    const fn ice_type(self) -> PrimitiveType {
+        match self {
+            Self::ChangeType => PrimitiveType::String,
+            Self::VersionId => PrimitiveType::Long,
+            Self::Timestamp => PrimitiveType::Timestamptz,
+            Self::Ordinal => PrimitiveType::Int,
+        }
+    }
+
+    pub(crate) const fn to_proto(self) -> dto::TableChangesColumnRole {
+        match self {
+            Self::ChangeType => dto::TableChangesColumnRole::ChangeType,
+            Self::VersionId => dto::TableChangesColumnRole::VersionId,
+            Self::Timestamp => dto::TableChangesColumnRole::Timestamp,
+            Self::Ordinal => dto::TableChangesColumnRole::Ordinal,
+        }
+    }
+
+    fn from_proto(raw: i32) -> Result<Self, ConnectorError> {
+        match dto::TableChangesColumnRole::try_from(raw) {
+            Ok(dto::TableChangesColumnRole::ChangeType) => Ok(Self::ChangeType),
+            Ok(dto::TableChangesColumnRole::VersionId) => Ok(Self::VersionId),
+            Ok(dto::TableChangesColumnRole::Timestamp) => Ok(Self::Timestamp),
+            Ok(dto::TableChangesColumnRole::Ordinal) => Ok(Self::Ordinal),
+            Ok(dto::TableChangesColumnRole::Unspecified) | Err(_) => {
+                Err(invalid("unknown iceberg table_changes column role"))
+            }
+        }
+    }
 }
 
 impl IcebergColumnHandle {
@@ -331,7 +402,25 @@ impl IcebergColumnHandle {
             nullable,
             comment: comment.map(|comment| Arc::from(comment.as_str())),
             scalar_integer_domain: None,
+            table_changes_role: None,
         })
+    }
+
+    pub fn table_changes_column(role: TableChangesColumnRole) -> Result<Self, ConnectorError> {
+        // These IDs belong to the format's reserved metadata range. The
+        // private wire identity of an event column is exclusively its role.
+        let field_id = i32::MAX - 190 - i32::from(role.to_proto() as u8);
+        let mut column = Self::base_column(&NestedField::required(
+            field_id,
+            role.name(),
+            Type::Primitive(role.ice_type()),
+        ))?;
+        column.table_changes_role = Some(role);
+        Ok(column)
+    }
+
+    pub const fn table_changes_role(&self) -> Option<TableChangesColumnRole> {
+        self.table_changes_role
     }
 
     /// The handle of a whole top-level column of the frozen table schema.
@@ -357,6 +446,11 @@ impl IcebergColumnHandle {
     /// A dereference is always relative to the base column, so chaining two
     /// dereferences appends to the same path rather than nesting handles.
     pub fn dereference(&self, field_ids: &[i32]) -> Result<Self, ConnectorError> {
+        if self.table_changes_role.is_some() {
+            return Err(invalid(
+                "iceberg table_changes event columns cannot be dereferenced",
+            ));
+        }
         let base_type = parse_type(&self.base_type_json, "base_type_json")?;
         let mut path = self.field_id_path.clone();
         path.extend_from_slice(field_ids);
@@ -411,7 +505,8 @@ impl IcebergColumnHandle {
         domain: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
     ) -> Result<Self, ConnectorError> {
         if domain.is_some()
-            && (!self.is_base_column()
+            && (self.table_changes_role.is_some()
+                || !self.is_base_column()
                 || parse_type(self.type_json(), "type_json")?
                     != Type::Primitive(crate::iceberg::spec::PrimitiveType::Int))
         {
@@ -438,6 +533,12 @@ impl IcebergColumnHandle {
     }
 
     pub fn to_proto(&self) -> dto::IcebergColumnHandle {
+        if let Some(role) = self.table_changes_role {
+            return dto::IcebergColumnHandle {
+                table_changes_role: role.to_proto() as i32,
+                ..Default::default()
+            };
+        }
         dto::IcebergColumnHandle {
             base_column_identity: Some(self.base_column_identity.to_proto()),
             base_type_json: self.base_type_json.to_string(),
@@ -448,10 +549,28 @@ impl IcebergColumnHandle {
             scalar_integer_domain: self
                 .scalar_integer_domain
                 .map(|domain| domain.name().to_string()),
+            table_changes_role: dto::TableChangesColumnRole::Unspecified as i32,
         }
     }
 
     pub fn from_proto(raw: &dto::IcebergColumnHandle) -> Result<Self, ConnectorError> {
+        if raw.table_changes_role != dto::TableChangesColumnRole::Unspecified as i32 {
+            if raw.base_column_identity.is_some()
+                || !raw.base_type_json.is_empty()
+                || !raw.field_id_path.is_empty()
+                || !raw.type_json.is_empty()
+                || raw.nullable
+                || raw.comment.is_some()
+                || raw.scalar_integer_domain.is_some()
+            {
+                return Err(invalid(
+                    "iceberg table_changes role has physical column fields",
+                ));
+            }
+            return Self::table_changes_column(TableChangesColumnRole::from_proto(
+                raw.table_changes_role,
+            )?);
+        }
         let identity = raw
             .base_column_identity
             .as_ref()
@@ -494,6 +613,7 @@ impl Ord for IcebergColumnHandle {
             .then_with(|| self.scalar_integer_domain.cmp(&other.scalar_integer_domain))
             .then_with(|| self.nullable.cmp(&other.nullable))
             .then_with(|| self.comment.cmp(&other.comment))
+            .then_with(|| self.table_changes_role.cmp(&other.table_changes_role))
     }
 }
 

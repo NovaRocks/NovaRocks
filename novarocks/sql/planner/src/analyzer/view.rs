@@ -119,6 +119,7 @@ impl AnalyzerContext<'_> {
         let catalog = SavedViewCatalog {
             inner: self.catalog,
             catalog: &view.default_catalog,
+            identity: &view.identity,
         };
         self.view_stack.push(view, span)?;
         let result = self.analyze_isolated_view_body(
@@ -586,8 +587,22 @@ fn unsupported_assignment(message: &str, span: Span) -> AnalyzeError {
 struct SavedViewCatalog<'a> {
     inner: &'a dyn PlannerTableProvider,
     catalog: &'a str,
+    identity: &'a novarocks_types::naming::TableIdentity,
 }
 impl PlannerTableProvider for SavedViewCatalog<'_> {
+    fn resolve_table_changes(
+        &self,
+        invocation: &novarocks_parser::ast::TableFunctionInvocation,
+        catalog: Option<&str>,
+        stored_view: Option<&novarocks_types::naming::TableIdentity>,
+    ) -> Result<ResolvedAnalyzerTable, AnalyzeError> {
+        self.inner.resolve_table_changes(
+            invocation,
+            Some(catalog.unwrap_or(self.catalog)),
+            stored_view.or(Some(self.identity)),
+        )
+    }
+
     fn resolve_table_version_for_analysis(
         &self,
         catalog: Option<&str>,

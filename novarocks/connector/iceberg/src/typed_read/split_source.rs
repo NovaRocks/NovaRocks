@@ -131,7 +131,7 @@ impl Default for IcebergSplitSourceOptions {
 pub struct IcebergSplitSource {
     files: Vec<IcebergPlannedDataFile>,
     next_file: usize,
-    pending: VecDeque<IcebergSplit>,
+    pending: Option<PlannedFileRanges>,
     closed: bool,
     /// Set when planning already proved the scan reads nothing.
     exhausted: bool,
@@ -193,7 +193,13 @@ impl IcebergSplitSource {
             identity_partition_ids.insert(*spec_id, identity_partition_source_field_ids(&spec));
         }
 
-        let target_split_size = resolve_target_split_size(table_handle, &options)?;
+        let target_split_size = resolve_target_split_size(
+            table_handle
+                .storage_properties()
+                .get(READ_SPLIT_TARGET_SIZE_PROPERTY)
+                .map(String::as_str),
+            &options,
+        )?;
         let weight_parameters = IcebergSplitWeightParameters::try_new(
             target_split_size,
             options.minimum_assigned_split_weight,
@@ -246,7 +252,7 @@ impl IcebergSplitSource {
         Ok(Self {
             files,
             next_file: 0,
-            pending: VecDeque::new(),
+            pending: None,
             closed: false,
             exhausted,
             effective_predicate,
@@ -264,7 +270,7 @@ impl IcebergSplitSource {
 
     /// Decide whether frozen file statistics exclude a file, and distinguish
     /// the dynamic-filter contribution from ordinary static pruning. This is
-    /// called only before `splits_for_file`, so no pending/returned split is
+    /// called only before opening a file cursor, so no pending/returned split is
     /// ever retracted.
     fn file_pruning_decision(
         &self,
@@ -286,14 +292,9 @@ impl IcebergSplitSource {
         Ok(FilePruningDecision::Keep)
     }
 
-    fn splits_for_file(
-        &self,
-        file: &IcebergPlannedDataFile,
-    ) -> Result<Vec<IcebergSplit>, ConnectorError> {
-        // Admission first: a split we could never open must not reach a
-        // scheduler, and it must fail by its declared format, not by a suffix.
+    fn open_file_ranges(&self, index: usize) -> Result<PlannedFileRanges, ConnectorError> {
+        let file = &self.files[index];
         admit_readable_data_file(file)?;
-
         let read_file = &file.read_file;
         let partition_spec_id = read_file.partition_spec_id.ok_or_else(|| {
             corrupt(format!(
@@ -315,41 +316,22 @@ impl IcebergSplitSource {
         }
         let partition_data_json = self.partition_data_json(partition_spec_id, read_file)?;
         let deletes = IcebergSplitDeletes::Planned(read_file.deletes.clone());
-
         let ranges = if deletes.is_empty() && self.is_partition_only_read(partition_spec_id) {
-            // Every projected column is an identity partition constant, so the
-            // reader only needs the file's record count -- one split covering
-            // the whole file is both sufficient and cheapest.
-            vec![(0, read_file.size)]
+            // Every projected column is an identity partition constant, so a
+            // whole-file range can supply the exact record count.
+            FileRangeCursor::whole()
         } else {
-            self.byte_ranges(file, read_file.size)?
+            FileRangeCursor::new(&file.split_offsets, read_file.size)
         };
-
-        let mut splits = Vec::with_capacity(ranges.len());
-        let affinity_key = data_file_affinity_key(&read_file.path);
-        for (start, length) in ranges {
-            splits.push(IcebergSplit::try_new(IcebergSplitParams {
-                read_domain: read_file.read_domain().clone(),
-                path: read_file.path.clone(),
-                start,
-                length,
-                file_size: read_file.size,
-                file_record_count,
-                file_format: file.file_format,
-                partition_spec_id,
-                partition_data_json: partition_data_json.clone(),
-                deletes: deletes.clone(),
-                file_statistics_domain: file.file_statistics_domain.clone(),
-                data_sequence_number: read_file.data_sequence_number,
-                file_first_row_id: read_file.first_row_id,
-                decryption_data: None,
-                split_weight: iceberg_split_weight(length, &deletes, self.weight_parameters)?,
-                // Ranges of one file share a footer and a delete closure, so
-                // co-locating them lets a worker reuse both.
-                affinity_key: Some(affinity_key.clone()),
-            })?);
-        }
-        Ok(splits)
+        Ok(PlannedFileRanges {
+            index,
+            partition_spec_id,
+            file_record_count,
+            partition_data_json,
+            ranges,
+            deletes,
+            affinity_key: data_file_affinity_key(&read_file.path),
+        })
     }
 
     /// Whether the projection is satisfied entirely by identity partition
@@ -365,19 +347,6 @@ impl IcebergSplitSource {
             return false;
         };
         projected.is_subset(identity)
-    }
-
-    fn byte_ranges(
-        &self,
-        file: &IcebergPlannedDataFile,
-        file_size: i64,
-    ) -> Result<Vec<(i64, i64)>, ConnectorError> {
-        Ok(data_file_byte_ranges(
-            &file.split_offsets,
-            file_size,
-            self.target_split_size,
-            self.merge_adjacent_split_offsets,
-        ))
     }
 
     fn partition_data_json(
@@ -442,39 +411,108 @@ fn admit_readable_data_file(file: &IcebergPlannedDataFile) -> Result<(), Connect
 /// contiguous target-sized ranges. The first valid offset can follow the
 /// file header. The resulting ranges tile the scan region from that offset,
 /// or zero, to the file size.
+#[derive(Debug)]
+struct PlannedFileRanges {
+    index: usize,
+    partition_spec_id: i32,
+    file_record_count: i64,
+    partition_data_json: String,
+    ranges: FileRangeCursor,
+    deletes: IcebergSplitDeletes,
+    affinity_key: String,
+}
+
+#[derive(Debug)]
+pub(crate) enum FileRangeCursor {
+    Offset(usize),
+    Bytes(i64),
+    Whole,
+    Finished,
+}
+
+impl FileRangeCursor {
+    pub(crate) fn new(split_offsets: &[i64], file_size: i64) -> Self {
+        if legal_split_offsets(split_offsets, file_size) {
+            Self::Offset(0)
+        } else if file_size == 0 {
+            Self::Whole
+        } else {
+            Self::Bytes(0)
+        }
+    }
+
+    pub(crate) const fn whole() -> Self {
+        Self::Whole
+    }
+
+    pub(crate) const fn is_finished(&self) -> bool {
+        matches!(self, Self::Finished)
+    }
+
+    pub(crate) fn next(
+        &mut self,
+        offsets: &[i64],
+        file_size: i64,
+        target_size: i64,
+        merge_adjacent: bool,
+    ) -> Option<(i64, i64)> {
+        match *self {
+            Self::Offset(index) => {
+                let start = offsets[index];
+                let mut next = index + 1;
+                let mut end = offsets.get(next).copied().unwrap_or(file_size);
+                if merge_adjacent {
+                    while next < offsets.len() {
+                        let following = offsets.get(next + 1).copied().unwrap_or(file_size);
+                        if following - start > target_size {
+                            break;
+                        }
+                        next += 1;
+                        end = following;
+                    }
+                }
+                *self = if next == offsets.len() {
+                    Self::Finished
+                } else {
+                    Self::Offset(next)
+                };
+                Some((start, end - start))
+            }
+            Self::Bytes(start) => {
+                let length = target_size.min(file_size - start);
+                let end = start + length;
+                *self = if end == file_size {
+                    Self::Finished
+                } else {
+                    Self::Bytes(end)
+                };
+                Some((start, length))
+            }
+            Self::Whole => {
+                *self = Self::Finished;
+                Some((0, file_size))
+            }
+            Self::Finished => None,
+        }
+    }
+}
+
 fn data_file_byte_ranges(
     split_offsets: &[i64],
     file_size: i64,
     target_split_size: i64,
     merge_adjacent_split_offsets: bool,
 ) -> Vec<(i64, i64)> {
-    if legal_split_offsets(split_offsets, file_size) {
-        let mut ranges = Vec::with_capacity(split_offsets.len());
-        for (index, start) in split_offsets.iter().enumerate() {
-            let end = split_offsets.get(index + 1).copied().unwrap_or(file_size);
-            ranges.push((*start, end - *start));
-        }
-        if merge_adjacent_split_offsets {
-            return merge_adjacent_ranges(ranges, target_split_size);
-        }
-        return ranges;
-    }
-
-    // No usable offsets: cut contiguous target-sized ranges. Files are
-    // never combined, so a range always names exactly one file.
-    let mut ranges = Vec::new();
-    let mut start = 0_i64;
-    while start < file_size {
-        let length = target_split_size.min(file_size - start);
-        ranges.push((start, length));
-        start += length;
-    }
-    if ranges.is_empty() {
-        // A zero-byte file still yields exactly one split so its record
-        // count and partition constants stay reachable.
-        ranges.push((0, 0));
-    }
-    ranges
+    let mut cursor = FileRangeCursor::new(split_offsets, file_size);
+    std::iter::from_fn(move || {
+        cursor.next(
+            split_offsets,
+            file_size,
+            target_split_size,
+            merge_adjacent_split_offsets,
+        )
+    })
+    .collect()
 }
 
 /// Encode a data file's frozen partition values against its spec's type.
@@ -549,17 +587,52 @@ impl ConnectorSplitSource for IcebergSplitSource {
             self.next_file = self.files.len();
             // The strict ledger records complete files only. A file whose
             // earlier ranges were delivered must send its remaining ranges.
-            if !self.enumeration_coverage && !self.pending.is_empty() {
+            if !self.enumeration_coverage && self.pending.is_some() {
                 self.pruning.mark_unaccounted_split_remainder();
-                self.pending.clear();
+                self.pending = None;
             }
         }
 
         let max_size = max_size.min(MAX_SPLITS_PER_ASSIGNMENT);
         let mut produced = Vec::new();
         while produced.len() < max_size {
-            if let Some(split) = self.pending.pop_front() {
-                produced.push(split);
+            if let Some(pending) = self.pending.as_mut() {
+                let file = &self.files[pending.index];
+                let read_file = &file.read_file;
+                let (start, length) = pending
+                    .ranges
+                    .next(
+                        &file.split_offsets,
+                        read_file.size,
+                        self.target_split_size,
+                        self.merge_adjacent_split_offsets,
+                    )
+                    .expect("only files with remaining ranges are retained");
+                produced.push(IcebergSplit::try_new(IcebergSplitParams {
+                    read_domain: read_file.read_domain().clone(),
+                    path: read_file.path.clone(),
+                    start,
+                    length,
+                    file_size: read_file.size,
+                    file_record_count: pending.file_record_count,
+                    file_format: file.file_format,
+                    partition_spec_id: pending.partition_spec_id,
+                    partition_data_json: pending.partition_data_json.clone(),
+                    deletes: pending.deletes.clone(),
+                    file_statistics_domain: file.file_statistics_domain.clone(),
+                    data_sequence_number: read_file.data_sequence_number,
+                    file_first_row_id: read_file.first_row_id,
+                    decryption_data: None,
+                    split_weight: iceberg_split_weight(
+                        length,
+                        &pending.deletes,
+                        self.weight_parameters,
+                    )?,
+                    affinity_key: Some(pending.affinity_key.clone()),
+                })?);
+                if pending.ranges.is_finished() {
+                    self.pending = None;
+                }
                 continue;
             }
             let index = self.next_file;
@@ -568,7 +641,7 @@ impl ConnectorSplitSource for IcebergSplitSource {
             }
             self.next_file += 1;
             self.profile.files_considered = self.profile.files_considered.saturating_add(1);
-            let splits = {
+            let ranges = {
                 let file = &self.files[index];
                 match self.file_pruning_decision(file, dynamic_filter)? {
                     FilePruningDecision::Static => {
@@ -591,12 +664,12 @@ impl ConnectorSplitSource for IcebergSplitSource {
                     FilePruningDecision::Keep => {}
                 }
                 self.profile.files_expanded = self.profile.files_expanded.saturating_add(1);
-                self.splits_for_file(file)?
+                self.open_file_ranges(index)?
             };
-            self.pending.extend(splits);
+            self.pending = Some(ranges);
         }
 
-        let no_more_splits = self.pending.is_empty() && self.next_file >= self.files.len();
+        let no_more_splits = self.pending.is_none() && self.next_file >= self.files.len();
         self.profile.splits_emitted = self
             .profile
             .splits_emitted
@@ -611,31 +684,28 @@ impl ConnectorSplitSource for IcebergSplitSource {
     fn is_finished(&self) -> bool {
         self.closed
             || self.exhausted
-            || (self.pending.is_empty() && self.next_file >= self.files.len())
+            || (self.pending.is_none() && self.next_file >= self.files.len())
     }
 
     /// Idempotent. A batch already returned by value cannot be retracted, so a
     /// caller that raced this close still owns the splits it was handed.
     fn close(&mut self) -> Result<(), ConnectorError> {
         self.closed = true;
-        self.pending.clear();
+        self.pending = None;
         self.files.clear();
         self.next_file = 0;
         Ok(())
     }
 }
 
-fn resolve_target_split_size(
-    table_handle: &IcebergTableHandle,
+pub(crate) fn resolve_target_split_size(
+    table_target_size: Option<&str>,
     options: &IcebergSplitSourceOptions,
 ) -> Result<u64, ConnectorError> {
     if let Some(session_max_split_size) = options.session_max_split_size {
         return Ok(session_max_split_size);
     }
-    match table_handle
-        .storage_properties()
-        .get(READ_SPLIT_TARGET_SIZE_PROPERTY)
-    {
+    match table_target_size {
         Some(value) => value.parse::<u64>().map_err(|_| {
             invalid(format!(
                 "iceberg table property {READ_SPLIT_TARGET_SIZE_PROPERTY} is not a byte count"
@@ -662,23 +732,6 @@ fn legal_split_offsets(split_offsets: &[i64], file_size: i64) -> bool {
         return false;
     }
     split_offsets.last().is_some_and(|last| *last < file_size)
-}
-
-/// Merge adjacent ranges of one file while the result stays within the target.
-fn merge_adjacent_ranges(ranges: Vec<(i64, i64)>, target_split_size: i64) -> Vec<(i64, i64)> {
-    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(ranges.len());
-    for (start, length) in ranges {
-        match merged.last_mut() {
-            Some((previous_start, previous_length))
-                if *previous_start + *previous_length == start
-                    && *previous_length + length <= target_split_size =>
-            {
-                *previous_length += length;
-            }
-            _ => merged.push((start, length)),
-        }
-    }
-    merged
 }
 
 // ---------------------------------------------------------------------------
