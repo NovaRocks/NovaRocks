@@ -152,9 +152,9 @@ SELECT format_number(-12345) AS negative,
        format_number(1005) AS below_tie,
        format_number(1125) AS exact_tie,
        format_number(999500) AS rounded_without_rescaling,
-       format_number(nan()) AS not_a_number,
-       format_number(infinity()) AS positive_infinity,
-       format_number(-infinity()) AS negative_infinity;
+       format_number(DOUBLE 'NaN') AS not_a_number,
+       format_number(DOUBLE 'Infinity') AS positive_infinity,
+       format_number(DOUBLE '-Infinity') AS negative_infinity;
 
 -- query 22
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
