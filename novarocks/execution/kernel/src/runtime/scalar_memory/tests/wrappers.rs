@@ -18,7 +18,7 @@
 use super::*;
 use novarocks_expression::testkit::call_scalar;
 use novarocks_functions::{
-    EvaluatedArgument, ScalarEvaluationInstance, ScalarResourceError, Selection,
+    EvaluatedArgument, ScalarEvaluationInstance, ScalarResourceError, SelectedValues, Selection,
 };
 use std::sync::Arc;
 
@@ -501,4 +501,14 @@ fn runtime_scalar_memory_uncovered_original_source_has_no_host_substitution() {
         &control,
     )
     .unwrap();
+    assert_eq!(
+        selected
+            .values()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        vec![Some(14)]
+    );
 }
