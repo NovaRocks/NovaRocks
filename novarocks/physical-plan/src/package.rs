@@ -354,8 +354,9 @@ impl FragmentPackage {
         // package profile, before immutable parameter subset publication.
         let closure = match &mut observation {
             PackageValidation::Plain(control) => {
-                let references = fragment_parameter_references(&input.fragment, *control)
-                    .map_err(parameter_error)?;
+                let references =
+                    fragment_parameter_references(&input.fragment, counts.total, *control)
+                        .map_err(parameter_error)?;
                 input
                     .parameters
                     .project_observed(references, CompilePhase::Validate, *control)
@@ -367,10 +368,8 @@ impl FragmentPackage {
                     .buffer::<SemanticParameterRef>(counts.total, 1)
                     .map_err(package_resource_error)?;
                 admit(&resources.facts()).map_err(FragmentPackageError::Control)?;
-                let mut references = Vec::new();
-                references.try_reserve_exact(counts.total).map_err(|_| {
-                    FragmentPackageError::Control(CompileControlError::ResourceExhausted)
-                })?;
+                let mut references =
+                    reserve_parameter_references(counts.total).map_err(parameter_error)?;
                 visit_fragment_parameter_references_core(
                     &input.fragment,
                     true,
@@ -839,13 +838,23 @@ fn visit_fragment_parameter_references_core(
     Ok(counts)
 }
 
-// Callers must first admit the allocation-free count using the existing
-// package resource profile. This second observed walk then copies references.
-fn fragment_parameter_references(
-    fragment: &Fragment,
-    control: &dyn PureCompileControl,
+fn reserve_parameter_references(
+    count: usize,
 ) -> Result<Vec<SemanticParameterRef>, SemanticParameterProjectionError> {
     let mut references = Vec::new();
+    references.try_reserve_exact(count).map_err(|_| {
+        SemanticParameterProjectionError::Control(CompileControlError::ResourceExhausted)
+    })?;
+    Ok(references)
+}
+
+// The same immutable source is counted before this second observed walk.
+fn fragment_parameter_references(
+    fragment: &Fragment,
+    count: usize,
+    control: &dyn PureCompileControl,
+) -> Result<Vec<SemanticParameterRef>, SemanticParameterProjectionError> {
+    let mut references = reserve_parameter_references(count)?;
     visit_fragment_parameter_references(fragment, control, |reference| {
         references.push(reference);
     })?;
@@ -1012,8 +1021,8 @@ fn extract_fragment_packages_observed(
         .map_err(|error| {
             FragmentPackageExtractionError::Local(FragmentPackageError::Structure(error))
         })?;
-        let references =
-            fragment_parameter_references(fragment, control).map_err(extraction_parameter_error)?;
+        let references = fragment_parameter_references(fragment, counts.total, control)
+            .map_err(extraction_parameter_error)?;
         let parameters = plan
             .parameters()
             .project_observed(references, CompilePhase::Validate, control)

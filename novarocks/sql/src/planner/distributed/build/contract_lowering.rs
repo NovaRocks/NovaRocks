@@ -8212,7 +8212,9 @@ impl<'a> ContractLoweringVisitor<'a> {
             literal_runs.push(None);
         }
         self.work.flush()?;
-        let mut rows = Vec::with_capacity(values.rows.len());
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(values.rows.len())
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
         for (row_ordinal, row) in values.rows.iter().enumerate() {
             if row.len() != plan.output_columns.len() {
                 return Err(ContractLoweringError::ArityMismatch {
@@ -8222,7 +8224,10 @@ impl<'a> ContractLoweringVisitor<'a> {
                 });
             }
             self.work.step()?;
-            let mut lowered_row = Vec::with_capacity(row.len());
+            let mut lowered_row = Vec::new();
+            lowered_row
+                .try_reserve_exact(row.len())
+                .map_err(|_| CompileControlError::ResourceExhausted)?;
             for (column_ordinal, expression) in row.iter().enumerate() {
                 let expected = value_type(&plan.output_columns[column_ordinal]);
                 let literal_type =
