@@ -31,10 +31,10 @@ use novarocks_physical_plan::{
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
-    ValueTypeError,
+    ValueSchemaCreation, ValueTypeError, owned_resources::layout::arc_layout,
 };
 use novarocks_types::SlotId;
-use std::{collections::BTreeMap, error::Error, fmt, sync::Arc};
+use std::{alloc::Layout, collections::BTreeMap, error::Error, fmt, sync::Arc};
 
 #[derive(Debug)]
 pub(crate) enum UnpivotLoweringError {
@@ -473,7 +473,7 @@ fn lower_core_with_creation<H>(
                     let selected = selected.ok_or(UnpivotLoweringError::Invalid(
                         "Unpivot Int32List source is NULL",
                     ))?;
-                    let mut copied = reserve_collection::<i32>(selected.len(), work)?;
+                    let mut copied = reserve_collection::<i32, H>(selected.len(), work, creation)?;
                     for index in 0..selected.len() {
                         let item = selected.item_observed(index, work)?;
                         let item = item.ok_or(UnpivotLoweringError::Invalid(
@@ -496,8 +496,11 @@ fn lower_core_with_creation<H>(
                     let selected = selected.ok_or(UnpivotLoweringError::Invalid(
                         "Unpivot Utf8Map source is NULL",
                     ))?;
-                    let mut copied =
-                        reserve_collection::<(Arc<str>, Arc<str>)>(selected.len(), work)?;
+                    let mut copied = reserve_collection::<(Arc<str>, Arc<str>), H>(
+                        selected.len(),
+                        work,
+                        creation,
+                    )?;
                     for index in 0..selected.len() {
                         let (key, value) = selected.item_observed(index, work)?;
                         let key = key
@@ -505,7 +508,10 @@ fn lower_core_with_creation<H>(
                         let value = value.ok_or(UnpivotLoweringError::Invalid(
                             "Unpivot Utf8Map value is NULL",
                         ))?;
-                        copied.push((copy_text(key, work)?, copy_text(value, work)?));
+                        copied.push((
+                            copy_text(key, work, creation)?,
+                            copy_text(value, work, creation)?,
+                        ));
                         work.step()?;
                     }
                     UnpivotConstant::Utf8Map(copied)
@@ -604,34 +610,35 @@ fn special_source_domain(
     Ok(())
 }
 
-fn reserve_collection<T>(
+fn reserve_collection<T, H>(
     len: usize,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<Vec<T>, UnpivotLoweringError> {
-    std::alloc::Layout::array::<T>(len)
-        .map_err(|_| UnpivotLoweringError::Control(CompileControlError::ResourceExhausted))?;
+    creation: &mut ValueSchemaCreation<'_, H>,
+) -> Result<Vec<T>, crate::FragmentCreationError<H>> {
+    let storage = Layout::array::<T>(len).map_err(|_| CompileControlError::ResourceExhausted)?;
+    crate::creation::request(storage, creation, work)?;
     let mut output = Vec::new();
-    work.flush()?;
     let reserved = output.try_reserve_exact(len);
     reservation_exit(reserved, work)?;
     Ok(output)
 }
 
-fn copy_text(
+fn copy_text<H>(
     source: &str,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<Arc<str>, UnpivotLoweringError> {
-    std::alloc::Layout::array::<u8>(source.len())
-        .map_err(|_| UnpivotLoweringError::Control(CompileControlError::ResourceExhausted))?;
+    creation: &mut ValueSchemaCreation<'_, H>,
+) -> Result<Arc<str>, crate::FragmentCreationError<H>> {
+    let storage =
+        Layout::array::<u8>(source.len()).map_err(|_| CompileControlError::ResourceExhausted)?;
+    crate::creation::request(storage, creation, work)?;
     let mut copied = String::new();
-    work.flush()?;
     let reserved = copied.try_reserve_exact(source.len());
     reservation_exit(reserved, work)?;
     for character in source.chars() {
         copied.push(character);
         work.step()?;
     }
-    work.flush()?;
+    crate::creation::request(arc_layout(storage)?, creation, work)?;
     let copied = Arc::from(copied);
     work.flush()?;
     Ok(copied)
@@ -655,6 +662,7 @@ impl From<novarocks_constant_contract::ConstantTableError> for UnpivotLoweringEr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_type_contract::ValueTypeStorageLifetime;
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -695,9 +703,13 @@ mod tests {
             [(CompilePhase::LowerProgram, 0)]
         );
         assert_eq!(allocation.capacity(), 0);
+        let mut request = |_| -> Result<(), ()> { panic!("unrepresentable source was admitted") };
+        let mut opaque = |_| -> Result<(), ()> { panic!("unexpected opaque source") };
+        let mut creation =
+            ValueSchemaCreation::new(ValueTypeStorageLifetime::pure(), &mut request, &mut opaque);
         assert!(matches!(
-            reserve_collection::<i32>(usize::MAX, &mut work),
-            Err(UnpivotLoweringError::Control(
+            reserve_collection::<i32, _>(usize::MAX, &mut work, &mut creation),
+            Err(crate::FragmentCreationError::Control(
                 CompileControlError::ResourceExhausted
             ))
         ));
@@ -720,7 +732,11 @@ mod tests {
         let source = "\u{03bb}".repeat(768);
         let control = Control::default();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::LowerProgram).unwrap();
-        let copied = copy_text(&source, &mut work).unwrap();
+        let mut request = |_| Ok::<(), ()>(());
+        let mut opaque = |_| -> Result<(), ()> { panic!("unexpected opaque source") };
+        let mut creation =
+            ValueSchemaCreation::new(ValueTypeStorageLifetime::pure(), &mut request, &mut opaque);
+        let copied = copy_text(&source, &mut work, &mut creation).unwrap();
         assert_eq!(copied.as_ref(), source);
         let trace = control.observations.into_inner().unwrap();
         assert_eq!(trace.iter().filter(|(_, units)| *units == 256).count(), 3);
@@ -737,10 +753,36 @@ mod tests {
                 let mut work =
                     CompileCheckpoints::try_new(&refused, CompilePhase::LowerProgram).unwrap();
                 assert!(
-                    matches!(copy_text(&source, &mut work), Err(UnpivotLoweringError::Control(actual)) if actual == cause)
+                    matches!(copy_text(&source, &mut work, &mut creation), Err(crate::FragmentCreationError::Control(actual)) if actual == cause)
                 );
                 assert_eq!(*refused.observations.lock().unwrap(), trace[..=at]);
             }
         }
+    }
+
+    #[test]
+    fn unpivot_selected_map_text_preserves_the_original_creator_refusal() {
+        let text = "value";
+        let source = Layout::array::<u8>(text.len()).unwrap();
+        let mut planned = [source, arc_layout(source).unwrap()].into_iter();
+        let mut request = |layout| {
+            let expected = planned.next().expect("unexpected additional allocation");
+            assert_eq!(layout, expected);
+            if layout == source {
+                Ok(())
+            } else {
+                Err("original refusal")
+            }
+        };
+        let mut opaque = |_| -> Result<(), &str> { panic!("unexpected opaque source") };
+        let mut creation =
+            ValueSchemaCreation::new(ValueTypeStorageLifetime::pure(), &mut request, &mut opaque);
+        let control = Control::default();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::LowerProgram).unwrap();
+        assert!(matches!(
+            copy_text(text, &mut work, &mut creation),
+            Err(crate::FragmentCreationError::Creator("original refusal"))
+        ));
+        assert!(planned.next().is_none());
     }
 }
