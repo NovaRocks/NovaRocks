@@ -215,6 +215,7 @@ fn node<E>(value: &ValueTypeRef, write: &mut impl FnMut(&[u8]) -> Result<(), E>)
                 ValueLogicalType::Percentile => 5,
                 ValueLogicalType::LargeInt => 6,
                 ValueLogicalType::Uuid => 7,
+                ValueLogicalType::Number => 8,
                 ValueLogicalType::Physical => unreachable!("checked nominal excludes Physical"),
             },
         ])?,

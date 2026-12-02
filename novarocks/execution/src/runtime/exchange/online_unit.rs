@@ -23,12 +23,12 @@ use crate::exec::pipeline::operator::{
 };
 use novarocks_arrow_batch_codec::record_geometry::{GeometryError, GeometryProfile, GeometryWork};
 use novarocks_arrow_batch_codec::{
-    BatchRecipe, CodecError, DecodeKind, JsonCellObserver, RecipeField, RepresentationPolicy,
-    UnitObserver, visit_json_cells,
+    BatchRecipe, CodecError, DecodeKind, NominalBinaryCellObserver, NominalBinaryValue,
+    RecipeField, RepresentationPolicy, UnitObserver, visit_nominal_binary_cells,
 };
 use novarocks_type_contract::{
-    CompileControlError, FunctionValueType, ValueSchemaCreation, ValueTypeStorageLifetime,
-    dictionary_value_layout,
+    CompileControlError, FunctionValueType, NumberRef, ValueSchemaCreation,
+    ValueTypeStorageLifetime, dictionary_value_layout,
 };
 use std::alloc::Layout;
 
@@ -41,17 +41,24 @@ pub(crate) struct ExchangeRecipe {
     declarations: Vec<FunctionValueType>,
 }
 
-impl JsonCellObserver for UnitConstruction<'_> {
+impl NominalBinaryCellObserver for UnitConstruction<'_> {
     type Error = ExchangeFailure;
 
     fn step(&mut self) -> Result<(), Self::Error> {
         UnitObserver::checkpoint(self)
     }
 
-    fn value(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
-        novarocks_functions::json_value::Node::from_root(bytes)
-            .map(|_| ())
-            .map_err(|cause| failure::metadata("decode JSON value", cause))
+    fn value(&mut self, value: NominalBinaryValue<'_>) -> Result<(), Self::Error> {
+        match value {
+            NominalBinaryValue::Json(bytes) => {
+                novarocks_functions::json_value::Node::from_root(bytes)
+                    .map(|_| ())
+                    .map_err(|cause| failure::metadata("decode JSON value", cause))
+            }
+            NominalBinaryValue::Number(bytes) => NumberRef::decode(bytes)
+                .map(|_| ())
+                .map_err(|cause| failure::metadata("decode NUMBER value", cause)),
+        }
     }
 }
 
@@ -536,7 +543,7 @@ pub(crate) fn decode(
     let batch = novarocks_arrow_batch_codec::decode_unit(&recipe.value, bytes, &mut observer)
         .map_err(|error| codec_error(error, failure::ArrowOperation::Decode))?;
     for (column, declaration) in batch.columns().iter().zip(&recipe.declarations) {
-        visit_json_cells(column.as_ref(), declaration.value_type(), &mut observer)
+        visit_nominal_binary_cells(column.as_ref(), declaration.value_type(), &mut observer)
             .map_err(|error| codec_error(error, failure::ArrowOperation::Decode))?;
     }
     let body_storage = retained

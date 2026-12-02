@@ -56,10 +56,12 @@ pub use call_context::*;
 mod function;
 mod largeint;
 mod logical;
+mod number;
 pub use depth_profile::{
     ArrowTypeDepth, ArrowTypeProfile, MAX_ARROW_TYPE_PATH_DEPTH,
     MAX_CANONICAL_ARROW_TYPE_PATH_DEPTH, TypeTraversalFrame,
 };
+pub use number::{NUMBER_ORDER_KEY_WIDTH, Number, NumberClass, NumberError, NumberRef};
 mod canonical_fact;
 pub mod owned_resources;
 mod partition;

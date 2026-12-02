@@ -185,6 +185,8 @@ pub enum SqlType {
     /// Iceberg v3 unshredded variant. Carried as Arrow `LargeBinary`
     /// in execution; persisted as a parquet group with `LogicalType::Variant`.
     Variant,
+    /// Variable-precision SQL NUMBER with a canonical LargeBinary carrier.
+    Number,
 }
 
 #[derive(Clone, Debug)]

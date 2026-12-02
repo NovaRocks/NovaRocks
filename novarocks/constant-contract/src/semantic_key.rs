@@ -84,6 +84,7 @@ fn logical_bucket(logical: ValueLogicalType) -> u8 {
         ValueLogicalType::Percentile => 6,
         ValueLogicalType::LargeInt => 7,
         ValueLogicalType::Uuid => 8,
+        ValueLogicalType::Number => 9,
     }
 }
 
