@@ -280,7 +280,7 @@ impl Distribution {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct OrderingKey {
     pub value: ValueId,
     pub direction: SortDirection,

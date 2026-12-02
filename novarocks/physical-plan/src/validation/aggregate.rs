@@ -363,12 +363,12 @@ fn push_trace<T>(pending: &mut Vec<T>, state: T) -> Result<(), CompileControlErr
     Ok(())
 }
 
-type AggregateTraceStates = BTreeMap<(FragmentId, NodeId, usize, u64), Vec<Vec<ValueId>>>;
+type TraceStates<T> = BTreeMap<(FragmentId, NodeId, usize, u64), Vec<Vec<T>>>;
 
-fn record_aggregate_state(
-    visited: &mut AggregateTraceStates,
+fn record_trace_state<T: Copy + Eq + Hash>(
+    visited: &mut TraceStates<T>,
     (fragment, node): (FragmentId, NodeId),
-    values: &[ValueId],
+    values: &[T],
     budget: &mut SemanticTraceWorkBudget<'_, '_>,
 ) -> Result<bool, CompileControlError> {
     // Keep tree comparisons fixed-width. A matching digest selects candidates
@@ -394,6 +394,66 @@ fn record_aggregate_state(
     let key = trace_collect(values.iter().copied(), budget, |value| value)?;
     push_trace(candidates, key)?;
     Ok(true)
+}
+
+#[test]
+fn colliding_row_prefixes_compare_the_complete_key_under_original_control() {
+    use novarocks_type_contract::{CompilePhase, MAX_UNOBSERVED_COMPILE_WORK, PureCompileControl};
+
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    struct CollidingKey(crate::OrderingKey);
+    impl Hash for CollidingKey {
+        fn hash<H: Hasher>(&self, _: &mut H) {}
+    }
+
+    struct Refusal(CompileControlError);
+    impl PureCompileControl for Refusal {
+        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            assert_eq!(phase, CompilePhase::Validate);
+            match units {
+                0 => Ok(()),
+                MAX_UNOBSERVED_COMPILE_WORK => Err(self.0.clone()),
+                _ => panic!("unexpected control prefix"),
+            }
+        }
+    }
+
+    let width = (MAX_UNOBSERVED_COMPILE_WORK - 2) / 2;
+    let original: Vec<_> = (0..width)
+        .map(|ordinal| {
+            CollidingKey(crate::OrderingKey {
+                value: ValueId::new(ordinal),
+                direction: crate::SortDirection::Ascending,
+                null_ordering: crate::NullOrdering::First,
+            })
+        })
+        .collect();
+    let node = (FragmentId::new(2), NodeId::new(3));
+    let mut visited = TraceStates::new();
+    let mut baseline = SemanticTraceWorkBudget::with_remaining(1);
+    assert!(record_trace_state(&mut visited, node, &original, &mut baseline).unwrap());
+    for cause in [
+        CompileControlError::Cancelled,
+        CompileControlError::DeadlineExceeded,
+        CompileControlError::ResourceExhausted,
+        CompileControlError::from_domain(CompileControlError::Cancelled),
+    ] {
+        let control = Refusal(cause.clone());
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        let mut trace = SemanticTraceWorkBudget::unbounded(&mut work);
+        // Include the visit that entered this prefix. Hashing, the bucket
+        // visit, and the complete equality comparison end at one checkpoint.
+        trace.visit().unwrap();
+        assert_eq!(
+            record_trace_state(&mut visited, node, &original, &mut trace),
+            Err(cause)
+        );
+    }
+    assert!(!record_trace_state(&mut visited, node, &original, &mut baseline).unwrap());
+    let mut changed = original;
+    changed.last_mut().unwrap().0.null_ordering = crate::NullOrdering::Last;
+    assert!(record_trace_state(&mut visited, node, &changed, &mut baseline).unwrap());
+    assert!(!record_trace_state(&mut visited, node, &changed, &mut baseline).unwrap());
 }
 
 /// Whether the groups a producing phase emits reduce into the groups the
@@ -862,10 +922,10 @@ fn trace_aggregate_sequence_inputs(
     // or to the final failing path. Keep all exact state keys so a repeated
     // contribution still rejects, including a repeated intermediate.
     let mut pending = vec![(start, initial_values)];
-    let mut visited = AggregateTraceStates::new();
+    let mut visited = TraceStates::new();
     while let Some((node_ref, expected_values)) = pending.pop() {
         trace_budget.visit()?;
-        if !record_aggregate_state(&mut visited, node_ref, &expected_values, trace_budget)? {
+        if !record_trace_state(&mut visited, node_ref, &expected_values, trace_budget)? {
             return Ok(false);
         }
         let Some(fragment) = plan.fragments().get(&node_ref.0) else {
@@ -1431,6 +1491,7 @@ fn trace_topn_reduction_inputs(
         None,
     )];
     let mut visited = BTreeSet::new();
+    let mut row_prefixes = TraceStates::new();
     let mut row_proofs = BTreeMap::<(TopNNodeRef, TopNNodeRef), RowProof>::new();
     let ordinary_prefix = member_regions.data.get(&start) == Some(&false);
     while let Some(step) = pending.pop() {
@@ -1504,11 +1565,18 @@ fn trace_topn_reduction_inputs(
             // Finish after the input proofs. A second route compares its own
             // mapped key and reuses only a completed proof at this position.
             push_trace(&mut pending, TopNTraceStep::CompleteRows(segment, node_ref))?;
-        } else {
+        } else if grouped {
             let proof_key = trace_collect(expected_ordering.iter(), trace_budget, |key| *key)?;
             if !visited.insert((node_ref.0, node_ref.1, proof_key, traced)) {
                 return Ok(false);
             }
+        } else if !record_trace_state(
+            &mut row_prefixes,
+            node_ref,
+            &expected_ordering,
+            trace_budget,
+        )? {
+            return Ok(false);
         }
         match &node.kind {
             NodeKind::TopN {
