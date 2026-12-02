@@ -418,6 +418,10 @@ fn expanded_dag_charges_each_use_and_edge_against_the_original_reference_bound()
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The pure fixture owns and joins its deliberately small thread stack."
+)]
 fn deep_unary_uses_keep_the_original_definitions_and_return_on_a_small_stack() {
     let run = |control: &Control| {
         let mut builder = BoundExprSetBuilder::new();
