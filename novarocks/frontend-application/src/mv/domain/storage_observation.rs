@@ -497,7 +497,7 @@ pub(crate) fn schema_validation_from_spi(
         TargetPartitionFieldBinding, TargetPartitionTransform,
     };
     use novarocks_mv_application::persistence::identity::{
-        FieldIdentity, PartitionSpecVersion, SchemaVersion,
+        FieldIdentity, PartitionSpecVersion, SchemaVersion, SortOrderVersion,
     };
     use novarocks_mv_application::persistence::runtime_bindings::{
         MvExactTargetSchemaFacts, MvPhysicalFieldFacts,
@@ -548,6 +548,12 @@ pub(crate) fn schema_validation_from_spi(
             )?,
             partition_spec_version: PartitionSpecVersion::try_new(
                 observation.partition_spec_version().to_vec(),
+            )
+            .map_err(|error| {
+                ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string())
+            })?,
+            sort_order_version: SortOrderVersion::try_new(
+                observation.sort_order_version().to_vec(),
             )
             .map_err(|error| {
                 ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string())
@@ -908,6 +914,7 @@ mod tests {
                 version.clone(),
                 Bytes::from_static(&[0xff, 8]),
                 Bytes::from_static(&[0xff, 9]),
+                Bytes::from_static(&[0xff, 10]),
                 true,
                 fields,
                 vec![],
@@ -931,6 +938,10 @@ mod tests {
         assert_eq!(
             observed.exact_schema().partition_spec_version.as_bytes(),
             &[0xff, 9]
+        );
+        assert_eq!(
+            observed.exact_schema().sort_order_version.as_bytes(),
+            &[0xff, 10]
         );
         assert_eq!(
             observed.exact_schema().fields[0].field_id.as_bytes(),

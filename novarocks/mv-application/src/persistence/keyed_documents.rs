@@ -2229,12 +2229,20 @@ mod view_document_tests {
     #[test]
     fn ordinary_source_advances_change_the_publication_inputs_without_rewriting_the_binding() {
         use crate::persistence::exact_revision::restore_persisted_object;
+        use crate::persistence::test_support::union_all_keyed_projection_fixture;
         use std::collections::BTreeMap;
 
-        let (catalog, documents) = keyed_view_fixture(Some(17), true);
-        let current = resolve_current_keyed_documents(documents, catalog).unwrap();
-        let public = current.public_view.as_ref().unwrap();
-        let versions = &current.versions;
+        let current = union_all_keyed_projection_fixture(
+            crate::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
+            Some(17),
+            2,
+            2,
+            0,
+        )
+        .build_view_backed()
+        .unwrap();
+        let public = current.public_view().unwrap();
+        let versions = current.versions();
         let mut prior_inputs = None;
         for snapshot in [None, Some(17), Some(18)] {
             let revisions: BTreeMap<_, _> = versions
@@ -2257,7 +2265,7 @@ mod view_document_tests {
                 MvPublicationInputs::freeze(&versions.binding_document, &revisions).unwrap();
             assert_ne!(prior_inputs.as_ref(), Some(&inputs));
             let published = versions
-                .for_view_publication(&current.interpretation, public, &inputs)
+                .for_view_publication(current.interpretation(), public, &inputs)
                 .unwrap();
             assert_eq!(published.binding, versions.binding);
             prior_inputs = Some(inputs);

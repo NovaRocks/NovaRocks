@@ -564,7 +564,7 @@ impl MvCreatedTargetObservation {
     }
 }
 
-/// Exact physical schema facts from one retained metadata handle. Opaque
+/// Exact physical layout facts from one retained metadata handle. Opaque
 /// identities must use the same provider encoding as CREATE source bindings.
 /// Each field carries its provider physical ordinal; consumers must not infer
 /// identity or ordinal from a name, numeric field ID, or enumeration order.
@@ -575,6 +575,7 @@ pub struct MvSchemaValidationObservation {
     metadata_version: ConnectorCommittedVersion,
     schema_version: Bytes,
     partition_spec_version: Bytes,
+    sort_order_version: Bytes,
     format_v3: bool,
     fields: Vec<(u32, MvObservedSourceField)>,
     partition_fields: Vec<MvExactPartitionField>,
@@ -587,6 +588,7 @@ impl MvSchemaValidationObservation {
         metadata_version: ConnectorCommittedVersion,
         schema_version: Bytes,
         partition_spec_version: Bytes,
+        sort_order_version: Bytes,
         format_v3: bool,
         fields: Vec<(u32, MvObservedSourceField)>,
         partition_fields: Vec<MvExactPartitionField>,
@@ -595,9 +597,13 @@ impl MvSchemaValidationObservation {
         validate_context(context)?;
         validate_table(&table, "MV exact schema")?;
         metadata_version.validate()?;
-        if schema_version.is_empty() || partition_spec_version.is_empty() || fields.is_empty() {
+        if schema_version.is_empty()
+            || partition_spec_version.is_empty()
+            || sort_order_version.is_empty()
+            || fields.is_empty()
+        {
             return corrupt(
-                "MV exact schema observation has missing schema, partition, or field facts",
+                "MV exact layout observation has missing schema, partition, sort order, or field facts",
             );
         }
         if fields.len() > MAX_MV_OBSERVATION_FIELDS {
@@ -612,6 +618,7 @@ impl MvSchemaValidationObservation {
             metadata_version.payload().len(),
             schema_version.len(),
             partition_spec_version.len(),
+            sort_order_version.len(),
         ] {
             reserve(&mut used, size, context, "MV exact schema")?;
         }
@@ -662,6 +669,7 @@ impl MvSchemaValidationObservation {
             metadata_version,
             schema_version,
             partition_spec_version,
+            sort_order_version,
             format_v3,
             fields,
             partition_fields,
@@ -682,6 +690,9 @@ impl MvSchemaValidationObservation {
     }
     pub fn partition_spec_version(&self) -> &Bytes {
         &self.partition_spec_version
+    }
+    pub fn sort_order_version(&self) -> &Bytes {
+        &self.sort_order_version
     }
     pub const fn is_format_v3(&self) -> bool {
         self.format_v3
@@ -1409,7 +1420,7 @@ mod tests {
             )
             .unwrap()
         };
-        let observe = |fields| {
+        let observe = |sort_order_version, fields| {
             MvSchemaValidationObservation::try_new(
                 table(),
                 target_object_id(),
@@ -1417,20 +1428,29 @@ mod tests {
                     .unwrap(),
                 Bytes::from_static(b"schema"),
                 Bytes::from_static(b"spec"),
+                sort_order_version,
                 true,
                 fields,
                 vec![],
                 &context(),
             )
         };
-        assert!(observe(vec![(0, field(1, "a")), (1, field(2, "b"))]).is_ok());
+        let sort = Bytes::from_static(b"sort");
+        let valid = observe(sort.clone(), vec![(0, field(1, "a")), (1, field(2, "b"))]).unwrap();
+        assert_eq!(valid.sort_order_version(), &sort);
+        assert_eq!(
+            observe(Bytes::new(), vec![(0, field(1, "a"))])
+                .unwrap_err()
+                .kind(),
+            ConnectorErrorKind::CorruptData
+        );
         for fields in [
             vec![(0, field(1, "a")), (1, field(1, "b"))],
             vec![(0, field(1, "a")), (0, field(2, "b"))],
             vec![(0, field(1, "a")), (1, field(2, "A"))],
         ] {
             assert_eq!(
-                observe(fields).unwrap_err().kind(),
+                observe(sort.clone(), fields).unwrap_err().kind(),
                 ConnectorErrorKind::CorruptData
             );
         }
@@ -1461,6 +1481,7 @@ mod tests {
                     .unwrap(),
                 Bytes::from_static(b"schema"),
                 Bytes::from_static(b"spec"),
+                Bytes::from_static(b"sort"),
                 true,
                 vec![(0, field.clone())],
                 partition_fields,

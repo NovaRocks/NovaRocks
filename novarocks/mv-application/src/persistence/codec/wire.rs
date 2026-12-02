@@ -267,6 +267,7 @@ const TARGET: &[Field] = &[
         CanonicalKey::UnsignedThenBytes(1, 2),
     ),
     repeated_message(5, Schema::TargetPartitionFieldBinding),
+    bytes(6),
 ];
 const TARGET_PARTITION_FIELD: &[Field] = &[bytes(1), bytes(2), scalar(3), scalar(4)];
 const PHYSICAL_FIELD: &[Field] = &[scalar(1), bytes(2), bytes(3), bytes(4), boolean(5)];

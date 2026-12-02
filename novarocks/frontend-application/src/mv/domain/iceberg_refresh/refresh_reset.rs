@@ -26,6 +26,7 @@ use crate::query_execution::mv_assembly::refresh_preparation::pure_reader::captu
 use novarocks_mv_application::persistence::keyed_documents::{
     MvKeyedObservedCurrentDocuments, decode_view_keyed_versions,
 };
+use novarocks_mv_application::persistence::resolution::ApplicablePublication;
 use novarocks_spi::connector::{
     ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
     ConnectorMutationOperationId, ConnectorRequestContext, ConnectorTableObjectId,
@@ -50,9 +51,12 @@ pub(super) fn requires_result_reset(
         return Ok(true);
     }
     let target = schema.exact_schema();
-    Ok(current.requires_unattributed_full_refresh()
-        && (target.schema_version != interpretation.target.schema_version
-            || target.partition_spec_version != interpretation.target.partition_spec_version))
+    Ok(matches!(
+        current.applicable_publication(),
+        ApplicablePublication::Unattributed
+    ) && (target.schema_version != interpretation.target.schema_version
+        || target.partition_spec_version != interpretation.target.partition_spec_version
+        || target.sort_order_version != interpretation.target.sort_order_version))
 }
 
 pub(super) async fn reset_to_current_view(

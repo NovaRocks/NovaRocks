@@ -33,7 +33,8 @@ use crate::persistence::codec::{
 };
 use crate::persistence::identity::{
     AggregateIdentity, ApplyKeyIdentity, BranchIdentity, DocumentRevision, FieldIdentity,
-    ObjectIdentity, OutputIdentity, PartitionSpecVersion, SchemaVersion, StateSlotIdentity,
+    ObjectIdentity, OutputIdentity, PartitionSpecVersion, SchemaVersion, SortOrderVersion,
+    StateSlotIdentity,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -117,6 +118,7 @@ pub struct RuntimeTargetFacts {
     pub object_id: ObjectIdentity,
     pub schema_version: SchemaVersion,
     pub partition_spec_version: PartitionSpecVersion,
+    pub sort_order_version: SortOrderVersion,
     pub fields: Vec<RuntimePhysicalFieldFacts>,
     pub partition_fields: Vec<TargetPartitionFieldBinding>,
 }
@@ -214,6 +216,7 @@ impl TryFrom<RuntimeInterpretationFacts> for InterpretationDocument {
                 object_id: value.target.object_id,
                 schema_version: value.target.schema_version,
                 partition_spec_version: value.target.partition_spec_version,
+                sort_order_version: value.target.sort_order_version,
                 fields: value
                     .target
                     .fields
@@ -311,6 +314,7 @@ impl From<&InterpretationDocument> for RuntimeInterpretationFacts {
                 object_id: value.target.object_id.clone(),
                 schema_version: value.target.schema_version.clone(),
                 partition_spec_version: value.target.partition_spec_version.clone(),
+                sort_order_version: value.target.sort_order_version.clone(),
                 fields: value
                     .target
                     .fields

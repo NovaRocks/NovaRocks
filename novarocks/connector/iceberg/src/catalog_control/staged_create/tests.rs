@@ -342,6 +342,9 @@ fn document_managed_target_cannot_publish_without_application_documents() {
         crate::storage_inspector::exact_partition_spec_version(
             prepared.staged.table.metadata().default_partition_spec_id(),
         ),
+        crate::storage_inspector::exact_sort_order_version(
+            prepared.staged.table.metadata().default_sort_order_id(),
+        ),
         prepared_document_field_bindings(prepared.staged.table.metadata(), &context()).unwrap(),
         crate::storage_inspector::prepared_create_partition_fields(
             prepared.staged.table.metadata(),

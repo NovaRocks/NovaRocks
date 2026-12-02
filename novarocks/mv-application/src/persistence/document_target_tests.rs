@@ -73,6 +73,7 @@ fn fixture() -> (MvDocumentFixture, ConnectorPreparedCreateDocumentTarget) {
         f.object_id.clone(),
         Bytes::copy_from_slice(f.interpretation.target.schema_version.as_bytes()),
         Bytes::copy_from_slice(f.interpretation.target.partition_spec_version.as_bytes()),
+        Bytes::copy_from_slice(f.interpretation.target.sort_order_version.as_bytes()),
         fields,
         vec![],
         Bytes::from_static(b"prepared-target"),
@@ -92,6 +93,7 @@ fn with_fields(
         target.object_id().clone(),
         target.schema_version().clone(),
         target.partition_spec_version().clone(),
+        target.sort_order_version().clone(),
         fields,
         target.partition_fields().to_vec(),
         target.provider_token().clone(),
@@ -122,7 +124,7 @@ fn keyed_create_preserves_exact_prepared_versions_and_full_definition_identity()
             .any(|v| v.identity().to_bytes().as_slice()
                 == f.interpretation.definition_revision.as_bytes())
     );
-    for variant in 0..3 {
+    for variant in 0..4 {
         let mut wrong = MvDocumentFixture::new();
         match variant {
             0 => {
@@ -133,9 +135,13 @@ fn keyed_create_preserves_exact_prepared_versions_and_full_definition_identity()
                 wrong.interpretation.target.schema_version =
                     crate::persistence::identity::SchemaVersion::try_new(vec![99]).unwrap()
             }
-            _ => {
+            2 => {
                 wrong.interpretation.target.partition_spec_version =
                     crate::persistence::identity::PartitionSpecVersion::try_new(vec![99]).unwrap()
+            }
+            _ => {
+                wrong.interpretation.target.sort_order_version =
+                    crate::persistence::identity::SortOrderVersion::try_new(vec![99]).unwrap()
             }
         }
         assert!(create(&wrong, &target).is_err());

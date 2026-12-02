@@ -97,11 +97,12 @@ pub struct ConnectorMvStorageResetDefinition {
 #[derive(Clone, Debug)]
 pub struct ConnectorPreparedMvStorageReset(Arc<MvStorageResetPreview>);
 
-/// Provider identities of the prospective schema and partition spec.
+/// Provider identities of the prospective schema, partition spec and sort order.
 #[derive(Clone, Debug)]
 pub struct ConnectorMvStorageResetSchema {
     pub schema_version: Bytes,
     pub partition_spec_version: Bytes,
+    pub sort_order_version: Bytes,
     pub partition_fields: Vec<crate::connector::MvExactPartitionField>,
 }
 
@@ -131,9 +132,12 @@ impl ConnectorPreparedMvStorageReset {
         payload: ConnectorProcessLocalPayload,
     ) -> Result<Self, ConnectorError> {
         base.validate()?;
-        if schema.schema_version.is_empty() || schema.partition_spec_version.is_empty() {
+        if schema.schema_version.is_empty()
+            || schema.partition_spec_version.is_empty()
+            || schema.sort_order_version.is_empty()
+        {
             return Err(invalid(
-                "MV storage reset requires prospective schema and spec identities",
+                "MV storage reset requires prospective schema, partition spec, and sort order identities",
             ));
         }
         partitioning.validate()?;

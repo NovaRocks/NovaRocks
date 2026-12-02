@@ -123,6 +123,8 @@ message TargetBinding {
   repeated PhysicalFieldBinding fields = 4;
   // Provider order is semantic. Each identity remains provider-opaque.
   repeated TargetPartitionFieldBinding partition_fields = 5;
+  // The provider's committed or prepared default sort order.
+  optional bytes sort_order_version = 6;
 }
 
 message TargetPartitionFieldBinding {

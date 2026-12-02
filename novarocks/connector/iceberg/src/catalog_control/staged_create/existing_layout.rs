@@ -240,6 +240,9 @@ pub(crate) fn prepare_mv_storage_reset(
             partition_spec_version: crate::storage_inspector::exact_partition_spec_version(
                 prospective.default_partition_spec_id(),
             ),
+            sort_order_version: crate::storage_inspector::exact_sort_order_version(
+                prospective.default_sort_order_id(),
+            ),
             partition_fields: crate::storage_inspector::prepared_create_partition_fields(
                 &prospective,
                 context,

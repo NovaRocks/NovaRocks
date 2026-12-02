@@ -35,6 +35,7 @@ identity_fixture!(object_id, ObjectIdentity);
 identity_fixture!(field_id, FieldIdentity);
 identity_fixture!(schema_version, SchemaVersion);
 identity_fixture!(partition_spec_version, PartitionSpecVersion);
+identity_fixture!(sort_order_version, SortOrderVersion);
 
 identity_fixture!(state_slot_id, StateSlotIdentity);
 identity_fixture!(aggregate_id, AggregateIdentity);
@@ -303,6 +304,7 @@ fn sample_interpretation(definition: &DefinitionDocument) -> InterpretationDocum
             object_id: object_id(71),
             schema_version: schema_version(3),
             partition_spec_version: partition_spec_version(4),
+            sort_order_version: sort_order_version(0),
             fields: vec![
                 physical(
                     PhysicalFieldLogicalIdentity::Output(output_id()),
@@ -815,6 +817,7 @@ pub fn union_all_keyed_projection_fixture(
             object_id: ObjectIdentity::try_new(fixture.object_id.as_bytes().to_vec()).unwrap(),
             schema_version: schema_version(3),
             partition_spec_version: partition_spec_version(4),
+            sort_order_version: sort_order_version(0),
             fields: physical_fields,
             partition_fields: Vec::new(),
         },

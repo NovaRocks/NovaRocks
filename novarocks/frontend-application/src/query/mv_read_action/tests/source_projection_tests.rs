@@ -1238,6 +1238,7 @@ impl MvStorageObservationPort for SourceFixture {
             self.projection.facts.metadata_version().clone(),
             Bytes::copy_from_slice(target.schema_version.as_bytes()),
             Bytes::copy_from_slice(target.partition_spec_version.as_bytes()),
+            Bytes::copy_from_slice(target.sort_order_version.as_bytes()),
             true,
             self.target_fields(),
             vec![],

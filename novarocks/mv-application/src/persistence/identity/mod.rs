@@ -92,6 +92,7 @@ opaque_identity!(ObjectIdentity, "stable object identity");
 opaque_identity!(FieldIdentity, "stable field identity");
 opaque_identity!(SchemaVersion, "provider schema version");
 opaque_identity!(PartitionSpecVersion, "provider partition-spec version");
+opaque_identity!(SortOrderVersion, "provider sort-order version");
 opaque_identity!(NativeDataVersion, "provider native data version");
 opaque_identity!(OutputIdentity, "stable output identity");
 opaque_identity!(StateSlotIdentity, "stable state-slot identity");

@@ -24,7 +24,7 @@
 use crate::persistence::identity::{
     AggregateIdentity, ApplyKeyIdentity, BranchIdentity, DocumentRevision, FieldIdentity,
     NativeDataVersion, ObjectIdentity, OutputIdentity, PartitionSpecVersion, SchemaVersion,
-    StateSlotIdentity,
+    SortOrderVersion, StateSlotIdentity,
 };
 use bytes::Bytes;
 use novarocks_query_application::persisted_query_definition::{
@@ -225,6 +225,7 @@ pub struct TargetBinding {
     pub object_id: ObjectIdentity,
     pub schema_version: SchemaVersion,
     pub partition_spec_version: PartitionSpecVersion,
+    pub sort_order_version: SortOrderVersion,
     /// Set semantics, canonically sorted by kind then logical identity.
     pub fields: Vec<PhysicalFieldBinding>,
     /// Provider partition order is semantic; both identities remain opaque.

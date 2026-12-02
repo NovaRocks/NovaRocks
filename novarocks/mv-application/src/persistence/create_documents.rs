@@ -28,6 +28,7 @@ use crate::persistence::codec::{
 };
 use crate::persistence::identity::{
     ApplyKeyIdentity, FieldIdentity, ObjectIdentity, PartitionSpecVersion, SchemaVersion,
+    SortOrderVersion,
 };
 use crate::persistence::validation::runtime::{
     RuntimeApplyKeyComponentFacts, RuntimeApplyKeyFacts, RuntimeBranchFacts,
@@ -151,6 +152,8 @@ fn prepared_target_facts(
             target.partition_spec_version().to_vec(),
         )
         .map_err(|error| error.to_string())?,
+        sort_order_version: SortOrderVersion::try_new(target.sort_order_version().to_vec())
+            .map_err(|error| error.to_string())?,
         fields: Vec::new(),
         partition_fields: target
             .partition_fields()
@@ -217,6 +220,8 @@ pub fn build_mv_reset_interpretation(
             schema.partition_spec_version.to_vec(),
         )
         .map_err(|error| error.to_string())?,
+        sort_order_version: SortOrderVersion::try_new(schema.sort_order_version.to_vec())
+            .map_err(|error| error.to_string())?,
         fields: Vec::new(),
         partition_fields: schema
             .partition_fields
@@ -255,6 +260,7 @@ fn observed_target_facts(
             .map_err(|error| error.to_string())?,
         schema_version: target.schema_version.clone(),
         partition_spec_version: target.partition_spec_version.clone(),
+        sort_order_version: target.sort_order_version.clone(),
         fields: Vec::new(),
         partition_fields: target.partition_fields.clone(),
     })

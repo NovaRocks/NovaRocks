@@ -53,6 +53,8 @@ REFRESH MATERIALIZED VIEW target_mv;
 SELECT 1;
 
 -- query 9
+-- The old publication remains in S; the public definition expands to the rebound source.
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=3,full-refreshes=1,logical-rows=2,source=original,markers=invalid-definition-publication
 SELECT id FROM target_mv ORDER BY id;
 
 -- query 10

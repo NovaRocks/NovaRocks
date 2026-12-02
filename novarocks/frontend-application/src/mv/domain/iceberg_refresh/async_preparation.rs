@@ -492,7 +492,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 && (eligibility.strict_recovery_required || eligibility.explicit_rebuild_required))
         {
             return Err(RefreshError::user(
-                "Materialized view definition changed with an active publication obligation; explicitly rebuild the materialized view",
+                "Materialized view definition or storage layout changed with an active publication obligation; explicitly rebuild the materialized view",
             ));
         }
         (target_binding, observed_current) = refresh_reset::reset_to_current_view(

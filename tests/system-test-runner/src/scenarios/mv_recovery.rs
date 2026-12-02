@@ -3998,7 +3998,7 @@ impl MvRewriteBindingBarrier {
         const FULL: &str =
             "SET SESSION system_mv_rewrite_binding.incremental_refresh_enabled = false";
         let root = context.scenario_root().to_owned();
-        let (rest, mut reader_proxy, mut proxy, mut launch) = {
+        let (rest, mut reader_proxy, mut proxy, mut launch, storage_reader) = {
             let mut slot = self
                 .fixture
                 .lock()
@@ -4015,7 +4015,8 @@ impl MvRewriteBindingBarrier {
                 .reader_proxy
                 .take()
                 .context("missing MV rewrite reader proxy")?;
-            (rest, reader_proxy, proxy, input)
+            let storage_reader = StorageRowOracle::new(&fixture.rest)?;
+            (rest, reader_proxy, proxy, input, storage_reader)
         };
         let mut conn = connect(context)?;
         setup_orders_fixture_rest(context, &mut conn, CATALOG, false)?;
@@ -4043,9 +4044,13 @@ impl MvRewriteBindingBarrier {
             let proxy = proxy.control()?;
             proxy.begin_request_recording(&root.join("rewrite-earlier-rest.jsonl"))?;
             let older_source = load_metadata(context, &rest, "ns", "orders")?;
-            let storage = current_mv_storage_name(context, &rest, "ns", TARGET)?;
+            let storage = CapturedStorage::capture(context, &rest, TARGET)?;
+            let read = self.query_sql();
+            conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+            let earlier_rows: Vec<(i32, i64)> = mv_rows(&conn.execute(read)?)?;
             let (actor, earlier_write) = {
-                let hold = proxy.retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?;
+                let hold =
+                    proxy.retain_mv_commit("ns", &storage.name, RetainedMvCommit::Publication)?;
                 let actor = spawn_cancellable_sql_actor(move |cancellation| {
                     let mut session = SqlSession::new(&user, port, deadline)?;
                     session.execute(FULL)?;
@@ -4069,7 +4074,6 @@ impl MvRewriteBindingBarrier {
             refresh(context, &mut conn, TARGET)?;
             let fresh = load_mv_storage_metadata(context, &rest, "ns", TARGET)?;
             let newer_source = load_metadata(context, &rest, "ns", "orders")?;
-            let read = self.query_sql();
             conn.execute("SET SESSION disable_optimizer_rules = 'PushDownPredicateScan'")?;
             conn.execute("SET SESSION enable_materialized_view_rewrite = true")?;
             let explain = mv_text_lines(&conn.execute(format!("EXPLAIN {read}"))?)?;
@@ -4122,13 +4126,6 @@ impl MvRewriteBindingBarrier {
                     window_snapshot(&older_source)?,
                     "rewrite-rebased-earlier-endpoint",
                 )?;
-                let direct = mv_rows(&conn.execute(
-                    "SELECT k1, v2 FROM orders_projected_mv WHERE k1 > 1 ORDER BY k1, v2",
-                )?)?;
-                ensure!(
-                    direct.len() + 1 == expected.len() && direct != expected,
-                    "the current MV bag cannot distinguish the frozen read from an accidental current scan"
-                );
                 replacement = Some((current, receipt.summary()));
                 candidate_hold
                     .take()
@@ -4156,6 +4153,18 @@ impl MvRewriteBindingBarrier {
                 "rewritten read did not use its frozen fresh MV snapshot"
             );
             let (current, receipt) = replacement.context("missing earlier publication witness")?;
+            ensure!(
+                earlier_rows.len() + 1 == expected.len() && earlier_rows != expected,
+                "the current S bag cannot distinguish the frozen read from an accidental current scan"
+            );
+            storage.assert_rows(
+                context,
+                &storage_reader,
+                &current,
+                &earlier_rows,
+                ["k1", "v2"],
+                "rewrite-rebased-earlier-snapshot",
+            )?;
             fs::write(
                 root.join("rewrite-snapshot-evidence.json"),
                 serde_json::to_vec_pretty(&serde_json::json!({
@@ -4182,7 +4191,7 @@ impl MvRewriteBindingBarrier {
                 PublicationAction::TableLoad.as_str(),
                 PublicationFault::BeforeDispatchForbidden.as_str(),
                 "ns",
-                &storage,
+                &storage.name,
             )?;
             let fallback = mv_rows(&conn.execute(read)?)?;
             let denied = denied.finish()?;

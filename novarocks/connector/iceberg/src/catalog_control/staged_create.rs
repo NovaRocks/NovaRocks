@@ -1605,6 +1605,9 @@ impl IcebergStagedCreateAdapter {
                             crate::storage_inspector::exact_partition_spec_version(
                                 staged.table.metadata().default_partition_spec_id(),
                             ),
+                            crate::storage_inspector::exact_sort_order_version(
+                                staged.table.metadata().default_sort_order_id(),
+                            ),
                             fields,
                             crate::storage_inspector::prepared_create_partition_fields(
                                 staged.table.metadata(),
@@ -2355,6 +2358,9 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
                             ),
                             crate::storage_inspector::exact_partition_spec_version(
                                 staged.table.metadata().default_partition_spec_id(),
+                            ),
+                            crate::storage_inspector::exact_sort_order_version(
+                                staged.table.metadata().default_sort_order_id(),
                             ),
                             fields,
                             crate::storage_inspector::prepared_create_partition_fields(

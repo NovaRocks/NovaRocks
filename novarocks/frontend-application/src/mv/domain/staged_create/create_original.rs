@@ -2580,6 +2580,7 @@ mod original_stage_tests {
             ConnectorTableObjectId::try_new(Bytes::from_static(b"created-object")).unwrap(),
             Bytes::from_static(b"created-schema"),
             Bytes::from_static(b"created-partitions"),
+            Bytes::from_static(b"created-sort-order"),
             plan.columns
                 .iter()
                 .enumerate()

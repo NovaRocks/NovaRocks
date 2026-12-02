@@ -54,7 +54,7 @@ use crate::persistence::generated as proto;
 use crate::persistence::identity::{
     AggregateIdentity, ApplyKeyIdentity, BranchIdentity, DocumentRevision, FieldIdentity,
     IdentityError, ObjectIdentity, OutputIdentity, PartitionSpecVersion, SchemaVersion,
-    StateSlotIdentity,
+    SortOrderVersion, StateSlotIdentity,
 };
 use crate::persistence::validation::{
     ValidationError, validate_configuration, validate_definition, validate_interpretation,
@@ -435,6 +435,7 @@ fn interpretation_to_proto(document: &InterpretationDocument) -> proto::Interpre
             partition_spec_version: Some(
                 document.target.partition_spec_version.as_bytes().to_vec(),
             ),
+            sort_order_version: Some(document.target.sort_order_version.as_bytes().to_vec()),
             fields: document
                 .target
                 .fields
@@ -648,6 +649,10 @@ fn interpretation_from_proto(
             partition_spec_version: PartitionSpecVersion::try_new(required(
                 target.partition_spec_version,
                 "interpretation.target.partition_spec_version",
+            )?)?,
+            sort_order_version: SortOrderVersion::try_new(required(
+                target.sort_order_version,
+                "interpretation.target.sort_order_version",
             )?)?,
             fields: target
                 .fields
