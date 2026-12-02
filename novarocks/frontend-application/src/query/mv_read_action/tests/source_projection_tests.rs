@@ -25,7 +25,10 @@ use novarocks_mv_application::persistence::{
     codec::PhysicalFieldLogicalIdentity,
     identity::FieldIdentity,
     keyed_documents::{MvKeyedObservedCurrentDocuments, StoredKeyedMvProjection},
-    test_support::{KeyedProjectionFixture, fixture_mapping, fixture_type, observed_current_keyed},
+    test_support::{
+        KeyedProjectionFixture, fixture_mapping, fixture_public_view, fixture_type,
+        observed_current_keyed,
+    },
 };
 use novarocks_spi::connector::document_storage::*;
 use novarocks_spi::connector::read_stack::adapter::*;
@@ -120,7 +123,7 @@ impl SourceFixture {
         let target_names = row_projection(&mut fixture, self_join);
         let projection = StoredKeyedMvProjection {
             mv_id: 1,
-            facts: fixture.build().unwrap(),
+            facts: fixture.build_view_backed().unwrap(),
         };
         let catalog = CatalogHandle::new(
             ConnectorInstanceId::parse("ice").unwrap(),
@@ -305,9 +308,23 @@ impl SourceFixture {
             metadata_version: self.current.view.metadata_version.clone(),
             file_totals: self.current.view.current_snapshot_file_totals,
         }
-        .build()
+        .build_view_backed()
         .unwrap()
     }
+
+    pub(super) fn view_name(&self) -> &str {
+        &self.projection.facts.public_view().unwrap().identity.view
+    }
+
+    fn original_public_view(
+        &self,
+        requested: &ConnectorViewIdentity,
+    ) -> Option<ConnectorCurrentView> {
+        let public =
+            fixture_public_view(&self.current.view.table, self.projection.facts.definition());
+        (&public.identity == requested).then_some(public)
+    }
+
     fn object(&self) -> ConnectorTableObjectId {
         novarocks_mv_application::persistence::exact_revision::restore_persisted_object(
             &self.projection.facts.binding().occurrences[0].object_id,
@@ -589,6 +606,8 @@ impl SourceFixture {
             )
             .unwrap(),
         ))
+        .unwrap()
+        .try_with_view_metadata(Some(self.clone()))
         .unwrap();
         let adapter = Arc::new(ReadRuntimeAdapter::new(self.clone()));
         let host = Arc::new(novarocks_catalog_application::ConnectorControlHost::new());
@@ -1344,6 +1363,58 @@ impl StatisticsReader for SourceFixture {
 
 impl ConnectorStatistics for SourceFixture {}
 
+impl ConnectorViewMetadata for SourceFixture {
+    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        &self.descriptor
+    }
+
+    fn incarnation(&self) -> ProviderBindingEpoch {
+        self.epoch
+    }
+
+    fn current_view(
+        &self,
+        request: ConnectorViewRequest,
+    ) -> futures::future::BoxFuture<'_, Result<Option<ConnectorCurrentView>, ConnectorError>> {
+        Box::pin(async move { Ok(self.original_public_view(&request.view)) })
+    }
+
+    fn view_exists(&self, request: ConnectorViewRequest) -> Result<bool, ConnectorError> {
+        Ok(self.original_public_view(&request.view).is_some())
+    }
+
+    fn classify_view(
+        &self,
+        request: ConnectorViewRequest,
+    ) -> Result<Option<ConnectorObjectKind>, ConnectorError> {
+        Ok(self
+            .original_public_view(&request.view)
+            .map(|view| view.kind))
+    }
+
+    fn list_classified_views(
+        &self,
+        _: ConnectorListViewsRequest,
+    ) -> Result<Vec<(ConnectorViewIdentity, ConnectorObjectKind)>, ConnectorError> {
+        panic!("EXPLAIN does not enumerate views")
+    }
+
+    fn load_view(
+        &self,
+        _: ConnectorViewRequest,
+        _: &mut ConnectorReadSchemaCreation<'_>,
+    ) -> CompileResult<ConnectorViewMetadataValue> {
+        panic!("EXPLAIN must use its original public view observation")
+    }
+
+    fn list_views(
+        &self,
+        _: ConnectorListViewsRequest,
+    ) -> Result<Vec<ConnectorViewIdentity>, ConnectorError> {
+        panic!("EXPLAIN does not enumerate views")
+    }
+}
+
 impl ConnectorDocumentStorageObservation for SourceFixture {
     fn descriptor(&self) -> &ConnectorInstanceDescriptor {
         &self.descriptor
@@ -1366,6 +1437,18 @@ impl ConnectorDocumentStorageObservation for SourceFixture {
         request: KeyedDocumentObservationRequest,
     ) -> futures::future::BoxFuture<'_, Result<KeyedDocumentView, KeyedDocumentReadError>> {
         Box::pin(async move { self.observe_keyed_documents(request) })
+    }
+    fn project_keyed_documents_from_observed(
+        &self,
+        request: &KeyedDocumentDefinitionRequest,
+        table: &ConnectorTableMetadata,
+    ) -> Result<KeyedDocumentView, KeyedDocumentReadError> {
+        assert_eq!(request.target, self.current.view.table);
+        assert_eq!(request.owner, self.current.view.owner);
+        assert_eq!(request.catalog_handle, self.catalog);
+        assert_eq!(table.identity, request.target);
+        assert_eq!(table.table.payload().as_ref(), b"original-target-11");
+        Ok(self.current.view.clone())
     }
     fn observe_full_keyed_documents(
         &self,

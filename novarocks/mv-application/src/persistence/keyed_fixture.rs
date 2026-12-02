@@ -157,7 +157,7 @@ impl KeyedProjectionFixture {
     }
 }
 
-pub(crate) fn fixture_public_view(
+pub fn fixture_public_view(
     storage: &ConnectorTableIdentity,
     definition: &crate::persistence::codec::DefinitionDocument,
 ) -> novarocks_spi::connector::ConnectorCurrentView {

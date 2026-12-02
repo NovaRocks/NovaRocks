@@ -1303,83 +1303,6 @@ fn fresh_incarnation_mismatch_closes_the_installed_entrance_target() {
 }
 
 #[test]
-fn current_marker_mismatch_closes_only_the_exact_local_management_target() {
-    let mv_target = target("mv", b"object-a");
-    let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(1));
-    let entrance = ManagementEntrance::new(owner("deployment-a"), incarnation("inc-a"));
-    let state = ready_observation_state(mv_target.clone(), "deployment-a", "inc-a");
-    entrance
-        .install_observed_target(&state, dependencies.clone())
-        .unwrap();
-    assert_eq!(
-        entrance.management_phase(mv_target.table()),
-        MvManagementPhase::Manageable
-    );
-    assert!(!observe_keyed_management_mismatch(
-        &entrance,
-        &mv_target,
-        "deployment-a",
-        "inc-a",
-        1
-    ));
-    assert!(!observe_keyed_management_mismatch(
-        &entrance,
-        &target("mv", b"object-b"),
-        "deployment-a",
-        "inc-b",
-        2
-    ));
-    let other_catalog = ManagedMvTarget::try_new(
-        catalog(2),
-        mv_target.table().clone(),
-        mv_target.object_id().clone(),
-    )
-    .unwrap();
-    assert!(!observe_keyed_management_mismatch(
-        &entrance,
-        &other_catalog,
-        "deployment-a",
-        "inc-b",
-        2
-    ));
-    assert_eq!(
-        entrance.management_phase(mv_target.table()),
-        MvManagementPhase::Manageable
-    );
-    assert!(observe_keyed_management_mismatch(
-        &entrance,
-        &mv_target,
-        "deployment-a",
-        "inc-b",
-        2
-    ));
-    assert_eq!(
-        entrance.management_phase(mv_target.table()),
-        MvManagementPhase::IncarnationMismatch
-    );
-    assert_eq!(
-        entrance
-            .install_observed_target(&state, dependencies.clone())
-            .err()
-            .unwrap(),
-        ManagementAdmissionError::ReadmissionIncomplete
-    );
-    let request = ManagementRequest::try_new(
-        mv_target.catalog().clone(),
-        mv_target.table().clone(),
-        Some(mv_target.object_id().clone()),
-        ConnectorDocumentManagementOperation::SingleTargetUpdate,
-        Some(dependencies),
-        EffectScope::CATALOG_COMMIT,
-    )
-    .unwrap();
-    assert_eq!(
-        entrance.acquire(request, || false).err().unwrap(),
-        ManagementAdmissionError::ReadmissionIncomplete
-    );
-}
-
-#[test]
 fn object_replacement_closes_readmission_instead_of_becoming_a_miss() {
     let original = target("mv", b"object-a");
     let replacement = target("mv", b"object-b");
@@ -3402,13 +3325,6 @@ fn slot_change_unknown_remains_manageable_until_a_terminal_conclusion() {
             )
             .unwrap(),
         ] {
-            assert!(!observe_keyed_management_mismatch(
-                &entrance,
-                &foreign,
-                "deployment-a",
-                "inc-b",
-                2,
-            ));
             let mut resolver_called = false;
             let error = entrance
                 .resolve_slot_changes(

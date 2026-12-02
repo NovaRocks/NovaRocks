@@ -23,8 +23,8 @@ use super::super::key::{
     projection_by_id_key, sequence_key, target_lookup_key,
 };
 use super::{
-    DecodedMvRecord, MvRecordKind, MvSequence, StoredMvProjectionAvro, decode_keyed_projection,
-    decode_record, encode_keyed_projection, encode_record,
+    DecodedMvRecord, MvRecordKind, MvSequence, decode_keyed_projection, decode_record,
+    encode_keyed_projection, encode_record,
 };
 use crate::dependency::{MvDependencyObjectRef, MvDependencyObjectType, MvDependencyStorageEngine};
 use crate::persistence::keyed_documents::StoredKeyedMvProjection;

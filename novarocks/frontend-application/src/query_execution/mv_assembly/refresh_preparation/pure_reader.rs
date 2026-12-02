@@ -1573,6 +1573,7 @@ async fn prepare_aggregate_result_admission(
         storage.table.to_string(),
     )?
     .with_expected_root(admission.root_binding());
+    intent = admission.bind_publication_target(intent)?;
     if private.candidate.observed.document != *private.result.facts.binding()
         || !private.definition_markers_remove.is_empty()
     {
@@ -1751,6 +1752,7 @@ async fn mv_refresh_publication_intent(
         target_namespace,
         target_name,
     )
+    .and_then(|intent| admitted.bind_publication_target(intent))
     .map(|intent| intent.with_expected_root(admitted.root_binding()))
     .map_err(PreparationError::from)
 }

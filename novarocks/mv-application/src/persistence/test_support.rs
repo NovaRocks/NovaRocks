@@ -620,8 +620,11 @@ mod pure_document_fixture_tests {
 
 #[path = "keyed_fixture.rs"]
 mod keyed_fixture;
-pub use keyed_fixture::{KeyedProjectionFixture, observed_current_keyed, sample_keyed_projection};
-pub(crate) use keyed_fixture::{fixture_public_view, prepare_fixture_view_binding};
+#[cfg(test)]
+pub(crate) use keyed_fixture::prepare_fixture_view_binding;
+pub use keyed_fixture::{
+    KeyedProjectionFixture, fixture_public_view, observed_current_keyed, sample_keyed_projection,
+};
 
 /// Coherent model fixture for a balanced UNION ALL over one source column.
 ///

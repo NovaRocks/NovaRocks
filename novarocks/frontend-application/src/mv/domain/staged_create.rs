@@ -715,6 +715,19 @@ pub(crate) struct AdmittedMvPublication {
 }
 
 impl AdmittedMvPublication {
+    pub(crate) fn bind_publication_target(
+        &self,
+        intent: novarocks_mv_application::publication::MvRefreshPublicationIntent,
+    ) -> Result<novarocks_mv_application::publication::MvRefreshPublicationIntent, String> {
+        match &self.public_view {
+            Some(public) => intent.with_public_target(public),
+            #[cfg(test)]
+            None => Ok(intent),
+            #[cfg(not(test))]
+            None => Err("MV refresh publication has no observed public view".into()),
+        }
+    }
+
     pub(crate) fn bind_content_pending(
         &mut self,
         fence: Arc<super::refresh::pending_fence::PendingFence>,

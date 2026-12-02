@@ -527,13 +527,15 @@ async fn late_cancellation_and_delete_cannot_revoke_new_ready_generation() {
 
 #[test]
 fn missing_p_with_existing_output_is_not_never_published() {
+    use crate::persistence::keyed_documents::MvCurrentDataEligibility;
+
     let mut fixture = KeyedProjectionFixture::new(target(), Some(7));
     fixture.publication = None;
-    assert!(
-        fixture
-            .build()
-            .unwrap_err()
-            .contains("data but no MV publication record")
+    let with_output = fixture.build_view_backed().unwrap();
+    assert!(!with_output.never_published());
+    assert_eq!(
+        with_output.data_eligibility(),
+        Some(MvCurrentDataEligibility::Unattributed),
     );
     assert!(sample_keyed_projection(target(), None).never_published());
 
@@ -545,14 +547,20 @@ fn missing_p_with_existing_output_is_not_never_published() {
         data_files: Some(0),
         delete_files: Some(0),
     };
-    assert!(empty.build().unwrap().never_published());
+    assert!(empty.build_view_backed().unwrap().never_published());
+
     let mut unknown = KeyedProjectionFixture::new(target(), Some(7));
     unknown.publication = None;
     unknown.file_totals = novarocks_spi::connector::SnapshotFileTotals {
         data_files: None,
         delete_files: Some(0),
     };
-    assert!(unknown.build().is_err());
+    let without_totals = unknown.build_view_backed().unwrap();
+    assert!(!without_totals.never_published());
+    assert_eq!(
+        without_totals.data_eligibility(),
+        Some(MvCurrentDataEligibility::Unattributed),
+    );
 }
 
 #[tokio::test]

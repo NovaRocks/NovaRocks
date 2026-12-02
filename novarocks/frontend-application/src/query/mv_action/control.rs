@@ -103,6 +103,7 @@ pub(super) struct MvControlStepOriginal {
     source: Option<Arc<ControlSource>>,
     phase: Option<PhaseObligation>,
     prepared: bool,
+    published: bool,
     projected: bool,
     selected: Option<Result<(), MvPhaseFailure>>,
     health: Option<StatementNativeHealthFailure>,
@@ -141,6 +142,7 @@ impl MvControlStepOriginal {
             source: None,
             phase: None,
             prepared: false,
+            published: false,
             projected: false,
             selected: None,
             health: None,
@@ -257,23 +259,27 @@ impl MvControlStepOriginal {
                 )));
             }
             self.prepared = true;
+            if source.public_noop() {
+                return self.select(Ok(()));
+            }
         }
-        if source.public_noop() {
-            return self.select(Ok(()));
-        }
-        let result = std::task::ready!(source.poll_publication(cx));
-        if let Err(error) = result {
-            return self.select(Err(super::step::product_failure(
-                error.into_product_error(),
-            )));
+        if !self.published {
+            let result = std::task::ready!(source.poll_publication(cx));
+            if let Err(error) = result {
+                return self.select(Err(super::step::product_failure(
+                    error.into_product_error(),
+                )));
+            }
+            self.published = true;
         }
         // NoOp has no necessary Current authority and no false committed marker.
         if matches!(self.request, MvControlRequest::PublicView { .. }) || !source.applied() {
             return self.select(Ok(()));
         }
         if matches!(self.request, MvControlRequest::Drop { .. }) {
-            if let Err(error) =
-                source.select_existing_requests(store, self.input.state_store.transaction_deadline)
+            if self.phase.is_none()
+                && let Err(error) = source
+                    .select_existing_requests(store, self.input.state_store.transaction_deadline)
             {
                 tracing::warn!(detail = %error.message(), "MV DROP could not prepare projection retirement");
             }
@@ -288,8 +294,9 @@ impl MvControlStepOriginal {
             );
         }
         if !self.projected {
-            if let Err(error) =
-                source.select_existing_requests(store, self.input.state_store.transaction_deadline)
+            if self.phase.is_none()
+                && let Err(error) = source
+                    .select_existing_requests(store, self.input.state_store.transaction_deadline)
             {
                 return self.select(Err(super::step::product_failure(
                     error.into_product_error(),

@@ -1888,7 +1888,7 @@ pub(crate) mod tests {
             CatalogVersion::from_bytes([1; 32]),
         );
         let mut current = observed_current_keyed(&published, catalog.clone()).view;
-        let public = crate::persistence::keyed_fixture::fixture_public_view(
+        let public = crate::persistence::test_support::fixture_public_view(
             &current.table,
             published.definition(),
         );

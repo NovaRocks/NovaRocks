@@ -139,11 +139,77 @@ print("MV_STATE_TRANSITION_RETIRED_OBJECT_ABSENT")
 PYTHON
 
 -- query 10
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW state_transition_mv;
+CREATE OR REPLACE MATERIALIZED VIEW state_transition_mv AS
+SELECT grp, sum(v) AS total FROM state_transition_source GROUP BY grp;
+
+-- query 11
+-- @result_contains=MV_STATE_TRANSITION_NEW_EMPTY_OBJECT
+shell: set -eu
+scratch="${TMPDIR:-/tmp}/novarocks-state-transition-${uuid0}.json"
+target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' '${case_db}' state_transition_mv)"
+python3 - '${iceberg_rest_uri}' '${case_db}' "$target" "$scratch" <<'PYTHON'
+import json
+import sys
+from urllib.request import urlopen
+
+rest, namespace, target, scratch = sys.argv[1:]
+tables = f"{rest}/v1/namespaces/{namespace}/tables"
+with open(scratch, encoding="utf-8") as file:
+    prior = json.load(file)
+with urlopen(tables, timeout=15) as response:
+    names = json.load(response)["identifiers"]
+with urlopen(target, timeout=15) as response:
+    storage = json.load(response)["metadata"]
+states = [entry["name"] for entry in names if entry["name"].startswith("__novarocks_mv_state_")]
+assert len(states) == 1, states
+state_url = f"{tables}/{states[0]}"
+with urlopen(state_url, timeout=15) as response:
+    state = json.load(response)["metadata"]
+assert storage["table-uuid"] == prior["storage"]["table-uuid"]
+assert state["table-uuid"] != prior["aggregate"]["table-uuid"]
+assert state.get("current-snapshot-id") in (None, -1)
+assert state["properties"]["novarocks.doc.v2.slot.novarocks.mv.aggregate-state~owner"]
+with open(scratch, "w", encoding="utf-8") as file:
+    json.dump({"state": state_url, "state_uuid": state["table-uuid"]}, file)
+print("MV_STATE_TRANSITION_NEW_EMPTY_OBJECT")
+PYTHON
+
+-- query 12
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW state_transition_mv;
+
+-- query 13
+SELECT grp, total FROM state_transition_mv ORDER BY grp;
+
+-- query 14
+-- @result_contains=MV_STATE_TRANSITION_NEW_OBJECT_PUBLISHED
+shell: set -eu
+scratch="${TMPDIR:-/tmp}/novarocks-state-transition-${uuid0}.json"
+python3 - "$scratch" <<'PYTHON'
+import json
+import sys
+from urllib.request import urlopen
+
+with open(sys.argv[1], encoding="utf-8") as file:
+    first = json.load(file)
+with urlopen(first["state"], timeout=15) as response:
+    state = json.load(response)["metadata"]
+assert state["table-uuid"] == first["state_uuid"]
+head = next(snapshot for snapshot in state["snapshots"]
+            if snapshot["snapshot-id"] == state["current-snapshot-id"])
+assert head.get("parent-snapshot-id") is None
+assert "novarocks.doc.v2.record.novarocks.mv.aggregate-state~aggregate-state" in head["summary"]
+print("MV_STATE_TRANSITION_NEW_OBJECT_PUBLISHED")
+PYTHON
+
+-- query 15
 -- @cleanup=true
 -- @skip_result_check=true
 shell: rm -f "${TMPDIR:-/tmp}/novarocks-state-transition-${uuid0}.json"
 
--- query 11
+-- query 16
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS state_transition_mv;
