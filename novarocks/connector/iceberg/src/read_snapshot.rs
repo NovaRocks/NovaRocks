@@ -2244,7 +2244,7 @@ mod tests {
             } else {
                 assert_eq!(prepared.spec_ids(), &[old_spec_id, current_spec_id]);
             }
-            assert_eq!(prepared.entries.len(), 2);
+            assert_eq!(prepared.entries.entries().len(), 2);
         }
     }
 
