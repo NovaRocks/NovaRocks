@@ -425,6 +425,17 @@ impl GrantPolicy {
     }
 
     fn on_funding_refusal(error: ExchangeFundingUnavailable, necessary: bool) -> GrantPreparation {
+        if !necessary
+            && matches!(
+                error,
+                ExchangeFundingUnavailable::Refused(CapacityError::ImpossibleRequest(_))
+            )
+        {
+            // A conservative construction quote or extra replay slot can be
+            // too large while earlier promises remain. The necessary head
+            // still gets a fresh decision using just its required backing.
+            return GrantPreparation::WaitForPrefix;
+        }
         let permanent = match &error {
             ExchangeFundingUnavailable::Refused(CapacityError::QueryLimit(refusal)) => {
                 necessary && refusal.required_growth > refusal.limit

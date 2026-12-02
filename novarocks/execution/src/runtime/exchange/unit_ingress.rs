@@ -1891,10 +1891,18 @@ mod tests {
     ) {
         const LIMIT: u64 = 16 * 1024 * 1024;
         let authority = crate::runtime::execution_runtime::test_memory_authority();
+        let (fixture, work) = governed_fixture_with(&authority, LIMIT);
+        (fixture, authority, work, LIMIT)
+    }
+
+    fn governed_fixture_with(
+        authority: &Arc<novarocks_memory::MemoryAuthority>,
+        limit: u64,
+    ) -> (Fixture, Account) {
         let work = authority
             .create_governed_work(
                 novarocks_memory::ExternalRef::NONE,
-                std::num::NonZeroU64::new(LIMIT).unwrap(),
+                std::num::NonZeroU64::new(limit).unwrap(),
             )
             .unwrap();
         let flow = ExchangeFlowLimits::try_new(
@@ -1915,7 +1923,7 @@ mod tests {
             None,
             Some(work.clone()),
         );
-        (f, authority, work, LIMIT)
+        (f, work)
     }
 
     struct HeldWorkAllocation(
@@ -2100,6 +2108,70 @@ mod tests {
             fixture.registry.remove_exchange_key(fixture.key);
             assert!(work.work_terminal_failure().is_none());
         }
+    }
+
+    #[test]
+    fn impossible_optional_quote_does_not_refuse_a_valid_necessary_unit() {
+        use crate::runtime::exchange::online_unit::{
+            ExchangeFundingUnavailable, ExchangeWireFunding,
+        };
+        use novarocks_memory::{AuthorityConfig, MemoryAuthority};
+        use novarocks_spi::connector::ENGINE_OUTPUT_POLICY;
+
+        let authority = Arc::new(
+            MemoryAuthority::new(AuthorityConfig::new(24 << 20, 12 << 20, 12 << 20)).unwrap(),
+        );
+        let (fixture, work) = governed_fixture_with(&authority, 12 << 20);
+        let receiver = fixture.receiver();
+        let owner = receiver.consumer_owner().unwrap();
+        let binding = QueryMemoryBinding::try_new(
+            fixture.stream.destination().query_execution_id(),
+            authority,
+            work.clone(),
+        )
+        .unwrap();
+        owner.slots.install_grant_policy(
+            binding.clone(),
+            owner.expected.recipe.clone(),
+            owner.control.clone(),
+        );
+        let one = fixture.frame(1, &[11], false);
+        let large = vec![23; 1 << 20];
+        let two = fixture.frame(2, &large, true);
+        let wire = two.payload.len() as u64;
+        let (decode, split) = owner
+            .expected
+            .recipe
+            .fixed_read_ahead(wire, ENGINE_OUTPUT_POLICY)
+            .unwrap();
+        let quoted = ExchangeWireFunding::request_with_decode(&binding, wire, decode, split);
+        assert!(
+            matches!(
+                quoted,
+                Err(ExchangeFundingUnavailable::Refused(
+                    CapacityError::ImpossibleRequest(_)
+                ))
+            ),
+            "{quoted:?}"
+        );
+        assert_eq!(fixture.register(&one).facts.granted_through, 1);
+        assert_eq!(fixture.register(&two).facts.granted_through, 1);
+        assert!(owner.control.error().is_none());
+        assert!(work.work_terminal_failure().is_none());
+        fixture.registry.receive_unit(fixture.key, one).unwrap();
+        assert_eq!(fixture.values(&receiver), [11]);
+        assert_eq!(
+            owner.slots.facts(fixture.stream).unwrap().granted_through,
+            2
+        );
+        fixture.registry.receive_unit(fixture.key, two).unwrap();
+        assert_eq!(fixture.values(&receiver), large);
+        assert!(matches!(
+            receiver.consume_unit_for_fixture(1).unwrap(),
+            Some(ExchangePopResult::Finished(_))
+        ));
+        receiver.complete_input_consumption(1).unwrap();
+        fixture.registry.remove_exchange_key(fixture.key);
     }
 
     #[test]
