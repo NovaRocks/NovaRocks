@@ -991,6 +991,72 @@ fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
     ));
 }
 
+#[test]
+fn required_scope_cut_uses_the_original_control_after_parent_indexing() {
+    use crate::validation::{ValidationContext, validate_fragment_cuts_into_in};
+    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use novarocks_type_contract::{
+        CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    struct Control {
+        positive_checks: AtomicUsize,
+        reject_check: Option<usize>,
+        cause: CompileControlError,
+    }
+    impl PureCompileControl for Control {
+        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            assert_eq!(phase, CompilePhase::Validate);
+            if units != 0 {
+                let index = self.positive_checks.fetch_add(1, Relaxed);
+                if self.reject_check == Some(index) {
+                    return Err(self.cause.clone());
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let (fragment, filter, _) = local_required_scope_fixture();
+    let cuts = local_runtime_filter_cuts(&fragment, &filter);
+    let validate = |control: &Control| {
+        let mut errors = ValidationContext::with_limits(PlanLimits {
+            plan_semantic_trace_work: 0,
+            ..PlanLimits::FROZEN
+        });
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
+        validate_fragment_cuts_into_in(&fragment, &cuts, &mut errors, &mut work)?;
+        work.finish()?;
+        assert!(errors.is_empty(), "{:?}", errors.into_vec());
+        Ok(())
+    };
+    let read = Control {
+        positive_checks: AtomicUsize::new(0),
+        reject_check: None,
+        cause: CompileControlError::Cancelled,
+    };
+    validate(&read).unwrap();
+    let checks = read.positive_checks.load(Relaxed);
+    assert!(checks >= 2);
+    for cause in [
+        CompileControlError::Cancelled,
+        CompileControlError::DeadlineExceeded,
+        CompileControlError::from_domain(LayoutResourceError::Arithmetic),
+    ] {
+        let reject = Control {
+            positive_checks: AtomicUsize::new(0),
+            reject_check: Some(checks - 2),
+            cause: cause.clone(),
+        };
+        assert_eq!(validate(&reject), Err(cause));
+        assert_eq!(reject.positive_checks.load(Relaxed), checks - 1);
+        read.positive_checks.store(0, Relaxed);
+        validate(&read).unwrap();
+        assert_eq!(read.positive_checks.load(Relaxed), checks);
+    }
+}
+
 fn split_scope_probe_fixture(kind: JoinKind, adjacent_count: usize) -> PhysicalPlan {
     let (fragment, mut filter, probe) = local_required_scope_fixture();
     let mut producer_fragment = fragment.clone().into_parts();

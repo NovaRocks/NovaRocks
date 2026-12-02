@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arrow_schema::DataType;
-use novarocks_type_contract::JoinKeyMatch;
+use novarocks_type_contract::{CompileControlError, JoinKeyMatch};
 
 use crate::{
     EdgeId, EdgeKind, Fragment, FragmentId, FragmentOutputPort, FragmentSink, HashJoinCondition,
@@ -34,20 +34,29 @@ use crate::{
 
 use super::{
     RuntimeFilterLineageIndexes, SemanticTraceWorkBudget, ValidationContext, ValidationError,
-    node_has_exact_parent,
+    node_has_exact_parent, prepare_runtime_filter_parents,
 };
 
-pub(super) fn mentions_required_scope(filter: &RuntimeFilter) -> bool {
-    filter
-        .producers
-        .iter()
-        .any(|producer| producer.target == RuntimeFilterProducerTarget::JoinBuildPresence)
-        || filter.consumers.iter().any(|consumer| {
-            matches!(
-                consumer.target,
-                RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
-            )
-        })
+pub(super) fn mentions_required_scope(
+    filter: &RuntimeFilter,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<bool, CompileControlError> {
+    for producer in &filter.producers {
+        trace.visit()?;
+        if producer.target == RuntimeFilterProducerTarget::JoinBuildPresence {
+            return Ok(true);
+        }
+    }
+    for consumer in &filter.consumers {
+        trace.visit()?;
+        if matches!(
+            consumer.target,
+            RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
+        ) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn endpoints(filter: &RuntimeFilter) -> Option<(&RuntimeFilterProducer, &[RuntimeFilterConsumer])> {
@@ -76,9 +85,15 @@ fn exact_all_of(coverage: &RuntimeFilterCoverage, witness: RuntimeFilterWitnessI
         if *id == witness && children.as_ref() == [0] && coverage.root == 1)
 }
 
-pub(super) fn validate_matrix(filter: &RuntimeFilter, path: &str, errors: &mut ValidationContext) {
-    let valid = endpoints(filter).is_some_and(|(producer, consumers)| {
-        filter.kind == RuntimeFilterKind::InList
+pub(super) fn validate_matrix(
+    filter: &RuntimeFilter,
+    path: &str,
+    errors: &mut ValidationContext,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<(), CompileControlError> {
+    let mut valid = false;
+    if let Some((producer, consumers)) = endpoints(filter) {
+        valid = filter.kind == RuntimeFilterKind::InList
             && filter.domain
                 == (RuntimeFilterDomain::Membership {
                     ty: ValueType::new(DataType::Boolean, false),
@@ -96,35 +111,58 @@ pub(super) fn validate_matrix(filter: &RuntimeFilter, path: &str, errors: &mut V
                 == [
                     RuntimeFilterContributionKind::ValueDomainDelta,
                     RuntimeFilterContributionKind::ProducerClosed,
-                ]
-            && consumers
-                .iter()
-                .all(|consumer| exact_consumer(consumer, producer.witness))
-    });
+                ];
+        if valid {
+            for consumer in consumers {
+                trace.visit()?;
+                if !exact_consumer(consumer, producer.witness) {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+    }
     if !valid {
         errors.push(ValidationError::new(path, "required scope needs one fieldless Boolean presence producer and mandatory scans with identical complete AllOf coverage"));
     }
+    Ok(())
 }
 
 pub(super) fn exact_build_owner<'a>(
     fragment: &'a Fragment,
     producer: &RuntimeFilterProducer,
-) -> Option<&'a PhysicalNode> {
-    let node = fragment.nodes().get(&producer.endpoint.node)?;
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<Option<&'a PhysicalNode>, CompileControlError> {
+    let Some(node) = fragment.nodes().get(&producer.endpoint.node) else {
+        return Ok(None);
+    };
     if producer.endpoint.fragment != fragment.id()
         || *fragment.stage_placement() != StagePlacementPolicy::Singleton
         || node.inputs.len() != 2
     {
-        return None;
+        return Ok(None);
     }
-    matches!(&node.kind, NodeKind::HashJoin {
+    let NodeKind::HashJoin {
         kind: JoinKind::LeftSemi,
         build_side: JoinSide::Right,
         distribution: JoinDistribution::Singleton,
-        condition: HashJoinCondition::Ordinary {keys, residual: None},
+        condition:
+            HashJoinCondition::Ordinary {
+                keys,
+                residual: None,
+            },
         ..
-    } if !keys.is_empty() && keys.iter().all(|key| key.null_safe && key.match_relation == JoinKeyMatch::Grouping))
-        .then_some(node)
+    } = &node.kind
+    else {
+        return Ok(None);
+    };
+    for key in keys {
+        trace.visit()?;
+        if !key.null_safe || key.match_relation != JoinKeyMatch::Grouping {
+            return Ok(None);
+        }
+    }
+    Ok((!keys.is_empty()).then_some(node))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -133,10 +171,15 @@ enum ProbeEnd {
     Exchange { edge: EdgeId, node: NodeId },
 }
 
-#[derive(Clone, Copy)]
 enum ProofError {
     Invalid,
-    Exhausted,
+    Control(CompileControlError),
+}
+
+impl From<CompileControlError> for ProofError {
+    fn from(cause: CompileControlError) -> Self {
+        Self::Control(cause)
+    }
 }
 
 type Proof<T> = Result<T, ProofError>;
@@ -149,28 +192,21 @@ fn probe_ends(
     start: NodeId,
     parent: Option<NodeId>,
     indexes: &mut RuntimeFilterLineageIndexes,
-    budget: &mut SemanticTraceWorkBudget,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
 ) -> Proof<Vec<ProbeEnd>> {
-    if (!indexes.parents.contains_key(&fragment.id()) && !budget.charge(fragment.nodes().len()))
-        || !budget.charge(fragment.summaries().len())
-    {
-        return Err(ProofError::Exhausted);
+    prepare_runtime_filter_parents(&mut indexes.parents, fragment, trace)?;
+    let mut summary_authors = BTreeSet::new();
+    for summary in fragment.summaries() {
+        trace.visit()?;
+        if let crate::SummaryAuthor::Node(node) = summary.author {
+            summary_authors.insert(node);
+        }
     }
-    let summary_authors = fragment
-        .summaries()
-        .iter()
-        .filter_map(|summary| match summary.author {
-            crate::SummaryAuthor::Node(node) => Some(node),
-            crate::SummaryAuthor::RouterSink => None,
-        })
-        .collect::<BTreeSet<_>>();
     let mut pending = vec![(start, parent)];
     let mut visited = BTreeSet::new();
     let mut leaves = Vec::new();
     while let Some((current, parent)) = pending.pop() {
-        if !budget.charge(1) {
-            return Err(ProofError::Exhausted);
-        }
+        trace.visit()?;
         if !visited.insert(current)
             || summary_authors.contains(&current)
             || match parent {
@@ -243,16 +279,14 @@ fn probe_coverage(
     producer: &RuntimeFilterProducer,
     consumers: &[RuntimeFilterConsumer],
     indexes: &mut RuntimeFilterLineageIndexes,
-    budget: &mut SemanticTraceWorkBudget,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
     mut stream_source: impl FnMut(EdgeId, NodeId) -> Option<FragmentId>,
 ) -> Proof<Vec<AdjacentScan>> {
-    let join = exact_build_owner(fragment, producer).ok_or(ProofError::Invalid)?;
-    if !budget.charge(consumers.len()) {
-        return Err(ProofError::Exhausted);
-    }
+    let join = exact_build_owner(fragment, producer, trace)?.ok_or(ProofError::Invalid)?;
     let mut local = BTreeSet::new();
     let mut remote = BTreeMap::new();
     for consumer in consumers {
+        trace.visit()?;
         let endpoint = &consumer.endpoint;
         let unique = if endpoint.fragment == fragment.id() {
             local.insert(endpoint.node)
@@ -263,9 +297,10 @@ fn probe_coverage(
             return Err(ProofError::Invalid);
         }
     }
-    let leaves = probe_ends(fragment, join.inputs[0], Some(join.id), indexes, budget)?;
+    let leaves = probe_ends(fragment, join.inputs[0], Some(join.id), indexes, trace)?;
     let mut adjacent = Vec::new();
     for leaf in leaves {
+        trace.visit()?;
         match leaf {
             ProbeEnd::Scan(node) => {
                 if !local.remove(&node) {
@@ -293,10 +328,10 @@ fn source_scan(
     fragment: &Fragment,
     scan: NodeId,
     indexes: &mut RuntimeFilterLineageIndexes,
-    budget: &mut SemanticTraceWorkBudget,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
 ) -> Proof<()> {
     if !fragment.summaries().is_empty()
-        || probe_ends(fragment, fragment.root(), None, indexes, budget)?.as_slice()
+        || probe_ends(fragment, fragment.root(), None, indexes, trace)?.as_slice()
             != [ProbeEnd::Scan(scan)]
     {
         return Err(ProofError::Invalid);
@@ -304,12 +339,17 @@ fn source_scan(
     Ok(())
 }
 
-fn record(result: Proof<()>, path: &str, errors: &mut ValidationContext) {
+fn record(
+    result: Proof<()>,
+    path: &str,
+    errors: &mut ValidationContext,
+) -> Result<(), CompileControlError> {
     match result {
         Ok(()) => {}
-        Err(ProofError::Exhausted) => errors.push(ValidationError::resource_limit(path, "required scope probe lineage exceeds the semantic trace work budget")),
+        Err(ProofError::Control(cause)) => return Err(cause),
         Err(ProofError::Invalid) => errors.push(ValidationError::new(path, "required scope scans do not exactly cover the exclusive local or adjacent probe of their complete LeftSemi build")),
     }
+    Ok(())
 }
 
 pub(crate) fn validate_plan(
@@ -317,44 +357,45 @@ pub(crate) fn validate_plan(
     filter: &RuntimeFilter,
     scans: &mut BTreeSet<(FragmentId, NodeId)>,
     indexes: &mut RuntimeFilterLineageIndexes,
-    budget: &mut SemanticTraceWorkBudget,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
     path: &str,
     errors: &mut ValidationContext,
-) {
+) -> Result<(), CompileControlError> {
     let Some((producer, consumers)) = endpoints(filter) else {
-        return;
+        return Ok(());
     };
     let result = (|| {
         let probe = plan
             .fragments()
             .get(&producer.endpoint.fragment)
             .ok_or(ProofError::Invalid)?;
-        let adjacent =
-            probe_coverage(probe, producer, consumers, indexes, budget, |edge, node| {
-                let cut = plan.edges().get(&edge)?;
-                (cut.kind == EdgeKind::Stream
-                    && cut.source.port == FragmentOutputPort::Root
-                    && cut.destination.fragment == probe.id()
-                    && cut.destination.node == node)
-                    .then_some(cut.source.fragment)
-            })?;
+        let adjacent = probe_coverage(probe, producer, consumers, indexes, trace, |edge, node| {
+            let cut = plan.edges().get(&edge)?;
+            (cut.kind == EdgeKind::Stream
+                && cut.source.port == FragmentOutputPort::Root
+                && cut.destination.fragment == probe.id()
+                && cut.destination.node == node)
+                .then_some(cut.source.fragment)
+        })?;
         for AdjacentScan {
             fragment,
             node,
             edge,
         } in adjacent
         {
+            trace.visit()?;
             let source = plan.fragments().get(&fragment).ok_or(ProofError::Invalid)?;
             if !matches!(source.sink(), FragmentSink::Stream { edge: original } if *original == edge)
             {
                 return Err(ProofError::Invalid);
             }
-            source_scan(source, node, indexes, budget)?;
+            source_scan(source, node, indexes, trace)?;
         }
         Ok(())
     })();
-    record(result, path, errors);
+    record(result, path, errors)?;
     for consumer in consumers {
+        trace.visit()?;
         if !scans.insert((consumer.endpoint.fragment, consumer.endpoint.node)) {
             errors.push(ValidationError::new(
                 path,
@@ -362,6 +403,7 @@ pub(crate) fn validate_plan(
             ));
         }
     }
+    Ok(())
 }
 
 pub(crate) fn validate_local(
@@ -370,12 +412,12 @@ pub(crate) fn validate_local(
     inbound: &BTreeMap<EdgeId, &InboundFragmentCut>,
     outbound: &BTreeMap<EdgeId, &OutboundFragmentCut>,
     indexes: &mut RuntimeFilterLineageIndexes,
-    budget: &mut SemanticTraceWorkBudget,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
     path: &str,
     errors: &mut ValidationContext,
-) {
+) -> Result<(), CompileControlError> {
     let Some((producer, consumers)) = endpoints(filter) else {
-        return;
+        return Ok(());
     };
     let result = (|| {
         if fragment.id() == producer.endpoint.fragment {
@@ -384,7 +426,7 @@ pub(crate) fn validate_local(
                 producer,
                 consumers,
                 indexes,
-                budget,
+                trace,
                 |edge, node| {
                     let cut = inbound.get(&edge)?;
                     (cut.kind == EdgeKind::Stream
@@ -395,16 +437,14 @@ pub(crate) fn validate_local(
             )?;
             return Ok(());
         }
-        if !budget.charge(consumers.len()) {
-            return Err(ProofError::Exhausted);
-        }
-        let mut local = consumers
-            .iter()
-            .filter(|consumer| consumer.endpoint.fragment == fragment.id());
-        if let Some(consumer) = local.next() {
-            if local.next().is_some() {
+        let mut local = None;
+        for consumer in consumers {
+            trace.visit()?;
+            if consumer.endpoint.fragment == fragment.id() && local.replace(consumer).is_some() {
                 return Err(ProofError::Invalid);
             }
+        }
+        if let Some(consumer) = local {
             let FragmentSink::Stream { edge } = *fragment.sink() else {
                 return Err(ProofError::Invalid);
             };
@@ -415,9 +455,9 @@ pub(crate) fn validate_local(
             {
                 return Err(ProofError::Invalid);
             }
-            return source_scan(fragment, consumer.endpoint.node, indexes, budget);
+            return source_scan(fragment, consumer.endpoint.node, indexes, trace);
         }
         Ok(())
     })();
-    record(result, path, errors);
+    record(result, path, errors)
 }

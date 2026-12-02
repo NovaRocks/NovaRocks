@@ -1838,7 +1838,6 @@ fn validate_fragment_runtime_filter_cuts_in(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), CompileControlError> {
     let mut trace = SemanticTraceWorkBudget::observed(errors.limits(), work);
-    let mut parent_proof_work = SemanticTraceWorkBudget::new(errors.limits());
     let mut scope_scans = BTreeSet::new();
     let inbound = cuts
         .inbound
@@ -1889,10 +1888,10 @@ fn validate_fragment_runtime_filter_cuts_in(
             &inbound,
             &outbound,
             &mut lineage_indexes,
-            &mut parent_proof_work,
+            &mut trace,
             path,
             errors,
-        );
+        )?;
         let witnesses =
             runtime_filter_witness_index_in(&filter.equality_witnesses, scratch, &mut trace)?;
         for witness in &filter.equality_witnesses {

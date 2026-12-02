@@ -179,7 +179,6 @@ pub(crate) fn validate_runtime_filters_in(
     let mut lineage_indexes = RuntimeFilterLineageIndexes::default();
     let mut trace = SemanticTraceWorkBudget::observed(errors.limits(), work);
     let mut scratch = RuntimeFilterScratch::default();
-    let mut parent_proof_work = SemanticTraceWorkBudget::new(errors.limits());
     let mut scope_scans = BTreeSet::new();
     let attachments = runtime_filter_attachment_index(plan);
     let inbound_edges = runtime_filter_inbound_edge_index(plan);
@@ -194,10 +193,10 @@ pub(crate) fn validate_runtime_filters_in(
             filter,
             &mut scope_scans,
             &mut lineage_indexes,
-            &mut parent_proof_work,
+            &mut trace,
             &path,
             errors,
-        );
+        )?;
         let witnesses =
             runtime_filter_witness_index_in(&filter.equality_witnesses, &mut scratch, &mut trace)?;
         for witness in &filter.equality_witnesses {
@@ -767,8 +766,8 @@ fn validate_runtime_filter_matrix_in(
     errors: &mut ValidationContext,
     trace: &mut SemanticTraceWorkBudget<'_, '_>,
 ) -> Result<(), CompileControlError> {
-    if required_scope::mentions_required_scope(filter) {
-        required_scope::validate_matrix(filter, path, errors);
+    if required_scope::mentions_required_scope(filter, trace)? {
+        required_scope::validate_matrix(filter, path, errors, trace)?;
         return Ok(());
     }
     let mut has_content_demand = false;
@@ -1457,7 +1456,7 @@ pub(crate) fn validate_runtime_filter_producer_target(
     }
     let valid = match producer.target {
         crate::RuntimeFilterProducerTarget::JoinBuildPresence => {
-            required_scope::exact_build_owner(fragment, producer).is_some()
+            required_scope::exact_build_owner(fragment, producer, trace)?.is_some()
         }
         crate::RuntimeFilterProducerTarget::JoinBuildKey { equality }
             if matches!(
@@ -2463,23 +2462,49 @@ fn advance_runtime_filter_lineage_step<'a>(
     Some(next)
 }
 
+fn build_runtime_filter_parents<E>(
+    fragment: &Fragment,
+    mut visit: impl FnMut() -> Result<(), E>,
+) -> Result<BTreeMap<NodeId, Option<NodeId>>, E> {
+    let mut parents = BTreeMap::new();
+    for node in fragment.nodes().values() {
+        visit()?;
+        for child in &node.inputs {
+            visit()?;
+            parents
+                .entry(*child)
+                .and_modify(|parent| *parent = None)
+                .or_insert(Some(node.id));
+        }
+    }
+    Ok(parents)
+}
+
+fn prepare_runtime_filter_parents(
+    indexes: &mut BTreeMap<FragmentId, BTreeMap<NodeId, Option<NodeId>>>,
+    fragment: &Fragment,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<(), CompileControlError> {
+    if let std::collections::btree_map::Entry::Vacant(entry) = indexes.entry(fragment.id()) {
+        let parents = build_runtime_filter_parents(fragment, || trace.visit())?;
+        trace.flush()?;
+        entry.insert(parents);
+    }
+    Ok(())
+}
+
 pub(crate) fn node_has_exact_parent(
     indexes: &mut BTreeMap<FragmentId, BTreeMap<NodeId, Option<NodeId>>>,
     fragment: &Fragment,
     child: NodeId,
     expected_parent: NodeId,
 ) -> bool {
-    let parents = indexes.entry(fragment.id()).or_insert_with(|| {
-        let mut parents = BTreeMap::new();
-        for node in fragment.nodes().values() {
-            for child in &node.inputs {
-                parents
-                    .entry(*child)
-                    .and_modify(|parent| *parent = None)
-                    .or_insert(Some(node.id));
+    let parents =
+        indexes.entry(fragment.id()).or_insert_with(|| {
+            match build_runtime_filter_parents(fragment, || Ok::<_, std::convert::Infallible>(())) {
+                Ok(parents) => parents,
+                Err(never) => match never {},
             }
-        }
-        parents
-    });
+        });
     parents.get(&child).copied().flatten() == Some(expected_parent)
 }
