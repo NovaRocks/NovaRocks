@@ -15,14 +15,21 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::Duration,
+};
 
-use arrow_array::{Array, ArrayRef, BinaryArray, Int64Array, StringArray};
+use arrow_array::{Array, ArrayRef, BinaryArray, BinaryViewArray, Int64Array, StringArray};
+use arrow_schema::DataType;
 use novarocks_functions::{
     CallArgumentUses, CallEffectInput, DataFailureReason, EvaluatedArgument, FunctionArgument,
     FunctionBindingRequest, FunctionKind, KernelEvaluationControl, KernelFailure,
     MAX_UNOBSERVED_KERNEL_WORK, PreparedPureKernel, PureCallPreparation, RowDataError,
-    ScalarEvaluationInstance, ScopedExpressionEffects, Selection,
+    ScalarEvaluationInstance, ScopedExpressionEffects, SelectedValues, Selection,
     builtin::catalogue::build_builtin_engine_function_catalog,
 };
 use novarocks_type_contract::{
@@ -66,8 +73,21 @@ fn evaluate_call(name: &str, arrays: Vec<ArrayRef>) -> (ArrayRef, Box<[RowDataEr
     let rows = arrays[0].len();
     let arguments = arrays
         .iter()
-        .map(|array| FunctionArgument::Value {
-            value_type: FunctionValueType::new(array.data_type().clone(), true),
+        .map(EvaluatedArgument::Column)
+        .collect::<Vec<_>>();
+    evaluate_selected_call(name, Selection::all(rows), &arguments, &Control).unwrap()
+}
+
+fn evaluate_selected_call(
+    name: &str,
+    selection: Selection<'_>,
+    evaluated: &[EvaluatedArgument<'_>],
+    control: &dyn KernelEvaluationControl,
+) -> Result<(ArrayRef, Box<[RowDataError]>), KernelFailure> {
+    let arguments = evaluated
+        .iter()
+        .map(|argument| FunctionArgument::Value {
+            value_type: FunctionValueType::new(argument.array().data_type().clone(), true),
             constant: None,
         })
         .collect::<Vec<_>>();
@@ -113,15 +133,33 @@ fn evaluate_call(name: &str, arrays: Vec<ArrayRef>) -> (ArrayRef, Box<[RowDataEr
         panic!("{name} must prepare a scalar");
     };
     let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
-    let arguments = arrays
-        .iter()
-        .map(EvaluatedArgument::Column)
-        .collect::<Vec<_>>();
-    let output = instance
-        .evaluate(Selection::all(rows), &arguments, &Control)
-        .unwrap();
+    let output = instance.evaluate(selection, evaluated, control)?;
     let (_, values, errors) = output.into_parts();
-    (values, errors)
+    Ok((values, errors))
+}
+
+fn digest_hex(values: &ArrayRef) -> Vec<Option<String>> {
+    match values.data_type() {
+        DataType::Binary => values
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .unwrap()
+            .iter()
+            .map(|value| value.map(hex::encode_upper))
+            .collect(),
+        DataType::BinaryView => values
+            .as_any()
+            .downcast_ref::<BinaryViewArray>()
+            .unwrap()
+            .iter()
+            .map(|value| value.map(hex::encode_upper))
+            .collect(),
+        other => panic!("expected binary digest, got {other}"),
+    }
+}
+
+fn digest_vector_input(length: usize) -> Vec<u8> {
+    (0..length).map(|index| (131 * index + 17) as u8).collect()
 }
 
 #[test]
@@ -150,6 +188,376 @@ fn trino_byte_overloads_preserve_raw_bytes_and_typed_selected_errors() {
             novarocks_function_contract::kernel_failure::INVALID_FUNCTION_ARGUMENT
         )
     );
+}
+
+#[test]
+fn trino_sha1_has_exact_binary_digests_at_block_boundaries() {
+    let lengths = [0, 63, 64, 65, 257];
+    let inputs = lengths.map(digest_vector_input);
+    let source = BinaryViewArray::from(inputs.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let (values, errors) = evaluate_call("sha1", vec![Arc::new(source)]);
+    assert!(errors.is_empty());
+    let actual = digest_hex(&values);
+    let expected = [
+        "DA39A3EE5E6B4B0D3255BFEF95601890AFD80709",
+        "5274FDFF2CC6384F500028C1E794D62AED870966",
+        "8477CDFFD4B543880BCF926612A161E4A08ABFBF",
+        "180B0AAB8816D0EF092F1224DFC0568D08C22FE9",
+        "BE8D6E648E877AF7C3C47DBB9F1A04B5DDE81400",
+    ];
+    assert_eq!(
+        actual.iter().map(Option::as_deref).collect::<Vec<_>>(),
+        expected.map(Some)
+    );
+}
+
+#[test]
+fn trino_hmacs_read_selected_messages_and_keys_independently() {
+    let long_data = digest_vector_input(257);
+    let long_key = digest_vector_input(261);
+    let messages = vec![
+        Some(&b"prefix"[..]),
+        Some(&b"unselected"[..]),
+        Some(&b"hashme"[..]),
+        None,
+        Some(&b"unused"[..]),
+        Some(&b""[..]),
+        Some(&b"key"[..]),
+        Some(long_data.as_slice()),
+    ];
+    let compact_keys = vec![
+        Some(&b"key"[..]),
+        Some(&b""[..]),
+        None,
+        Some(&b"key"[..]),
+        Some(&b"hashme"[..]),
+        Some(long_key.as_slice()),
+    ];
+    let selection = Selection::try_sparse(7, &[1, 2, 3, 4, 5, 6]).unwrap();
+    let inputs: [(ArrayRef, ArrayRef); 2] = [
+        (
+            Arc::new(BinaryArray::from(messages.clone()).slice(1, 7)),
+            Arc::new(BinaryArray::from(compact_keys.clone())),
+        ),
+        (
+            Arc::new(BinaryViewArray::from(messages).slice(1, 7)),
+            Arc::new(BinaryViewArray::from(compact_keys)),
+        ),
+    ];
+
+    // Expected bytes are from the corresponding Trino 484 binary vectors.
+    for (name, reference) in [
+        (
+            "hmac_md5",
+            [
+                "0A26EBEB0E7B65F528D96F7BC631BC8F",
+                "63530468A04E386459855DA0063B6596",
+                "FA7D66816BB4B17DCEF718494E22D76F",
+                "AFBC3B01F986C0D7735C20C163D492DB",
+            ],
+        ),
+        (
+            "hmac_sha1",
+            [
+                "2E7C4C6AEFA7E69F106EEE3CE21944D0046D2F3D",
+                "F42BB0EEB018EBBD4597AE7213711EC60760843F",
+                "A7C87A8C1FBEAAEBDC1831C8CF58DD8DE2F96940",
+                "C48A3D9D36D38F29EE2186B6589A2E3DEEC563E8",
+            ],
+        ),
+        (
+            "hmac_sha256",
+            [
+                "D3D72F9FACDE059DA3A4EB43A9ABDD4B35118E0FEF00E6D16FB04BB332AF0484",
+                "5D5D139563C95B5967B9BD9A8C9B233A9DEDB45072794CD232DC1B74832607D0",
+                "3D5900E68E3F5330FD4FA8631D6FB4674F753765B51335BA660D50A140575749",
+                "785A5D3FA745BE2CF443867130E044C44528209FB3985253759C07B0D3E28C56",
+            ],
+        ),
+        (
+            "hmac_sha512",
+            [
+                "FEFA712B67DED871E1ED987F8B20D6A69EB9FCC87974218B9A1A6D5202B54C18ECDA4839A979DED22F07E0881CF40B762691992D120408F49D6212E112509D72",
+                "84FA5AA0279BBC473267D05A53EA03310A987CECC4C1535FF29B6D76B8F1444A728DF3AADB89D4A9A6709E1998F373566E8F824A8CA93B1821F0B69BC2A2F65E",
+                "752C41EBEEE49E6058D713164D0C5191586CB3EA63DB47EEB5FB4FE605ADEB631656662379DFD9C84DBAEC44EB1CF6DD9F437CDBF5374162A2D80DE91BB2E085",
+                "7E3A83833B5E22ABC23D8B2ACC98F31D053693CB625726F41EFE12BCEDF1FE91C658B37B0A8193F2E78A535267CD33CF2F5B520C2836AA99DB3AA9022DDE431C",
+            ],
+        ),
+    ] {
+        let [normal, empty, swapped, long] = reference;
+        for (data, compact_keys) in &inputs {
+            let keys = SelectedValues::try_new(
+                selection,
+                data.data_type(),
+                Arc::clone(compact_keys),
+                Box::default(),
+            )
+            .unwrap();
+            let (values, errors) = evaluate_selected_call(
+                name,
+                selection,
+                &[
+                    EvaluatedArgument::Column(data),
+                    EvaluatedArgument::SelectedColumn(&keys),
+                ],
+                &Control,
+            )
+            .unwrap();
+            assert!(errors.is_empty(), "{name}");
+            let actual = digest_hex(&values);
+            assert_eq!(
+                actual.iter().map(Option::as_deref).collect::<Vec<_>>(),
+                [
+                    Some(normal),
+                    None,
+                    None,
+                    Some(empty),
+                    Some(swapped),
+                    Some(long)
+                ],
+                "{name} with {}",
+                data.data_type(),
+            );
+        }
+    }
+}
+
+#[test]
+fn trino_hmac_empty_key_is_an_internal_failure_without_input_diagnostics() {
+    let data: ArrayRef = Arc::new(BinaryArray::from(vec![&b"private bytes"[..]]));
+    let key: ArrayRef = Arc::new(BinaryArray::from(vec![&b""[..]]));
+    for name in ["hmac_md5", "hmac_sha1", "hmac_sha256", "hmac_sha512"] {
+        let result = evaluate_selected_call(
+            name,
+            Selection::all(1),
+            &[
+                EvaluatedArgument::Column(&data),
+                EvaluatedArgument::Column(&key),
+            ],
+            &Control,
+        );
+        assert!(
+            matches!(result, Err(KernelFailure::Internal(message)) if message.message() == "Empty key"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn trino_hmac_observes_work_while_prehashing_a_long_key() {
+    struct StopDuringKey(AtomicU32);
+    impl KernelEvaluationControl for StopDuringKey {
+        fn checkpoint(&self, units: u32) -> Result<(), KernelFailure> {
+            assert!(units <= MAX_UNOBSERVED_KERNEL_WORK);
+            if self.0.fetch_add(units, Ordering::Relaxed) + units >= 1_024 {
+                return Err(KernelFailure::Cancelled);
+            }
+            Ok(())
+        }
+        fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+            panic!("HMAC must not wait")
+        }
+    }
+    let data: ArrayRef = Arc::new(BinaryArray::from(vec![&b""[..]]));
+    let long_key = digest_vector_input(32_768);
+    let key: ArrayRef = Arc::new(BinaryArray::from(vec![long_key.as_slice()]));
+    let result = evaluate_selected_call(
+        "hmac_sha512",
+        Selection::all(1),
+        &[
+            EvaluatedArgument::Column(&data),
+            EvaluatedArgument::Column(&key),
+        ],
+        &StopDuringKey(AtomicU32::new(0)),
+    );
+    assert!(matches!(result, Err(KernelFailure::Cancelled)));
+}
+
+#[test]
+fn trino_noncryptographic_hashes_match_binary_vectors_and_selection() {
+    // Trino 484 with Airlift Slice 2.9. Each row includes Murmur3, Spooky32,
+    // Spooky64 and xxHash64 for the same original bytes.
+    let vectors = [
+        (
+            0,
+            [
+                "00000000000000000000000000000000",
+                "6BF50919",
+                "232706FC6BF50919",
+                "EF46DB3751D8E999",
+            ],
+        ),
+        (
+            15,
+            [
+                "A414FD3C778DBFFF7516DB2A2D3F886F",
+                "1B24D0BD",
+                "20B7117B1B24D0BD",
+                "59F95BAD12D14C9D",
+            ],
+        ),
+        (
+            16,
+            [
+                "2AEC68238A535C02E747611F7F7FB619",
+                "2217D963",
+                "3230BB182217D963",
+                "3A5B1165D151AA50",
+            ],
+        ),
+        (
+            17,
+            [
+                "1E45A7417EDBD4FAA6F6E4866F9DD682",
+                "0F24ABED",
+                "0CE85FAF0F24ABED",
+                "C0BBB6AC5DBEFE29",
+            ],
+        ),
+        (
+            31,
+            [
+                "136F76DE367083F1F85121CCD87B603C",
+                "5DA36361",
+                "3D1A7AB25DA36361",
+                "44CC9EFE5D2D0233",
+            ],
+        ),
+        (
+            32,
+            [
+                "FBB9B47C18F61A89EC1B6A68E20F4797",
+                "ED0FBE43",
+                "56009C3BED0FBE43",
+                "0E1AAB1D173CF196",
+            ],
+        ),
+        (
+            33,
+            [
+                "E3A71437C0D667CED72E264C657E0361",
+                "3544D087",
+                "A2433B733544D087",
+                "5C820B4B4FE28FDC",
+            ],
+        ),
+        (
+            95,
+            [
+                "1E3B072055C81FBE42B0F506AFC2C553",
+                "682138AF",
+                "57D9CB3C682138AF",
+                "D8137F7D8598EB90",
+            ],
+        ),
+        (
+            96,
+            [
+                "CCD1610CC6E4D4B966146DC0D0753568",
+                "4DF41431",
+                "350363B64DF41431",
+                "C0331DAE6E064E2C",
+            ],
+        ),
+        (
+            97,
+            [
+                "375207D2D9B6181CE92895613396AD57",
+                "A1B1A69B",
+                "F67F6674A1B1A69B",
+                "BC3294E0954E656F",
+            ],
+        ),
+        (
+            191,
+            [
+                "4EDF8DDD0E2372F3CD52CD4AF1F375D4",
+                "90FF804F",
+                "BB42431690FF804F",
+                "3DE75BA3B70809F6",
+            ],
+        ),
+        (
+            192,
+            [
+                "691FABE05E9352A85BBE9197282138B6",
+                "7BC0E66C",
+                "DFDBBE377BC0E66C",
+                "4FF6EA8E1D21DD1B",
+            ],
+        ),
+        (
+            193,
+            [
+                "9926318CFF7CCCE6A1EADA17C3720B1F",
+                "23F8F6D9",
+                "9237809C23F8F6D9",
+                "9D1A4FC7215CBA6D",
+            ],
+        ),
+        (
+            257,
+            [
+                "123F2B71370CF0D6FB5144AC836628F2",
+                "6964E48F",
+                "C2FABD886964E48F",
+                "750F529A50862B96",
+            ],
+        ),
+        (
+            385,
+            [
+                "FEF6D89E08E8DD16B801E0DF6C3292B5",
+                "4CA6D853",
+                "40E1FDF64CA6D853",
+                "EEE88B30D8E7A504",
+            ],
+        ),
+    ];
+    let inputs: Vec<_> = vectors
+        .iter()
+        .map(|(length, _)| digest_vector_input(*length))
+        .collect();
+    let mut rows = vec![Some(&b"p"[..]), None];
+    rows.extend(inputs.iter().map(|bytes| Some(bytes.as_slice())));
+    let sources: [ArrayRef; 2] = [
+        Arc::new(BinaryArray::from(rows.clone())),
+        Arc::new(BinaryViewArray::from(rows)),
+    ];
+    let selected: Vec<_> = (1..sources[0].len()).collect();
+    for (index, name) in [
+        "murmur3",
+        "spooky_hash_v2_32",
+        "spooky_hash_v2_64",
+        "xxhash64",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let expected: Vec<_> = std::iter::once(None)
+            .chain(vectors.iter().map(|(_, digests)| Some(digests[index])))
+            .collect();
+        for source in &sources {
+            let selection = Selection::try_sparse(source.len(), &selected).unwrap();
+            let (values, errors) = evaluate_selected_call(
+                name,
+                selection,
+                &[EvaluatedArgument::Column(source)],
+                &Control,
+            )
+            .unwrap();
+            assert!(errors.is_empty(), "{name}");
+            assert_eq!(
+                digest_hex(&values)
+                    .iter()
+                    .map(Option::as_deref)
+                    .collect::<Vec<_>>(),
+                expected,
+                "{name} on {}",
+                source.data_type(),
+            );
+        }
+    }
 }
 
 #[test]
