@@ -57,6 +57,7 @@ pub(crate) enum StatsMissingReason {
     NoDataFiles,
     ManifestMissingRowCount,
     StatsFileMissing,
+    TableChangesStatisticsUnavailable,
     ConnectorUnsupported(String),
     CatalogLoadError(String),
     ColumnNotReported(String),

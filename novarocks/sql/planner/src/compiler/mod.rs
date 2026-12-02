@@ -2779,20 +2779,32 @@ fn collect_statistics(
     ) -> Result<(), SqlCompileError> {
         if let crate::optimizer::operator::Operator::LogicalScan(scan) = &mut expr.op {
             let crate::planner::table::ScanSource::Sql(source) = &scan.table.source;
-            if !matches!(
+            let stats_ref = crate::optimizer::stats_input::StatsRef::new(plan.next_stats_ref);
+            plan.next_stats_ref += 1;
+            scan.stats_ref = Some(stats_ref);
+            let (label, stats) = if matches!(
                 source.kind,
                 crate::planner::table::SqlScanKind::TableChanges { .. }
             ) {
-                let stats_ref = crate::optimizer::stats_input::StatsRef::new(plan.next_stats_ref);
-                plan.next_stats_ref += 1;
-                scan.stats_ref = Some(stats_ref);
-                let (label, stats) =
-                    snapshot.collect_table_statistics(&scan.database, &scan.table)?;
-                plan.snapshot.insert(stats_ref, label, stats);
+                use crate::optimizer::stats_input::{BaseTableStatistics, StatsMissingReason};
+                let label = format!(
+                    "{}.system.table_changes({}.{})",
+                    source.table.catalog, source.table.namespace, source.table.table
+                );
+                (
+                    label,
+                    BaseTableStatistics::missing(
+                        StatsMissingReason::TableChangesStatisticsUnavailable,
+                    ),
+                )
+            } else {
+                let stats = snapshot.collect_table_statistics(&scan.database, &scan.table)?;
                 if let Some(volume) = snapshot.scan_volume(&scan.table) {
                     plan.snapshot.set_file_bytes(stats_ref, volume.bytes);
                 }
-            }
+                stats
+            };
+            plan.snapshot.insert(stats_ref, label, stats);
         }
         for child in &mut expr.children {
             walk(snapshot, child, plan)?;
