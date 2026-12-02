@@ -5,7 +5,7 @@
 use std::{fmt, sync::Arc};
 
 use ed25519_dalek::{SigningKey, pkcs8::EncodePrivateKey};
-use novarocks_types::NativeEndpoint;
+use novarocks_types::RpcEndpoint;
 use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose, PKCS_ED25519};
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
@@ -14,29 +14,29 @@ use rustls::{
     version::TLS13,
 };
 
-use crate::{NativeTrust, NativeTrustFailureKind};
+use crate::{RpcTrust, RpcTrustFailureKind};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum NativeTransportMode {
+pub enum RpcTransportMode {
     Disabled,
     Automatic,
     Pem,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct NativeTransportProfile {
-    mode: NativeTransportMode,
+pub struct RpcTransportProfile {
+    mode: RpcTransportMode,
 }
 
-impl NativeTransportProfile {
-    pub fn new(mode: NativeTransportMode) -> Self {
+impl RpcTransportProfile {
+    pub fn new(mode: RpcTransportMode) -> Self {
         Self { mode }
     }
-    pub fn mode(&self) -> NativeTransportMode {
+    pub fn mode(&self) -> RpcTransportMode {
         self.mode
     }
     pub fn uses_tls(&self) -> bool {
-        self.mode != NativeTransportMode::Disabled
+        self.mode != RpcTransportMode::Disabled
     }
     pub fn tls13_only(&self) -> bool {
         self.uses_tls()
@@ -64,7 +64,7 @@ impl PemTransportMaterial {
         certificate_chain: Vec<u8>,
         private_key: Vec<u8>,
         trust_roots: Vec<u8>,
-    ) -> Result<Self, NativeTrustFailureKind> {
+    ) -> Result<Self, RpcTrustFailureKind> {
         let material = Self {
             certificate_chain,
             private_key,
@@ -73,9 +73,9 @@ impl PemTransportMaterial {
         material.parse_parts().map(|_| material)
     }
 
-    pub fn tls_material(&self) -> Result<NativeTlsMaterial, NativeTrustFailureKind> {
+    pub fn tls_material(&self) -> Result<RpcTlsMaterial, RpcTrustFailureKind> {
         let (certificates, private_key, roots) = self.parse_parts()?;
-        NativeTlsMaterial::from_parts(certificates, private_key, roots)
+        RpcTlsMaterial::from_parts(certificates, private_key, roots)
     }
 
     fn parse_parts(
@@ -86,27 +86,27 @@ impl PemTransportMaterial {
             PrivateKeyDer<'static>,
             RootCertStore,
         ),
-        NativeTrustFailureKind,
+        RpcTrustFailureKind,
     > {
         let certificates = CertificateDer::pem_slice_iter(&self.certificate_chain)
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| NativeTrustFailureKind::TransportConfiguration)?;
+            .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
         if certificates.is_empty() {
-            return Err(NativeTrustFailureKind::TransportConfiguration);
+            return Err(RpcTrustFailureKind::TransportConfiguration);
         }
         let private_key = PrivateKeyDer::from_pem_slice(&self.private_key)
-            .map_err(|_| NativeTrustFailureKind::TransportConfiguration)?;
+            .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
         let roots = CertificateDer::pem_slice_iter(&self.trust_roots)
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| NativeTrustFailureKind::TransportConfiguration)?;
+            .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
         if roots.is_empty() {
-            return Err(NativeTrustFailureKind::TransportConfiguration);
+            return Err(RpcTrustFailureKind::TransportConfiguration);
         }
         let mut store = RootCertStore::empty();
         for root in roots {
             store
                 .add(root)
-                .map_err(|_| NativeTrustFailureKind::TransportConfiguration)?;
+                .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
         }
         Ok((certificates, private_key, store))
     }
@@ -119,21 +119,21 @@ impl fmt::Debug for PemTransportMaterial {
 }
 
 #[derive(Clone)]
-pub struct NativeTlsMaterial {
+pub struct RpcTlsMaterial {
     server: Arc<ServerConfig>,
     client: Arc<ClientConfig>,
 }
 
-impl NativeTlsMaterial {
+impl RpcTlsMaterial {
     fn from_parts(
         certificates: Vec<CertificateDer<'static>>,
         private_key: PrivateKeyDer<'static>,
         roots: RootCertStore,
-    ) -> Result<Self, NativeTrustFailureKind> {
+    ) -> Result<Self, RpcTrustFailureKind> {
         let mut server = ServerConfig::builder_with_protocol_versions(&[&TLS13])
             .with_no_client_auth()
             .with_single_cert(certificates, private_key)
-            .map_err(|_| NativeTrustFailureKind::TransportConfiguration)?;
+            .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
         server.alpn_protocols = vec![b"h2".to_vec()];
         server.max_early_data_size = 0;
         server.send_tls13_tickets = 0;
@@ -156,24 +156,24 @@ impl NativeTlsMaterial {
     }
 }
 
-impl fmt::Debug for NativeTlsMaterial {
+impl fmt::Debug for RpcTlsMaterial {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("NativeTlsMaterial(REDACTED)")
+        f.write_str("RpcTlsMaterial(REDACTED)")
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct AutomaticTlsMaterial {
-    local_endpoint: NativeEndpoint,
-    local: NativeTlsMaterial,
-    trust: NativeTrust,
+    local_endpoint: RpcEndpoint,
+    local: RpcTlsMaterial,
+    trust: RpcTrust,
 }
 
 impl AutomaticTlsMaterial {
     pub fn for_endpoint(
-        trust: NativeTrust,
-        local_endpoint: NativeEndpoint,
-    ) -> Result<Self, NativeTrustFailureKind> {
+        trust: RpcTrust,
+        local_endpoint: RpcEndpoint,
+    ) -> Result<Self, RpcTrustFailureKind> {
         let local = Self::material_for_seed(trust.automatic_tls_seed(), &local_endpoint)?;
         Ok(Self {
             local_endpoint,
@@ -181,7 +181,7 @@ impl AutomaticTlsMaterial {
             trust,
         })
     }
-    pub fn local_endpoint(&self) -> &NativeEndpoint {
+    pub fn local_endpoint(&self) -> &RpcEndpoint {
         &self.local_endpoint
     }
     pub(crate) fn server_config(&self) -> Arc<ServerConfig> {
@@ -189,38 +189,38 @@ impl AutomaticTlsMaterial {
     }
     pub(crate) fn client_config_for(
         &self,
-        remote: &NativeEndpoint,
-    ) -> Result<Arc<ClientConfig>, NativeTrustFailureKind> {
+        remote: &RpcEndpoint,
+    ) -> Result<Arc<ClientConfig>, RpcTrustFailureKind> {
         Self::material_for_seed(self.trust.automatic_tls_seed(), remote)
             .map(|material| material.client_config())
     }
 
     fn material_for_seed(
         seed: &[u8; 32],
-        endpoint: &NativeEndpoint,
-    ) -> Result<NativeTlsMaterial, NativeTrustFailureKind> {
+        endpoint: &RpcEndpoint,
+    ) -> Result<RpcTlsMaterial, RpcTrustFailureKind> {
         let signing_key = SigningKey::from_bytes(seed);
         let key_der = signing_key
             .to_pkcs8_der()
-            .map_err(|_| NativeTrustFailureKind::TransportConfiguration)?;
+            .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
         let key_pair = KeyPair::from_pkcs8_der_and_sign_algo(
             &PrivatePkcs8KeyDer::from(key_der.as_bytes().to_vec()),
             &PKCS_ED25519,
         )
-        .map_err(|_| NativeTrustFailureKind::TransportConfiguration)?;
+        .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
         let mut parameters = CertificateParams::new(vec![endpoint.host().to_string()])
-            .map_err(|_| NativeTrustFailureKind::TransportConfiguration)?;
+            .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
         parameters.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         parameters.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         let certificate = parameters
             .self_signed(&key_pair)
-            .map_err(|_| NativeTrustFailureKind::TransportConfiguration)?;
+            .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
         let certificate_der = CertificateDer::from(certificate.der().to_vec());
         let mut roots = RootCertStore::empty();
         roots
             .add(certificate_der.clone())
-            .map_err(|_| NativeTrustFailureKind::TransportConfiguration)?;
-        NativeTlsMaterial::from_parts(
+            .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
+        RpcTlsMaterial::from_parts(
             vec![certificate_der],
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der.as_bytes().to_vec())),
             roots,
@@ -235,7 +235,7 @@ mod tests {
     use bytes::Bytes;
     use http::Request;
     use novarocks_secret::SecretValue;
-    use novarocks_types::NativeEndpoint;
+    use novarocks_types::RpcEndpoint;
     use rcgen::generate_simple_self_signed;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -244,19 +244,19 @@ mod tests {
 
     use super::{AutomaticTlsMaterial, PemTransportMaterial};
     use crate::{
-        ManualClock, NativeCallerSubject, NativeTransportMode, NativeTrust, NativeTrustFailureKind,
+        ManualClock, RpcCallerSubject, RpcTransportMode, RpcTrust, RpcTrustFailureKind,
         ValidatedSharedSecret,
-        adapter::{NativeEndpointConnector, NativeIncomingAdapter},
+        adapter::{RpcEndpointConnector, RpcIncomingAdapter},
         deployment::DeploymentId,
     };
 
-    fn trust() -> NativeTrust {
-        NativeTrust::new_with_clock(
+    fn trust() -> RpcTrust {
+        RpcTrust::new_with_clock(
             DeploymentId::parse("analytics-prod").unwrap(),
             ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
                 .unwrap(),
-            NativeCallerSubject::parse("be@localhost:9080").unwrap(),
-            NativeTransportMode::Automatic,
+            RpcCallerSubject::parse("be@localhost:9080").unwrap(),
+            RpcTransportMode::Automatic,
             Arc::new(ManualClock::new(1_700_000_000)),
         )
     }
@@ -265,10 +265,10 @@ mod tests {
     async fn automatic_tls_is_tls13_h2_and_binds_the_exact_reference_identity() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let endpoint: NativeEndpoint = format!("127-0-0-1.ip:{port}").parse().unwrap();
+        let endpoint: RpcEndpoint = format!("127-0-0-1.ip:{port}").parse().unwrap();
         let material = AutomaticTlsMaterial::for_endpoint(trust(), endpoint.clone()).unwrap();
-        let server = NativeIncomingAdapter::automatic(&material);
-        let client = NativeEndpointConnector::automatic(endpoint, &material).unwrap();
+        let server = RpcIncomingAdapter::automatic(&material);
+        let client = RpcEndpointConnector::automatic(endpoint, &material).unwrap();
         let server_task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let stream = server.accept(stream).await.unwrap();
@@ -316,15 +316,15 @@ mod tests {
     /// own words.
     ///
     /// The classification alone does not tell an operator what to do: a refused
-    /// connection and an exhausted descriptor table are both "native peer is
+    /// connection and an exhausted descriptor table are both "RPC peer is
     /// unreachable", and they send them to opposite places.
     #[tokio::test]
     async fn a_refused_connection_keeps_the_operating_system_reason() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
-        let endpoint: NativeEndpoint = format!("127.0.0.1:{port}").parse().unwrap();
-        let failure = NativeEndpointConnector::plaintext(endpoint)
+        let endpoint: RpcEndpoint = format!("127.0.0.1:{port}").parse().unwrap();
+        let failure = RpcEndpointConnector::plaintext(endpoint)
             .connect()
             .await
             .err()
@@ -340,21 +340,21 @@ mod tests {
             "unexpected reason: {failure}"
         );
         assert!(
-            format!("{failure}").contains("native peer is unreachable"),
+            format!("{failure}").contains("RPC peer is unreachable"),
             "the classification must survive alongside the reason: {failure}"
         );
-        assert_eq!(failure.kind(), NativeTrustFailureKind::TransportUnreachable);
+        assert_eq!(failure.kind(), RpcTrustFailureKind::TransportUnreachable);
     }
 
     #[tokio::test]
     async fn automatic_tls_rejects_the_wrong_reference_leaf() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let endpoint: NativeEndpoint = format!("localhost:{port}").parse().unwrap();
-        let wrong: NativeEndpoint = format!("127.0.0.1:{port}").parse().unwrap();
+        let endpoint: RpcEndpoint = format!("localhost:{port}").parse().unwrap();
+        let wrong: RpcEndpoint = format!("127.0.0.1:{port}").parse().unwrap();
         let material = AutomaticTlsMaterial::for_endpoint(trust(), endpoint.clone()).unwrap();
-        let server = NativeIncomingAdapter::automatic(&material);
-        let client = NativeEndpointConnector::automatic(wrong, &material).unwrap();
+        let server = RpcIncomingAdapter::automatic(&material);
+        let client = RpcEndpointConnector::automatic(wrong, &material).unwrap();
         let server_task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             assert!(server.accept(stream).await.is_err());
@@ -380,9 +380,9 @@ mod tests {
         assert!(!tls.client_config().enable_early_data);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let server = NativeIncomingAdapter::pem(&tls);
+        let server = RpcIncomingAdapter::pem(&tls);
         let client =
-            NativeEndpointConnector::pem(format!("127-0-0-1.ip:{port}").parse().unwrap(), &tls);
+            RpcEndpointConnector::pem(format!("127-0-0-1.ip:{port}").parse().unwrap(), &tls);
         let server_task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut stream = server.accept(stream).await.unwrap();
@@ -406,7 +406,7 @@ mod tests {
         );
         assert_eq!(
             missing_key.unwrap_err(),
-            NativeTrustFailureKind::TransportConfiguration
+            RpcTrustFailureKind::TransportConfiguration
         );
         let private_key = certified.key_pair.serialize_pem();
         let truncated_key = private_key.lines().take(2).collect::<Vec<_>>().join("\n");
@@ -419,7 +419,7 @@ mod tests {
         );
         assert_eq!(
             truncated.unwrap_err(),
-            NativeTrustFailureKind::TransportConfiguration
+            RpcTrustFailureKind::TransportConfiguration
         );
     }
 }

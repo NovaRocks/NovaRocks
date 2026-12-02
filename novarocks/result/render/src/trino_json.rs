@@ -115,16 +115,16 @@ impl CellCursor {
         if row >= array.len() {
             return Err(error(E::SchemaMismatch));
         }
-        if array.is_null(row) || matches!(field.native_type, N::Null) {
+        if array.is_null(row) || matches!(field.render_type, N::Null) {
             if mode == ValueText::MapKey {
                 return Err(invalid_value());
             }
-            if !field.nullable && !matches!(field.native_type, N::Null) {
+            if !field.nullable && !matches!(field.render_type, N::Null) {
                 return Err(error(E::SchemaMismatch));
             }
             return self.literal(b"null");
         }
-        match &field.native_type {
+        match &field.render_type {
             N::List(_) => {
                 let (values, start, end) = list_values(&array, row)?;
                 self.literal(b"]")?;
@@ -197,9 +197,9 @@ impl CellCursor {
                 self.push(EncodeStep::Atom(atom))?;
             }
             N::Json => {
-                self.native_json.as_mut().ok_or_else(invalid)?.reset();
+                self.json_value.as_mut().ok_or_else(invalid)?.reset();
                 let stream =
-                    Stream::new(Source::array(array, row), Mode::NativeJson { escape: !key });
+                    Stream::new(Source::array(array, row), Mode::JsonValue { escape: !key });
                 if !key {
                     self.literal(b"\"")?;
                 }
@@ -211,7 +211,7 @@ impl CellCursor {
             N::String | N::Binary | N::BoundedCharacter(_) => {
                 let mut stream = Stream::new(
                     Source::array(array, row),
-                    if matches!(field.native_type, N::Binary) {
+                    if matches!(field.render_type, N::Binary) {
                         Mode::Base64
                     } else if key {
                         Mode::RawUtf8
@@ -219,12 +219,12 @@ impl CellCursor {
                         Mode::Json
                     },
                 );
-                if !matches!(field.native_type, N::Binary) {
+                if !matches!(field.render_type, N::Binary) {
                     stream.utf8 = Some(Utf8::default());
                 }
                 // VARCHAR declarations constrain typed construction and map-key
                 // object conversion. Ordinary JSON values write the evaluated text.
-                if let N::BoundedCharacter(character) = field.native_type
+                if let N::BoundedCharacter(character) = field.render_type
                     && (key || character.kind() == CharacterKind::Char)
                 {
                     stream.character = Some((character, character.length()));
@@ -385,7 +385,7 @@ pub(super) fn scalar(
     key: bool,
     budget: &mut Budget,
 ) -> Result<Atom, RenderError> {
-    let atom = match &field.native_type {
+    let atom = match &field.render_type {
         N::Boolean => Atom::literal(if down::<BooleanArray>(array)?.value(row) {
             b"true"
         } else {
@@ -422,7 +422,7 @@ pub(super) fn scalar(
             return quoted(temporal(
                 time_raw(array, row)?,
                 *unit,
-                &field.native_type,
+                &field.render_type,
                 parametric || key,
             )?);
         }
@@ -804,7 +804,7 @@ fn timezone(
 
 pub(super) fn validate_schema(schema: &ClientRenderSchema) -> Result<(), RenderError> {
     fn visit(field: &RenderField) -> Result<(), RenderError> {
-        match &field.native_type {
+        match &field.render_type {
             N::Timestamp {
                 timezone: Some(zone),
                 ..

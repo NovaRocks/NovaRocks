@@ -141,7 +141,7 @@ pub struct AttemptSources {
     pub publication: AttemptSourceId,
     pub qa: AttemptSourceId,
     pub process: AttemptSourceId,
-    pub native: AttemptSourceId,
+    pub backend_source: AttemptSourceId,
     pub transport: AttemptSourceId,
     pub subscription: AttemptSourceId,
     pub observation: AttemptSourceId,

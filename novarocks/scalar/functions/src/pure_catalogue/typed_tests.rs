@@ -16,7 +16,7 @@
 // under the License.
 
 //! Real CPU fixtures for atomic catalogue ownership. These do not install
-//! production kernels, authorize MEM allocations or prove native acceptance.
+//! production kernels, authorize MEM allocations or prove distributed acceptance.
 
 use super::tests::{assert_preparation_provenance, checked_into_parts};
 use super::*;

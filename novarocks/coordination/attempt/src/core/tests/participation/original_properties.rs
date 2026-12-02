@@ -46,7 +46,7 @@ fn original_participation_waits_for_its_own_acquire_receipt_before_establish() {
     );
     let sources = fixture.sources;
     let received = fixture.step(
-        sources.native,
+        sources.backend_source,
         AttemptInput::Executor(ExecutorFact::Operation(reply(
             &operation,
             generation,

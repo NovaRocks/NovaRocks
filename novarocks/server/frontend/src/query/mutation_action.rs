@@ -17,7 +17,7 @@
 
 //! Governed UPDATE/MERGE stages over the original signed mutation authors.
 
-use super::statement_computation::{StatementComputation, StatementNativeTail};
+use super::statement_computation::{StatementComputation, StatementTail};
 use super::statement_publication::StatementPublication;
 use super::*;
 use crate::dml::{attempt::DmlPublicationAttempt, error::DmlExecutionError};
@@ -35,7 +35,7 @@ use crate::query_execution::{
 };
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
-    api::StatementNativeHealthFailure,
+    api::StatementBackendHealthFailure,
     session_control::{
         GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
         StatementActionValue,
@@ -110,11 +110,11 @@ async fn prepare_phase(
 }
 async fn close_provider(
     custody: Arc<FrontendCompletionCustody>,
-) -> Result<(), StatementNativeHealthFailure> {
+) -> Result<(), StatementBackendHealthFailure> {
     custody.close().await
 }
 type PhaseFuture = Pin<Box<dyn Future<Output = Result<PhaseValue, DmlExecutionError>> + Send>>;
-type CloseFuture = Pin<Box<dyn Future<Output = Result<(), StatementNativeHealthFailure>> + Send>>;
+type CloseFuture = Pin<Box<dyn Future<Output = Result<(), StatementBackendHealthFailure>> + Send>>;
 
 #[derive(Default)]
 struct PhasePreparation {
@@ -208,21 +208,21 @@ struct MutationAction {
     context: ConnectorRequestContext,
     computation: Option<Computation>,
     ready: Option<ReadyWriteComputation>,
-    inline_tail: Option<StatementNativeTail>,
+    inline_tail: Option<StatementTail>,
     facts: Option<Arc<PreparedMutationFacts>>,
     mor: Option<Arc<PreparedMorMutationWrite>>,
     preparation: PhasePreparation,
     assembly: Option<Box<PreparedDmlWriteAssembly>>,
     provider: Option<Arc<FrontendCompletionCustody>>,
     close: Option<CloseFuture>,
-    close_result: Option<Result<(), StatementNativeHealthFailure>>,
+    close_result: Option<Result<(), StatementBackendHealthFailure>>,
     failure: Option<DmlExecutionError>,
     selected: Option<Result<(), QueryServiceError>>,
     affected_rows: MutationAffectedRows,
     publication: Option<StatementPublication>,
     phase: Phase,
     busy: bool,
-    health: StatementNativeHealthFailure,
+    health: StatementBackendHealthFailure,
 }
 impl MutationAction {
     fn session(&self) -> Option<Arc<ConnectorWriteSession>> {
@@ -257,14 +257,14 @@ impl MutationAction {
             .release_result_aliases()
             .map_err(|_| internal_error("mutation computation result aliases did not retire"))?;
         if self.inline_tail.is_some() {
-            return Err(internal_error("mutation Native tail storage is occupied"));
+            return Err(internal_error("mutation Tail storage is occupied"));
         }
         let tail = self
             .computation
             .as_mut()
             .unwrap()
-            .take_native_tail()
-            .map_err(|_| internal_error("mutation computation Native tail handoff was refused"))?;
+            .take_tail()
+            .map_err(|_| internal_error("mutation computation Tail handoff was refused"))?;
         self.inline_tail = Some(tail);
         drop(self.computation.take());
         Ok(())
@@ -584,8 +584,8 @@ impl std::fmt::Display for MutationExitUnproven {
     }
 }
 impl std::error::Error for MutationExitUnproven {}
-fn health() -> StatementNativeHealthFailure {
-    StatementNativeHealthFailure::actual_exit_unproven(
+fn health() -> StatementBackendHealthFailure {
+    StatementBackendHealthFailure::actual_exit_unproven(
         "mutation source exit is unproven",
         Arc::new(MutationExitUnproven),
     )
@@ -611,7 +611,7 @@ impl GovernedStatementAction for MutationAction {
         self.busy = false;
         result
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.busy
             .then(|| self.health.clone())
             .or_else(|| self.preparation.busy.then(|| self.health.clone()))
@@ -635,7 +635,7 @@ impl GovernedStatementAction for MutationAction {
             .or_else(|| {
                 self.inline_tail
                     .as_ref()
-                    .and_then(StatementNativeTail::local_health_failure)
+                    .and_then(StatementTail::local_health_failure)
             })
             .or_else(|| {
                 self.publication
@@ -655,7 +655,7 @@ impl GovernedStatementAction for MutationAction {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() || self.busy || self.phase != Phase::Done {
             return Err(self.health.clone());
         }
@@ -693,20 +693,20 @@ impl GovernedStatementAction for MutationAction {
     }
 }
 struct MutationResidual {
-    inline_tail: Option<StatementNativeTail>,
+    inline_tail: Option<StatementTail>,
     session: Option<Arc<ConnectorWriteSession>>,
     publication: Option<StatementPublication>,
     io: Option<Arc<MetadataIoAdmission>>,
     continuation_error: Option<WorkError>,
     failure: Option<DmlExecutionError>,
-    health: StatementNativeHealthFailure,
+    health: StatementBackendHealthFailure,
     busy: bool,
 }
 impl GovernedStatementResidual for MutationResidual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if self.busy {
             return Poll::Ready(Err(self.health.clone()));
         }

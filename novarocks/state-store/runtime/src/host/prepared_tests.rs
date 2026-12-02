@@ -116,9 +116,7 @@ impl StateStoreProviderInstance for Instance {
     fn descriptor(&self) -> &StateStoreProviderDescriptor {
         &self.descriptor
     }
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store::SharedDependency>> {
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
         self.dependencies.clone()
     }
     fn blocking_source_vocabulary(&self) -> Option<StateStoreBlockingSourceVocabulary> {
@@ -162,9 +160,7 @@ impl StateStoreProviderFactory for Factory {
     fn descriptor(&self) -> &StateStoreProviderDescriptor {
         &DESCRIPTOR
     }
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store::SharedDependency>> {
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
         self.dependencies.clone()
     }
     fn blocking_source_vocabulary(&self) -> Option<StateStoreBlockingSourceVocabulary> {

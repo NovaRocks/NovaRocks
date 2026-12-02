@@ -33,7 +33,7 @@ max-threads = 2
 [test-groups.process-mechanics]
 max-threads = 2
 
-# These targets start native servers or clusters and consume two global slots.
+# These targets start servers or clusters and consume two global slots.
 [[profile.default.overrides]]
 filter = 'package(/novarocks-cluster-harness/) | (package(/novarocks-server/) & binary(/server_binary_smoke/))'
 test-group = "native-process"

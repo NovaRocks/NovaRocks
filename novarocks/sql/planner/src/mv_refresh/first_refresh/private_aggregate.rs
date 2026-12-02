@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact native SQL artifacts for the private aggregate T and the visible S.
+//! Exact SQL artifacts for the private aggregate T and the visible S.
 
 pub(super) mod branch_union;
 pub(super) mod fan_in;
@@ -174,7 +174,7 @@ impl SqlMvPrivateAggregatePlanAvailability {
     }
 }
 
-/// Check the shape supported by the private native producers against the
+/// Check the shape supported by the private producers against the
 /// actual admitted calls. Provider window and preservation facts are checked
 /// separately against the corresponding captured bindings.
 pub fn private_aggregate_plan_availability(
@@ -668,7 +668,8 @@ fn prepare_private_aggregate_result(
         .iter()
         .map(|column| {
             let ident = build::identifier(build::ident(column.ddl.name.clone(), true));
-            novarocks_sql_parser::printer::print_expression(&ident).map_err(|error| error.to_string())
+            novarocks_sql_parser::printer::print_expression(&ident)
+                .map_err(|error| error.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?
         .join(", ");
@@ -1661,9 +1662,7 @@ fn build_state_branch(
                 component_rows.insert(id, (decl.clone(), call.contract.clone()));
             }
             _ => {
-                return Err(invalid(
-                    "private aggregate has no admitted native state builder",
-                ));
+                return Err(invalid("private aggregate has no admitted state builder"));
             }
         }
     }

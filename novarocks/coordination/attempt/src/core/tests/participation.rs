@@ -88,13 +88,13 @@ fn next_qa_settlement_is_authored_by_a_separate_timer_input() {
         .map(|receipt| receipt.reply.operation_id())
         .collect();
     let mut next_input = 1;
-    let mut step = |source, input, native_tail| {
+    let mut step = |source, input, backend_tail| {
         let claim = AttemptInputClaim {
             source,
             input: AttemptInputId(id(next_input)),
-            native_cut: Some(AttemptSourceCut {
-                source: sources.native,
-                tail: native_tail,
+            backend_cut: Some(AttemptSourceCut {
+                source: sources.backend_source,
+                tail: backend_tail,
             }),
             selected_cut: Some(AttemptSourceCut {
                 source: sources.observation,
@@ -107,7 +107,7 @@ fn next_qa_settlement_is_authored_by_a_separate_timer_input() {
     step(sources.actor, AttemptInput::Bootstrap, None);
     for receipt in receipts {
         step(
-            sources.native,
+            sources.backend_source,
             AttemptInput::Executor(ExecutorFact::Operation(receipt)),
             Some(AttemptInputId(id(3))),
         );
@@ -161,7 +161,10 @@ fn next_qa_settlement_is_authored_by_a_separate_timer_input() {
         request = step(sources.actor, AttemptInput::Timer, None);
     }
     assert_eq!(request.round_result, Some(Ok(())));
-    assert_eq!(request.selection, InputSelection::Prefer(sources.native));
+    assert_eq!(
+        request.selection,
+        InputSelection::Prefer(sources.backend_source)
+    );
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -430,9 +433,9 @@ impl Fixture {
                 AttemptInputClaim {
                     source,
                     input: input_id,
-                    native_cut: Some(AttemptSourceCut {
-                        source: self.sources.native,
-                        tail: (source == self.sources.native).then_some(input_id),
+                    backend_cut: Some(AttemptSourceCut {
+                        source: self.sources.backend_source,
+                        tail: (source == self.sources.backend_source).then_some(input_id),
                     }),
                     selected_cut: Some(AttemptSourceCut {
                         source: self.sources.observation,
@@ -672,7 +675,7 @@ fn delayed_start_keeps_original_source_bootstrap_and_duplicate_checks() {
                 AttemptInputClaim {
                     source,
                     input: AttemptInputId(id(880)),
-                    native_cut: None,
+                    backend_cut: None,
                     selected_cut: None,
                 },
                 AttemptInput::StartProtocol,
@@ -771,7 +774,7 @@ fn stop_dispatches_the_original_actor_abort_after_terminal_cleanup() {
             ParticipationState::Aborting,
         )));
         let done = fixture.step(
-            fixture.sources.native,
+            fixture.sources.backend_source,
             AttemptInput::Executor(ExecutorFact::Operation(reply(
                 &operation, generation, receipt,
             ))),
@@ -933,7 +936,7 @@ fn send_fixture_admission(fixture: &mut Fixture) -> SentAdmission {
     assert!(
         fixture
             .step(
-                fixture.sources.native,
+                fixture.sources.backend_source,
                 AttemptInput::Executor(ExecutorFact::SendStarted {
                     effect: admission.send,
                     started_at: fixture.now,
@@ -1005,7 +1008,7 @@ fn ticket_after_logical_failure_stand_down_scan_settles_without_reissuing_abort(
         );
         fixture.now = fixture.now.saturating_add(Duration::from_secs(1));
         let received = fixture.step(
-            fixture.sources.native,
+            fixture.sources.backend_source,
             AttemptInput::Executor(ExecutorFact::Operation(reply(
                 &operation,
                 admission_generation,
@@ -1103,7 +1106,7 @@ fn ticket_after_logical_failure_stand_down_scan_settles_without_reissuing_abort(
         assert_eq!(sent.participation(), participation);
         assert_eq!(sent.cause(), request.cause());
         let started = fixture.step(
-            fixture.sources.native,
+            fixture.sources.backend_source,
             AttemptInput::Executor(ExecutorFact::SendStarted {
                 effect: send,
                 started_at: fixture.now,
@@ -1124,7 +1127,7 @@ fn ticket_after_logical_failure_stand_down_scan_settles_without_reissuing_abort(
                 .is_released()
         );
         let closed = fixture.step(
-            fixture.sources.native,
+            fixture.sources.backend_source,
             AttemptInput::Executor(ExecutorFact::Operation(reply(
                 &abort,
                 generation,
@@ -1190,7 +1193,7 @@ fn admission_ticket_waits_for_worker_expiry(receipt_delay: Duration, settlement_
     assert!(
         fixture
             .step(
-                sources.native,
+                sources.backend_source,
                 AttemptInput::Executor(ExecutorFact::Operation(reply(
                     &operation,
                     generation,
@@ -1295,8 +1298,8 @@ fn call_source_step(
         AttemptInputClaim {
             source,
             input: AttemptInputId(id(number)),
-            native_cut: Some(AttemptSourceCut {
-                source: core.sources.native,
+            backend_cut: Some(AttemptSourceCut {
+                source: core.sources.backend_source,
                 tail: None,
             }),
             selected_cut: Some(AttemptSourceCut {
@@ -1318,10 +1321,10 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
     let mut fixture = Fixture::new(BeforeStop::Active, 64);
     fixture
         .core
-        .begin_native_prefix(
+        .begin_prefix(
             fixture.now,
             AttemptSourceCut {
-                source: fixture.sources.native,
+                source: fixture.sources.backend_source,
                 tail: None,
             },
         )
@@ -1498,7 +1501,7 @@ fn remote_convergence_distinguishes_unused_admission_from_uncertain_or_held_part
                 assert!(withdraw.is_none());
                 let operation = OperationIntent::AcquireParticipationAdmissionTicket(sent.request);
                 fixture.step(
-                    fixture.sources.native,
+                    fixture.sources.backend_source,
                     AttemptInput::Executor(ExecutorFact::Operation(reply(
                         &operation,
                         sent.generation,

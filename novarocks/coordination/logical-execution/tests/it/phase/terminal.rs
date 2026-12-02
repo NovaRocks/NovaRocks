@@ -59,15 +59,15 @@ fn concluded_request_refusal_preserves_terminal_error_without_hiding_core_servic
                 CoreFault::UnknownAction,
             ),
             2 => {
-                let native = f.take(|b| {
+                let backend_action = f.take(|b| {
                     matches!(
                         b,
-                        LogicalEffectBody::Native(NativeEffect::RetirePreparation)
+                        LogicalEffectBody::Backend(BackendEffect::RetirePreparation)
                     )
                 });
                 (
                     LogicalInput::ActionResult {
-                        action: native.action,
+                        action: backend_action.action,
                         result: ActionResult::Consumer(ConsumerFact::Applied),
                     },
                     CoreFault::UnexpectedInput,

@@ -14,7 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Wire tags and byte ranges for native JSON. Item reads are shallow and
+//! Wire tags and byte ranges for JSON value. Item reads are shallow and
 //! allocate nothing. Functions owns the interpretation and validation of
 //! scalar values and container members.
 

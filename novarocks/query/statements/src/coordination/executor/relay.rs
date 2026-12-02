@@ -19,8 +19,8 @@
 //! exclusively from the logical owner; transport outcomes do not choose retry.
 
 use super::{
+    backend::BackendExecutor,
     consumer::{ConsumerExecutor, protocol, report},
-    native::NativeExecutor,
 };
 use crate::{
     api::*,
@@ -58,7 +58,7 @@ struct Attempt {
     stop: watch::Sender<bool>,
     started: bool,
     cut: Option<StreamedRowsComputedCut>,
-    rejected_ack: Option<super::native::RootAckFuture>,
+    rejected_ack: Option<super::backend::RootAckFuture>,
     rejected_consumer: Option<(InternalConsumerActivation, InternalConsumerExitReporter)>,
 }
 struct Pending {
@@ -75,19 +75,19 @@ struct State {
 }
 pub struct RelayExecutor {
     scope: WorkScope,
-    native: Arc<NativeExecutor>,
+    backend: Arc<BackendExecutor>,
     consumer: Arc<ConsumerExecutor>,
     state: Mutex<State>,
 }
 impl RelayExecutor {
     pub fn new(
         scope: WorkScope,
-        native: Arc<NativeExecutor>,
+        backend: Arc<BackendExecutor>,
         consumer: Arc<ConsumerExecutor>,
     ) -> Self {
         Self {
             scope,
-            native,
+            backend,
             consumer,
             state: Mutex::new(State {
                 next: 1,
@@ -187,7 +187,7 @@ impl RelayExecutor {
                     Ok(Some(end)) => RelayFact::EndRelayed {
                         activation,
                         root: self
-                            .native
+                            .backend
                             .retained_read_root(activation)
                             .expect("same original completed relay root"),
                         end,
@@ -225,8 +225,7 @@ impl RelayExecutor {
     async fn start(
         &self,
         activation: AttemptActivationIdentity,
-    ) -> Result<Option<RootResultEnd>, novarocks_logical_execution::input::FailureReport>
-    {
+    ) -> Result<Option<RootResultEnd>, novarocks_logical_execution::input::FailureReport> {
         let (mut source, mut stop) = {
             let mut state = self.lock();
             let a = state
@@ -248,17 +247,17 @@ impl RelayExecutor {
             return Ok(None);
         }
         let rows = self
-            .native
+            .backend
             .take_rows(activation)
             .map_err(report)?
-            .ok_or_else(|| report(protocol("relay Start has no original Native rows")))?;
+            .ok_or_else(|| report(protocol("relay Start has no original backend rows")))?;
         let binding = rows.binding;
         let root = binding.frontier.root();
         let carrier = self.consumer.carrier().map_err(report)?;
         validate_binding(&self.scope, &self.consumer, activation, &binding).map_err(report)?;
         // Keep the original computation observation with this pump. Accepted
         // Ready can retire preparation before the pump returns its cut.
-        let computation = self.native.streamed_computation_cut_handle().await;
+        let computation = self.backend.streamed_computation_cut_handle().await;
         if self.consumer.is_internal() {
             let original = self
                 .consumer
@@ -271,7 +270,7 @@ impl RelayExecutor {
             }
             let mut incoming = Some((original, exit));
             if let Err(error) = self
-                .native
+                .backend
                 .stage_supervised_consumer_in(activation, &mut incoming)
                 .await
             {
@@ -350,7 +349,7 @@ impl RelayExecutor {
         if let Some(ack) = final_ack.take() {
             let mut original = Some(ack.port.read(ack.request, ack.window));
             if let Err(error) = self
-                .native
+                .backend
                 .stage_root_ack_in(activation, root, &mut original)
             {
                 self.lock()
@@ -551,23 +550,65 @@ impl RelayExecutor {
                         RootReplyView::Data { body, .. } => Some(body),
                         _ => None,
                     };
-                    match frontier.accept(reply.response(), body).map_err(|error| report(QueryExecutionError::from_execution(novarocks_coordination_types::ExecutionFailureInput::new(error.failure_fact(), error.safe_detail(), novarocks_coordination_types::ExecutionFailureSite::RootRead { root }))))? {
+                    match frontier.accept(reply.response(), body).map_err(|error| {
+                        report(QueryExecutionError::from_execution(
+                            novarocks_coordination_types::ExecutionFailureInput::new(
+                                error.failure_fact(),
+                                error.safe_detail(),
+                                novarocks_coordination_types::ExecutionFailureSite::RootRead {
+                                    root,
+                                },
+                            ),
+                        ))
+                    })? {
                         RootRelayStep::Deliver { sequence, rows, .. } => {
-                            summary.accepted_packets = summary.accepted_packets.checked_add(1).ok_or_else(|| report(protocol("actual accepted packet count overflowed")))?;
-                            if !resident.publish(ResidentRootSegment { sequence, reply: Arc::new(reply), client_rows, rows }) { return Err(report(protocol("original resident window rejected its next segment"))); }
+                            summary.accepted_packets =
+                                summary.accepted_packets.checked_add(1).ok_or_else(|| {
+                                    report(protocol("actual accepted packet count overflowed"))
+                                })?;
+                            if !resident.publish(ResidentRootSegment {
+                                sequence,
+                                reply: Arc::new(reply),
+                                client_rows,
+                                rows,
+                            }) {
+                                return Err(report(protocol(
+                                    "original resident window rejected its next segment",
+                                )));
+                            }
                         }
                         RootRelayStep::AwaitTerminalControl => {
                             // A withdrawal is not a terminal verdict. The core
                             // retains exact control authority; no new read/ACK.
                             resident.freeze();
                             reading.take();
-                            let wait = relay_request(state, source, activation, RelayRequest::RootWithdrawn { root });
+                            let wait = relay_request(
+                                state,
+                                source,
+                                activation,
+                                RelayRequest::RootWithdrawn { root },
+                            );
                             tokio::select! { biased; _ = stopped(stop) => {}, result = wait => { result.map_err(report)?; stopped(stop).await; } }
-                            if let Some((_, delivery)) = delivering.take() { let _ = delivery.await; }
+                            if let Some((_, delivery)) = delivering.take() {
+                                let _ = delivery.await;
+                            }
                             return Ok(None);
                         }
-                        RootRelayStep::Refused(refusal) => return Err(report(QueryExecutionError::from_execution(novarocks_coordination_types::ExecutionFailureInput::new(refusal.fact(), refusal.detail().clone(), novarocks_coordination_types::ExecutionFailureSite::RootRead { root })))),
-                        RootRelayStep::Deferred(_) | RootRelayStep::NotReady | RootRelayStep::EndKnown(_) | RootRelayStep::Acknowledged => {}
+                        RootRelayStep::Refused(refusal) => {
+                            return Err(report(QueryExecutionError::from_execution(
+                                novarocks_coordination_types::ExecutionFailureInput::new(
+                                    refusal.fact(),
+                                    refusal.detail().clone(),
+                                    novarocks_coordination_types::ExecutionFailureSite::RootRead {
+                                        root,
+                                    },
+                                ),
+                            )));
+                        }
+                        RootRelayStep::Deferred(_)
+                        | RootRelayStep::NotReady
+                        | RootRelayStep::EndKnown(_)
+                        | RootRelayStep::Acknowledged => {}
                     }
                 }
             }

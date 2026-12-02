@@ -146,10 +146,10 @@ impl Fixture {
             },
         }
     }
-    fn tail(&self) -> CatalogNativeTail {
-        CatalogNativeTail::new(self.cpu.clone())
+    fn tail(&self) -> CatalogTail {
+        CatalogTail::new(self.cpu.clone())
     }
-    async fn close(mut self, tail: CatalogNativeTail) {
+    async fn close(mut self, tail: CatalogTail) {
         drop(tail);
         self.cpu.close().await.unwrap();
         drop(self.cpu);
@@ -164,7 +164,7 @@ impl Fixture {
 fn poll_context() -> Context<'static> {
     Context::from_waker(std::task::Waker::noop())
 }
-async fn closed(tail: &mut CatalogNativeTail) {
+async fn closed(tail: &mut CatalogTail) {
     tokio::time::timeout(
         Duration::from_secs(5),
         std::future::poll_fn(|cx| tail.poll_cpu_closed(cx)),

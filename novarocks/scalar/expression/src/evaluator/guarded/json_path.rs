@@ -385,7 +385,7 @@ impl TreeDriver<'_, '_> {
                     Some(PathItem::Null)
                 }
                 InputCell::Null => None,
-                InputCell::Parsed(bytes) => Some(PathItem::Native(
+                InputCell::Parsed(bytes) => Some(PathItem::JsonValue(
                     Node::from_root(bytes.as_bytes()).map_err(KernelFailure::from_domain)?,
                 )),
                 InputCell::Original(value) => {

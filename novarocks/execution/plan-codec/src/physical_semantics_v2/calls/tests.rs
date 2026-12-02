@@ -146,9 +146,7 @@ impl From<CompileControlError> for ClaimError {
 impl From<novarocks_expression_types::UnitError> for ClaimError {
     fn from(value: novarocks_expression_types::UnitError) -> Self {
         match value {
-            novarocks_expression_types::UnitError::Control(cause) => {
-                Self::Codec(E::Control(cause))
-            }
+            novarocks_expression_types::UnitError::Control(cause) => Self::Codec(E::Control(cause)),
             other => Self::Unit(other),
         }
     }
@@ -392,13 +390,11 @@ fn decode_checked(
         )
         .map_err(crate::host_projection_v2::ProjectionFailure::without_host)?;
         parts.claims = claims;
-        Ok(
-            novarocks_expression_types::BoundExprSet::try_from_parts_in(
-                parts,
-                unit_limits(),
-                &mut work,
-            )?,
-        )
+        Ok(novarocks_expression_types::BoundExprSet::try_from_parts_in(
+            parts,
+            unit_limits(),
+            &mut work,
+        )?)
     })();
     if matches!(&result, Err(ClaimError::Codec(E::Control(_)))) {
         return result;

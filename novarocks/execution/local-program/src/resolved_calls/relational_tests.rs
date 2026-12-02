@@ -17,7 +17,7 @@
 
 //! Real frozen catalogue attachments to actual local operator sites. The CPU
 //! fixtures execute only to verify borrowed handle identity and lifecycle;
-//! they are not production migration, native, or memory authorization evidence.
+//! they are not production migration, runtime, or memory authorization evidence.
 
 use super::*;
 use crate::*;
@@ -350,9 +350,7 @@ impl<'owner> Call<'owner> {
             .map(|ordinal| {
                 Some(
                     argument_unit
-                        .root(novarocks_expression_types::RootOrdinal::new(
-                            ordinal as u32,
-                        ))
+                        .root(novarocks_expression_types::RootOrdinal::new(ordinal as u32))
                         .unwrap()
                         .use_id,
                 )
@@ -953,7 +951,7 @@ fn program_result(
                     node.output_layout().clone(),
                 ),
                 None => ProgramNode::new(
-                    node.legacy_native_node_id().unwrap(),
+                    node.legacy_node_id().unwrap(),
                     kind,
                     node.output_layout().clone(),
                 ),

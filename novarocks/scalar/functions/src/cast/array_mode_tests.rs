@@ -23,9 +23,7 @@ use crate::{
 use arrow_array::{ArrayRef, LargeBinaryArray, ListArray};
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::Field;
-use novarocks_failure_types::{
-    FailureClass, FailureFact, FailureProjection, SharedFailureCause,
-};
+use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection, SharedFailureCause};
 use novarocks_function_types::kernel_failure::{
     DIVISION_BY_ZERO, INVALID_CAST_ARGUMENT, NUMERIC_OUT_OF_RANGE,
 };

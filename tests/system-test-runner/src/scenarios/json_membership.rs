@@ -14,13 +14,13 @@
 // KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Explicit native lifecycle coverage for JSON mark joins. The fixed integer
+//! Explicit lifecycle coverage for JSON mark joins. The fixed integer
 //! keys give an independent three-valued oracle; object key order differs on
 //! the two inputs. The existing joined SQL actor owns cancellation and reentry.
 use super::{
     connector::{create_catalog, create_warehouse},
-    native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec},
     query_lifecycle::{await_resource_convergence, resource_snapshot},
+    sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec},
     writer_statement_actor::{ReadSessionSettings, WriterActor, retain_write_result},
 };
 use crate::{
@@ -108,7 +108,7 @@ impl Scenario for JsonMembership {
                 "novarocks/execution/physical-plan/**",
                 "novarocks/execution/plan-codec/**",
                 "novarocks/failpoint/**",
-                "novarocks/scalar/functions/src/native_inlist*.rs",
+                "novarocks/scalar/functions/src/inlist*.rs",
                 "novarocks/scalar/functions/src/json_canonical*.rs",
                 "novarocks/scalar/functions/src/builtin/json_canonical*.rs",
                 "novarocks/scalar/functions/src/json_value.rs",
@@ -122,7 +122,7 @@ impl Scenario for JsonMembership {
             .map(str::to_owned),
         );
         declaration.basis = Some(
-            "Fresh native FE+3BE and private managed-runtime Hadoop Iceberg files. Fixed integer-key/object-order oracle; exact statement/Task build hold and scheduler WaitFact observations; original joined SQL actor, same-session error reentry and resource convergence. Explicit relevant-change coverage; no external shared fixture.",
+            "Fresh FE+3BE and private managed-runtime Hadoop Iceberg files. Fixed integer-key/object-order oracle; exact statement/Task build hold and scheduler WaitFact observations; original joined SQL actor, same-session error reentry and resource convergence. Explicit relevant-change coverage; no external shared fixture.",
         );
         declaration
     }
@@ -162,7 +162,7 @@ impl Scenario for JsonMembership {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "JSON membership requires native 1FE+3BE"
+            "JSON membership requires 1FE+3BE"
         );
         let mut control =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;

@@ -65,7 +65,7 @@ impl SqlMvPrivateAggregateSourceWindow {
     }
 }
 
-/// Reports the native two-occurrence signed producer shape. The application
+/// Reports the two-occurrence signed producer shape. The application
 /// independently proves that both frozen context reads are available.
 pub fn private_aggregate_join_incremental_available(
     query: &ast::Query,

@@ -218,7 +218,9 @@ impl IcebergMvRewriteContext {
         };
         validate_target_schema(&target_arrow_schema, exact_target)?;
         if rebuild_layout.is_none() && facts.publication().is_some() {
-            novarocks_mv::persistence::aggregate_bindings::validate_published_aggregate_contracts(interpretation)?;
+            novarocks_mv::persistence::aggregate_bindings::validate_published_aggregate_contracts(
+                interpretation,
+            )?;
         }
         let pin = validate_source_pins(binding, current)?;
         let (previous_snapshot_ids, previous_table_object_ids) = if rebuild_layout.is_some() {

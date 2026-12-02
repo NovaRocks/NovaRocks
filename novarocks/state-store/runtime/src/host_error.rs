@@ -88,9 +88,7 @@ impl StateStoreHostError {
         error
     }
 
-    pub fn original_failure(
-        &self,
-    ) -> Option<&novarocks_state_store::StateStoreExecutionFailure> {
+    pub fn original_failure(&self) -> Option<&novarocks_state_store::StateStoreExecutionFailure> {
         self.original.as_ref()
     }
 

@@ -30,7 +30,7 @@ fn install_original_transport_waker(f: &Fixture) -> std::task::Waker {
     let mut machine = entry.machine.lock().unwrap();
     let previous = machine.as_mut().unwrap().transport.replace(retirement);
     // This is the actual registration's empty transport owner. No transport
-    // Work, row, exit, or Native result is manufactured by this test.
+    // Work, row, exit, or result is manufactured by this test.
     assert!(previous.is_none());
     wake
 }

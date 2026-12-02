@@ -30,7 +30,7 @@ fn limits(floor: usize, cap: usize, floating: usize) -> ExchangeFlowLimits {
         2,
         Duration::from_secs(30),
         std::num::NonZeroUsize::new(
-            novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+            novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
         )
         .expect("unit bound"),
     )

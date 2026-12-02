@@ -17,8 +17,8 @@
 
 //! Trino column metadata projected only from the frozen client render contract.
 use novarocks_result_types::{
-    CharacterKind, ClientPresentationFamily, ClientRenderSchema, NativeRenderType,
-    RenderIntervalField, RenderTemporalType, RenderTimeUnit, TrinoJsonFacts,
+    CharacterKind, ClientPresentationFamily, ClientRenderSchema, RenderIntervalField,
+    RenderTemporalType, RenderTimeUnit, RenderType, TrinoJsonFacts,
 };
 use serde::Serialize;
 use std::fmt::{self, Write};
@@ -152,11 +152,11 @@ pub(crate) fn columns_construction_backing_bound(
         .checked_mul(std::mem::size_of::<TrinoColumn>())
         .ok_or(ColumnsError::BackingSizeOverflow)?;
     for column in schema.columns() {
-        let signature = signature_construction_backing(&column.field.native_type, facts)?;
+        let signature = signature_construction_backing(&column.field.render_type, facts)?;
         add_backing(&mut bytes, column.name.len())?;
         add_backing(
             &mut bytes,
-            counted_type_name(&column.field.native_type, facts)?,
+            counted_type_name(&column.field.render_type, facts)?,
         )?;
         add_backing(&mut bytes, signature)?;
     }
@@ -182,8 +182,8 @@ pub(crate) fn columns_with_backing_limit(
     for column in schema.columns() {
         projected.push(TrinoColumn {
             name: exact_copy(&column.name)?,
-            type_name: exact_type_name(&column.field.native_type, facts)?,
-            type_signature: exact_signature(&column.field.native_type, facts)?,
+            type_name: exact_type_name(&column.field.render_type, facts)?,
+            type_signature: exact_signature(&column.field.render_type, facts)?,
         });
     }
     if columns_backing_bytes(&projected)? > bound {
@@ -265,8 +265,8 @@ enum TypeInfo<'a> {
     ),
     Row(&'a [novarocks_result_types::NamedRenderField]),
 }
-fn type_info(ty: &NativeRenderType, facts: TrinoJsonFacts) -> Result<TypeInfo<'_>, ColumnsError> {
-    use NativeRenderType as N;
+fn type_info(ty: &RenderType, facts: TrinoJsonFacts) -> Result<TypeInfo<'_>, ColumnsError> {
+    use RenderType as N;
     let plain = |name| {
         TypeInfo::Scalar(ScalarInfo {
             raw_type: name,
@@ -445,7 +445,7 @@ fn argument_backing(length: usize) -> Result<usize, ColumnsError> {
         .ok_or(ColumnsError::BackingSizeOverflow)
 }
 fn signature_construction_backing(
-    ty: &NativeRenderType,
+    ty: &RenderType,
     facts: TrinoJsonFacts,
 ) -> Result<usize, ColumnsError> {
     let mut bytes = 0;
@@ -455,18 +455,18 @@ fn signature_construction_backing(
             add_backing(&mut bytes, argument_backing(1)?)?;
             add_backing(
                 &mut bytes,
-                signature_construction_backing(&child.native_type, facts)?,
+                signature_construction_backing(&child.render_type, facts)?,
             )?;
         }
         TypeInfo::Map(key, value) => {
             add_backing(&mut bytes, argument_backing(2)?)?;
             add_backing(
                 &mut bytes,
-                signature_construction_backing(&key.native_type, facts)?,
+                signature_construction_backing(&key.render_type, facts)?,
             )?;
             add_backing(
                 &mut bytes,
-                signature_construction_backing(&value.native_type, facts)?,
+                signature_construction_backing(&value.render_type, facts)?,
             )?;
         }
         TypeInfo::Row(fields) => {
@@ -475,7 +475,7 @@ fn signature_construction_backing(
                 add_backing(&mut bytes, field.name.len())?;
                 add_backing(
                     &mut bytes,
-                    signature_construction_backing(&field.field.native_type, facts)?,
+                    signature_construction_backing(&field.field.render_type, facts)?,
                 )?;
             }
         }
@@ -483,7 +483,7 @@ fn signature_construction_backing(
     Ok(bytes)
 }
 fn exact_signature(
-    ty: &NativeRenderType,
+    ty: &RenderType,
     facts: TrinoJsonFacts,
 ) -> Result<ClientTypeSignature, ColumnsError> {
     Ok(match type_info(ty, facts)? {
@@ -497,7 +497,7 @@ fn exact_signature(
         TypeInfo::Array(child) => {
             let mut arguments = exact_vec(1)?;
             arguments.push(ClientTypeArgument::Type(exact_signature(
-                &child.native_type,
+                &child.render_type,
                 facts,
             )?));
             signature("array", arguments)
@@ -505,11 +505,11 @@ fn exact_signature(
         TypeInfo::Map(key, value) => {
             let mut arguments = exact_vec(2)?;
             arguments.push(ClientTypeArgument::Type(exact_signature(
-                &key.native_type,
+                &key.render_type,
                 facts,
             )?));
             arguments.push(ClientTypeArgument::Type(exact_signature(
-                &value.native_type,
+                &value.render_type,
                 facts,
             )?));
             signature("map", arguments)
@@ -526,7 +526,7 @@ fn exact_signature(
                 };
                 arguments.push(ClientTypeArgument::NamedType(NamedTypeSignature {
                     field_name,
-                    type_signature: exact_signature(&field.field.native_type, facts)?,
+                    type_signature: exact_signature(&field.field.render_type, facts)?,
                 }));
             }
             signature("row", arguments)
@@ -547,7 +547,7 @@ impl Write for NameCount {
         Ok(())
     }
 }
-fn counted_type_name(ty: &NativeRenderType, facts: TrinoJsonFacts) -> Result<usize, ColumnsError> {
+fn counted_type_name(ty: &RenderType, facts: TrinoJsonFacts) -> Result<usize, ColumnsError> {
     let mut count = NameCount {
         bytes: 0,
         overflowed: false,
@@ -575,15 +575,12 @@ impl Write for ExactName {
     }
 }
 /// DESCRIBE always uses exact datetime precision; interval text uses the client capability.
-pub fn described_type_name(
-    ty: &NativeRenderType,
-    mut facts: TrinoJsonFacts,
-) -> Result<String, String> {
+pub fn described_type_name(ty: &RenderType, mut facts: TrinoJsonFacts) -> Result<String, String> {
     facts.parametric_datetime = true;
     exact_type_name(ty, facts).map_err(|error| error.to_string())
 }
 
-fn exact_type_name(ty: &NativeRenderType, facts: TrinoJsonFacts) -> Result<String, ColumnsError> {
+fn exact_type_name(ty: &RenderType, facts: TrinoJsonFacts) -> Result<String, ColumnsError> {
     let length = counted_type_name(ty, facts)?;
     let mut writer = ExactName {
         value: exact_string(length)?,
@@ -595,11 +592,7 @@ fn exact_type_name(ty: &NativeRenderType, facts: TrinoJsonFacts) -> Result<Strin
     }
     Ok(writer.value)
 }
-fn write_type_name(
-    out: &mut impl Write,
-    ty: &NativeRenderType,
-    facts: TrinoJsonFacts,
-) -> fmt::Result {
+fn write_type_name(out: &mut impl Write, ty: &RenderType, facts: TrinoJsonFacts) -> fmt::Result {
     match type_info(ty, facts).map_err(|_| fmt::Error)? {
         TypeInfo::Scalar(info) => match info.name {
             ScalarName::Plain(name) => out.write_str(name),
@@ -638,14 +631,14 @@ fn write_type_name(
         },
         TypeInfo::Array(child) => {
             out.write_str("array(")?;
-            write_type_name(out, &child.native_type, facts)?;
+            write_type_name(out, &child.render_type, facts)?;
             out.write_char(')')
         }
         TypeInfo::Map(key, value) => {
             out.write_str("map(")?;
-            write_type_name(out, &key.native_type, facts)?;
+            write_type_name(out, &key.render_type, facts)?;
             out.write_str(", ")?;
-            write_type_name(out, &value.native_type, facts)?;
+            write_type_name(out, &value.render_type, facts)?;
             out.write_char(')')
         }
         TypeInfo::Row(fields) => {
@@ -658,7 +651,7 @@ fn write_type_name(
                     write_field_name(out, &field.name)?;
                     out.write_char(' ')?;
                 }
-                write_type_name(out, &field.field.native_type, facts)?;
+                write_type_name(out, &field.field.render_type, facts)?;
             }
             out.write_char(')')
         }
@@ -783,18 +776,16 @@ fn field_name_unquoted(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_result_types::{
-        NamedRenderField, RenderColumn, RenderField, RenderPresentation,
-    };
+    use novarocks_result_types::{NamedRenderField, RenderColumn, RenderField, RenderPresentation};
     use serde_json::json;
-    fn field(native_type: NativeRenderType) -> RenderField {
+    fn field(render_type: RenderType) -> RenderField {
         RenderField {
-            native_type,
+            render_type,
             nullable: true,
             presentation: RenderPresentation::TrinoValue,
         }
     }
-    fn schema(types: Vec<NativeRenderType>, facts: TrinoJsonFacts) -> ClientRenderSchema {
+    fn schema(types: Vec<RenderType>, facts: TrinoJsonFacts) -> ClientRenderSchema {
         let len = types.len();
         ClientRenderSchema::try_new(
             ClientPresentationFamily::TrinoJson(facts),
@@ -815,19 +806,19 @@ mod tests {
     #[test]
     fn scalar_metadata_uses_trino_names_and_signature_parameter_kinds() {
         let types = vec![
-            NativeRenderType::Null,
-            NativeRenderType::Boolean,
-            NativeRenderType::SignedInteger(8),
-            NativeRenderType::SignedInteger(16),
-            NativeRenderType::SignedInteger(32),
-            NativeRenderType::SignedInteger(64),
-            NativeRenderType::Float32,
-            NativeRenderType::Float64,
-            NativeRenderType::String,
-            NativeRenderType::Binary,
-            NativeRenderType::Date,
-            NativeRenderType::Json,
-            NativeRenderType::Decimal {
+            RenderType::Null,
+            RenderType::Boolean,
+            RenderType::SignedInteger(8),
+            RenderType::SignedInteger(16),
+            RenderType::SignedInteger(32),
+            RenderType::SignedInteger(64),
+            RenderType::Float32,
+            RenderType::Float64,
+            RenderType::String,
+            RenderType::Binary,
+            RenderType::Date,
+            RenderType::Json,
+            RenderType::Decimal {
                 bits: 128,
                 precision: 10,
                 scale: 2,
@@ -866,17 +857,17 @@ mod tests {
     }
     #[test]
     fn presentation_capabilities_apply_recursively_to_types_and_signatures() {
-        let ty = NativeRenderType::Struct(vec![
+        let ty = RenderType::Struct(vec![
             NamedRenderField {
                 name: "event".into(),
-                field: field(NativeRenderType::Timestamp {
+                field: field(RenderType::Timestamp {
                     unit: RenderTimeUnit::Microsecond,
                     timezone: Some("UTC".into()),
                 }),
             },
             NamedRenderField {
                 name: "value".into(),
-                field: field(NativeRenderType::Variant),
+                field: field(RenderType::Variant),
             },
         ]);
         for (facts, time, variant) in [
@@ -950,20 +941,20 @@ mod tests {
     }
     #[test]
     fn nested_container_metadata_and_quoted_row_names_are_exact() {
-        let ty = NativeRenderType::List(Box::new(field(NativeRenderType::Map {
-            key: Box::new(field(NativeRenderType::String)),
-            value: Box::new(field(NativeRenderType::Struct(vec![
+        let ty = RenderType::List(Box::new(field(RenderType::Map {
+            key: Box::new(field(RenderType::String)),
+            value: Box::new(field(RenderType::Struct(vec![
                 NamedRenderField {
                     name: "select".into(),
-                    field: field(NativeRenderType::Boolean),
+                    field: field(RenderType::Boolean),
                 },
                 NamedRenderField {
                     name: "a\"b".into(),
-                    field: field(NativeRenderType::SignedInteger(64)),
+                    field: field(RenderType::SignedInteger(64)),
                 },
                 NamedRenderField {
                     name: "json_serialize".into(),
-                    field: field(NativeRenderType::Boolean),
+                    field: field(RenderType::Boolean),
                 },
             ]))),
         })));
@@ -981,7 +972,7 @@ mod tests {
     }
     #[test]
     fn number_capability_projects_exact_recursive_leaf_signatures() {
-        use NativeRenderType as N;
+        use RenderType as N;
 
         let types = vec![
             N::Number,
@@ -1031,20 +1022,20 @@ mod tests {
                 })
             );
             assert_eq!(map["arguments"][1]["value"], leaf);
-            assert_eq!(schema.columns()[0].field.native_type, N::Number);
+            assert_eq!(schema.columns()[0].field.render_type, N::Number);
         }
     }
 
     #[test]
     fn anonymous_row_fields_keep_named_type_with_a_null_field_name() {
-        let ty = NativeRenderType::Struct(vec![
+        let ty = RenderType::Struct(vec![
             NamedRenderField {
                 name: String::new(),
-                field: field(NativeRenderType::Boolean),
+                field: field(RenderType::Boolean),
             },
             NamedRenderField {
                 name: "Id".into(),
-                field: field(NativeRenderType::SignedInteger(64)),
+                field: field(RenderType::SignedInteger(64)),
             },
         ]);
         let columns = columns(&schema(vec![ty], TrinoJsonFacts::default())).unwrap();
@@ -1073,8 +1064,8 @@ mod tests {
                 };
                 let columns = columns(&schema(
                     vec![
-                        NativeRenderType::Time { unit },
-                        NativeRenderType::Timestamp {
+                        RenderType::Time { unit },
+                        RenderType::Timestamp {
                             unit,
                             timezone: None,
                         },
@@ -1197,7 +1188,7 @@ mod tests {
 
     #[test]
     fn temporal_signatures_preserve_exact_parameters_through_nested_shapes() {
-        use NativeRenderType as N;
+        use RenderType as N;
         use novarocks_result_types::{RenderIntervalField as F, RenderTemporalType as T};
         let types = vec![
             N::Temporal(T::Time(0)),
@@ -1291,19 +1282,19 @@ mod tests {
                         number: false,
                     };
                     let mut types = vec![
-                        NativeRenderType::Null,
-                        NativeRenderType::Boolean,
-                        NativeRenderType::Float32,
-                        NativeRenderType::Float64,
-                        NativeRenderType::String,
-                        NativeRenderType::Binary,
-                        NativeRenderType::Date,
-                        NativeRenderType::Json,
-                        NativeRenderType::Variant,
-                        NativeRenderType::Number,
+                        RenderType::Null,
+                        RenderType::Boolean,
+                        RenderType::Float32,
+                        RenderType::Float64,
+                        RenderType::String,
+                        RenderType::Binary,
+                        RenderType::Date,
+                        RenderType::Json,
+                        RenderType::Variant,
+                        RenderType::Number,
                     ];
                     for bits in [8, 16, 32, 64] {
-                        types.push(NativeRenderType::SignedInteger(bits));
+                        types.push(RenderType::SignedInteger(bits));
                     }
                     for unit in [
                         RenderTimeUnit::Second,
@@ -1311,12 +1302,12 @@ mod tests {
                         RenderTimeUnit::Microsecond,
                         RenderTimeUnit::Nanosecond,
                     ] {
-                        types.push(NativeRenderType::Time { unit });
-                        types.push(NativeRenderType::Timestamp {
+                        types.push(RenderType::Time { unit });
+                        types.push(RenderType::Timestamp {
                             unit,
                             timezone: None,
                         });
-                        types.push(NativeRenderType::Timestamp {
+                        types.push(RenderType::Timestamp {
                             unit,
                             timezone: Some("UTC".into()),
                         });
@@ -1324,13 +1315,11 @@ mod tests {
                     for bits in [128, 256] {
                         // Frozen presentation metadata accepts nested Decimal256;
                         // top-level SQL carrier admission remains its original owner.
-                        types.push(NativeRenderType::List(Box::new(field(
-                            NativeRenderType::Decimal {
-                                bits,
-                                precision: 38,
-                                scale: 18,
-                            },
-                        ))));
+                        types.push(RenderType::List(Box::new(field(RenderType::Decimal {
+                            bits,
+                            precision: 38,
+                            scale: 18,
+                        }))));
                     }
                     for number in [false, true] {
                         let schema = schema(types.clone(), TrinoJsonFacts { number, ..facts });
@@ -1343,9 +1332,9 @@ mod tests {
 
     #[test]
     fn deep_and_wide_metadata_has_no_unaccounted_child_name_or_join_allocations() {
-        let mut deep = NativeRenderType::String;
+        let mut deep = RenderType::String;
         for _ in 1..novarocks_result_types::RootProfileV1::MAX_DEPTH {
-            deep = NativeRenderType::List(Box::new(field(deep)));
+            deep = RenderType::List(Box::new(field(deep)));
         }
         let deep_schema = schema(vec![deep], TrinoJsonFacts::default());
         let deep_columns = assert_exact_construction(&deep_schema);
@@ -1361,9 +1350,9 @@ mod tests {
             name.push_str(&format!("quoted\"中{index}"));
             children.push(NamedRenderField {
                 name,
-                field: field(NativeRenderType::Map {
-                    key: Box::new(field(NativeRenderType::String)),
-                    value: Box::new(field(NativeRenderType::Timestamp {
+                field: field(RenderType::Map {
+                    key: Box::new(field(RenderType::String)),
+                    value: Box::new(field(RenderType::Timestamp {
                         unit: RenderTimeUnit::Nanosecond,
                         timezone: Some("UTC".into()),
                     })),
@@ -1371,7 +1360,7 @@ mod tests {
             });
         }
         let wide_schema = schema(
-            vec![NativeRenderType::Struct(children)],
+            vec![RenderType::Struct(children)],
             TrinoJsonFacts {
                 parametric_datetime: true,
                 ..Default::default()

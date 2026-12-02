@@ -19,9 +19,7 @@
 use crate::topology::ClusterBackendService;
 use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-use novarocks_query::query_control::{
-    ClientQueryColumns, ClientQueryObservation, ClientQueryTime,
-};
+use novarocks_query::query_control::{ClientQueryColumns, ClientQueryObservation, ClientQueryTime};
 use novarocks_query::serving_admission::FrontendServingAdmission;
 use novarocks_query::session_control::QueryControlService;
 use novarocks_query::system_tables::{
@@ -160,9 +158,7 @@ impl FrontendRuntimeMetadata {
                 let Some(row) = self.queries.next_client_query(
                     principal,
                     previous.as_ref().map(
-                        |value: &novarocks_query::query_control::ClientQueryText| {
-                            value.as_str()
-                        },
+                        |value: &novarocks_query::query_control::ClientQueryText| value.as_str(),
                     ),
                     columns,
                     now,

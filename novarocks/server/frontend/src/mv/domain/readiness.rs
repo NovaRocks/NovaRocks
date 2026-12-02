@@ -323,8 +323,7 @@ impl MvReadinessExecution {
     #[cfg(test)]
     pub(crate) async fn local_projection_inventory(
         &self,
-    ) -> Result<novarocks_mv::readiness::MvKeyedProjectionInventory, MvRepositoryError>
-    {
+    ) -> Result<novarocks_mv::readiness::MvKeyedProjectionInventory, MvRepositoryError> {
         self.service.projection_inventory().await
     }
     pub(crate) async fn retire_storage_projection(
@@ -415,9 +414,9 @@ pub(crate) fn connector_failure_cause(
 pub(crate) fn connector_application_error(
     error: novarocks_spi::connector::ConnectorError,
 ) -> novarocks_query::session_error::QueryServiceError {
-    novarocks_query::session_error::QueryServiceError::from_failure_cause(
-        connector_failure_cause(error),
-    )
+    novarocks_query::session_error::QueryServiceError::from_failure_cause(connector_failure_cause(
+        error,
+    ))
 }
 
 pub(crate) fn document_application_error(
@@ -444,9 +443,7 @@ fn projection_application_error(
 ) -> novarocks_query::session_error::QueryServiceError {
     match error.original_failure() {
         Some(cause) => {
-            novarocks_query::session_error::QueryServiceError::from_failure_cause(
-                cause.clone(),
-            )
+            novarocks_query::session_error::QueryServiceError::from_failure_cause(cause.clone())
         }
         None => application_error(error.to_string()),
     }
@@ -505,8 +502,7 @@ mod controlled_wipe_tests {
             .claim_call("ice", "sales", "orders", "wipe")
             .unwrap();
         let (product, port, repository) = product_and_port().await;
-        let target =
-            novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "orders");
+        let target = novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "orders");
         let activity = product
             .acquire_foreground(target.clone(), MvActivityOwner::ManualRefresh, || false)
             .unwrap();
@@ -581,14 +577,10 @@ mod guard_original_projection_tests {
             key: "original-legacy-key".into(),
         };
         let document = document_application_error(
-            novarocks_mv::persistence::documents::MvDocumentError::KeyedStorage(
-                legacy.clone(),
-            ),
+            novarocks_mv::persistence::documents::MvDocumentError::KeyedStorage(legacy.clone()),
         );
         let projection = MvProjectionError::from(
-            novarocks_mv::persistence::documents::MvDocumentError::KeyedStorage(
-                legacy.clone(),
-            ),
+            novarocks_mv::persistence::documents::MvDocumentError::KeyedStorage(legacy.clone()),
         );
         let original_projection_cause = projection.original_failure().unwrap().clone();
         let projected = projection_application_error(projection);
@@ -660,13 +652,12 @@ mod original_request_tests {
         (port, context)
     }
     async fn readiness(store: Arc<dyn novarocks_state_store::StateStore>) -> MvReadinessPort {
-        let repository =
-            novarocks_mv::state_store_repository::StateStoreMvRepository::open(
-                store,
-                Default::default(),
-            )
-            .await
-            .unwrap();
+        let repository = novarocks_mv::state_store_repository::StateStoreMvRepository::open(
+            store,
+            Default::default(),
+        )
+        .await
+        .unwrap();
         MvReadinessPort::from_product(
             MvKeyedReadinessService::new(repository, Arc::default()),
             tokio::runtime::Handle::current(),
@@ -717,7 +708,8 @@ mod original_request_tests {
             SqlStatementInput, builtin_sql_function_catalog,
         };
         let control = SqlCompileControl::unbounded();
-        let query = novarocks_sql_parser::parser::parse_query("select order_key from orders").unwrap();
+        let query =
+            novarocks_sql_parser::parser::parse_query("select order_key from orders").unwrap();
         let request = SqlFinalPlanCompileRequest::new(
             novarocks_physical_plan::PlanVersionId::try_new([17; 16]).unwrap(),
             SqlStatementInput::parsed_query(Box::new(query)),

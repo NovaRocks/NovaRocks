@@ -45,7 +45,9 @@ fn seeded_external_publication_outcomes_never_reauthor_the_lp_ready_cut() {
         };
         if seed % 2 == 0 {
             port.cancel_new_business();
-            f.send(LogicalInput::Cancelled(novarocks_logical_execution::cancel::LogicalCancellationReason::DeadlineExceeded));
+            f.send(LogicalInput::Cancelled(
+                novarocks_logical_execution::cancel::LogicalCancellationReason::DeadlineExceeded,
+            ));
         }
         // Original external callback authors this fact. It is never LP input.
         port.external_outcome(outcome);
@@ -87,7 +89,9 @@ fn seeded_post_ready_cancellation_blocks_only_unissued_external_publication() {
             port.authorize(1).unwrap();
         }
         port.cancel_new_business();
-        f.send(LogicalInput::Cancelled(novarocks_logical_execution::cancel::LogicalCancellationReason::ClientDisconnected));
+        f.send(LogicalInput::Cancelled(
+            novarocks_logical_execution::cancel::LogicalCancellationReason::ClientDisconnected,
+        ));
         if after_authorization {
             assert_eq!(port.may_dispatch(), Err(PublicationRefusal::Cancelled));
         } else {

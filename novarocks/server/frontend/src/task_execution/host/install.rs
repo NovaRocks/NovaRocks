@@ -35,8 +35,8 @@ use super::{
 };
 use crate::{
     control_runtime::{FrontendAttemptRuntime, host::EffectExecutor},
-    native::{data_runtime::FrontendDataRuntime, task_result_transport::TaskResultTransport},
     query_execution::split_assignment_round::RoundSplitAssignmentPlan,
+    rpc::{data_runtime::FrontendDataRuntime, task_result_transport::TaskResultTransport},
     task_execution::{
         manifest_projection::{
             AttemptActivationInputs, AttemptManifestProjection, AttemptPlanPolicy,
@@ -64,11 +64,11 @@ use novarocks_control_runtime_core::{
 use novarocks_coordination_types::MonotonicClock;
 use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
 use novarocks_query::{
-    api::{NativeAttemptPreparationFailure, StatementNativeHealthFailure},
+    api::{AttemptPreparationFailure, StatementBackendHealthFailure},
     coordination::ReplacementWorkerAdmissionEvidence,
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };
-use novarocks_workload_control::joint_admission::NativeAsyncActionAuthority;
+use novarocks_workload_control::joint_admission::RpcAsyncActionAuthority;
 use std::{
     num::{NonZeroU64, NonZeroUsize},
     sync::{Arc, OnceLock},
@@ -125,11 +125,12 @@ pub(crate) struct InstallAttemptHost<'a> {
     pub(crate) establish: &'a mut EstablishMaterialPreparation,
     pub(crate) replacements: Option<&'a [ReplacementWorkerAdmissionEvidence]>,
     pub(crate) subscriptions: StagedSubscriptionEndpoints,
-    pub(crate) authority: NativeAsyncActionAuthority,
+    pub(crate) authority: RpcAsyncActionAuthority,
     pub(crate) results: Arc<dyn TaskResultTransport>,
     pub(crate) profile: Option<TaskFinalInfoCollector>,
     pub(crate) dynamic: Option<Arc<DynamicFilterRecords>>,
-    pub(crate) originals: crate::query_execution::native_execution_adapter::AttemptSourceInputs<'a>,
+    pub(crate) originals:
+        crate::query_execution::backend_execution_adapter::AttemptSourceInputs<'a>,
     pub(crate) policy: AttemptPlanPolicy,
     pub(crate) ids: IdSeed,
     pub(crate) retain_diagnostics: bool,
@@ -142,10 +143,7 @@ pub(crate) struct InstallAttemptHost<'a> {
 impl InstallAttemptHost<'_> {
     pub(crate) fn install(
         self,
-    ) -> Result<
-        InstalledAttemptHost,
-        novarocks_query::api::NativeAttemptActivationFailure,
-    > {
+    ) -> Result<InstalledAttemptHost, novarocks_query::api::AttemptActivationFailure> {
         let Self {
             initial_now,
             #[cfg(test)]
@@ -185,7 +183,7 @@ impl InstallAttemptHost<'_> {
         let ledger = process.ledger();
         let layout = process.transport_capacity();
         let participants = NonZeroUsize::new(prepared.participants())
-            .ok_or_else(|| preparation_failure("empty original Native roster"))?;
+            .ok_or_else(|| preparation_failure("empty original Backend roster"))?;
         #[cfg(not(test))]
         let resources = AttemptActorRegistration::observation_resources(participants.get())
             .map_err(preparation_failure)?;
@@ -241,8 +239,8 @@ impl InstallAttemptHost<'_> {
             &mut next_payload,
         );
         let projected = projected.map_err(|error| {
-            novarocks_query::api::NativeAttemptActivationFailure::new(
-                NativeAttemptPreparationFailure::from_input(error.preparation_input()),
+            novarocks_query::api::AttemptActivationFailure::new(
+                AttemptPreparationFailure::from_input(error.preparation_input()),
             )
         })?;
         let mut funding = link
@@ -687,23 +685,23 @@ fn retire_unpublished_author(scope: &ScopeHandle, work: ReportedWork) {
 
 fn preparation_failure(
     error: impl std::fmt::Debug,
-) -> novarocks_query::api::NativeAttemptActivationFailure {
+) -> novarocks_query::api::AttemptActivationFailure {
     preparation_failure_with(QueryFailureReason::PreparationProtocol, &error)
 }
 
 fn preparation_failure_with(
     reason: QueryFailureReason,
     original: &impl std::fmt::Debug,
-) -> novarocks_query::api::NativeAttemptActivationFailure {
-    novarocks_query::api::NativeAttemptActivationFailure::new(
-        NativeAttemptPreparationFailure::from_input(ExecutionFailureInput::new(
+) -> novarocks_query::api::AttemptActivationFailure {
+    novarocks_query::api::AttemptActivationFailure::new(AttemptPreparationFailure::from_input(
+        ExecutionFailureInput::new(
             reason.failure_fact(),
             SafeDetail::truncating_display(format_args!(
-                "Native attempt installation refused: {original:?}"
+                "Attempt installation refused: {original:?}"
             )),
             ExecutionFailureSite::Coordinator,
-        )),
-    )
+        ),
+    ))
 }
 
 /// A whole typed constructor refusal retains its original Source/funding.
@@ -713,7 +711,7 @@ struct UnprovenInstallObligation {
 }
 impl std::fmt::Debug for UnprovenInstallObligation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("original Native installation custody retained")
+        f.write_str("original backend installation custody retained")
     }
 }
 impl std::fmt::Display for UnprovenInstallObligation {
@@ -724,10 +722,10 @@ impl std::fmt::Display for UnprovenInstallObligation {
 impl std::error::Error for UnprovenInstallObligation {}
 fn retain_install_refusal(
     original: impl Send + 'static,
-) -> novarocks_query::api::NativeAttemptActivationFailure {
-    novarocks_query::api::NativeAttemptActivationFailure::local_exit_unproven(
-        StatementNativeHealthFailure::actual_exit_unproven(
-            "original Native installation did not prove local exit",
+) -> novarocks_query::api::AttemptActivationFailure {
+    novarocks_query::api::AttemptActivationFailure::local_exit_unproven(
+        StatementBackendHealthFailure::actual_exit_unproven(
+            "original backend installation did not prove local exit",
             Arc::new(UnprovenInstallObligation {
                 _original: std::sync::Mutex::new(std::mem::ManuallyDrop::new(Box::new(original))),
             }),

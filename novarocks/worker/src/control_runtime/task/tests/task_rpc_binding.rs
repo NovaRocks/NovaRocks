@@ -16,7 +16,7 @@
 // under the License.
 
 //! Actual LoadInput adoption and finite original roles; this empty-vector
-//! protocol fixture proves neither production R funding nor Native/RF exit.
+//! protocol fixture proves neither production R funding nor runtime/RF exit.
 
 use super::*;
 use crate::control_runtime::{

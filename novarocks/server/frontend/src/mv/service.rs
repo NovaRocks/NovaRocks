@@ -19,7 +19,7 @@ use novarocks_mv::service::MvKeyedProductService;
 use std::sync::Arc;
 
 use super::domain::readiness::MvReadinessPort;
-use crate::query_execution::mv_native_write::MvRefreshProviderActivation;
+use crate::query_execution::mv_write::MvRefreshProviderActivation;
 
 /// Frontend composition of the MV statement service and provider activation.
 pub struct FrontendMvProductAdapter {

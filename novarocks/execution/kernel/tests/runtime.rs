@@ -49,7 +49,7 @@ fn test_exchange_module() {
 #[test]
 fn test_profile_module() {
     let profiler = Profiler::new("runtime_profile_smoke");
-    let tree = profiler.to_native_tree();
+    let tree = profiler.to_tree();
     assert_eq!(tree.root.name, "runtime_profile_smoke");
 }
 

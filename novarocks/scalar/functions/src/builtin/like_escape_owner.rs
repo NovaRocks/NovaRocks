@@ -28,7 +28,7 @@ use novarocks_type_contract::{
 use super::catalogue::BuiltinScalarResolver;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_control::{compile_failure, invalid};
-use crate::native_like::LikePatternStorage;
+use crate::like::LikePatternStorage;
 use crate::{
     AggregateStateAllocator, CallEffectInput, FunctionBindingDeclaration, FunctionBindingError,
     FunctionBindingRequest, FunctionBindingResolver, FunctionBindingSelection,
@@ -472,7 +472,7 @@ fn evaluate_like<'a>(
     control: &dyn KernelEvaluationControl,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     use crate::kernel_input::EvaluationCheckpoints;
-    use crate::native_like::{LikeError, LikeObservation, like_in_observed};
+    use crate::like::{LikeError, LikeObservation, like_in_observed};
     use arrow_array::builder::BooleanBuilder;
     use arrow_schema::DataType;
 

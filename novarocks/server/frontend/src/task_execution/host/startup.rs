@@ -22,7 +22,7 @@ use novarocks_control_runtime::actor_turn::{
     ActorRegistration, ActorRuntime, ActorTurnError, StandingInputObligation,
 };
 use novarocks_control_runtime_core::identity::InputId;
-use novarocks_query::api::NativeAttemptStartupOutcome;
+use novarocks_query::api::AttemptStartupOutcome;
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
@@ -118,7 +118,7 @@ impl AttemptStartup {
     pub(crate) async fn start_protocol(
         &mut self,
         runtime: &ActorRuntime<FrontendActor>,
-    ) -> Result<NativeAttemptStartupOutcome, ActorTurnError> {
+    ) -> Result<AttemptStartupOutcome, ActorTurnError> {
         self.start_protocol_inner(
             runtime,
             #[cfg(test)]
@@ -131,7 +131,7 @@ impl AttemptStartup {
         &mut self,
         runtime: &ActorRuntime<FrontendActor>,
         #[cfg(test)] before_validate: impl FnOnce(),
-    ) -> Result<NativeAttemptStartupOutcome, ActorTurnError> {
+    ) -> Result<AttemptStartupOutcome, ActorTurnError> {
         let status = *self.status.borrow();
         if let Some(outcome) = Self::outcome(status)? {
             return Ok(outcome);
@@ -167,16 +167,14 @@ impl AttemptStartup {
         Self::outcome(status)?.ok_or(ActorTurnError::Closed)
     }
 
-    fn published_outcome(&self) -> Result<Option<NativeAttemptStartupOutcome>, ActorTurnError> {
+    fn published_outcome(&self) -> Result<Option<AttemptStartupOutcome>, ActorTurnError> {
         Self::outcome(*self.status.borrow())
     }
 
-    fn outcome(
-        status: StartupStatus,
-    ) -> Result<Option<NativeAttemptStartupOutcome>, ActorTurnError> {
+    fn outcome(status: StartupStatus) -> Result<Option<AttemptStartupOutcome>, ActorTurnError> {
         match status {
-            StartupStatus::Ready => Ok(Some(NativeAttemptStartupOutcome::Ready)),
-            StartupStatus::Closed => Ok(Some(NativeAttemptStartupOutcome::ClosedByProtocol)),
+            StartupStatus::Ready => Ok(Some(AttemptStartupOutcome::Ready)),
+            StartupStatus::Closed => Ok(Some(AttemptStartupOutcome::ClosedByProtocol)),
             StartupStatus::Failed => Err(ActorTurnError::ActorFailed),
             StartupStatus::Pending | StartupStatus::Initialized => Ok(None),
         }

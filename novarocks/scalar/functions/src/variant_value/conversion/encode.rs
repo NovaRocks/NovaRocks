@@ -431,9 +431,7 @@ fn arrow_scalar(value: Scalar<'_>) -> Result<Shape<'_>, RowFailure> {
             }
         }
         Scalar::Number(_) => {
-            return Err(
-                internal("SQL Variant conversion received a foreign native Json scalar").into(),
-            );
+            return Err(internal("SQL Variant conversion received a foreign JSON value").into());
         }
     }
     .into())

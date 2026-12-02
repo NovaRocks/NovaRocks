@@ -1282,9 +1282,7 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
     struct ObservationClock;
     impl novarocks_coordination_types::MonotonicClock for ObservationClock {
         fn now(&self) -> novarocks_coordination_types::MonotonicInstant {
-            novarocks_coordination_types::MonotonicInstant::from_origin(
-                std::time::Duration::ZERO,
-            )
+            novarocks_coordination_types::MonotonicInstant::from_origin(std::time::Duration::ZERO)
         }
     }
 

@@ -902,7 +902,7 @@ pub(super) fn arrow_decimal_wide_delta(
     let Some(coefficient) = coefficient else {
         return Some(None);
     };
-    // A downscale here divides by at least10^128. Even the full i256 native
+    // A downscale here divides by at least10^128. Even the full i256
     // range has magnitude<10^77, hence rounds0 independently of the sign.
     if unsafe_downscale || coefficient == i256::ZERO {
         return Some(Some(i256::ZERO));

@@ -19,7 +19,7 @@ under the License.
 
 # 应用领域与执行所有权
 
-本文是修改 NovaRocks native FE/BE 应用层时的入口指南。它说明谁拥有可变
+本文是修改 NovaRocks FE/BE 应用层时的入口指南。它说明谁拥有可变
 状态、谁决定重试、谁交付结果、谁收敛资源；它不是 wire 协议或 Connector
 实现指南。架构裁决以 [ADR-0144](../../adr/ADR-0144-application-domains-follow-stable-ownership-seams.md)、
 [ADR-0145](../../adr/ADR-0145-freeze-query-semantics-before-attempt-access.md)、
@@ -29,7 +29,7 @@ under the License.
 为准；执行与句柄词汇遵循 [ADR-0216](../../adr/ADR-0216-execution-vocabulary-participation-task-and-handles.md)。
 Task 的 wire/lifecycle、创建载体、按 identity 重放与一次激活以 ADR-0161 为准。
 ADR-0198 的统一执行契约已接受；源码索引反映旧同步协调路径退役后的组合，
-不构成整族原生验收或最终验证完成证明。ADR 保持 implementation pending，已记录失败仍须单独处置。
+不构成整族分布式验收或最终验证完成证明。ADR 保持 implementation pending，已记录失败仍须单独处置。
 
 当前入口可从 `novarocks/server/frontend/src/query/statement_action.rs` 的稳定语句 custody，
 `read_action.rs`、`write_action.rs`、`mutation_action.rs` 和 `ctas_action.rs` 的实际 Action，以及
@@ -49,12 +49,11 @@ Statistics 的 Action 与只读入口在 Frontend 的
 `query_execution/maintenance/rewrite_job/direct.rs` 的原语句重写作者，Cleanup 原来源在
 `query_execution/maintenance/cleanup_action.rs`，共享产品算法仍在
 `novarocks/maintenance/tables/src/product.rs`。`query/mv_action.rs` 保管同 SQL Root 的多步骤 MV
-编排，数据步骤借共享 Native 计算，控制/publication 由相应原 Source 推进；
-`query/mv_read_action.rs` 保只读 EXPLAIN 与原本地结果交接；MV 状态由类型化系统表 Source 提供。MV 后台由
-`novarocks/maintenance/mv/src/process_runtime.rs` 的异步任务保原事件与 Join，Frontend 的
-`mv/service/background_original.rs` 保稳定调度 Source/同 Root。`MvProductOperations` 与唯一
-runtime wrapper 分开，仍共用同业务闸门和调度状态，不弱化 Unknown 保管来断开强引用循环。
-未触及的 CALL/Host 辅助入口不在此处承诺全域异步完成；最终原生接线、全工作区验证和
+编排，数据步骤借共享分布式计算，控制/publication 由相应原 Source 推进；
+`query/mv_read_action.rs` 保只读 EXPLAIN 与原本地结果交接；MV 状态由类型化系统表 Source 提供。FE 的
+`novarocks/server/frontend/src/mv/service.rs` 组装就绪检查、Provider activation 与领域服务，
+`novarocks/maintenance/mv/src/process_runtime.rs` 管理本进程的目标就绪与发布归属。
+未触及的 CALL/Host 辅助入口不在此处承诺全域异步完成；最终分布式接线、全工作区验证和
 失败处置仍须逐项取证。
 
 ## 先判定 owner，再选 crate
@@ -70,12 +69,12 @@ runtime wrapper 分开，仍共用同业务闸门和调度状态，不弱化 Unk
 | Execution Contract | `novarocks-execution-contract` | 不可变 identity、descriptor、operation、receipt 与纯验证 | registry、重试循环、资源 owner、transport 或执行 kernel |
 | Coordination Contract | `novarocks-coordination-types` | FE owner 之间实际共用的身份、时间、消息与中立事实 | Tokio、运行资源、领域载荷、任意 callback 或恢复算法 |
 | Query Application | `novarocks-query` | request-local 观察/准备，各分布式意图的逻辑执行、attempt 恢复、可见性与计算就绪 | 产品业务结果、publication/GC 策略、角色实现、wire codec 或 Server 配置 |
-| Frontend Application | `novarocks-frontend` | FE 装配、prepare 前语句监督、Native attempt 驱动、领域就绪证明与 SQL/Trino 结果接线 | BE Task registry、第二套逻辑执行 policy 或第二份 Provider 提交真相 |
+| Frontend Application | `novarocks-frontend` | FE 装配、prepare 前语句监督、BE attempt 驱动、领域就绪证明与 SQL/Trino 结果接线 | BE Task registry、第二套逻辑执行 policy 或第二份 Provider 提交真相 |
 | Worker | `novarocks-worker` | BE 本地 Task/Participation 准入、租约、入站围栏、实际停止与收敛 | FE 观察、编译、逻辑恢复政策或产品状态 |
 | Workload Control | `novarocks-workload-control` | 进程内 scope、责任/完整依赖事实及原结果预算授权 | MV/Statistics/Maintenance 的业务锁、外部提交或 durable truth |
 | Catalog Application | `novarocks-catalog` | 长期 Catalog generation 与退休 | 查询局部 compiler 映射或 Connector execution instance |
 | 产品应用 | MV、Maintenance 产品与 Frontend statistics 模块 | 业务状态、外部效果、发布与业务恢复决定 | Query Application 的通用协调 policy |
-| Native/Trino adapter | `novarocks-native-adapter`、`novarocks-trino-http` | wire/协议 decode、encode、连接与 transport 事实 | 领域业务 policy 或全局 service locator |
+| RPC/Trino adapter | `novarocks-native-adapter`、`novarocks-trino-http` | wire/协议 decode、encode、连接与 transport 事实 | 领域业务 policy 或全局 service locator |
 | Server | `novarocks-server` | 配置验证、唯一 owner 构造、窄 handle 注入与逆序 shutdown | SQL/Task wire 的业务解释或查询执行 policy |
 
 依赖方向向政策内侧：产品与角色 adapter 依赖通用应用契约，Server 依赖并组合它们；
@@ -89,7 +88,7 @@ Query Application 不反向依赖产品、Frontend、Backend、adapter、wire co
 查询的 SQL 语义和执行资源有不同生命周期。准备阶段可以在一个有界 request scope 内
 交替进行观察、纯编译与 Connector negotiation；只有 exact binding、输出契约、残余责任、
 恢复模式和资源需求全部确定后，才能冻结 `FrozenExecutionDescription`。冻结描述和静态
-Native template 不携带 endpoint、placement、Task identity、credential、Catalog generation pin、split
+Task template 不携带 endpoint、placement、Task identity、credential、Catalog generation pin、split
 source 或可回调的重新观察逻辑。
 
 | 阶段 | owner 的事实 | 禁止的捷径 |
@@ -131,7 +130,7 @@ effect 后的验证伪装成同一次观察。
 
 `novarocks/execution/local-program/src/**` 定义纯 `LocalProgram`：节点、表达式、布局、sink
 和 binding requirements 都是静态事实，不持有 scan、writer、Connector 或异步运行能力。
-Native 在 `novarocks/native-adapter/src/backend_task_execution/{compiled_package,execution_host}.rs`
+RPC 适配器在 `novarocks/native-adapter/src/backend_task_execution/{compiled_package,execution_host}.rs`
 完成 per Task 的 package 解码、Provider 验证与能力绑定，经 `novarocks/execution/local-compiler/src/**`
 产生纯程序。准确 scan/writer/exchange/sink/RF 能力与程序分别进入 Execution；
 `novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs` 直接构建 compiled pipeline。
@@ -140,7 +139,7 @@ Native 在 `novarocks/native-adapter/src/backend_task_execution/{compiled_packag
 Worker 的 `Accepted` 只证明接管，昂贵准备在有界公平 FIFO 中继续；`Installed` 是本地
 运行资源安装完成的独立历史事实。准备失败保留已接管实体，不能伪造 Installed。
 Exchange 只有在冻结 destination 已 Installed 或准确正常撤回输入需求后才可开放；
-失败不能伪装成正常撤回。Native status 生产入口只接受 covered subscription 的非零
+失败不能伪装成正常撤回。Task 状态生产入口只接受 covered subscription 的非零
 generation，不再接入旧 cursor-only 模式。
 
 `novarocks/worker/src/control_runtime/{preparation,node_geometry}.rs` 的准备数量、bytes 和 per-participation position 预算
@@ -157,12 +156,12 @@ descriptor 广告的 per-participation 准备位置 P；两端预算分别由各
 
 `LogicalExecutionSupervisor` 与 actor 管理当前 progressing attempt、原 residual、恢复预算、
 可见性、计算结论与资源义务。`runtime_registry/health.rs` 保原首个 health、typed cause 和完整
-panic packet，silent 接收完成后才在 caller 锁外通知；真实 active Native、rows 与原 ACK Join
+panic packet，silent 接收完成后才在 caller 锁外通知；真实 active Backend 执行、rows 与原 ACK Join
 继续由各自原记录保管，health 不是实际退出证明。语句/job owner 在 prepare 前登记并编排整个业务；
 领域与 Provider 决定外部 publication。Task terminal、ComputationReady、外部提交和语句成功不能互换。
 
 内部结果完成解码、领域 proof 与协议事实闭合、接收方保管已预留后，才能接受一次
-ComputationReady。随后领域业务可立即推进；Native 诊断和收敛继续由原 owner 监督。
+ComputationReady。随后领域业务可立即推进；后端诊断和收敛继续由原 owner 监督。
 普通读取仍保留客户端成功 EOF 的边界。Profile 在就绪前按冻结语义恢复，就绪后不恢复；
 诊断缺失必须显式标注，不能阻挡已完成计算或被当作零。
 
@@ -170,12 +169,12 @@ ComputationReady。随后领域业务可立即推进；Native 诊断和收敛继
 计算最后实际 alias 退出。成功 EOF 与空 activity 是计算退位证据的一部分，仍须原本地
 producer Future 正常退出；失败、取消或 attempt 替换不能伪造成功退位。共享 Root/Stage
 不把 Client 转换为 Internal。Internal 的计算位置在就绪并满足实际本地退出后归还，
-仍活结果数据继续占同 Root 原预算；Native 远端收尾另由原 owner 保管。结果窗口与 worker
+仍活结果数据继续占同 Root 原预算；BE 远端收尾另由原 owner 保管。结果窗口与 worker
 并非同一资源。
 
 同 Root 的 Internal retention 共用原 `ResultCapacityConfig` 的 `all_objects_bytes`，计算 grant
 使用独立的 `positions`。从 active WorkOwner 借 Root retention 只续接原预算与实际 holder 寿命，
-不取得 Stage/Native/manifest 或 CPU 权限；metadata Source 也不能另建一份同 Root 字节预算。
+不取得 Stage/RPC/manifest 或 CPU 权限；metadata Source 也不能另建一份同 Root 字节预算。
 实际分配仍须原 byte receipt，保留身份或原 Arc 不等于已支付 buffer；这些配置不证明整进程 RSS 有界。
 
 外层语句/job 同时保存业务是否完成、实际 publication 的累计效果、剩余必要/维护义务和本地
@@ -230,7 +229,7 @@ metadata 结算沿同 Root 原能力继续；scope、alias 或 context getter �
 Unknown 保留原 journal、未决对象和仍活数据，已实际退出的物理动作则归还原运行资源。
 原 `MetadataIoAdmission` 的 actual quiescence 只有在 growth、真实 I/O 与最后 cell alias
 均已退出后成立，并保原 typed Source；普通资源拒绝、process health 与真实退出分别报告。
-实现迁移、原生调用面和最终全工作区验证仍待完成，源码存在与局部测试不代替这些证据。
+实现迁移、实际 FE/BE 调用面和最终全工作区验证仍待完成，源码存在与局部测试不代替这些证据。
 
 客户端取消经 query-control owner 进入，会话 generation fencing 等本语句的本地受监督编排
 退出；不等远端 Unknown 责任消失。后者继续由原 owner 持有真实义务与容量。
@@ -238,13 +237,13 @@ Unknown 保留原 journal、未决对象和仍活数据，已实际退出的物�
 ## 构造、关闭与验证
 
 Server 先验证配置、secret/provider/StateStore；FE 与 BE 各自构造独立的治理和资源 owner，
-再构造 Catalog、Native capability、Worker/topology、独立 candidate reader、query core、产品
+再构造 Catalog、RPC capability、Worker/topology、独立 candidate reader、query core、产品
 服务与协议 adapter。所有 supervisor 和失败清理路径完成注册后才开放 admission。关闭顺序
 相反：先关闭新 root admission，再取消并收敛控制、逻辑执行/registry、workload、decode 和
 被依赖 owner。all-in-one 只是并行监督同一组正常 role runner，不能成为进程内直调路径。
 
 验证必须分层报告：crate/contract guard 证明依赖和构造边界；focused test 证明具体 owner
-行为；native `1FE+3BE` 场景才证明产品路径。all-in-one smoke 只能补充本地反馈，不能替代
+行为；`1FE+3BE` 场景才证明产品路径。all-in-one smoke 只能补充本地反馈，不能替代
 分布式验收。性能比较需要 B0 与 candidate 在相同 main、工具、fixture、配置和 workload
 manifest 上分别构建和运行；不同来源的 smoke 只能作为诊断证据。
 
@@ -256,5 +255,5 @@ manifest 上分别构建和运行；不同来源的 smoke 只能作为诊断证�
 3. 仅从 Server 的显式组合路径取得生产依赖；不添加 fallback、global registry 或 all-in-one
    shortcut。
 4. 对外部效果后的观察建立新的 scope；对 attempt replacement 禁止 semantic re-planning。
-5. 为变更选择最小的 focused check，并在产品主张上补 native `1FE+3BE` 证据；单独记录环境
+5. 为变更选择最小的 focused check，并在产品主张上补 `1FE+3BE` 证据；单独记录环境
    阻塞和未达成的性能 gate。

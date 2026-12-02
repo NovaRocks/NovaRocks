@@ -34,9 +34,7 @@ use novarocks_query::view::{
     ViewDefinitionAnalysisRequest, ViewEngine, ViewTarget,
 };
 #[cfg(test)]
-use novarocks_query::view::{
-    ViewCommand, ViewRequestContext, ViewService, ViewStatementResult,
-};
+use novarocks_query::view::{ViewCommand, ViewRequestContext, ViewService, ViewStatementResult};
 use novarocks_spi::connector::{
     ConnectorCatalogMutationOperation, ConnectorError, ConnectorErrorKind, ConnectorInstanceId,
     ConnectorRequestContext, ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewIdentity,
@@ -49,9 +47,7 @@ pub(super) struct EmptyViewService;
 
 #[cfg(test)]
 impl ViewService for EmptyViewService {
-    fn catalog_snapshot(
-        &self,
-    ) -> Result<novarocks_query::view::LocalViewSnapshot, String> {
+    fn catalog_snapshot(&self) -> Result<novarocks_query::view::LocalViewSnapshot, String> {
         // This fixture explicitly has no local DDL. Production supplies its
         // original process service through the composition root.
         novarocks_query::view::QueryViewService::new().catalog_snapshot()
@@ -77,9 +73,7 @@ impl ViewService for EmptyViewService {
 trait ViewExecutionContext: CatalogServiceSource + Send + Sync {
     fn function_catalog(&self) -> &novarocks_functions::EngineFunctionCatalog;
     fn connector_control(&self) -> &dyn novarocks_spi::connector::ConnectorControlRegistry;
-    fn catalog_application(
-        &self,
-    ) -> Option<&dyn novarocks_catalog::CatalogApplicationPort>;
+    fn catalog_application(&self) -> Option<&dyn novarocks_catalog::CatalogApplicationPort>;
 }
 
 /// Frontend's connector/Catalog implementation of the query-application
@@ -113,9 +107,7 @@ impl ViewExecutionContext for FrontendViewEngine {
         self.kernel.connector_control().as_ref()
     }
 
-    fn catalog_application(
-        &self,
-    ) -> Option<&dyn novarocks_catalog::CatalogApplicationPort> {
+    fn catalog_application(&self) -> Option<&dyn novarocks_catalog::CatalogApplicationPort> {
         self.kernel.catalog_application().map(Arc::as_ref)
     }
 }
@@ -369,8 +361,7 @@ mod tests {
             &self,
             _target: &ViewTarget,
             _context: &ConnectorRequestContext,
-        ) -> Result<Option<ResolvedExternalView>, novarocks_query::api::CommandError>
-        {
+        ) -> Result<Option<ResolvedExternalView>, novarocks_query::api::CommandError> {
             unreachable!("empty view service must not access the engine")
         }
 
@@ -444,8 +435,7 @@ mod tests {
         else {
             panic!("expected view statement");
         };
-        let command =
-            novarocks_query::view::ViewCommand::trino_create(sql, &statement).unwrap();
+        let command = novarocks_query::view::ViewCommand::trino_create(sql, &statement).unwrap();
         assert!(
             service
                 .execute_command(&engine, command, ctx)

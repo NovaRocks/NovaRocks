@@ -73,7 +73,7 @@ impl FrontendTestSessionConfig {
             "result-handoff",
             "mv",
             "native",
-            "native-observation",
+            "execution-observation",
             "iceberg-observation",
             "root-observation",
             "table-maintenance",
@@ -96,16 +96,16 @@ impl FrontendTestSessionConfig {
             crate::table_maintenance::test_controls::MaintenanceTestControls::from_grants(
                 scope.grants_for("table-maintenance"),
             )?;
-        let native = Arc::new(
-            novarocks_native_adapter::test_controls::NativeTestControls::from_grants(
+        let rpc_controls = Arc::new(
+            novarocks_native_adapter::test_controls::RpcTestControls::from_grants(
                 scope.grants_for("native"),
             )?,
         );
-        let observation_grants = scope.grants_for("native-observation");
+        let observation_grants = scope.grants_for("execution-observation");
         let observation = if observation_grants.is_empty() {
             None
         } else {
-            Some(Arc::new(novarocks_native_adapter::test_observation_controls::NativeObservationControls::from_grants(observation_grants)?))
+            Some(Arc::new(novarocks_native_adapter::test_observation_controls::BackendObservationControls::from_grants(observation_grants)?))
         };
         let statement = crate::preparation_diagnostics::StatementObservationOwner::from_grants(
             scope.grants_for("statement-observation"),
@@ -130,7 +130,7 @@ impl FrontendTestSessionConfig {
             role,
             mv,
             maintenance,
-            native,
+            rpc_controls,
             observation,
             statement,
             result_handoff,
@@ -143,13 +143,13 @@ impl FrontendTestSessionConfig {
         };
         if let Some(owner) = &session.statement {
             let mv = session.mv.clone();
-            let native = session.native.clone();
+            let rpc_controls = session.rpc_controls.clone();
             let observation = session.observation.clone();
             let writer = session.provider.nominate_writer.clone();
             let maintenance = session.maintenance.clone();
             let input_mv = mv.clone();
             let input_maintenance = maintenance.clone();
-            let input_native = native.clone();
+            let rpc_input = rpc_controls.clone();
             let input_observation = observation.clone();
             let input_writer = session.provider.pin_writer_input.clone();
             let installed = owner
@@ -160,7 +160,7 @@ impl FrontendTestSessionConfig {
                     if let Some(maintenance) = &input_maintenance {
                         maintenance.pin_statement_input(input)?;
                     }
-                    input_native.pin_statement_input(input)?;
+                    rpc_input.pin_statement_input(input)?;
                     if let Some(observation) = &input_observation {
                         observation.pin_statement_input(input)?;
                     }
@@ -177,7 +177,7 @@ impl FrontendTestSessionConfig {
                         if let Some(maintenance) = &maintenance {
                             maintenance.nominate_statement(input, nomination)?;
                         }
-                        native.nominate_statement(input, nomination)?;
+                        rpc_controls.nominate_statement(input, nomination)?;
                         if let Some(observation) = &observation {
                             observation.nominate_statement(input, nomination)?;
                         }
@@ -203,9 +203,10 @@ pub(crate) struct FrontendTestSession {
     pub(crate) mv: Option<Arc<crate::mv::test_controls::MvTestControls>>,
     pub(crate) maintenance:
         Option<Arc<crate::table_maintenance::test_controls::MaintenanceTestControls>>,
-    pub(crate) native: Arc<novarocks_native_adapter::test_controls::NativeTestControls>,
-    pub(crate) observation:
-        Option<Arc<novarocks_native_adapter::test_observation_controls::NativeObservationControls>>,
+    pub(crate) rpc_controls: Arc<novarocks_native_adapter::test_controls::RpcTestControls>,
+    pub(crate) observation: Option<
+        Arc<novarocks_native_adapter::test_observation_controls::BackendObservationControls>,
+    >,
     pub(crate) statement: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
     pub(crate) result_handoff: Option<Arc<result_handoff::ResultHandoffControl>>,
     pub(crate) management_response: Option<ManagementResponseObservation>,

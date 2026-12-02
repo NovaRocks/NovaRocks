@@ -64,7 +64,7 @@ impl Scenario for ResponseDeadline {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "response deadlines require native 1FE+3BE"
+            "response deadlines require 1FE+3BE"
         );
         let epoch = Instant::now();
         await_idle(context, "response-deadline", "before", epoch)?;
@@ -85,15 +85,15 @@ impl Scenario for ResponseDeadline {
         let mut heads = Vec::new();
         let mut query_sent_us = None;
         let mut public_terminal_us = None;
-        let mut native_before = Vec::new();
-        let mut native_after = Vec::new();
+        let mut tasks_before = Vec::new();
+        let mut tasks_after = Vec::new();
         let mut terminal_resources = Value::Null;
         let mut health = Value::Null;
         let mut cleanup_cancel = Value::Null;
         let mut set_effect = Value::Null;
         let result = (|| -> Result<()> {
             set_effect = set_query_timeout(&mut actor, timeout_seconds, &mut live_uri)?;
-            native_before = (0..3)
+            tasks_before = (0..3)
                 .map(|backend| {
                     context
                         .handle()
@@ -145,7 +145,7 @@ impl Scenario for ResponseDeadline {
                     "original deadline was not observed after active empty-page/HEAD polling"
                 ),
             }
-            native_after = (0..3)
+            tasks_after = (0..3)
                 .map(|backend| {
                     context
                         .handle()
@@ -153,12 +153,12 @@ impl Scenario for ResponseDeadline {
                 })
                 .collect::<Result<Vec<_>>>()?;
             ensure!(
-                native_before
+                tasks_before
                     .iter()
-                    .chain(&native_after)
+                    .chain(&tasks_after)
                     .all(|count| count.is_finite() && *count >= 0.0 && count.fract() == 0.0)
-                    && native_after.iter().sum::<f64>() > native_before.iter().sum::<f64>(),
-                "original producer query did not create actual Native work"
+                    && tasks_after.iter().sum::<f64>() > tasks_before.iter().sum::<f64>(),
+                "original producer query did not create actual Work"
             );
             let snapshot = context
                 .handle()
@@ -199,7 +199,7 @@ impl Scenario for ResponseDeadline {
             }
         }
         // Requests run synchronously and return their actual body result.
-        // Observe Native CPU, producer and transport exit after client Drop.
+        // Observe CPU, producer and transport exit after client Drop.
         drop(actor);
         let client_dropped_us = epoch.elapsed().as_micros();
         if let Err(error) = await_actual_exit(context, "after-client", epoch) {
@@ -213,7 +213,7 @@ impl Scenario for ResponseDeadline {
             "actual_boolean_value":reader.value,"columns_observed":reader.columns_observed,"actual_server_error":reader.error_wire,
             "expected_server_error":{"errorCode":131075,"errorName":"EXCEEDED_TIME_LIMIT","errorType":"INSUFFICIENT_RESOURCES","original_public_cause":"query.execution.deadline_exceeded"},
             "empty_get_pages":reader.empty_gets,"heads_after_get_admission":heads,"pages":reader.pages,
-            "native_before_tasks_created":native_before,"native_after_tasks_created":native_after,
+            "native_before_tasks_created":tasks_before,"native_after_tasks_created":tasks_after,
             "actual_resources_at_public_response":terminal_resources,"ordinary_progress":health,"cleanup_cancel":cleanup_cancel,
             "client_dropped_us":client_dropped_us,"actual_exit_barriers_completed_us":epoch.elapsed().as_micros(),"actual_failure_sources":failures.len(),
             "scope":"Original35s producer,120/2 execution deadlines, per-response HTTP write clock and actual owner exit stay separate. Legacy errno1317/SQLSTATE70100/shared text disambiguation and same-socket identity retire; typed Trino deadline is distinct from USER_CANCELED. Context request budget is never renewed."});
@@ -232,7 +232,7 @@ impl Scenario for ResponseDeadline {
         if !failures.is_empty() {
             return Err(anyhow::Error::new(DeadlineFailures(failures)));
         }
-        context.action("original execution deadline and actual Native owner exit independently observed; empty GET/HEAD do not renew the query; ordinary typed progress remains");
+        context.action("original execution deadline and actual Owner exit independently observed; empty GET/HEAD do not renew the query; ordinary typed progress remains");
         Ok(())
     }
 }
@@ -381,10 +381,10 @@ fn await_actual_exit(context: &mut ScenarioContext, phase: &str, epoch: Instant)
             let resource = context
                 .handle()
                 .query_execution_resource_snapshot()?
-                .context("native query execution resource observation is unavailable")?;
+                .context("query execution resource observation is unavailable")?;
             ensure!(
                 resource.fe_running && resource.backends.len() == 3,
-                "native role processes changed during owner exit observation"
+                "role processes changed during owner exit observation"
             );
             let mut idle = true;
             let mut backends = Vec::new();

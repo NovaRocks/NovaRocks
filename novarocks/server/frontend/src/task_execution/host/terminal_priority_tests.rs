@@ -20,14 +20,12 @@ use super::{
     observations::StreamKey,
     publication::OriginalHostFailure,
     subscriptions::{
-        NativeSubscriptionFailure, NativeSubscriptionFailureCustody, SubscriptionFailureCustody,
+        BackendSubscriptionFailure, BackendSubscriptionFailureCustody, SubscriptionFailureCustody,
         SubscriptionFailureRecord,
     },
 };
-use crate::native::task_transport::wire::CoveredEventValidationError;
-use novarocks_attempt::port_output::{
-    AttemptTerminal, AttemptToLogical, AttemptToLogicalBody,
-};
+use crate::rpc::task_transport::wire::CoveredEventValidationError;
+use novarocks_attempt::port_output::{AttemptTerminal, AttemptToLogical, AttemptToLogicalBody};
 use novarocks_attempt::{
     AttemptCore, AttemptStep, Core, InputSelection,
     capacity::{QueueStage, StepContext},
@@ -79,7 +77,7 @@ impl StepContext for Units {
         _: usize,
         _: usize,
     ) -> QueueStage {
-        panic!("this fixture does not issue Native operations")
+        panic!("this fixture does not issue backend operations")
     }
 }
 
@@ -105,7 +103,10 @@ impl ReceiverCut {
             budget,
         };
         let boot = cut.input(sources.actor, AttemptInput::Bootstrap, None);
-        assert_eq!(boot.selection, InputSelection::Prefer(sources.native));
+        assert_eq!(
+            boot.selection,
+            InputSelection::Prefer(sources.backend_source)
+        );
         cut
     }
 
@@ -123,8 +124,8 @@ impl ReceiverCut {
                 AttemptInputClaim {
                     source,
                     input: input_id,
-                    native_cut: Some(AttemptSourceCut {
-                        source: self.sources.native,
+                    backend_cut: Some(AttemptSourceCut {
+                        source: self.sources.backend_source,
                         tail: None,
                     }),
                     selected_cut: Some(AttemptSourceCut {
@@ -307,9 +308,9 @@ fn competing_observation(case: CompetingObservation) {
                         kind: ObservationFailureKind::RecoverableTransport {
                             observed_connection_loss: true,
                         },
-                        cause: record.retain_native_failure(
+                        cause: record.retain_backend_failure(
                             key,
-                            NativeSubscriptionFailure::Read(tonic::Status::from_error(Box::new(
+                            BackendSubscriptionFailure::Read(tonic::Status::from_error(Box::new(
                                 std::io::Error::from(std::io::ErrorKind::ConnectionReset),
                             ))),
                         ),
@@ -339,7 +340,7 @@ fn competing_observation(case: CompetingObservation) {
             );
             (
                 ObservationEvent::Failed(failure),
-                TaskExecutionError::NativeTransport(failure.cause),
+                TaskExecutionError::RpcTransport(failure.cause),
                 false,
             )
         }
@@ -479,9 +480,7 @@ fn stop_during_original_receiver_pass(
     activation: AttemptActivationIdentity,
     cut: &mut ReceiverCut,
 ) {
-    use novarocks_logical_execution::cancel::{
-        LogicalCancellationReason, cancellation_decision,
-    };
+    use novarocks_logical_execution::cancel::{LogicalCancellationReason, cancellation_decision};
     // The final LP is the sole cancellation consequence author. This narrow
     // AP-core case supplies its canonical passive Stop directly; current-ticket
     // carrier handoff and original WC first-winner observation are separate

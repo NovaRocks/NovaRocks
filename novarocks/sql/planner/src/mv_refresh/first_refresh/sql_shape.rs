@@ -24,9 +24,9 @@
 
 use std::collections::HashSet;
 
+use novarocks_spi::connector::ConnectorTableObjectId;
 use novarocks_sql_parser::Span;
 use novarocks_sql_parser::{ast, build};
-use novarocks_spi::connector::ConnectorTableObjectId;
 use novarocks_types::naming::TableIdentity;
 
 use crate::compiler::SqlMvRelationOccurrenceId;

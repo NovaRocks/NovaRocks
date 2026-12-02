@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original Native N1 profile and genuine host/control lifecycle failures.
+//! Original N1 profile and genuine host/control lifecycle failures.
 use super::*;
 use crate::kernel_control::{internal, invalid};
 use crate::opaque_memory::OpaqueAllocationHost;

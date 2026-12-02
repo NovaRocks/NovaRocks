@@ -18,7 +18,7 @@
 //! Worker-owned opaque, query-scoped reliable transport bookkeeping.
 //!
 //! The state deliberately does not interpret an envelope's route subtype,
-//! sequence, or payload. Domain and native adapters validate those facts
+//! sequence, or payload. Domain and RPC adapters validate those facts
 //! before they hand a complete identity, immutable frame, and retained byte
 //! count to this module.
 

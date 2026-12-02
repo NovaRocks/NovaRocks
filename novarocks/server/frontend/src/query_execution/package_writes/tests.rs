@@ -596,7 +596,7 @@ fn extract(
 /// This component fixture installs no provider runtime or application workload.
 pub(crate) fn frozen_write_fragments() -> (
     p::PhysicalPlan,
-    crate::query_execution::native_fragment::NativeFragmentAttachment,
+    crate::query_execution::static_fragment::FragmentAttachment,
 ) {
     let (plan, session) = insert_values_plan();
     let control = SqlCompileControl::unbounded();
@@ -605,16 +605,15 @@ pub(crate) fn frozen_write_fragments() -> (
     let fragments = packages
         .into_iter()
         .map(|(id, package)| {
-            let artifact =
-                crate::native::fragment_encoder::frozen::FragmentArtifact::freeze_package(
-                    &package,
-                    plan.edges(),
-                    &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
-                        novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-                    ),
-                    &control,
-                )
-                .expect("production frozen writer facts");
+            let artifact = crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_package(
+                &package,
+                plan.edges(),
+                &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
+                    novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
+                ),
+                &control,
+            )
+            .expect("production frozen writer facts");
             (id.get(), artifact)
         })
         .collect();
@@ -622,7 +621,7 @@ pub(crate) fn frozen_write_fragments() -> (
         .unwrap()
         .anchor;
     let attachment =
-        crate::query_execution::native_fragment::NativeFragmentAttachment::for_completed_plan(
+        crate::query_execution::static_fragment::FragmentAttachment::for_completed_plan(
             fragments, root,
         )
         .unwrap();
@@ -679,7 +678,7 @@ fn the_sealing_session_authors_the_written_recipe_the_package_carries() {
             BTreeMap::new()
         };
         assert_eq!(package.writes(), &expected, "fragment {id:?}");
-        let frozen = crate::native::fragment_encoder::frozen::FragmentArtifact::freeze_package(
+        let frozen = crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_package(
             package,
             plan.edges(),
             &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(

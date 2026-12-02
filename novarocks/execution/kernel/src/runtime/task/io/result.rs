@@ -264,9 +264,9 @@ impl ResultWriteSpec {
         }
     }
 
-    /// Binds a native result stream to its complete Task identity.
+    /// Binds a result stream to its complete Task identity.
     ///
-    /// Standalone execution tests may omit this, but a native Worker result
+    /// Standalone execution tests may omit this, but a Worker result
     /// writer must reject an unbound spec rather than fall back to the kernel
     /// fragment id as an admission identity.
     pub const fn with_task_identity(mut self, identity: TaskIdentity) -> Self {
@@ -336,10 +336,10 @@ pub struct RootInputAuthority {
 type RootCreditRelease = Box<dyn Fn(usize) + Send + Sync + 'static>;
 type RootInputPanic = Box<dyn std::any::Any + Send + 'static>;
 const ROOT_EXIT_RECORDS: usize =
-    novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1
+    novarocks_execution_contract::result_support::ResultSupportGeometry::V1
         .root_shared_input_positions as usize;
 const ROOT_READINESS_CAPACITY: usize =
-    novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1
+    novarocks_execution_contract::result_support::ResultSupportGeometry::V1
         .root_maximum_root_drivers as usize
         * 2
         + 1;
@@ -1039,8 +1039,7 @@ impl RootInputAuthority {
         health: Arc<crate::runtime::execution_health::ExecutionHealth>,
         owner: Option<Arc<dyn std::any::Any + Send + Sync>>,
     ) -> Result<Self, TaskIoError> {
-        let geometry =
-            novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1;
+        let geometry = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
         let required_bytes = geometry.root_original_input_backing_capacity_bytes as usize
             + if spec.contract.kind() == novarocks_result_types::RootOutputKind::CountOnly {
                 0

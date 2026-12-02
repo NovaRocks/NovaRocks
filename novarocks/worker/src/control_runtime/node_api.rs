@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Public application port over the one original Worker node. Native owns
+//! Public application port over the one original Worker node. The RPC adapter owns
 //! wire projection; this port retains the actual R delivery and Root holders.
 //! Deadlines use the same process-clock origin as the node's actual pollers.
 
@@ -55,7 +55,7 @@ pub use novarocks_worker_decisions::{
 pub trait WorkerIngressBacking: Send + Sync + 'static {}
 
 /// One validated batch item's responsibility for its original ingress owner.
-/// Sharing the underlying owner grants neither another Native permit nor
+/// Sharing the underlying owner grants neither another runtime permit nor
 /// another item; only the bounded ingress projection constructs these values.
 /// The wrapper is deliberately not Clone and has no empty/default form.
 pub struct WorkerIngressResponsibility {
@@ -544,7 +544,7 @@ impl WorkerTaskControl {
         )
         .await
     }
-    /// A declared Native experimental action selects the same real Renew R.
+    /// A declared runtime experimental action selects the same real Renew R.
     /// There is no extra fault request, input, Work or protocol command.
     #[cfg(novarocks_dev_controls)]
     pub async fn renew_with_participation_owner_panic(
@@ -753,11 +753,11 @@ pub struct WorkerRootRead {
     original: NodeRootRead,
 }
 impl WorkerRootRead {
-    pub fn try_reserve_native_send_metadata(
+    pub fn try_reserve_send_metadata(
         &self,
         bytes: usize,
     ) -> Result<RootMetadataReservation, RootChannelError> {
-        self.original.try_reserve_native_send_metadata(bytes)
+        self.original.try_reserve_send_metadata(bytes)
     }
     pub fn apply_consumed(&self) -> Result<u64, RootChannelError> {
         self.original.apply_consumed()

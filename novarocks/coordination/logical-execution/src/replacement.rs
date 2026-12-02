@@ -16,7 +16,7 @@
 // under the License.
 
 //! Pure qualification identity, bounded fact validation and original horizons.
-//! The isolation reservation and admission grants remain with the Native owner.
+//! The isolation reservation and admission grants remain with the Backend owner.
 
 use crate::input::{
     QualificationIdentity, QualificationSettlement, QualifiedAdmission, QualifiedReplacementFacts,

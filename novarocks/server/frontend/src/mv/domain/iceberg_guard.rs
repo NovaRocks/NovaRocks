@@ -308,10 +308,7 @@ pub(crate) async fn guarded_iceberg_table_object_with_cpu(
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
     cpu: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
-) -> Result<
-    Option<ConnectorTableObjectId>,
-    novarocks_query::session_error::QueryServiceError,
-> {
+) -> Result<Option<ConnectorTableObjectId>, novarocks_query::session_error::QueryServiceError> {
     if target.provider_id.as_str() != "iceberg" {
         return Ok(None);
     }

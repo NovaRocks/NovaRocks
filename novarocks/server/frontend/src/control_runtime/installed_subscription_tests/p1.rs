@@ -16,19 +16,19 @@
 // under the License.
 
 //! The same owned P=1 stage across actual Relay/consumer work and its Join.
-//! Finite protocol peer; no Worker execution, Native M5 or extra Root is claimed.
+//! Finite protocol peer; no Worker execution, Backend M5 or extra Root is claimed.
 //! The existing Statistics/CountOnly description exercises the common P1 owner;
 //! Read/Client/Scalar carrier and class assertions remain separate QA tests.
 use super::drive_until;
-use crate::fixtures::native_recipe::{
+use crate::fixtures::recipe::{
     ActualLogicalCase, OriginalRecipeContext, OriginalRecipeOperands,
     PreparedOriginalRecipeProcess, ReadCloseGate, RecipeRoot, count_description,
     install_original_recipe, prepare_original_recipe_process_with_budgets,
 };
-use crate::native::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
 use crate::query_execution::internal_consumer::attempt_handoff::{
     AttemptHandoffClaimPort, attempt_handoff_mailbox,
 };
+use crate::rpc::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
 use novarocks_coordination_types::ExecutionFailureSite;
 use novarocks_execution_contract::{
     SafeDetail,
@@ -39,7 +39,7 @@ use novarocks_query::{
     api::{
         ComputationReadyToken, ExecutionOutputObligation, InternalComputationConsumer,
         InternalConsumerActivation, InternalConsumerFuture, InternalResultDelivery,
-        QueryExecutionError, StatementNativeHealthFailure,
+        QueryExecutionError, StatementBackendHealthFailure,
     },
     execution_error::ExecutionFailureInput,
 };
@@ -85,7 +85,7 @@ impl InternalComputationConsumer for HeldCountConsumer {
     fn poll_local_closed(
         &self,
         _: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         // This same original CountOnly consumer issues no local CPU jobs.
         Poll::Ready(Ok(()))
     }
@@ -140,7 +140,7 @@ struct PaidChildConstruction {
     error: Option<joint::JointAdmissionFailure>,
 }
 // This complete record is actually instantiated before its own metadata quote.
-// The process, recipe, consumer and Native work remain separate original owners.
+// The process, recipe, consumer and Backend work remain separate original owners.
 #[derive(Default)]
 struct P1Custody {
     root: Option<RootWork>,
@@ -160,8 +160,9 @@ struct CaseState {
     binding: Option<QueryResultCapacityBinding>,
     logical: Option<ActualLogicalCase>,
     claims: Option<AttemptHandoffClaimPort>,
-    cohort:
-        Option<crate::query_execution::native_execution_adapter::source_cohort::NativeSourceCohort>,
+    cohort: Option<
+        crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
+    >,
     next_stage: Option<WorkOwner>,
     next: Option<joint::RootStageAdmission>,
     next_ready: Option<joint::RootStageReady>,
@@ -189,7 +190,7 @@ impl Drop for Retained {
     }
 }
 fn drive(driver: &mut joint::JointProgressDriver) {
-    crate::query_execution::native_execution_adapter::source_cohort::tests::drive(driver);
+    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(driver);
 }
 fn paid_child(
     construction: &mut PaidChildConstruction,
@@ -389,8 +390,8 @@ async fn run(domain_error: bool) {
     let tail = binding.try_clone().unwrap();
     let old = binding.try_window_alias().unwrap();
     let old_manifest = old.internal_manifest_binding().unwrap().unwrap().clone();
-    let old_authority = old.native_action_authority().unwrap();
-    let quote = joint::NativeAsyncActionQuote::for_original_native_transport(
+    let old_authority = old.backend_action_authority().unwrap();
+    let quote = joint::RpcAsyncActionQuote::for_original_rpc_transport(
         NonZeroU64::MIN,
         NonZeroU64::MIN,
         NonZeroU64::MIN,
@@ -555,7 +556,7 @@ async fn run(domain_error: bool) {
         "Ready cannot retire the actual original consumer F"
     );
     // Match the original P1 test: genuine Ready/consumer accept precedes the
-    // next Root-domain proposal. Submitting it before initial Native work
+    // next Root-domain proposal. Submitting it before initial Backend work
     // serializes that work behind the position it is itself waiting to free.
     let mut batch = c
         .custody
@@ -660,7 +661,7 @@ async fn run(domain_error: bool) {
             .unwrap()
             .poll_exit(cx)))
         .is_pending(),
-        "actual Native cleanup remains independently held after SAME P=1 stage progressed"
+        "actual Cleanup remains independently held after SAME P=1 stage progressed"
     );
     assert_eq!(
         c.receiving.as_ref().unwrap().ready_token(),
@@ -768,7 +769,7 @@ async fn run(domain_error: bool) {
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     data.drain_original_apply_until(deadline).await.unwrap();
-    data.drain_native_outgoing_until(deadline).await.unwrap();
+    data.drain_rpc_outgoing_until(deadline).await.unwrap();
     assert!(peer.as_mut().unwrap().settle().await);
     assert!(bootstrap.process.original_registries_empty_for_fixture());
     drop(scope);

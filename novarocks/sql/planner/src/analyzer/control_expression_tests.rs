@@ -543,7 +543,11 @@ fn dedicated_controls_keep_original_bindings_display_and_direct_refusals() {
         let actual = ctx.analyze_expr(projection(&parsed), &scope).unwrap();
         let ordinary = build::function(
             ast::ObjectName {
-                parts: vec![build::ident_at(name, false, novarocks_sql_parser::SYNTHETIC)],
+                parts: vec![build::ident_at(
+                    name,
+                    false,
+                    novarocks_sql_parser::SYNTHETIC,
+                )],
                 span: novarocks_sql_parser::SYNTHETIC,
             },
             arguments,

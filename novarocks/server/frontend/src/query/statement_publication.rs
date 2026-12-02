@@ -26,7 +26,7 @@ use crate::dml::attempt::{
     DmlPublicationFinalization,
 };
 use crate::query_execution::write_session::{ConnectorWriteSession, WritePublicationCall};
-use novarocks_query::api::StatementNativeHealthFailure;
+use novarocks_query::api::StatementBackendHealthFailure;
 use novarocks_spi::connector::write_stack::{
     ConnectorWriteNeededReady, ConnectorWritePublicationCompletion,
 };
@@ -55,7 +55,7 @@ pub(crate) struct StatementPublication {
     finished: bool,
     poisoned: bool,
     verdict: Option<LakePublicationDisposition>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
 }
 impl StatementPublication {
     pub(crate) fn new(attempt: DmlPublicationAttempt) -> Self {
@@ -88,7 +88,7 @@ impl StatementPublication {
                 .or(self.verdict),
         }
     }
-    pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.health.clone().or_else(|| {
             self.call
                 .as_ref()
@@ -97,7 +97,7 @@ impl StatementPublication {
     }
     fn poison(&mut self, error: impl std::error::Error + Send + Sync + 'static) {
         self.poisoned = true;
-        self.health = Some(StatementNativeHealthFailure::actual_exit_unproven(
+        self.health = Some(StatementBackendHealthFailure::actual_exit_unproven(
             "statement publication transition did not complete",
             Arc::new(error),
         ));

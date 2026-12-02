@@ -60,7 +60,7 @@ pub enum MvActivityGateError {
 
 /// Terminal result of a foreground transition's product-owned FIFO admission.
 /// The caller remains responsible only for mapping its own cancellation/error
-/// vocabulary and executing the provider/native effect after the lease exists.
+/// vocabulary and executing the provider/effect after the lease exists.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MvActivityAdmissionError {
     Stopping,

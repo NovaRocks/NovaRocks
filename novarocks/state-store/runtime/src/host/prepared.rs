@@ -103,9 +103,7 @@ impl PreparedStateStoreHost {
     pub fn vocabulary(&self) -> StateStoreBlockingSourceVocabulary {
         self.vocabulary
     }
-    pub fn original_blocking_dependency_facts(
-        &self,
-    ) -> &[novarocks_state_store::SharedDependency] {
+    pub fn original_blocking_dependency_facts(&self) -> &[novarocks_state_store::SharedDependency] {
         &self.dependencies
     }
     pub fn run_policy(&self) -> StateStoreRunPolicy {

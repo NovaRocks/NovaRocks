@@ -2110,7 +2110,7 @@ pub(crate) mod tests {
         use crate::persistence::test_support::{
             observed_current_keyed, union_all_keyed_projection_fixture,
         };
-        // Component proof of the native case's shape; the native runner still
+        // Component proof of the case's shape; the runner still
         // owns CREATE/publication/refresh/restart validation.
         let fixture = union_all_keyed_projection_fixture(
             crate::product::MvTarget::from_parts(Some("ice"), "sales", "capacity_mv"),

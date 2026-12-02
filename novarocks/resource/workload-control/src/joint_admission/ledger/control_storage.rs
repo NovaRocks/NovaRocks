@@ -168,7 +168,7 @@ impl WorkloadControl {
                         internal_position: false,
                         computation_window: None,
                         domain_birth: None,
-                        native_dispatch: None,
+                        rpc_dispatch: None,
                         dispatch_staging: None,
                         custody: ClaimCustody::Raw,
                         production: None,

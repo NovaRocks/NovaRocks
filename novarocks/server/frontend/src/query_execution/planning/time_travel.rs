@@ -210,13 +210,13 @@ mod tests {
 
     #[test]
     fn qualified_metadata_refuses_time_travel_at_the_original_period() {
-        use novarocks_sql_parser::ast::{Relation, SetExpr};
         use novarocks_spi::connector::{ConnectorProviderBinding, ConnectorProviderId};
         use novarocks_sql::compiler::{
             CatalogQualification, CatalogQualifications, RootDistributionRequirement,
             SqlCompileControl, SqlCompileError, SqlCompileIntent, SqlDmlCatalogPreparation,
             SqlSessionContext, SqlStatementInput,
         };
+        use novarocks_sql_parser::ast::{Relation, SetExpr};
         let sql = r#"SELECT * FROM ice.db."Orders$files" FOR VERSION AS OF 42"#;
         let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
         let SetExpr::Select(select) = query.body.as_ref() else {

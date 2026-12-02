@@ -17,7 +17,7 @@
 
 //! Actual common roles, original causal senders and real Core input receipts.
 //! These empty-vector protocol fixtures prove no production R escrow budget,
-//! Native getter/delivery exit, RF loan or S8 recovery qualification.
+//! Runtime getter/delivery exit, RF loan or S8 recovery qualification.
 
 use super::*;
 use crate::control_runtime::reported_work_admission::dispose_unused_completion;

@@ -17,6 +17,9 @@
 
 //! Render catalog definition facts through the Trino syntax tree.
 
+use novarocks_spi::connector::{
+    ConnectorTableDefinitionType, ConnectorTableMetadata, DdlPropertyValue,
+};
 use novarocks_sql_parser::{
     SYNTHETIC,
     ast::{
@@ -26,9 +29,6 @@ use novarocks_sql_parser::{
     },
     build,
     printer::print_create_table_definition,
-};
-use novarocks_spi::connector::{
-    ConnectorTableDefinitionType, ConnectorTableMetadata, DdlPropertyValue,
 };
 
 /// Generate `CREATE TABLE` from one exact table observation.

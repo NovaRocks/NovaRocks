@@ -72,7 +72,7 @@ fn gated_apply(input: &mut ApplyInput, _: &ConnectorSourceCloseResult<'_>) -> Op
 }
 #[tokio::test]
 async fn delete_withdraws_the_unpublished_blocking_input_and_retention() {
-    use crate::query_execution::native_execution_adapter::source_cohort::tests::{
+    use crate::query_execution::backend_execution_adapter::source_cohort::tests::{
         bind, drive, finish, fixture,
     };
     use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};

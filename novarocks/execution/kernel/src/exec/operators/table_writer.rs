@@ -147,7 +147,7 @@ use crate::runtime::runtime_state::RuntimeState;
 /// Hard ceiling for one indivisible writer-relation row. The runtime exchange
 /// batching setting is only a flush target: just like `DataStreamSink`, a
 /// single row may exceed that target, but it must remain safely below the
-/// 64 MiB native gRPC message limit.
+/// 64 MiB gRPC message limit.
 const MAX_WRITER_MULTIPLEX_ROW_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -1756,7 +1756,7 @@ pub(crate) mod tests {
             &mut novarocks_value_arrays::decode::ValueConversionContext::default(),
         ))
     }
-    fn complete_native_input(
+    fn complete_input(
         operator: &mut dyn Operator,
         state: &RuntimeState,
         chunk: Chunk,
@@ -1788,14 +1788,14 @@ pub(crate) mod tests {
             panic!("fixture input failed to complete within its finite continuation");
         })
     }
-    fn native_failure(
+    fn failure(
         operator: &mut dyn Operator,
         state: &RuntimeState,
         operation: crate::runtime::task::PipelineOperation,
     ) -> ExecutionFailure {
         use crate::runtime::task::PipelineOperation;
         if operation == PipelineOperation::Push {
-            return complete_native_input(operator, state, input_chunk(vec![1])).unwrap_err();
+            return complete_input(operator, state, input_chunk(vec![1])).unwrap_err();
         }
         with_step(state, |ctx| {
             let step = operator;
@@ -1849,7 +1849,7 @@ pub(crate) mod tests {
             );
         }
     }
-    fn accept_native_input(
+    fn accept_input(
         operator: &mut dyn Operator,
         state: &RuntimeState,
         input: RawInput,
@@ -2137,7 +2137,7 @@ pub(crate) mod tests {
                     || stats.opened.load(Ordering::Relaxed) == 1,
                     Duration::from_secs(5)
                 ));
-                let error = native_failure(&mut operator, &state, operation);
+                let error = failure(&mut operator, &state, operation);
                 assert_eq!(error, original);
                 assert!(poll_until(
                     || operator.pending_finish().is_none(),
@@ -3315,7 +3315,7 @@ pub(crate) mod tests {
 
         for (driver, operator) in operators.iter_mut().enumerate() {
             bind(operator, &state);
-            complete_native_input(
+            complete_input(
                 operator.as_mut(),
                 &state,
                 input_chunk(vec![driver as i32; driver + 1]),
@@ -3384,7 +3384,7 @@ pub(crate) mod tests {
         operator.prepare().expect("prepare");
         operator.bind_runtime_state(&state).expect("bind");
         operator.activate(&state).expect("activate");
-        complete_native_input(&mut operator, &state, {
+        complete_input(&mut operator, &state, {
             let (_, _, layout) = compiled_projection(
                 node.projection.ty.clone(),
                 node.expected_schema.clone(),
@@ -3429,7 +3429,7 @@ pub(crate) mod tests {
         let mut operator = writer_factory(&node, &state).create(1, 0);
 
         bind(&mut operator, &state);
-        let error = native_failure(
+        let error = failure(
             operator.as_mut(),
             &state,
             crate::runtime::task::PipelineOperation::Push,
@@ -3460,9 +3460,9 @@ pub(crate) mod tests {
         let mut operator = writer_factory(&node, &state).create(1, 0);
 
         bind(&mut operator, &state);
-        complete_native_input(operator.as_mut(), &state, input_chunk(vec![1, 2, 3]))
+        complete_input(operator.as_mut(), &state, input_chunk(vec![1, 2, 3]))
             .expect("input before finalize fault");
-        let error = native_failure(
+        let error = failure(
             operator.as_mut(),
             &state,
             crate::runtime::task::PipelineOperation::Finishing,
@@ -3488,7 +3488,7 @@ pub(crate) mod tests {
             let mut operator = factory.create(1, 0);
 
             bind(&mut operator, &state);
-            complete_native_input(operator.as_mut(), &state, input_chunk(vec![1, 2, 3, 4, 5]))
+            complete_input(operator.as_mut(), &state, input_chunk(vec![1, 2, 3, 4, 5]))
                 .expect("append without premature output");
             operator.finish_for_test(&state).expect("signal EOS");
 
@@ -3539,10 +3539,8 @@ pub(crate) mod tests {
         let mut operator = factory.create(1, 0);
 
         bind(&mut operator, &state);
-        complete_native_input(operator.as_mut(), &state, input_chunk(vec![1, 2]))
-            .expect("first page");
-        complete_native_input(operator.as_mut(), &state, input_chunk(vec![3, 4, 5]))
-            .expect("second page");
+        complete_input(operator.as_mut(), &state, input_chunk(vec![1, 2])).expect("first page");
+        complete_input(operator.as_mut(), &state, input_chunk(vec![3, 4, 5])).expect("second page");
         operator.finish_for_test(&state).expect("finish");
 
         let chunks = wait_for_output(&mut operator, &state).expect("multiplex output");
@@ -3630,7 +3628,7 @@ pub(crate) mod tests {
         operator.bind_runtime_state(&state).expect("bind");
         operator.activate(&state).expect("activate");
 
-        accept_native_input(
+        accept_input(
             &mut operator,
             &state,
             RawInput::for_test(input_chunk(vec![1, 2])),
@@ -3673,7 +3671,7 @@ pub(crate) mod tests {
                 "finite first input completes before accepting another"
             );
         }
-        accept_native_input(&mut operator, &state, raw).expect("the same second raw page resumes");
+        accept_input(&mut operator, &state, raw).expect("the same second raw page resumes");
         // EOS only marks input complete; the subsequent admitted drive
         // drains both accepted partial output and finalization output.
         operator
@@ -3783,7 +3781,7 @@ pub(crate) mod tests {
             || stats.opened.load(Ordering::Relaxed) == 1,
             Duration::from_secs(5)
         ));
-        let error = native_failure(
+        let error = failure(
             &mut operator,
             &state,
             crate::runtime::task::PipelineOperation::Push,
@@ -3899,7 +3897,7 @@ pub(crate) mod tests {
             || stats.opened.load(Ordering::Relaxed) == 1,
             Duration::from_secs(5)
         ));
-        accept_native_input(
+        accept_input(
             &mut operator,
             &state,
             RawInput::for_test(input_chunk(vec![1])),
@@ -4336,13 +4334,13 @@ pub(crate) mod tests {
         operator.bind_runtime_state(&state).expect("bind");
         operator.activate(&state).expect("activate");
 
-        complete_native_input(&mut operator, &state, input_chunk(vec![1])).expect("first page");
+        complete_input(&mut operator, &state, input_chunk(vec![1])).expect("first page");
         assert!(poll_until(
             || append_started.load(Ordering::Acquire),
             Duration::from_secs(5)
         ));
         for value in 2..=4 {
-            complete_native_input(&mut operator, &state, input_chunk(vec![value]))
+            complete_input(&mut operator, &state, input_chunk(vec![value]))
                 .expect("page fits the bounded writer queue");
         }
         use crate::exec::pipeline::{shape::StepOperator, step::InputResult};
@@ -4658,12 +4656,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn native_writer_holds_append_until_child_accepts_and_finish_until_child_completes() {
+    fn writer_holds_append_until_child_accepts_and_finish_until_child_completes() {
         use crate::exec::pipeline::shape::fanout::test_support::{Probe, sink};
         use crate::exec::pipeline::{shape::StepOperator, step::InputResult};
         let stats = Arc::new(WriteExecutionStats::default());
         let execution = Arc::new(TestWriteExecution::new(stats.clone()).with_fragments(0, 0));
-        let memory = MemTracker::new_root("native writer child handoff");
+        let memory = MemTracker::new_root("writer child handoff");
         let state = test_runtime_state_with_mem(Some(memory.clone()));
         let (factory, projection_layout) =
             TableWriterOperatorFactory::for_test_fixture_with_projection_layout(
@@ -4806,7 +4804,7 @@ pub(crate) mod tests {
             }
             assert!(
                 Instant::now() < deadline,
-                "native writer completes after the exact child event"
+                "writer completes after the exact child event"
             );
         }
         assert_eq!(outputs.len(), 1);

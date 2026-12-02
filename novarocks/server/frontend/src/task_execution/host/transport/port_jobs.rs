@@ -236,14 +236,11 @@ impl OriginalPortJobs {
         effect: &AttemptEffectEnvelope,
         mut resolve: impl FnMut(
             novarocks_attempt::failure::HostFailureRef,
-        ) -> Option<
-            novarocks_query::execution_error::ExecutionFailureInput,
-        >,
+        )
+            -> Option<novarocks_query::execution_error::ExecutionFailureInput>,
     ) -> Result<AttemptToLogical, Box<dyn std::any::Any + Send>> {
         use novarocks_attempt::port_output::AttemptToLogicalBody as Body;
-        use novarocks_attempt::{
-            effect::EffectBody, port_projection::project_attempt_message,
-        };
+        use novarocks_attempt::{effect::EffectBody, port_projection::project_attempt_message};
         let original = match &effect.protocol.body {
             EffectBody::EstablishAuthorization { operation, request } => {
                 let Body::AuthorizationRequest {

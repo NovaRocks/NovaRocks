@@ -333,7 +333,7 @@ fn action_source_facts(
             if node.parent.is_some() || node.root != owner || fence.factory.is_none() {
                 return Err(WorkError::Conflict);
             }
-            super::super::typed_custody::validate_native_payload_fence(state, owner, key)?;
+            super::super::typed_custody::validate_rpc_payload_fence(state, owner, key)?;
         }
         let slot = state
             .cancellations

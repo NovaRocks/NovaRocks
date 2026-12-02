@@ -4571,7 +4571,7 @@ mod tests {
         let sql = original
             .split("-- query 6\n")
             .nth(1)
-            .expect("original native query 6")
+            .expect("original query 6")
             .split("-- query 7\n")
             .next()
             .unwrap()
@@ -4905,8 +4905,7 @@ mod tests {
                     null_ordering: novarocks_physical_plan::NullOrdering::Last,
                 },
                 inclusive: true,
-                comparator:
-                    novarocks_type_contract::OrderedComparisonAlgorithm::NativeScalarOrderV1,
+                comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
             },
             lifecycle: novarocks_physical_plan::RuntimeFilterLifecycle::MonotonicUpdates,
             reduction: novarocks_physical_plan::RuntimeFilterReduction::TightenOrderedBound,
@@ -4968,7 +4967,7 @@ mod tests {
         let rendered = lines.finish().join("\n");
 
         assert!(
-            rendered.contains("domain = OrderedBound(key=Int64 ASC NULLS LAST, inclusive=true, comparator=novarocks.native-scalar-order.v1)"),
+            rendered.contains("domain = OrderedBound(key=Int64 ASC NULLS LAST, inclusive=true, comparator=novarocks.scalar-order.v1)"),
             "{rendered}"
         );
         assert!(rendered.contains("producer binding"), "{rendered}");

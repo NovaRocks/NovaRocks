@@ -491,7 +491,7 @@ fn actual_flat_writer_fixed_bits_and_interval_match_independent_standard_reader(
 
 #[test]
 fn actual_flat_writer_day_time_slice_preserves_components_null_and_selected_ordinal() {
-    // Arrow's native DayTime is a repr(C) pair of signed i32 components.
+    // Arrow's DayTime is a repr(C) pair of signed i32 components.
     // The source slice intentionally excludes both non-NULL sentinel rows.
     let source = IntervalDayTimeArray::from(vec![
         Some(IntervalDayTime::new(71, 72)),

@@ -50,7 +50,7 @@ pub struct AttemptFacts<'a> {
     pub activation: AttemptActivationIdentity,
     pub participations: &'a [ParticipationRef],
     pub accepted_failure: Option<&'a ExecutionFailureInput>,
-    pub native_run_failure: Option<&'a FailureReport>,
+    pub backend_run_failure: Option<&'a FailureReport>,
     pub authority_open: bool,
     pub activated: bool,
     pub relay_started: bool,

@@ -32,9 +32,7 @@ use novarocks_query::api::{
     InternalComputationConsumer, QueryExecutionError, QueryExecutionFuture,
     ReservedExecutionIdentity,
 };
-use novarocks_query::preparation::{
-    ExecutionFinishBoundary, FrozenExecutionDescription,
-};
+use novarocks_query::preparation::{ExecutionFinishBoundary, FrozenExecutionDescription};
 use novarocks_spi::connector::ConnectorRequestContext;
 use novarocks_types::QueryExecutionId;
 use novarocks_workload_control::WorkOwner;
@@ -44,7 +42,7 @@ use crate::query_execution::completion::PreparedLogicalRead;
 
 /// Production composition injects one implementation backed by the process
 /// Query Application runtime. The SQL session transfers the complete prepared
-/// carrier and the unique governed owner without learning Native adapter parts.
+/// carrier and the unique governed owner without learning RPC adapter parts.
 pub(crate) trait LogicalExecutionLauncher: Send + Sync + 'static {
     fn reserve_identity(&self) -> Result<ReservedExecutionIdentity, QueryExecutionError>;
 
@@ -130,8 +128,7 @@ impl LogicalExecutionLauncher for ClientStatementExecutionTrace {
         #[cfg(novarocks_dev_controls)] observation: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>
-    {
+    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
         self.inner.start_read_in(
             read,
             owner,
@@ -153,8 +150,7 @@ impl LogicalExecutionLauncher for ClientStatementExecutionTrace {
         #[cfg(novarocks_dev_controls)] observation: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>
-    {
+    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
         self.inner.start_computation_in(
             computation,
             owner,
@@ -280,7 +276,7 @@ impl SplitCoverageReceiving {
         receipts: Arc<super::split_assignment::SplitEnumerationReceipts>,
     ) -> Result<(), &'static str> {
         if execution != self.execution {
-            return Err("split coverage belongs to another Native attempt");
+            return Err("split coverage belongs to another Attempt");
         }
         self.receipts
             .set(receipts)
@@ -360,15 +356,15 @@ impl InitialComputationCredentials {
         Arc::clone(&self.terminal)
     }
 
-    pub(crate) fn verify_native_storage(
+    pub(crate) fn verify_storage(
         &self,
         storage: &Arc<AttemptCredentialStorage>,
     ) -> Result<(), DistributedQueryError> {
-        self.terminal.verify_native_storage(self.execution, storage)
+        self.terminal.verify_storage(self.execution, storage)
     }
 
     /// The stable statement owner calls this on failure/cancellation, including
-    /// a start rejected before Native consumes the original reservation.
+    /// a start rejected before consumes the original reservation.
     pub(crate) fn seal_for_terminal(&self) -> Result<(), DistributedQueryError> {
         let abandoned = self
             .reservation
@@ -413,7 +409,7 @@ fn initial_credential_error(detail: impl Into<String>) -> DistributedQueryError 
 }
 
 /// The diagnostic contract comes from the closed FA consumer constructor,
-/// never from Native's interpretation of a wire kind or public output mode.
+/// never from 's interpretation of a wire kind or public output mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ComputationDiagnostics {
     None,
@@ -467,7 +463,8 @@ fn validate_prepared_computation(
         || !description.matches_plan_seal(plan)
     {
         return Err(
-            "internal computation does not match its frozen finish boundary or Native plan".into(),
+            "internal computation does not match its frozen finish boundary or Compiled plan"
+                .into(),
         );
     }
     Ok(())
@@ -516,7 +513,7 @@ impl PreparedLogicalComputationParts {
             .ok_or("original computation template is absent")?;
         validate_prepared_computation(
             &original.description,
-            original_template.native_manifest_template().plan(),
+            original_template.manifest_template().plan(),
         )?;
         let original = parts.take().unwrap();
         let template = template.take().unwrap();
@@ -543,7 +540,7 @@ impl PreparedLogicalComputation {
         handoffs: AttemptHandoffOfferPort,
         diagnostics: ComputationDiagnostics,
     ) -> Result<Self, String> {
-        validate_prepared_computation(&description, template.native_manifest_template().plan())?;
+        validate_prepared_computation(&description, template.manifest_template().plan())?;
         Ok(Self {
             description,
             template,
@@ -576,7 +573,7 @@ impl PreparedLogicalComputation {
 mod initial_reservation_tests {
     use super::*;
     use novarocks_query::{
-        api::{LogicalExecutionNativePort, LogicalNativeOpenRequest},
+        api::{LogicalBackendOpenRequest, LogicalExecutionBackendPort},
         coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
     };
     use novarocks_spi::connector::{
@@ -589,14 +586,14 @@ mod initial_reservation_tests {
     };
 
     #[derive(Debug)]
-    struct NoNativeStart;
-    impl LogicalExecutionNativePort for NoNativeStart {
+    struct NoStart;
+    impl LogicalExecutionBackendPort for NoStart {
         fn bind_in(
             &self,
-            _source: &mut Option<LogicalNativeOpenRequest>,
-            _target: &mut Option<novarocks_query::api::LogicalNativeSession>,
-        ) -> Result<(), novarocks_query::api::LogicalNativeOpenError> {
-            panic!("reserving an identity cannot bind Native work")
+            _source: &mut Option<LogicalBackendOpenRequest>,
+            _target: &mut Option<novarocks_query::api::LogicalBackendSession>,
+        ) -> Result<(), novarocks_query::api::LogicalBackendOpenError> {
+            panic!("reserving an identity cannot bind Work")
         }
     }
 
@@ -606,7 +603,7 @@ mod initial_reservation_tests {
     ) {
         crate::query_execution::logical_execution_test_profile::process(
             tokio::runtime::Handle::current(),
-            Arc::new(NoNativeStart),
+            Arc::new(NoStart),
             QueryProcessNamespace::new(0x9b1),
             FrontendProcessId::new_v7(),
             LogicalExecutionSupervisorConfig::new(
@@ -655,13 +652,12 @@ mod initial_reservation_tests {
         assert!(stable.take_source(foreign).is_err());
         let source = stable.take_source(execution).unwrap();
         assert!(stable.take_source(execution).is_err());
-        let native_context = source.connector_request_context(context()).unwrap();
-        let observed =
-            native_context.request_scope_extension_or_insert_with(|| String::from("foreign"));
+        let context = source.connector_request_context(context()).unwrap();
+        let observed = context.request_scope_extension_or_insert_with(|| String::from("foreign"));
         assert!(Arc::ptr_eq(&marker, &observed));
         assert!(Arc::ptr_eq(
             prepared_context.vended_credential_lease_sink().unwrap(),
-            native_context.vended_credential_lease_sink().unwrap(),
+            context.vended_credential_lease_sink().unwrap(),
         ));
         // Dropping the actual unstarted source closes production rights even
         // though the stable responsibility owner still retains the material.
@@ -672,7 +668,7 @@ mod initial_reservation_tests {
             &original_table,
             &terminal.seal_for_terminal().unwrap()
         ));
-        assert!(stable.verify_native_storage(&original_table).is_err());
+        assert!(stable.verify_storage(&original_table).is_err());
         assert!(stable.take_source(execution).is_err());
         drop((original, transferred, stable, terminal, original_table));
         owner
@@ -697,7 +693,7 @@ mod initial_reservation_tests {
             &original_table,
             &terminal.seal_for_terminal().unwrap()
         ));
-        assert!(stable.verify_native_storage(&original_table).is_err());
+        assert!(stable.verify_storage(&original_table).is_err());
         drop((stable, terminal, original_table));
         owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))
@@ -707,7 +703,7 @@ mod initial_reservation_tests {
 
     #[cfg(novarocks_dev_controls)]
     #[tokio::test]
-    async fn reserved_statistics_start_retains_the_original_collector_through_native_drain() {
+    async fn reserved_statistics_start_retains_the_original_collector_through_drain() {
         use crate::query_execution::internal_consumer::test_fixture::{
             internal_statistics_description, offer_original_credentials,
         };
@@ -721,7 +717,7 @@ mod initial_reservation_tests {
         let initial =
             InitialComputationReservation::new(client.reserve_identity().unwrap()).unwrap();
         // The domain's stable state keeps this original Arc after the initial
-        // assembly transfers its token and the Native seed retains only Weak.
+        // assembly transfers its token and the seed retains only Weak.
         let stable = initial.credentials();
         let prepared = initial.connector_request_context(context(), None).unwrap();
         let marker =
@@ -747,19 +743,19 @@ mod initial_reservation_tests {
             .unwrap()
             .take_source(stable.execution())
             .unwrap();
-        let native = source.connector_request_context(context()).unwrap();
+        let request_context = source.connector_request_context(context()).unwrap();
         assert!(Arc::ptr_eq(
             &marker,
-            &native.request_scope_extension_or_insert_with(|| String::from("foreign")),
+            &request_context.request_scope_extension_or_insert_with(|| String::from("foreign")),
         ));
         assert!(Arc::ptr_eq(
             prepared.vended_credential_lease_sink().unwrap(),
-            native.vended_credential_lease_sink().unwrap(),
+            request_context.vended_credential_lease_sink().unwrap(),
         ));
         let leases = source.test_into_credential_leases().unwrap();
         assert!(!leases.leases().is_empty(), "the original vended table");
         let storage = leases.into_storage();
-        stable.verify_native_storage(&storage).unwrap();
+        stable.verify_storage(&storage).unwrap();
         stable.seal_for_terminal().unwrap();
         assert!(Arc::ptr_eq(
             &storage,
@@ -768,12 +764,12 @@ mod initial_reservation_tests {
                 .seal_for_terminal()
                 .unwrap()
         ));
-        stable.verify_native_storage(&storage).unwrap();
+        stable.verify_storage(&storage).unwrap();
         assert!(stable.take_source(stable.execution()).is_err());
-        drop((native, prepared, original));
+        drop((request_context, prepared, original));
         assert!(
             factory_view.upgrade().is_some(),
-            "Native's weak view cannot retire domain custody"
+            "the backend's weak view cannot retire domain custody"
         );
         drop(stable);
         assert!(factory_view.upgrade().is_none());
@@ -865,19 +861,26 @@ mod initial_reservation_tests {
         let source = credentials
             .take_source(execution)
             .expect("all rejected starts preserve the one original source");
-        let native = source.connector_request_context(context()).unwrap();
+        let request_context = source.connector_request_context(context()).unwrap();
         assert!(Arc::ptr_eq(
             &marker,
-            &native.request_scope_extension_or_insert_with(|| String::from("foreign"))
+            &request_context.request_scope_extension_or_insert_with(|| String::from("foreign"))
         ));
         assert!(Arc::ptr_eq(
             prepared.vended_credential_lease_sink().unwrap(),
-            native.vended_credential_lease_sink().unwrap()
+            request_context.vended_credential_lease_sink().unwrap()
         ));
         assert!(credentials.take_source(execution).is_err());
         drop(source);
         credentials.seal_for_terminal().unwrap();
-        drop((native, prepared, original, foreign, credentials, marker));
+        drop((
+            request_context,
+            prepared,
+            original,
+            foreign,
+            credentials,
+            marker,
+        ));
         owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))
             .await

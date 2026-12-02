@@ -78,7 +78,7 @@ impl LogicalExecutionCore {
             )
         });
         if scope_cause {
-            // Native observed the same original latch, but its error cannot
+            // Backend observed the same original latch, but its error cannot
             // reconstruct the exact reason (for example a drain deadline).
             // The exclusive observer supplies that reason and its one Stop.
             self.scope_cancellation_requested = true;
@@ -105,13 +105,12 @@ impl LogicalExecutionCore {
         if self.state.conclusion().is_some() {
             return;
         }
-        let conclusion = if error.kind()
-            == novarocks_coordination_types::QueryExecutionErrorKind::Cancelled
-        {
-            LogicalConclusion::Cancelled
-        } else {
-            LogicalConclusion::Failed
-        };
+        let conclusion =
+            if error.kind() == novarocks_coordination_types::QueryExecutionErrorKind::Cancelled {
+                LogicalConclusion::Cancelled
+            } else {
+                LogicalConclusion::Failed
+            };
         self.commit_failure_publishing(conclusion, error, published);
     }
     fn commit_failure(&mut self, conclusion: LogicalConclusion, error: QueryExecutionError) {
@@ -172,11 +171,13 @@ impl LogicalExecutionCore {
             .map_or(deadline, |bound| bound.min(deadline));
         attempt.terminal_cut = Some(now);
         attempt.remote_deadline = Some(deadline);
-        self.queue(LogicalEffectBody::Native(NativeEffect::RecordTerminalCut {
-            activation,
-            cut: now,
-            remote_deadline: deadline,
-        }));
+        self.queue(LogicalEffectBody::Backend(
+            BackendEffect::RecordTerminalCut {
+                activation,
+                cut: now,
+                remote_deadline: deadline,
+            },
+        ));
     }
     pub(super) fn begin_attempt_convergence(
         &mut self,
@@ -254,7 +255,7 @@ impl LogicalExecutionCore {
         };
         attempt.read_seal_issued = true;
         let activation = attempt.activation;
-        self.queue(LogicalEffectBody::Native(NativeEffect::SealRootRead {
+        self.queue(LogicalEffectBody::Backend(BackendEffect::SealRootRead {
             activation,
             sealed,
         }));
@@ -349,11 +350,13 @@ impl LogicalExecutionCore {
                 let cut = attempt
                     .terminal_cut
                     .expect("existing observation bound retains its first cut");
-                self.queue(LogicalEffectBody::Native(NativeEffect::RecordTerminalCut {
-                    activation,
-                    cut,
-                    remote_deadline: bound,
-                }));
+                self.queue(LogicalEffectBody::Backend(
+                    BackendEffect::RecordTerminalCut {
+                        activation,
+                        cut,
+                        remote_deadline: bound,
+                    },
+                ));
             }
         }
         while self.closing_pass {
@@ -389,7 +392,7 @@ impl LogicalExecutionCore {
             && self.recovery_resources_closed()
         {
             self.preparation_retiring = true;
-            self.queue(LogicalEffectBody::Native(NativeEffect::RetirePreparation));
+            self.queue(LogicalEffectBody::Backend(BackendEffect::RetirePreparation));
         }
         self.drive_recovery(budget)?;
         loop {
@@ -650,10 +653,10 @@ impl LogicalExecutionCore {
                         })
                     }
                     CleanupIntent::FinishResources => {
-                        LogicalEffectBody::Native(NativeEffect::FinishResources { activation })
+                        LogicalEffectBody::Backend(BackendEffect::FinishResources { activation })
                     }
                     CleanupIntent::AbandonResources => {
-                        LogicalEffectBody::Native(NativeEffect::AbandonResources { activation })
+                        LogicalEffectBody::Backend(BackendEffect::AbandonResources { activation })
                     }
                 };
                 let action = self.issue_action();
@@ -779,14 +782,14 @@ impl LogicalExecutionCore {
         let dormant = r.replacement;
         let failed = r.failed.execution();
         if let Some((identity, operation_id)) = qualification {
-            self.queue(LogicalEffectBody::Native(
-                NativeEffect::CancelQualification {
+            self.queue(LogicalEffectBody::Backend(
+                BackendEffect::CancelQualification {
                     identity,
                     operation_id,
                 },
             ));
-            self.queue(LogicalEffectBody::Native(
-                NativeEffect::AbandonReservation { identity },
+            self.queue(LogicalEffectBody::Backend(
+                BackendEffect::AbandonReservation { identity },
             ));
         }
         let remote_deadline = self
@@ -794,7 +797,7 @@ impl LogicalExecutionCore {
             .get(&failed)
             .and_then(|a| a.remote_deadline)
             .expect("replacement cleanup consumes the predecessor's original terminal bound");
-        self.queue(LogicalEffectBody::Native(NativeEffect::ConvergeDormant {
+        self.queue(LogicalEffectBody::Backend(BackendEffect::ConvergeDormant {
             execution: dormant,
             remote_deadline,
         }));

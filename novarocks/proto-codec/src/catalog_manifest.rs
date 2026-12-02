@@ -41,7 +41,7 @@ pub struct CatalogManifestPageRequest {
 
 impl CatalogManifestPageRequest {
     /// The grant covers the complete protobuf reply, in the same units as the
-    /// Native listener message limit. Authentication and transport admission
+    /// RPC listener message limit. Authentication and transport admission
     /// remain with the original role endpoints.
     pub const fn new(
         process_id: DomainBackendProcessId,

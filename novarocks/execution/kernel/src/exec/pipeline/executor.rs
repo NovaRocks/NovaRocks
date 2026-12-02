@@ -248,20 +248,20 @@ impl RunningPipelineExecution {
 
     /// Drain submitted drivers and return their local terminal result.
     pub(crate) fn join(&self) -> ExecutionResult<()> {
-        let timeout_error = self
-            .runtime_state
-            .query_options()
-            .and_then(|opts| opts.query_timeout)
-            .filter(|secs| *secs > 0)
-            .map(|secs| {
-                crate::runtime::task::ExecutionFailure::from(
-                    super::driver_failure::DriverFailure::DeadlineExceeded(
-                        novarocks_failure_types::BoundedDetail::truncating_display(
-                            format_args!("query timed out after {} ms", i64::from(secs) * 1000),
+        let timeout_error =
+            self.runtime_state
+                .query_options()
+                .and_then(|opts| opts.query_timeout)
+                .filter(|secs| *secs > 0)
+                .map(|secs| {
+                    crate::runtime::task::ExecutionFailure::from(
+                        super::driver_failure::DriverFailure::DeadlineExceeded(
+                            novarocks_failure_types::BoundedDetail::truncating_display(
+                                format_args!("query timed out after {} ms", i64::from(secs) * 1000),
+                            ),
                         ),
-                    ),
-                )
-            });
+                    )
+                });
         let result = match timeout_error {
             Some(err) => {
                 let timeout = Duration::from_secs(
@@ -720,7 +720,7 @@ fn prepare_pipeline_execution_from_graph(
 /// Run a provider-free compiled component through the real preparation and
 /// driver join. Integration tests supply the original runtime and tracker;
 /// the caller owns their shutdown. The collector only substitutes the external
-/// sink, so this proves component execution rather than Native delivery.
+/// sink, so this proves component execution rather than delivery.
 #[cfg(any(test, novarocks_dev_controls))]
 #[doc(hidden)]
 pub fn run_compiled_component_for_test(
@@ -737,7 +737,7 @@ pub fn run_compiled_component_for_test(
 }
 
 /// Exercise a compiled layout sender through the original graph and driver.
-/// The collector substitutes for Native delivery and receives the routed page.
+/// The collector substitutes for delivery and receives the routed page.
 #[cfg(any(test, novarocks_dev_controls))]
 #[doc(hidden)]
 pub fn run_compiled_write_layout_component_for_test(
@@ -1683,7 +1683,7 @@ mod tests {
         let control =
             Arc::new(owner.view(novarocks_execution_contract::TaskFailurePhase::Preparation));
         let identity = control.identity();
-        let instance = TaskInstanceSpec::new_native(
+        let instance = TaskInstanceSpec::new(
             FragmentContractVersion::CURRENT,
             identity.query_execution_id().query_id(),
             TaskKey::new(novarocks_types::UniqueId::new(98_711, 1)),

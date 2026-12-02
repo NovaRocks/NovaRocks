@@ -19,7 +19,7 @@
 //! The provider is a finite session, not a Worker or catalog implementation.
 
 use super::*;
-use crate::fixtures::native_recipe::ReadCloseGate;
+use crate::fixtures::recipe::ReadCloseGate;
 use crate::statistics::attempt_executor::publication_fixture::OriginalStatisticsPublication;
 use novarocks_spi::connector::{
     AsyncStatisticsCollectionSession, ConnectorError, ConnectorInstanceDescriptor,
@@ -130,7 +130,7 @@ impl AsyncStatisticsCollectionSession for ArtifactSession {
 
 pub(super) fn hold_cleanup(
     run: &mut ActualStatisticsRun,
-) -> crate::fixtures::native_recipe::ReadCloseRelease {
+) -> crate::fixtures::recipe::ReadCloseRelease {
     let gate = Arc::new(ReadCloseGate::default());
     *run.logical
         .as_ref()
@@ -159,7 +159,7 @@ pub(super) async fn publish_while_cleanup_pending(run: &mut ActualStatisticsRun)
         None,
     )
     .await
-    .expect("original Native read close reached its actual callback");
+    .expect("original distributed read close reached its actual callback");
     assert_eq!(gate.calls(), 1);
     assert!(
         !*run

@@ -20,22 +20,15 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use crate::app_config::NovaRocksConfig;
-use crate::native_trust::{NativeTrustSnapshot, NativeTrustTransport};
 use crate::roles::frontend::FrontendRoleConfig;
+use crate::rpc_trust::{RpcTrustSnapshot, RpcTrustTransport};
 use crate::state_store_config::SQLITE_STATE_STORE_PROVIDER_ID;
 use crate::state_store_limits::resolve_state_store_limits;
-use novarocks_attempt::config::{
-    CoordinationBudgets, DispatchBudget, TaskUpdateRetryPolicy,
-};
-use novarocks_iceberg::access_binding::IcebergReadBinding;
-use novarocks_iceberg::resources::IcebergExecutionResources;
-use novarocks_iceberg::storage_inspector::{
-    IcebergStorageInspector, IcebergStoragePartitionTransform,
-};
+use novarocks_attempt::config::{CoordinationBudgets, DispatchBudget, TaskUpdateRetryPolicy};
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
 use novarocks_frontend::{
-    ClusterBackendOpenConfig, FrontendApplicationOpenConfig, FrontendExecutionConfig,
-    FrontendLogicalExecutionRuntimeConfig, FrontendManagementConfig, FrontendNativeCapacityInputs,
+    ClusterBackendOpenConfig, FrontendApplicationOpenConfig, FrontendCapacityInputs,
+    FrontendExecutionConfig, FrontendLogicalExecutionRuntimeConfig, FrontendManagementConfig,
     FrontendQueryControlTimeouts, FrontendResultCapacityProfile, FrontendServingConfig,
     FrontendWorkloadCapacityConfig, FrontendWorkloadCapacityProfile,
 };
@@ -43,13 +36,16 @@ use novarocks_fs::{
     FsAccessResolver, FsAccessResources, ObjectStoreProviderPool, ObjectStoreProviderPoolOptions,
     TokioFileIoRuntime, TokioFileIoSpawner,
 };
+use novarocks_iceberg::access_binding::IcebergReadBinding;
+use novarocks_iceberg::resources::IcebergExecutionResources;
+use novarocks_iceberg::storage_inspector::{
+    IcebergStorageInspector, IcebergStoragePartitionTransform,
+};
 use novarocks_native_adapter::FrontendTaskTransportBudget;
 use novarocks_native_adapter::backend_application::{
     BackendCatalogDeployment, BackendServerConfig,
 };
-use novarocks_query::coordination::{
-    LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig,
-};
+use novarocks_query::coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig};
 use novarocks_query::cpu::{QueryBlockingExecutorConfig, QueryCpuExecutorConfig};
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
@@ -408,7 +404,7 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
 pub(crate) fn compose_backend_server_config(
     config: &NovaRocksConfig,
     build: &crate::build_information::BuildInformation,
-    native_trust: &NativeTrustSnapshot,
+    native_trust: &RpcTrustSnapshot,
     http: &crate::launch::RoleHttpConfig,
     started_at: std::time::Instant,
     node_version: NodeVersion,
@@ -429,9 +425,9 @@ pub(crate) fn compose_backend_server_config(
         .server
         .control_grpc_port
         .ok_or_else(|| anyhow!("role=be requires explicit [server].control_grpc_port"))?;
-    let control_endpoint = native_trust.control_advertised_endpoint().ok_or_else(|| {
-        anyhow!("BE native trust snapshot requires a Control advertised endpoint")
-    })?;
+    let control_endpoint = native_trust
+        .control_advertised_endpoint()
+        .ok_or_else(|| anyhow!("BE RPC trust snapshot requires a Control advertised endpoint"))?;
     let advertise_control_endpoint = novarocks_types::AdvertiseEndpoint {
         host: control_endpoint.host().to_string(),
         port: control_endpoint.port(),
@@ -446,7 +442,7 @@ pub(crate) fn compose_backend_server_config(
         ordinary_frame_envelope_bytes = frame_envelope.ordinary_bytes,
         control_frame_envelope_bytes = frame_envelope.control_bytes,
         combined_frame_envelope_bytes = frame_envelope.combined_bytes,
-        "validated BE Native ingress frame envelope"
+        "validated BE RPC ingress frame envelope"
     );
     let advertise_endpoint = novarocks_types::AdvertiseEndpoint {
         host: native_trust.advertised_endpoint().host().to_string(),
@@ -457,7 +453,7 @@ pub(crate) fn compose_backend_server_config(
         .frontend_endpoint
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("role=be requires [cluster].frontend_endpoint"))?
-        .parse::<novarocks_types::NativeEndpoint>()
+        .parse::<novarocks_types::RpcEndpoint>()
         .map_err(|error| anyhow::anyhow!("parse [cluster].frontend_endpoint: {error}"))?;
     #[cfg(novarocks_dev_controls)]
     let test_slots = crate::provider_test_slots::ProviderTestSlots::default();
@@ -475,7 +471,7 @@ pub(crate) fn compose_backend_server_config(
         }
     };
     Ok(BackendServerConfig {
-        build_identity: build.native_build_identity.to_owned(),
+        build_identity: build.build_identity.to_owned(),
         started_at,
         catalog_deployment: Some(catalog_deployment),
         #[cfg(novarocks_dev_controls)]
@@ -503,8 +499,8 @@ pub(crate) fn compose_backend_server_config(
         function_set,
         memory_authority: std::sync::Arc::clone(&memory_authority),
         query_work_limit: Some(query_work_limit),
-        native_transport: backend_native_transport(native_trust.transport()),
-        native_ingress: runtime_config.native_ingress.to_adapter_config(),
+        rpc_transport: backend_rpc_transport(native_trust.transport()),
+        rpc_ingress: runtime_config.native_ingress.to_adapter_config(),
         frontend_endpoint,
         announce_interval: Duration::from_millis(config.cluster.backend_announce_interval_ms()),
         announce_initial_backoff: Duration::from_millis(
@@ -517,7 +513,7 @@ pub(crate) fn compose_backend_server_config(
             runtime_config.result_retained_bytes_per_root,
             runtime_config.result_retained_bytes_per_process,
         )
-        .map_err(|error| anyhow::anyhow!("resolve native result retained-byte limits: {error}"))?,
+        .map_err(|error| anyhow::anyhow!("resolve result retained-byte limits: {error}"))?,
         root_producer_limits:
             novarocks_native_adapter::root_result_session::RootProducerLimits::try_new(
                 runtime_config.root_result_producer_threads,
@@ -608,8 +604,7 @@ fn backend_process_memory_observation(
 /// What the Frontend `/metrics` endpoint reports about this process's memory:
 /// the allocator and its physical readings. The Frontend has no memory ledger;
 /// these readings serve the measured bound of its third-party internals.
-fn frontend_process_memory_observation()
--> novarocks_frontend::FrontendProcessMemoryObservation {
+fn frontend_process_memory_observation() -> novarocks_frontend::FrontendProcessMemoryObservation {
     novarocks_frontend::FrontendProcessMemoryObservation {
         allocator: crate::memory_observation::process_allocator().label(),
         sample: std::sync::Arc::new(crate::memory_observation::sample_physical),
@@ -623,7 +618,7 @@ fn frontend_process_memory_observation()
 )]
 pub(crate) fn compose_frontend_role_config(
     config: &NovaRocksConfig,
-    native_trust: &NativeTrustSnapshot,
+    native_trust: &RpcTrustSnapshot,
     http: &crate::launch::RoleHttpConfig,
     started_at: std::time::Instant,
     node_version: NodeVersion,
@@ -648,9 +643,7 @@ pub(crate) fn compose_frontend_role_config(
         .ok_or_else(|| anyhow::anyhow!("frontend runtime-filter worker count must be nonzero"))?;
     let deployment = config.require_prepared_catalogs()?;
     let catalog_source = match deployment.static_desired_state_snapshot()? {
-        Some(snapshot) => {
-            novarocks_catalog::CatalogDesiredStateSourceInput::StaticFile(snapshot)
-        }
+        Some(snapshot) => novarocks_catalog::CatalogDesiredStateSourceInput::StaticFile(snapshot),
         None => {
             tracing::warn!(
                 role = "fe",
@@ -662,8 +655,8 @@ pub(crate) fn compose_frontend_role_config(
     let task_execution_budgets = compose_task_execution_budgets(config)?;
     let (logical_supervisor, workload, result_profile, capacity_inputs) =
         compose_frontend_workload_runtime(runtime_config)?;
-    // Runtime settings come from the same original ingress and Native owners.
-    let capacity_profile = FrontendWorkloadCapacityProfile::try_for_native(
+    // Runtime settings come from the same original ingress and owners.
+    let capacity_profile = FrontendWorkloadCapacityProfile::try_for(
         capacity_inputs,
         &workload,
         result_profile,
@@ -780,7 +773,7 @@ pub(crate) fn compose_frontend_role_config(
             state_store_input,
             state_store_provider_registry,
             native_trust: std::sync::Arc::clone(native_trust.trust()),
-            native_transport: frontend_native_transport(native_trust.transport()),
+            rpc_transport: frontend_rpc_transport(native_trust.transport()),
         },
         management: FrontendManagementConfig {
             bind_ip: http.bind_ip,
@@ -812,8 +805,8 @@ pub(crate) fn compose_frontend_role_config(
                 .transpose()?,
             memory_authority: std::sync::Arc::clone(&memory_authority),
             native_trust: std::sync::Arc::clone(native_trust.trust()),
-            native_transport: frontend_native_transport(native_trust.transport()),
-            native_ingress: runtime_config.native_ingress.to_adapter_config(),
+            rpc_transport: frontend_rpc_transport(native_trust.transport()),
+            rpc_ingress: runtime_config.native_ingress.to_adapter_config(),
         },
         mv_storage_observation: std::sync::Arc::new(IcebergMvStorageObservationAdapter::default()),
     })
@@ -914,7 +907,7 @@ fn compose_frontend_workload_runtime(
     LogicalExecutionSupervisorConfig,
     WorkloadConfig,
     FrontendResultCapacityProfile,
-    FrontendNativeCapacityInputs,
+    FrontendCapacityInputs,
 )> {
     let input = &runtime.frontend_workload;
     let workload = compose_frontend_workload_policy(runtime)?;
@@ -975,11 +968,9 @@ fn compose_frontend_workload_runtime(
         NonZeroUsize::new(runtime.query_blocking_queue_capacity)
             .ok_or_else(|| anyhow!("runtime.query_blocking_queue_capacity must be nonzero"))?,
     );
-    let capacity_inputs = FrontendNativeCapacityInputs::try_new(
-        compose_frontend_capacity_config(runtime)?,
-        query_blocking,
-    )
-    .context("construct unvalidated frontend Native capacity inputs")?;
+    let capacity_inputs =
+        FrontendCapacityInputs::try_new(compose_frontend_capacity_config(runtime)?, query_blocking)
+            .context("construct unvalidated frontend RPC capacity inputs")?;
     Ok((supervisor, workload, result_profile, capacity_inputs))
 }
 
@@ -1025,7 +1016,7 @@ fn compose_task_execution_budgets(
             "construct task transport budget: queue counts, message lengths and nonzero policy must be valid"
         )
     })?;
-    novarocks_frontend::NativeRequestWindows::for_transport(transport.into_codec())
+    novarocks_frontend::RequestWindows::for_transport(transport.into_codec())
         .map_err(|error| anyhow::anyhow!("construct task transport request windows: {error}"))?;
     Ok(ComposedTaskExecutionBudgets {
         coordination: CoordinationBudgets {
@@ -1038,34 +1029,30 @@ fn compose_task_execution_budgets(
     })
 }
 
-fn backend_native_transport(
-    transport: &NativeTrustTransport,
-) -> novarocks_native_adapter::BackendNativeTransport {
+fn backend_rpc_transport(
+    transport: &RpcTrustTransport,
+) -> novarocks_native_adapter::BackendRpcTransport {
     match transport {
-        NativeTrustTransport::Plaintext => {
-            novarocks_native_adapter::BackendNativeTransport::Plaintext
+        RpcTrustTransport::Plaintext => novarocks_native_adapter::BackendRpcTransport::Plaintext,
+        RpcTrustTransport::Automatic(material) => {
+            novarocks_native_adapter::BackendRpcTransport::Automatic(material.clone())
         }
-        NativeTrustTransport::Automatic(material) => {
-            novarocks_native_adapter::BackendNativeTransport::Automatic(material.clone())
-        }
-        NativeTrustTransport::Pem(material) => {
-            novarocks_native_adapter::BackendNativeTransport::Pem(material.clone())
+        RpcTrustTransport::Pem(material) => {
+            novarocks_native_adapter::BackendRpcTransport::Pem(material.clone())
         }
     }
 }
 
-fn frontend_native_transport(
-    transport: &NativeTrustTransport,
-) -> novarocks_native_adapter::FrontendNativeTransport {
+fn frontend_rpc_transport(
+    transport: &RpcTrustTransport,
+) -> novarocks_native_adapter::FrontendRpcTransport {
     match transport {
-        NativeTrustTransport::Plaintext => {
-            novarocks_native_adapter::FrontendNativeTransport::plaintext()
+        RpcTrustTransport::Plaintext => novarocks_native_adapter::FrontendRpcTransport::plaintext(),
+        RpcTrustTransport::Automatic(material) => {
+            novarocks_native_adapter::FrontendRpcTransport::automatic(material.clone())
         }
-        NativeTrustTransport::Automatic(material) => {
-            novarocks_native_adapter::FrontendNativeTransport::automatic(material.clone())
-        }
-        NativeTrustTransport::Pem(material) => {
-            novarocks_native_adapter::FrontendNativeTransport::pem(material.clone())
+        RpcTrustTransport::Pem(material) => {
+            novarocks_native_adapter::FrontendRpcTransport::pem(material.clone())
         }
     }
 }
@@ -1234,7 +1221,7 @@ mod tests {
         );
 
         let mut byte_starved = crate::app_config::NovaRocksConfig::default();
-        let windows = novarocks_frontend::NativeRequestWindows::for_transport(
+        let windows = novarocks_frontend::RequestWindows::for_transport(
             FrontendTaskTransportBudget::DEFAULT.into_codec(),
         )
         .unwrap();
@@ -1335,8 +1322,7 @@ mod tests {
             compose_frontend_workload_runtime(&config.runtime).unwrap();
         let transport = compose_task_execution_budgets(&config).unwrap().transport;
         let profile =
-            FrontendWorkloadCapacityProfile::try_for_native(inputs, &workload, result, transport)
-                .unwrap();
+            FrontendWorkloadCapacityProfile::try_for(inputs, &workload, result, transport).unwrap();
         assert_eq!(
             profile
                 .inputs()

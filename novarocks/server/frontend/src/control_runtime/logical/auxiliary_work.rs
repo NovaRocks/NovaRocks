@@ -16,7 +16,7 @@
 // under the License.
 
 //! Credentialed original Source cleanup with no logical Core input or action.
-//! This obligation supervises only its own job, not the Native tail obligation.
+//! This obligation supervises only its own job, not the Backend tail obligation.
 use super::work::{FailureReporter, OBSERVER};
 use crate::control_runtime::actor::FrontendActor;
 use novarocks_control_runtime::{

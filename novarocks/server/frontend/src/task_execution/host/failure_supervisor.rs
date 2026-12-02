@@ -61,7 +61,7 @@ pub(crate) struct FailureCleanupRequest {
     pub(crate) unknown_participations: Box<[ParticipationRef]>,
 }
 
-/// The bound Native/bridge cleanup owner consumes the original requests and
+/// The bound Backend/bridge cleanup owner consumes the original requests and
 /// transfers unresolved remote responsibility before returning. Its borrowed
 /// or child work must really exit before the enclosing job can retire.
 pub(crate) trait FailureCleanupPort: Send + 'static {

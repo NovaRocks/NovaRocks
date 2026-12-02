@@ -20,25 +20,23 @@
 use super::*;
 use arrow::datatypes::{DataType, TimeUnit};
 use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
-use novarocks_result_types::{
-    CharacterKind, CharacterType, NativeRenderType, RenderTemporalType,
-};
+use novarocks_result_types::{CharacterKind, CharacterType, RenderTemporalType, RenderType};
 use novarocks_type_contract::ValueLogicalType;
 
 #[test]
 fn public_sql_map_subscript_widens_integer_probe_and_preserves_value_declaration() {
     // The input map already has the common BIGINT key type. Its value
     // declaration must survive INTEGER probes, NULL probes and aliases.
-    let decimal = NativeRenderType::Decimal {
+    let decimal = RenderType::Decimal {
         bits: 128,
         precision: 19,
         scale: 0,
     };
-    for (sql, carrier, native_type) in [
+    for (sql, carrier, render_type) in [
         (
             "SELECT map_agg(BIGINT '11111', CAST('2024-09-01 18:00:00' AS TIMESTAMP(6)))[11111]",
             DataType::Timestamp(TimeUnit::Microsecond, None),
-            NativeRenderType::Temporal(RenderTemporalType::Timestamp(6)),
+            RenderType::Temporal(RenderTemporalType::Timestamp(6)),
         ),
         (
             "SELECT map_agg(BIGINT '11111', DECIMAL '9223372036854775808')[11111]",
@@ -53,9 +51,7 @@ fn public_sql_map_subscript_widens_integer_probe_and_preserves_value_declaration
         (
             "SELECT m[k] FROM (SELECT map_agg(BIGINT '11111', 'selected') AS m, 11111 AS k) q",
             DataType::Utf8View,
-            NativeRenderType::BoundedCharacter(
-                CharacterType::new(CharacterKind::Varchar, 8).unwrap(),
-            ),
+            RenderType::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, 8).unwrap()),
         ),
     ] {
         let request = SqlFinalPlanCompileRequest::new(
@@ -112,7 +108,7 @@ fn public_sql_map_subscript_widens_integer_probe_and_preserves_value_declaration
             ),
         )
         .unwrap_or_else(|error| panic!("client render declaration for {sql}: {error}"));
-        assert_eq!(render.columns()[0].field.native_type, native_type, "{sql}");
+        assert_eq!(render.columns()[0].field.render_type, render_type, "{sql}");
         novarocks_physical_plan::validate_plan(completed.plan()).unwrap();
     }
 }

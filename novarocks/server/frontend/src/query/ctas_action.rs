@@ -19,7 +19,7 @@
 
 pub(crate) mod trino;
 
-use super::statement_computation::{StatementComputation, StatementNativeTail};
+use super::statement_computation::{StatementComputation, StatementTail};
 use super::*;
 use crate::dml::{
     attempt::{
@@ -38,7 +38,7 @@ use crate::query_execution::{
     write_session::{ConnectorWriteSession, WriteBeginReceiving, WritePublicationCall},
 };
 use novarocks_query::{
-    api::StatementNativeHealthFailure,
+    api::StatementBackendHealthFailure,
     session_control::{
         GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
         StatementActionValue,
@@ -176,7 +176,7 @@ async fn adjudicate_original(
 }
 async fn close_original(
     source: Arc<FrontendCompletionCustody>,
-) -> Result<(), StatementNativeHealthFailure> {
+) -> Result<(), StatementBackendHealthFailure> {
     source.close().await
 }
 
@@ -222,7 +222,7 @@ struct CtasSource {
     stage_unresolved: bool,
     target_disposed: bool,
     target_disposal_observed: bool,
-    native_launch_attempted: bool,
+    backend_launch_attempted: bool,
     target_abort:
         PhaseSlot<Result<novarocks_spi::connector::ConnectorStagedCreateAbortOutcome, CtasFailure>>,
     continuation_error: Option<WorkError>,
@@ -239,7 +239,7 @@ struct CtasSource {
     assembly: Option<PreparedDmlWriteAssembly>,
     computation: StatementComputation<PreparedDmlWriteAssembly>,
     ready: Option<ReadyWriteComputation>,
-    tail: Option<StatementNativeTail>,
+    tail: Option<StatementTail>,
     seal: Option<WritePublicationCall>,
     seal_refusal: Option<ConnectorError>,
     seal_outcome: Option<WriteOutcome>,
@@ -255,7 +255,7 @@ struct CtasSource {
     adjudication_input: Option<Arc<AdjudicationInput>>,
     adjudication: PhaseSlot<Result<StandardCtasPublicationAdjudicationOutcome, CtasFailure>>,
     adjudication_token: Option<DmlPublicationAdjudication>,
-    provider_close: PhaseSlot<Result<(), StatementNativeHealthFailure>>,
+    provider_close: PhaseSlot<Result<(), StatementBackendHealthFailure>>,
     provider_closed: bool,
     target_cleanup: PhaseSlot<Result<ConnectorMetadataCleanupResponsibility, CtasFailure>>,
     selected: Option<Result<(), QueryServiceError>>,
@@ -263,8 +263,8 @@ struct CtasSource {
     disposition: Option<LakePublicationDisposition>,
     busy: bool,
     completed: bool,
-    health: StatementNativeHealthFailure,
-    close_failure: Option<StatementNativeHealthFailure>,
+    health: StatementBackendHealthFailure,
+    close_failure: Option<StatementBackendHealthFailure>,
 }
 
 pub(crate) struct CtasExecutionInput {
@@ -390,7 +390,7 @@ fn prepare_from_preflight(
             stage_unresolved: false,
             target_disposed: false,
             target_disposal_observed: false,
-            native_launch_attempted: false,
+            backend_launch_attempted: false,
             target_abort: PhaseSlot::default(),
             continuation_error: None,
             cleanup_refusal: None,
@@ -588,7 +588,7 @@ impl CtasSource {
                     Ok(context) => self.seal_binding.context = Some(context),
                     Err(error) => {
                         self.close_failure =
-                            Some(StatementNativeHealthFailure::actual_exit_unproven(
+                            Some(StatementBackendHealthFailure::actual_exit_unproven(
                                 "CTAS terminal context retention failed",
                                 Arc::new(error),
                             ));
@@ -602,7 +602,7 @@ impl CtasSource {
                 )
             };
             if let Err(error) = prepared {
-                self.close_failure = Some(StatementNativeHealthFailure::actual_exit_unproven(
+                self.close_failure = Some(StatementBackendHealthFailure::actual_exit_unproven(
                     "CTAS seal preparation did not complete",
                     Arc::new(error),
                 ));
@@ -622,7 +622,7 @@ impl CtasSource {
         }
         if call.needed_ready().is_some() {
             if let Err(error) = call.take_needed_ready_in(&mut self.seal_needed) {
-                self.close_failure = Some(StatementNativeHealthFailure::actual_exit_unproven(
+                self.close_failure = Some(StatementBackendHealthFailure::actual_exit_unproven(
                     "CTAS needed-ready seal transfer failed",
                     Arc::new(error),
                 ));
@@ -646,7 +646,7 @@ impl CtasSource {
             };
             if let Some(evidence) = evidence {
                 if let Err(error) = call.start_reconciliation(evidence, self.context.clone()) {
-                    self.close_failure = Some(StatementNativeHealthFailure::actual_exit_unproven(
+                    self.close_failure = Some(StatementBackendHealthFailure::actual_exit_unproven(
                         "CTAS seal adjudication preparation failed",
                         Arc::new(error),
                     ));
@@ -660,7 +660,7 @@ impl CtasSource {
         }
         if call.needed_ready().is_some() {
             if let Err(error) = call.take_needed_ready_in(&mut self.seal_needed) {
-                self.close_failure = Some(StatementNativeHealthFailure::actual_exit_unproven(
+                self.close_failure = Some(StatementBackendHealthFailure::actual_exit_unproven(
                     "CTAS needed-ready seal transfer failed",
                     Arc::new(error),
                 ));
@@ -677,7 +677,7 @@ impl CtasSource {
             return Poll::Pending;
         };
         if let Err(error) = transferred {
-            self.close_failure = Some(StatementNativeHealthFailure::actual_exit_unproven(
+            self.close_failure = Some(StatementBackendHealthFailure::actual_exit_unproven(
                 "CTAS seal result transfer failed",
                 Arc::new(error),
             ));
@@ -694,7 +694,7 @@ impl CtasSource {
         )) && let Some(target) = &self.target
             && let Err(error) = mark_governed_ctas_write_unknown(target.handle.as_ref())
         {
-            self.close_failure = Some(StatementNativeHealthFailure::actual_exit_unproven(
+            self.close_failure = Some(StatementBackendHealthFailure::actual_exit_unproven(
                 "CTAS unknown write responsibility transition failed",
                 Arc::new(error),
             ));
@@ -887,7 +887,7 @@ impl CtasSource {
                     }
                     let root_owner = owner.execution_owner_slot().as_ref().unwrap();
                     // Every previous metadata physical action has actually
-                    // exited before the Native dependency union can extend.
+                    // exited before the dependency union can extend.
                     match self.io.poll_quiescent(root_owner, cx) {
                         Poll::Pending => return Poll::Pending,
                         Poll::Ready(Err(error)) => {
@@ -953,8 +953,8 @@ impl CtasSource {
                 Phase::Compute => {
                     if self.ready.is_none() {
                         // Install before the sole foreign launch call; unwind
-                        // cannot turn a possibly started Native action inert.
-                        self.native_launch_attempted = true;
+                        // cannot turn a possibly started action inert.
+                        self.backend_launch_attempted = true;
                         let computation = match self.kernel.write_runtime() {
                             Ok(runtime) => {
                                 self.computation.poll_ready(runtime, &self.io, owner, cx)
@@ -980,27 +980,22 @@ impl CtasSource {
                     }
                     let session = self.session();
                     let ready = self.ready.as_ref();
-                    let rows = self
-                        .computation
-                        .transfer_native_tail_then(&mut self.tail, || {
-                            let session = session.ok_or_else(|| {
-                                internal_error("CTAS Ready has no original session")
-                            })?;
-                            let ready = ready
-                                .ok_or_else(|| internal_error("CTAS has no actual Ready write"))?;
-                            if !Arc::ptr_eq(&ready.session, &session)
-                                || !ready.accepted.belongs_to(&session)
-                            {
-                                return Err(internal_error(
-                                    "CTAS Ready replaced the original session",
-                                ));
-                            }
-                            session.freeze_received_row_count().map_err(|error| {
-                                QueryServiceError::from_failure_cause(
-                                    novarocks_failure_types::SharedFailureCause::new(error),
-                                )
-                            })
-                        });
+                    let rows = self.computation.transfer_tail_then(&mut self.tail, || {
+                        let session = session
+                            .ok_or_else(|| internal_error("CTAS Ready has no original session"))?;
+                        let ready = ready
+                            .ok_or_else(|| internal_error("CTAS has no actual Ready write"))?;
+                        if !Arc::ptr_eq(&ready.session, &session)
+                            || !ready.accepted.belongs_to(&session)
+                        {
+                            return Err(internal_error("CTAS Ready replaced the original session"));
+                        }
+                        session.freeze_received_row_count().map_err(|error| {
+                            QueryServiceError::from_failure_cause(
+                                novarocks_failure_types::SharedFailureCause::new(error),
+                            )
+                        })
+                    });
                     match rows {
                         Ok(Ok(rows)) => self.affected_rows = Some(rows),
                         Ok(Err(error)) => {
@@ -1261,7 +1256,7 @@ impl CtasSource {
                     {
                         self.failure(*failure);
                     }
-                    if !self.native_launch_attempted
+                    if !self.backend_launch_attempted
                         && !self.publish.started
                         && let Some(target) = self.target.as_ref()
                         && self.unsealed_write_disposed()
@@ -1387,7 +1382,7 @@ impl CtasSource {
             }
         }
     }
-    fn subordinate_health(&self) -> Option<StatementNativeHealthFailure> {
+    fn subordinate_health(&self) -> Option<StatementBackendHealthFailure> {
         self.begin
             .local_health_failure()
             .or_else(|| self.provider.local_health_failure())
@@ -1400,11 +1395,11 @@ impl CtasSource {
             .or_else(|| {
                 self.tail
                     .as_ref()
-                    .and_then(StatementNativeTail::local_health_failure)
+                    .and_then(StatementTail::local_health_failure)
             })
             .or_else(|| self.io.health_failure())
     }
-    fn local_health(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health(&self) -> Option<StatementBackendHealthFailure> {
         self.close_failure
             .clone()
             .or_else(|| self.busy.then(|| self.health.clone()))
@@ -1431,7 +1426,7 @@ impl GovernedStatementAction for CtasAction {
             })
         })
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.source
             .as_ref()
             .and_then(|source| source.local_health())
@@ -1502,7 +1497,7 @@ impl GovernedStatementAction for CtasAction {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         let source = self.source.as_ref().ok_or_else(health)?;
         if target.is_some() || !source.completed || source.busy || source.local_health().is_some() {
             return Err(source.health.clone());
@@ -1520,13 +1515,13 @@ impl GovernedStatementAction for CtasAction {
 struct CtasResidual {
     source: Option<Box<CtasSource>>,
     retiring: bool,
-    health: StatementNativeHealthFailure,
+    health: StatementBackendHealthFailure,
 }
 impl GovernedStatementResidual for CtasResidual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if self.retiring {
             return Poll::Ready(Err(self.health.clone()));
         }
@@ -1571,7 +1566,7 @@ impl GovernedStatementResidual for CtasResidual {
         if !pending && !source.target_disposed {
             if let Some(target) = &source.target {
                 if !source.target_abort.started
-                    && source.native_launch_attempted
+                    && source.backend_launch_attempted
                     && (!source.publish.started || source.controls.publication_factory_refused())
                     && (source.seal_binding.proof.is_some() || source.unsealed_write_disposed())
                 {
@@ -1694,8 +1689,8 @@ impl std::fmt::Display for CtasExitUnproven {
     }
 }
 impl std::error::Error for CtasExitUnproven {}
-fn health() -> StatementNativeHealthFailure {
-    StatementNativeHealthFailure::actual_exit_unproven(
+fn health() -> StatementBackendHealthFailure {
+    StatementBackendHealthFailure::actual_exit_unproven(
         "CTAS original local exit is unproven",
         Arc::new(CtasExitUnproven),
     )

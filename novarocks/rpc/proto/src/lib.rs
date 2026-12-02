@@ -1,4 +1,4 @@
-//! NovaRocks-native protobuf generated schema artifacts.
+//! NovaRocks protobuf generated schema artifacts.
 //!
 //! This crate is the sole owner of repository-level generated DTOs, the
 //! descriptor set, and the schema ledger. Wire codecs, transport, role-local

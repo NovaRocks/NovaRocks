@@ -43,7 +43,7 @@ use novarocks_mv::{
     product::MvTarget,
 };
 use novarocks_query::{
-    api::{StatementExternalEffectDisposition, StatementNativeHealthFailure},
+    api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     cancellation::QueryCancellationView,
     session_error::QueryServiceError,
 };
@@ -80,7 +80,7 @@ pub(super) struct ControlSource {
     active: AtomicBool,
     physical_closed: AtomicBool,
     poisoned: AtomicBool,
-    health: StatementNativeHealthFailure,
+    health: StatementBackendHealthFailure,
     request: MvControlRequest,
     target: MvTarget,
     operation: uuid::Uuid,
@@ -242,7 +242,7 @@ impl ControlSource {
             active: AtomicBool::new(false),
             physical_closed: AtomicBool::new(false),
             poisoned: AtomicBool::new(false),
-            health: StatementNativeHealthFailure::actual_exit_unproven(
+            health: StatementBackendHealthFailure::actual_exit_unproven(
                 "MV control original exit is unproven",
                 Arc::new(ExitUnproven),
             ),
@@ -576,7 +576,7 @@ impl ControlSource {
         drop(activity);
         foreign.normal = true;
     }
-    pub(super) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(super) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         if self.poisoned.load(Ordering::Acquire)
             || [&self.call, &self.result_purge, &self.state_drop]
                 .into_iter()
@@ -595,7 +595,7 @@ impl ControlSource {
     pub(super) fn poll_closed(
         &self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.poll_progress(cx);
         if let Some(error) = self.local_health_failure() {
             return Poll::Ready(Err(error));
@@ -706,9 +706,7 @@ fn mutation(error: ConnectorMutationFailure) -> MvProviderFailure {
         None => shared(SharedFailureCause::new(error)),
     }
 }
-fn projection_failure(
-    error: novarocks_mv::readiness::MvProjectionError,
-) -> MvProviderFailure {
+fn projection_failure(error: novarocks_mv::readiness::MvProjectionError) -> MvProviderFailure {
     use novarocks_mv::readiness::MvProjectionErrorKind as K;
     let kind = match error.kind() {
         K::SourceConflict | K::Unsupported => MvProviderFailureKind::InvalidRequest,

@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_proto_codec::{FieldPath, root_result};
 use novarocks_proto::result as wire;
+use novarocks_proto_codec::{FieldPath, root_result};
 use novarocks_result_types::{
-    ClientPresentationFamily, ClientRenderSchema, NativeRenderType, RenderColumn, RenderField,
-    RenderPresentation, TrinoJsonFacts,
+    ClientPresentationFamily, ClientRenderSchema, RenderColumn, RenderField, RenderPresentation,
+    RenderType, TrinoJsonFacts,
 };
 use novarocks_task_codec::resource_preflight::check_client_render_schema;
 use prost::Message;
@@ -27,7 +27,7 @@ use prost::Message;
 #[test]
 fn root_result_uuid_is_a_parameterless_leaf_through_preflight_and_prost() {
     let uuid = RenderField {
-        native_type: NativeRenderType::Uuid,
+        render_type: RenderType::Uuid,
         presentation: RenderPresentation::TrinoValue,
         nullable: true,
     };
@@ -45,7 +45,7 @@ fn root_result_uuid_is_a_parameterless_leaf_through_preflight_and_prost() {
                 source_slot: Some(11),
                 name: "list".into(),
                 field: RenderField {
-                    native_type: NativeRenderType::List(Box::new(uuid)),
+                    render_type: RenderType::List(Box::new(uuid)),
                     presentation: RenderPresentation::TrinoValue,
                     nullable: false,
                 },
@@ -65,7 +65,7 @@ fn root_result_uuid_is_a_parameterless_leaf_through_preflight_and_prost() {
     let leaf = decoded
         .field_nodes
         .iter_mut()
-        .filter_map(|node| node.native_type.as_mut())
+        .filter_map(|node| node.render_type.as_mut())
         .find(|ty| ty.kind == wire::RenderTypeKind::Uuid as i32)
         .unwrap();
     leaf.bits = 128;

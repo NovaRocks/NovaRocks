@@ -152,20 +152,18 @@ impl crate::wake::StatusIntakeWake for MetadataCpuWake {
 struct MetadataCpu {
     port: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
     wake: Arc<MetadataCpuWake>,
-    close_failure: Option<novarocks_query::api::StatementNativeHealthFailure>,
+    close_failure: Option<novarocks_query::api::StatementBackendHealthFailure>,
 }
 
 impl MetadataCpu {
-    fn local_failure(
-        &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    fn local_failure(&self) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.close_failure.clone().or_else(|| {
             self.port.local_failure().map(|cause| {
-            novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                "snapshot expiration metadata CPU exit is unproven",
-                cause,
-            )
-        })
+                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                    "snapshot expiration metadata CPU exit is unproven",
+                    cause,
+                )
+            })
         })
     }
 }
@@ -269,14 +267,11 @@ struct MetadataCleanupResidual {
     call: Option<crate::connector::metadata_maintenance::MetadataMaintenanceCall>,
     io: Option<Arc<super::io_admission::MetadataIoAdmission>>,
 }
-impl novarocks_query::session_control::GovernedStatementResidual
-    for MetadataCleanupResidual
-{
+impl novarocks_query::session_control::GovernedStatementResidual for MetadataCleanupResidual {
     fn poll_retirement(
         &mut self,
         _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), novarocks_query::api::StatementNativeHealthFailure>>
-    {
+    ) -> std::task::Poll<Result<(), novarocks_query::api::StatementBackendHealthFailure>> {
         use novarocks_spi::connector::ConnectorMetadataCleanupResponsibility as R;
         if self
             .call
@@ -301,12 +296,10 @@ impl MaintenanceCommandCall {
 
     pub(crate) fn handoff_residual_in(
         &mut self,
-        target: &mut Option<
-            Box<dyn novarocks_query::session_control::GovernedStatementResidual>,
-        >,
-    ) -> Result<(), novarocks_query::api::StatementNativeHealthFailure> {
+        target: &mut Option<Box<dyn novarocks_query::session_control::GovernedStatementResidual>>,
+    ) -> Result<(), novarocks_query::api::StatementBackendHealthFailure> {
         let failure = |message: String| {
-            novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
+            novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
                 "metadata residual transfer is unproven",
                 Arc::new(novarocks_spi::connector::ConnectorError::new(
                     novarocks_spi::connector::ConnectorErrorKind::Internal,
@@ -347,7 +340,7 @@ impl MaintenanceCommandCall {
 
     pub fn local_health_failure(
         &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.io
             .as_ref()
             .and_then(|io| io.health_failure())
@@ -426,7 +419,7 @@ impl MaintenanceCommandCall {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(error)) => {
                     cpu.close_failure = Some(
-                        novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
+                        novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
                             "snapshot expiration metadata CPU close is unproven",
                             Arc::new(error),
                         ),

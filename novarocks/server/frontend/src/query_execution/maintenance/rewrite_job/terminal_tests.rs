@@ -366,7 +366,7 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ProviderOu
 }
 
 // The actual Provider outcome feeds the production projection and Product.
-// No Ready/Native/physical-exit capability is fabricated by this component.
+// No Ready/physical-exit capability is fabricated by this component.
 #[tokio::test]
 async fn originating_mutation_failure_keeps_one_cause_through_product_and_statement() {
     use novarocks_failure_types::SharedFailureCause;

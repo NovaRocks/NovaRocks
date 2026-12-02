@@ -159,7 +159,7 @@ fn at(recipe: &PreparedCastRecipe, input: &ArrayRef, row: usize) -> CastRowResul
 }
 
 #[test]
-fn all_eight_float_signed_profiles_keep_native_boundaries_and_two_independent_policies() {
+fn all_eight_float_signed_profiles_keep_boundaries_and_two_independent_policies() {
     for source in [DataType::Float32, DataType::Float64] {
         for target in carriers() {
             // Hand-authored expected values, not num_cast or the recipe oracle.

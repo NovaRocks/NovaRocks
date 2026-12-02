@@ -104,7 +104,7 @@ receipt 交接/合并和最后 alias 退出须对应真实 backing；same Root �
 公平性场景须明确资源可用、依赖能够返回；所有共享 worker 永久阻塞时如实记录不可用。
 保留既有单消息、完整结果与准确 BE 的 W≤P 约束，不再把类别/依赖域矩阵或递归对象图
 invoice 当作产品 oracle。本节不新增测量、RSS 上界、准入阶段、全量门槛或静态 token
-检查。组件测试与源码候选不证明原生调用面或最终全工作区验证已完成。
+检查。组件测试与源码候选不证明实际 FE/BE 调用面或最终全工作区验证已完成。
 
 ## 获批判据的 Git 快照
 
@@ -178,13 +178,13 @@ PY_CREATE
 | system [runner.rs `run_one`](../../../tests/system-test-runner/src/runner.rs) → stdout/stderr、场景 evidence 与 runtime/log 根 | 选择由 registry/`--only` 决定；失败保留材料、动作、诊断和 rerun 命令。正常路径先检查 cluster shutdown 与 fixture teardown，追加 cleanup action，再写 Passed；失败路径先写 Failed，随后处理 cleanup 错误 | evidence 的 `exit_code` 按 outcome 合成 0/1，不是每个子进程退出码。schema 5 的 Failed 可能先于 cleanup 写出，不能单独证明收束；另读 schema 1 `scenario-teardown.json` 的 fixture/cluster 终态与资源登记。缺收束记录保持未知；部分 cluster 启动由对应 monitor 事实补足。打印的旧 rerun 根不能直接复用，复跑换新根。 |
 | CI [logging.sh `ci_render_summary`](../../../tools/ci/lib/logging.sh) → `CI_SUMMARY` | 外层传入的 Status、开始/结束/耗时、Repo/Branch/Commit/Run dir、runtime/SQL config 与 Trino port；stage、system scenario、SQL suite/case rows 的原生 status/耗时/log/artifact；可选 blocked、SQL failure classification、failure tail | summary 是外层记录的汇总，未写入的行不能补为通过；Commit 不等于二进制来源或能力，config 路径不证明有效配置。状态不代替实际进程退出/清理日志、不可变判据引用或共享保留。G2 补构建事实；实际 CI/领域 owner 与 G6b 保留运行边界；共享历史服务尚未交付。 |
 
-Native build identity 的来源在薄 CLI build.rs 冻结并注入 Version，不是能力或发布认证。实际产物的 `--build-info` 由 [Server build_information](../../../novarocks-server/library/src/build_information.rs) 与两 runner 各自写出；owner 能力来自实际 crate 的编译事实，binary 的 `actual_cfg` 与 build-script 的 package 局部事实分列。未声明 profile、不可观测的最终 LTO/codegen/dependency overrides/额外 flags 保留 null/unknown；不能从源码 HEAD、target 路径、文件名、identity 或 runner profile 补造。`release_certification` 明确为 `not-certified-by-self-report`，字段存在不证明 G2 全部验收通过。
+构建身份 的来源在薄 CLI build.rs 冻结并注入 Version，不是能力或发布认证。实际产物的 `--build-info` 由 [Server build_information](../../../novarocks-server/library/src/build_information.rs) 与两 runner 各自写出；owner 能力来自实际 crate 的编译事实，binary 的 `actual_cfg` 与 build-script 的 package 局部事实分列。未声明 profile、不可观测的最终 LTO/codegen/dependency overrides/额外 flags 保留 null/unknown；不能从源码 HEAD、target 路径、文件名、identity 或 runner profile 补造。`release_certification` 明确为 `not-certified-by-self-report`，字段存在不证明 G2 全部验收通过。
 
 ## 构建选择与控制授权
 
 日常开发只有一个 `dev` 主测试图。规范入口是 [dev-test.sh](../../../tools/ci/dev-test.sh)：`prepare <receipt>` 同次 `cargo build --workspace --tests --bins --profile dev --locked --target-dir "$PWD/target"`，从开始包含 dev-dependencies 和真实程序；`test` 使用原生 nextest 逐测试进程执行，`list` 保存/显示原生发现，`doc` 单独运行 Cargo doctest。选择用 `-E 'package(...) & test(...)'` 等原生 filter，不把运行选择翻译成 Cargo 选包或另一份 feature 图。clippy 的 `--all-targets` 是额外静态检查范围，不扩大行为测试到暂停项、bench 或 example。窄 `cargo test -p <owner>` 适合内循环，选包会改变依赖统一和必要链接，甚至暴露窄图缺少的 feature 前置；原始失败保留，不能冒称完整规范图。
 
-标准 `dev` 的 workspace 与非 workspace 普通目标均使用 `opt-level=1`，保留 debug assertions、增量编译、256 codegen units 和关闭 LTO；第一方使用 line tables，非 workspace 依赖不生成 debug symbols。host build-script/proc-macro 按 Cargo profile override 优先级处理：`package."*"` 覆盖非 workspace 成员及其 host 单元，workspace build script 仍遵循默认 build override；实际值以 Cargo 产物记录为准。该集合不能等同语义上的全部第三方。这个唯一默认组合由 G2a 的有界应用成本观察选择；成本观察不替代 native 正确性验收，原失败和未完成项单独保留。
+标准 `dev` 的 workspace 与非 workspace 普通目标均使用 `opt-level=1`，保留 debug assertions、增量编译、256 codegen units 和关闭 LTO；第一方使用 line tables，非 workspace 依赖不生成 debug symbols。host build-script/proc-macro 按 Cargo profile override 优先级处理：`package."*"` 覆盖非 workspace 成员及其 host 单元，workspace build script 仍遵循默认 build override；实际值以 Cargo 产物记录为准。该集合不能等同语义上的全部第三方。这个唯一默认组合由 G2a 的有界应用成本观察选择；成本观察不替代 分布式正确性验收，原失败和未完成项单独保留。
 
 主缓存属于当前 worktree 的 `target/`。实际 `debug_assertions` 由共享 build helper 投影为 `novarocks_dev_controls`：标准 dev 编入控制能力，标准 release 排除；不再通过镜像 feature 或声明 profile 改变能力。`NOVAROCKS_BUILD_PROFILE` 不参与构建来源或能力判断。Server CLI 保留 `novarocks-server` 包名，SQL CLI 保留 `tests/sql/runner/Cargo.toml` 和 `novarocks-sql-test` 身份；库分别为 `novarocks-server-application` 与 `novarocks-sql-test-library`。System CLI 包是 `novarocks-system-test-cli`，库保留 `novarocks-system-test-runner`。Git 来源仅薄 CLI 冻结，库不监听来源。
 
@@ -211,7 +211,7 @@ nextest 日常使用原生最低版本要求 **0.9.148**，兼容新版不因自
 
 普通 nextest 首次受管操作才懒建原生 run ID 对应的材料租约，纯测试与 list 不建 root/guard。嵌套 runner 的外层测试先 `ensure_run_retention(deadline)`，随后保留原生身份及本地状态上下文；直接 Cargo/IDE/SQL/System 没有 nextest 身份时按调用进程归属。普通路径由 Rust 辅助程序维护，不引入 Python 依赖；这不等于准备阶段也无需 Python。材料默认保留最近 3 次已收束调用，默认窗口可通过正数 `NOVAROCKS_TEST_RUN_RETENTION_COUNT` 调整；活动 pin、未知结束、缺 Final 和未完成清理不被窗口淘汰，数量窗口不是磁盘硬上限。同次调用不能提前淘汰早期失败。
 
-正式材料不受普通 release/GC 影响，继续遵守上文正式保留/交接规则。运行锁及状态目录只支持经实际 FD 检查的本地 APFS/ext/XFS/Btrfs/tmpfs；容器显式 bind-mount 支持的本地状态目录，overlay/网络/未知文件系统不降级。完整范围、嵌套示例、平台验证缺口和 macOS 按需排查入口见 [test-support README](../../../tests/test-support/README.md)。当前 native Linux x86_64 仍缺本轮生命周期/FD及真实消费者证据，文档和 macOS 定向通过不能替代该平台验收。
+正式材料不受普通 release/GC 影响，继续遵守上文正式保留/交接规则。运行锁及状态目录只支持经实际 FD 检查的本地 APFS/ext/XFS/Btrfs/tmpfs；容器显式 bind-mount 支持的本地状态目录，overlay/网络/未知文件系统不降级。完整范围、嵌套示例、平台验证缺口和 macOS 按需排查入口见 [test-support README](../../../tests/test-support/README.md)。当前 Linux x86_64 仍缺本轮生命周期/FD及真实消费者证据，文档和 macOS 定向通过不能替代该平台验收。
 
 Hadoop local fencing 由父测试按准确名称进入同一个测试程序的子进程分支，子进程使用父测试提供的私有输入。默认 Rust 单测无需另行准备 Server、Docker 或外部服务。MinIO、MySQL 和 FoundationDB 依赖由各自的专项入口准备，Paimon 暂停边界保留。Loom/Miri 保留专用工具链与 Tree Borrows 等条件。nextest 全量不自动扩展这些矩阵，也不接管 Docker、外部实例或所有 raw spawn 的生命周期。
 
@@ -230,7 +230,7 @@ IDE 默认 Cargo/libtest 单例按钮仍可局部调试，并获得库级 monito
 {
   "version": "2.0.0",
   "tasks": [{
-    "label": "NovaRocks native exact test",
+    "label": "NovaRocks exact test",
     "type": "process",
     "command": "/absolute/path/to/NovaRocks/tools/ci/dev-test.sh",
     "args": ["test", "-E", "package(novarocks-memory) & test(=attribution_reconcile)"],
@@ -259,7 +259,7 @@ MV 测试迁移逐条保存 SQL、预期和独立 oracle 的性质。替代保�
 | 7B11 | SQL/system 独立 document graph、shared-document-revisions、文档格式；替代保护通过后退出只服务旧图形的 package/provenance 消费者 |
 
 每个 owner 按自身 accepted spec/approved plan 取得替代保护后逐项退役，最后消费者退出再删共享载体。
-G2 的范围限于既有测试入口。RWM-10c 的 owner 交接与最终候选在原生 1FE+3BE 的验收结果分别记录。
+G2 的范围限于既有测试入口。RWM-10c 的 owner 交接与最终候选在 1FE+3BE 的验收结果分别记录。
 
 ## 当前功能资产、成本与频率
 

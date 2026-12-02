@@ -18,7 +18,7 @@
 //! Original process health custody owned by LogicalExecutionRuntimeRegistry.
 //! This is storage and notification only, never an actual-exit certificate.
 
-use crate::api::{QueryExecutionError, QueryExecutionErrorKind, StatementNativeHealthFailure};
+use crate::api::{QueryExecutionError, QueryExecutionErrorKind, StatementBackendHealthFailure};
 use std::{
     any::Any,
     sync::{Arc, Mutex},
@@ -183,13 +183,13 @@ impl LogicalExecutionHealth {
         if error.is_panic() {
             self.record_supervision_panic(error.into_panic());
         } else {
-            self.record_unproven_exit(StatementNativeHealthFailure::actual_exit_unproven(
+            self.record_unproven_exit(StatementBackendHealthFailure::actual_exit_unproven(
                 "logical execution supervision task exited before actual local closure",
                 Arc::new(error),
             ));
         }
     }
-    pub(crate) fn record_unproven_exit(&self, failure: StatementNativeHealthFailure) {
+    pub(crate) fn record_unproven_exit(&self, failure: StatementBackendHealthFailure) {
         let (message, cause) = failure.into_parts();
         self.record_health_cause(message, cause);
     }
@@ -375,7 +375,7 @@ mod tests {
         let registry = LogicalExecutionHealth::new(Arc::new(Notify::new()));
         let cause: Arc<dyn std::error::Error + Send + Sync> =
             Arc::new(std::io::Error::other("original cause"));
-        registry.record_unproven_exit(StatementNativeHealthFailure::actual_exit_unproven(
+        registry.record_unproven_exit(StatementBackendHealthFailure::actual_exit_unproven(
             "original local closure is unproven",
             Arc::clone(&cause),
         ));
@@ -453,7 +453,7 @@ mod tests {
         let detached = health.take_for_process_exit();
         let cause: Arc<dyn std::error::Error + Send + Sync> =
             Arc::new(std::io::Error::other("later cleanup failure"));
-        health.record_unproven_exit(StatementNativeHealthFailure::actual_exit_unproven(
+        health.record_unproven_exit(StatementBackendHealthFailure::actual_exit_unproven(
             "later cleanup is unproven",
             Arc::clone(&cause),
         ));

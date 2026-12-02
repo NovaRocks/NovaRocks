@@ -328,10 +328,10 @@ fn description_only_defers_the_type_of_the_original_unbound_min_parameter() {
 
 #[test]
 fn prepared_execution_checks_actual_bound_values_after_unknown_description() {
-    use novarocks_sql_parser::parser::{parse_expression, parse_statement};
     use novarocks_sql::compiler::{
         SqlCompileIntent, SqlCompileProgressError, SqlCompiler, SqlStatementInput,
     };
+    use novarocks_sql_parser::parser::{parse_expression, parse_statement};
 
     let query = "SELECT min(?) AS minimum";
     let prepared = parse_statement(query).unwrap();

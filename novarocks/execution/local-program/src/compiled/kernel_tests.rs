@@ -16,7 +16,7 @@
 // under the License.
 
 //! One real builtin owner through the final mandatory checked chain. This is
-//! a subset algorithm test, not Server catalogue or native execution closure.
+//! a subset algorithm test, not Server catalogue or execution closure.
 
 use crate::*;
 use arrow_array::{ArrayRef, Int64Array, RecordBatch};

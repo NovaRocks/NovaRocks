@@ -247,7 +247,7 @@ mod tests {
         let nodes_before = program.graph().nodes().len();
         let sources = BTreeMap::from([(scan, Arc::new(CountingSource) as Arc<dyn ScanSource>)]);
         let bind = |ordinal| {
-            let instance = TaskInstanceSpec::new_native(
+            let instance = TaskInstanceSpec::new(
                 FragmentContractVersion::CURRENT,
                 QueryId::new(20, 30),
                 TaskKey::new(UniqueId::new(20, ordinal)),

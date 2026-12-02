@@ -16,7 +16,7 @@
 // under the License.
 
 //! Cross-check the borrowed invoice against the original operation and method
-//! codecs. These fixtures create no Native execution or resource authority.
+//! codecs. These fixtures create no RPC execution or resource authority.
 use super::wire_size as size;
 use super::*;
 use crate::domain::MANAGED_CATALOG_DOMAIN_TAG;

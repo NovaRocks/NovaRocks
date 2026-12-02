@@ -273,7 +273,7 @@ fn observe_legacy_map_field(
     observe: &mut impl FnMut(&RenderField) -> Result<(), RenderError>,
 ) -> Result<bool, RenderError> {
     use novarocks_result_types::{RenderIntervalField, RenderTemporalType};
-    Ok(match &field.native_type {
+    Ok(match &field.render_type {
         N::Temporal(RenderTemporalType::Interval { start, .. }) => {
             *start >= RenderIntervalField::Day
         }

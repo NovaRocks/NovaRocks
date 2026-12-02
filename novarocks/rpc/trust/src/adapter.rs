@@ -13,7 +13,7 @@ use std::{
 };
 
 use hyper_util::rt::TokioIo;
-use novarocks_types::{NativeEndpoint, NativeReferenceHost};
+use novarocks_types::{ReferenceHost, RpcEndpoint};
 use rustls::{ClientConfig, ServerConfig, pki_types::ServerName};
 use tokio::{net::TcpStream, sync::Semaphore};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -25,22 +25,21 @@ use novarocks_resource_contract::{
 use novarocks_transport_io::BoxedIo;
 
 use crate::{
-    AutomaticTlsMaterial, NativeTlsMaterial, NativeTransportMode, NativeTrustFailureKind,
-    decode_ip_hostname,
+    AutomaticTlsMaterial, RpcTlsMaterial, RpcTransportMode, RpcTrustFailureKind, decode_ip_hostname,
 };
 
-/// How many Native DNS resolutions may run at once in one process.
+/// How many RPC DNS resolutions may run at once in one process.
 ///
 /// Each position is one blocking `getaddrinfo` call in a NovaRocks-owned
 /// `spawn_blocking` closure, holding at most one resolver descriptor. The
 /// count is process-local: it is not advertised and does not size any peer.
 /// The resolver library's own memory is outside this bound (spec v6 §5.4.4).
-pub const NATIVE_DNS_RESOLUTION_POSITIONS: usize = 4;
+pub const RPC_DNS_RESOLUTION_POSITIONS: usize = 4;
 
-static PROCESS_DNS_RESOLVER: LazyLock<NativeDnsResolver> =
-    LazyLock::new(|| NativeDnsResolver::new(NATIVE_DNS_RESOLUTION_POSITIONS));
+static PROCESS_DNS_RESOLVER: LazyLock<RpcDnsResolver> =
+    LazyLock::new(|| RpcDnsResolver::new(RPC_DNS_RESOLUTION_POSITIONS));
 
-/// Bounded resolution of a Native endpoint's reference host.
+/// Bounded resolution of a RPC endpoint's reference host.
 ///
 /// A literal or Airlift-encoded IP needs no DNS resolution. Other DNS hosts
 /// use the standard library resolver inside a closure NovaRocks hands to
@@ -49,21 +48,21 @@ static PROCESS_DNS_RESOLVER: LazyLock<NativeDnsResolver> =
 /// the future that awaited it was cancelled first. Resolved addresses are only
 /// dial targets: the reference host stays the TLS and cache identity.
 #[derive(Clone)]
-pub struct NativeDnsResolver {
+pub struct RpcDnsResolver {
     positions: Arc<Semaphore>,
     limit: usize,
 }
 
-impl fmt::Debug for NativeDnsResolver {
+impl fmt::Debug for RpcDnsResolver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NativeDnsResolver")
+        f.debug_struct("RpcDnsResolver")
             .field("limit", &self.limit)
             .field("available", &self.positions.available_permits())
             .finish()
     }
 }
 
-impl NativeDnsResolver {
+impl RpcDnsResolver {
     pub fn new(positions: usize) -> Self {
         Self {
             positions: Arc::new(Semaphore::new(positions)),
@@ -71,7 +70,7 @@ impl NativeDnsResolver {
         }
     }
 
-    /// The one resolver every Native connector in this process uses.
+    /// The one resolver every RPC connector in this process uses.
     pub fn process() -> &'static Self {
         &PROCESS_DNS_RESOLVER
     }
@@ -84,7 +83,7 @@ impl NativeDnsResolver {
         self.positions.available_permits()
     }
 
-    pub async fn resolve(&self, endpoint: &NativeEndpoint) -> io::Result<Vec<SocketAddr>> {
+    pub async fn resolve(&self, endpoint: &RpcEndpoint) -> io::Result<Vec<SocketAddr>> {
         self.resolve_with(endpoint, |host, port| {
             (host, port)
                 .to_socket_addrs()
@@ -101,7 +100,7 @@ impl NativeDnsResolver {
     )]
     pub(crate) async fn resolve_with<F>(
         &self,
-        endpoint: &NativeEndpoint,
+        endpoint: &RpcEndpoint,
         lookup: F,
     ) -> io::Result<Vec<SocketAddr>>
     where
@@ -109,8 +108,8 @@ impl NativeDnsResolver {
     {
         let port = endpoint.port();
         let host = match endpoint.reference_host() {
-            NativeReferenceHost::Ip(address) => return Ok(vec![SocketAddr::new(*address, port)]),
-            NativeReferenceHost::Dns(name) => {
+            ReferenceHost::Ip(address) => return Ok(vec![SocketAddr::new(*address, port)]),
+            ReferenceHost::Dns(name) => {
                 if let Some(address) = decode_ip_hostname(name.as_str()) {
                     return Ok(vec![SocketAddr::new(address, port)]);
                 }
@@ -120,7 +119,7 @@ impl NativeDnsResolver {
         let position = Arc::clone(&self.positions)
             .acquire_owned()
             .await
-            .map_err(|_| io::Error::other("native DNS resolver is closed"))?;
+            .map_err(|_| io::Error::other("RPC DNS resolver is closed"))?;
         let resolved = tokio::task::spawn_blocking(move || {
             // Returned when this closure returns, not when its awaiting
             // future is dropped.
@@ -128,11 +127,11 @@ impl NativeDnsResolver {
             lookup(&host, port)
         })
         .await
-        .map_err(|error| io::Error::other(format!("native DNS resolution panicked: {error}")))??;
+        .map_err(|error| io::Error::other(format!("RPC DNS resolution panicked: {error}")))??;
         if resolved.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "native DNS resolution returned no address",
+                "RPC DNS resolution returned no address",
             ));
         }
         Ok(resolved)
@@ -140,20 +139,20 @@ impl NativeDnsResolver {
 }
 
 #[derive(Clone)]
-pub struct NativeEndpointConnector {
-    endpoint: NativeEndpoint,
+pub struct RpcEndpointConnector {
+    endpoint: RpcEndpoint,
     client_tls: Option<Arc<ClientConfig>>,
 }
 
-impl NativeEndpointConnector {
-    pub fn plaintext(endpoint: NativeEndpoint) -> Self {
+impl RpcEndpointConnector {
+    pub fn plaintext(endpoint: RpcEndpoint) -> Self {
         Self {
             endpoint,
             client_tls: None,
         }
     }
 
-    pub fn pem(endpoint: NativeEndpoint, material: &NativeTlsMaterial) -> Self {
+    pub fn pem(endpoint: RpcEndpoint, material: &RpcTlsMaterial) -> Self {
         Self {
             endpoint,
             client_tls: Some(material.client_config()),
@@ -161,16 +160,16 @@ impl NativeEndpointConnector {
     }
 
     pub fn automatic(
-        endpoint: NativeEndpoint,
+        endpoint: RpcEndpoint,
         material: &AutomaticTlsMaterial,
-    ) -> Result<Self, NativeTrustFailureKind> {
+    ) -> Result<Self, RpcTrustFailureKind> {
         Ok(Self {
             client_tls: Some(material.client_config_for(&endpoint)?),
             endpoint,
         })
     }
 
-    pub fn endpoint(&self) -> &NativeEndpoint {
+    pub fn endpoint(&self) -> &RpcEndpoint {
         &self.endpoint
     }
 
@@ -182,9 +181,9 @@ impl NativeEndpointConnector {
         Self::selected_origin_for(
             &self.endpoint,
             if self.client_tls.is_some() {
-                NativeTransportMode::Pem
+                RpcTransportMode::Pem
             } else {
-                NativeTransportMode::Disabled
+                RpcTransportMode::Disabled
             },
         )
     }
@@ -193,62 +192,60 @@ impl NativeEndpointConnector {
     /// transport mode without constructing a connector or TLS configuration.
     /// This is a fact only; it neither validates TLS material nor grants I/O.
     pub fn selected_origin_for(
-        endpoint: &NativeEndpoint,
-        mode: NativeTransportMode,
+        endpoint: &RpcEndpoint,
+        mode: RpcTransportMode,
     ) -> Result<SelectedNetworkOrigin<'_>, DependencyFactError> {
         let scheme = match mode {
-            NativeTransportMode::Disabled => NetworkServiceScheme::Http,
-            NativeTransportMode::Automatic | NativeTransportMode::Pem => {
-                NetworkServiceScheme::Https
-            }
+            RpcTransportMode::Disabled => NetworkServiceScheme::Http,
+            RpcTransportMode::Automatic | RpcTransportMode::Pem => NetworkServiceScheme::Https,
         };
-        // NativeEndpoint already normalized this exact reference identity.
+        // RpcEndpoint already normalized this exact reference identity.
         // Never replace it with a DNS result or reparse its display as a URL.
         let host = match endpoint.reference_host() {
-            NativeReferenceHost::Ip(std::net::IpAddr::V4(ip)) => url::Host::Ipv4(*ip),
-            NativeReferenceHost::Ip(std::net::IpAddr::V6(ip)) => url::Host::Ipv6(*ip),
-            NativeReferenceHost::Dns(name) => url::Host::Domain(name.as_str()),
+            ReferenceHost::Ip(std::net::IpAddr::V4(ip)) => url::Host::Ipv4(*ip),
+            ReferenceHost::Ip(std::net::IpAddr::V6(ip)) => url::Host::Ipv6(*ip),
+            ReferenceHost::Dns(name) => url::Host::Domain(name.as_str()),
         };
         SelectedNetworkOrigin::from_selected_host(scheme, host, endpoint.port())
     }
 
-    pub async fn connect(&self) -> Result<BoxedIo, NativeConnectFailure> {
-        self.connect_with(NativeDnsResolver::process()).await
+    pub async fn connect(&self) -> Result<BoxedIo, RpcConnectFailure> {
+        self.connect_with(RpcDnsResolver::process()).await
     }
 
     /// Resolve through `resolver`, then connect only to the resolved
     /// addresses. TLS still verifies the endpoint's reference host.
     pub async fn connect_with(
         &self,
-        resolver: &NativeDnsResolver,
-    ) -> Result<BoxedIo, NativeConnectFailure> {
+        resolver: &RpcDnsResolver,
+    ) -> Result<BoxedIo, RpcConnectFailure> {
         let addresses = resolver
             .resolve(&self.endpoint)
             .await
-            .map_err(NativeConnectFailure::Resolution)?;
+            .map_err(RpcConnectFailure::Resolution)?;
         // A refused or timed-out connect is the peer being gone, not this
         // deployment being misconfigured.
         let stream = TcpStream::connect(addresses.as_slice())
             .await
-            .map_err(NativeConnectFailure::Unreachable)?;
+            .map_err(RpcConnectFailure::Unreachable)?;
         match &self.client_tls {
             None => Ok(Box::new(stream)),
             Some(config) => {
                 let server_name = ServerName::try_from(self.endpoint.host().to_owned())
-                    .map_err(|_| NativeConnectFailure::UnverifiableServerName)?;
+                    .map_err(|_| RpcConnectFailure::UnverifiableServerName)?;
                 let stream = TlsConnector::from(config.clone())
                     .connect(server_name, stream)
                     .await
-                    .map_err(NativeConnectFailure::Handshake)?;
+                    .map_err(RpcConnectFailure::Handshake)?;
                 Ok(Box::new(stream))
             }
         }
     }
 }
 
-/// Why one attempt to reach a native endpoint produced no stream.
+/// Why one attempt to reach a RPC endpoint produced no stream.
 ///
-/// The classification alone is not enough to act on: "native peer is
+/// The classification alone is not enough to act on: "RPC peer is
 /// unreachable" is true for a refused connection and for an exhausted
 /// descriptor table, and those send an operator to opposite places. The
 /// operating system already said which one it was, so this keeps that answer
@@ -258,7 +255,7 @@ impl NativeEndpointConnector {
 /// layer. Neither carries key material, a token or a payload, so this does not
 /// widen what a failure discloses.
 #[derive(Debug)]
-pub enum NativeConnectFailure {
+pub enum RpcConnectFailure {
     /// The endpoint's DNS reference host did not resolve to an address.
     Resolution(io::Error),
     /// The TCP connection could not be established.
@@ -270,20 +267,18 @@ pub enum NativeConnectFailure {
     Handshake(io::Error),
 }
 
-impl NativeConnectFailure {
+impl RpcConnectFailure {
     /// The redacted trust vocabulary this failure answers to.
-    pub fn kind(&self) -> NativeTrustFailureKind {
+    pub fn kind(&self) -> RpcTrustFailureKind {
         match self {
-            Self::Resolution(_) | Self::Unreachable(_) => {
-                NativeTrustFailureKind::TransportUnreachable
-            }
-            Self::UnverifiableServerName => NativeTrustFailureKind::TransportConfiguration,
-            Self::Handshake(_) => NativeTrustFailureKind::TransportHandshake,
+            Self::Resolution(_) | Self::Unreachable(_) => RpcTrustFailureKind::TransportUnreachable,
+            Self::UnverifiableServerName => RpcTrustFailureKind::TransportConfiguration,
+            Self::Handshake(_) => RpcTrustFailureKind::TransportHandshake,
         }
     }
 }
 
-impl fmt::Display for NativeConnectFailure {
+impl fmt::Display for RpcConnectFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Resolution(error) => {
@@ -296,7 +291,7 @@ impl fmt::Display for NativeConnectFailure {
     }
 }
 
-impl std::error::Error for NativeConnectFailure {
+impl std::error::Error for RpcConnectFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Resolution(error) | Self::Unreachable(error) | Self::Handshake(error) => {
@@ -307,7 +302,7 @@ impl std::error::Error for NativeConnectFailure {
     }
 }
 
-impl Service<http::Uri> for NativeEndpointConnector {
+impl Service<http::Uri> for RpcEndpointConnector {
     type Response = TokioIo<BoxedIo>;
     type Error = io::Error;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
@@ -329,42 +324,42 @@ impl Service<http::Uri> for NativeEndpointConnector {
 }
 
 #[derive(Clone)]
-pub struct NativeIncomingAdapter {
-    mode: NativeTransportMode,
+pub struct RpcIncomingAdapter {
+    mode: RpcTransportMode,
     server_tls: Option<Arc<ServerConfig>>,
 }
 
-impl NativeIncomingAdapter {
+impl RpcIncomingAdapter {
     pub fn plaintext() -> Self {
         Self {
-            mode: NativeTransportMode::Disabled,
+            mode: RpcTransportMode::Disabled,
             server_tls: None,
         }
     }
-    pub fn pem(material: &NativeTlsMaterial) -> Self {
+    pub fn pem(material: &RpcTlsMaterial) -> Self {
         Self {
-            mode: NativeTransportMode::Pem,
+            mode: RpcTransportMode::Pem,
             server_tls: Some(material.server_config()),
         }
     }
     pub fn automatic(material: &AutomaticTlsMaterial) -> Self {
         Self {
-            mode: NativeTransportMode::Automatic,
+            mode: RpcTransportMode::Automatic,
             server_tls: Some(material.server_config()),
         }
     }
-    pub fn mode(&self) -> NativeTransportMode {
+    pub fn mode(&self) -> RpcTransportMode {
         self.mode
     }
 
-    pub async fn accept(&self, stream: TcpStream) -> Result<BoxedIo, NativeTrustFailureKind> {
+    pub async fn accept(&self, stream: TcpStream) -> Result<BoxedIo, RpcTrustFailureKind> {
         match &self.server_tls {
             None => Ok(Box::new(stream)),
             Some(config) => TlsAcceptor::from(config.clone())
                 .accept(stream)
                 .await
                 .map(|stream| Box::new(stream) as BoxedIo)
-                .map_err(|_| NativeTrustFailureKind::TransportConfiguration),
+                .map_err(|_| RpcTrustFailureKind::TransportConfiguration),
         }
     }
 }
@@ -377,13 +372,13 @@ mod dns_tests {
         time::Duration,
     };
 
-    use novarocks_types::NativeEndpoint;
+    use novarocks_types::RpcEndpoint;
 
-    use super::NativeDnsResolver;
+    use super::RpcDnsResolver;
 
     const WATCHDOG: Duration = Duration::from_secs(5);
 
-    async fn available_becomes(resolver: &NativeDnsResolver, expected: usize) {
+    async fn available_becomes(resolver: &RpcDnsResolver, expected: usize) {
         tokio::time::timeout(WATCHDOG, async {
             while resolver.available_positions() != expected {
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -413,8 +408,8 @@ mod dns_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dns_closure_keeps_its_position_until_the_blocking_lookup_returns() {
-        let resolver = NativeDnsResolver::new(1);
-        let endpoint: NativeEndpoint = "be-0.resolver.test:9070".parse().unwrap();
+        let resolver = RpcDnsResolver::new(1);
+        let endpoint: RpcEndpoint = "be-0.resolver.test:9070".parse().unwrap();
         let (lookup, entered, release) = held_lookup();
         let waiting = {
             let resolver = resolver.clone();
@@ -443,8 +438,8 @@ mod dns_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dns_positions_bound_concurrent_lookups_and_release_on_return() {
-        let resolver = NativeDnsResolver::new(1);
-        let endpoint: NativeEndpoint = "be-1.resolver.test:9070".parse().unwrap();
+        let resolver = RpcDnsResolver::new(1);
+        let endpoint: RpcEndpoint = "be-1.resolver.test:9070".parse().unwrap();
         let (lookup, entered, release) = held_lookup();
         let first = {
             let resolver = resolver.clone();
@@ -493,14 +488,14 @@ mod dns_tests {
 
     #[tokio::test]
     async fn literal_and_encoded_ip_endpoints_skip_dns_resolution() {
-        let resolver = NativeDnsResolver::new(0);
+        let resolver = RpcDnsResolver::new(0);
         for (text, expected) in [
             ("127.0.0.1:9070", "127.0.0.1:9070"),
             ("[::1]:9071", "[::1]:9071"),
             ("192-0-2-7.ip:9070", "192.0.2.7:9070"),
             ("x2001-db8--7.ip:9071", "[2001:db8::7]:9071"),
         ] {
-            let endpoint: NativeEndpoint = text.parse().unwrap();
+            let endpoint: RpcEndpoint = text.parse().unwrap();
             let resolved = resolver
                 .resolve_with(&endpoint, |_, _| -> std::io::Result<Vec<SocketAddr>> {
                     panic!("a known IP must not reach the DNS resolver")
@@ -513,8 +508,8 @@ mod dns_tests {
 
     #[tokio::test]
     async fn ordinary_ip_suffix_still_uses_dns() {
-        let resolver = NativeDnsResolver::new(1);
-        let endpoint: NativeEndpoint = "catalog.ip:9072".parse().unwrap();
+        let resolver = RpcDnsResolver::new(1);
+        let endpoint: RpcEndpoint = "catalog.ip:9072".parse().unwrap();
         let resolved = resolver
             .resolve_with(&endpoint, |host, port| {
                 assert_eq!(host, "catalog.ip");
@@ -528,8 +523,8 @@ mod dns_tests {
 
     #[tokio::test]
     async fn an_empty_resolution_is_an_error_not_an_empty_dial() {
-        let resolver = NativeDnsResolver::new(1);
-        let endpoint: NativeEndpoint = "nothing.resolver.test:9070".parse().unwrap();
+        let resolver = RpcDnsResolver::new(1);
+        let endpoint: RpcEndpoint = "nothing.resolver.test:9070".parse().unwrap();
         let error = resolver
             .resolve_with(&endpoint, |_, _| Ok(Vec::new()))
             .await
@@ -541,35 +536,34 @@ mod dns_tests {
 
 #[cfg(test)]
 mod selected_origin_tests {
-    use super::NativeEndpointConnector;
+    use super::RpcEndpointConnector;
     use crate::{
-        AutomaticTlsMaterial, DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust,
-        PemTransportMaterial, ValidatedSharedSecret,
+        AutomaticTlsMaterial, DeploymentId, PemTransportMaterial, RpcCallerSubject,
+        RpcTransportMode, RpcTrust, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;
-    use novarocks_types::NativeEndpoint;
+    use novarocks_types::RpcEndpoint;
 
     #[test]
-    fn original_native_endpoint_projection_matches_url_origin_without_io() {
+    fn original_rpc_endpoint_projection_matches_url_origin_without_io() {
         for (host, port) in [
             ("127.0.0.1", 80),
             ("EXAMPLE.org", 8443),
             ("2001:0DB8:0:0::1", 443),
             ("::ffff:192.0.2.1", 8443),
         ] {
-            let endpoint = NativeEndpoint::from_host_port(host, port).unwrap();
+            let endpoint = RpcEndpoint::from_host_port(host, port).unwrap();
             for mode in [
-                NativeTransportMode::Disabled,
-                NativeTransportMode::Automatic,
-                NativeTransportMode::Pem,
+                RpcTransportMode::Disabled,
+                RpcTransportMode::Automatic,
+                RpcTransportMode::Pem,
             ] {
-                let scheme = if mode == NativeTransportMode::Disabled {
+                let scheme = if mode == RpcTransportMode::Disabled {
                     "http"
                 } else {
                     "https"
                 };
-                let selected =
-                    NativeEndpointConnector::selected_origin_for(&endpoint, mode).unwrap();
+                let selected = RpcEndpointConnector::selected_origin_for(&endpoint, mode).unwrap();
                 let oracle = url::Url::parse(&format!(
                     "{scheme}://{endpoint}/path?token=not-retained#private"
                 ))
@@ -579,42 +573,39 @@ mod selected_origin_tests {
                     oracle.origin().ascii_serialization()
                 );
             }
-            let connector = NativeEndpointConnector::plaintext(endpoint.clone());
+            let connector = RpcEndpointConnector::plaintext(endpoint.clone());
             assert_eq!(
                 connector.selected_network_origin().unwrap().into_owned(),
-                NativeEndpointConnector::selected_origin_for(
-                    &endpoint,
-                    NativeTransportMode::Disabled
-                )
-                .unwrap()
-                .into_owned()
+                RpcEndpointConnector::selected_origin_for(&endpoint, RpcTransportMode::Disabled)
+                    .unwrap()
+                    .into_owned()
             );
         }
-        let first = NativeEndpoint::from_host_port("same.example", 19060).unwrap();
-        let alias = NativeEndpoint::from_host_port("alias.example", 19060).unwrap();
+        let first = RpcEndpoint::from_host_port("same.example", 19060).unwrap();
+        let alias = RpcEndpoint::from_host_port("alias.example", 19060).unwrap();
         assert_ne!(
-            NativeEndpointConnector::selected_origin_for(&first, NativeTransportMode::Disabled)
+            RpcEndpointConnector::selected_origin_for(&first, RpcTransportMode::Disabled)
                 .unwrap()
                 .into_owned(),
-            NativeEndpointConnector::selected_origin_for(&alias, NativeTransportMode::Disabled)
+            RpcEndpointConnector::selected_origin_for(&alias, RpcTransportMode::Disabled)
                 .unwrap()
                 .into_owned()
         );
-        assert!(NativeEndpoint::from_host_port("user@host/path", 19060).is_err());
+        assert!(RpcEndpoint::from_host_port("user@host/path", 19060).is_err());
     }
 
     #[test]
     fn actual_plaintext_automatic_and_pem_connector_state_owns_the_scheme_without_io() {
-        let endpoint = NativeEndpoint::from_host_port("LOCALHOST", 443).unwrap();
-        let trust = NativeTrust::new(
+        let endpoint = RpcEndpoint::from_host_port("LOCALHOST", 443).unwrap();
+        let trust = RpcTrust::new(
             DeploymentId::parse("selected-origin-pure").unwrap(),
             ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
                 .unwrap(),
-            NativeCallerSubject::parse("fe@localhost:19040").unwrap(),
-            NativeTransportMode::Automatic,
+            RpcCallerSubject::parse("fe@localhost:19040").unwrap(),
+            RpcTransportMode::Automatic,
         );
         let material = AutomaticTlsMaterial::for_endpoint(trust, endpoint.clone()).unwrap();
-        let automatic = NativeEndpointConnector::automatic(endpoint.clone(), &material).unwrap();
+        let automatic = RpcEndpointConnector::automatic(endpoint.clone(), &material).unwrap();
         let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
         let certificate = certified.cert.pem();
         let pem = PemTransportMaterial::new(
@@ -625,8 +616,8 @@ mod selected_origin_tests {
         .unwrap()
         .tls_material()
         .unwrap();
-        let pem = NativeEndpointConnector::pem(endpoint.clone(), &pem);
-        let plaintext = NativeEndpointConnector::plaintext(endpoint);
+        let pem = RpcEndpointConnector::pem(endpoint.clone(), &pem);
+        let plaintext = RpcEndpointConnector::plaintext(endpoint);
         assert_eq!(
             automatic
                 .selected_network_origin()

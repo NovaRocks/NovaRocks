@@ -69,7 +69,7 @@ impl TaskHostRecord {
             Some(owner) => Some(owner.clone()),
             None => {
                 // This actual Core retirement and the original never-created
-                // preparation inventory prove that no Native execution port
+                // preparation inventory prove that no execution port
                 // was exposed. The existing RetireBorrowing role must still
                 // run its real port-close/observer notifications on a host.
                 if !matches!(

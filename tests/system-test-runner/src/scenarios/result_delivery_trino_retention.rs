@@ -15,19 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native retained Data/End and exact ACK facts under the public Trino query.
+//! Retained root Data/End and exact ACK facts under the public Trino query.
 //! The proxy holds the original captured response; its copy is not a Worker
 //! encoded-response alias. The independent held-late-ACK scene owns that proof.
 use super::independent_root_target::{FrontendIdentitySource, IndependentRootObserver};
-use super::native_sql_controls::{SqlIntentOwner, StatementSpec};
 use super::result_delivery::root_census;
 use super::result_delivery_inputs::{CAPTURE, MAX_SAMPLES, QUERY, SAMPLE_INTERVAL};
 use super::result_delivery_support::await_idle;
 use super::result_delivery_trino_protocol::{ProtocolMode, installed_root_protocol};
+use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue, expect_error};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::native_root_reply_fault::{
+use novarocks_cluster_harness::rpc_root_reply_fault::{
     RootReplyFaultBounds, RootReplyFaultControl, RootReplyFaultObservation,
     RootReplyOriginalDisposition, RootReplyOriginalIdentity,
 };
@@ -80,11 +80,11 @@ impl Scenario for RetainedRoot {
     }
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
         Ok(ScenarioLaunchConfig {
-            native_root_reply_fault: Some(CrossProcessRootReplyFaultConfig {
+            rpc_root_reply_fault: Some(CrossProcessRootReplyFaultConfig {
                 backend_indices: (0..3).collect(),
                 bounds: RootReplyFaultBounds::default(),
             }),
-            native_fault_proxies: novarocks_cluster_harness::CrossProcessNativeFaultProxyConfig {
+            fault_proxies: novarocks_cluster_harness::CrossProcessRpcFaultProxyConfig {
                 backend_retained_byte_limits: (0..3).map(|index| (index, 1024 * 1024)).collect(),
             },
             ..ScenarioLaunchConfig::default()
@@ -109,14 +109,14 @@ impl Scenario for RetainedRoot {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "retained Root requires native 1FE+3BE"
+            "retained Root requires 1FE+3BE"
         );
         // Bind the real roster before any SQL; ordinary Exchange traffic keeps
         // the original authenticated cancellation classification.
         for backend in 0..3 {
-            context.handle().native_exchange_fault(backend)?;
+            context.handle().rpc_exchange_fault(backend)?;
         }
-        let control = context.handle().native_root_reply_fault(0)?;
+        let control = context.handle().rpc_root_reply_fault(0)?;
         let epoch = Instant::now();
         let shape = self.mode.shape();
         let mut observation: Option<QueryLifecycleStatementObservation> = None;
@@ -124,7 +124,7 @@ impl Scenario for RetainedRoot {
         let mut worker = None;
         let mut released: Option<RootReplyOriginalIdentity> = None;
         let mut delete_started: Option<Instant> = None;
-        let mut evidence = json!({"schema_version":1,"scenario":self.name(),"scope":"Native retained Data/End and actual original proxy response; excludes encoded Worker response-holder lifetime","sql":shape.sql(),"expected_value_lengths":shape.value_lengths(),"expected_native_bytes":shape.native_bytes()});
+        let mut evidence = json!({"schema_version":1,"scenario":self.name(),"scope":"Retained root Data/End and actual original proxy response; excludes encoded Worker response-holder lifetime","sql":shape.sql(),"expected_value_lengths":shape.value_lengths(),"expected_native_bytes":shape.bytes()});
         let primary = (|| -> Result<()> {
             await_idle(context, "root-retention", "before", epoch)?;
             let query_deadline = context.deadline().min(Instant::now() + QUERY);
@@ -223,7 +223,7 @@ impl Scenario for RetainedRoot {
                             && r["sealed"] == 0
                             && r["data_positions"] == 2
                             && r["segments"] == 2
-                            && r["payload_bytes"] == shape.native_bytes() as u64
+                            && r["payload_bytes"] == shape.bytes() as u64
                             && r["metadata_bytes"] > 0
                     })
                 });
@@ -269,7 +269,7 @@ impl Scenario for RetainedRoot {
             control.release_exact_original(&identity)?;
             released = Some(identity.clone());
             // Public cancellation can complete before this independently
-            // scheduled Native response. Observe its actual settlement under
+            // scheduled Response. Observe its actual settlement under
             // the same capture clock before verification or cluster shutdown.
             loop {
                 let actual = control.observation();
@@ -396,7 +396,7 @@ impl Scenario for RetainedRoot {
             1,
             1,
             1,
-            "public-trino-native-root",
+            "public-trino-root",
             1,
             "passed",
             BTreeMap::from([
@@ -541,7 +541,7 @@ fn check_joined_proxy(proxy: &RootReplyFaultObservation, mode: ProtocolMode) -> 
     } else {
         ensure!(
             proxy.target_consumed_positive_requests > 0,
-            "normal FE reader never advanced its actual Native ACK frontier"
+            "normal FE reader never advanced its actual root ACK frontier"
         );
     }
     Ok(())

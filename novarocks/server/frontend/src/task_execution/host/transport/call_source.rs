@@ -38,9 +38,7 @@ use crate::{
 use novarocks_attempt::port_output::{
     AttemptAuthorization, AttemptToLogical, AttemptToLogicalBody,
 };
-use novarocks_attempt::{
-    effect::EffectBody, failure::HostFailureRef, input::AttemptInput,
-};
+use novarocks_attempt::{effect::EffectBody, failure::HostFailureRef, input::AttemptInput};
 use novarocks_control_runtime::{
     actor_turn::{ActorTurnError, EffectTicket},
     causal_input::{CausalFillFailure, CausalInputObligation},

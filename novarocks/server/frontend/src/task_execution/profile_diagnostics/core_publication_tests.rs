@@ -401,7 +401,7 @@ fn core_publication_expands_the_exact_original_three_task_rows_without_ready() {
     cut.ready.diagnostic_deadline = cut.ready.cut.saturating_add(Duration::from_millis(10));
     let original = cut.ready;
     // A resolver's typed metadata payload only, not a status publication,
-    // Ready acceptance, Worker observation or native execution proof.
+    // Ready acceptance, Worker observation or backend execution proof.
     let status = TaskStatus::try_new(
         root,
         TaskStatusVersion::new(4).unwrap(),
@@ -516,7 +516,7 @@ async fn drive_profile_original<F: std::future::Future>(
     let mut original = Box::pin(original);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
-        crate::query_execution::native_execution_adapter::source_cohort::tests::drive(joint);
+        crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(joint);
         if let std::task::Poll::Ready(result) = futures::poll!(original.as_mut()) {
             return result;
         }
@@ -543,12 +543,12 @@ async fn drive_profile_original<F: std::future::Future>(
 
 #[tokio::test]
 async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immutable() {
-    use crate::fixtures::native_recipe::{
+    use crate::fixtures::recipe::{
         OriginalRecipeContext, OriginalRecipeOperands, PreparedOriginalRecipeProcess, RecipeRoot,
         count_description, install_original_recipe, prepare_original_recipe_process,
     };
-    use crate::native::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
     use crate::query_execution::internal_consumer::profile::profile_computation_consumer;
+    use crate::rpc::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
     use novarocks_workload_control::{
         ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
@@ -779,18 +779,18 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
     fixture.finish().await;
     drop(fixture);
     business.release();
-    crate::query_execution::native_execution_adapter::source_cohort::tests::drive(&mut joint);
+    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(&mut joint);
     tokio::time::timeout(Duration::from_secs(5), scope.wait_released())
         .await
         .unwrap();
     drop(scope);
     workload.close_admission();
-    crate::query_execution::native_execution_adapter::source_cohort::tests::drive(&mut joint);
+    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(&mut joint);
     assert!(workload.shutdown().is_ok());
     data.drain_original_apply_until(std::time::Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
-    data.drain_native_outgoing_until(std::time::Instant::now() + Duration::from_secs(5))
+    data.drain_rpc_outgoing_until(std::time::Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
     assert!(peer.settle().await);

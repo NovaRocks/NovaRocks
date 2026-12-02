@@ -532,8 +532,7 @@ impl SourcePublishedSlot {
             let message = LogicalToAttempt {
                 activation: shared.activation,
                 body: LogicalToAttemptBody::Stop {
-                    reason:
-                        novarocks_coordination_types::AttemptStopReason::LogicalExecutionFailed,
+                    reason: novarocks_coordination_types::AttemptStopReason::LogicalExecutionFailed,
                     failure: failure.clone(),
                 },
             };
@@ -594,7 +593,7 @@ impl SourcePublishedSlot {
             let cell = publication.cell.as_ref().ok_or(PortControlError::Closed)?;
             let mut next = *cell.read();
             if let Some(prior) = next.convergence {
-                // The failed owner may not have polled Native RecordReady yet.
+                // The failed owner may not have polled Backend RecordReady yet.
                 // The cell's SAME already committed cut remains authoritative.
                 if command.computation_ready.is_none() {
                     command.computation_ready = prior.value.computation_ready;

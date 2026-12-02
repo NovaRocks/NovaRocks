@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Frozen task graphs, Native intents, accepted protocol facts and original
+//! Frozen task graphs, Backend intents, accepted protocol facts and original
 //! frontend Sources hosted by the shared control runtime.
 //!
 //! Attempt Protocol owns Task and Participation decisions. Logical Execution
 //! Protocol owns whole-execution decisions. Their final passive ports carry
-//! complete facts, while these application owners retain the original Native
+//! complete facts, while these application owners retain the original RPC
 //! I/O, payloads, Work, reports, joins and actual exit obligations.
 //!
 // Design: ADR-0161 (docs/adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)

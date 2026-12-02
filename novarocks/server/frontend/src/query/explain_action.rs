@@ -19,8 +19,7 @@
 
 use super::read_action::io_source::ReadMetadataIoSource;
 use super::read_action::{
-    ProviderClose, ReadNativeServices, ReadNativeStageTail, ReadNativeTail, close_provider,
-    poll_provider_close,
+    ProviderClose, ReadServices, ReadStageTail, ReadTail, close_provider, poll_provider_close,
 };
 use super::statement_computation::StatementStageAdmission;
 use super::*;
@@ -34,10 +33,8 @@ use crate::query_execution::dml::delete::{
 use crate::query_execution::kernels::DmlExecutionKernel;
 use crate::query_execution::logical_execution::OriginalComputationStart;
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-use novarocks_query::api::StatementNativeHealthFailure;
-use novarocks_query::api::{
-    ExecutionOutputObligation, LocalResultProducer, OwnedLocalResult,
-};
+use novarocks_query::api::StatementBackendHealthFailure;
+use novarocks_query::api::{ExecutionOutputObligation, LocalResultProducer, OwnedLocalResult};
 use novarocks_query::session_control::{
     GovernedActionContext, GovernedStatementAction, GovernedStatementResidual, StatementActionValue,
 };
@@ -53,7 +50,7 @@ type PreparationFuture = Pin<
         dyn Future<
                 Output = Result<
                     Result<PreparedExplain, QueryServiceError>,
-                    StatementNativeHealthFailure,
+                    StatementBackendHealthFailure,
                 >,
             > + Send,
     >,
@@ -169,11 +166,10 @@ fn delete_target_label(
 }
 
 fn delete_explain_identifier(value: &str) -> String {
-    let name =
-        novarocks_sql_parser::build::object_name(vec![novarocks_sql_parser::build::ident_from_catalog(
-            value,
-        )])
-        .expect("one identifier forms a name");
+    let name = novarocks_sql_parser::build::object_name(vec![
+        novarocks_sql_parser::build::ident_from_catalog(value),
+    ])
+    .expect("one identifier forms a name");
     novarocks_sql_parser::printer::print_object_name(&name)
 }
 
@@ -298,7 +294,7 @@ struct PreparedExplain {
 }
 async fn make_explain_preparation(
     input: ExplainPreparationInput,
-) -> Result<Result<PreparedExplain, QueryServiceError>, StatementNativeHealthFailure> {
+) -> Result<Result<PreparedExplain, QueryServiceError>, StatementBackendHealthFailure> {
     let prepared: Result<_, QueryServiceError> = async {
         if input.cancellation.is_cancelled() {
             return Err(internal_error(
@@ -419,10 +415,10 @@ struct ExplainStatementAction {
     provider_source: Arc<crate::query_execution::completion_facts::FrontendCompletionCustody>,
     planning_cpu: Arc<FrontendPlanningCpuSource>,
     prefix: Option<Arc<FrontendCompletionCustody>>,
-    preparation_health: Option<StatementNativeHealthFailure>,
+    preparation_health: Option<StatementBackendHealthFailure>,
     provider_close: Option<ProviderClose>,
-    provider_close_result: Option<Result<(), StatementNativeHealthFailure>>,
-    tail: Option<Box<ReadNativeTail>>,
+    provider_close_result: Option<Result<(), StatementBackendHealthFailure>>,
+    tail: Option<Box<ReadTail>>,
     bootstrap_ready: bool,
     result_transferred: bool,
     error: Option<QueryServiceError>,
@@ -441,9 +437,7 @@ struct ExplainStatementAction {
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 impl GovernedStatementAction for ExplainStatementAction {
-    fn local_health_failure(
-        &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.preparation_health
             .clone()
             .or_else(|| self.planning_cpu.local_health_failure())
@@ -463,17 +457,17 @@ impl GovernedStatementAction for ExplainStatementAction {
                     tail.health
                         .clone()
                         .or_else(|| tail.services.io().health_failure())
-                        .or_else(|| tail.native.stage.local_health_failure())
+                        .or_else(|| tail.read_stage.stage.local_health_failure())
                 })
             })
     }
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if self.result_transferred && self.tail.is_some() {
             if target.is_some() {
-                return Err(StatementNativeHealthFailure::actual_exit_unproven(
+                return Err(StatementBackendHealthFailure::actual_exit_unproven(
                     "EXPLAIN residual receiver is occupied",
                     Arc::new(WorkError::Conflict),
                 ));
@@ -638,7 +632,7 @@ impl ExplainStatementAction {
                     .execution_owner_slot()
                     .as_ref()
                     .expect("same EXPLAIN Root");
-                match tail.native.stage.poll_admit(&io, work, cx) {
+                match tail.read_stage.stage.poll_admit(&io, work, cx) {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(Err(error)) => self.error = Some(error),
                     Poll::Ready(Ok(())) => {}
@@ -646,7 +640,7 @@ impl ExplainStatementAction {
                 if self.error.is_none()
                     && self.capacity.is_none()
                     && let Err(error) = tail
-                        .native
+                        .read_stage
                         .stage
                         .install_internal_read_capacity_in(&io, &mut self.capacity)
                 {
@@ -655,7 +649,7 @@ impl ExplainStatementAction {
                 if self.error.is_none() {
                     match self.launcher.start_computation_in(
                         &mut self.profile.as_mut().expect("original Profile").computation,
-                        tail.native.stage.owner_slot(),
+                        tail.read_stage.stage.owner_slot(),
                         self.capacity
                             .as_ref()
                             .expect("original positive Internal stage capacity"),
@@ -666,7 +660,7 @@ impl ExplainStatementAction {
                     ) {
                         Err(error) => self.error = Some(governed_query_execution_error(error)),
                         Ok(notification) => {
-                            tail.native.observe_start_in(
+                            tail.read_stage.observe_start_in(
                                 &notification,
                                 &mut self.original.exit,
                                 &mut tail.health,
@@ -756,7 +750,7 @@ impl ExplainStatementAction {
         }
         if self.error.is_some() || self.local.is_some() {
             if let Some(tail) = self.tail.as_mut() {
-                if !tail.native.is_launched() {
+                if !tail.read_stage.is_launched() {
                     drop(self.original.input.take());
                     drop(self.original.request.take());
                     drop(self.profile.take());
@@ -911,7 +905,7 @@ pub(crate) fn prepare_delete_explain(
 
 async fn make_delete_explain_preparation(
     preparation: DeleteExplainPreparation,
-) -> Result<Result<PreparedExplain, QueryServiceError>, StatementNativeHealthFailure> {
+) -> Result<Result<PreparedExplain, QueryServiceError>, StatementBackendHealthFailure> {
     let DeleteExplainPreparation {
         kernel,
         target,
@@ -1184,9 +1178,9 @@ fn build_scoped_explain(
         preparation_health: None,
         provider_close,
         provider_close_result: None,
-        tail: Some(Box::new(ReadNativeTail {
-            services: ReadNativeServices::new(state_store_owner, io),
-            native: ReadNativeStageTail::new(stage),
+        tail: Some(Box::new(ReadTail {
+            services: ReadServices::new(state_store_owner, io),
+            read_stage: ReadStageTail::new(stage),
             health: None,
         })),
         bootstrap_ready: false,
@@ -1239,18 +1233,18 @@ mod tests {
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct NoNativeLaunch;
-    impl LogicalExecutionLauncher for NoNativeLaunch {
+    struct NoLaunch;
+    impl LogicalExecutionLauncher for NoLaunch {
         #[cfg(novarocks_dev_controls)]
         fn resolve_statement_observation(
             &self,
             _: &novarocks_failpoint::target_binding::StatementWorkNomination,
         ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
-            panic!("this fixture cannot resolve a Native statement observation")
+            panic!("this fixture cannot resolve a Statement execution observation")
         }
 
         fn reserve_identity(&self) -> Result<ReservedExecutionIdentity, QueryExecutionError> {
-            panic!("Local EXPLAIN cannot reserve Native work")
+            panic!("Local EXPLAIN cannot reserve Work")
         }
         fn start_read_in(
             &self,
@@ -1262,10 +1256,8 @@ mod tests {
             #[cfg(novarocks_dev_controls)] _: Option<
                 crate::preparation_diagnostics::StatementObservationHandle,
             >,
-        ) -> Result<
-            novarocks_query::api::LogicalExecutionStartAttempt,
-            QueryExecutionError,
-        > {
+        ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>
+        {
             panic!("EXPLAIN fixture cannot start ordinary Read")
         }
         fn start_computation_in(
@@ -1278,11 +1270,9 @@ mod tests {
             #[cfg(novarocks_dev_controls)] _: Option<
                 crate::preparation_diagnostics::StatementObservationHandle,
             >,
-        ) -> Result<
-            novarocks_query::api::LogicalExecutionStartAttempt,
-            QueryExecutionError,
-        > {
-            panic!("Local EXPLAIN cannot start Native work")
+        ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>
+        {
+            panic!("Local EXPLAIN cannot start backend work")
         }
     }
     async fn statement() -> (
@@ -1361,14 +1351,14 @@ mod tests {
             diagnostics: None,
             raw_result: None,
             local: None,
-            launcher: Arc::new(NoNativeLaunch),
+            launcher: Arc::new(NoLaunch),
             #[cfg(novarocks_dev_controls)]
             observation: None,
         }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-    async fn prepared_explain_wait_leaves_native_runtime_free_to_poll_first_send() {
+    async fn prepared_explain_wait_leaves_backend_runtime_free_to_poll_first_send() {
         let (_workload, capacity, mut owner, _session) = statement().await;
         let (send, receive) = futures::channel::oneshot::channel();
         let mut action = action(Box::pin(async move {

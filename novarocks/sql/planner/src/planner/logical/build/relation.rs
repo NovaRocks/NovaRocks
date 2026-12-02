@@ -249,7 +249,7 @@ fn is_lateral_unnest_condition_supported(condition: &Option<TypedExpr>) -> bool 
 /// `LogicalPlanKind::Scan` whose `TableDef` carries a token-bound
 /// `SqlScanSource::Metadata` source. The optimizer treats it
 /// like any other Scan; codegen branches on the source variant to emit
-/// an `HDFS_SCAN_NODE` whose lowering wires up the native-Rust
+/// an `HDFS_SCAN_NODE` whose lowering wires up the Rust
 /// Iceberg metadata SPI reader (no JVM / JNI bridge — the embedded-Java
 /// path was removed in favor of iceberg-rust).
 fn plan_iceberg_metadata_scan(

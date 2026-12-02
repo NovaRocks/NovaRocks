@@ -255,9 +255,8 @@ fn run_fencing_child(policy: Policy) {
     );
     let deadline = child_work_deadline().expect("parent work deadline");
     let read_binding = catalog_binding(&config).for_request(read_request_context(deadline));
-    let access =
-        novarocks_iceberg::fs_io::resolve_access_for_location(&location, &read_binding)
-            .expect("resolve child v1 access");
+    let access = novarocks_iceberg::fs_io::resolve_access_for_location(&location, &read_binding)
+        .expect("resolve child v1 access");
     let bytes = runtime
         .block_on(async {
             tokio::time::timeout_at(deadline.into(), async {
@@ -307,11 +306,9 @@ fn run_race(
         table_name
     );
     let binding = catalog_binding(&config).for_request(read_request_context(owner.work_deadline()));
-    let access = novarocks_iceberg::fs_io::resolve_access_for_location(
-        &metadata_location,
-        &binding,
-    )
-    .expect("resolve v1 metadata access");
+    let access =
+        novarocks_iceberg::fs_io::resolve_access_for_location(&metadata_location, &binding)
+            .expect("resolve v1 metadata access");
     assert!(
         access.supports_conditional_create(),
         "storage must advertise native create-if-absent for {metadata_location}"
@@ -425,9 +422,8 @@ fn audit_prefix(
         .expect("audit table metadata location")
         .to_string();
     let binding = catalog_binding(config).for_request(read_request_context(deadline));
-    let access =
-        novarocks_iceberg::fs_io::resolve_access_for_location(&location, &binding)
-            .expect("resolve audit metadata access");
+    let access = novarocks_iceberg::fs_io::resolve_access_for_location(&location, &binding)
+        .expect("resolve audit metadata access");
     let relative_path = access
         .single_relative_path()
         .expect("single audit metadata path")

@@ -163,7 +163,7 @@ fn column_names(schema: &SchemaRef) -> Vec<String> {
 }
 
 #[test]
-fn files_frozen_native_schema_round_trip_keeps_canonical_list_child_identity() {
+fn files_frozen_schema_round_trip_keeps_canonical_list_child_identity() {
     let schema = with_pure_declaration(|creation| {
         let columns = schema_author::fixed_columns(IcebergSystemTableType::Files, creation)?;
         source_schema(columns, creation)
@@ -1721,7 +1721,7 @@ fn files_streams_one_manifest_split_with_typed_public_bounds() {
     let metrics = columns[relation.index_of("readable_metrics").unwrap()]
         .as_any()
         .downcast_ref::<arrow::array::LargeBinaryArray>()
-        .expect("native JSON");
+        .expect("JSON value");
     use novarocks_functions::json_value::{Kind, Node, Scalar};
     let Kind::Object(metrics) = Node::from_root(metrics.value(0)).unwrap().kind().unwrap() else {
         panic!("readable metrics object");

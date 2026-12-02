@@ -440,7 +440,7 @@ impl DecimalTextSource {
 }
 
 /// Admission envelope for the original scalar VARCHAR conversion. Text and
-/// JSON CAST may copy the actual input bytes. Native numeric/temporal text,
+/// JSON CAST may copy the actual input bytes. numeric/temporal text,
 /// UUIDs, and JSON numeric normalization retain only bounded formatting scratch.
 pub(crate) fn varchar_row_temporary_extent(
     source: &arrow_array::ArrayRef,
@@ -475,7 +475,7 @@ enum CastBody {
     ArrayLeaf(trino_array_leaf::Leaf),
     ArrayText,
     ArrayDateText,
-    NativeJson(json_mode::Operation),
+    JsonValue(json_mode::Operation),
     Number(number::Operation),
     Variant(variant_mode::Operation),
     JsonStructure,
@@ -663,7 +663,7 @@ impl PreparedCastRecipe {
         self.source.nullable()
             || matches!(
                 self.body,
-                CastBody::NativeJson(json_mode::Operation::From(_))
+                CastBody::JsonValue(json_mode::Operation::From(_))
                     | CastBody::JsonStructure
                     | CastBody::Variant(
                         variant_mode::Operation::From(_) | variant_mode::Operation::Structure
@@ -1296,7 +1296,7 @@ impl PreparedCastRecipe {
                 | CastBody::ArrayNull
                 | CastBody::Number(_)
                 | CastBody::TemporalWiden(_)
-                | CastBody::NativeJson(
+                | CastBody::JsonValue(
                     json_mode::Operation::To
                         | json_mode::Operation::From(json_mode::Target::Varchar(_))
                 )
@@ -1336,7 +1336,7 @@ impl PreparedCastRecipe {
             CastBody::Number(operation) => number::evaluate(
                 self, operation, argument, selection, inherited, control, allocator,
             ),
-            CastBody::NativeJson(operation) => json_mode::evaluate_variable(
+            CastBody::JsonValue(operation) => json_mode::evaluate_variable(
                 self, operation, argument, selection, inherited, control, allocator,
             ),
             CastBody::Collection => {
@@ -1364,7 +1364,7 @@ impl PreparedCastRecipe {
     }
 
     /// Evaluate with the original expression-frame allocator when this exact CAST
-    /// recipe owns variable native JSON values or text.
+    /// recipe owns variable JSON value values or text.
     pub fn evaluate_selected_scoped<'a>(
         &self,
         argument: EvaluatedArgument<'_>,
@@ -1398,7 +1398,7 @@ impl PreparedCastRecipe {
             CastChildren::None => {
                 matches!(
                     self.body,
-                    CastBody::NativeJson(_)
+                    CastBody::JsonValue(_)
                         | CastBody::JsonStructure
                         | CastBody::Variant(_)
                         | CastBody::Number(_)
@@ -1421,7 +1421,7 @@ impl PreparedCastRecipe {
             CastBody::ExplicitMap => true,
             CastBody::ExplicitRow { may_raise } => may_raise,
             CastBody::ArrayNull => false,
-            CastBody::NativeJson(operation) => operation.may_raise(&self.source),
+            CastBody::JsonValue(operation) => operation.may_raise(&self.source),
             CastBody::Number(operation) => operation.may_raise(),
             CastBody::Variant(_) => true,
             CastBody::ArrayLeaf(leaf) => leaf.may_fail(),
@@ -1524,7 +1524,7 @@ impl PreparedCastRecipe {
             &mut crate::builtin::json_sql_selected::RowWork<'_, '_>,
         ) -> Result<T, KernelFailure>,
     ) -> Result<Option<T>, crate::builtin::json_sql_selected::RowFailure> {
-        let CastBody::NativeJson(json_mode::Operation::From(json_mode::Target::Varchar(max))) =
+        let CastBody::JsonValue(json_mode::Operation::From(json_mode::Target::Varchar(max))) =
             self.body
         else {
             return Err(invalid("JSON VARCHAR row requires its prepared CAST body").into());
@@ -1569,7 +1569,7 @@ impl PreparedCastRecipe {
                     &mut work,
                 );
             }
-            if let CastBody::NativeJson(json_mode::Operation::From(target)) = self.body {
+            if let CastBody::JsonValue(json_mode::Operation::From(target)) = self.body {
                 return json_mode::evaluate_fixed(
                     self,
                     target,

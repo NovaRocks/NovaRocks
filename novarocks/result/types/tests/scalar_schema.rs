@@ -91,7 +91,7 @@ fn closed_primitive_identities_and_nullability_survive_without_presentation() {
 }
 
 #[test]
-fn decimal_coefficients_precision_and_scale_are_exact_native_facts() {
+fn decimal_coefficients_precision_and_scale_are_exact_backend_facts() {
     for (bits, max) in [(128, 38), (256, 76)] {
         for (precision, scale) in [(1, 0), (1, 1), (max, 0), (max, max)] {
             let value_type = ScalarValueType::Decimal {
@@ -220,36 +220,36 @@ fn nested_schema_preserves_order_names_nullable_map_keys_and_logical_identities(
 }
 
 #[test]
-fn native_binding_requires_one_exact_slot_and_is_idempotent_only_for_that_slot() {
+fn binding_requires_one_exact_slot_and_is_idempotent_only_for_that_slot() {
     let local = schema(ScalarValueType::Binary);
     for slots in [vec![], vec![0], vec![17], vec![17, 18]] {
         assert_eq!(
-            local.validate_native_slots(&slots),
+            local.validate_slots(&slots),
             Err(RootContractError::InvalidSchema)
         );
     }
     for slots in [vec![], vec![17, 18]] {
         assert_eq!(
-            local.clone().bind_native_slots(&slots).unwrap_err(),
+            local.clone().bind_slots(&slots).unwrap_err(),
             RootContractError::InvalidSchema
         );
     }
     for slot in [0, 17, u32::MAX] {
-        let bound = local.clone().bind_native_slots(&[slot]).unwrap();
+        let bound = local.clone().bind_slots(&[slot]).unwrap();
         assert_eq!(bound.source_ordinal(), 0);
         assert_eq!(bound.source_slot(), Some(slot));
-        assert_eq!(bound.validate_native_slots(&[slot]), Ok(()));
-        assert_eq!(bound.clone().bind_native_slots(&[slot]).unwrap(), bound);
+        assert_eq!(bound.validate_slots(&[slot]), Ok(()));
+        assert_eq!(bound.clone().bind_slots(&[slot]).unwrap(), bound);
         assert_eq!(
-            bound.clone().bind_native_slots(&[slot ^ 1]).unwrap_err(),
+            bound.clone().bind_slots(&[slot ^ 1]).unwrap_err(),
             RootContractError::InvalidSchema
         );
         assert_eq!(
-            bound.validate_native_slots(&[]),
+            bound.validate_slots(&[]),
             Err(RootContractError::InvalidSchema)
         );
         assert_eq!(
-            bound.validate_native_slots(&[slot, slot]),
+            bound.validate_slots(&[slot, slot]),
             Err(RootContractError::InvalidSchema)
         );
         assert_ne!(bound, local);
@@ -271,12 +271,12 @@ fn spare_capacity_is_billed_while_semantic_equality_and_clone_binding_are_stable
     assert_eq!(spare, compact);
     assert_eq!(spare.wire_capacity_bytes(), compact.wire_capacity_bytes());
     assert!(spare.backing_bytes() > compact.backing_bytes());
-    let bound = spare.bind_native_slots(&[42]).unwrap();
+    let bound = spare.bind_slots(&[42]).unwrap();
     let clone = bound.clone();
-    assert_eq!(clone, compact.bind_native_slots(&[42]).unwrap());
+    assert_eq!(clone, compact.bind_slots(&[42]).unwrap());
     assert_eq!(clone.backing_bytes(), bound.backing_bytes());
     assert_eq!(clone.wire_capacity_bytes(), bound.wire_capacity_bytes());
-    assert_eq!(clone.validate_native_slots(&[42]), Ok(()));
+    assert_eq!(clone.validate_slots(&[42]), Ok(()));
 }
 
 #[test]
@@ -478,7 +478,7 @@ fn scalar_ceiling_constants_match_the_frozen_p00_profile() {
 }
 
 #[test]
-fn scalar_domain_requires_typed_schema_before_native_binding() {
+fn scalar_domain_requires_typed_schema_before_binding() {
     use novarocks_result_types::{
         FrozenRootOutput, InternalResultDomain, RootOutputContract, RootProfileId,
     };
@@ -490,14 +490,11 @@ fn scalar_domain_requires_typed_schema_before_native_binding() {
         bare.validate_purpose(),
         Err(RootContractError::InvalidSchema)
     );
-    assert_eq!(
-        bare.bind_native_slots(&[7]),
-        Err(RootContractError::InvalidSchema)
-    );
+    assert_eq!(bare.bind_slots(&[7]), Err(RootContractError::InvalidSchema));
     let typed = RootOutputContract::new(
         RootProfileId::V1,
         FrozenRootOutput::ScalarValue(schema(ScalarValueType::Binary)),
     );
     assert!(typed.validate_purpose().is_ok());
-    assert!(typed.bind_native_slots(&[7]).is_ok());
+    assert!(typed.bind_slots(&[7]).is_ok());
 }

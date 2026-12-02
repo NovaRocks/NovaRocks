@@ -16,7 +16,7 @@
 // under the License.
 mod substring {
     //! The actual SQL case with no-op folding retains the original emitted call and request authors.
-    //! Prior native PASS alone does not establish that a call survived real constant folding.
+    //! Prior PASS alone does not establish that a call survived real constant folding.
     use arrow::datatypes::DataType;
     use novarocks_sql_testkit::sql_source;
     use {

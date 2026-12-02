@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     control_runtime::{actor::FrontendActor, transport_withdrawal::AttemptEffectEnvelope},
-    native::apply_send_owner::RegistrationFailure,
+    rpc::apply_send_owner::RegistrationFailure,
     task_execution::host::{RetirementScan, transport::SendReportReturn},
 };
 use novarocks_control_runtime::actor_turn::{ActorHostTurn, ActorRegistration, ActorRuntime};

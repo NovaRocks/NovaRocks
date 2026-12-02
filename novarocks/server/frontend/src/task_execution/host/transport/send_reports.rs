@@ -16,10 +16,10 @@
 // under the License.
 
 use super::{
-    NativeReceiptInput, SendKey,
+    BackendReceiptInput, SendKey,
     admission_source::FailureRecords,
     prepare::PreparationFailure,
-    receipt_input::{NativeReceiptError, RetiredNativeReceipt, retire_passive_report_position},
+    receipt_input::{BackendReceiptError, RetiredBackendReceipt, retire_passive_report_position},
     source_ports::BodyOutcome,
 };
 use crate::task_execution::host::port::abort::{AbortReceiptSlot, ClosedParticipations};
@@ -51,11 +51,11 @@ use std::{
     task::Poll,
 };
 
-pub(crate) struct NativeProgressInput {
+pub(crate) struct BackendProgressInput {
     pub(crate) position: StandingInputObligation<FrontendActor>,
     pub(crate) delivery: Option<Result<InputId, (ActorTurnError, FrontendInput)>>,
 }
-impl NativeProgressInput {
+impl BackendProgressInput {
     pub(crate) fn new(position: StandingInputObligation<FrontendActor>) -> Self {
         Self {
             position,
@@ -85,20 +85,20 @@ impl NativeProgressInput {
 }
 
 pub(crate) struct SendMemberReport {
-    receipt: Option<NativeReceiptInput>,
+    receipt: Option<BackendReceiptInput>,
     abort_receipt: Option<Arc<AbortReceiptSlot>>,
     filter: Option<PayloadRef>,
     failures: FailureRecords,
-    pub(crate) first_poll: Option<(ParticipationRef, NativeProgressInput)>,
+    pub(crate) first_poll: Option<(ParticipationRef, BackendProgressInput)>,
     pub(crate) receipt_delivery: Option<Result<InputId, ActorTurnError>>,
-    pub(crate) refused_receipt: Option<(NativeReceiptError, OperationAcknowledgement)>,
+    pub(crate) refused_receipt: Option<(BackendReceiptError, OperationAcknowledgement)>,
 }
 impl SendMemberReport {
     pub(crate) fn new(
-        receipt: NativeReceiptInput,
+        receipt: BackendReceiptInput,
         filter: Option<PayloadRef>,
         failures: FailureRecords,
-        first_poll: Option<(ParticipationRef, NativeProgressInput)>,
+        first_poll: Option<(ParticipationRef, BackendProgressInput)>,
     ) -> Self {
         Self {
             receipt: Some(receipt),
@@ -210,7 +210,7 @@ impl SendMemberReport {
 }
 
 pub(crate) struct SendReportRows {
-    pub(crate) started: NativeProgressInput,
+    pub(crate) started: BackendProgressInput,
     pub(crate) members: Box<[SendMemberReport]>,
 }
 pub(super) fn close_unlaunched(reports: Arc<ActorSendReports>) {
@@ -357,7 +357,7 @@ impl Drop for RowLoan<'_> {
 
 impl ActorSendReports {
     pub(super) fn matches_receiver(&self, registration: &ActorRegistration) -> bool {
-        let matches = |input: &NativeProgressInput| {
+        let matches = |input: &BackendProgressInput| {
             input
                 .position
                 .author()
@@ -525,7 +525,7 @@ impl ActorSendReports {
 }
 
 /// Original values for the Source's domain or failure consumer. The
-/// canonical Native reply remains live through that consumer's actual exit.
+/// canonical Backend reply remains live through that consumer's actual exit.
 #[must_use = "transfer the original report to its final consumer"]
 #[allow(
     dead_code,
@@ -535,12 +535,12 @@ pub(crate) enum SendReportReturn {
     Receipt {
         key: SendKey,
         delivery_error: Option<ActorTurnError>,
-        receipt: RetiredNativeReceipt,
+        receipt: RetiredBackendReceipt,
         abort_receipt: Option<Arc<AbortReceiptSlot>>,
     },
     ReceiptRefused {
         key: SendKey,
-        error: NativeReceiptError,
+        error: BackendReceiptError,
         receipt: OperationAcknowledgement,
     },
     ProgressRefused {
@@ -577,7 +577,7 @@ pub(crate) enum SendReportRetirementStep {
 /// Bounded walk of the same original send's paid positions. Core commits
 /// and effect completions wake the host when a position can be revisited.
 pub(crate) struct SendReportRetirement {
-    started: Option<NativeProgressInput>,
+    started: Option<BackendProgressInput>,
     members: Box<[SendMemberReport]>,
     next: usize,
     remaining: usize,
@@ -708,7 +708,7 @@ mod tests {
 
     #[test]
     fn retryable_channel_preparation_reports_unknown_for_the_original_abort() {
-        use crate::native::transport::ChannelAcquisitionError;
+        use crate::rpc::transport::ChannelAcquisitionError;
         use novarocks_attempt::input::{LocalDispatchResult, OperationReplyResult};
         use novarocks_execution_contract::{AbortCause, AbortParticipation};
 
@@ -743,7 +743,7 @@ mod tests {
             AbortCause::QueryFailed,
         ));
         let report = SendMemberReport::new(
-            inbox.reserve_native_receipt(&work, key, abort.kind()),
+            inbox.reserve_backend_receipt(&work, key, abort.kind()),
             None,
             FailureRecords::default(),
             None,
@@ -751,7 +751,7 @@ mod tests {
         let original = Arc::new(ActorSendReports::new(
             effect,
             SendReportRows {
-                started: NativeProgressInput::new(inbox.reserve_standing(&work)),
+                started: BackendProgressInput::new(inbox.reserve_standing(&work)),
                 members: Box::new([report]),
             },
         ));
@@ -834,8 +834,8 @@ mod tests {
             OperationOutcome, ParticipationReceipt, ParticipationState, ReleaseOutcome,
             operation::OperationResult,
         };
-        use novarocks_proto_codec::lifecycle::terminal::CanonicalTerminalTelemetry;
         use novarocks_proto::novarocks::QueryTerminalProfileContributionTelemetry as RawTelemetry;
+        use novarocks_proto_codec::lifecycle::terminal::CanonicalTerminalTelemetry;
         use novarocks_spi::connector::read_stack::SplitSourceProfile;
         use std::sync::OnceLock;
 
@@ -912,7 +912,7 @@ mod tests {
             };
             let reference = PayloadRef(id);
             let mut report = SendMemberReport::new(
-                NativeReceiptInput::new(
+                BackendReceiptInput::new(
                     key,
                     OperationKind::ReleaseParticipation,
                     inbox.reserve_standing(&work),
@@ -1064,7 +1064,7 @@ mod tests {
             generation: SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN)),
         };
         let mut report = SendMemberReport::new(
-            NativeReceiptInput::new(
+            BackendReceiptInput::new(
                 key,
                 OperationKind::AbortParticipation,
                 inbox.reserve_standing(&work),
@@ -1124,7 +1124,7 @@ mod tests {
     }
 
     #[test]
-    fn native_report_positions_deliver_exact_progress_and_preserve_refused_ack() {
+    fn backend_report_positions_deliver_exact_progress_and_preserve_refused_ack() {
         let ledger = RuntimeLedger::new(ResourceVector::default());
         let generation = Generation::new(1).unwrap();
         let scope = ledger.open_scope_next(None, generation).unwrap();
@@ -1152,14 +1152,14 @@ mod tests {
             FrontendProcessId::new_v7(),
             BackendProcessId::new_v7(),
         );
-        let progress = || NativeProgressInput::new(inbox.reserve_standing(&work));
+        let progress = || BackendProgressInput::new(inbox.reserve_standing(&work));
         let reports = Arc::new(ActorSendReports::new(
             effect,
             SendReportRows {
                 started: progress(),
                 members: Box::new([
                     SendMemberReport::new(
-                        NativeReceiptInput::new(
+                        BackendReceiptInput::new(
                             establish,
                             OperationKind::UpdateParticipation,
                             inbox.reserve_standing(&work),
@@ -1169,7 +1169,7 @@ mod tests {
                         Some((participation, progress())),
                     ),
                     SendMemberReport::new(
-                        NativeReceiptInput::new(
+                        BackendReceiptInput::new(
                             cancel,
                             OperationKind::CancelTask,
                             inbox.reserve_standing(&work),
@@ -1248,7 +1248,7 @@ mod tests {
             retirement.advance().unwrap(),
             Advanced(Some(SendReportReturn::ReceiptRefused {
                 key,
-                error: NativeReceiptError::WrongSend,
+                error: BackendReceiptError::WrongSend,
                 receipt,
             })) if key == cancel && receipt == refused
         ));
@@ -1269,7 +1269,7 @@ mod tests {
             Advanced(Some(SendReportReturn::Receipt {
                 key,
                 delivery_error: None,
-                receipt: RetiredNativeReceipt { original: receipt, unpublished: None },
+                receipt: RetiredBackendReceipt { original: receipt, unpublished: None },
                 abort_receipt: None,
             })) if key == establish && receipt == original
         ));

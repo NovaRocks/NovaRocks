@@ -86,7 +86,7 @@ use std::{any::Any, collections::BTreeMap, num::NonZeroU64, sync::Weak};
 
 type Failure = Box<dyn Any + Send>;
 
-// This component owns one real ingress position. Native permit geometry is
+// This component owns one real ingress position. Runtime permit geometry is
 // verified separately at the actual adapter boundary.
 struct ComponentIngressBacking {
     _permit: tokio::sync::OwnedSemaphorePermit,
@@ -898,7 +898,7 @@ impl TaskExecutionHost for CompiledTaskHost {
         // Register the same physical child before opening output. Construction
         // unwind cannot turn a lost, already-born Root into NoOutputCreated.
         preparation.register_child(child.clone()).unwrap();
-        let instance = TaskInstanceSpec::new_native(
+        let instance = TaskInstanceSpec::new(
             FragmentContractVersion::CURRENT,
             descriptor.identity().query_execution_id().query_id(),
             TaskKey::new(descriptor.task_key()),
@@ -1098,11 +1098,11 @@ pub(super) struct TaskResources {
     abort_regression: Option<std::thread::JoinHandle<()>>,
 }
 fn observation_projection() -> crate::ObservationProjection {
-    use novarocks_task_codec::operation::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES;
+    use novarocks_task_codec::operation::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
     crate::ObservationProjection {
         fact_bytes: observation_fact_bytes,
-        max_frame_bytes: NonZeroUsize::new(NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES).unwrap(),
-        // The component uses the same explicit catch-up profile as Native.
+        max_frame_bytes: NonZeroUsize::new(RPC_GRPC_DECODED_MESSAGE_MAX_BYTES).unwrap(),
+        // The component uses the same explicit catch-up profile as the RPC path.
         max_initial_bytes: NonZeroUsize::new(64 * 1024 * 1024).unwrap(),
     }
 }
@@ -1219,8 +1219,7 @@ fn start_tasks_with_lifecycle_gate(
         .build()
         .unwrap();
     let completion = crate::TaskCompletionSupervisor::start(async_runtime.handle().clone(), 1);
-    let geometry =
-        novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1;
+    let geometry = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
     let result_bytes = usize::try_from(
         geometry.root_fixed_schema_cursor_driver_capacity_bytes
             + geometry.root_original_input_backing_capacity_bytes,
@@ -2128,7 +2127,7 @@ fn exercise_root_with_preparing_read_hook(
             )));
         }
     };
-    // Native successful Participation handoff already completed this Task before
+    // Runtime successful Participation handoff already completed this Task before
     // the ACK. RootDrained adjudicates AlreadyTerminal(Finished), rather than
     // inventing another status publication or reversing the terminal state.
     if !matches!(

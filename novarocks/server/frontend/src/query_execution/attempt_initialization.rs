@@ -37,7 +37,6 @@ use novarocks_spi::connector::{
     ConnectorError, ConnectorOperationControl, ConnectorRequestContext, ConnectorRequestScope,
 };
 
-use crate::native::data_runtime::FrontendDataRuntime;
 use crate::query_execution::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
 use crate::query_execution::completion::QueryAttemptReservation;
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
@@ -49,13 +48,14 @@ use crate::query_execution::split_assignment_round::{
     OpenRoundSplitSources, OpenedRoundSplitSource, RoundSplitAssignmentPlan,
     RoundSplitSourceRecipe, assignment_targets,
 };
+use crate::rpc::data_runtime::FrontendDataRuntime;
 use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
 use crate::task_execution::blocking_io::{
     ConnectorBlockingIoAdmission, ConnectorBlockingIoError, ConnectorBlockingIoResponsibility,
     ConnectorBlockingIoSupervisor, ConnectorOperationJob as ConnectorBlockingIoJob,
 };
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
-use novarocks_query::api::StatementNativeHealthFailure;
+use novarocks_query::api::StatementBackendHealthFailure;
 use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 
 fn failed(message: impl Into<String>) -> DistributedQueryError {
@@ -83,7 +83,7 @@ pub(crate) enum RoundCredentialLeaseSource {
 }
 
 impl RoundCredentialLeaseSource {
-    /// A component fixture uses the original one-shot Native drain implementation.
+    /// A component fixture uses the original one-shot drain implementation.
     #[cfg(all(test, novarocks_dev_controls))]
     pub(crate) fn test_into_credential_leases(
         self,
@@ -157,7 +157,7 @@ impl Drop for RoundCredentialLeaseSource {
             let _ = collector.seal_for_terminal();
         }
         // A still-owned Reservation seals through its own Drop; a consumed
-        // NativeDrained collector keeps the same immutable storage table.
+        // Drained collector keeps the same immutable storage table.
     }
 }
 
@@ -205,7 +205,7 @@ trait SerialAttemptInitialization: Send + Sized + 'static {
     ) -> std::task::Poll<()>;
 
     /// Raw health is separate from a business outcome and never proves exit.
-    fn opening_health(_: &Self::Opening) -> Option<StatementNativeHealthFailure> {
+    fn opening_health(_: &Self::Opening) -> Option<StatementBackendHealthFailure> {
         None
     }
 
@@ -359,7 +359,7 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
 
     /// Observe actual original worker joins and source close. A cleanup panic
     /// stays in its exact outcome and prevents a false successful convergence.
-    async fn close(&mut self) -> Result<(), StatementNativeHealthFailure> {
+    async fn close(&mut self) -> Result<(), StatementBackendHealthFailure> {
         self.closing = true;
         // Close already accepted sources before waiting for a late provider.
         self.close_accepted().await?;
@@ -376,7 +376,7 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
             .await?;
         }
         if let Some(Err(error)) = &self.outcome {
-            return Err(StatementNativeHealthFailure::actual_exit_unproven(
+            return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "attempt source-open worker failed before a proven source exit",
                 error.health_cause(),
             ));
@@ -400,7 +400,7 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
         self.close_accepted().await
     }
 
-    async fn close_accepted(&mut self) -> Result<(), StatementNativeHealthFailure> {
+    async fn close_accepted(&mut self) -> Result<(), StatementBackendHealthFailure> {
         if self.close_job.is_none() {
             self.state.close_in(&mut self.close_job);
         }
@@ -419,18 +419,18 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
 pub(super) fn check_source_close(
     job: &ConnectorBlockingIoJob<()>,
     outcome: &Result<(), ConnectorBlockingIoError>,
-) -> Result<(), StatementNativeHealthFailure> {
+) -> Result<(), StatementBackendHealthFailure> {
     if let Some(error) = job.source_close_failure() {
         // Primary typed error was installed in the original job before any
         // later source Drop/callback. A secondary JoinError stays in outcome.
-        return Err(StatementNativeHealthFailure::actual_exit_unproven(
+        return Err(StatementBackendHealthFailure::actual_exit_unproven(
             "attempt source-close returned an original provider failure",
             error,
         ));
     }
     match outcome {
         Ok(()) => Ok(()),
-        Err(error) => Err(StatementNativeHealthFailure::actual_exit_unproven(
+        Err(error) => Err(StatementBackendHealthFailure::actual_exit_unproven(
             "attempt source-close worker failed before a proven exit",
             error.health_cause(),
         )),
@@ -441,7 +441,7 @@ struct ProductionInitializationState {
     work_scope: WorkScope,
     result_window: ResultWindowAlias,
     source_cohort:
-        crate::query_execution::native_execution_adapter::source_cohort::NativeSourceCohort,
+        crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
     execution_id: QueryExecutionId,
     artifacts: Option<PreparedDistributedQuery>,
     schedule: Option<ValidatedFragmentSchedule>,
@@ -584,7 +584,7 @@ pub(crate) struct DeferredRoundSplitSource {
 pub(crate) enum DeferredSourceProgress {
     Opened(RoundSplitSource),
     Failed(DistributedQueryError),
-    ExitUnproven(StatementNativeHealthFailure),
+    ExitUnproven(StatementBackendHealthFailure),
 }
 
 impl DeferredRoundSplitSource {
@@ -642,7 +642,7 @@ impl DeferredRoundSplitSource {
             ),
             Ok(Err(error)) => DeferredSourceProgress::Failed(error),
             Err(error) => DeferredSourceProgress::ExitUnproven(
-                StatementNativeHealthFailure::actual_exit_unproven(
+                StatementBackendHealthFailure::actual_exit_unproven(
                     "deferred split source-open worker exit is unproven",
                     error.health_cause(),
                 ),
@@ -726,7 +726,7 @@ struct ProductionSourceOpening {
     capabilities: Option<novarocks_spi::connector::ConnectorReadAttemptCapabilities>,
     preparation: Option<novarocks_spi::connector::read_stack::ConnectorReadSplitPreparation>,
     preparation_wake: Arc<SourcePreparationWake>,
-    raw_health: Option<StatementNativeHealthFailure>,
+    raw_health: Option<StatementBackendHealthFailure>,
     open_owner: Option<novarocks_spi::connector::ConnectorProcessLocalPayload>,
     open_future: Option<novarocks_spi::connector::read_stack::ConnectorReadSplitOpenFuture>,
     open_result: Option<
@@ -872,7 +872,7 @@ impl ProductionSourceOpening {
                     .cpu()
                     .local_failure()
                     .unwrap_or_else(|| Arc::new(error));
-                self.raw_health = Some(StatementNativeHealthFailure::actual_exit_unproven(
+                self.raw_health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                     "original split preparation CPU exit is unproven",
                     cause,
                 ));
@@ -1158,7 +1158,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
         Poll::Ready(())
     }
 
-    fn opening_health(opening: &Self::Opening) -> Option<StatementNativeHealthFailure> {
+    fn opening_health(opening: &Self::Opening) -> Option<StatementBackendHealthFailure> {
         opening
             .as_ref()
             .and_then(|opening| opening.raw_health.clone())
@@ -1248,7 +1248,7 @@ pub(crate) struct AttemptInitializing {
 }
 
 impl AttemptInitializing {
-    /// The MV native phase selects this before any of the attempt's reads open.
+    /// The MV phase selects this before any of the attempt's reads open.
     pub(crate) fn require_enumeration_coverage(&mut self) {
         assert!(
             self.progress.state.next_scan == 0 && self.progress.expected.is_none(),
@@ -1353,7 +1353,7 @@ impl AttemptInitializing {
         >,
         credential_lease_source: &mut Option<RoundCredentialLeaseSource>,
         lifecycle: AttemptInitializationLifecycle,
-        source_cohort: crate::query_execution::native_execution_adapter::source_cohort::NativeSourceCohort,
+        source_cohort: crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
     ) -> Result<Self, DistributedQueryError> {
         if schedule.execution_id() != execution_id {
             return Err(DistributedQueryError::new(
@@ -1414,7 +1414,7 @@ impl AttemptInitializing {
         execution_id: QueryExecutionId,
         work_scope: WorkScope,
         result_window: ResultWindowAlias,
-        source_cohort: crate::query_execution::native_execution_adapter::source_cohort::NativeSourceCohort,
+        source_cohort: crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
         artifacts: PreparedDistributedQuery,
         schedule: ValidatedFragmentSchedule,
         retry_policy: TaskUpdateRetryPolicy,
@@ -1468,7 +1468,7 @@ impl AttemptInitializing {
         );
     }
 
-    pub(crate) async fn close(&mut self) -> Result<(), StatementNativeHealthFailure> {
+    pub(crate) async fn close(&mut self) -> Result<(), StatementBackendHealthFailure> {
         if let Some(ready) = self.progress.ready.as_mut() {
             ready.close().await?;
         }
@@ -1542,7 +1542,7 @@ impl AttemptReady {
     /// capture; no replacement plan or Source close service is constructed.
     pub(crate) async fn close_empty_split_remainder(
         &mut self,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if self.close_job.is_some()
             || self
                 .split_assignment_plan
@@ -1561,7 +1561,7 @@ impl AttemptReady {
         Ok(())
     }
 
-    pub(crate) async fn close(&mut self) -> Result<(), StatementNativeHealthFailure> {
+    pub(crate) async fn close(&mut self) -> Result<(), StatementBackendHealthFailure> {
         if self.close_job.is_none()
             && let Some(plan) = self.split_assignment_plan.as_mut()
         {
@@ -1639,7 +1639,7 @@ mod tests {
         assert_eq!(input.fact(), fact);
         assert_eq!(
             input.detail().as_str(),
-            "native attempt initialization failed in its owning domain (reason 4:8)"
+            "attempt initialization failed in its owning domain (reason 4:8)"
         );
         let public = input.user_error();
         assert_eq!(public.code().as_str(), "query.execution.dependency");

@@ -17,7 +17,7 @@
 
 //! Original root read bindings, typed failures and producer-exit cuts.
 
-use crate::api::{BoundedRootReadPort, NativeAttemptTopologyRequirement, QueryExecutionError};
+use crate::api::{AttemptTopologyRequirement, BoundedRootReadPort, QueryExecutionError};
 use crate::execution_error::ExecutionFailurePresentation;
 use novarocks_coordination_types::AttemptFailureClass;
 use novarocks_execution_contract::TaskIdentity;
@@ -48,11 +48,11 @@ impl RootResultFetchFailure {
     ) -> Option<&crate::api::PreReadyProcessReplacementWitness> {
         self.pre_ready_replacement.as_ref()
     }
-    pub fn topology_requirement(&self) -> NativeAttemptTopologyRequirement {
+    pub fn topology_requirement(&self) -> AttemptTopologyRequirement {
         self.pre_ready_replacement.as_ref().map_or_else(
             || self.input().topology_requirement(),
             |witness| {
-                NativeAttemptTopologyRequirement::ExcludeProcess(
+                AttemptTopologyRequirement::ExcludeProcess(
                     witness.participation().backend_process_id(),
                 )
             },

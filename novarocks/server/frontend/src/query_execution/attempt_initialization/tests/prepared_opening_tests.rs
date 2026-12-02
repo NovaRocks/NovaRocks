@@ -17,8 +17,8 @@
 
 //! Actual Internal Source opening/retirement. Only Provider facts are a fixture.
 use super::*;
+use crate::query_execution::backend_execution_adapter::source_cohort::tests as original_source;
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
-use crate::query_execution::native_execution_adapter::source_cohort::tests as original_source;
 use novarocks_spi::connector as spi;
 use read::adapter::*;
 use spi::read_stack as read;
@@ -502,7 +502,7 @@ impl SerialAttemptInitialization for State {
     ) -> Poll<()> {
         ProductionInitializationState::poll_open_in(opening, cx, outcome)
     }
-    fn opening_health(opening: &Self::Opening) -> Option<StatementNativeHealthFailure> {
+    fn opening_health(opening: &Self::Opening) -> Option<StatementBackendHealthFailure> {
         ProductionInitializationState::opening_health(opening)
     }
     fn accept_opened(&mut self, opened: Self::Opened) -> Result<(), DistributedQueryError> {
@@ -933,7 +933,6 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
 
 mod required_scope_opening {
     use super::*;
-    use crate::native::data_runtime::FrontendDataRuntime;
     use crate::query_execution::connector_domain::TaskUpdateRequest;
     use crate::query_execution::split_assignment::{
         AcceptedPlanNode, AssignmentTarget, SplitAssignmentDriverError, SplitAssignmentStop,
@@ -944,6 +943,7 @@ mod required_scope_opening {
         RoundSplitAssignmentPlan,
         executor::{OriginalSplitPublisher, SplitAssignmentExecutor, SplitAssignmentProfileRead},
     };
+    use crate::rpc::data_runtime::FrontendDataRuntime;
     use crate::runtime_filter::{
         feedback::{RuntimeFilterFeedbackAdmission, TaskRuntimeFilterFeedback},
         install_encoder::{

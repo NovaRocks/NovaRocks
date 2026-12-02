@@ -28,12 +28,12 @@ impl Drop for OriginalOpenPanic {
 struct OriginalOpenPanicPort {
     dropped: Arc<AtomicU64>,
 }
-impl LogicalExecutionNativePort for OriginalOpenPanicPort {
+impl LogicalExecutionBackendPort for OriginalOpenPanicPort {
     fn bind_in(
         &self,
-        _source: &mut Option<LogicalNativeOpenRequest>,
-        _target: &mut Option<LogicalNativeSession>,
-    ) -> Result<(), LogicalNativeOpenError> {
+        _source: &mut Option<LogicalBackendOpenRequest>,
+        _target: &mut Option<LogicalBackendSession>,
+    ) -> Result<(), LogicalBackendOpenError> {
         let dropped = Arc::clone(&self.dropped);
         std::panic::panic_any(OriginalOpenPanic { dropped })
     }
@@ -56,7 +56,7 @@ async fn observed_unissued_start_keeps_ready_exit_and_original_footer_separate()
     let mut control = {
         let retirement = root.owner.retirement_observer().unwrap();
         let (mut bank, shutdown, mut registry, client) =
-            unpolled_test_driver(&control, Arc::new(PanickingOpenNativePort));
+            unpolled_test_driver(&control, Arc::new(PanickingOpenBackendPort));
         let mut input = match client
             .prepare_observed_start(completion_request(UnreachablePreparationPort), None)
         {
@@ -165,17 +165,17 @@ async fn observed_real_open_panic_survives_cancelled_wait_until_original_health_
                 view.actor_phase(),
                 crate::api::LogicalActorExitPhase::Unreserved
             );
-            assert!(view.native_action_started());
+            assert!(view.backend_action_started());
             match view.role_result().unwrap() {
                 PollCompletion::Panicked(packet) => {
                     assert!(packet.value().primary().is::<OriginalOpenPanic>())
                 }
-                _ => panic!("actual Native open panic was lost"),
+                _ => panic!("actual backend open panic was lost"),
             }
         }
         assert!(
             futures::poll!(std::future::poll_fn(|cx| observer.poll_exit(cx))).is_pending(),
-            "Native session return is not fabricated from no actor"
+            "Session return is not fabricated from no actor"
         );
         drop(observer);
         root.business.release();
@@ -322,7 +322,7 @@ async fn actual_root_abort_closes_ingress_before_first_poll_and_after_real_prepa
         let (mut supervisor, client) = test_supervisor(
             &control,
             Handle::current(),
-            Arc::new(BindingNativePort),
+            Arc::new(BindingBackendPort),
             QueryProcessNamespace::new(0x8e),
             FrontendProcessId::new_v7(),
             supervisor_config(),
@@ -441,7 +441,7 @@ async fn cancelled_real_preparation_wait_closes_original_session_before_local_ex
         let (mut supervisor, client) = test_supervisor(
             &control,
             Handle::current(),
-            Arc::new(BindingNativePort),
+            Arc::new(BindingBackendPort),
             QueryProcessNamespace::new(0x8f),
             FrontendProcessId::new_v7(),
             supervisor_config(),
@@ -479,15 +479,15 @@ async fn cancelled_real_preparation_wait_closes_original_session_before_local_ex
             std::future::poll_fn(|cx| observer.poll_exit(cx)),
         )
         .await
-        .expect("original role clear and explicit Native body Drop must complete")
+        .expect("original role clear and explicit backend body Drop must complete")
         .unwrap();
         let view = receipt.view();
-        assert!(view.native_preparation_exited());
+        assert!(view.backend_preparation_exited());
         assert_eq!(
             view.actor_phase(),
             crate::api::LogicalActorExitPhase::Unreserved
         );
-        assert!(view.native_preparation_failure().is_none());
+        assert!(view.backend_preparation_failure().is_none());
         drop(view);
         assert_eq!(
             receipt.local_disposition(),
@@ -543,7 +543,7 @@ async fn actual_root_cancel_closes_bank_ingress_after_statement_wake_panics() {
     let control = governance_empty();
     let mut control = {
         let (bank, shutdown, mut registry, client) =
-            unpolled_test_driver(&control, Arc::new(PanickingOpenNativePort));
+            unpolled_test_driver(&control, Arc::new(PanickingOpenBackendPort));
         let statements = crate::session_control::StatementProgressSlot::empty();
         statements
             .install(

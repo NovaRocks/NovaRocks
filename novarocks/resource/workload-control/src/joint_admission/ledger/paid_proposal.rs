@@ -28,14 +28,13 @@ pub use async_action::{
     AsyncActionAdmission, AsyncActionGrant, AsyncActionSource, RootPayloadInitialAdmission,
     RootPayloadInitialSource,
 };
-pub(super) mod native_action;
-pub(super) use native_action::{NativeActionFence, validate_native_action};
-pub use native_action::{
-    NativeAsyncActionAdmission, NativeAsyncActionAuthority, NativeAsyncActionQuote,
-    NativeAsyncActionSource, NativeQueuedInputAdmission, NativeQueuedInputQuote,
-    NativeQueuedInputReady,
+pub(super) mod backend_action;
+pub(super) use backend_action::{BackendActionFence, validate_backend_action};
+pub use backend_action::{
+    RpcAsyncActionAdmission, RpcAsyncActionAuthority, RpcAsyncActionQuote, RpcAsyncActionSource,
+    RpcQueuedInputAdmission, RpcQueuedInputQuote, RpcQueuedInputReady,
 };
-pub(crate) use native_action::{capture_native_action, delegate_native_actions};
+pub(crate) use backend_action::{capture_backend_action, delegate_backend_actions};
 mod blocking_action;
 pub use blocking_action::{BlockingActionAdmission, BlockingActionSource};
 pub(super) use control_action::{ControlActionFence, validate_control_action};
@@ -122,7 +121,7 @@ pub struct JointProposal {
     root_payload: Option<RootPayloadFence>,
     cpu_action: Option<CpuActionFence>,
     control_action: Option<ControlActionFence>,
-    native_action: Option<NativeActionFence>,
+    backend_action: Option<BackendActionFence>,
     pub(super) records: Vec<ChangeRecord>,
     pub(super) current: Option<PendingChange>,
     custody: Option<ProposalConstruction>,
@@ -232,7 +231,7 @@ impl JointAdmissionHandle {
             root_payload: None,
             cpu_action: None,
             control_action: None,
-            native_action: None,
+            backend_action: None,
             records: Vec::new(),
             current: None,
             custody: Some(custody),
@@ -552,7 +551,7 @@ impl JointProposal {
                     root_payload: self.root_payload,
                     cpu_action: self.cpu_action,
                     control_action: self.control_action,
-                    native_action: self.native_action.take(),
+                    backend_action: self.backend_action.take(),
                     changes,
                     custody: self.custody.take(),
                     scope: self.scope.clone(),

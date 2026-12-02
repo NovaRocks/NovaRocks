@@ -726,7 +726,7 @@ impl ConnectorCommitFragmentCarrierValidator for AcceptCarriers {
     }
 }
 
-/// Delivers every encoded frame to the receiver port, as the native data
+/// Delivers every encoded frame to the receiver port, as the data
 /// plane does after its wire hop.
 struct LoopbackTransmitter {
     unit: Arc<UnitLoopback>,
@@ -1429,16 +1429,16 @@ mod statistics {
     use std::time::Instant;
 
     use arrow::array::{ArrayRef, Int32Array, ListArray, MapArray, StructArray};
-    use novarocks_iceberg_functions::{
-        ICEBERG_THETA_AGGREGATE_NAME, ICEBERG_THETA_IMPLEMENTATION_IDENTITY,
-        ICEBERG_THETA_STATE_FORMAT_IDENTITY, IcebergFunctionBundle, estimate_compact_theta,
-    };
     use novarocks_expression_types::{BoundFunction, PhysicalCallRequest};
     use novarocks_functions::{
         AggregateStateFormatIdentity, EngineFunctionCatalogBuilder, FunctionBindingRequest,
         FunctionBundleContributor, FunctionId, FunctionKind, FunctionOverloadId,
         FunctionResultType, InstalledPureKernel, PureEngineFunctionCatalog,
         PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
+    };
+    use novarocks_iceberg_functions::{
+        ICEBERG_THETA_AGGREGATE_NAME, ICEBERG_THETA_IMPLEMENTATION_IDENTITY,
+        ICEBERG_THETA_STATE_FORMAT_IDENTITY, IcebergFunctionBundle, estimate_compact_theta,
     };
     use novarocks_physical_plan::{
         AggregateBinding, AggregatePhase, AggregateSequenceId, ConstantPool, ConstantPoolId,

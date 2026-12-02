@@ -45,7 +45,7 @@ impl KernelEvaluationControl for Control {
 }
 fn evaluate(sql: &str, field: Field, input: ArrayRef, expected: &[Option<bool>], truth: bool) {
     // Same original SQL's legitimate optimizer variant, not a claim that
-    // the native default producer emitted this exact residual site.
+    // the default producer emitted this exact residual site.
     let source = sql_source_with_single_field_and_core_residuals(sql, field);
     assert!(inspect_inlist_source(&source) > 0);
     let functions = novarocks_functions::testkit::installed_builtin_owner_catalogue();

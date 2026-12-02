@@ -32,9 +32,7 @@ use crate::{
         observed_drop_storage, public_drop_aggregate, public_name_no_longer_owns_storage,
     },
 };
-use novarocks_mv::management::{
-    ManagedMvTarget, MvManagementPhase, PublicMvMutationKey,
-};
+use novarocks_mv::management::{ManagedMvTarget, MvManagementPhase, PublicMvMutationKey};
 use novarocks_spi::connector::{
     AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT, ConnectorCatalogMutationOperation,
     ConnectorCurrentView, ConnectorDropTableDataDisposition, ConnectorError, ConnectorErrorKind,

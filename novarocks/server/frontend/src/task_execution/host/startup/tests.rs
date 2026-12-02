@@ -260,7 +260,7 @@ async fn original_protocol_close_before_run_is_not_ready_and_survives_source_dro
     f.stop();
     assert_eq!(
         f.startup.clone().start_protocol(&f.runtime).await,
-        Ok(NativeAttemptStartupOutcome::ClosedByProtocol)
+        Ok(AttemptStartupOutcome::ClosedByProtocol)
     );
     assert_eq!(
         f.startup.clone().wait_ready().await,
@@ -269,7 +269,7 @@ async fn original_protocol_close_before_run_is_not_ready_and_survives_source_dro
     drop(f.source.take());
     assert_eq!(
         f.startup.clone().start_protocol(&f.runtime).await,
-        Ok(NativeAttemptStartupOutcome::ClosedByProtocol)
+        Ok(AttemptStartupOutcome::ClosedByProtocol)
     );
     f.assert_no_exit();
     f.finish();
@@ -314,7 +314,7 @@ fn original_protocol_close_between_watch_preflight_and_registration_survives_act
     resume.send(()).unwrap();
     assert_eq!(
         worker.join().unwrap(),
-        Poll::Ready(Ok(NativeAttemptStartupOutcome::ClosedByProtocol))
+        Poll::Ready(Ok(AttemptStartupOutcome::ClosedByProtocol))
     );
     assert_eq!(*seen.lock().unwrap(), vec![StartupInput::Bootstrap]);
     assert!(runtime.is_empty());
@@ -345,7 +345,7 @@ async fn actual_protocol_step_close_during_run_settles_before_original_input_ret
     assert!(!f.source.as_ref().unwrap().is_closed());
     assert_eq!(
         future.as_mut().poll(&mut cx),
-        Poll::Ready(Ok(NativeAttemptStartupOutcome::ClosedByProtocol))
+        Poll::Ready(Ok(AttemptStartupOutcome::ClosedByProtocol))
     );
     f.assert_no_exit();
     assert!(
@@ -376,7 +376,7 @@ async fn original_ready_is_retained_after_source_drop_without_claiming_scope_exi
     assert!(!f.source.as_mut().unwrap().progress(false, false).unwrap());
     assert_eq!(
         future.as_mut().poll(&mut cx),
-        Poll::Ready(Ok(NativeAttemptStartupOutcome::Ready))
+        Poll::Ready(Ok(AttemptStartupOutcome::Ready))
     );
     assert_eq!(
         *f.seen.lock().unwrap(),
@@ -385,7 +385,7 @@ async fn original_ready_is_retained_after_source_drop_without_claiming_scope_exi
     drop(f.source.take());
     assert_eq!(
         f.startup.clone().start_protocol(&f.runtime).await,
-        Ok(NativeAttemptStartupOutcome::Ready)
+        Ok(AttemptStartupOutcome::Ready)
     );
     f.startup.clone().wait_ready().await.unwrap();
     f.assert_no_exit();

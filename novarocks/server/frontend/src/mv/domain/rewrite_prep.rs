@@ -217,8 +217,7 @@ fn accept_mv_rewrite_candidate(
             Ok(None)
         }
         Err(MvRewriteDefinitionError::Unavailable(error)) => {
-            let diagnostic =
-                novarocks_mv::candidate::CandidateDiagnostic::new(identity, error);
+            let diagnostic = novarocks_mv::candidate::CandidateDiagnostic::new(identity, error);
             tracing::debug!(
                 candidate = diagnostic.identity(),
                 error = diagnostic.message(),
@@ -333,7 +332,9 @@ async fn freeze_mv_rewrite_definition_async(
     );
     let query = read_stored_mv_query(&definition.query.effective_sql, &identity)
         .map_err(MvRewriteDefinitionError::StoredDefinition)?;
-    novarocks_mv::persistence::aggregate_bindings::validate_published_aggregate_contracts(&frozen.interpretation)?;
+    novarocks_mv::persistence::aggregate_bindings::validate_published_aggregate_contracts(
+        &frozen.interpretation,
+    )?;
     let selection =
         freeze_mv_rewrite_selection(frozen, read.revision.clone(), Some(&read.sources))?;
     let target = &frozen.view.table;
@@ -530,9 +531,7 @@ mod tests {
         use super::freeze_mv_rewrite_selection;
         use crate::mv::domain::persistence::source_bindings::view_binding_dependency;
         use novarocks_mv::freshness::mv_read_binding_matches;
-        use novarocks_mv::persistence::codec::{
-            SourceEndpointVisibility, ViewBindingFacts,
-        };
+        use novarocks_mv::persistence::codec::{SourceEndpointVisibility, ViewBindingFacts};
         use novarocks_mv::persistence::keyed_documents::resolve_current_keyed_documents;
         use novarocks_mv::{
             persistence::{

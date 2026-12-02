@@ -17,7 +17,7 @@
 
 //! The original ordinary-read failure guard and actual corrected Source gate.
 use super::*;
-use crate::query_execution::native_execution_adapter::source_cohort::tests::{
+use crate::query_execution::backend_execution_adapter::source_cohort::tests::{
     drive, finish, fixture,
 };
 use crate::task_execution::blocking_io::ConnectorBlockingIoResponsibility;
@@ -306,7 +306,7 @@ fn original_provider_child_waiting_reply_keeps_exact_parent_cancellation() {
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let scope = root.owner.scope();
-    crate::query_execution::native_execution_adapter::source_cohort::tests::bind(
+    crate::query_execution::backend_execution_adapter::source_cohort::tests::bind(
         &scope,
         &mut driver,
     );

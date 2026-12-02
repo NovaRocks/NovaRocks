@@ -74,7 +74,7 @@ pub(crate) struct LogicalPortInstallContext<'a> {
     #[cfg(test)]
     failure_work: novarocks_control_runtime_core::identity::ScopedWorkRef,
     #[cfg(test)]
-    native: Weak<novarocks_query::coordination::executor::NativeExecutor>,
+    backend: Weak<novarocks_query::coordination::executor::BackendExecutor>,
     #[cfg(test)]
     consumer: Weak<novarocks_query::coordination::executor::ConsumerExecutor>,
     start: &'a LogicalStart,
@@ -114,19 +114,21 @@ impl LogicalPortInstallContext<'_> {
         &self,
     ) -> Arc<dyn Fn() -> String + Send + Sync> {
         let original = Arc::downgrade(&self.failure);
-        let native = self.native.clone();
+        let backend = self.backend.clone();
         Arc::new(move || {
             let failure = original.upgrade().map_or_else(
                 || "original failure owner exited".to_owned(),
                 |original| original.original_diagnostic_for_fixture(),
             );
-            let native = native.upgrade().map(|native| {
+            let backend = backend.upgrade().map(|backend| {
                 (
-                    native.has_unhandled_failure(),
-                    native.cleanup_inventory().map(|inventory| inventory.active),
+                    backend.has_unhandled_failure(),
+                    backend
+                        .cleanup_inventory()
+                        .map(|inventory| inventory.active),
                 )
             });
-            format!("{failure}, original_native={native:?}")
+            format!("{failure}, original_backend={backend:?}")
         })
     }
     pub(crate) fn links(&self) -> Arc<LogicalAttemptLinks> {
@@ -298,7 +300,7 @@ impl LogicalRuntimeInstall for LogicalRuntimeInstaller {
             #[cfg(test)]
             failure_work: failure_work.work().reference(),
             #[cfg(test)]
-            native: Arc::downgrade(&executors.native),
+            backend: Arc::downgrade(&executors.backend),
             #[cfg(test)]
             consumer: Arc::downgrade(&executors.consumer),
             start: &start,

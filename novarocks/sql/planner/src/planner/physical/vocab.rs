@@ -70,10 +70,10 @@ impl HashSource {
     ) -> novarocks_type_contract::PartitionHashAlgorithm {
         use novarocks_type_contract::PartitionHashAlgorithm;
         match self {
-            Self::ShuffleAgg | Self::ShuffleJoin => PartitionHashAlgorithm::NativeExchangeV1,
-            Self::MapGrouping | Self::MapSet => PartitionHashAlgorithm::NativeExchangeV2,
-            Self::VariantJoin => PartitionHashAlgorithm::NativeVariantV1,
-            Self::VariantGrouping => PartitionHashAlgorithm::NativeVariantGroupingV1,
+            Self::ShuffleAgg | Self::ShuffleJoin => PartitionHashAlgorithm::ExchangeV1,
+            Self::MapGrouping | Self::MapSet => PartitionHashAlgorithm::ExchangeV2,
+            Self::VariantJoin => PartitionHashAlgorithm::VariantV1,
+            Self::VariantGrouping => PartitionHashAlgorithm::VariantGroupingV1,
         }
     }
 }

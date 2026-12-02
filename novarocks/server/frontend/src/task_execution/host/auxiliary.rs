@@ -65,7 +65,7 @@ impl fmt::Debug for AttemptInfrastructureFailure {
 
 impl fmt::Display for AttemptInfrastructureFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Native attempt host retained unresolved infrastructure custody")
+        formatter.write_str("Attempt host retained unresolved infrastructure custody")
     }
 }
 
@@ -159,12 +159,12 @@ impl AttemptInfrastructureHealth {
     /// A raw Core panic alone does not claim that local exit is unproven.
     pub(crate) fn exit_failure(
         &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         use super::failure_residual::ResidualVerdict;
-        use novarocks_query::api::StatementNativeHealthFailure;
+        use novarocks_query::api::StatementBackendHealthFailure;
         if let Some(cause) = self.current_unresolved() {
-            return Some(StatementNativeHealthFailure::actual_exit_unproven(
-                "Native attempt host retained unresolved infrastructure custody",
+            return Some(StatementBackendHealthFailure::actual_exit_unproven(
+                "Attempt host retained unresolved infrastructure custody",
                 cause,
             ));
         }
@@ -178,7 +178,7 @@ impl AttemptInfrastructureHealth {
                 "original attempt failure residual has unproven local custody"
             }
         };
-        Some(StatementNativeHealthFailure::actual_exit_unproven(
+        Some(StatementBackendHealthFailure::actual_exit_unproven(
             detail, original,
         ))
     }
@@ -188,7 +188,7 @@ impl AttemptInfrastructureHealth {
     /// a verdict while actual HostExit remains blocked by unresolved captures.
     pub(crate) async fn exit_failed(
         &mut self,
-    ) -> novarocks_query::api::StatementNativeHealthFailure {
+    ) -> novarocks_query::api::StatementBackendHealthFailure {
         let raw = self.raw.clone();
         let mut unresolved_closed = false;
         loop {
@@ -226,10 +226,10 @@ impl AttemptInfrastructureHealth {
 /// original QA call has already applied its settlement.
 pub(crate) fn report_notice(notice: &AttemptNotice) {
     if let Some(failure) = &notice.diagnostic_failure {
-        tracing::warn!(?failure, "Native attempt diagnostics could not be observed");
+        tracing::warn!(?failure, "Attempt diagnostics could not be observed");
     }
     if let Some(failure) = &notice.round_failure {
-        tracing::warn!(?failure, "Native attempt protocol round failed");
+        tracing::warn!(?failure, "Attempt protocol round failed");
     }
 }
 
@@ -486,7 +486,7 @@ impl EffectSource for AttemptAuxiliarySource {
     }
 }
 
-/// All executable purposes bind to their own native executor. Keep an
+/// All executable purposes bind to their own backend executor. Keep an
 /// unsupported handoff intact for the host's failure custodian.
 pub(crate) struct AttemptAuxiliaryExecutor;
 

@@ -56,7 +56,7 @@ fn distribution(mode: Colocation, key: ValueId) -> Distribution {
                     },
                 },
                 definition: HashDefinition {
-                    algorithm: PartitionHashAlgorithm::NativeHierarchicalV1,
+                    algorithm: PartitionHashAlgorithm::HierarchicalV1,
                 },
             },
         },
@@ -183,7 +183,7 @@ fn content_distribution(key: ValueId) -> Distribution {
                     requires_power_of_two: false,
                 },
             },
-            definition: HashDefinition::native_exchange(),
+            definition: HashDefinition::exchange(),
         },
     }
 }
@@ -1193,7 +1193,7 @@ fn incomplete_router_cuts_and_role_or_hierarchy_drift_are_rejected_before_compil
                 let Distribution::Hash { scheme, .. } = &mut route.partitioning.source else {
                     panic!("hash")
                 };
-                scheme.definition.algorithm = PartitionHashAlgorithm::NativeExchangeV1;
+                scheme.definition.algorithm = PartitionHashAlgorithm::ExchangeV1;
             }
             2 => {
                 let summary = cuts.iter_mut().find(|cut| cut.edge == SUMMARY).unwrap();

@@ -465,7 +465,7 @@ pub(super) fn prepare_value(
         return Ok(recipe);
     }
     if let Some(operation) = super::json_mode::bind(source, result, work)? {
-        recipe.body = CastBody::NativeJson(operation);
+        recipe.body = CastBody::JsonValue(operation);
         return Ok(recipe);
     }
     let from_text = TextKind::from_kind(from);

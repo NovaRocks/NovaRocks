@@ -1232,7 +1232,7 @@ fn execute_create_table(
     };
     let policy = *policy;
     let reads = SynchronousCreateCatalogReads { provider, request };
-    // Both native read adapters return Ready. Pure preparation remains on this
+    // Both read adapters return Ready. Pure preparation remains on this
     // caller; only each real metadata read crosses the original runtime bridge.
     let setup = prepare_ordinary_create(provider, request, policy, &reads)
         .now_or_never()
@@ -14200,7 +14200,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_partition_binding_retains_native_names_ids_and_exact_sources() {
+    fn typed_partition_binding_retains_names_ids_and_exact_sources() {
         use crate::table_properties::bind_create_table_partitioning as bind;
         let source = Arc::new(
             Schema::builder()

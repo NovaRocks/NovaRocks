@@ -970,9 +970,8 @@ fn standalone_writer_source_law_preserves_wide_carrier_but_does_not_author_execu
         .iter()
         .find(|carrier| Some(carrier.id) == clock.carrier_type_id)
         .unwrap();
-    let Some(novarocks_proto::physical_type_v2::carrier_type_definition::Kind::Timestamp(
-        clock,
-    )) = &carrier.kind
+    let Some(novarocks_proto::physical_type_v2::carrier_type_definition::Kind::Timestamp(clock)) =
+        &carrier.kind
     else {
         panic!("source Timestamp")
     };

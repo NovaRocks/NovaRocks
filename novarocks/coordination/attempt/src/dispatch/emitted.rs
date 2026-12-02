@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact membership and outcome arbitration for an emitted Native batch.
+//! Exact membership and outcome arbitration for an emitted Backend batch.
 
 use super::OperationDispatcher;
 use crate::{

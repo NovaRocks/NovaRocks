@@ -406,9 +406,8 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
                         .unwrap();
                 }
                 FrontendInput::Logical(input) => {
-                    let novarocks_logical_execution::input::LogicalInput::AttemptPort(
-                        message,
-                    ) = *input
+                    let novarocks_logical_execution::input::LogicalInput::AttemptPort(message) =
+                        *input
                     else {
                         panic!("only the original AP reply enters this LP fixture");
                     };

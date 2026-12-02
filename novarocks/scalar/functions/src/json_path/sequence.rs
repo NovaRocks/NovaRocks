@@ -161,7 +161,7 @@ impl<'a> ContainerView<'a> {
             Self::Array(array) => array
                 .get(index)
                 .map_err(invalid_value)?
-                .map(|entry| PathItem::Native(entry.value))
+                .map(|entry| PathItem::JsonValue(entry.value))
                 .ok_or_else(|| internal("checked JSON array index has no value")),
             Self::Singleton(item) => Ok(item),
         }
@@ -627,7 +627,7 @@ where
                     for entry in array.entries() {
                         self.work.step()?;
                         output.push(
-                            PathItem::Native(entry.map_err(invalid_value)?.value),
+                            PathItem::JsonValue(entry.map_err(invalid_value)?.value),
                             self.work,
                         )?;
                     }
@@ -695,7 +695,7 @@ where
                         self.work,
                     )?
             {
-                output.push(PathItem::Native(entry.value), self.work)?;
+                output.push(PathItem::JsonValue(entry.value), self.work)?;
             }
         }
         Ok(())
@@ -746,7 +746,7 @@ where
                             .map_err(observed_value)?
                         {
                             walk.push(Walk::Children(children), self.work)?;
-                            walk.push(Walk::Visit(PathItem::Native(entry.value)), self.work)?;
+                            walk.push(Walk::Visit(PathItem::JsonValue(entry.value)), self.work)?;
                         }
                     }
                 }
@@ -818,7 +818,7 @@ where
                     let name = entry
                         .key
                         .ok_or_else(|| internal("JSON object entry has no key"))?;
-                    self.push_keyvalue(name, PathItem::Native(entry.value), id, output)?;
+                    self.push_keyvalue(name, PathItem::JsonValue(entry.value), id, output)?;
                 }
             }
             ItemKind::Generated(entry) => {
@@ -923,7 +923,7 @@ where
 
     fn text(&mut self, item: PathItem<'a>) -> Result<Option<&'a str>, KernelFailure> {
         match self.scalar(item)? {
-            Some(PathScalar::Native(Scalar::String(text))) => Ok(Some(text)),
+            Some(PathScalar::JsonValue(Scalar::String(text))) => Ok(Some(text)),
             _ => Ok(None),
         }
     }
@@ -938,20 +938,20 @@ where
     fn kind(&mut self, item: PathItem<'a>) -> Result<ItemKind<'a>, KernelFailure> {
         match item {
             PathItem::Null => Ok(ItemKind::Null),
-            PathItem::Scalar(value) => Ok(ItemKind::Scalar(PathScalar::Native(value))),
-            PathItem::Char { text, .. } => {
-                Ok(ItemKind::Scalar(PathScalar::Native(Scalar::String(text))))
-            }
+            PathItem::Scalar(value) => Ok(ItemKind::Scalar(PathScalar::JsonValue(value))),
+            PathItem::Char { text, .. } => Ok(ItemKind::Scalar(PathScalar::JsonValue(
+                Scalar::String(text),
+            ))),
             PathItem::Number(value) => Ok(ItemKind::Scalar(PathScalar::Number(value))),
             PathItem::GeneratedObject(index) => Ok(ItemKind::Generated(index)),
-            PathItem::Native(node) => match node
+            PathItem::JsonValue(node) => match node
                 .kind_observed(|| self.work.step())
                 .map_err(observed_value)?
             {
                 Kind::Null => Ok(ItemKind::Null),
                 Kind::Array(a) => Ok(ItemKind::Array(a)),
                 Kind::Object(o) => Ok(ItemKind::Object(o)),
-                Kind::Scalar(s) => Ok(ItemKind::Scalar(PathScalar::Native(s))),
+                Kind::Scalar(s) => Ok(ItemKind::Scalar(PathScalar::JsonValue(s))),
             },
         }
     }
@@ -973,7 +973,7 @@ impl ItemKind<'_> {
             Self::Array(_) => "array",
             Self::Object(_) | Self::Generated(_) => "object",
             Self::Scalar(PathScalar::Number(_)) => "number",
-            Self::Scalar(PathScalar::Native(value)) => match value {
+            Self::Scalar(PathScalar::JsonValue(value)) => match value {
                 Scalar::String(_) => "string",
                 Scalar::Boolean(_) => "boolean",
                 Scalar::Date(_) => "date",

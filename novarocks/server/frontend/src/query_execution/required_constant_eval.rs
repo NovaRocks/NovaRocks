@@ -303,9 +303,9 @@ impl RequiredConstantInterpreter {
                     std::alloc::Layout::new::<UInt64Array>(),
                 )
                 .map_err(|cause| {
-                    CompileControlError::Source(
-                        novarocks_failure_types::SharedFailureCause::new(cause),
-                    )
+                    CompileControlError::Source(novarocks_failure_types::SharedFailureCause::new(
+                        cause,
+                    ))
                 })?,
             )?;
             indices_scope
@@ -359,9 +359,7 @@ impl RequiredConstantInterpreter {
                 std::alloc::Layout::new::<arrow::datatypes::Field>(),
             )
             .map_err(|cause| {
-                CompileControlError::Source(novarocks_failure_types::SharedFailureCause::new(
-                    cause,
-                ))
+                CompileControlError::Source(novarocks_failure_types::SharedFailureCause::new(cause))
             })?,
         )?;
         let mut name = String::new();

@@ -20,7 +20,7 @@ use std::fmt;
 /// Bounded local failure categories. Values and cryptographic material are
 /// intentionally not retained in either `Debug` or `Display` output.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum NativeTrustFailureKind {
+pub enum RpcTrustFailureKind {
     InvalidDeploymentId,
     InvalidSharedSecret,
     InvalidCallerSubject,
@@ -53,29 +53,29 @@ pub enum NativeTrustFailureKind {
     TransportHandshake,
 }
 
-impl fmt::Display for NativeTrustFailureKind {
+impl fmt::Display for RpcTrustFailureKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let value = match self {
             Self::InvalidDeploymentId => "invalid deployment id",
             Self::InvalidSharedSecret => "invalid shared secret",
-            Self::InvalidCallerSubject => "invalid native caller subject",
-            Self::ProcessIdentityConflict => "native process identity binding conflicts",
-            Self::MissingAuthorization => "missing native authorization",
-            Self::DuplicateAuthorization => "duplicate native authorization",
-            Self::MalformedAuthorization => "malformed native authorization",
-            Self::TokenTooLarge => "native authorization token exceeds limit",
-            Self::MalformedToken => "malformed native authorization token",
-            Self::InvalidJoseHeader => "invalid native authorization JOSE header",
-            Self::InvalidClaims => "invalid native authorization claims",
-            Self::InvalidSignature => "invalid native authorization signature",
-            Self::ExpiredToken => "expired native authorization token",
-            Self::InvalidTokenTime => "invalid native authorization token time",
-            Self::TransportConfiguration => "invalid native transport configuration",
-            Self::TransportUnreachable => "native peer is unreachable",
-            Self::TransportHandshake => "native TLS handshake did not complete",
+            Self::InvalidCallerSubject => "invalid caller subject",
+            Self::ProcessIdentityConflict => "process identity binding conflicts",
+            Self::MissingAuthorization => "missing authorization",
+            Self::DuplicateAuthorization => "duplicate authorization",
+            Self::MalformedAuthorization => "malformed authorization",
+            Self::TokenTooLarge => "authorization token exceeds limit",
+            Self::MalformedToken => "malformed authorization token",
+            Self::InvalidJoseHeader => "invalid authorization JOSE header",
+            Self::InvalidClaims => "invalid authorization claims",
+            Self::InvalidSignature => "invalid authorization signature",
+            Self::ExpiredToken => "expired authorization token",
+            Self::InvalidTokenTime => "invalid authorization token time",
+            Self::TransportConfiguration => "invalid RPC transport configuration",
+            Self::TransportUnreachable => "RPC peer is unreachable",
+            Self::TransportHandshake => "RPC TLS handshake did not complete",
         };
         formatter.write_str(value)
     }
 }
 
-impl std::error::Error for NativeTrustFailureKind {}
+impl std::error::Error for RpcTrustFailureKind {}

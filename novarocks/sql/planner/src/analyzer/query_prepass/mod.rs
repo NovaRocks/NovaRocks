@@ -1024,8 +1024,9 @@ mod tests {
 
     #[test]
     fn inner_join_keeps_constraint_during_prepass() {
-        let query = novarocks_sql_parser::parser::parse_query("SELECT * FROM a JOIN b ON a.id = b.id")
-            .expect("parse an inner join");
+        let query =
+            novarocks_sql_parser::parser::parse_query("SELECT * FROM a JOIN b ON a.id = b.id")
+                .expect("parse an inner join");
         let query = preanalyze(query).expect("prepass");
         let SetExpr::Select(select) = query.body.as_ref() else {
             panic!("expected select");

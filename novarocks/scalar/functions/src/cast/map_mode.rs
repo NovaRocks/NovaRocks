@@ -140,9 +140,7 @@ pub(crate) fn duplicate_map_key_error(ordinal: usize) -> RowDataError {
 fn row_error(ordinal: usize, detail: &'static str) -> RowDataError {
     RowDataError::with_reason(
         ordinal,
-        DataFailureReason::Domain(
-            novarocks_function_types::kernel_failure::INVALID_CAST_ARGUMENT,
-        ),
+        DataFailureReason::Domain(novarocks_function_types::kernel_failure::INVALID_CAST_ARGUMENT),
         detail,
     )
 }

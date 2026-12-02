@@ -212,7 +212,7 @@ fn original_sixty_six_large_quotes_wait_at_the_target_bound_and_drain_without_du
     let budget = DispatchBudget::DEFAULT;
     let bytes = 15 * 1024 * 1024;
     // These are passive quote limits for this component, not an I/O grant or
-    // a claim that the fixture allocates sixty-six Native request bodies.
+    // a claim that the fixture allocates sixty-six RPC request bodies.
     let limits = TransportBudget {
         ordinary_request_max_bytes: bytes,
         ordinary_queued_max_bytes: bytes,

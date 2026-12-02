@@ -736,7 +736,7 @@ impl OwnedNodeRuntime {
     }
 }
 
-// Native configuration uses neutral protocol values, never Common identities,
+// Runtime configuration uses neutral protocol values, never Common identities,
 // runtime registrations or a caller-created ledger.
 pub use novarocks_worker_decisions::{
     admission::AdmissionTicketConfig as NodeAdmissionTicketConfig,
@@ -956,7 +956,7 @@ impl WorkerNodeRuntime {
     pub fn begin_drain(&self) -> Result<(), crate::WorkerRequestError> {
         self.original.begin_drain().map_err(Into::into)
     }
-    /// The role owner calls this only after every actual Native listener joined.
+    /// The role owner calls this only after every actual RPC listener joined.
     /// It ends replay retention, never the original physical Work obligations.
     pub fn confirm_ingress_closed(&self) -> Result<(), crate::WorkerRequestError> {
         self.original

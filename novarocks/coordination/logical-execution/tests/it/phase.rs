@@ -90,7 +90,7 @@ fn initial_task_failure_before_activation_return_keeps_original_input() {
     let activation_job = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::ActivateAttempt { .. })
+            LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
         )
     });
     let original = original_failure("original Task failed during initial activation");
@@ -105,7 +105,7 @@ fn initial_task_failure_before_activation_return_keeps_original_input() {
     );
     f.ack(
         activation_job.action,
-        ActionResult::Native(NativeFact::AttemptActivated {
+        ActionResult::Backend(BackendFact::AttemptActivated {
             activation: activation(1),
             root: Some(root(1)),
         }),
@@ -113,7 +113,7 @@ fn initial_task_failure_before_activation_return_keeps_original_input() {
     assert_eq!(f.core.facts().failure(), Some(original.error()));
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+        LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
     )));
     assert_eq!(published_failures(&f), vec![original.error()]);
 }
@@ -169,7 +169,7 @@ fn accepted_cancellation_preserves_its_exact_input_through_late_initial_commands
         let activation_job = f.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Native(NativeEffect::ActivateAttempt { .. })
+                LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
             )
         });
         let (conclusion, failure_reason, detail) = match reason {
@@ -189,12 +189,11 @@ fn accepted_cancellation_preserves_its_exact_input_through_late_initial_commands
                 "logical execution was cancelled before success EOF",
             ),
         };
-        let expected =
-            novarocks_logical_execution::failure::query_failure(failure_reason, detail);
+        let expected = novarocks_logical_execution::failure::query_failure(failure_reason, detail);
         f.send(LogicalInput::Cancelled(reason));
         f.ack(
             activation_job.action,
-            ActionResult::Native(NativeFact::AttemptActivated {
+            ActionResult::Backend(BackendFact::AttemptActivated {
                 activation: activation(1),
                 root: Some(root(1)),
             }),
@@ -222,7 +221,7 @@ fn accepted_cancellation_preserves_its_exact_input_through_late_initial_commands
         assert_eq!(published_failures(&f), vec![&expected]);
         assert!(!f.effects.iter().any(|e| matches!(
             e.body,
-            LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+            LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
                 | LogicalEffectBody::Consumer(ConsumerEffect::PublishCompletion)
         )));
     }
@@ -256,13 +255,17 @@ fn never_established_initial_cancellation_cannot_mint_remote_abort() {
     assert!(!attempt.cleanup_complete);
     assert!(!f.core.facts().protocol_join_ready());
     assert_eq!(
-        f.core.facts().participation(activation(1), participation).unwrap().closure,
+        f.core
+            .facts()
+            .participation(activation(1), participation)
+            .unwrap()
+            .closure,
         novarocks_logical_execution::facts::ParticipationClosureState::NoRemoteResponsibility,
     );
     assert!(!f.effects.iter().any(|e| {
         matches!(
             e.body,
-            LogicalEffectBody::Native(NativeEffect::ActivateAttempt { .. })
+            LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
         ) || matches!(&e.body, LogicalEffectBody::AttemptPort(p)
                 if matches!(p.body, LogicalToAttemptBody::Abort { .. }))
     }));
@@ -360,7 +363,7 @@ fn completion_only_delivery_request_cannot_open_a_stream_or_delay_task_completio
 }
 
 #[test]
-fn required_initial_rows_root_missing_fences_before_native_run_or_relay_start() {
+fn required_initial_rows_root_missing_fences_before_backend_run_or_relay_start() {
     for output in [
         LogicalOutputMode::ResultStream,
         LogicalOutputMode::InternalResultStream,
@@ -394,14 +397,14 @@ fn required_initial_rows_root_missing_fences_before_native_run_or_relay_start() 
         }
         let issued = f.take(|body| {
             matches!(body,
-            LogicalEffectBody::Native(NativeEffect::ActivateAttempt { activation: a, .. })
+            LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { activation: a, .. })
                 if *a == activation(1))
         });
         assert_eq!(f.core.facts().current_activation(), Some(activation(1)));
         assert_eq!(f.core.facts().attempts_started(), 1);
         f.result(
             issued.action,
-            ActionResult::Native(NativeFact::AttemptActivated {
+            ActionResult::Backend(BackendFact::AttemptActivated {
                 activation: activation(1),
                 root: None,
             }),
@@ -413,11 +416,11 @@ fn required_initial_rows_root_missing_fences_before_native_run_or_relay_start() 
         );
         assert_ne!(f.core.facts().phase(), LogicalPhase::Running(activation(1)));
         assert!(!f.effects.iter().any(|effect| matches!(effect.body,
-            LogicalEffectBody::Native(NativeEffect::RunAttempt { activation: a })
+            LogicalEffectBody::Backend(BackendEffect::RunAttempt { activation: a })
             | LogicalEffectBody::Relay(RelayEffect::Start { activation: a })
                 if a == activation(1))));
         // This sequence supplies only passive public Core inputs. Actual
-        // Native return/F/Source exit remains the physical owner's obligation.
+        // Backend return/F/Source exit remains the physical owner's obligation.
     }
 }
 
@@ -429,7 +432,7 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
     use novarocks_coordination_types::{ExecutionFailureSite, QueryExecutionErrorKind};
     let expected = QueryExecutionError::from_execution(ExecutionFailureInput::new(
         QueryFailureReason::ResultProtocol.failure_fact(),
-        SafeDetail::truncating("Native activated a row execution without its root result runtime"),
+        SafeDetail::truncating("backend activated a row execution without its root result runtime"),
         ExecutionFailureSite::Coordinator,
     ));
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
@@ -452,23 +455,23 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
     assert!(f.effects.iter().any(|effect| matches!(&effect.body,
         LogicalEffectBody::Consumer(ConsumerEffect::PublishFailure(error)) if error == &expected)));
     assert!(!f.effects.iter().any(|effect| matches!(effect.body,
-        LogicalEffectBody::Native(NativeEffect::RunAttempt { activation: a })
+        LogicalEffectBody::Backend(BackendEffect::RunAttempt { activation: a })
         | LogicalEffectBody::Relay(RelayEffect::Start { activation: a }) if a == activation)));
     // The absent read runtime cannot manufacture a close operation or a
-    // native exit. The existing terminal cut still belongs to this activation.
+    // Backend exit. The existing terminal cut still belongs to this activation.
     assert!(!f.effects.iter().any(|effect| matches!(effect.body,
-        LogicalEffectBody::Native(NativeEffect::SealRootRead { activation: a, .. }) if a == activation)));
+        LogicalEffectBody::Backend(BackendEffect::SealRootRead { activation: a, .. }) if a == activation)));
     let cut = f.take(|body| matches!(body,
-        LogicalEffectBody::Native(NativeEffect::RecordTerminalCut { activation: a, .. }) if *a == activation));
-    f.ack(cut.action, ActionResult::Native(NativeFact::Applied));
+        LogicalEffectBody::Backend(BackendEffect::RecordTerminalCut { activation: a, .. }) if *a == activation));
+    f.ack(cut.action, ActionResult::Backend(BackendFact::Applied));
     assert!(f.effects.iter().any(|effect| matches!(&effect.body,
         LogicalEffectBody::AttemptPort(message) if message.activation == activation && matches!(message.body,
             LogicalToAttemptBody::BeginConvergence { mode: novarocks_coordination_types::AttemptConvergenceMode::Cleanup, .. }))));
     assert!(!f.effects.iter().any(|effect| matches!(effect.body,
-        LogicalEffectBody::Native(NativeEffect::FinishResources { activation: a }) if a == activation)));
+        LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
     f.exit(original_activate);
     // The existing public fixtures have an explicitly empty frozen roster.
-    // This supplied AP fact does not claim an actual Native/AP Scope exited.
+    // This supplied AP fact does not claim an actual Backend/AP Scope exited.
     f.send(LogicalInput::AttemptPort(Box::new(AttemptToLogical {
         activation,
         action: AttemptActionId::new(std::num::NonZeroU64::new(9_036).unwrap()),
@@ -490,10 +493,10 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
         }),
     );
     assert!(!f.effects.iter().any(|effect| matches!(effect.body,
-        LogicalEffectBody::Native(NativeEffect::FinishResources { activation: a }) if a == activation)));
+        LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
     f.exit(resolve.action);
     assert!(f.effects.iter().any(|effect| matches!(effect.body,
-        LogicalEffectBody::Native(NativeEffect::FinishResources { activation: a }) if a == activation)));
+        LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
     assert!(
         !f.core
             .facts()

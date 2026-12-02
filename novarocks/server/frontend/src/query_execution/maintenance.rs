@@ -566,18 +566,15 @@ fn freeze_rewrite_cohort_recipe(
         control,
     )?;
     let version = plan.plan().version();
-    let candidate =
-        novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
-            plan, control,
-        )
-        .and_then(|candidate| {
-            candidate.freeze_root_output(
-                novarocks_result_types::FrozenRootOutput::InternalFacts(
-                    novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
-                ),
-            )
-        })
-        .map_err(|error| error.to_string())?;
+    let candidate = novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
+        plan, control,
+    )
+    .and_then(|candidate| {
+        candidate.freeze_root_output(novarocks_result_types::FrozenRootOutput::InternalFacts(
+            novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
+        ))
+    })
+    .map_err(|error| error.to_string())?;
     let encoded = crate::query_execution::physical_encoding::encode_completed_write_plan_borrowed(
         candidate,
         access,
@@ -586,33 +583,32 @@ fn freeze_rewrite_cohort_recipe(
         control,
         capacity,
     )
-    .map_err(crate::query_execution::mv_native_write::encode_compile_error)?;
+    .map_err(crate::query_execution::mv_write::encode_compile_error)?;
     // Every fallible pairing/description check still borrows the unique access
     // held in the original CPU Source. The final receiving step only moves it.
     let encoded = encoded
         .prepare_access(access)
-        .map_err(crate::query_execution::mv_native_write::encode_compile_error)?;
+        .map_err(crate::query_execution::mv_write::encode_compile_error)?;
     let scheduling = encoded.scheduling_facts(version)?;
-    let description =
-        novarocks_query::preparation::FrozenExecutionDescription::for_completed_plan(
-            novarocks_query::api::QueryExecutionKind::Write,
-            encoded.candidate().clone(),
-            scheduling
-                .fragments
-                .iter()
-                .flat_map(|fragment| fragment.scans.iter().map(|scan| scan.scan))
-                .collect(),
-            novarocks_query::preparation::OutputContract::CompletionOnly,
-            novarocks_coordination_types::ExecutionEffect::External,
-            novarocks_coordination_types::RecoveryMode::NoRecovery,
-            Vec::new(),
-            novarocks_query::preparation::FrozenCostEstimate::unknown(
-                novarocks_query::preparation::FrozenEstimateUnknownReason::NotProjected,
-            ),
-            novarocks_query::preparation::ExecutionResourceRequirements::unknown(
-                novarocks_query::preparation::FrozenEstimateUnknownReason::NotProjected,
-            ),
-        )?;
+    let description = novarocks_query::preparation::FrozenExecutionDescription::for_completed_plan(
+        novarocks_query::api::QueryExecutionKind::Write,
+        encoded.candidate().clone(),
+        scheduling
+            .fragments
+            .iter()
+            .flat_map(|fragment| fragment.scans.iter().map(|scan| scan.scan))
+            .collect(),
+        novarocks_query::preparation::OutputContract::CompletionOnly,
+        novarocks_coordination_types::ExecutionEffect::External,
+        novarocks_coordination_types::RecoveryMode::NoRecovery,
+        Vec::new(),
+        novarocks_query::preparation::FrozenCostEstimate::unknown(
+            novarocks_query::preparation::FrozenEstimateUnknownReason::NotProjected,
+        ),
+        novarocks_query::preparation::ExecutionResourceRequirements::unknown(
+            novarocks_query::preparation::FrozenEstimateUnknownReason::NotProjected,
+        ),
+    )?;
     Ok(RewriteCohortPlanParts {
         encoded,
         description,
@@ -757,9 +753,8 @@ mod rewrite_selected_failure_tests {
     fn rewrite_guard_retains_selected_input_but_does_not_infer_one_from_text() {
         let input = novarocks_query::session_outcome::cancellation_failure_input(
             QueryCancellationReason::ExplicitKill {
-                requester_session:
-                    novarocks_query::session_control::ClientSessionKey::new(17)
-                        .expect("nonzero fixture requester"),
+                requester_session: novarocks_query::session_control::ClientSessionKey::new(17)
+                    .expect("nonzero fixture requester"),
             },
         );
         let terminal = rewrite_job::guard_terminal_error(

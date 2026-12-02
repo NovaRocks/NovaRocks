@@ -114,7 +114,7 @@ pub(crate) enum FrontendLaneKey {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum FrontendLogicalLaneKey {
     Attempt(u64, novarocks_types::QueryExecutionId, u64),
-    Native,
+    Backend,
     Relay(u64, novarocks_types::QueryExecutionId, u64),
     Consumer,
     Governance,
@@ -127,7 +127,7 @@ impl From<novarocks_logical_execution::effect::LogicalLane> for FrontendLogicalL
             LogicalLane::Attempt(a) => {
                 Self::Attempt(a.actor().get(), a.execution(), a.generation())
             }
-            LogicalLane::Native => Self::Native,
+            LogicalLane::Backend => Self::Backend,
             LogicalLane::Relay(a) => Self::Relay(a.actor().get(), a.execution(), a.generation()),
             LogicalLane::Consumer => Self::Consumer,
             LogicalLane::Governance => Self::Governance,

@@ -39,8 +39,8 @@ pub(crate) mod compiled_hash_join;
 mod csr_slots;
 mod join_completion;
 mod naa_index;
-pub(crate) mod native_runtime_filter;
 mod payload_compaction;
+pub(crate) mod rpc_runtime_filter;
 mod typed_gather;
 
 pub(crate) use typed_gather::{

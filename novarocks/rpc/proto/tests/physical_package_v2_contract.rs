@@ -24,7 +24,7 @@ use prost_reflect::{DescriptorPool, DynamicMessage, Kind, MessageDescriptor, Val
 use std::collections::{BTreeMap, BTreeSet};
 
 fn pool() -> DescriptorPool {
-    DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("canonical native descriptor set")
+    DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("canonical descriptor set")
 }
 
 #[test]
@@ -501,9 +501,7 @@ fn original_requests_keep_missing_distinct_from_explicit_empty_and_present_zero(
 
 #[test]
 fn original_request_definition_does_not_alias_expression_occurrence_namespace() {
-    use novarocks_proto::{
-        call_request, physical_package_v2 as v2, physical_semantics_v2 as sem,
-    };
+    use novarocks_proto::{call_request, physical_package_v2 as v2, physical_semantics_v2 as sem};
     // Independent bytes: a unit-local definition key and an actual relation
     // node key both preserve explicit zero in their distinct message grammar.
     let definition = call_request::UnitCallRequest::decode([0x08, 0].as_slice()).unwrap();

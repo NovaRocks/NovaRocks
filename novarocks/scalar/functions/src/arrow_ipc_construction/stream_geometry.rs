@@ -241,7 +241,7 @@ mod retained_carrier_tests {
         vec![dense, sparse, view, list_view, large_view, run]
     }
     #[test]
-    fn original_stream_writer_model_preserves_native_union_view_and_run_carriers() {
+    fn original_stream_writer_model_preserves_union_view_and_run_carriers() {
         for array in sources() {
             let schema = Arc::new(Schema::new(vec![Field::new(
                 "value",

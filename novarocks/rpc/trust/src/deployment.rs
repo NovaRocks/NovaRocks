@@ -20,21 +20,21 @@ use std::fmt;
 use novarocks_secret::SecretValue;
 use sha2::{Digest, Sha256};
 
-use crate::NativeTrustFailureKind;
+use crate::RpcTrustFailureKind;
 
 /// Public, exact trust-domain identifier. It is never inferred or normalized.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct DeploymentId(String);
 
 impl DeploymentId {
-    /// Freeze the full Airlift environment name into the Native trust domain.
-    pub fn from_node_environment(environment: &str) -> Result<Self, NativeTrustFailureKind> {
+    /// Freeze the full Airlift environment name into the RPC trust domain.
+    pub fn from_node_environment(environment: &str) -> Result<Self, RpcTrustFailureKind> {
         let mut bytes = environment.bytes();
         let alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
         if !bytes.next().is_some_and(alphanumeric)
             || !bytes.all(|byte| alphanumeric(byte) || byte == b'_')
         {
-            return Err(NativeTrustFailureKind::InvalidDeploymentId);
+            return Err(RpcTrustFailureKind::InvalidDeploymentId);
         }
 
         let mut sha256 = Sha256::new();
@@ -61,11 +61,11 @@ impl DeploymentId {
         Self::parse(domain)
     }
 
-    pub fn parse(value: impl Into<String>) -> Result<Self, NativeTrustFailureKind> {
+    pub fn parse(value: impl Into<String>) -> Result<Self, RpcTrustFailureKind> {
         let value = value.into();
         let bytes = value.as_bytes();
         if !(1..=64).contains(&bytes.len()) || !value.is_ascii() {
-            return Err(NativeTrustFailureKind::InvalidDeploymentId);
+            return Err(RpcTrustFailureKind::InvalidDeploymentId);
         }
         let first = bytes[0];
         let last = bytes[bytes.len() - 1];
@@ -77,7 +77,7 @@ impl DeploymentId {
                     || matches!(*byte, b'.' | b'_' | b'-')
             })
         {
-            return Err(NativeTrustFailureKind::InvalidDeploymentId);
+            return Err(RpcTrustFailureKind::InvalidDeploymentId);
         }
         Ok(Self(value))
     }
@@ -103,14 +103,14 @@ impl fmt::Display for DeploymentId {
 }
 
 /// Validated secret input. This wrapper never exposes its source value; only
-/// `NativeTrust` consumes it at the cryptographic construction boundary.
+/// `RpcTrust` consumes it at the cryptographic construction boundary.
 #[derive(Clone)]
 pub struct ValidatedSharedSecret(SecretValue);
 
 impl ValidatedSharedSecret {
-    pub fn new(value: SecretValue) -> Result<Self, NativeTrustFailureKind> {
+    pub fn new(value: SecretValue) -> Result<Self, RpcTrustFailureKind> {
         if value.expose_secret().len() < 32 {
-            return Err(NativeTrustFailureKind::InvalidSharedSecret);
+            return Err(RpcTrustFailureKind::InvalidSharedSecret);
         }
         Ok(Self(value))
     }
@@ -128,7 +128,7 @@ impl fmt::Debug for ValidatedSharedSecret {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeploymentId, NativeTrustFailureKind, SecretValue, ValidatedSharedSecret};
+    use super::{DeploymentId, RpcTrustFailureKind, SecretValue, ValidatedSharedSecret};
 
     #[test]
     fn environment_domain_keeps_every_input_byte() {
@@ -155,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn environment_and_native_domain_have_distinct_grammars() {
+    fn environment_and_deployment_domain_have_distinct_grammars() {
         for invalid in [
             "",
             "_blue",
@@ -167,7 +167,7 @@ mod tests {
         ] {
             assert_eq!(
                 DeploymentId::from_node_environment(invalid),
-                Err(NativeTrustFailureKind::InvalidDeploymentId),
+                Err(RpcTrustFailureKind::InvalidDeploymentId),
             );
         }
         assert!(DeploymentId::from_node_environment("0_x").is_ok());
@@ -178,7 +178,7 @@ mod tests {
     fn shared_secret_accepts_full_utf8_without_a_maximum() {
         assert_eq!(
             ValidatedSharedSecret::new(SecretValue::new("é".repeat(15))).unwrap_err(),
-            NativeTrustFailureKind::InvalidSharedSecret,
+            RpcTrustFailureKind::InvalidSharedSecret,
         );
         let exactly_32_bytes = "é".repeat(16);
         assert!(ValidatedSharedSecret::new(SecretValue::new(exactly_32_bytes)).is_ok());

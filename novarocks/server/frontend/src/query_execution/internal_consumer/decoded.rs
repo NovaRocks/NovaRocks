@@ -40,12 +40,12 @@ use super::{
     domain_state::InternalDomainState,
 };
 use crate::{
-    native::data_runtime::FrontendDataRuntime,
     query_execution::{
         internal_result_cpu::{InternalResultCpu, InternalResultValue},
         lifecycle_plan::AttemptCredentialStorage,
         statistics::{StatisticsCollectionProgram, completion::StatisticsProtocolTracker},
     },
+    rpc::data_runtime::FrontendDataRuntime,
     task_execution::protocol_facts::AttemptProtocolFactsReceiver,
 };
 
@@ -209,14 +209,14 @@ impl StatisticsComputationOutput {
             .map_err(|error| {
                 use novarocks_execution_contract::failure::FailureProjection;
                 QueryExecutionError::from_execution(
-                novarocks_query::execution_error::ExecutionFailureInput::new(
-                    error.failure_fact(),
-                    novarocks_execution_contract::SafeDetail::truncating(
-                        "statistics result could not retain its original statement payload",
+                    novarocks_query::execution_error::ExecutionFailureInput::new(
+                        error.failure_fact(),
+                        novarocks_execution_contract::SafeDetail::truncating(
+                            "statistics result could not retain its original statement payload",
+                        ),
+                        novarocks_query::execution_error::ExecutionFailureSite::Coordinator,
                     ),
-                    novarocks_query::execution_error::ExecutionFailureSite::Coordinator,
-                ),
-            )
+                )
             })?;
         let artifacts = staged.payload.hand_off(|payload, _| match payload {
             Payload::Statistics(artifacts) => Ok(artifacts),
@@ -364,7 +364,7 @@ pub(crate) fn prepare_statistics_computation(
     })?;
     let (consumer, offers, output) = statistics_computation_consumer(
         &description,
-        template.native_manifest_template().plan(),
+        template.manifest_template().plan(),
         program,
         runtime,
     )?;
@@ -376,7 +376,7 @@ pub(crate) fn prepare_statistics_computation(
         offers,
         crate::query_execution::logical_execution::ComputationDiagnostics::None,
     )
-    .map_err(|_| domain_error("statistics preparation differs from its Native template"))?;
+    .map_err(|_| domain_error("statistics preparation differs from its Template"))?;
     Ok((prepared, output))
 }
 
@@ -433,7 +433,7 @@ pub(crate) fn prepare_delete_verification_computation(
     })?;
     let (consumer, offers, holder) = construct(
         &description,
-        template.native_manifest_template().plan(),
+        template.manifest_template().plan(),
         Domain::DeleteVerification,
         InternalDomainState::DeleteVerification(None),
         runtime,
@@ -446,7 +446,7 @@ pub(crate) fn prepare_delete_verification_computation(
         offers,
         crate::query_execution::logical_execution::ComputationDiagnostics::None,
     )
-    .map_err(|_| domain_error("delete verification differs from its Native template"))?;
+    .map_err(|_| domain_error("delete verification differs from its Template"))?;
     Ok((
         prepared,
         DeleteVerificationComputationOutput {
@@ -465,11 +465,10 @@ impl InternalComputationConsumer for DecodedComputationConsumer {
     fn poll_local_closed(
         &self,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), novarocks_query::api::StatementNativeHealthFailure>>
-    {
+    ) -> std::task::Poll<Result<(), novarocks_query::api::StatementBackendHealthFailure>> {
         self.holder.cpu.poll_join_closed(cx).map(|result| {
             result.map_err(|original| {
-                novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
+                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
                     "Original Internal CPU failure remains in custody",
                     original,
                 )
@@ -477,11 +476,9 @@ impl InternalComputationConsumer for DecodedComputationConsumer {
         })
     }
 
-    fn local_health_failure(
-        &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.holder.cpu.health_failure().map(|original| {
-            novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
+            novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
                 "Original Internal CPU failure remains in custody",
                 original,
             )
@@ -562,7 +559,7 @@ impl InternalComputationConsumer for DecodedComputationConsumer {
                 };
                 let original_end = end.end();
                 // ACK EOF before waiting for all Tasks. This unblocks the
-                // original relay so the same Native driver can observe status.
+                // original relay so the same driver can observe status.
                 let decoded_end = end.complete().await?;
                 #[cfg(test)]
                 holder
@@ -670,7 +667,11 @@ async fn wait_read_only_completion(
             return Err(error);
         }
         let awaiting_origin = if let Some(selected) = tracker.selected_failure() {
-            if let Some(input) = novarocks_query::execution_error::ExecutionFailureInput::from_selected_task(selected) {
+            if let Some(input) =
+                novarocks_query::execution_error::ExecutionFailureInput::from_selected_task(
+                    selected,
+                )
+            {
                 return Err(QueryExecutionError::from_execution(input));
             }
             // The original author has only a peer placeholder. Preserve its

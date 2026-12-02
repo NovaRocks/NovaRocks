@@ -51,10 +51,10 @@ impl Governed {
     pub(crate) fn with_origin(
         endpoint: Option<&novarocks_execution_contract::RuntimeEndpoint>,
     ) -> Self {
-        // Use the existing Native author's actual proposal-observer geometry;
+        // Use the existing author's actual proposal-observer geometry;
         // this fixture creates no alternate WC grant or process quota wallet.
         let source =
-            crate::native::task_transport::NativeTaskOperationSink::proposal_wait_source_geometry(
+            crate::rpc::task_transport::RpcTaskOperationSink::proposal_wait_source_geometry(
                 novarocks_task_codec::TransportBudget::DEFAULT,
             )
             .unwrap();
@@ -87,14 +87,14 @@ impl Governed {
             .unwrap();
         let scope = root.owner.scope();
         // A first control binding must contain the actual source dependency.
-        // Use the same Native origin author as governed_wire; the listener
+        // Use the same Backend origin author as governed_wire; the listener
         // retains this exact fixture endpoint through its real cleanup.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let local_endpoint = novarocks_execution_contract::RuntimeEndpoint::from_socket_addr(
             listener.local_addr().unwrap(),
         );
-        let origin = novarocks_native_adapter::FrontendNativeTransport::plaintext()
-            .selected_network_origin(endpoint.unwrap_or(&local_endpoint).native_endpoint())
+        let origin = novarocks_native_adapter::FrontendRpcTransport::plaintext()
+            .selected_network_origin(endpoint.unwrap_or(&local_endpoint).rpc_endpoint())
             .unwrap()
             .into_owned();
         let mut binding = scope.begin_control_binding().unwrap();
@@ -108,7 +108,7 @@ impl Governed {
         drive(&mut driver);
         let mut ready = match Pin::new(&mut pending).poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(Ok(ready)) => ready,
-            _ => panic!("original selected Native dependency binding grants"),
+            _ => panic!("original selected backend dependency binding grants"),
         };
         ready
             .adjustment
@@ -130,10 +130,10 @@ impl Governed {
             listener,
         }
     }
-    pub(crate) fn authority(&self) -> NativeAsyncActionAuthority {
+    pub(crate) fn authority(&self) -> RpcAsyncActionAuthority {
         self.window
             .retain_alias()
-            .native_action_authority()
+            .backend_action_authority()
             .unwrap()
     }
     pub(crate) fn progress(&mut self) {

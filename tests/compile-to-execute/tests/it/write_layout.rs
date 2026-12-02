@@ -187,7 +187,7 @@ fn sender_package() -> FragmentPackage {
             },
         },
         definition: HashDefinition {
-            algorithm: PartitionHashAlgorithm::NativeHierarchicalV1,
+            algorithm: PartitionHashAlgorithm::HierarchicalV1,
         },
     };
     let cuts = FragmentCuts {

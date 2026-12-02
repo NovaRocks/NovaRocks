@@ -640,15 +640,14 @@ pub(crate) mod test_support {
                     let fact = cause.failure_fact();
                     let evidence = fact.evidence();
                     reported_evidence = Some(evidence);
-                    let (cause, fact) = if evidence
-                        == novarocks_failure_types::FailureEvidence::StopObservation
-                    {
-                        let cause = ExecutionFailure::from_domain(UnownedStop(cause));
-                        let fact = cause.failure_fact();
-                        (cause, fact)
-                    } else {
-                        (cause, fact)
-                    };
+                    let (cause, fact) =
+                        if evidence == novarocks_failure_types::FailureEvidence::StopObservation {
+                            let cause = ExecutionFailure::from_domain(UnownedStop(cause));
+                            let fact = cause.failure_fact();
+                            (cause, fact)
+                        } else {
+                            (cause, fact)
+                        };
                     (
                         TaskConclusion::Terminated(TerminationDetail::Failed(
                             TaskFailure::new_in_phase(

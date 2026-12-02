@@ -17,7 +17,7 @@
 
 //! Fixed statistics consumers over the original current QA/LP/AP Sources.
 
-use crate::fixtures::native_recipe::{
+use crate::fixtures::recipe::{
     StatisticsRecipeCase, TypedStatisticsCustody, admit_statistics_originals, drive_typed,
     original_statistics_body, run_actual_statistics_case,
 };
@@ -190,7 +190,7 @@ impl Drop for OriginalStatisticsCpuCause {
 }
 // A finite typed phase Source, not an arbitrary Fn callback. The fixture uses
 // the same positive factory/offer/receipt and explicitly limits its Provider
-// substitution to this component; it proves no Native/Provider IO profile.
+// substitution to this component; it proves no Provider IO profile.
 struct OriginalStatisticsCpuPhase {
     descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
     epoch: novarocks_spi::connector::ProviderBindingEpoch,
@@ -320,11 +320,10 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
     assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
     if panic {
         assert!(outcome.is_err());
-        let observed =
-            novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                "fixture received original Statistics CPU health",
-                port.local_failure().unwrap(),
-            );
+        let observed = novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+            "fixture received original Statistics CPU health",
+            port.local_failure().unwrap(),
+        );
         assert!(fixture.worker_failure_is::<OriginalStatisticsCpuCause>());
         // Cancelling a borrowed close observation cannot replace the original
         // job, cause or window. A later observer joins that same actual source.

@@ -31,7 +31,7 @@ fn cancellation_view_observes_injected_flag() {
 fn fragment_profile_set_preserves_fragment_profiles() {
     let profile = crate::query_execution::profile::FragmentProfileTree::for_fragment(
         7,
-        novarocks_execution::runtime::profile::Profiler::new("fragment-7").to_native_tree(),
+        novarocks_execution::runtime::profile::Profiler::new("fragment-7").to_tree(),
     );
     let profiles = crate::query_execution::outcome::FragmentProfileSet::new(vec![profile.clone()]);
     assert_eq!(profiles.into_profiles(), vec![profile]);

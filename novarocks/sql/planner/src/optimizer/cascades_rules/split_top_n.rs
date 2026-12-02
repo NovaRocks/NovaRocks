@@ -285,9 +285,7 @@ mod tests {
             fragment: &novarocks_physical_plan::Fragment,
             node: &novarocks_physical_plan::PhysicalNode,
         ) {
-            use {
-                novarocks_expression_types::ExprKind, novarocks_physical_plan::RowMultiplicity,
-            };
+            use {novarocks_expression_types::ExprKind, novarocks_physical_plan::RowMultiplicity};
             assert_eq!(
                 node.output_properties.row_multiplicity,
                 RowMultiplicity::SingleCopy

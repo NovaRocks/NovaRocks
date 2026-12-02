@@ -451,7 +451,7 @@ fn selected_equality_columns(arena: &ScalarArena, expr: ScalarId) -> Option<(Sca
         || right_type != arena.value_type(right)
         || left_type.data_type() != right_type.data_type()
         || left_type.logical_type() != right_type.logical_type()
-        || !OrderedComparisonAlgorithm::NativeScalarOrderV1.supports_value_type(left_type)
+        || !OrderedComparisonAlgorithm::ScalarOrderV1.supports_value_type(left_type)
         || result != arena.value_type(expr)
         || result.data_type() != &DataType::Boolean
         || result.logical_type() != ValueLogicalType::Physical

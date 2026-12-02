@@ -6,7 +6,7 @@ use novarocks_proto::{
 };
 
 #[test]
-fn generated_dtos_and_descriptor_match_the_native_schema_contract() {
+fn generated_dtos_and_descriptor_match_the_schema_contract() {
     assert_eq!(SCHEMA_LEDGER_VERSION, 1);
 
     let _ = common::UniqueId::default();
@@ -1087,7 +1087,7 @@ fn small_control_method_has_a_closed_input_schema() {
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
     let service = pool
         .get_service_by_name("novarocks.NovaRocksGrpc")
-        .expect("Native service descriptor");
+        .expect("RPC service descriptor");
     let method = service
         .methods()
         .find(|method| method.name() == "ApplyTaskControlOperations")

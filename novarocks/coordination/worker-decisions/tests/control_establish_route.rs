@@ -18,7 +18,7 @@
 //! Process control actor: low-frequency directory, ticket and retention policy.
 //! Task creation/preparation capacity never traverses this mailbox.
 //! Pure Root request routing only. The admission stub records exact policy
-//! calls; these tests prove no Work, I/O, source exit or Native publication.
+//! calls; these tests prove no Work, I/O, source exit or Backend publication.
 
 use novarocks_control_runtime_core::identity::{
     Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,
@@ -554,7 +554,7 @@ fn permanent_fence_and_original_participation_expiry_win_until_actual_route_remo
         OperationOutcome::ParticipationTerminalReceipt,
     );
     // Terminal M cannot prove execution exit. These explicit original facts
-    // model P06 retirement and ParticipationCore's H, not an actual Native exit.
+    // model P06 retirement and ParticipationCore's H, not an actual Backend exit.
     f.event(
         2,
         ControlInput::ExecutionRetired {
@@ -588,7 +588,7 @@ fn permanent_fence_and_original_participation_expiry_win_until_actual_route_remo
         .unwrap();
     assert_verdict(&gone, probe, RequestResult::Outcome(OperationOutcome::Gone));
     assert!(gone.effects.is_empty());
-    // These are pure protocol inputs, not claims of an actual Native removal.
+    // These are pure protocol inputs, not claims of an actual Backend removal.
     f.event(
         123,
         ControlInput::HostRemoved {

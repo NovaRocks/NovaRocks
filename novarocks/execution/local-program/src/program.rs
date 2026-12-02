@@ -1107,7 +1107,7 @@ impl ProgramScanSource {
 
 #[derive(Clone, Copy, Debug)]
 enum ProgramNodeIdentity {
-    LegacyNative(i32),
+    Legacy(i32),
     Local(ProgramNodeId),
 }
 
@@ -1121,9 +1121,9 @@ pub struct ProgramNode {
 
 impl ProgramNode {
     /// Existing construction bridge only; it is not a compiled node identity.
-    pub fn new(native_node_id: i32, kind: ProgramNodeKind, output_layout: StaticLayout) -> Self {
+    pub fn new(node_id: i32, kind: ProgramNodeKind, output_layout: StaticLayout) -> Self {
         Self {
-            identity: ProgramNodeIdentity::LegacyNative(native_node_id),
+            identity: ProgramNodeIdentity::Legacy(node_id),
             physical_sources: Arc::from([]),
             kind,
             output_layout,
@@ -1147,12 +1147,12 @@ impl ProgramNode {
     pub const fn local_id(&self) -> Option<ProgramNodeId> {
         match self.identity {
             ProgramNodeIdentity::Local(id) => Some(id),
-            ProgramNodeIdentity::LegacyNative(_) => None,
+            ProgramNodeIdentity::Legacy(_) => None,
         }
     }
-    pub const fn legacy_native_node_id(&self) -> Option<i32> {
+    pub const fn legacy_node_id(&self) -> Option<i32> {
         match self.identity {
-            ProgramNodeIdentity::LegacyNative(id) => Some(id),
+            ProgramNodeIdentity::Legacy(id) => Some(id),
             ProgramNodeIdentity::Local(_) => None,
         }
     }
@@ -1188,7 +1188,7 @@ pub enum LocalProgramError {
     UnreachableNode,
     TooDeep,
     ExpandedLimit,
-    DuplicateNativeNode,
+    DuplicateNode,
     InvalidExpression,
     InvalidNodeShape,
     LayoutMismatch,
@@ -1543,9 +1543,9 @@ impl LocalProgramGraph {
         }
         let mut depths = Vec::with_capacity(nodes.len());
         let mut expansions = Vec::with_capacity(nodes.len());
-        let mut native_ids = BTreeSet::new();
+        let mut ids = BTreeSet::new();
         for (index, node) in nodes.iter().enumerate() {
-            // Only per-Task sidecar nodes require unique native IDs; wrappers
+            // Only per-Task sidecar nodes require unique IDs; wrappers
             // retain the original allowance to share a diagnostic wire ID.
             if node.local_id().is_some_and(|id| id.index() != index) {
                 return Err(LocalProgramError::InvalidNodeShape.into());
@@ -1556,12 +1556,10 @@ impl LocalProgramGraph {
                     | ProgramNodeKind::ExchangeSource { .. }
                     | ProgramNodeKind::TableWriter { .. }
                     | ProgramNodeKind::TableFinish { .. }
-            ) && node
-                .legacy_native_node_id()
-                .is_some_and(|id| !native_ids.insert(id));
+            ) && node.legacy_node_id().is_some_and(|id| !ids.insert(id));
             work.step()?;
             if duplicate {
-                return Err(LocalProgramError::DuplicateNativeNode.into());
+                return Err(LocalProgramError::DuplicateNode.into());
             }
             let recursive_step = usize::from(node.kind.linear_pipeline_input().is_none());
             let mut depth = recursive_step;
@@ -1926,7 +1924,7 @@ impl LocalProgramGraph {
                     .map(|slot| slot.as_u32())
                     .collect::<Vec<_>>();
                 schema
-                    .validate_native_slots(&slots)
+                    .validate_slots(&slots)
                     .map_err(|_| LocalProgramError::InvalidSink)?;
                 let fields = nodes[root.index()].output_layout.schema().fields();
                 for column in schema.columns() {
@@ -1951,7 +1949,7 @@ impl LocalProgramGraph {
                     return Err(LocalProgramError::InvalidSink.into());
                 };
                 schema
-                    .validate_native_slots(&[slot.as_u32()])
+                    .validate_slots(&[slot.as_u32()])
                     .map_err(|_| LocalProgramError::InvalidSink)?;
                 if layout.schema().fields().len() != 1 {
                     return Err(LocalProgramError::InvalidSink.into());
@@ -2916,14 +2914,29 @@ mod tests {
             LocalProgramGraph::try_new(
                 vec![
                     ProgramNode::new(1, ProgramNodeKind::Values { values }, layout.clone()),
-                    ProgramNode::new(2, ProgramNodeKind::GroupedTopN {
-                        input: ProgramNodeId::new(0), group_by: vec![crate::test_support::root(0, 0)],
-                        order_by: vec![SortExpression { expr: crate::test_support::root(0, 0), asc: true, nulls_first: false }],
-                        rank_group_ordinals, limit: 0,
-                        comparator: novarocks_type_contract::OrderedComparisonAlgorithm::NativeScalarOrderV1,
-                        functions: vec![],
-                    }, layout.clone()),
-                ], ProgramNodeId::new(1), &units, profile(&layout), BindingRequirements::try_new(Vec::new()).unwrap(),
+                    ProgramNode::new(
+                        2,
+                        ProgramNodeKind::GroupedTopN {
+                            input: ProgramNodeId::new(0),
+                            group_by: vec![crate::test_support::root(0, 0)],
+                            order_by: vec![SortExpression {
+                                expr: crate::test_support::root(0, 0),
+                                asc: true,
+                                nulls_first: false,
+                            }],
+                            rank_group_ordinals,
+                            limit: 0,
+                            comparator:
+                                novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
+                            functions: vec![],
+                        },
+                        layout.clone(),
+                    ),
+                ],
+                ProgramNodeId::new(1),
+                &units,
+                profile(&layout),
+                BindingRequirements::try_new(Vec::new()).unwrap(),
             )
         };
         assert!(make(vec![0]).is_ok());

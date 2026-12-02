@@ -158,7 +158,9 @@ fn logical_capture_identity_cast_and_nested_keep_original_nonconstant_none() {
         value_type: source.value_type.clone(),
     };
     let nested = TypedExpr {
-        kind: crate::analysis::ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(source.clone())),
+        kind: crate::analysis::ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(
+            source.clone(),
+        )),
         value_type: source.value_type.clone(),
     };
     let args = [source, cast, nested];
@@ -197,7 +199,9 @@ fn logical_capture_typed_null_and_nested_full_type_are_distinct_original_channel
     );
     let null = literal(LiteralValue::Null, nested_type.clone());
     let nested = TypedExpr {
-        kind: crate::analysis::ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(null.clone())),
+        kind: crate::analysis::ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(
+            null.clone(),
+        )),
         value_type: nested_type.clone(),
     };
     let args = [null, nested];

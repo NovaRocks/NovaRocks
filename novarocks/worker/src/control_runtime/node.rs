@@ -212,7 +212,7 @@ impl NodeHostRefusal {
         }
     }
 }
-/// The original pre-R admission error after its rich input and Native
+/// The original pre-R admission error after its rich input and runtime
 /// responsibility have moved to the existing paid Root cleanup owner.
 /// This value contains no opaque capture, partial R or ingress responsibility.
 #[derive(Debug)]
@@ -707,7 +707,7 @@ impl WorkerNodeHost {
         ingress: super::node_api::WorkerIngressResponsibility,
     ) -> NodeRequestRefusal {
         // The caller releases its Participation guard before this Root handoff.
-        // Only the admitted original payload and Native responsibility move;
+        // Only the admitted original payload and runtime responsibility move;
         // no Root RPC, reply cell, or second R is created.
         match self
             .control
@@ -731,7 +731,7 @@ impl WorkerNodeHost {
         use super::participation_host::requests::ParticipationRequestError;
         // No Participation R exists on this exact permission refusal. Do not revive
         // admission or project OwnerFailed: only the paid process cleanup
-        // adopts the original rich input and Native arrival responsibility.
+        // adopts the original rich input and runtime arrival responsibility.
         if admission.partial.is_some()
             || !matches!(admission.error, ParticipationRequestError::AdmissionClosed)
         {
@@ -1722,7 +1722,7 @@ impl WorkerNodeHost {
             );
             return match inspection {
                 Ok(handle) => {
-                    // The actual Native caller still owns this unadmitted
+                    // The actual RPC caller still owns this unadmitted
                     // carrier. Its foreign Drop runs after the owner unlocks.
                     drop(host);
                     drop(payload);

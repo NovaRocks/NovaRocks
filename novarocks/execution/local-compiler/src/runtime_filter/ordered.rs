@@ -63,7 +63,7 @@ fn contract<H, F: ValueSchemaCreationFactory<H>>(
     if !inclusive {
         return Err(unsupported(node, "inclusive ordered runtime-filter domain").into());
     }
-    if *comparator != OrderedComparisonAlgorithm::NativeScalarOrderV1
+    if *comparator != OrderedComparisonAlgorithm::ScalarOrderV1
         || !is_aggregate_topn_key_type(&key.ty)
     {
         return Err(unsupported(node, "Aggregate TopN runtime-filter order key type").into());

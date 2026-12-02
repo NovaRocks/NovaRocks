@@ -1262,7 +1262,7 @@ fn affinity_partitioning(source: ValueId, destination: ValueId) -> EdgePartition
             },
         },
         definition: crate::HashDefinition {
-            algorithm: crate::PartitionHashAlgorithm::NativeHierarchicalV1,
+            algorithm: crate::PartitionHashAlgorithm::HierarchicalV1,
         },
     };
     EdgePartitioning {

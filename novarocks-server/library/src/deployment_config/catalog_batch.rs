@@ -29,14 +29,12 @@ use novarocks_config_value::parse_list;
 use novarocks_connector_contract::{
     CatalogHandle, CatalogManagementMode, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
 };
+use novarocks_execution_contract::membership::CatalogManifest;
 use novarocks_iceberg::catalog_config::{
     IcebergCatalogConfiguration, IcebergCatalogKind, IcebergS3Deployment,
     PreparedIcebergRestDeployment,
 };
-use novarocks_paimon::role_binding::{
-    PausedPaimonDeployment, prepare_paused_paimon_deployment,
-};
-use novarocks_execution_contract::membership::CatalogManifest;
+use novarocks_paimon::role_binding::{PausedPaimonDeployment, prepare_paused_paimon_deployment};
 use novarocks_type_contract::CanonicalFactWriter;
 use novarocks_types::ClusterRole;
 use sha2::{Digest, Sha256};

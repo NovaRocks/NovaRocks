@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native wire reconstruction of execution query options.
+//! RPC wire reconstruction of execution query options.
 
 use novarocks_execution::runtime::query_options::{QueryCacheOptions, QueryOptions};
 use novarocks_proto::novarocks;

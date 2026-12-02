@@ -18,7 +18,7 @@
 //! One complete Direct compiled-pipeline execution. The original checked
 //! Scan/aggregate fixture, connector stream and separate producer/consumer
 //! ports remain the authors. The artifact is local literal membership only;
-//! this does not attest Worker materialization, Hosted preparation or Native.
+//! this does not attest Worker materialization, Hosted preparation or the distributed runtime.
 use super::*;
 use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory};
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};

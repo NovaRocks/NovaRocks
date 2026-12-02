@@ -329,7 +329,7 @@ fn every_prefix(mut invoke: impl FnMut(&Control) -> Result<(), Error>, ordinary:
     }
 }
 #[test]
-fn provider_binding_namespace_success_ordinary_failure_and_native_constructor_tails_preserve_every_original_cause()
+fn provider_binding_namespace_success_ordinary_failure_and_constructor_tails_preserve_every_original_cause()
  {
     let source = binding("lake", "lake");
     let inputs = [(u32::MAX, &source), (0, &source)];

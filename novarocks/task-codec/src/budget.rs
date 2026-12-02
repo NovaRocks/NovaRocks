@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native Task transport payload and queue bounds.
+//! Task transport payload and queue bounds.
 //!
 //! These limits are adapter configuration, not execution-domain facts.
 

@@ -73,7 +73,7 @@ fn request_context() -> ConnectorRequestContext {
     .unwrap()
 }
 
-/// The native retained lease validates the reply's exact scope; tests do not
+/// The retained lease validates the reply's exact scope; tests do not
 /// write a seal or construct a FreshManagementObservation on this boundary.
 struct KeyedManagementObservationCaps {
     descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,

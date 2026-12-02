@@ -569,7 +569,7 @@ impl ExecutionExchangeRegistry {
             .begin_work_admission(stream, frame.item, owner.delivery.as_ref())
             .map_err(slot_failure)?;
         let deliver = || receiver.deliver_admitted_unit(&owner, frame, admission, decode);
-        // The Native caller still holds the exact live route. A replay never
+        // The RPC caller still holds the exact live route. A replay never
         // acquires a decode permit; only the Decode arm creates new chunks.
         match &owner.observation {
             Some(observation) => observation.run(deliver),
@@ -637,7 +637,7 @@ impl Receiver {
                 let sequence = lease.sequence();
                 #[cfg(novarocks_dev_controls)]
                 self.observe_unit_decode("unit_decode_begin", sequence);
-                let sender = ExchangeSenderIdentity::native(
+                let sender = ExchangeSenderIdentity::remote_task(
                     stream.source().task_key(),
                     stream.source().sender_ordinal(),
                 );
@@ -892,7 +892,7 @@ mod tests {
                     2,
                     Duration::from_secs(30),
                     std::num::NonZeroUsize::new(
-                        novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+                        novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
                     )
                     .expect("unit bound"),
                 )
@@ -1144,7 +1144,7 @@ mod tests {
                     2,
                     Duration::from_secs(30),
                     std::num::NonZeroUsize::new(
-                        novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+                        novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
                     )
                     .expect("unit bound"),
                 )
@@ -1354,7 +1354,7 @@ mod tests {
     }
 
     #[test]
-    fn native_unit_limit_rejection_keeps_the_receipts_resource_failure_identity() {
+    fn unit_limit_rejection_keeps_the_receipts_resource_failure_identity() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
         let limit = 96 * 1024 * 1024;
         let fixture = Fixture::with_grantable(1, limit);
@@ -1450,7 +1450,7 @@ mod tests {
             3,
             Duration::from_secs(30),
             std::num::NonZeroUsize::new(
-                novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+                novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
             )
             .unwrap(),
         )

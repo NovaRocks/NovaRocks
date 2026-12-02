@@ -65,7 +65,7 @@ impl MetadataColumn {
         }
     }
 
-    /// Trino `JSON` retains its nominal declaration over native JSON bytes.
+    /// Trino `JSON` retains its nominal declaration over JSON value bytes.
     fn json(name: &str) -> Self {
         Self {
             name: name.to_string(),

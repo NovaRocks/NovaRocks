@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Direct Native observation for the existing raw fixture's original identity.
+//! Direct Execution observation for the existing raw fixture's original identity.
 use super::RawBackendSession;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::test_sessions::{
@@ -42,11 +42,11 @@ impl RawCreationObservationOwner {
             .lock()
             .map_err(|_| anyhow::anyhow!("raw creation observation owner poisoned"))?;
         ensure!(owner.is_none(), "raw creation observation already frozen");
-        ensure!(cluster_size == 3, "raw creation requires native 1FE+3BE");
+        ensure!(cluster_size == 3, "raw creation requires 1FE+3BE");
         // Allocate through the authoritative fixture producer, exactly once.
         let identity = RawBackendSession::declare_identity();
         let mut plan = ClusterTestSessionPlan::new(deadline)?;
-        let root = plan.reserve_transport("native-raw-observations")?;
+        let root = plan.reserve_transport("execution-raw-observations")?;
         let frontend = plan.reserve_launch(RoleSlot::Frontend)?;
         plan.authorize_ordinary_launch(&frontend)?;
         let backend = plan.reserve_launch(RoleSlot::Backend(0))?;
@@ -55,12 +55,12 @@ impl RawCreationObservationOwner {
             "query_execution":{"query_id_hi":identity.0.hi,"query_id_lo":identity.0.lo,"attempt_id":1}});
         ensure!(
             serde_json::to_vec(&parameters)?.len() <= 4096,
-            "raw Native observation parameters exceed bounded input"
+            "raw Execution observation parameters exceed bounded input"
         );
         plan.authorize_launch(
             &backend,
             vec![DomainGrant {
-                domain: "native-observation".into(),
+                domain: "execution-observation".into(),
                 grant_id: "raw-grpc-q1".into(),
                 parameters,
             }],

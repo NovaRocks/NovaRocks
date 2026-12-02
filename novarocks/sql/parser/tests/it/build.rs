@@ -441,7 +441,9 @@ fn select_relation_aliases_and_grouping_match_parser() {
         build::group_by(vec![column]),
     )
     .expect("nonempty SELECT");
-    let built = build::query(SetExpr::Select(novarocks_sql_parser::ast::AstBox::new(select)));
+    let built = build::query(SetExpr::Select(novarocks_sql_parser::ast::AstBox::new(
+        select,
+    )));
     let parsed = query(
         "SELECT s.k1 AS k, COUNT(*) n FROM \"cat\".\"db\".\"source\" FOR VERSION AS OF 'branch\\tail' AS s \
          LEFT JOIN (VALUES ROW(1)) v(k1) ON s.k1 = v.k1 WHERE s.k1 IS NOT NULL GROUP BY s.k1",
@@ -462,8 +464,10 @@ fn select_relation_aliases_and_grouping_match_parser() {
     )
     .expect("wildcard SELECT");
     assert!(
-        build::query(SetExpr::Select(novarocks_sql_parser::ast::AstBox::new(select)))
-            .syntax_eq(&query("SELECT *, t.* FROM t"))
+        build::query(SetExpr::Select(novarocks_sql_parser::ast::AstBox::new(
+            select
+        )))
+        .syntax_eq(&query("SELECT *, t.* FROM t"))
     );
 }
 
@@ -915,7 +919,10 @@ fn control_producers_keep_branch_wrappers_safe_flags_and_declaration_spans() {
         panic!("NOT")
     };
     assert_eq!(negation.operator, ast::UnaryOperator::Not);
-    assert_eq!(negation.span, novarocks_sql_parser::Span::new(0, source.len()));
+    assert_eq!(
+        negation.span,
+        novarocks_sql_parser::Span::new(0, source.len())
+    );
     let Expr::Exists(exists) = negation.expression.as_ref() else {
         panic!("exists")
     };
@@ -923,12 +930,21 @@ fn control_producers_keep_branch_wrappers_safe_flags_and_declaration_spans() {
     let Expr::Subquery(subquery) = &exists.subquery else {
         panic!("subquery wrapper")
     };
-    assert_eq!(subquery.span, novarocks_sql_parser::Span::new(11, source.len()));
+    assert_eq!(
+        subquery.span,
+        novarocks_sql_parser::Span::new(11, source.len())
+    );
     let Expr::Lambda(lambda) = expression("(x, y) -> x + y") else {
         panic!("lambda")
     };
-    assert_eq!(lambda.arguments[0].span, novarocks_sql_parser::Span::new(1, 2));
-    assert_eq!(lambda.arguments[1].span, novarocks_sql_parser::Span::new(4, 5));
+    assert_eq!(
+        lambda.arguments[0].span,
+        novarocks_sql_parser::Span::new(1, 2)
+    );
+    assert_eq!(
+        lambda.arguments[1].span,
+        novarocks_sql_parser::Span::new(4, 5)
+    );
     assert!(expression("x -> x").syntax_eq(&expression("(x) -> x")));
 }
 

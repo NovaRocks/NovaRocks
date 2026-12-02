@@ -201,7 +201,7 @@ enum ProgramReason {
     LocalProgramUnreachableNode = 244,
     LocalProgramTooDeep = 245,
     LocalProgramExpandedLimit = 246,
-    LocalProgramDuplicateNativeNode = 247,
+    LocalProgramDuplicateNode = 247,
     LocalProgramInvalidExpression = 248,
     LocalProgramInvalidNodeShape = 249,
     LocalProgramLayoutMismatch = 250,
@@ -387,9 +387,9 @@ impl FailureProjection for LocalProgramError {
                 ResourceDimension::Items,
                 crate::MAX_PROGRAM_EXPANDED_OCCURRENCES,
             ),
-            Self::DuplicateNativeNode => fact(
+            Self::DuplicateNode => fact(
                 FailureClass::Invariant,
-                ProgramReason::LocalProgramDuplicateNativeNode as u16,
+                ProgramReason::LocalProgramDuplicateNode as u16,
             ),
             Self::InvalidExpression => fact(
                 FailureClass::Invariant,

@@ -40,7 +40,7 @@ impl ScalarPayload {
             value_type: ScalarValueType::SignedInteger(64),
         })
         .unwrap()
-        .bind_native_slots(&[0])
+        .bind_slots(&[0])
         .unwrap();
         let cursor = ScalarLeafCursor::try_new(
             &schema,

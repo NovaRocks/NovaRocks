@@ -114,7 +114,7 @@ impl TaskPreparationView {
 }
 
 /// One actual preparation body owns one original, finite set of Task capabilities.
-/// Metadata gets only a weak stop view. Moving this context into the Native
+/// Metadata gets only a weak stop view. Moving this context into the runtime
 /// host cannot copy the finisher or sign another settlement registration.
 pub struct TaskPreparationContext<'a> {
     owner: Arc<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>,
@@ -226,7 +226,7 @@ impl<'a> TaskPreparationContext<'a> {
     ) {
         (self.admission.clone(), self.task_key)
     }
-    /// Move the complete original capture once, before the Native builder
+    /// Move the complete original capture once, before the builder
     /// attaches any kernel or completion callback. An error returns no partial
     /// set, and metadata views expose no capability factory.
     pub fn take_capture(&mut self) -> Result<TaskPreparationCapture, TaskPreparationCaptureTaken> {

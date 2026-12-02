@@ -66,7 +66,7 @@ pub enum TaskExecutionError {
     /// The original logical owner refused this operation; preserve its reason
     /// and normal stop observation instead of reconstructing it from text.
     Actor(crate::failure::HostProjectedFailure),
-    NativeTransport(crate::failure::HostProjectedFailure),
+    RpcTransport(crate::failure::HostProjectedFailure),
     Establish(crate::failure::HostProjectedFailure),
     /// The static schedule cannot be turned into a legal task graph.
     Schedule(String),
@@ -145,7 +145,7 @@ pub enum TaskExecutionError {
         rejection:
             novarocks_execution_contract::operation::OperationResult<std::convert::Infallible>,
     },
-    /// A settled local or native-ingress failure has no Worker receipt.
+    /// A settled local or rpc-ingress failure has no Worker receipt.
     DispatchRejected {
         kind: OperationKind,
         result: OperationDispatchResult,
@@ -330,10 +330,9 @@ impl fmt::Display for TaskExecutionError {
             Self::Workload(error) | Self::HostExecution(error) => {
                 std::fmt::Display::fmt(error, formatter)
             }
-            Self::NativeTransport(error) => write!(
-                formatter,
-                "native Task transport construction failed: {error}"
-            ),
+            Self::RpcTransport(error) => {
+                write!(formatter, "Task transport construction failed: {error}")
+            }
             Self::Actor(error) => write!(
                 formatter,
                 "logical execution actor refused Task protocol work: {error}"
@@ -437,7 +436,7 @@ impl std::error::Error for TaskExecutionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Workload(error) | Self::HostExecution(error) => Some(error),
-            Self::NativeTransport(error) => Some(error),
+            Self::RpcTransport(error) => Some(error),
             Self::Actor(error) => Some(error),
             Self::Establish(error) => Some(error),
             _ => None,
@@ -484,7 +483,7 @@ pub(crate) fn dispatch_rejection(
             K::Execution => TaskExecutionError::HostExecution(*input),
             K::SplitAssignment => TaskExecutionError::SplitAssignment(*input),
             K::LogicalActor => TaskExecutionError::Actor(*input),
-            K::NativeTransport => TaskExecutionError::NativeTransport(*input),
+            K::RpcTransport => TaskExecutionError::RpcTransport(*input),
             K::EstablishAuthorization => TaskExecutionError::Establish(*input),
         };
     }

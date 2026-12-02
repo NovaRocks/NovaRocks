@@ -18,7 +18,7 @@
 //! Shared-client session effects and exact pre-GET statement observation.
 //! Literal DML counts come from this finite input, independently of the wire.
 
-use super::native_sql_controls::{SqlIntentOwner, StatementSpec};
+use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::{
     actors::sql,
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
@@ -81,7 +81,7 @@ impl Scenario for SharedSqlClient {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "shared SQL client requires native 1FE+3BE"
+            "shared SQL client requires 1FE+3BE"
         );
         let path = context.scenario_root().join("shared-client-warehouse");
         let registration = resource_registration::register(
@@ -298,7 +298,7 @@ fn refused_arm_cancels_unstarted(
         }
     };
     ensure!(
-        format!("{refusal:#}").contains("SQL differs from its frozen Native submission"),
+        format!("{refusal:#}").contains("SQL differs from its frozen Submission"),
         "unexpected arm refusal: {refusal:#}"
     );
     let oracle = crate::actors::trino_protocol::TrinoClient::new(

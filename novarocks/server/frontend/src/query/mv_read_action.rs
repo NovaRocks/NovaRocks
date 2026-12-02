@@ -37,7 +37,7 @@ use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::{
         CommandError, CommandErrorKind, LocalResultProducer, OwnedLocalResult,
-        StatementNativeHealthFailure, build_string_query_result,
+        StatementBackendHealthFailure, build_string_query_result,
     },
     execution_error::ExecutionFailureInput,
     session_control::{
@@ -189,13 +189,13 @@ fn domain_error(error: MvApplicationError) -> QueryServiceError {
         crate::mv::command::mv_application_command_error(error),
     ))
 }
-fn health(cause: Arc<dyn std::error::Error + Send + Sync>) -> StatementNativeHealthFailure {
-    StatementNativeHealthFailure::actual_exit_unproven(
+fn health(cause: Arc<dyn std::error::Error + Send + Sync>) -> StatementBackendHealthFailure {
+    StatementBackendHealthFailure::actual_exit_unproven(
         "MV read original physical exit is unproven",
         cause,
     )
 }
-fn store_health(cause: SharedFailureCause) -> StatementNativeHealthFailure {
+fn store_health(cause: SharedFailureCause) -> StatementBackendHealthFailure {
     health(Arc::new(cause))
 }
 #[derive(Debug)]
@@ -231,7 +231,7 @@ struct State {
     marker: Option<Result<(), ExecutionFailureInput>>,
     cpu: InternalResultCpu,
     refusal: Option<QueryServiceError>,
-    raw_health: Option<StatementNativeHealthFailure>,
+    raw_health: Option<StatementBackendHealthFailure>,
     ordinary_io: Option<WorkError>,
     wake: Arc<Wake>,
     in_foreign: bool,
@@ -304,7 +304,7 @@ pub(crate) fn prepare(
     }))
 }
 impl State {
-    fn local_health(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health(&self) -> Option<StatementBackendHealthFailure> {
         self.raw_health
             .clone()
             .or_else(|| self.job.as_ref().and_then(MvCpuJob::local_health_failure))
@@ -382,7 +382,7 @@ impl State {
     fn poll_explain_closed(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         let Some(explain) = self.explain.as_mut() else {
             return Poll::Ready(Ok(()));
         };
@@ -661,7 +661,7 @@ impl State {
     fn poll_close(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if self.closed {
             return Poll::Ready(Ok(()));
         }
@@ -702,13 +702,13 @@ impl GovernedStatementAction for Action {
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
         self.state.as_mut().unwrap().poll_action(owner, cx)
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.state.as_ref().and_then(State::local_health)
     }
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() {
             return Err(health(Arc::new(WorkError::Conflict)));
         }
@@ -726,7 +726,7 @@ impl GovernedStatementResidual for Residual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.state.poll_close(cx)
     }
 }

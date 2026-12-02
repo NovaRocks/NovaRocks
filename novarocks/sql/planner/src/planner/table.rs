@@ -477,7 +477,7 @@ pub enum ScanSource {
 
 /// Build a tokenized scan carrier for owner-side unit tests.  The token is
 /// deliberately non-serializable and is only useful for tests that exercise
-/// SQL/native shape projection without scan preparation.  Tests that prepare
+/// SQL/shape projection without scan preparation.  Tests that prepare
 /// a scan must instead allocate the token from a `QueryTableBindingStore` and
 /// retain the matching materialization there.
 #[cfg(any(test, novarocks_dev_controls))]

@@ -15,19 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native admission acquisition for the non-actor replacement qualification.
+//! Backend admission acquisition for the non-actor replacement qualification.
 //!
 //! The logical owner supplies its original immutable admission request and
 //! send generation. This client drives the original WC queue input, process
-//! queue, Native action and Apply custody for one physical send. Retry and
+//! queue, Backend action and Apply custody for one physical send. Retry and
 //! qualification settlement stay with the logical owner.
 
 use super::transport::{
     OriginalQueuedInput, PreparedSingleSend, SendKey, SingleSendContext, SingleSendError,
     SingleSendResult, send_queue_resources,
 };
-use crate::native::transport_capacity::{
-    NativeTransportCapacity, TransportCapacityError, TransportCapacityLane,
+use crate::rpc::transport_capacity::{
+    RpcTransportCapacity, TransportCapacityError, TransportCapacityLane,
 };
 use crate::task_execution::{
     intent::{AckPayload, OperationAcknowledgement, OperationIntent},
@@ -83,7 +83,7 @@ pub(crate) struct ReplacementAdmissionSend {
 }
 
 #[derive(Debug)]
-#[must_use = "retain any unresolved original Native retirement proof"]
+#[must_use = "retain any unresolved original backend retirement proof"]
 #[expect(
     clippy::large_enum_variant,
     reason = "A refused replacement send returns the original send error and its unresolved retirement proof."
@@ -203,7 +203,7 @@ pub(crate) enum ReplacementQueueError {
 #[must_use = "the returned guard must enter the original Source or roll back before WC queue exit"]
 pub(crate) async fn reserve_replacement_send(
     ledger: &RuntimeLedger,
-    layout: &NativeTransportCapacity,
+    layout: &RpcTransportCapacity,
     qualification: &WorkObligation,
     generation: Generation,
     request: AcquireParticipationAdmissionTicket,

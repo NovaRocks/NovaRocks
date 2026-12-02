@@ -321,9 +321,7 @@ mod tests {
         assert_eq!(write.attempt(), id); // Identity survives consumption of the transaction.
         assert_eq!(
             observation.peek().unwrap(),
-            Some(novarocks_state_store::AttemptOutcome::Committed(
-                receipt
-            ))
+            Some(novarocks_state_store::AttemptOutcome::Committed(receipt))
         );
         write.close_in().await.unwrap();
         drop(write);

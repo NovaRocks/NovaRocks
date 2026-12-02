@@ -119,9 +119,7 @@ impl CompletionFactOwners {
         self
     }
 
-    fn materialized_view_management(
-        &self,
-    ) -> Arc<novarocks_mv::management::ManagementEntrance> {
+    fn materialized_view_management(&self) -> Arc<novarocks_mv::management::ManagementEntrance> {
         Arc::clone(self.mv_readiness.management())
     }
 
@@ -357,10 +355,8 @@ impl StatementFactScope {
 
 /// Answers relation lookups from the frontend catalog.
 pub(crate) struct FrontendCatalogFacts {
-    local_views: Result<
-        novarocks_query::view::LocalViewSnapshot,
-        novarocks_sql::compiler::SqlCompileError,
-    >,
+    local_views:
+        Result<novarocks_query::view::LocalViewSnapshot, novarocks_sql::compiler::SqlCompileError>,
     owners: CompletionFactOwners,
     scope: StatementFactScope,
     // One original fact source serializes its own observation rounds. This
@@ -625,9 +621,7 @@ pub(crate) fn install_frontend_fact_source(
     owners: CompletionFactOwners,
     scope: StatementFactScope,
     session: ConnectorSession,
-    session_properties: Arc<
-        novarocks_query::sql::session::registry::SessionPropertyInputs,
-    >,
+    session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
 ) -> Result<(), String> {
     let mut scope = scope;
     let owned_catalog_cpu = scope.planning.as_mut().and_then(|input| {

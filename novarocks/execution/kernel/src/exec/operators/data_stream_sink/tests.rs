@@ -55,9 +55,9 @@ fn variant_instance_shuffle_spreads_only_complete_grouping_occurrences() {
     let mut step = DriverStep::new(&control, &mut budget, &mut conversions);
     let mut cursor = 0;
     for algorithm in [
-        PartitionHashAlgorithm::NativeVariantV1,
-        PartitionHashAlgorithm::NativeVariantGroupingV1,
-        PartitionHashAlgorithm::NativeVariantGroupingV1,
+        PartitionHashAlgorithm::VariantV1,
+        PartitionHashAlgorithm::VariantGroupingV1,
+        PartitionHashAlgorithm::VariantGroupingV1,
     ] {
         let keys = CompiledPartitionBatch {
             arrays: vec![array.clone()],
@@ -76,7 +76,7 @@ fn variant_instance_shuffle_spreads_only_complete_grouping_occurrences() {
         }
         assert!(routes.iter().all(Option::is_some));
         assert_eq!(routes[0], routes[1]);
-        if algorithm == PartitionHashAlgorithm::NativeVariantV1 {
+        if algorithm == PartitionHashAlgorithm::VariantV1 {
             assert_eq!(routes[2], routes[3]);
             assert_eq!(cursor, 0);
         } else {
@@ -111,7 +111,8 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         pending_bytes_per_dest: Vec::new(),
         pending_payloads_per_dest: Vec::new(),
         max_transmit_batched_bytes: 1,
-        max_unit_payload_bytes: novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+        max_unit_payload_bytes:
+            novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
         finished: AtomicBool::new(false),
         aborting: AtomicBool::new(false),
         finishing: AtomicBool::new(false),
@@ -2197,7 +2198,7 @@ mod typed_sender_header_tests {
     #[test]
     fn oversized_typed_nested_json_preserves_sql_null_and_original_bytes() {
         let fixture = Fixture::new();
-        let tracker = MemTracker::new_root("sender typed native JSON slice");
+        let tracker = MemTracker::new_root("sender typed JSON value slice");
         let factory = actual_factory(tracker.clone());
         let pure = ValueTypeStorageLifetime::pure();
         let item = ValueTypeRef::try_new(
@@ -2897,7 +2898,7 @@ fn conditional_network_routes_true_keys_and_round_robins_false_or_null_rows() {
     );
     let mut cursor = 0;
     let rows = instance_partition_rows(&batch, &source, 6, 3, &mut cursor, &mut ctx).unwrap();
-    // Frozen native tuple(7) = 0xba4003266beeb280; InstanceV1 modulo 3 = 0.
+    // Frozen tuple(7) = 0xba4003266beeb280; InstanceV1 modulo 3 = 0.
     // TRUE 0/3 share that owner; FALSE/NULL 1/2/4/5 use 0/1/2/0.
     assert_eq!(rows, vec![vec![0, 1, 3, 5], vec![2], vec![4]]);
     assert_eq!(cursor, 1);
@@ -3020,7 +3021,7 @@ fn ordinary_v2_network_colocates_reordered_maps_without_changing_v1() {
     let batch = CompiledPartitionBatch {
         arrays: vec![source.columns()[0].clone()],
         types: vec![ty],
-        route: CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::NativeExchangeV2),
+        route: CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::ExchangeV2),
         selected_rows: None,
         owner,
     };

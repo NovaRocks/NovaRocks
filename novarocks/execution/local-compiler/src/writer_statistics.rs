@@ -29,7 +29,7 @@
 //!
 //! The frontend freezes the writer's actual materialized Value context. Its
 //! root domain belongs to the original flow, while its use is not an expression
-//! invocation. Both native carriers borrow that receipt through one preparation
+//! invocation. Both carriers borrow that receipt through one preparation
 //! body; this compiler never reconstructs a substitute context.
 
 use crate::{

@@ -663,7 +663,7 @@ impl StatisticsCpuFixture {
     }
     pub(crate) fn take_joined_for_disposition(
         &self,
-        observed: &novarocks_query::api::StatementNativeHealthFailure,
+        observed: &novarocks_query::api::StatementBackendHealthFailure,
     ) -> Result<ProviderCreatorFixtureDisposition, &'static str> {
         let mut loan = CreatorPortLoan::take(&self.original)
             .map_err(|_| "fixture requires the original free observer slot")?;

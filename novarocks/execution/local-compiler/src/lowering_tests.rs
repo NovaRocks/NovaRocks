@@ -480,7 +480,7 @@ fn scalar_result_lowering_preserves_one_empty_row_sparse_sources_and_full_owner(
     assert_eq!(graph.root(), ProgramNodeId::new(3));
     for (node, physical) in graph.nodes().iter().zip([u32::MAX, 0, 41, 7]) {
         assert_eq!(node.physical_sources()[0].get(), physical);
-        assert!(node.legacy_native_node_id().is_none());
+        assert!(node.legacy_node_id().is_none());
     }
     let ProgramNodeKind::Values { values } = graph.nodes()[0].kind() else {
         panic!("actual Values")

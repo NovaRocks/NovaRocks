@@ -18,9 +18,7 @@
 //! Stable original governance custody and actual Source/failure-job rendezvous.
 //! These levels report their authors' completed work; they grant no capacity.
 
-use novarocks_query::coordination::executor::{
-    GovernanceExecutor, GovernanceOwnerState,
-};
+use novarocks_query::coordination::executor::{GovernanceExecutor, GovernanceOwnerState};
 use std::task::Waker;
 use std::{
     mem::ManuallyDrop,

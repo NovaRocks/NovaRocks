@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native rendering of already-decided Worker task lifecycle facts.
+//! RPC rendering of already-decided Worker task lifecycle facts.
 //!
 //! The Worker remains the only task/participation lifecycle owner. This adapter
 //! renders its settled facts as role-local evidence, metrics, and result-buffer
@@ -30,12 +30,12 @@ use novarocks_worker::{
 };
 
 #[derive(Debug)]
-struct NativeTaskExecutionPorts {
+struct RpcTaskExecutionPorts {
     #[cfg(novarocks_dev_controls)]
-    observations: Option<Arc<crate::test_observation_controls::NativeObservationControls>>,
+    observations: Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
 }
 
-impl TaskProtocolObserver for NativeTaskExecutionPorts {
+impl TaskProtocolObserver for RpcTaskExecutionPorts {
     fn observe(&self, event: TaskProtocolEvent) {
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = self.observations.as_deref() {
@@ -46,7 +46,7 @@ impl TaskProtocolObserver for NativeTaskExecutionPorts {
     }
 }
 
-impl TaskResultLifecycle for NativeTaskExecutionPorts {
+impl TaskResultLifecycle for RpcTaskExecutionPorts {
     fn discard_task(&self, identity: TaskIdentity) {
         novarocks_worker::result_buffer::discard_task(identity);
     }
@@ -56,23 +56,23 @@ impl TaskResultLifecycle for NativeTaskExecutionPorts {
     }
 }
 
-impl TaskExecutionMetrics for NativeTaskExecutionPorts {
+impl TaskExecutionMetrics for RpcTaskExecutionPorts {
     fn record_task_created(&self) {
         crate::backend_metrics::record_task_execution_task_created();
     }
 }
 
-/// Builds the Native role-local effects injected into the Worker task owner.
+/// Builds the role-local effects injected into the Worker task owner.
 pub fn backend_task_execution_ports(
     execution_health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
     #[cfg(novarocks_dev_controls)] observations: Option<
-        Arc<crate::test_observation_controls::NativeObservationControls>,
+        Arc<crate::test_observation_controls::BackendObservationControls>,
     >,
     #[cfg(novarocks_dev_controls)] participation_observer: Option<
         Arc<dyn novarocks_worker::ParticipationLifecycleObserver>,
     >,
 ) -> TaskExecutionPorts {
-    let adapter = Arc::new(NativeTaskExecutionPorts {
+    let adapter = Arc::new(RpcTaskExecutionPorts {
         #[cfg(novarocks_dev_controls)]
         observations,
     });
@@ -139,7 +139,7 @@ fn emit_task(
 /// base graph DOP; this marker carries no scheduling authority.
 #[cfg(novarocks_dev_controls)]
 pub(crate) fn emit_prepared_task_dop(
-    controls: Option<&crate::test_observation_controls::NativeObservationControls>,
+    controls: Option<&crate::test_observation_controls::BackendObservationControls>,
     identity: TaskIdentity,
     task_key: novarocks_types::UniqueId,
     dop: usize,
@@ -167,7 +167,7 @@ pub(crate) fn emit_prepared_task_dop(
 /// renders the exact bound channel contract, with no installation authority.
 #[cfg(novarocks_dev_controls)]
 pub(crate) fn emit_prepared_client_root(
-    controls: Option<&crate::test_observation_controls::NativeObservationControls>,
+    controls: Option<&crate::test_observation_controls::BackendObservationControls>,
     identity: TaskIdentity,
     contract: &novarocks_result_types::RootOutputContract,
 ) {
@@ -188,7 +188,7 @@ pub(crate) fn emit_prepared_client_root(
 
 #[cfg(novarocks_dev_controls)]
 fn emit(
-    controls: &crate::test_observation_controls::NativeObservationControls,
+    controls: &crate::test_observation_controls::BackendObservationControls,
     event: TaskProtocolEvent,
 ) {
     let (execution, process) = match &event {
@@ -307,7 +307,7 @@ fn emit(
 
 #[cfg(novarocks_dev_controls)]
 fn resolve_observer(
-    controls: &crate::test_observation_controls::NativeObservationControls,
+    controls: &crate::test_observation_controls::BackendObservationControls,
     execution: novarocks_types::QueryExecutionId,
 ) -> Option<Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>> {
     match controls.observation_for(
@@ -316,7 +316,7 @@ fn resolve_observer(
     ) {
         Ok(observer) => observer,
         Err(error) => {
-            eprintln!("Native task observation rejected: {error}");
+            eprintln!("Task observation rejected: {error}");
             None
         }
     }
@@ -332,7 +332,7 @@ pub(crate) struct PreparedTaskValueObservation {
 #[cfg(novarocks_dev_controls)]
 impl PreparedTaskValueObservation {
     pub(crate) fn resolve(
-        controls: Option<&crate::test_observation_controls::NativeObservationControls>,
+        controls: Option<&crate::test_observation_controls::BackendObservationControls>,
         identity: TaskIdentity,
     ) -> Option<Self> {
         Some(Self {
@@ -526,7 +526,7 @@ impl PreparedTaskValueObservation {
 
 #[cfg(novarocks_dev_controls)]
 fn task_observer(
-    controls: &crate::test_observation_controls::NativeObservationControls,
+    controls: &crate::test_observation_controls::BackendObservationControls,
     identity: TaskIdentity,
 ) -> Option<Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>> {
     if !controls.owns_backend(identity.backend_process_id()) {

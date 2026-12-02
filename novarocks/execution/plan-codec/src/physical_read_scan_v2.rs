@@ -36,8 +36,8 @@ use crate::{
 };
 use novarocks_connector_contract as c;
 use novarocks_physical_plan::NodeId;
-use novarocks_proto_codec::{FieldPath, ProtocolError, connector_read as codec};
 use novarocks_proto::{connector_read as cv, physical_package_v2 as w};
+use novarocks_proto_codec::{FieldPath, ProtocolError, connector_read as codec};
 use novarocks_type_contract::ValueSchemaCreation;
 use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
 use std::{alloc::Layout, collections::BTreeMap, convert::Infallible, fmt, sync::Arc};

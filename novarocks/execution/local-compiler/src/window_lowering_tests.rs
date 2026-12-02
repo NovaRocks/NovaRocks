@@ -1279,7 +1279,7 @@ fn compile_hosted_window_output(
 
 #[test]
 fn window_typed_output_actual_birth_is_inside_original_compile_observer() {
-    // This is the pure callback/body contract. Native tests separately prove
+    // This is the pure callback/body contract. tests separately prove
     // original GLOBAL funding, attributed allocation origins and last aliases.
     let direct = try_compile(&mixed()).unwrap();
     let mut host = WindowOutputHost {

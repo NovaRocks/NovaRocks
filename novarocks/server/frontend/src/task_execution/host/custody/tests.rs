@@ -644,13 +644,13 @@ impl WithdrawalInbox {
             .into_standing_input()
             .unwrap()
     }
-    pub(crate) fn reserve_native_receipt(
+    pub(crate) fn reserve_backend_receipt(
         &self,
         work: &novarocks_control_runtime::obligation::WorkObligation,
         key: crate::task_execution::host::transport::SendKey,
         kind: novarocks_execution_contract::OperationKind,
-    ) -> crate::task_execution::host::transport::NativeReceiptInput {
-        crate::task_execution::host::transport::NativeReceiptInput::new(
+    ) -> crate::task_execution::host::transport::BackendReceiptInput {
+        crate::task_execution::host::transport::BackendReceiptInput::new(
             key,
             kind,
             self.reserve_standing(work),
@@ -1449,9 +1449,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             sources::AttemptEstablishFacts,
         },
     };
-    use novarocks_attempt::effect::{
-        AttemptEffect, EffectBody, EffectClass, OperationIntent,
-    };
+    use novarocks_attempt::effect::{AttemptEffect, EffectBody, EffectClass, OperationIntent};
     use novarocks_attempt::port_output::{
         AttemptAuthorization, AttemptTerminal, AttemptToLogical, AttemptToLogicalBody,
     };
@@ -1576,8 +1574,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             let FrontendInput::Logical(input) = input else {
                 panic!("original final LP inlet")
             };
-            let novarocks_logical_execution::input::LogicalInput::AttemptPort(message) =
-                *input
+            let novarocks_logical_execution::input::LogicalInput::AttemptPort(message) = *input
             else {
                 unreachable!()
             };
@@ -2260,10 +2257,9 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             body: LogicalHostEffect::Protocol(Box::new(
                 novarocks_logical_execution::effect::LogicalEffect {
                     action: novarocks_logical_execution::LogicalActionId::new(id(number)),
-                    body:
-                        novarocks_logical_execution::effect::LogicalEffectBody::AttemptPort(
-                            Box::new(message.clone()),
-                        ),
+                    body: novarocks_logical_execution::effect::LogicalEffectBody::AttemptPort(
+                        Box::new(message.clone()),
+                    ),
                 },
             )),
         }));
@@ -3088,9 +3084,7 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
                     queued_at: MonotonicInstant::ORIGIN,
                     queued_inputs: Box::new([grant]),
                 },
-                reservation: novarocks_attempt::capacity::ReservationToken(
-                    NonZeroU64::MIN,
-                ),
+                reservation: novarocks_attempt::capacity::ReservationToken(NonZeroU64::MIN),
             },
         })
     };

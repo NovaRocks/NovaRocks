@@ -588,7 +588,7 @@ mod tests {
     static NO_TABLES: NoTables = NoTables;
 
     // These original component fixtures intentionally use unscoped metadata.
-    // They prove binding/type behavior, not full compiler or native admission.
+    // They prove binding/type behavior, not full compiler or admission.
     // Presence-scoped refusals and the declaration shortcut are guarded below.
     fn context(control: &SqlCompileControl) -> AnalyzerContext<'_> {
         AnalyzerContext {
@@ -647,11 +647,11 @@ mod tests {
                     ValueLogicalType::Json,
                 )
                 .unwrap(),
-                JsonPathInputFormat::Native,
+                JsonPathInputFormat::JsonValue,
             ),
         ] {
-            let (result_type, expected_output) = if format == JsonPathInputFormat::Native {
-                (input_type.clone(), JsonPathOutput::Native)
+            let (result_type, expected_output) = if format == JsonPathInputFormat::JsonValue {
+                (input_type.clone(), JsonPathOutput::JsonValue)
             } else {
                 (
                     FunctionValueType::new(DataType::Utf8View, true),
@@ -910,8 +910,11 @@ mod tests {
             vec![build::string("$."), build::string("a")],
             novarocks_sql_parser::SYNTHETIC,
         );
-        let mut call =
-            ordinary_constructor("json_query", vec![input, path], novarocks_sql_parser::SYNTHETIC);
+        let mut call = ordinary_constructor(
+            "json_query",
+            vec![input, path],
+            novarocks_sql_parser::SYNTHETIC,
+        );
         let ast::Expr::FunctionCall(function) = &mut call else {
             panic!("ordinary call");
         };

@@ -1009,12 +1009,12 @@ fn required_array_child_buffers_keep_original_result_custody_until_last_alias_ex
 
 #[test]
 fn table_procedure_retention_uses_the_original_required_constant_interpreter() {
-    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
     use novarocks_query::sql::{
         table_procedure::{BoundProcedureArgument, BoundProcedureValue},
         trino_table_command::bind_trino_table_execute,
     };
     use novarocks_spi::connector::{ConnectorProviderId, DdlPropertyValue};
+    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let fixture = Fixture::new();
     let control = SqlCompileControl::unbounded();

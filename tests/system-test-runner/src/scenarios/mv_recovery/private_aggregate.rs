@@ -92,8 +92,8 @@ fn with_successor<T>(
             objects.endpoint(),
         )?;
         disable_aggregate_observation_caches(&mut launch);
-        launch.native_trust_fixture = launch
-            .native_trust_fixture
+        launch.rpc_trust_fixture = launch
+            .rpc_trust_fixture
             .with_deployment_id(&peer_name.replace('-', "_"))?;
         let mut peer = if erase_store {
             context.handle().remove_stopped_fe_state_store()?;
@@ -217,7 +217,7 @@ fn calibrate(
         serde_json::to_vec_pretty(&serde_json::json!({
             "history_rows": 196608, "old_east_amounts": [10, 20], "batch_amount": 30, "selected": explain,
             "historical_source_paths": historical, "positive_read_paths": positive_reads,
-            "expected_source_paths": delta, "actual_source_paths": files, "native_pages": result.pages,
+            "expected_source_paths": delta, "actual_source_paths": files, "pages": result.pages,
             "positive_control": &recorded[positive_start..], "ordinary_refresh": &observed[start..],
         }))?,
     )?;

@@ -17,7 +17,7 @@
 
 //! Lower one admitted stream receiver into the existing ExchangeSource owner.
 //! The receiver's layout ordinal `i` is the cut's import `i`; the address is
-//! taken from the exact inbound cut, never from a legacy native node ID.
+//! taken from the exact inbound cut, never from a legacy node ID.
 
 use crate::{assert_rows::reserve_vec, lowering::FragmentCompileError};
 use novarocks_local_program::{CompiledExchangeInput, ProgramNodeKind, StaticLayout};

@@ -152,7 +152,7 @@ fn project_task_failure(
         | E::HostExecution(host)
         | E::SplitAssignment(host)
         | E::Actor(host)
-        | E::NativeTransport(host)
+        | E::RpcTransport(host)
         | E::Establish(host) => resolve_host(host.original).ok_or(
             FailureProjectionError::MissingOriginalHostFailure(host.original),
         )?,
@@ -299,8 +299,8 @@ pub fn failure_input(
 
 pub fn owner_failure() -> ExecutionFailureInput {
     failure_input(
-        QueryFailureReason::NativeFuturePanicked,
-        "Native attempt Core failed",
+        QueryFailureReason::BackendFuturePanicked,
+        "Attempt Core failed",
         ExecutionFailureSite::Coordinator,
     )
 }
@@ -487,8 +487,7 @@ pub fn abort_worker_closure(
     participation: ParticipationRef,
     outcome: OperationOutcome,
     receipt: &novarocks_execution_contract::ParticipationReceipt,
-) -> Result<novarocks_coordination_types::logical_port::AbortWorkerClosure, AbortProjectionError>
-{
+) -> Result<novarocks_coordination_types::logical_port::AbortWorkerClosure, AbortProjectionError> {
     if !matches!(
         outcome,
         OperationOutcome::Accepted

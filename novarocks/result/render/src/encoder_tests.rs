@@ -20,14 +20,14 @@ use novarocks_result_types::{RenderColumn, RenderPresentation as P};
 fn make(value: String, with_float: bool) -> ArrowClientRowEncoder {
     let mut arrays: Vec<ArrayRef> = vec![Arc::new(StringArray::from(vec![value.as_str()]))];
     let mut fields = vec![RenderField {
-        native_type: N::String,
+        render_type: N::String,
         presentation: P::TrinoValue,
         nullable: false,
     }];
     if with_float {
         arrays.push(Arc::new(Float64Array::from(vec![1.25])));
         fields.push(RenderField {
-            native_type: N::Float64,
+            render_type: N::Float64,
             presentation: P::TrinoValue,
             nullable: false,
         });
@@ -99,7 +99,7 @@ fn wide_variant_streams_with_the_original_row_and_work_limits() {
                 source_slot: None,
                 name: "v".into(),
                 field: RenderField {
-                    native_type: N::Variant,
+                    render_type: N::Variant,
                     presentation: P::TrinoValue,
                     nullable: false,
                 },
@@ -196,7 +196,7 @@ fn actual_scratch_capacity_layout() {
     assert!(capacity < 2 * 1024 * 1024);
 }
 
-fn single_cell_body(array: ArrayRef, native_type: N, name: &str) -> Vec<u8> {
+fn single_cell_body(array: ArrayRef, render_type: N, name: &str) -> Vec<u8> {
     let batch = RecordBatch::try_new(
         Arc::new(Schema::new(vec![Field::new(
             name,
@@ -213,7 +213,7 @@ fn single_cell_body(array: ArrayRef, native_type: N, name: &str) -> Vec<u8> {
             source_slot: None,
             name: name.into(),
             field: RenderField {
-                native_type,
+                render_type,
                 presentation: P::TrinoValue,
                 nullable: false,
             },
@@ -312,7 +312,7 @@ fn typed_root_cursor_keeps_the_actual_input_type_owner_and_rejects_another_schem
                     source_slot: Some(7),
                     name: "published_name".into(),
                     field: RenderField {
-                        native_type: N::Json,
+                        render_type: N::Json,
                         presentation: P::TrinoValue,
                         nullable: false,
                     },

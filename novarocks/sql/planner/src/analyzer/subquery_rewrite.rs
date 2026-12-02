@@ -1284,7 +1284,9 @@ impl<'a> AnalyzerContext<'a> {
                 ieee_float_equality: false,
                 operand: None,
                 when_then: (when_then).into(),
-                else_expr: Some(novarocks_sql_parser::ast::AstBox::new(bool_literal(negated))),
+                else_expr: Some(novarocks_sql_parser::ast::AstBox::new(bool_literal(
+                    negated,
+                ))),
             },
         };
         if let Some(cond) = join.condition.as_ref() {
@@ -1635,7 +1637,9 @@ impl<'a> AnalyzerContext<'a> {
                             kind: ExprKind::BooleanConnective {
                                 left: novarocks_sql_parser::ast::AstBox::new(c),
                                 op: crate::common::BooleanOp::And,
-                                right: novarocks_sql_parser::ast::AstBox::new(build_corr_cond(pred)),
+                                right: novarocks_sql_parser::ast::AstBox::new(build_corr_cond(
+                                    pred,
+                                )),
                             },
                         };
                     }
@@ -2229,7 +2233,9 @@ impl<'a> AnalyzerContext<'a> {
                     ieee_float_equality: false,
                     operand: None,
                     when_then: (when_then).into(),
-                    else_expr: Some(novarocks_sql_parser::ast::AstBox::new(bool_literal(negated))),
+                    else_expr: Some(novarocks_sql_parser::ast::AstBox::new(bool_literal(
+                        negated,
+                    ))),
                 },
             };
             Self::replace_placeholder_in_filter(&mut select.filter, sq_info.id, &replacement);
@@ -4997,11 +5003,13 @@ impl MarkDemand<'_, '_> {
                     let matched = match &operand {
                         Some(operand) => TypedExpr {
                             kind: ExprKind::Case {
-                                operand: Some(novarocks_sql_parser::ast::AstBox::new(operand.clone())),
+                                operand: Some(novarocks_sql_parser::ast::AstBox::new(
+                                    operand.clone(),
+                                )),
                                 when_then: vec![(condition, bool_literal(true))].into(),
-                                else_expr: Some(novarocks_sql_parser::ast::AstBox::new(bool_literal(
-                                    false,
-                                ))),
+                                else_expr: Some(novarocks_sql_parser::ast::AstBox::new(
+                                    bool_literal(false),
+                                )),
                                 ieee_float_equality: *ieee_float_equality,
                             },
                             value_type: bool_literal(true).value_type,
@@ -5670,22 +5678,22 @@ fn replace_placeholder_in_expr(
             binding,
             initializer,
             body,
-        } => TypedExpr {
-            value_type: expr.value_type.clone(),
-            kind: ExprKind::Let {
-                binding: *binding,
-                initializer: novarocks_sql_parser::ast::AstBox::new(replace_placeholder_in_expr(
-                    initializer,
-                    placeholder_id,
-                    replacement,
-                )),
-                body: novarocks_sql_parser::ast::AstBox::new(replace_placeholder_in_expr(
-                    body,
-                    placeholder_id,
-                    replacement,
-                )),
-            },
-        },
+        } => {
+            TypedExpr {
+                value_type: expr.value_type.clone(),
+                kind: ExprKind::Let {
+                    binding: *binding,
+                    initializer: novarocks_sql_parser::ast::AstBox::new(
+                        replace_placeholder_in_expr(initializer, placeholder_id, replacement),
+                    ),
+                    body: novarocks_sql_parser::ast::AstBox::new(replace_placeholder_in_expr(
+                        body,
+                        placeholder_id,
+                        replacement,
+                    )),
+                },
+            }
+        }
         ExprKind::BooleanConnective { left, op, right } => TypedExpr {
             value_type: expr.value_type.clone(),
 

@@ -222,16 +222,12 @@ impl MetadataMaintenanceAction {
 impl GovernedStatementAction for MetadataMaintenanceAction {
     fn handoff_residual_in(
         &mut self,
-        target: &mut Option<
-            Box<dyn novarocks_query::session_control::GovernedStatementResidual>,
-        >,
-    ) -> Result<(), novarocks_query::api::StatementNativeHealthFailure> {
+        target: &mut Option<Box<dyn novarocks_query::session_control::GovernedStatementResidual>>,
+    ) -> Result<(), novarocks_query::api::StatementBackendHealthFailure> {
         self.call.handoff_residual_in(target)
     }
 
-    fn local_health_failure(
-        &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.call.local_health_failure()
     }
 
@@ -313,9 +309,8 @@ mod tests {
     fn irreversible_maintenance_keeps_success_and_required_failure_after_cancel() {
         for reason in [
             QueryCancellationReason::ExplicitKill {
-                requester_session:
-                    novarocks_query::session_control::ClientSessionKey::new(7)
-                        .expect("nonzero fixture requester"),
+                requester_session: novarocks_query::session_control::ClientSessionKey::new(7)
+                    .expect("nonzero fixture requester"),
             },
             QueryCancellationReason::DeadlineExceeded { timeout_ms: 1 },
             QueryCancellationReason::ClientDisconnected,
@@ -359,9 +354,8 @@ mod tests {
                 Some(LakePublicationDisposition::KnownCommitted),
                 false,
                 Some(QueryCancellationReason::ExplicitKill {
-                    requester_session:
-                        novarocks_query::session_control::ClientSessionKey::new(7)
-                            .expect("nonzero fixture requester")
+                    requester_session: novarocks_query::session_control::ClientSessionKey::new(7)
+                        .expect("nonzero fixture requester")
                 }),
             )
             .is_err()

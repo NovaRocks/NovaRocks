@@ -65,7 +65,7 @@ impl<'a> FrameInput<'a> {
     }
 
     /// Called after checked_column has reported the original Slot source.
-    /// Capture all finite creators, not just native/provider authority.
+    /// Capture all finite creators, not just provider authority.
     pub(super) fn capture_source(
         self,
         allocator: Option<&std::sync::Arc<dyn novarocks_functions::AggregateStateAllocator>>,

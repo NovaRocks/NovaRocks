@@ -39,8 +39,7 @@ impl std::error::Error for BeginExitUnproven {}
 /// One fixed original Source. It adds no execution authority, future or task.
 /// The caller must retain this owner until the borrowed begin actually exits.
 pub(crate) struct WriteBeginReceiving {
-    session_properties:
-        Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
+    session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
     claimed: AtomicBool,
     in_poll_or_drop: AtomicBool,
     completed: AtomicBool,
@@ -48,7 +47,7 @@ pub(crate) struct WriteBeginReceiving {
     plan: Mutex<Option<Result<ConnectorWriteSessionPlan, ConnectorError>>>,
     input: Mutex<Option<BeginInput>>,
     original: Arc<Mutex<Option<Arc<ConnectorWriteSession>>>>,
-    health: novarocks_query::api::StatementNativeHealthFailure,
+    health: novarocks_query::api::StatementBackendHealthFailure,
 }
 impl WriteBeginReceiving {
     #[cfg(test)]
@@ -58,9 +57,7 @@ impl WriteBeginReceiving {
 
     pub(crate) fn for_statement(
         original: Arc<Mutex<Option<Arc<ConnectorWriteSession>>>>,
-        session_properties: Arc<
-            novarocks_query::sql::session::registry::SessionPropertyInputs,
-        >,
+        session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
     ) -> Arc<Self> {
         Arc::new(Self {
             session_properties,
@@ -71,11 +68,10 @@ impl WriteBeginReceiving {
             plan: Mutex::new(None),
             input: Mutex::new(None),
             original,
-            health:
-                novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                    "write begin local exit is unproven",
-                    Arc::new(BeginExitUnproven),
-                ),
+            health: novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                "write begin local exit is unproven",
+                Arc::new(BeginExitUnproven),
+            ),
         })
     }
     pub(super) fn bind_catalog_session(
@@ -237,7 +233,7 @@ impl WriteBeginReceiving {
     }
     pub(crate) fn local_health_failure(
         &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.in_poll_or_drop
             .load(Ordering::Acquire)
             .then(|| self.health.clone())

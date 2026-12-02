@@ -162,7 +162,7 @@ struct AttemptCredentialLeaseCollectorState {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum AttemptCredentialCollectionPhase {
     Collecting,
-    NativeDrained,
+    Drained,
     TerminalOnly,
 }
 
@@ -194,7 +194,7 @@ impl AttemptCredentialLeaseCollector {
             .is_empty()
     }
 
-    /// Claims the one Native transfer right. A terminal-only seal never
+    /// Claims the one transfer right. A terminal-only seal never
     /// grants that right, even though both paths share the same frozen Arc.
     pub(crate) fn drain_credential_leases(
         &self,
@@ -205,17 +205,16 @@ impl AttemptCredentialLeaseCollector {
             .expect("attempt credential collector lock");
         if state.phase != AttemptCredentialCollectionPhase::Collecting {
             return Err(contract_error(
-                "attempt credential lease collector has no unclaimed Native transfer",
+                "attempt credential lease collector has no unclaimed backend transfer",
             ));
         }
-        let storage =
-            self.seal_locked(&mut state, AttemptCredentialCollectionPhase::NativeDrained)?;
+        let storage = self.seal_locked(&mut state, AttemptCredentialCollectionPhase::Drained)?;
         Ok(QueryCredentialLeases { storage })
     }
 
     /// Explicit terminal retirement freezes existing material and refuses all
     /// later offers. Repeating this, including sealed-empty, returns the same
-    /// original table. It never turns failure into a Native startup grant.
+    /// original table. It never turns failure into a startup grant.
     pub(crate) fn seal_for_terminal(
         &self,
     ) -> Result<Arc<AttemptCredentialStorage>, DistributedQueryError> {
@@ -231,7 +230,7 @@ impl AttemptCredentialLeaseCollector {
         )))
     }
 
-    fn verify_native_storage(
+    fn verify_storage(
         &self,
         execution: QueryExecutionId,
         storage: &Arc<AttemptCredentialStorage>,
@@ -241,14 +240,14 @@ impl AttemptCredentialLeaseCollector {
             .lock()
             .expect("attempt credential collector lock");
         if self.execution_id != execution
-            || state.phase != AttemptCredentialCollectionPhase::NativeDrained
+            || state.phase != AttemptCredentialCollectionPhase::Drained
             || !self
                 .frozen
                 .get()
                 .is_some_and(|original| Arc::ptr_eq(original, storage))
         {
             return Err(contract_error(
-                "Native credential handoff does not retain the original drained attempt table",
+                "backend credential handoff does not retain the original drained attempt table",
             ));
         }
         Ok(())
@@ -268,7 +267,7 @@ impl AttemptCredentialLeaseCollector {
         // Every read and write of the collection/frozen transition holds the
         // same state lock. No resolver can observe drained without this Arc.
         assert!(self.frozen.set(Arc::clone(&storage)).is_ok());
-        // A malformed Native contribution still closes collection. It must
+        // A malformed contribution still closes collection. It must
         // never reopen startup or accept late material after a failed seal.
         state.phase = if validation.is_ok() {
             phase
@@ -546,7 +545,7 @@ impl QueryCredentialLease {
 }
 
 /// Canonical secret-bearing lease contribution retained by the FE attempt.
-/// The unique table is not copied: Native materialization borrows this exact
+/// The unique table is not copied: materialization borrows this exact
 /// frozen Arc, and terminal storage later receives that same allocation.
 pub(crate) struct QueryCredentialLeases {
     storage: Arc<AttemptCredentialStorage>,
@@ -590,7 +589,7 @@ impl QueryCredentialLeases {
 
 /// One immutable original attempt credential table. Provider-local refresh
 /// capabilities remain attached to the original leases; they do not mutate
-/// this table or replace its material during Native/terminal handoff.
+/// this table or replace its material during terminal handoff.
 pub(crate) struct AttemptCredentialStorage {
     leases: Vec<QueryCredentialLease>,
     route: Option<Arc<AttemptCredentialLeaseStorageRoute>>,
@@ -607,7 +606,7 @@ impl ConnectorStorageResolver for AttemptCredentialStorage {
 
 impl Drop for AttemptCredentialStorage {
     /// The original weak route is revoked only when the final owner of this
-    /// frozen table exits, never because one observer or Native waiter drops.
+    /// frozen table exits, never because one observer or waiter drops.
     fn drop(&mut self) {
         if let Some(route) = &self.route {
             route.revoke();
@@ -617,20 +616,20 @@ impl Drop for AttemptCredentialStorage {
 
 /// Strong custody reserved for the terminal responsibility owner. Planning
 /// routes and contribution sinks deliberately remain weak. This wrapper is
-/// not adopted by the route and cannot grant or replay Native initialization.
+/// not adopted by the route and cannot grant or replay initialization.
 pub(crate) struct AttemptTerminalCredentialResolver {
     collector: Arc<AttemptCredentialLeaseCollector>,
 }
 
 impl AttemptTerminalCredentialResolver {
-    /// Pure observation of the original Native transfer. This never seals a
+    /// Pure observation of the original transfer. This never seals a
     /// collector or grants startup to a terminal-only table.
-    pub(crate) fn verify_native_storage(
+    pub(crate) fn verify_storage(
         &self,
         execution: QueryExecutionId,
         storage: &Arc<AttemptCredentialStorage>,
     ) -> Result<(), DistributedQueryError> {
-        self.collector.verify_native_storage(execution, storage)
+        self.collector.verify_storage(execution, storage)
     }
 
     pub(crate) fn seal_for_terminal(
@@ -719,7 +718,7 @@ impl novarocks_failure_types::FailureProjection for TerminalCredentialSealFailur
 }
 
 /// One Session keeps all original stage capabilities until its real terminal
-/// holders exit. Selection grants no Native startup or computation position.
+/// holders exit. Selection grants no startup or computation position.
 #[derive(Default)]
 pub(crate) struct SessionTerminalCredentialRouter {
     original: Mutex<SessionTerminalCredentials>,
@@ -772,9 +771,9 @@ impl SessionTerminalCredentialRouter {
     }
 
     /// Only the original terminal Context frontier invokes this. Successful
-    /// stages already drained their table for Native; a failed unstarted stage
+    /// stages already drained their table for runtime; a failed unstarted stage
     /// closes collection through the same terminal-only author. Neither proves
-    /// a worker exit or admits another Native start.
+    /// a worker exit or admits another start.
     pub(crate) fn freeze(&self) -> Result<(), ConnectorError> {
         #[cfg(test)]
         if self.test_resolver.is_some() {
@@ -1016,9 +1015,9 @@ fn vended_storage_access_denied() -> ConnectorError {
 
 pub struct QueryInitOptions {
     execution_id: QueryExecutionId,
-    /// Execution-owned options retained solely for sealed native fragment
+    /// Execution-owned options retained solely for sealed fragment
     /// submission. They are not the lifecycle wire carrier.
-    native_submission_options: QueryOptions,
+    submission_options: QueryOptions,
     query_options: ProtocolQueryOptions,
     catalog_set: CatalogSet,
     credential_leases: QueryCredentialLeases,
@@ -1028,7 +1027,7 @@ impl QueryInitOptions {
     pub fn new(
         execution_id: QueryExecutionId,
         live_backends: Vec<LiveBackendTarget>,
-        native_submission_options: &ResolvedQueryOptions,
+        submission_options: &ResolvedQueryOptions,
         query_options: ProtocolQueryOptions,
     ) -> Result<Self, DistributedQueryError> {
         if live_backends.is_empty() {
@@ -1060,7 +1059,7 @@ impl QueryInitOptions {
         }
         Ok(Self {
             execution_id,
-            native_submission_options: native_submission_options.runtime_options().clone(),
+            submission_options: submission_options.runtime_options().clone(),
             query_options,
             catalog_set: CatalogSet::new([]).expect("the empty catalog set is valid"),
             credential_leases: QueryCredentialLeases::empty(),
@@ -1071,11 +1070,11 @@ impl QueryInitOptions {
         self.execution_id
     }
 
-    /// Frozen runtime options carried from Init through the sealed native
+    /// Frozen runtime options carried from Init through the sealed
     /// submission view.  They are read-only encoder input, never a route to
     /// reacquire lifecycle or topology state.
-    pub fn native_submission_options(&self) -> &QueryOptions {
-        &self.native_submission_options
+    pub fn submission_options(&self) -> &QueryOptions {
+        &self.submission_options
     }
 
     /// The exact validated protocol options frozen into every participant
@@ -1329,7 +1328,7 @@ mod tests {
 
     #[test]
     fn expired_original_material_retains_renewal_after_each_real_collection_cut() {
-        for native_drained in [false, true] {
+        for drained in [false, true] {
             let collector = AttemptCredentialLeaseCollector::new(execution_id());
             let terminal = collector.terminal_storage_resolver();
             let planning = collector.storage_resolver();
@@ -1390,17 +1389,15 @@ mod tests {
                 collecting.provider().unwrap().refresher(),
                 &provider
             ));
-            let storage = if native_drained {
+            let storage = if drained {
                 collector.drain_credential_leases().unwrap().into_storage()
             } else {
                 terminal.seal_for_terminal().unwrap()
             };
             assert_eq!(
-                terminal
-                    .verify_native_storage(execution_id(), &storage)
-                    .is_ok(),
-                native_drained,
-                "terminal retirement must not mint a Native handoff"
+                terminal.verify_storage(execution_id(), &storage).is_ok(),
+                drained,
+                "terminal retirement must not mint a Handoff"
             );
             drop(collector);
             for resolver in [
@@ -1651,9 +1648,7 @@ mod tests {
             .register_original(new_id, new.terminal_storage_resolver())
             .unwrap();
         router.freeze().unwrap();
-        old_terminal
-            .verify_native_storage(old_id, &storage)
-            .unwrap();
+        old_terminal.verify_storage(old_id, &storage).unwrap();
         let actual = router.resolve_vended_s3(&request).unwrap();
         assert_eq!(actual.lease_id(), collecting.lease_id());
         assert_eq!(actual.seed_grant(), collecting.seed_grant());
@@ -1711,7 +1706,7 @@ mod tests {
         );
         assert!(
             later.drain_credential_leases().is_err(),
-            "the later valid stage must not retain a Native transfer right"
+            "the later valid stage must not retain a backend transfer right"
         );
         let repeated = router.freeze().unwrap_err();
         assert_eq!(
@@ -1858,7 +1853,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_custody_retains_original_material_when_planning_fails_before_native_drain() {
+    fn terminal_custody_retains_original_material_when_planning_fails_before_drain() {
         let collector = AttemptCredentialLeaseCollector::new(execution_id());
         let terminal = collector.terminal_storage_resolver();
         let weak_collector = Arc::downgrade(&collector);
@@ -1926,7 +1921,7 @@ mod tests {
     }
 
     #[test]
-    fn native_and_terminal_handoffs_share_one_frozen_arc_until_the_final_owner_exits() {
+    fn and_terminal_handoffs_share_one_frozen_arc_until_the_final_owner_exits() {
         let collector = AttemptCredentialLeaseCollector::new(execution_id());
         let weak_collector = Arc::downgrade(&collector);
         let terminal = collector.terminal_storage_resolver();
@@ -1937,7 +1932,7 @@ mod tests {
         collector
             .offer_vended_s3_credential_lease(
                 &properties,
-                vended_contribution("native-same-original")
+                vended_contribution("same-original")
                     .with_refresher(
                         novarocks_spi::connector::CredentialAcquisitionOwnerId::new(),
                         Arc::new(DropTrackedRefresher {
@@ -1962,11 +1957,11 @@ mod tests {
         assert!(collector.drain_credential_leases().is_err());
         assert!(collector.resolve_vended_s3(&request).is_err());
         assert!(!leases.leases().is_empty());
-        let native = leases.into_storage();
-        assert!(Arc::ptr_eq(&native, &original));
+        let drained_leases = leases.into_storage();
+        assert!(Arc::ptr_eq(&drained_leases, &original));
         let repeated = collector.seal_for_terminal().unwrap();
-        assert!(Arc::ptr_eq(&repeated, &native));
-        let weak_storage = Arc::downgrade(&native);
+        assert!(Arc::ptr_eq(&repeated, &drained_leases));
+        let weak_storage = Arc::downgrade(&drained_leases);
         assert!(route.resolve_vended_s3(&request).is_ok());
         drop(collector);
         assert!(weak_collector.upgrade().is_some());
@@ -1976,7 +1971,7 @@ mod tests {
         drop((original, repeated));
         assert!(!dropped.load(Ordering::SeqCst));
         assert!(route.resolve_vended_s3(&request).is_ok());
-        drop(native);
+        drop(drained_leases);
         assert!(weak_storage.upgrade().is_none());
         assert!(dropped.load(Ordering::SeqCst));
         assert!(route.resolve_vended_s3(&request).is_err());
@@ -1987,7 +1982,7 @@ mod tests {
     }
 
     #[test]
-    fn sealed_empty_is_idempotent_and_never_reopens_collection_or_native_startup() {
+    fn sealed_empty_is_idempotent_and_never_reopens_collection_or_startup() {
         let collector = AttemptCredentialLeaseCollector::new(execution_id());
         let terminal = collector.terminal_storage_resolver();
         let first = terminal.seal_for_terminal().unwrap();
@@ -2004,30 +1999,30 @@ mod tests {
                 )
                 .is_err()
         );
-        let native_collector = AttemptCredentialLeaseCollector::new(execution_id());
-        let native = native_collector.drain_credential_leases().unwrap();
-        let frozen_empty = native_collector.seal_for_terminal().unwrap();
-        assert!(Arc::ptr_eq(&native.storage, &frozen_empty));
-        let native = native.into_storage();
-        assert!(Arc::ptr_eq(&native, &frozen_empty));
-        assert!(native.leases.is_empty());
-        drop(native);
-        assert!(native_collector.drain_credential_leases().is_err());
+        let startup_collector = AttemptCredentialLeaseCollector::new(execution_id());
+        let drained_leases = startup_collector.drain_credential_leases().unwrap();
+        let frozen_empty = startup_collector.seal_for_terminal().unwrap();
+        assert!(Arc::ptr_eq(&drained_leases.storage, &frozen_empty));
+        let drained_leases = drained_leases.into_storage();
+        assert!(Arc::ptr_eq(&drained_leases, &frozen_empty));
+        assert!(drained_leases.leases.is_empty());
+        drop(drained_leases);
+        assert!(startup_collector.drain_credential_leases().is_err());
         assert!(Arc::ptr_eq(
             &frozen_empty,
-            &native_collector.seal_for_terminal().unwrap()
+            &startup_collector.seal_for_terminal().unwrap()
         ));
     }
 
     #[test]
-    fn native_storage_verification_retains_exact_phase_and_arc_including_empty() {
+    fn storage_verification_retains_exact_phase_and_arc_including_empty() {
         for has_material in [false, true] {
             let collector = AttemptCredentialLeaseCollector::new(execution_id());
             let terminal = collector.terminal_storage_resolver();
             let unrelated_empty = super::QueryCredentialLeases::empty().into_storage();
             assert!(
                 terminal
-                    .verify_native_storage(execution_id(), &unrelated_empty)
+                    .verify_storage(execution_id(), &unrelated_empty)
                     .is_err()
             );
             assert!(
@@ -2038,20 +2033,16 @@ mod tests {
                 collector
                     .offer_vended_s3_credential_lease(
                         &vended_catalog_properties(),
-                        vended_contribution("original-native"),
+                        vended_contribution("original"),
                     )
                     .unwrap();
             }
             let original = collector.drain_credential_leases().unwrap().into_storage();
             assert!(Arc::ptr_eq(collector.frozen.get().unwrap(), &original));
+            assert!(terminal.verify_storage(execution_id(), &original).is_ok());
             assert!(
                 terminal
-                    .verify_native_storage(execution_id(), &original)
-                    .is_ok()
-            );
-            assert!(
-                terminal
-                    .verify_native_storage(execution_id(), &unrelated_empty)
+                    .verify_storage(execution_id(), &unrelated_empty)
                     .is_err()
             );
             let other_execution = QueryExecutionId::new(
@@ -2059,21 +2050,13 @@ mod tests {
                 novarocks_types::AttemptId::new(execution_id().attempt_id().get() + 1).unwrap(),
             )
             .unwrap();
-            assert!(
-                terminal
-                    .verify_native_storage(other_execution, &original)
-                    .is_err()
-            );
+            assert!(terminal.verify_storage(other_execution, &original).is_err());
             let other_collector = AttemptCredentialLeaseCollector::new(execution_id());
             let foreign = other_collector
                 .drain_credential_leases()
                 .unwrap()
                 .into_storage();
-            assert!(
-                terminal
-                    .verify_native_storage(execution_id(), &foreign)
-                    .is_err()
-            );
+            assert!(terminal.verify_storage(execution_id(), &foreign).is_err());
 
             let terminal_only = AttemptCredentialLeaseCollector::new(execution_id());
             if has_material {
@@ -2087,17 +2070,13 @@ mod tests {
             let terminal = terminal_only.terminal_storage_resolver();
             let sealed = terminal.seal_for_terminal().unwrap();
             assert!(Arc::ptr_eq(terminal_only.frozen.get().unwrap(), &sealed));
-            assert!(
-                terminal
-                    .verify_native_storage(execution_id(), &sealed)
-                    .is_err()
-            );
+            assert!(terminal.verify_storage(execution_id(), &sealed).is_err());
             assert!(terminal_only.drain_credential_leases().is_err());
         }
     }
 
     #[test]
-    fn dropping_a_terminal_wrapper_does_not_retire_collection_or_native_startup() {
+    fn dropping_a_terminal_wrapper_does_not_retire_collection_or_startup() {
         let collector = AttemptCredentialLeaseCollector::new(execution_id());
         let terminal = collector.terminal_storage_resolver();
         drop(terminal);
@@ -2143,7 +2122,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_native_seal_retires_collection_but_keeps_original_terminal_material() {
+    fn malformed_seal_retires_collection_but_keeps_original_terminal_material() {
         let collector = AttemptCredentialLeaseCollector::new(execution_id());
         let duplicate = AttemptCredentialLeaseCollector::new(execution_id());
         let properties = vended_catalog_properties();
@@ -2191,7 +2170,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_resolver_has_no_drained_gap_during_concurrent_native_sealing() {
+    fn terminal_resolver_has_no_drained_gap_during_concurrent_rpc_sealing() {
         let collector = AttemptCredentialLeaseCollector::new(execution_id());
         let properties = vended_catalog_properties();
         collector
@@ -2214,12 +2193,12 @@ mod tests {
             })
         };
         barrier.wait();
-        let native = collector.drain_credential_leases().unwrap();
+        let drained_leases = collector.drain_credential_leases().unwrap();
         resolving
             .join()
             .expect("the original resolver thread actually exits");
         let frozen = collector.seal_for_terminal().unwrap();
-        assert!(Arc::ptr_eq(&native.storage, &frozen));
+        assert!(Arc::ptr_eq(&drained_leases.storage, &frozen));
     }
 
     /// The control leases a query froze drain exactly once, when the attempt

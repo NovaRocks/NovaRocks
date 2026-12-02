@@ -509,7 +509,7 @@ pub(crate) struct Cli {
     #[arg(long, requires = "convert_legacy", allow_hyphen_values = true)]
     legacy_variant_offset_seconds: Option<i32>,
 
-    /// Append structured native execution facts to a new JSON Lines file.
+    /// Append structured execution facts to a new JSON Lines file.
     #[arg(long)]
     results_file: Option<String>,
 
@@ -6250,10 +6250,10 @@ fn validate_lake_publication_preflight(
     cluster_size: usize,
     jobs: usize,
 ) -> Result<()> {
-    let requires_native_lake_gate = suite_names.iter().any(|suite| {
+    let requires_lake_gate = suite_names.iter().any(|suite| {
         suite == "lake-publication" || suite == "lnp-3a-mv-rebuild" || suite == "mv-publication-v11"
     });
-    if !requires_native_lake_gate {
+    if !requires_lake_gate {
         return Ok(());
     }
     if mode != ClusterMode::CrossProcess || cluster_size != 3 {
@@ -6895,7 +6895,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 if prepare_external.is_some() {
                     return Ok(75);
                 }
-                bail!("selected suite {suite} requires a runner-owned fixture and native launch");
+                bail!(
+                    "selected suite {suite} requires a runner-owned fixture and cross-process launch"
+                );
             }
         }
     }
@@ -7719,7 +7721,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 {
                     ensure!(
                         launch_cluster_mode == ClusterMode::CrossProcess,
-                        "internal SQL controls require a runner-owned native cross-process launch"
+                        "internal SQL controls require a runner-owned cross-process launch"
                     );
                     let auto_case_db = suite_configs
                         .iter()
@@ -9105,7 +9107,7 @@ mod tests {
     }
 
     #[test]
-    fn distributed_resilience_requires_exact_native_three_be_topology() {
+    fn distributed_resilience_requires_exact_three_be_topology() {
         let suites = vec!["distributed-resilience".to_string()];
         validate_selected_suite_cluster(&suites, ClusterMode::CrossProcess, 3)
             .expect("canonical distributed topology");
@@ -9128,7 +9130,7 @@ mod tests {
     }
 
     #[test]
-    fn lake_publication_suites_require_native_serial_selection() {
+    fn lake_publication_suites_require_serial_selection() {
         for suite in ["lake-publication", "lnp-3a-mv-rebuild"] {
             let suites = vec![suite.to_string()];
             validate_lake_publication_preflight(&suites, ClusterMode::CrossProcess, 3, 1)
@@ -9147,7 +9149,7 @@ mod tests {
     }
 
     #[test]
-    fn lnp_3d_mv_accelerator_requires_native_serial_selection() {
+    fn lnp_3d_mv_accelerator_requires_serial_selection() {
         let suites = vec!["lnp-3d-mv-accelerator".to_string()];
         validate_lnp_3d_mv_accelerator_preflight(&suites, ClusterMode::CrossProcess, 3, 1)
             .expect("canonical native selection");
@@ -10349,7 +10351,7 @@ mod tests {
     }
 
     #[test]
-    fn native_listing_returns_before_invalid_runtime_configuration() {
+    fn listing_returns_before_invalid_runtime_configuration() {
         for args in [
             vec![
                 "novarocks-sql-test",

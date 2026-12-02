@@ -755,7 +755,7 @@ fn mixed_window_freezes_one_node_with_independent_function_order_roots() {
         })
         .collect::<Vec<_>>();
     let [window] = windows.as_slice() else {
-        panic!("expected all three calls in one native Window node");
+        panic!("expected all three calls in one Window node");
     };
     assert_eq!(window.calls.len(), 3);
     let array = window

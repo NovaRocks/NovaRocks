@@ -61,7 +61,7 @@ fn projected_chunk_schema(
     Ok(Arc::new(schema))
 }
 
-// Final result identity layouts retain both supported Native string carriers.
+// Final result identity layouts retain both supported string carriers.
 fn is_final_result_string_dictionary(data_type: &DataType) -> bool {
     matches!(data_type, DataType::Dictionary(key, value)
         if key.as_ref() == &DataType::Int32
@@ -169,7 +169,7 @@ pub(crate) fn validate_final_result_identity_input_source(
             ) => Err(identity_input_failure(
                 "final result input carrier differs from output carrier",
             )),
-            // Native result descriptors do not admit these opaque recursive carriers.
+            // result descriptors do not admit these opaque recursive carriers.
             (D::Union(_, _) | D::RunEndEncoded(_, _), _)
             | (_, D::Union(_, _) | D::RunEndEncoded(_, _)) => Err(identity_input_failure(
                 "final result input carrier differs from output carrier",

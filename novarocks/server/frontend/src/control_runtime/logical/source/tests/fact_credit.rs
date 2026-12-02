@@ -26,7 +26,7 @@ use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptConvergenceClosure,
     logical_port::{AttemptTerminal, AttemptToLogicalBody},
 };
-use novarocks_logical_execution::effect::{LogicalEffectBody, NativeEffect};
+use novarocks_logical_execution::effect::{BackendEffect, LogicalEffectBody};
 use std::{cell::RefCell, sync::Mutex};
 
 #[derive(Default)]
@@ -368,7 +368,7 @@ async fn actual_empty_fact_index_reopens_same_bank_after_its_source_pass_finishe
             && fixture.observe(&logical).effects.iter().any(|effect| {
                 matches!(
                     effect,
-                    LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+                    LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
                 )
             })
             && fixture

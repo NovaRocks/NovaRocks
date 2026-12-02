@@ -666,7 +666,7 @@ fn caller_result_single_semantic_scalar_source_roundtrips_both_explicit_states()
             )
             .unwrap();
             let semantic = match slot {
-                Some(slot) => semantic.bind_native_slots(&[slot]).unwrap(),
+                Some(slot) => semantic.bind_slots(&[slot]).unwrap(),
                 None => semantic,
             };
             let mut input = fixture.single(0);

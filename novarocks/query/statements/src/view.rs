@@ -23,9 +23,9 @@
 
 use std::collections::HashMap;
 
+use novarocks_spi::connector::{ConnectorRequestContext, DropPolicy};
 use novarocks_sql_parser::Span;
 use novarocks_sql_parser::ast::{ObjectName, Query, TrinoCreateView, TrinoDropView};
-use novarocks_spi::connector::{ConnectorRequestContext, DropPolicy};
 
 use crate::api::QueryResult;
 use crate::persisted_query_definition::PersistedQueryDefinition;

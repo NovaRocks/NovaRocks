@@ -300,7 +300,7 @@ fn retyped_table(mut change: impl FnMut(&mut ProgramNodeKind, &mut StaticLayout)
                 change(&mut kind, &mut layout)
             }
             ProgramNode::new(
-                node.legacy_native_node_id().expect("legacy fixture node"),
+                node.legacy_node_id().expect("legacy fixture node"),
                 kind,
                 layout,
             )
@@ -1234,7 +1234,7 @@ fn independent_order_tail_has_its_actual_complete_type_and_is_materialized_as_a_
         vec![
             original.nodes()[0].clone(),
             ProgramNode::new(
-                node.legacy_native_node_id().expect("legacy fixture node"),
+                node.legacy_node_id().expect("legacy fixture node"),
                 kind,
                 node.output_layout().clone(),
             ),

@@ -16,7 +16,7 @@
 // under the License.
 
 //! Real Root Materialize/ScopeParent and direct Participation R custody. The fixture
-//! has not run Native materialization: Renew returns the actual Establishing
+//! has not run materialization: Renew returns the actual Establishing
 //! Participation acknowledgement. These tests prove neither RF loans nor full S8 recovery.
 
 #[path = "tests/task_prefix.rs"]
@@ -929,7 +929,7 @@ fn task_funding_in_a_cleanup_epoch_keeps_the_original_core_consumer_generation()
 }
 
 // This is the actual Participation/Task/R owner graph with modeled neutral
-// materialization and an unstarted loader. It claims no Native I/O or RF loan.
+// materialization and an unstarted loader. It claims no RPC I/O or RF loan.
 struct RpcTaskPending;
 impl crate::task_port::TaskPendingNotice for RpcTaskPending {
     fn pending(&self) {}
@@ -1087,7 +1087,7 @@ fn complete_model_effects_with_preparation(
                     .unwrap();
             } else {
                 // Neutral component publications only. Never use this helper
-                // to claim a Native callback, pin, body or opaque disposal exit.
+                // to claim a runtime callback, pin, body or opaque disposal exit.
                 f.runtime.effect_completed(ticket).unwrap();
             }
         }
@@ -1510,7 +1510,7 @@ fn a_separate_original_lifecycle_position_does_not_refund_or_block_the_task_requ
 
 fn accepted_task_fixture() -> (Harness, TaskIdentity, HostMetadataResources) {
     let (mut f, task) = live_loading_task_fixture();
-    // This neutral model has no measured Native input. Its explicit cost is
+    // This neutral model has no measured runtime input. Its explicit cost is
     // accepted by the real synchronous port, which owns the actual P/bytes
     // reservation below. No state flag or fabricated Installed fact is used.
     let loaded = model_fact(
@@ -1788,7 +1788,7 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
         struct NoTaskEffects;
         impl crate::TaskProtocolObserver for NoTaskEffects {
             fn observe(&self, _: crate::TaskProtocolEvent) {
-                panic!("a Reserved Task never publishes a Native Task event");
+                panic!("a Reserved Task never publishes a Task event");
             }
         }
         impl crate::TaskResultLifecycle for NoTaskEffects {
@@ -1848,7 +1848,7 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
         let backing_drops = Arc::new(AtomicUsize::new(0));
         let raw_thread = Arc::new(Mutex::new(None));
         // This is one actual component ingress position, retained inside the
-        // original opaque capture. It does not claim Native permit geometry.
+        // original opaque capture. It does not claim runtime permit geometry.
         let backing_gate = Arc::new(tokio::sync::Semaphore::new(1));
         let backing =
             crate::WorkerIngressResponsibility::from_admitted(Arc::new(OriginalBacking {

@@ -1538,7 +1538,7 @@ pub(super) fn evaluate_tree<'a, R>(
     selection: Selection<'a>,
     activation: novarocks_functions::ScalarInvocationActivation,
     instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
-    json_constants: &mut novarocks_functions::native_inlist::JsonConstantKeyCache,
+    json_constants: &mut novarocks_functions::inlist::JsonConstantKeyCache,
     allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     work: &mut Work<'_, '_, R>,
 ) -> Result<Value<'a>, ExprEvaluationFailure<R>> {
@@ -1674,7 +1674,7 @@ struct TreeDriver<'s, 'input> {
     needs_original: BTreeSet<ExpressionUseId>,
     source_captured: bool,
     source_custody: Option<input_source::CapturedInputSource>,
-    json_constants: &'s mut novarocks_functions::native_inlist::JsonConstantKeyCache,
+    json_constants: &'s mut novarocks_functions::inlist::JsonConstantKeyCache,
     root_domain: Arc<input_source::ActualInvocationDomain>,
     root_reuse: ReuseCache,
 }
@@ -3285,23 +3285,23 @@ impl TemporalValues {
 }
 
 fn in_event(
-    event: novarocks_functions::native_inlist::InObservation,
+    event: novarocks_functions::inlist::InObservation,
     work: &mut Work<'_, '_, impl Sized>,
 ) -> Result<(), KernelFailure> {
     match event {
-        novarocks_functions::native_inlist::InObservation::Step => work.step(),
-        novarocks_functions::native_inlist::InObservation::OpaqueBoundary => work.flush(),
+        novarocks_functions::inlist::InObservation::Step => work.step(),
+        novarocks_functions::inlist::InObservation::OpaqueBoundary => work.flush(),
     }
 }
 fn in_observed<T>(
-    result: Result<T, novarocks_functions::native_inlist::InError<KernelFailure>>,
+    result: Result<T, novarocks_functions::inlist::InError<KernelFailure>>,
 ) -> Result<T, KernelFailure> {
     match result {
         Ok(value) => Ok(value),
-        Err(novarocks_functions::native_inlist::InError::Host(error)) => Err(error),
+        Err(novarocks_functions::inlist::InError::Host(error)) => Err(error),
         // Comparison and JSON normalization report invocation failures here.
         // Candidate row errors have already been inherited by the frame.
-        Err(novarocks_functions::native_inlist::InError::Operation(cause)) => Err(cause),
+        Err(novarocks_functions::inlist::InError::Operation(cause)) => Err(cause),
     }
 }
 fn duplicate_child(

@@ -55,9 +55,9 @@ pub use character_type::{CharacterKind, CharacterType};
 
 mod render_schema;
 pub use render_schema::{
-    ClientPresentationFamily, ClientRenderSchema, NamedRenderField, NativeRenderType,
-    OpaqueRenderType, RenderColumn, RenderField, RenderIntervalField, RenderPresentation,
-    RenderTemporalType, RenderTimeUnit, TrinoJsonFacts,
+    ClientPresentationFamily, ClientRenderSchema, NamedRenderField, OpaqueRenderType, RenderColumn,
+    RenderField, RenderIntervalField, RenderPresentation, RenderTemporalType, RenderTimeUnit,
+    RenderType, TrinoJsonFacts,
 };
 
 mod write_counts;

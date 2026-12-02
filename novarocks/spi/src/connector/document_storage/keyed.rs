@@ -928,9 +928,7 @@ impl novarocks_failure_types::FailureProjection for KeyedDocumentReadError {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
         match self {
-            Self::Invalid(error) => {
-                novarocks_failure_types::FailureProjection::failure_fact(error)
-            }
+            Self::Invalid(error) => novarocks_failure_types::FailureProjection::failure_fact(error),
             Self::LegacyFormat { .. } => FailureFact::new(
                 FailureClass::Unsupported,
                 FailureReason::new(domain::METADATA, LEGACY_KEYED_DOCUMENT_FORMAT),

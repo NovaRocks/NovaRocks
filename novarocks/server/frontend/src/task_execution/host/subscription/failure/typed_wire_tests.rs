@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The current Native cause classifier and the existing AP retry owner.
+//! The current Backend cause classifier and the existing AP retry owner.
 use super::*;
 use novarocks_attempt::{
     ids::IdSeed,
@@ -39,7 +39,7 @@ fn key() -> StreamKey {
 fn now() -> novarocks_coordination_types::MonotonicInstant {
     novarocks_coordination_types::MonotonicInstant::from_origin(Duration::from_secs(1))
 }
-fn original_loss(number: u64, error: NativeSubscriptionFailure, expected: bool) -> bool {
+fn original_loss(number: u64, error: BackendSubscriptionFailure, expected: bool) -> bool {
     let kind = error.kind();
     assert_eq!(
         kind,
@@ -49,7 +49,7 @@ fn original_loss(number: u64, error: NativeSubscriptionFailure, expected: bool) 
     );
     let key = key();
     let record = SubscriptionFailureRecord::new(AttemptActionId::new(generation(number)), key);
-    let cause = record.retain_native_failure(key, error);
+    let cause = record.retain_backend_failure(key, error);
     assert_eq!(cause.original, record.reference());
     assert_eq!(
         cause.site,
@@ -57,7 +57,7 @@ fn original_loss(number: u64, error: NativeSubscriptionFailure, expected: bool) 
     );
     assert!(
         !record.is_terminal_candidate(),
-        "the Native classifier owns no reconnect exhaustion policy"
+        "the backend classifier owns no reconnect exhaustion policy"
     );
     let original = record.take(cause.original).unwrap();
     assert_eq!(
@@ -85,15 +85,15 @@ fn covered_connection_evidence_requires_typed_loss_and_resets_only_on_liveness()
     {
         let n = u64::try_from(n).unwrap() + 1;
         retry.begin_generation(generation(n)).unwrap();
-        let loss = original_loss(n, NativeSubscriptionFailure::Open(status), false);
+        let loss = original_loss(n, BackendSubscriptionFailure::Open(status), false);
         assert!(matches!(
             retry.failed(generation(n), now(), loss),
             RetryDisposition::Backoff { .. }
         ));
         assert!(!retry.typed_connection_loss());
     }
-    let opaque_channel = NativeSubscriptionFailure::Channel(
-        crate::native::transport::ChannelAcquisitionError::retryable_network("connection reset"),
+    let opaque_channel = BackendSubscriptionFailure::Channel(
+        crate::rpc::transport::ChannelAcquisitionError::retryable_network("connection reset"),
     );
     assert!(!original_loss(3, opaque_channel, false));
     let reset = || {
@@ -101,7 +101,7 @@ fn covered_connection_evidence_requires_typed_loss_and_resets_only_on_liveness()
             std::io::ErrorKind::ConnectionReset,
         )))
     };
-    let loss = original_loss(4, NativeSubscriptionFailure::Open(reset()), true);
+    let loss = original_loss(4, BackendSubscriptionFailure::Open(reset()), true);
     retry.begin_generation(generation(3)).unwrap();
     assert!(matches!(
         retry.failed(generation(3), now(), loss),
@@ -125,11 +125,11 @@ fn covered_connection_evidence_requires_typed_loss_and_resets_only_on_liveness()
     retry.failed(
         generation(6),
         now(),
-        original_loss(5, NativeSubscriptionFailure::Read(reset()), true),
+        original_loss(5, BackendSubscriptionFailure::Read(reset()), true),
     );
     assert!(retry.typed_connection_loss());
     // Preserve both exact old exhausted classifications using the production
-    // AP owner rather than restoring the retired Native retry-state machine.
+    // AP owner rather than restoring the retired Backend retry-state machine.
     let mut bounded = CoveredRetryBudget::new(2, IdSeed::new(19, 1), 77).unwrap();
     bounded.begin_generation(generation(1)).unwrap();
     bounded.failed(generation(1), now(), true);

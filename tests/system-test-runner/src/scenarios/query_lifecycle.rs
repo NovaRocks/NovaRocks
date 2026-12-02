@@ -6,9 +6,9 @@ use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use crate::scenarios::task_evidence;
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
-    CrossProcessNativeFaultProxyConfig, QueryExecutionResourceSnapshot,
+    CrossProcessRpcFaultProxyConfig, QueryExecutionResourceSnapshot,
     QueryLifecycleStructuredSnapshot, TestClusterOwner,
-    native_fault_proxy::{ProxyDirection, ProxyMode},
+    rpc_fault_proxy::{ProxyDirection, ProxyMode},
 };
 use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason, domain};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,7 +17,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::scenarios::native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
+use crate::scenarios::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 
 mod distributed_limit;
 mod fe_crash;
@@ -83,7 +83,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 ///
 /// The target is selected from the task protocol's own CreateTask marker, so
 /// the partition always applies to a backend the old attempt really uses.
-/// Pausing its advertised Native endpoint must revoke it for *future*
+/// Pausing its advertised RPC endpoint must revoke it for *future*
 /// admission without replacing its process identity. The old read is kept
 /// unread and must remain nonterminal until its path is restored; a new read
 /// then proves the revoked backend cannot contaminate a fresh attempt.
@@ -110,7 +110,7 @@ impl Scenario for LiveBackendPartition {
         _scenario_root: &std::path::Path,
     ) -> Result<crate::scenario::ScenarioLaunchConfig> {
         Ok(crate::scenario::ScenarioLaunchConfig {
-            native_fault_proxies: CrossProcessNativeFaultProxyConfig {
+            fault_proxies: CrossProcessRpcFaultProxyConfig {
                 backend_retained_byte_limits: (0..REQUIRED_BACKENDS)
                     .map(|index| (index, 64 * 1024))
                     .collect::<BTreeMap<_, _>>(),
@@ -172,7 +172,7 @@ impl Scenario for LiveBackendPartition {
                 await_resource_activity(context, &baseline)?;
                 let target = await_fresh_task_create(context, &create_counts)?;
                 let process_before = context.process_ids().backends[target];
-                let proxy = context.handle().native_fault_proxy(target)?;
+                let proxy = context.handle().rpc_fault_proxy(target)?;
                 await_proxy_connection(context, &proxy, target)?;
                 let proxy = paused.insert(proxy);
                 proxy.set_mode(ProxyDirection::ClientToUpstream, ProxyMode::Paused);
@@ -209,12 +209,12 @@ impl Scenario for LiveBackendPartition {
             if let Some(proxy) = paused {
                 proxy.set_mode(ProxyDirection::ClientToUpstream, ProxyMode::Forward);
                 proxy.set_mode(ProxyDirection::UpstreamToClient, ProxyMode::Forward);
-                context.action("restored both Native transport directions");
+                context.action("restored both RPC transport directions");
             }
             let primary = phase.and_then(|(target, process_before)| {
                 let result = done
                     .recv_timeout(context.remaining("await restored old read")?)
-                    .context("old read did not finish after Native transport restoration")??;
+                    .context("old read did not finish after RPC transport restoration")??;
                 ensure!(
                     result.columns.len() == 1
                         && result.columns[0].name == "v"
@@ -358,7 +358,7 @@ impl DistributedBaseline {
         let primary = (|| -> Result<()> {
             ensure!(
                 peer.be_count() == REQUIRED_BACKENDS,
-                "ordinary baseline requires native 1FE+3BE, got 1FE+{}BE",
+                "ordinary baseline requires 1FE+3BE, got 1FE+{}BE",
                 peer.be_count()
             );
             let controls_compiled =
@@ -366,7 +366,7 @@ impl DistributedBaseline {
             let baseline = peer
                 .query_execution_resource_snapshot()?
                 .context("binary baseline peer did not expose the public query-resource oracle")?;
-            context.action("captured binary artifact native 1FE+3BE query-resource baseline");
+            context.action("captured binary artifact 1FE+3BE query-resource baseline");
             let query = (|| -> Result<()> {
                 let mut session =
                     SqlSession::new(peer.sql_user(), peer.runtime().fe_trino_port, deadline)?;
@@ -544,7 +544,7 @@ impl Scenario for DistributedBaseline {
         assert_process_attribution(&snapshots)?;
         assert_process_attribution_diagnostics(context, &snapshots)?;
         context.action(format!(
-            "verified three native terminal snapshots share namespace=0x{:016x}, use consecutive sequence {}, {}, {}, and attempt=1",
+            "verified three terminal snapshots share namespace=0x{:016x}, use consecutive sequence {}, {}, {}, and attempt=1",
             first.process_namespace,
             first.local_sequence,
             second.local_sequence,
@@ -709,7 +709,7 @@ impl Scenario for QueryTimeout {
                 .context("POST omitted query identity")?;
             let first = live_uri.as_deref().context("POST omitted nextUri")?;
             // The first GET starts execution and can wait as long as this query's
-            // deadline. Observe its Native resources while the original GET runs.
+            // deadline. Observe its resources while the original GET runs.
             let (first_page, activity) = thread::scope(|scope| {
                 let get = scope.spawn(|| actor.get(first));
                 let activity = (|| -> Result<_> {
@@ -720,7 +720,7 @@ impl Scenario for QueryTimeout {
                         }
                         thread::sleep(RESOURCE_POLL_INTERVAL);
                     }
-                    bail!("initial GET completed before observing in-flight Native resources");
+                    bail!("initial GET completed before observing in-flight resources");
                 })();
                 (get.join(), activity)
             });
@@ -728,7 +728,7 @@ impl Scenario for QueryTimeout {
             live_uri = page.next_uri()?;
             let activity = activity?;
             std::fs::write(
-                context.scenario_root().join("timeout-native-activity.txt"),
+                context.scenario_root().join("timeout-activity.txt"),
                 format!("baseline={baseline:#?}\nin_flight={activity:#?}\n"),
             )?;
             context.action("observed in-flight distributed query resources before timeout");
@@ -1190,7 +1190,7 @@ impl Scenario for Nid2CreateReceiptForeignTask {
 /// The surviving observation channel is `SubscribeTaskStatus`. It names no
 /// participant of its own, so the forgeable fact is the backend process inside
 /// the event's `TaskIdentity`, and the fence is `observe_event`
-/// (`novarocks/server/frontend/src/native/task_transport.rs`) comparing it against the
+/// (`novarocks/server/frontend/src/rpc/task_transport.rs`) comparing it against the
 /// subscription's own query context.
 ///
 /// The verdict is genuinely different, and this case now asserts the new one
@@ -1356,7 +1356,7 @@ fn run_nid2_fence(
     Ok(())
 }
 
-/// Correlate the public refusal with the original Native fence observation.
+/// Correlate the public refusal with the original task fence observation.
 fn observe_nid2_fence(
     context: &mut ScenarioContext,
     fence: &Nid2Fence,
@@ -1473,7 +1473,7 @@ pub(super) fn await_backend_exit(context: &mut ScenarioContext, target: usize) -
 
 fn await_proxy_connection(
     context: &ScenarioContext,
-    proxy: &novarocks_cluster_harness::native_fault_proxy::NativeFaultProxyControl,
+    proxy: &novarocks_cluster_harness::rpc_fault_proxy::RpcFaultProxyControl,
     target: usize,
 ) -> Result<()> {
     loop {
@@ -1481,7 +1481,7 @@ fn await_proxy_connection(
             return Ok(());
         }
         let remaining = context.remaining(&format!(
-            "observe a live Native connection through BE[{target}] proxy"
+            "observe a live RPC connection through BE[{target}] proxy"
         ))?;
         thread::sleep(remaining.min(RESOURCE_POLL_INTERVAL));
     }
@@ -1492,7 +1492,7 @@ fn await_backend_revoked_for_future_admission(
     target: usize,
     expected_pid: u32,
 ) -> Result<()> {
-    let advertised_port = context.handle().native_be_endpoint(target)?.port();
+    let advertised_port = context.handle().rpc_be_endpoint(target)?.port();
     loop {
         let snapshot = resource_snapshot(context)?;
         let backend = snapshot
@@ -1501,7 +1501,7 @@ fn await_backend_revoked_for_future_admission(
             .with_context(|| format!("resource snapshot omitted BE[{target}]"))?;
         ensure!(
             backend.process_running,
-            "BE[{target}] exited while its Native endpoint was partitioned"
+            "BE[{target}] exited while its RPC endpoint was partitioned"
         );
         ensure!(
             context.process_ids().backends[target] == expected_pid,
@@ -1529,10 +1529,10 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let actual = context.handle().be_count();
     ensure!(
         actual == REQUIRED_BACKENDS,
-        "{} requires native 1FE+3BE, but the runner launched 1FE+{actual}BE",
+        "{} requires 1FE+3BE, but the runner launched 1FE+{actual}BE",
         context.name()
     );
-    context.action("verified native 1FE+3BE topology");
+    context.action("verified 1FE+3BE topology");
     Ok(())
 }
 

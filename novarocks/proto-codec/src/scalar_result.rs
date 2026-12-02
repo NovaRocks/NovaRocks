@@ -81,7 +81,7 @@ fn encode_field(field: &ScalarField, nodes: &mut Vec<wire::ScalarField>) -> u32 
             ty.time_zone = timezone.clone();
             K::ScalarTimestamp
         }
-        S::Json => K::ScalarNativeJson,
+        S::Json => K::ScalarJsonValue,
         S::Variant => K::ScalarVariant,
         S::Opaque(kind) => {
             ty.opaque_kind = match kind {
@@ -222,12 +222,12 @@ pub fn decode_scalar_schema(
     input_columns: usize,
     path: FieldPath,
 ) -> Result<ScalarSchema, ProtocolError> {
-    decode_scalar_schema_with_binding(src, input_columns, path, SchemaBinding::NativeSource)
+    decode_scalar_schema_with_binding(src, input_columns, path, SchemaBinding::RpcSource)
 }
 
-/// Decode the compiler ResultPort's semantic field tree before local native
+/// Decode the compiler ResultPort's semantic field tree before local RPC
 /// slots exist. This entry accepts only an explicitly unbound source; it never
-/// manufactures a slot or substitutes for the bound native schema contract.
+/// manufactures a slot or substitutes for the bound RPC schema contract.
 pub fn decode_semantic_result_scalar_schema(
     src: &wire::ScalarSchema,
     input_columns: usize,
@@ -238,7 +238,7 @@ pub fn decode_semantic_result_scalar_schema(
 
 #[derive(Clone, Copy)]
 enum SchemaBinding {
-    NativeSource,
+    RpcSource,
     SemanticResult,
 }
 
@@ -249,7 +249,7 @@ fn decode_scalar_schema_with_binding(
     binding: SchemaBinding,
 ) -> Result<ScalarSchema, ProtocolError> {
     let invalid_source = match binding {
-        SchemaBinding::NativeSource => src.source_slot.is_none(),
+        SchemaBinding::RpcSource => src.source_slot.is_none(),
         SchemaBinding::SemanticResult => src.source_slot.is_some(),
     };
     if input_columns != 1
@@ -260,7 +260,7 @@ fn decode_scalar_schema_with_binding(
         return Err(invalid(
             &path,
             match binding {
-                SchemaBinding::NativeSource => {
+                SchemaBinding::RpcSource => {
                     "scalar schema requires one bound source and bounded nodes"
                 }
                 SchemaBinding::SemanticResult => {
@@ -329,8 +329,8 @@ fn decode_scalar_schema_with_binding(
     let schema =
         ScalarSchema::try_new(root).map_err(|_| invalid(&path, "invalid bounded scalar schema"))?;
     match binding {
-        SchemaBinding::NativeSource => schema
-            .bind_native_slots(&[src.source_slot.expect("preflight checked source slot")])
+        SchemaBinding::RpcSource => schema
+            .bind_slots(&[src.source_slot.expect("preflight checked source slot")])
             .map_err(|_| invalid(&path, "invalid scalar source binding")),
         SchemaBinding::SemanticResult => Ok(schema),
     }
@@ -431,7 +431,7 @@ fn decode_field(
                 .map(|zone| copy_string(zone, path))
                 .transpose()?,
         },
-        K::ScalarNativeJson => S::Json,
+        K::ScalarJsonValue => S::Json,
         K::ScalarVariant => S::Variant,
         K::ScalarOpaque => S::Opaque(match wire::OpaqueKind::try_from(ty.opaque_kind) {
             Ok(wire::OpaqueKind::Hll) => O::Hll,
@@ -514,7 +514,7 @@ mod tests {
     fn schema(value_type: S) -> ScalarSchema {
         ScalarSchema::try_new(f(value_type, true))
             .unwrap()
-            .bind_native_slots(&[42])
+            .bind_slots(&[42])
             .unwrap()
     }
     fn decode(src: &wire::ScalarSchema) -> Result<ScalarSchema, ProtocolError> {
@@ -533,12 +533,12 @@ mod tests {
     }
 
     #[test]
-    fn native_json_uses_its_own_scalar_kind() {
+    fn json_value_uses_its_own_scalar_kind() {
         let expected = schema(S::Json);
         let mut encoded = encode_scalar_schema(&expected);
         assert_eq!(
             encoded.field_nodes[0].value_type.as_ref().unwrap().kind,
-            wire::ScalarTypeKind::ScalarNativeJson as i32
+            wire::ScalarTypeKind::ScalarJsonValue as i32
         );
         assert_eq!(decode(&encoded).unwrap(), expected);
         encoded.field_nodes[0].value_type.as_mut().unwrap().kind = 13;
@@ -546,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn all_closed_scalar_leaf_types_roundtrip_exact_native_semantics() {
+    fn all_closed_scalar_leaf_types_roundtrip_exact_semantics() {
         for ty in [
             S::Null,
             S::Boolean,
@@ -636,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn source_is_exactly_one_explicit_native_slot_and_valid_root_reference() {
+    fn source_is_exactly_one_explicit_rpc_slot_and_valid_root_reference() {
         let mut wire = primitive();
         for width in [0, 2, usize::MAX] {
             assert!(decode_scalar_schema(&wire, width, FieldPath::root("schema")).is_err());
@@ -895,7 +895,7 @@ mod tests {
         }
         let expected = ScalarSchema::try_new(field)
             .unwrap()
-            .bind_native_slots(&[42])
+            .bind_slots(&[42])
             .unwrap();
         let mut wire = encode_scalar_schema(&expected);
         assert_eq!(decode(&wire).unwrap(), expected);
@@ -1026,7 +1026,7 @@ mod tests {
         assert!(result.unwrap_err().detail().contains("child box"));
     }
     #[test]
-    fn semantic_result_scalar_schema_preserves_unbound_tree_and_native_refusal() {
+    fn semantic_result_scalar_schema_preserves_unbound_tree_and_rpc_refusal() {
         let expected = ScalarSchema::try_new(f(S::String, true)).unwrap();
         let wire = encode_scalar_schema(&expected);
         assert_eq!(wire.source_slot, None);
@@ -1039,7 +1039,7 @@ mod tests {
                 .to_string()
                 .contains("scalar schema requires one bound source and bounded nodes")
         );
-        let bound = decoded.bind_native_slots(&[37]).unwrap();
+        let bound = decoded.bind_slots(&[37]).unwrap();
         let bound_wire = encode_scalar_schema(&bound);
         assert_eq!(decode(&bound_wire).unwrap(), bound);
         assert!(

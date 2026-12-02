@@ -17,7 +17,7 @@
 
 //! INSERT and CTAS retain their actual DmlWriteCompletion owner. A test-owned
 //! target declaration freezes the producer and sink contract; no external
-//! writer is opened or committed by this component test. Native SQL suites
+//! writer is opened or committed by this component test. SQL suites
 //! own actual publication and counted command completion.
 use super::*;
 use novarocks_connector_contract::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
@@ -222,7 +222,18 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
                 &control,
             )
             .unwrap();
-        let candidate = novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(authored, &control).and_then(|candidate| candidate.freeze_root_output(novarocks_result_types::FrozenRootOutput::InternalFacts(novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1))).unwrap();
+        let candidate =
+            novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
+                authored, &control,
+            )
+            .and_then(|candidate| {
+                candidate.freeze_root_output(
+                    novarocks_result_types::FrozenRootOutput::InternalFacts(
+                        novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
+                    ),
+                )
+            })
+            .unwrap();
         let batches = candidate
             .plan()
             .fragments()

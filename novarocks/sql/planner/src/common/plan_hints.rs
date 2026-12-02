@@ -17,7 +17,7 @@
 
 /// Ranking semantics selected by SQL for a TopN boundary.
 ///
-/// Native encoding and execution translate this SQL fact explicitly; it is
+/// encoding and execution translate this SQL fact explicitly; it is
 /// deliberately not an execution-node re-export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SqlTopNType {

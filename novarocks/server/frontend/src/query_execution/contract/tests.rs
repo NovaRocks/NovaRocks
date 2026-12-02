@@ -16,8 +16,8 @@
 // under the License.
 
 use super::{completed_plan_dop_domain, reconstruct_runtime_query_options};
-use novarocks_proto_codec::lifecycle::QueryOptions;
 use novarocks_proto::novarocks;
+use novarocks_proto_codec::lifecycle::QueryOptions;
 
 #[test]
 fn typed_task_and_root_fetch_failures_preserve_engine_identity_without_text_inference() {
@@ -51,13 +51,13 @@ fn typed_task_and_root_fetch_failures_preserve_engine_identity_without_text_infe
                 ),
             ),
         );
-        let input = novarocks_query::execution_error::ExecutionFailureInput::from_selected_task(&selected).unwrap();
+        let input =
+            novarocks_query::execution_error::ExecutionFailureInput::from_selected_task(&selected)
+                .unwrap();
         let error = super::DistributedQueryError::from_execution(input.clone());
         assert_eq!(error.clone().into_execution_failure_input(), input);
         let observed =
-            novarocks_query::coordination::RootResultFetchFailure::from_input(
-                input.clone(),
-            );
+            novarocks_query::coordination::RootResultFetchFailure::from_input(input.clone());
         let error = super::DistributedQueryError::from_execution(observed.input().clone());
         assert_eq!(error.into_execution_failure_input(), input);
     }

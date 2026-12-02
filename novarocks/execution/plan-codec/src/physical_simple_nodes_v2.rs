@@ -437,10 +437,7 @@ fn prepare_decode(
     decode_header_requests(input, port, &mut model)?;
     let occurrences = match input.kind.as_ref() {
         Some(wire::physical_node::Kind::Filter(v)) => {
-            model.request::<novarocks_expression_types::RootOrdinal>(
-                v.predicate_roots.len(),
-                2,
-            )?;
+            model.request::<novarocks_expression_types::RootOrdinal>(v.predicate_roots.len(), 2)?;
             v.predicate_roots.len()
         }
         Some(wire::physical_node::Kind::Project(v)) => {
@@ -452,17 +449,14 @@ fn prepare_decode(
             v.expressions.len()
         }
         Some(wire::physical_node::Kind::Values(v)) => {
-            model.request::<Box<[novarocks_expression_types::RootOrdinal]>>(
-                v.root_rows.len(),
-                2,
-            )?;
+            model
+                .request::<Box<[novarocks_expression_types::RootOrdinal]>>(v.root_rows.len(), 2)?;
             let mut total = 0;
             for row in &v.root_rows {
                 total = add(total, row.ordinals.len())?;
                 model.items = add(model.items, row.ordinals.len())?;
                 known = add(known, bytes::<u32>(row.ordinals.capacity())?)?;
-                model
-                    .request::<novarocks_expression_types::RootOrdinal>(row.ordinals.len(), 2)?;
+                model.request::<novarocks_expression_types::RootOrdinal>(row.ordinals.len(), 2)?;
                 if parent.is_some() {
                     model.delegated_work = mul(total, expressions.lookup_work_upper_bound()?)?;
                 }
@@ -853,10 +847,7 @@ fn emit_decode(
             let mut output = reserve(v.expressions.len(), w)?;
             for pair in &v.expressions {
                 output.push((
-                    novarocks_expression_types::RootOrdinal::new(required(
-                        pair.root_ordinal,
-                        w,
-                    )?),
+                    novarocks_expression_types::RootOrdinal::new(required(pair.root_ordinal, w)?),
                     p::ValueId::new(required(pair.value_id, w)?),
                 ));
                 w.step()?;

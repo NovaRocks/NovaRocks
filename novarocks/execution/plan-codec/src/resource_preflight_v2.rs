@@ -146,9 +146,8 @@ impl FragmentDecodeResourceModel {
                     "unsupported generated layout revision",
                 ));
             }
-            let schema = schema::build::<
-                novarocks_proto::physical_package_v2::FragmentPackage,
-            >(&mut work)?;
+            let schema =
+                schema::build::<novarocks_proto::physical_package_v2::FragmentPackage>(&mut work)?;
             // The generated-schema author has completed its graph. Observe
             // that exact tail before handing it to the separate depth author,
             // using the same original control and accumulated work scope.

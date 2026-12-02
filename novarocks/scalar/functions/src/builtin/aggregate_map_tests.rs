@@ -1108,7 +1108,7 @@ fn map_owner_real_merge_and_emission_allocation_frontiers_keep_seven_causes() {
 }
 
 // This proves the exact nominal core capability independently of the legacy
-// registered admission drift. It does not assert native v1 availability.
+// registered admission drift. It does not assert v1 availability.
 #[test]
 fn map_owner_nominal_largeint_four_phases_keep_exact_child_metadata() {
     for nullable in [false, true] {

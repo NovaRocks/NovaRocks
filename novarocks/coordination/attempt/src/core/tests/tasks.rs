@@ -139,7 +139,7 @@ fn drive_dispatch_cut(budget: usize) -> (DispatchTrace, bool) {
         );
     };
 
-    // Keep a queued, authorized Establish and a second backend's Native reply
+    // Keep a queued, authorized Establish and a second backend's Backend reply
     // outstanding when the two runs enter the same original round.
     let request = admission_intent(&mut core.execution, target);
     let ticket = dispatch_admission(&mut core.execution, request, 1, OperationOutcome::Accepted);
@@ -178,8 +178,8 @@ fn drive_dispatch_cut(budget: usize) -> (DispatchTrace, bool) {
     let claim = |source, n| AttemptInputClaim {
         source,
         input: AttemptInputId(id(n)),
-        native_cut: Some(AttemptSourceCut {
-            source: sources.native,
+        backend_cut: Some(AttemptSourceCut {
+            source: sources.backend_source,
             tail: None,
         }),
         selected_cut: None,
@@ -198,14 +198,17 @@ fn drive_dispatch_cut(budget: usize) -> (DispatchTrace, bool) {
         .unwrap()
     };
     let bootstrap = step(&mut core, claim(sources.actor, 1), AttemptInput::Bootstrap);
-    assert_eq!(bootstrap.selection, InputSelection::Prefer(sources.native));
+    assert_eq!(
+        bootstrap.selection,
+        InputSelection::Prefer(sources.backend_source)
+    );
     assert!(bootstrap.effect.is_none());
     let receipt_claim = AttemptInputClaim {
-        native_cut: Some(AttemptSourceCut {
-            source: sources.native,
+        backend_cut: Some(AttemptSourceCut {
+            source: sources.backend_source,
             tail: Some(AttemptInputId(id(2))),
         }),
-        ..claim(sources.native, 2)
+        ..claim(sources.backend_source, 2)
     };
     let receipt_step = step(
         &mut core,
@@ -360,7 +363,10 @@ fn drive_dispatch_cut(budget: usize) -> (DispatchTrace, bool) {
     assert_eq!(core.next_deadline(), Some(now));
     let finished = step(&mut core, claim(sources.actor, 106), AttemptInput::Timer);
     assert_eq!(finished.round_result, Some(Ok(())));
-    assert_eq!(finished.selection, InputSelection::Prefer(sources.native));
+    assert_eq!(
+        finished.selection,
+        InputSelection::Prefer(sources.backend_source)
+    );
     assert!(finished.effect.is_none());
     assert_eq!(core.next_deadline(), None);
     let dispatcher = core.execution.dispatcher();
@@ -478,8 +484,8 @@ fn closing_gate_settles_two_unused_establish_guards_on_separate_timer_inputs() {
         let claim = AttemptInputClaim {
             source,
             input: AttemptInputId(id(next_input)),
-            native_cut: Some(AttemptSourceCut {
-                source: sources.native,
+            backend_cut: Some(AttemptSourceCut {
+                source: sources.backend_source,
                 tail: None,
             }),
             selected_cut: None,
@@ -591,8 +597,8 @@ fn cleanup_settles_unused_establish_and_waits_for_emitted_establish_withdrawal()
         let claim = AttemptInputClaim {
             source,
             input: AttemptInputId(id(next_input)),
-            native_cut: Some(AttemptSourceCut {
-                source: sources.native,
+            backend_cut: Some(AttemptSourceCut {
+                source: sources.backend_source,
                 tail: None,
             }),
             selected_cut: Some(AttemptSourceCut {
@@ -1117,17 +1123,17 @@ impl DrainTrace {
     fn begin_prefix(&mut self) {
         let replies = std::mem::take(&mut self.replies);
         let now = self.core.execution.monotonic_now();
-        let source = self.core.sources.native;
+        let source = self.core.sources.backend_source;
         let first = self.next + 1;
         self.next += replies.len() as u64;
         let tail = (!replies.is_empty()).then(|| AttemptInputId(id(self.next)));
         self.core
-            .begin_native_prefix(now, AttemptSourceCut { source, tail })
+            .begin_prefix(now, AttemptSourceCut { source, tail })
             .unwrap();
         for (offset, reply) in replies.into_iter().enumerate() {
             let action = self
                 .core
-                .apply_native(
+                .apply_backend(
                     now,
                     source,
                     AttemptInputId(id(first + offset as u64)),

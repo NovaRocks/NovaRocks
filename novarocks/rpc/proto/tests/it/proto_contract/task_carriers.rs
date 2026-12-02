@@ -202,7 +202,7 @@ fn query_options_use_pre_release_reset_tags() {
 }
 
 #[test]
-fn query_options_runtime_consumed_fields_use_native_tags() {
+fn query_options_runtime_consumed_fields_use_tags() {
     let mut fields = encoded_field_numbers(&query_options());
     fields.sort_unstable();
 
@@ -211,10 +211,9 @@ fn query_options_runtime_consumed_fields_use_native_tags() {
         (1..=29)
             .filter(|tag| ![1, 6, 9, 10, 11, 12].contains(tag))
             .collect::<Vec<_>>(),
-        "QueryOptions must keep native runtime consumed fields on tags 1..=29 except reserved 1, 6, 9, 10, 11, 12"
+        "QueryOptions must keep runtime consumed fields on tags 1..=29 except reserved 1, 6, 9, 10, 11, 12"
     );
-    let pool =
-        prost_reflect::DescriptorPool::decode(novarocks_proto::FILE_DESCRIPTOR_SET).unwrap();
+    let pool = prost_reflect::DescriptorPool::decode(novarocks_proto::FILE_DESCRIPTOR_SET).unwrap();
     let options = pool.get_message_by_name("novarocks.QueryOptions").unwrap();
     assert!(options.reserved_ranges().any(|range| range.contains(&9)));
     assert!(

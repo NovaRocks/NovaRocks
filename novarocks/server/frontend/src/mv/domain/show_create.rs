@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_sql_parser::{Span, build, printer::print_create_materialized_view_definition};
 use novarocks_query::{
     api::{CatalogTableReadBinding, QueryResult, build_string_query_result},
     session_error::QueryServiceError,
@@ -24,6 +23,7 @@ use novarocks_spi::connector::{
     ConnectorObjectKind, ConnectorRequestContext, ConnectorViewIdentity,
 };
 use novarocks_sql::analyze_error::AnalyzeError;
+use novarocks_sql_parser::{Span, build, printer::print_create_materialized_view_definition};
 
 use super::readiness::{
     application_error, connector_application_error, document_application_error,

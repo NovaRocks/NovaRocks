@@ -292,7 +292,7 @@ fn metadata_relation_type_observed<E: From<ConnectorError>>(
         DataType::List(element) => {
             // Iceberg JSON authors the list child as `element`; Arrow's public
             // carrier names it `item`. Only the Iceberg mirror uses the fixed
-            // native name, so its exact declaration survives a JSON round trip.
+            // Native name, so its exact declaration survives a JSON round trip.
             let child = metadata_relation_type_observed(element.data_type(), ids, observe)?;
             let id = ids.take()?;
             observe()?;

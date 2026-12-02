@@ -148,18 +148,15 @@ impl Fixture {
             executor,
             policy: host.run_policy(),
         };
-        let repository =
-            novarocks_mv::state_store_repository::StateStoreMvRepository::open(
-                host.state_store().unwrap(),
-                host.run_policy(),
-            )
-            .await
-            .unwrap(); // This constructor stores its two inputs and performs no I/O.
+        let repository = novarocks_mv::state_store_repository::StateStoreMvRepository::open(
+            host.state_store().unwrap(),
+            host.run_policy(),
+        )
+        .await
+        .unwrap(); // This constructor stores its two inputs and performs no I/O.
         let entrance = crate::mv::domain::test_admission::management_entrance();
-        let readiness_service = novarocks_mv::readiness::MvKeyedReadinessService::new(
-            repository,
-            Arc::default(),
-        );
+        let readiness_service =
+            novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default());
         let readiness = Arc::new(MvReadinessPort::from_product(
             readiness_service.clone(),
             tokio::runtime::Handle::current(),
@@ -250,8 +247,10 @@ impl Fixture {
                         crate::catalog_application::query_catalog::new_query_catalog_service(),
                     );
                     let trc_controls = host.clone();
-                    let trc_system_relations =
-                        std::sync::Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).expect("sealed declaration fixture"));
+                    let trc_system_relations = std::sync::Arc::new(
+                        novarocks_query::system_tables::SystemTableRegistry::try_new([])
+                            .expect("sealed declaration fixture"),
+                    );
                     IcebergMvCorePorts::new_with_management_entrance(
                         Arc::new(
                             novarocks_sql::compiler::build_builtin_engine_function_catalog()

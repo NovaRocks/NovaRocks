@@ -132,7 +132,7 @@ mod tests {
             },
             cause: HostProjectedFailure {
                 original: HostFailureRef(NonZeroU64::new(1).unwrap()),
-                kind: HostFailureKind::NativeTransport,
+                kind: HostFailureKind::RpcTransport,
                 class: AttemptFailureClass::RecoverableInfrastructure,
                 site: AttemptFailureSite::Attempt,
             },

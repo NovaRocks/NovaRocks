@@ -173,7 +173,7 @@ pub(crate) fn commit_task_projection(
 #[cfg(test)]
 mod tests {
     //! Real Core effects and the production Task lane are the input oracle.
-    //! These tests cover publication custody, not Native host body execution.
+    //! These tests cover publication custody, not runtime host body execution.
     use super::*;
     use crate::{
         control_admission::{AdmissionStorage, Dimension},
@@ -521,7 +521,7 @@ mod tests {
                         ..
                     }) => {
                         // This unit observes the Core's real preparation Work;
-                        // it does not invoke a Native loader or execution host.
+                        // it does not invoke a loader or execution host.
                         let (mut work, capacity) = self
                             .runtime
                             .take_step_reservation(&ticket, *reservation)

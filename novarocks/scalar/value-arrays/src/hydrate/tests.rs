@@ -154,7 +154,7 @@ fn frozen_view_direct_and_shared_context_keep_key_and_value_nulls() {
     assert_eq!(strings(&first), expected);
 }
 #[test]
-fn large_offsets_target_uses_native_source_without_populating_view_cache() {
+fn large_offsets_target_uses_source_without_populating_view_cache() {
     let input: ArrayRef = Arc::new(
         DictionaryArray::<Int32Type>::try_new(
             Int32Array::from(vec![Some(1), None, Some(0)]),

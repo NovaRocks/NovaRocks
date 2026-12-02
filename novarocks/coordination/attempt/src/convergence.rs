@@ -357,7 +357,7 @@ mod tests {
             _: usize,
             _: usize,
         ) -> QueueStage {
-            panic!("remote tracking does not acquire a Native transport window")
+            panic!("remote tracking does not acquire a RPC transport window")
         }
     }
     fn now(ms: u64) -> MonotonicInstant {

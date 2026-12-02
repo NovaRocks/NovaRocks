@@ -21,7 +21,7 @@ use arrow::datatypes::{DataType as D, Field};
 use novarocks_physical_plan::{
     FragmentId, NodeId, OutputPort, ResultField, ResultPort, ResultValueDomain, ValueId, ValueType,
 };
-use novarocks_result_types::{NativeRenderType as R, RenderPresentation, TrinoJsonFacts};
+use novarocks_result_types::{RenderPresentation, RenderType as R, TrinoJsonFacts};
 use novarocks_sql::compiler::{
     ClientRenderSchemaError, RenderFamilyRequest, client_render_schema_from_port,
     validate_public_result_logical_identities,
@@ -64,7 +64,7 @@ fn root_render_type_uses_nominal_uuid_and_keeps_binary_distinct() {
         let port = port(ty);
         validate_public_result_logical_identities(Some(&port)).unwrap();
         let schema = client_render_schema_from_port(Some(&port), family).unwrap();
-        assert_eq!(schema.columns()[0].field.native_type, expected);
+        assert_eq!(schema.columns()[0].field.render_type, expected);
     }
     let wide = port(
         ValueType::try_with_logical_type(D::FixedSizeBinary(16), true, ValueLogicalType::LargeInt)
@@ -74,7 +74,7 @@ fn root_render_type_uses_nominal_uuid_and_keeps_binary_distinct() {
         client_render_schema_from_port(Some(&wide), family),
         Err(ClientRenderSchemaError::UnsupportedClientType {
             column: "original".into(),
-            native_type: R::LargeInt,
+            render_type: R::LargeInt,
         }),
     );
     let fixed = port(ValueType::new(D::FixedSizeBinary(16), true));
@@ -103,10 +103,10 @@ fn root_render_type_preserves_nested_uuid_and_variant_declarations() {
         let schema =
             client_render_schema_from_port(Some(&port), RenderFamilyRequest::TrinoJson(&facts))
                 .unwrap();
-        let R::List(child) = &schema.columns()[0].field.native_type else {
+        let R::List(child) = &schema.columns()[0].field.render_type else {
             panic!("expected a list render field");
         };
-        assert_eq!(child.native_type, expected);
+        assert_eq!(child.render_type, expected);
         assert_eq!(child.presentation, RenderPresentation::TrinoValue);
     }
 }

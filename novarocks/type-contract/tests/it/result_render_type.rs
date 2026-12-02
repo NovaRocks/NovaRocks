@@ -16,7 +16,7 @@
 // under the License.
 
 use arrow_schema::DataType;
-use novarocks_result_types::{NativeRenderType, RenderField, RenderPresentation};
+use novarocks_result_types::{RenderField, RenderPresentation, RenderType};
 use novarocks_type_contract::{
     FunctionValueType, ValueLogicalType,
     result_render_type::{render_field_matches_declaration, render_field_matches_storage},
@@ -25,7 +25,7 @@ use novarocks_type_contract::{
 #[test]
 fn uuid_render_declaration_authenticates_the_nominal_type_and_width() {
     let render = RenderField {
-        native_type: NativeRenderType::Uuid,
+        render_type: RenderType::Uuid,
         nullable: true,
         presentation: RenderPresentation::TrinoValue,
     };
@@ -60,9 +60,9 @@ fn uuid_render_declaration_authenticates_the_nominal_type_and_width() {
 }
 
 #[test]
-fn native_json_render_requires_its_own_large_binary_declaration() {
+fn json_value_render_requires_its_own_large_binary_declaration() {
     let render = RenderField {
-        native_type: NativeRenderType::Json,
+        render_type: RenderType::Json,
         nullable: true,
         presentation: RenderPresentation::TrinoValue,
     };

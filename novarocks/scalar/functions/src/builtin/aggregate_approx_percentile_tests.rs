@@ -287,7 +287,7 @@ fn final_output(
     )
 }
 #[test]
-fn approximate_percentile_owner_all_four_arities_native_decimal_and_list_rates() {
+fn approximate_percentile_owner_all_four_arities_decimal_and_list_rates() {
     let values = Arc::new(Int64Array::from(vec![Some(2), None, Some(4)])) as ArrayRef;
     let weights = Arc::new(Int64Array::from(vec![Some(1), Some(100), Some(3)])) as ArrayRef;
     let rate = Arc::new(

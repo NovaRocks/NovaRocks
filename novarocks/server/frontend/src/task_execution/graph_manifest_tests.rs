@@ -22,13 +22,13 @@ use super::error::TaskExecutionError;
 use super::graph::{
     TaskGraph, TaskNode, TaskPlanFacts, TaskPlanSource, build_task_graph_from_manifest,
 };
-use crate::native::fragment_encoder::frozen::tests as frozen_tests;
-use crate::native::fragment_encoder::frozen::{FragmentArtifact, StaticSinkTarget};
 use crate::query_execution::artifact::{
-    FragmentId, NativePlacementAssignment, TaskManifestBinding, task_key_for_contract_test,
+    FragmentId, PlacementAssignment, TaskManifestBinding, task_key_for_contract_test,
 };
 use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
 use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
+use crate::rpc::fragment_encoder::frozen::tests as frozen_tests;
+use crate::rpc::fragment_encoder::frozen::{FragmentArtifact, StaticSinkTarget};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::task_execution::{OperationKind, TaskIdentity, TaskOperationId};
 use novarocks_physical_plan::PipelineDopDomain;
@@ -232,7 +232,7 @@ impl TaskPlanSource for FakePlans<'_> {
         );
         Ok(TaskPlanFacts {
             fragment,
-            assignment: NativePlacementAssignment::new(
+            assignment: PlacementAssignment::new(
                 u32::try_from(instance_index).expect("a test instance ordinal fits"),
                 NonZeroUsize::new(2).expect("two is nonzero"),
                 placement.scan_ranges.clone(),
@@ -732,7 +732,7 @@ fn a_static_plan_beyond_the_old_descriptor_bound_is_built() {
 }
 
 #[test]
-fn graph_checks_the_native_topology_limit_before_building_task_creations() {
+fn graph_checks_the_topology_limit_before_building_task_creations() {
     use novarocks_task_codec::descriptor::MAX_TOPOLOGY_ENTRIES;
 
     let processes = backends(1);
@@ -745,11 +745,11 @@ fn graph_checks_the_native_topology_limit_before_building_task_creations() {
     };
     let width = i32::try_from(MAX_TOPOLOGY_ENTRIES).unwrap();
     let accepted = edges(width);
-    let graph = build_graph(&schedule, &accepted, &processes, 0).expect("native topology boundary");
+    let graph = build_graph(&schedule, &accepted, &processes, 0).expect("task topology boundary");
     assert_eq!(graph.edges().len(), MAX_TOPOLOGY_ENTRIES + 1);
     let error = build_graph(&schedule, &edges(width + 1), &processes, 0).unwrap_err();
     assert!(matches!(error, TaskExecutionError::Schedule(message)
-        if message.contains("task topology has 257 ") && message.contains("native limit of 256")));
+        if message.contains("task topology has 257 ") && message.contains("limit of 256")));
 }
 
 fn protocol_frozen_fragments(
@@ -1098,7 +1098,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
     let mut protocol_facts = prepared.publications.protocol_facts.take().unwrap();
     drop(manifest);
 
-    let layout = crate::native::transport_capacity::NativeTransportCapacity::from_transport(
+    let layout = crate::rpc::transport_capacity::RpcTransportCapacity::from_transport(
         TransportBudget::DEFAULT,
     )
     .unwrap();
@@ -1234,7 +1234,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
 }
 
 /// The SAME frozen metadata as synchronous_root_control_round's old
-/// Harness::new(&[0], &[1], 64). This grants no Task/native/Source work.
+/// Harness::new(&[0], &[1], 64). This grants no Task/backend/Source work.
 pub(crate) fn split_component_chain_graph() -> TaskGraph {
     let schedule = chain_schedule(&[0], &[1]);
     build_graph(&schedule, &chain_edges(), &backends(2), 64)

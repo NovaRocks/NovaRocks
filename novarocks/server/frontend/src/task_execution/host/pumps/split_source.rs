@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The original split delivery input and its retained Native payload.
+//! The original split delivery input and its retained Backend payload.
 
 use super::split::{
     BoundSplitRunner, SplitPayloadRegistration, SplitPump, SplitRecordError, SplitRetiredDelivery,
@@ -62,7 +62,7 @@ pub(crate) enum SplitPayloadError {
     ReferenceExhausted,
 }
 
-/// One exclusive borrow of the original Native request and admission maps.
+/// One exclusive borrow of the original RPC request and admission maps.
 /// These methods do not grant Work or create another payload allocation.
 pub(crate) trait SplitPayloadStore {
     /// Commit both records for the same new reference, using the original
@@ -72,7 +72,7 @@ pub(crate) trait SplitPayloadStore {
         original: &SplitPayloadRegistration,
     ) -> Result<Option<PayloadRef>, SplitPayloadError>;
 
-    /// None retains both records while the original admission claim, Native
+    /// None retains both records while the original admission claim, Backend
     /// send aliases or their returns are live. On success the returned owner
     /// contains the original request alias and pin, dropping the pin last.
     fn detach(&mut self, reference: PayloadRef) -> Result<Option<Original>, SplitPayloadError>;
@@ -134,7 +134,7 @@ struct Installed {
 }
 
 struct Disposal {
-    // The producer's alias exits before the Native alias and its pin.
+    // The producer's alias exits before the Backend alias and its pin.
     _delivery: Original,
     _priced_payload: Option<Original>,
 }
@@ -305,7 +305,7 @@ impl SplitSource {
                     }
                 }
                 // Only this occurrence's neutral projection has exited. The
-                // priced payload remains retained through its Native aliases.
+                // priced payload remains retained through its Backend aliases.
                 return Ok(input.retire_ready_after_exit()?);
             }
             if retired {
@@ -341,7 +341,7 @@ impl SplitSource {
                 (Some(reference), Some(installed)) if reference == installed.reference => {
                     Some(reference)
                 }
-                // If the registry refused after the Native store accepted
+                // If the registry refused after the Backend store accepted
                 // the price, retain and unwind that same installation.
                 (None, Some(installed)) if !installed.published && retired && core_drained => {
                     Some(installed.reference)

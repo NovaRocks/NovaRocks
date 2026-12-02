@@ -234,11 +234,11 @@ pub trait LogicalRuntimeInstall: Send + Sync {
     ) -> Result<Arc<dyn InstalledLogicalExecution>, LogicalInstallRefusal>;
 }
 
-/// The original startup observer finished without an independent Native
+/// The original startup observer finished without an independent Backend
 /// failure. Neither outcome proves attempt terminal state, computation Ready,
 /// resource exit or a successful query; those retain their original authors.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NativeAttemptStartupOutcome {
+pub enum AttemptStartupOutcome {
     Ready,
     /// The attempt protocol closed its startup before readiness. Its terminal
     /// facts still arrive through the original two-core port, in either order.
@@ -248,16 +248,16 @@ pub enum NativeAttemptStartupOutcome {
 /// Per-request mechanical access to the SAME installed attempt sources. This
 /// port owns no active attempt, rich preparation or Scope. Protocol terminal
 /// and remote closure facts still arrive exclusively through the two-core port.
-pub trait NativeInstalledAttemptPort: Send + Sync {
+pub trait BackendInstalledAttemptPort: Send + Sync {
     /// Release the original initialized startup and observe that startup work.
     /// Protocol closure is an explicit normal observation, not an independent
-    /// Native error or invented readiness. A missing observer, failed actor or
+    /// Backend error or invented readiness. A missing observer, failed actor or
     /// broken binding remains an error. Returning never certifies attempt
     /// resources, Actor or Scope exit.
     fn start(
         &self,
         activation: AttemptActivationIdentity,
-    ) -> LogicalFuture<'_, Result<NativeAttemptStartupOutcome, QueryExecutionError>>;
+    ) -> LogicalFuture<'_, Result<AttemptStartupOutcome, QueryExecutionError>>;
 
     /// Bind the full SAME cut to the existing original publisher.
     fn record_ready(
@@ -271,23 +271,23 @@ pub trait NativeInstalledAttemptPort: Send + Sync {
     fn resources_exited(
         &self,
         activation: AttemptActivationIdentity,
-    ) -> LogicalFuture<'_, Result<(), crate::api::StatementNativeHealthFailure>>;
+    ) -> LogicalFuture<'_, Result<(), crate::api::StatementBackendHealthFailure>>;
 }
 
-/// Per-request FE composition, moved with the original Native seed and Session.
+/// Per-request FE composition, moved with the original Backend seed and Session.
 /// It contains service capabilities and frozen observation policy, never an
 /// attempt Scope, topology snapshot, Work or resource grant. Installation takes
 /// it out of that Session before publishing the original Source.
 pub struct LogicalRuntimeComposition {
     installer: Arc<dyn LogicalRuntimeInstall>,
-    attempts: Arc<dyn NativeInstalledAttemptPort>,
+    attempts: Arc<dyn BackendInstalledAttemptPort>,
     observations: Option<Arc<dyn ConsumerObservationPort>>,
     retain_diagnostics: bool,
 }
 
 pub(crate) type LogicalRuntimeCompositionParts = (
     Arc<dyn LogicalRuntimeInstall>,
-    Arc<dyn NativeInstalledAttemptPort>,
+    Arc<dyn BackendInstalledAttemptPort>,
     Option<Arc<dyn ConsumerObservationPort>>,
     bool,
 );
@@ -304,7 +304,7 @@ impl std::fmt::Debug for LogicalRuntimeComposition {
 impl LogicalRuntimeComposition {
     pub fn new(
         installer: Arc<dyn LogicalRuntimeInstall>,
-        attempts: Arc<dyn NativeInstalledAttemptPort>,
+        attempts: Arc<dyn BackendInstalledAttemptPort>,
         observations: Option<Arc<dyn ConsumerObservationPort>>,
         retain_diagnostics: bool,
     ) -> Self {

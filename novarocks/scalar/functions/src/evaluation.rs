@@ -349,11 +349,7 @@ impl RowDataError {
         cause: E,
     ) -> Result<Self, crate::KernelFailure>
     where
-        E: std::error::Error
-            + novarocks_failure_types::FailureProjection
-            + Send
-            + Sync
-            + 'static,
+        E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
     {
         use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
         let source = SharedFailureCause::new(cause);

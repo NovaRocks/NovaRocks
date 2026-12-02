@@ -150,9 +150,9 @@ impl novarocks_failure_types::FailureProjection for DecimalCastOuterFailure {
 impl novarocks_failure_types::OuterFailureProjection for DecimalCastOuterFailure {}
 
 pub(crate) fn decimal_contract(detail: impl std::fmt::Display) -> DecimalCastFailure {
-    DecimalCastFailure::Contract(
-        novarocks_failure_types::BoundedDetail::truncating_display(detail),
-    )
+    DecimalCastFailure::Contract(novarocks_failure_types::BoundedDetail::truncating_display(
+        detail,
+    ))
 }
 #[derive(Debug)]
 pub enum DecimalRescaleError<E> {

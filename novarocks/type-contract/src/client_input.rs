@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use arrow_schema::{DataType as D, TimeUnit};
 use novarocks_result_types::{
-    FrozenRootOutput, NativeRenderType as N, OpaqueRenderType as O, RenderField,
-    RenderTimeUnit as U, RootContractError, RootOutputContract, RootProfileV1,
+    FrozenRootOutput, OpaqueRenderType as O, RenderField, RenderTimeUnit as U, RenderType as N,
+    RootContractError, RootOutputContract, RootProfileV1,
 };
 
 use crate::{TypedValueBinding, ValueKind, ValueLogicalType as V, ValueTypeRef};
@@ -134,7 +134,7 @@ fn matches_field(
         return false;
     }
     *nodes -= 1;
-    match (&field.native_type, value.kind()) {
+    match (&field.render_type, value.kind()) {
         (N::Temporal(expected), ValueKind::Temporal(actual)) => *expected == (*actual).into(),
         (N::String, ValueKind::String) | (N::Binary, ValueKind::Binary) => true,
         (N::BoundedCharacter(render), ValueKind::BoundedCharacter(input)) => render == input,
@@ -252,11 +252,11 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
-    fn field(native_type: N, nullable: bool) -> RenderField {
+    fn field(render_type: N, nullable: bool) -> RenderField {
         RenderField {
             presentation: RenderPresentation::TrinoValue,
             nullable,
-            native_type,
+            render_type,
         }
     }
     fn contract(field: RenderField) -> Arc<RootOutputContract> {

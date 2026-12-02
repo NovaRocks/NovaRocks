@@ -1133,8 +1133,7 @@ mod tests {
             ResultDeliveryDisposition::Completed
         );
 
-        let expected =
-            client_body_error(novarocks_result_types::ClientBodyError::InvalidRowLength);
+        let expected = client_body_error(novarocks_result_types::ClientBodyError::InvalidRowLength);
         let (failed, failed_receipt) =
             SchemaDelivery::new(id.query_id(), result_schema(), carrier());
         failed.fail(expected.clone());
@@ -1249,8 +1248,7 @@ mod tests {
         assert_eq!(delivery.execution_id(), id);
         assert_eq!(delivery.sequence(), ResultPacketSequence::new(0));
         assert_eq!(capacity.snapshot().held_positions, [1, 0, 0, 0]);
-        let original =
-            client_body_error(novarocks_result_types::ClientBodyError::InvalidRowLength);
+        let original = client_body_error(novarocks_result_types::ClientBodyError::InvalidRowLength);
         delivery.fail(original.clone());
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         assert_eq!(
@@ -1490,8 +1488,7 @@ mod tests {
             ResultDeliveryDisposition::Completed
         );
 
-        let expected =
-            client_body_error(novarocks_result_types::ClientBodyError::InvalidRowLength);
+        let expected = client_body_error(novarocks_result_types::ClientBodyError::InvalidRowLength);
         failure_sender.send_replace(Some(expected.clone()));
         let actual = match stream.next().await {
             Err(error) => error,

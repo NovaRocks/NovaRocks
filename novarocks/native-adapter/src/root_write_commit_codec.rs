@@ -1148,7 +1148,7 @@ impl novarocks_execution_contract::failure::FailureProjection for WriteCommitCod
         };
         FailureFact::new(
             class,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         )
     }
 }

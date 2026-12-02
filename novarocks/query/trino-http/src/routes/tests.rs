@@ -329,9 +329,7 @@ async fn prepared_post_rejects_bad_syntax_and_cancellation_releases_queued_sql()
 
 #[derive(Default)]
 struct ObservePreparedFactory(
-    std::sync::Mutex<
-        Option<novarocks_query::session_value::PreparedStatementDefinition>,
-    >,
+    std::sync::Mutex<Option<novarocks_query::session_value::PreparedStatementDefinition>>,
 );
 
 impl QuerySessionFactory for ObservePreparedFactory {

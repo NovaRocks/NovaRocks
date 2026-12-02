@@ -536,7 +536,7 @@ impl ResultBufferWriteObligation {
 
     #[allow(
         dead_code,
-        reason = "No-credit typed writes are test-only compatibility support; native Task results require credit."
+        reason = "No-credit typed writes are test-only compatibility support; Task results require credit."
     )]
     pub fn write_typed(&self, payload: Vec<u8>) -> Result<ResultPublication, String> {
         self.require_open()?;
@@ -1630,7 +1630,7 @@ mod tests {
     use novarocks_execution::runtime::task::io::ResultAbort;
     use novarocks_types::SlotId;
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId as NativeQueryId, StageId, TaskId,
+        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };
 
     fn granted_result_credit(admission: ResultWriteAdmission) -> ResultWriteCredit {
@@ -2049,7 +2049,7 @@ mod tests {
 
     fn test_task_identity(seed: u32) -> TaskIdentity {
         let query_execution = QueryExecutionId::new(
-            NativeQueryId::new(i64::from(seed), i64::from(seed) + 1),
+            QueryId::new(i64::from(seed), i64::from(seed) + 1),
             AttemptId::new(1).expect("nonzero attempt"),
         )
         .expect("nonzero query identity");

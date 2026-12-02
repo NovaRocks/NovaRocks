@@ -16,7 +16,7 @@
 // under the License.
 
 //! Same Core closing ACK versus actual H2 participation receipt. No LP Ready,
-//! Native Create, actual Worker implementation or M5 assertion is made here.
+//! Backend Create, actual Worker implementation or M5 assertion is made here.
 use super::*;
 use novarocks_attempt::port_output::AbortIssueSettlement;
 use novarocks_coordination_types::{
@@ -65,16 +65,15 @@ fn apply_original_close(
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participation_receipt() {
-    let failure =
-        ExecutionFailure::from_input(novarocks_attempt::port_projection::failure_input(
-            QueryFailureReason::PreparationProtocol,
-            "original residual subscription terminal",
-            ExecutionFailureSite::Coordinator,
-        ));
+    let failure = ExecutionFailure::from_input(novarocks_attempt::port_projection::failure_input(
+        QueryFailureReason::PreparationProtocol,
+        "original residual subscription terminal",
+        ExecutionFailureSite::Coordinator,
+    ));
     let mut retained = Retained(Some(Box::new(Run {
         rig: Rig::with_mode(SeedMode::Terminal(failure.clone())),
         peer: None,
-        native: None,
+        data_runtime: None,
         control: None,
         root: None,
         driver: None,
@@ -148,11 +147,11 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
     );
     let source = c.source.as_ref().unwrap();
     let source_scope = source.scope().unwrap();
-    c.native = Some(FrontendDataRuntime::new(Handle::current()));
+    c.data_runtime = Some(FrontendDataRuntime::new(Handle::current()));
     let client = Client::for_backend_in(
         Arc::from([peer.descriptor(rig.participation.backend_process_id())]),
         0,
-        c.native.as_ref().unwrap().clone(),
+        c.data_runtime.as_ref().unwrap().clone(),
     );
     let [first_slot, second_slot] = &mut c.jobs;
     *first_slot = Some(rig.start(source, effect, request, client.clone()));
@@ -304,20 +303,20 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
         c.capacity.take(),
     ));
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    c.native
+    c.data_runtime
         .as_mut()
         .unwrap()
         .drain_original_apply_until(deadline)
         .await
         .unwrap();
-    c.native
+    c.data_runtime
         .as_mut()
         .unwrap()
-        .drain_native_outgoing_until(deadline)
+        .drain_rpc_outgoing_until(deadline)
         .await
         .unwrap();
     assert!(c.peer.as_mut().unwrap().settle().await);
-    drop((c.native.take(), c.peer.take()));
+    drop((c.data_runtime.take(), c.peer.take()));
     let root = c.root.take().unwrap();
     root.owner.complete_after_terminal_cancel_settled();
     root.business.release();

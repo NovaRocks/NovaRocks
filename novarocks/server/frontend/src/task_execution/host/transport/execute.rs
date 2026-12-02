@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual Native unary execution, copied from the original author. Cold dial
+//! Actual Backend unary execution, copied from the original author. Cold dial
 //! and local call custody stay on the same authenticated role client stack.
 //! P05 classifies wire evidence; this module makes no retry/terminal decision.
 
 use super::settlement::AcceptedReceipts;
-use crate::native::{
+use crate::rpc::{
     task_transport::{
-        NativeCallSource,
+        RpcCallSource,
         wire::{self, EncodedMethodRequest},
     },
     transport::{ChannelAcquisitionError, Client},
@@ -31,7 +31,7 @@ use crate::task_execution::{
     host::failure_lifecycle::LifecycleStarts, operation::OperationDispatchResult,
 };
 use novarocks_coordination_types::MonotonicClock;
-use novarocks_proto_codec::native_rpc::NativeRpcMethod;
+use novarocks_proto_codec::rpc::RpcMethod;
 use std::{future::Future, task::Poll};
 pub(super) fn classify_channel_error(error: &ChannelAcquisitionError) -> OperationDispatchResult {
     wire::classify_channel_failure(match error {
@@ -74,23 +74,23 @@ pub(crate) async fn send_operations_in(
     receipts: &mut AcceptedReceipts,
     clock: &dyn MonotonicClock,
     lifecycle: Option<&LifecycleStarts>,
-    selected: &mut Option<NativeCallSource>,
+    selected: &mut Option<RpcCallSource>,
     action_tail: &mut Option<novarocks_resource_contract::ExistingOwnerRetentionPin>,
     reply_plan: novarocks_task_codec::resource_preflight::OperationReplyDecodePlan,
 ) -> Result<(), OperationDispatchResult> {
     let method = match &request {
-        EncodedMethodRequest::Ordinary(_) => NativeRpcMethod::ApplyTaskOperations,
-        EncodedMethodRequest::Control(_) => NativeRpcMethod::ApplyTaskControlOperations,
+        EncodedMethodRequest::Ordinary(_) => RpcMethod::ApplyTaskOperations,
+        EncodedMethodRequest::Control(_) => RpcMethod::ApplyTaskControlOperations,
     };
     let source = selected
         .take()
         .ok_or(OperationDispatchResult::NonWorkerRejected)?;
     let (reserved, acquired) = match source {
-        NativeCallSource::Warm { acquired, call } => (call, acquired),
-        NativeCallSource::Cold(handoff) => {
+        RpcCallSource::Warm { acquired, call } => (call, acquired),
+        RpcCallSource::Cold(handoff) => {
             let acquired = match handoff {
-                crate::native::transport::NativeDialHandoff::Ready(acquired) => acquired,
-                crate::native::transport::NativeDialHandoff::Reserved(dial) => {
+                crate::rpc::transport::RpcDialHandoff::Ready(acquired) => acquired,
+                crate::rpc::transport::RpcDialHandoff::Reserved(dial) => {
                     let mut acquired = None;
                     tokio::time::timeout_at(expires_at, dial.connect_in(&mut acquired))
                         .await
@@ -125,7 +125,7 @@ pub(crate) async fn send_operations_in(
     // Reconstruct the pure plan from the now-formed DTO and require the same
     // source bound used before its first clone. No Joint refund occurs here.
     let encoding_plan =
-        novarocks_native_adapter::native_codec::NativeUnaryEncodingPlan::for_original_operation(
+        novarocks_native_adapter::rpc_codec::UnaryEncodingPlan::for_original_operation(
             match &request {
                 EncodedMethodRequest::Ordinary(value) => prost::Message::encoded_len(value),
                 EncodedMethodRequest::Control(value) => prost::Message::encoded_len(value),
@@ -137,9 +137,14 @@ pub(crate) async fn send_operations_in(
             EncodedMethodRequest::Ordinary(request) => {
                 let mut wire = tonic::Request::new(request);
                 wire.set_timeout(remaining);
-                wire.extensions_mut().insert(novarocks_native_adapter::native_lane::NativeRequestCustody::from_retained_action(
-                    action_tail.take().expect("one original unary method run retains its action source")));
-                let codec=novarocks_native_adapter::native_codec::NativeProstCodec::with_original_operation_plans(reply_plan, encoding_plan);
+                wire.extensions_mut().insert(
+                    novarocks_native_adapter::rpc_lane::RpcRequestCustody::from_retained_action(
+                        action_tail
+                            .take()
+                            .expect("one original unary method run retains its action source"),
+                    ),
+                );
+                let codec=novarocks_native_adapter::rpc_codec::RpcProstCodec::with_original_operation_plans(reply_plan, encoding_plan);
                 let rpc = grpc.unary(
                     wire,
                     tonic::codegen::http::uri::PathAndQuery::from_static(
@@ -152,9 +157,14 @@ pub(crate) async fn send_operations_in(
             EncodedMethodRequest::Control(request) => {
                 let mut wire = tonic::Request::new(request);
                 wire.set_timeout(remaining);
-                wire.extensions_mut().insert(novarocks_native_adapter::native_lane::NativeRequestCustody::from_retained_action(
-                    action_tail.take().expect("one original unary method run retains its action source")));
-                let codec=novarocks_native_adapter::native_codec::NativeProstCodec::with_original_operation_plans(reply_plan, encoding_plan);
+                wire.extensions_mut().insert(
+                    novarocks_native_adapter::rpc_lane::RpcRequestCustody::from_retained_action(
+                        action_tail
+                            .take()
+                            .expect("one original unary method run retains its action source"),
+                    ),
+                );
+                let codec=novarocks_native_adapter::rpc_codec::RpcProstCodec::with_original_operation_plans(reply_plan, encoding_plan);
                 let rpc = grpc.unary(
                     wire,
                     tonic::codegen::http::uri::PathAndQuery::from_static(

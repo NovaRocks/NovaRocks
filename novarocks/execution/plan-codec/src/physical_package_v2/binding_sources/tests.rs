@@ -972,14 +972,13 @@ fn actual_wide_count_observes_256_before_reserve_or_fill_lookup_and_keeps_primar
                     (sources.functions().len(), sources.aggregates.len()),
                     (1, 0)
                 );
-                let novarocks_expression_types::ExprKind::FunctionCall { function, .. } =
-                    &package
-                        .fragment()
-                        .unit(p::NodeId::new(u32::MAX))
-                        .unwrap()
-                        .definition(p::ExprId::new(0))
-                        .unwrap()
-                        .kind
+                let novarocks_expression_types::ExprKind::FunctionCall { function, .. } = &package
+                    .fragment()
+                    .unit(p::NodeId::new(u32::MAX))
+                    .unwrap()
+                    .definition(p::ExprId::new(0))
+                    .unwrap()
+                    .kind
                 else {
                     panic!("wide actual scalar")
                 };

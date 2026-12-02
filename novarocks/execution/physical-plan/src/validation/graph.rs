@@ -1069,7 +1069,7 @@ pub(crate) fn validate_mapped_partitioning(
             ) => {
                 source_scheme == destination_scheme
                     && source_scheme.definition.algorithm
-                        == novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1
+                        == novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
                     && source_keys.as_ref() == [*source]
                     && destination_keys.as_ref() == [*destination]
                     && !mapping.iter().any(|(s, d)| s == source || d == destination)
@@ -1384,7 +1384,7 @@ pub(crate) fn validate_router_partitioning(
                 && !required.is_empty()
                 && keys.as_ref() == required.as_ref()
                 && scheme.definition.algorithm
-                    == novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1
+                    == novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
         }
         _ => false,
     };

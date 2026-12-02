@@ -17,11 +17,12 @@
 
 pub mod artifact;
 /// Carrier-neutral payload validation and patch helpers consumed by the
-/// Frontend-owned native submission mapper.
+/// Frontend-owned submission mapper.
 pub mod assembly;
 pub(crate) mod attempt_initialization;
 pub(crate) mod attempt_plan_facts;
 pub(crate) mod attempt_runtime_filter_facts;
+pub(crate) mod backend_execution_adapter;
 pub(crate) mod cohort_read;
 pub mod completion;
 pub(crate) mod completion_facts;
@@ -48,9 +49,7 @@ pub(crate) mod logical_execution_test_profile;
 pub mod maintenance;
 pub(crate) mod metadata_capture;
 pub mod mv_assembly;
-pub mod mv_native_write;
-pub(crate) mod native_execution_adapter;
-pub mod native_fragment;
+pub mod mv_write;
 pub(crate) mod outcome;
 pub(crate) mod package_freeze;
 pub(crate) mod package_reads;
@@ -68,6 +67,7 @@ pub(crate) mod runtime_filter_terminal_rollup;
 pub(crate) mod schedule;
 pub(crate) mod split_assignment;
 pub(crate) mod split_assignment_round;
+pub mod static_fragment;
 pub mod statistics;
 pub(crate) mod table_exists_source;
 pub(crate) mod write_result;

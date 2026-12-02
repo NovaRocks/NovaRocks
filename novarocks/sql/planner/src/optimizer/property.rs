@@ -541,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn ordering_from_sort_keys_preserves_native_keys() {
+    fn ordering_from_sort_keys_preserves_keys() {
         let required = OrderingSpec::from_sort_keys([SortKey {
             column: ColumnId(1),
             asc: true,

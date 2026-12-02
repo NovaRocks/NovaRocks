@@ -18,13 +18,13 @@
 //! A real prepared kernel remains owned after its original failure is accepted.
 #![cfg(unix)]
 
-use super::native_creation::{
+use super::direct_execution_controls::{DirectIntentOwner, close_hold, read_marker, release_hold};
+use super::preparation_capacity::await_snapshot_at;
+use super::query_lifecycle::{await_resource_convergence, resource_snapshot};
+use super::task_creation::{
     RawBackendSession, RawCreate, RawSink, ensure_accepted, observe_task_terminal_and_stopped,
     quiesce_session, raw_create_identity,
 };
-use super::native_direct_controls::{DirectIntentOwner, close_hold, read_marker, release_hold};
-use super::preparation_capacity::await_snapshot_at;
-use super::query_lifecycle::{await_resource_convergence, resource_snapshot};
 use crate::actors::sql;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
@@ -35,8 +35,8 @@ use novarocks_execution_contract::{
         TaskFailure, TaskFailurePhase, TaskState, TaskStatus, TerminationDetail,
     },
 };
-use novarocks_proto_codec::FieldPath;
 use novarocks_proto::novarocks as proto;
+use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::operation::{CoveredStatusStreamFact, decode_covered_status_event};
 use prost::Message;
 use serde_json::{Value, json};
@@ -50,7 +50,7 @@ use std::{
 };
 
 const ACTION: &str = "prepared-failure-exit-hold";
-// Local Display is diagnostic; the native boundary carries the neutral summary.
+// Local Display is diagnostic; the boundary carries the neutral summary.
 const SAFE_DETAIL: &str = "Unexpected failure (reason 13:20)";
 const HEALTHY_SQL: &str = "SELECT v FROM (SELECT 1 AS v UNION ALL SELECT 1) t ORDER BY v";
 
@@ -89,7 +89,7 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        ensure!(cluster_size == 3, "prepared exit requires native 1FE+3BE");
+        ensure!(cluster_size == 3, "prepared exit requires 1FE+3BE");
         Ok(Some(self.intent.freeze(
             ACTION,
             2,
@@ -108,7 +108,7 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "prepared exit requires native 1FE+3BE"
+            "prepared exit requires 1FE+3BE"
         );
         let intent = self.intent.get()?;
         ensure!(
@@ -288,7 +288,7 @@ fn exercise(
             "active_fragments": active_fragments(&still_retained, 0)?, "healthy_rows": rows,
         }),
     )?;
-    context.action("covered Failing retained the original Preparation NATIVE:20 without actual-stop; P/count/bytes and original prepared fragment remained live while a same-BE sibling actually stopped and a healthy public query completed");
+    context.action("covered Failing retained the original Preparation RPC:20 without actual-stop; P/count/bytes and original prepared fragment remained live while a same-BE sibling actually stopped and a healthy public query completed");
 
     gate.release(context.deadline())?;
     await_explicit_release(context, session, failed, &gate.token)?;
@@ -374,7 +374,7 @@ fn nominal_failure(status: &TaskStatus) -> Result<&TaskFailure> {
     ensure!(
         fact.class() == FailureClass::Unexpected
             && fact.evidence() == FailureEvidence::Originating
-            && fact.reason().domain() == domain::NATIVE.get()
+            && fact.reason().domain() == domain::RPC.get()
             && fact.reason().code() == 20
             && fact.resource().is_none()
             && fact.representation().is_none()
@@ -386,7 +386,7 @@ fn nominal_failure(status: &TaskStatus) -> Result<&TaskFailure> {
     Ok(failure)
 }
 
-/// The same authenticated covered subscription used by native_creation. This
+/// The same authenticated covered subscription used by task_creation. This
 /// one-task observation also records a closed initial cut while the gate holds.
 /// Missing TaskConvergence is only a negative fact after that complete cut.
 fn observe_prepared_status(
@@ -595,8 +595,8 @@ struct PreparedExitGate {
 }
 impl PreparedExitGate {
     fn bind(token: &str) -> Result<Self> {
-        let path = novarocks_failpoint::native_registry_hold_socket_path(token)
-            .map_err(anyhow::Error::msg)?;
+        let path =
+            novarocks_failpoint::registry_hold_socket_path(token).map_err(anyhow::Error::msg)?;
         let listener = UnixListener::bind(&path)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
@@ -739,10 +739,10 @@ fn hex(bytes: &[u8]) -> String {
 // remains unchanged: a typed host failure is not a Context actor panic.
 mod participation_owner_panic {
     use super::*;
-    use crate::scenarios::native_creation::{await_installed, outcome};
-    use crate::scenarios::native_rpc::{
+    use crate::scenarios::rpc::{
         RawUnaryResponse, only_successful_receipt, raw_operation_envelope, raw_unary_response,
     };
+    use crate::scenarios::task_creation::{await_installed, outcome};
 
     const OWNER_ACTION: &str = "participation-owner-panic-on-renew";
     const REMOVED: &str = "Worker Participation execution custody retired";
@@ -800,7 +800,7 @@ mod participation_owner_panic {
         {
             ensure!(
                 cluster_size == 3,
-                "Participation isolation requires native 1FE+3BE"
+                "Participation isolation requires 1FE+3BE"
             );
             if self.held_prepared {
                 return Ok(Some(self.intent.freeze_actions(
@@ -826,7 +826,7 @@ mod participation_owner_panic {
         fn run(&self, context: &mut ScenarioContext) -> Result<()> {
             ensure!(
                 context.handle().be_count() == 3,
-                "Participation isolation requires native 1FE+3BE"
+                "Participation isolation requires 1FE+3BE"
             );
             let intent = self.intent.get()?;
             ensure!(
@@ -1105,7 +1105,7 @@ mod participation_owner_panic {
         {
             ensure!(
                 cluster_size == 3,
-                "retained Participation isolation requires native 1FE+3BE"
+                "retained Participation isolation requires 1FE+3BE"
             );
             Ok(Some(self.intent.freeze(
                 OWNER_ACTION,
@@ -1122,7 +1122,7 @@ mod participation_owner_panic {
         fn run(&self, context: &mut ScenarioContext) -> Result<()> {
             ensure!(
                 context.handle().be_count() == 3,
-                "retained Participation isolation requires native 1FE+3BE"
+                "retained Participation isolation requires 1FE+3BE"
             );
             let intent = self.intent.get()?;
             ensure!(
@@ -1312,7 +1312,7 @@ mod participation_owner_panic {
             // process; neither changes H or invents a RetentionOrigin reading.
             context
                 .shutdown()
-                .context("join the original native roles after retained actor failure")?;
+                .context("join the original FE/BE processes after retained actor failure")?;
             write_artifact(
                 context,
                 "retained-owner-isolation-oracle.json",
@@ -1332,7 +1332,7 @@ mod participation_owner_panic {
                     "horizon_expiry_and_normal_close_forget":if self.with_expiry {
                         "Observed backend0 available participation_records reach zero before shutdown with no new work; exact original-origin non-restart and individual normal-close forget are not directly observed by this counter"
                     } else {
-                        "NOT_PROVED: no exact original RetentionOrigin Native read surface; this scene exercises real process-close cleanup without waiting for H"
+                        "NOT_PROVED: no exact original RetentionOrigin read surface; this scene exercises real process-close cleanup without waiting for H"
                     },
                     "independent_new_execution_scope_allocation_census":"NOT_PROVED: the original retirement record remained unique; this is not a scope-allocation counter",
                     "independent_cleanup_Work_profile":"NOT_PROVED: actual process cleanup is exercised through the original production path, with no synthetic Work/exit receipts",
@@ -1495,7 +1495,7 @@ mod participation_owner_panic {
         Ok(json!({
             "requests":evidence,"credential_shape":credential_shape,
             "native_handler_body_frame_and_marker_exit":"NOT_PROVED by cleanup log lines; independent original role/transport exit audit required",
-            "general_R_ingress_geometry":"NOT_PROVED; these fresh failed requests use the original Native-backed pre-R cleanup path"
+            "general_R_ingress_geometry":"NOT_PROVED; these fresh failed requests use the original backed pre-R cleanup path"
         }))
     }
 
@@ -1537,7 +1537,7 @@ mod participation_owner_panic {
             let observation = json!({
                 "operation":operation,"kind":kind,"participation_field":participation_field,
                 "disposed_lines":disposed,"retired_lines":retired,
-                "scope":"Worker cleanup facts; Native handler/marker exit remains independent"
+                "scope":"Worker cleanup facts; RPC handler/marker exit remains independent"
             });
             if last_observation.as_ref() != Some(&observation) {
                 write_artifact(context, &artifact, &observation)?;

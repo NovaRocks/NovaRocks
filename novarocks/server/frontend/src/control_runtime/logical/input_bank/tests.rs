@@ -43,9 +43,7 @@ use novarocks_logical_execution::start::{
     InitialAttempt, LogicalBudgets, LogicalFinishBoundary, LogicalOutputMode, LogicalPolicy,
     LogicalStart, ObservationBudgets,
 };
-use novarocks_query::api::{
-    InstalledLogicalExecution, LogicalHostFact, LogicalSourceKind,
-};
+use novarocks_query::api::{InstalledLogicalExecution, LogicalHostFact, LogicalSourceKind};
 use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
 use std::{
     future::Future,

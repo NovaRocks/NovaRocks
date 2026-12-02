@@ -20,11 +20,11 @@
 use super::{LocalResultBound, QueryResult};
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
-use novarocks_result_types::{
-    ClientPresentationFamily, ClientRenderSchema, RenderColumn, RootProfileV1,
-};
 use novarocks_result_render::{
     BoundedClientRowEncoder, ClientRowEncoder, RenderError, RenderTurn, RenderTurnStatus,
+};
+use novarocks_result_types::{
+    ClientPresentationFamily, ClientRenderSchema, RenderColumn, RootProfileV1,
 };
 use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkScope};
 use std::sync::Arc;
@@ -359,7 +359,7 @@ impl LocalRenderCursor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_result_types::{NativeRenderType, RenderPresentation};
+    use novarocks_result_types::{RenderPresentation, RenderType};
     use novarocks_workload_control::{
         ResourceConfig, ResultCapacityConfig, WorkClass, WorkRequest, WorkloadConfig,
         WorkloadControl,
@@ -820,14 +820,14 @@ mod tests {
                 .schema
                 .columns()
                 .iter()
-                .map(|column| &column.field.native_type)
+                .map(|column| &column.field.render_type)
                 .collect::<Vec<_>>(),
             vec![
-                &NativeRenderType::Boolean,
-                &NativeRenderType::SignedInteger(32),
-                &NativeRenderType::SignedInteger(64),
-                &NativeRenderType::Float64,
-                &NativeRenderType::String
+                &RenderType::Boolean,
+                &RenderType::SignedInteger(32),
+                &RenderType::SignedInteger(64),
+                &RenderType::Float64,
+                &RenderType::String
             ],
         );
         root.owner.complete();

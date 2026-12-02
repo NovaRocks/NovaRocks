@@ -206,17 +206,15 @@ fn context() -> RequestContext {
         cancellation.view(),
         Default::default(),
         novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-        Some(
-            novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: false,
-                },
-            ),
-        ),
+        Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+            novarocks_result_types::TrinoJsonFacts {
+                parametric_datetime: true,
+                parametric_interval: false,
+                variant: true,
+                variant_binary: true,
+                number: false,
+            },
+        )),
     ))
 }
 

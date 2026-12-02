@@ -14,7 +14,6 @@ use novarocks_mv::management::{
 };
 use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents;
 use novarocks_mv::readiness::MvCurrentProjectionRequest;
-use novarocks_sql_parser::ast::LiteralKind;
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_query::sql::PreparedMaintenanceCall;
 use novarocks_spi::connector::{
@@ -25,6 +24,7 @@ use novarocks_spi::connector::{
     KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation, KeyedMutationIntent,
     KeyedSnapshotObservation,
 };
+use novarocks_sql_parser::ast::LiteralKind;
 use uuid::Uuid;
 
 use super::iceberg_refresh::IcebergMvCorePorts;

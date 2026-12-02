@@ -82,7 +82,7 @@ fn legacy_coupon_union_with_typed_sql_string_is_two_and_replay_is_idempotent() {
 }
 
 #[test]
-fn native_hll_roundtrip_merges_without_cpp() {
+fn hll_roundtrip_merges_without_cpp() {
     let mut left =
         HllAccumulator::new_unreserved(10, HllTargetType::Hll6).expect("left accumulator");
     for value in 0_u64..64 {
@@ -111,7 +111,7 @@ fn native_hll_roundtrip_merges_without_cpp() {
 }
 
 #[test]
-fn native_hll4_roundtrip_merges_without_cpp() {
+fn hll4_roundtrip_merges_without_cpp() {
     let mut sparse =
         HllAccumulator::new_unreserved(10, HllTargetType::Hll4).expect("sparse accumulator");
     for value in 0_u64..7 {

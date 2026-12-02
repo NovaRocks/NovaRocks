@@ -15,8 +15,8 @@ use novarocks_proto_codec::catalog::PruneCatalogsRequest;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
-use crate::native::data_runtime::FrontendDataRuntime;
-use crate::native::transport::{CatalogPruneDispatchOutcome, prune_catalogs};
+use crate::rpc::data_runtime::FrontendDataRuntime;
+use crate::rpc::transport::{CatalogPruneDispatchOutcome, prune_catalogs};
 use novarocks_catalog::CatalogApplicationService;
 use novarocks_query::api::BackendTopologyService;
 

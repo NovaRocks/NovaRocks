@@ -96,9 +96,7 @@ pub(super) fn freeze_root_purpose(
     )
     .expect("original public client-row declaration");
     candidate
-        .freeze_root_output(novarocks_result_types::FrozenRootOutput::ClientRows(
-            render,
-        ))
+        .freeze_root_output(novarocks_result_types::FrozenRootOutput::ClientRows(render))
         .expect("same completed source freezes its root purpose before aliases")
 }
 

@@ -43,7 +43,7 @@
 
 use crate::scalar_leaf::{
     ABSENT, CONTAINER_LIST, CONTAINER_MAP, CONTAINER_STRUCT, NULL, decimal_in_range,
-    native_json_payload,
+    json_value_payload,
 };
 use crate::{
     BorrowedScalarLeaf, SCALAR_LEAF_HEADER_BYTES, ScalarField, ScalarLeafCursor, ScalarLeafError,
@@ -459,7 +459,7 @@ impl<'a> Reader<'a> {
                 let len = self.u32()?;
                 let source = self.take(len)?;
                 if matches!(field.value_type, T::Json) {
-                    native_json_payload(source)?;
+                    json_value_payload(source)?;
                 }
                 self.owned.reserve::<u8>(len)?;
                 let bytes = source.to_vec();

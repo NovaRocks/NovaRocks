@@ -26,7 +26,7 @@ const REQUIRED: &str = include_str!(concat!(
     "/../../../tests/sql/correctness/filter/sql/filter_decimal_binary_pred_mixed_precision.sql"
 ));
 #[test]
-fn between_sql_source_original_required_native_case_retains_actual_bound_decimal_domains() {
+fn between_sql_source_original_required_case_retains_actual_bound_decimal_domains() {
     let source: SqlAuthoredPhysicalPlan = sql_source(REQUIRED, DataType::Int64);
     let mut count = 0;
     for fragment in source.plan().fragments().values() {

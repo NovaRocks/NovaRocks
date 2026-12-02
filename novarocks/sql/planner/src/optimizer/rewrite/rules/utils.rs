@@ -120,7 +120,7 @@ fn collect_scalar_column_id_refs_strict_inner(
     Some(())
 }
 
-/// ScalarId-native equi-join key pair for the OptExpr rewrite path.
+/// ScalarId equi-join key pair for the OptExpr rewrite path.
 ///
 /// Operands are column references proven to remain NULL through the original
 /// comparison's explicit and implicit conversions.

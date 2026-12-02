@@ -25,9 +25,7 @@ use arrow::{
     buffer::{Buffer, ScalarBuffer},
     datatypes::DataType,
 };
-use novarocks_failure_types::{
-    FailureClass, FailureProjection, ResourceDimension, ResourceScope,
-};
+use novarocks_failure_types::{FailureClass, FailureProjection, ResourceDimension, ResourceScope};
 use novarocks_memory::{
     AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority,
     attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator},

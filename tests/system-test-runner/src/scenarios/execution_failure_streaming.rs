@@ -17,8 +17,8 @@
 
 //! The same exact Task failure before schema and after one visible row.
 
-use super::native_sql_controls::{SqlIntentOwner, StatementSpec};
 use super::query_lifecycle;
+use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
@@ -179,7 +179,7 @@ fn run_failure_trino(
     use novarocks_test_trino_client::TrinoError;
     ensure!(
         context.handle().be_count() == 3,
-        "failure requires real native 1FE+3BE"
+        "failure requires real 1FE+3BE"
     );
     let launches = context.recheck_live_process_launch_identities()?;
     let baseline = query_lifecycle::resource_snapshot(context)?;
@@ -329,7 +329,7 @@ fn run_failure_trino(
         assert_no_replacement(context, &snapshot)?;
         ensure!(
             launches == context.recheck_live_process_launch_identities()?,
-            "execution failure changed Native process identities"
+            "execution failure changed Process identities"
         );
         Ok(())
     })();
@@ -482,7 +482,7 @@ fn assert_trino_handoff_marker(
 fn expected_fact() -> FailureFact {
     FailureFact::new(
         FailureClass::Unexpected,
-        FailureReason::new(domain::NATIVE, NonZeroU16::new(20).unwrap()),
+        FailureReason::new(domain::RPC, NonZeroU16::new(20).unwrap()),
     )
 }
 
@@ -498,7 +498,7 @@ fn assert_failed_snapshot(snapshot: &QueryLifecycleStructuredSnapshot) -> Result
     );
     ensure!(
         snapshot.failure_detail.as_deref() == Some(DETAIL),
-        "canonical safe detail differs from the original Native producer"
+        "canonical safe detail differs from the original backend producer"
     );
     let Some(QueryLifecycleFailureSite::Task { identity, phase }) = &snapshot.failure_site else {
         anyhow::bail!("canonical execution failure is missing its original Task site");
@@ -696,7 +696,7 @@ fn assert_no_replacement(
     }
     ensure!(
         observed > 0,
-        "selected statement never crossed native Task creation"
+        "selected statement never crossed Task creation"
     );
     Ok(())
 }

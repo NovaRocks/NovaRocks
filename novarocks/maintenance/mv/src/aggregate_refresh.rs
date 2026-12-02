@@ -313,12 +313,12 @@ mod tests {
                             Some(snapshot),
                         )
                         .unwrap();
-                    let (object_id, native_data_version) =
+                    let (object_id, data_version) =
                         persist_exact_connector_revision(&revision).unwrap();
                     PublicationInput {
                         relation_occurrence_id: occurrence.occurrence_id,
                         object_id,
-                        native_data_version,
+                        native_data_version: data_version,
                     }
                 })
                 .collect::<Vec<_>>()

@@ -20,9 +20,7 @@ use super::{
     world_success_seal,
 };
 use crate::support::*;
-use novarocks_coordination_types::{
-    AttemptRootFailure, AttemptRootProjection, QueryFailureReason,
-};
+use novarocks_coordination_types::{AttemptRootFailure, AttemptRootProjection, QueryFailureReason};
 use novarocks_logical_execution::failure::query_failure;
 
 pub(super) fn scalar_world(seed: u64, payload: ScalarPayload) -> (Fixture, InternalPort) {
@@ -37,7 +35,7 @@ pub(super) fn scalar_world(seed: u64, payload: ScalarPayload) -> (Fixture, Inter
         TaskOutputFacts::new(false),
     )
     .unwrap();
-    // Passive world supplies Native/protocol facts; the domain port never does.
+    // Passive world supplies Backend/protocol facts; the domain port never does.
     f.port(AttemptToLogicalBody::RootStatus(Box::new(
         AttemptRootProjection {
             status,
@@ -74,14 +72,16 @@ fn seeded_scalar_codec_proof_waits_original_end_finished_and_seal_before_ready()
         let close = f.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Native(NativeEffect::SealRootRead { .. })
+                LogicalEffectBody::Backend(BackendEffect::SealRootRead { .. })
             )
         });
         assert!(!f.effects.iter().any(|e| matches!(&e.body,
             LogicalEffectBody::AttemptPort(p) if matches!(p.body, LogicalToAttemptBody::BeginConvergence { .. }))));
-        f.ack(close.action, ActionResult::Native(NativeFact::Applied));
+        f.ack(close.action, ActionResult::Backend(BackendFact::Applied));
         let cut = accepted.cut();
-        f.send(LogicalInput::Cancelled(novarocks_logical_execution::cancel::LogicalCancellationReason::DeadlineExceeded));
+        f.send(LogicalInput::Cancelled(
+            novarocks_logical_execution::cancel::LogicalCancellationReason::DeadlineExceeded,
+        ));
         port.close_source(&mut f);
         port.report_exit(
             &mut f,

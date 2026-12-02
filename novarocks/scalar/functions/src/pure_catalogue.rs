@@ -836,7 +836,7 @@ pub enum PreparedPureKernel {
     ControlIntrinsic(Arc<FunctionCallContract>),
     OrderedRegexp(crate::PreparedRegexp),
     NullIf(crate::builtin::nullif::PreparedNullIf),
-    Membership(crate::native_inlist::PreparedMembership),
+    Membership(crate::inlist::PreparedMembership),
 }
 impl PreparedPureKernel {
     /// Borrow the exact call owned by this resolved lifecycle implementation.
@@ -2351,7 +2351,7 @@ fn prepared_control_call(
             .map(PreparedPureKernel::NullIf);
     }
     if call.effects().argument_control == ArgumentControl::CandidateGroup {
-        return crate::native_inlist::PreparedMembership::from_call(call, control)
+        return crate::inlist::PreparedMembership::from_call(call, control)
             .map(PreparedPureKernel::Membership);
     }
     Ok(PreparedPureKernel::ControlIntrinsic(call))

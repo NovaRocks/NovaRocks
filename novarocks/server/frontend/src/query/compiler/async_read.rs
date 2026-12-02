@@ -22,7 +22,7 @@ use crate::query_execution::completion_facts::{
     CompletedReadCpuInput, FrontendCompletionPorts, FrontendPlanningCpuSource, ReadEncodingInput,
     ReadEncodingPurpose,
 };
-use novarocks_query::api::StatementNativeHealthFailure;
+use novarocks_query::api::StatementBackendHealthFailure;
 use novarocks_sql::compiler::SqlStatementInput;
 
 pub(crate) enum ReadCompilerInput {
@@ -62,7 +62,7 @@ impl FrontendQueryCompiler {
         >,
     ) -> Result<
         Result<PreparedQueryOperation, FrontendQueryCompilerError>,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         let planning = match self.connector_planning_context(
             context.execution(),
@@ -106,7 +106,7 @@ impl FrontendQueryCompiler {
         >,
     ) -> Result<
         Result<PreparedQueryOperation, FrontendQueryCompilerError>,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         let FrontendCompletionPorts {
             provider: provider_source,

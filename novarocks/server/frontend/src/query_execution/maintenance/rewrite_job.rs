@@ -22,13 +22,13 @@ use super::{
     rewrite_computation::{ReadyRewriteCohort, RewriteCohortComputation},
     rewrite_preparation::RewritePreparationCustody,
 };
-use crate::query::statement_computation::StatementNativeTail;
+use crate::query::statement_computation::StatementTail;
 use crate::query::statement_publication::{CommittedWriteEffect, StatementPublication};
 use crate::query_execution::{
     completion_facts::FrontendCompletionCustody, logical_execution::InitialComputationReservation,
 };
 use novarocks_query::{
-    api::StatementNativeHealthFailure,
+    api::StatementBackendHealthFailure,
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
@@ -48,7 +48,7 @@ use std::{
 
 type ProductFuture =
     Pin<Box<dyn Future<Output = Result<MaintenanceActionOutcome, TerminalError>> + Send>>;
-type CloseFuture = Pin<Box<dyn Future<Output = Result<(), StatementNativeHealthFailure>> + Send>>;
+type CloseFuture = Pin<Box<dyn Future<Output = Result<(), StatementBackendHealthFailure>> + Send>>;
 #[derive(Debug, Default)]
 struct RewriteWake(futures::task::AtomicWaker);
 impl crate::wake::StatusIntakeWake for RewriteWake {
@@ -101,14 +101,14 @@ pub(crate) struct RewriteDomain {
     preparation: RewritePreparationCustody,
     cohort: Option<CohortCall>,
     computation: Option<RewriteCohortComputation>,
-    // Actual cohort count determines receiving slots. Old Native tails retain
+    // Actual cohort count determines receiving slots. Old tails retain
     // their own Stage and actual-exit custody.
-    tails: Vec<Option<StatementNativeTail>>,
+    tails: Vec<Option<StatementTail>>,
     publication: Option<StatementPublication>,
     publication_failure: Option<novarocks_failure_types::SharedFailureCause>,
     receipt: Option<novarocks_spi::connector::ConnectorDistributedRewriteReceipt>,
     result: Option<Result<MaintenanceActionOutcome, TerminalError>>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
     stopping: bool,
     stop_reason: Option<TerminalError>,
     #[cfg(novarocks_dev_controls)]
@@ -123,14 +123,14 @@ struct RewriteActionState {
     product: Option<ProductFuture>,
     product_result: Option<Result<MaintenanceActionOutcome, TerminalError>>,
     refused_close: Option<CloseFuture>,
-    refused_result: Option<Result<(), StatementNativeHealthFailure>>,
+    refused_result: Option<Result<(), StatementBackendHealthFailure>>,
     close: Option<CloseFuture>,
-    close_result: Option<Result<(), StatementNativeHealthFailure>>,
+    close_result: Option<Result<(), StatementBackendHealthFailure>>,
     selected: Option<TerminalError>,
     product_exited: bool,
     close_exited: bool,
     disposition: Option<LakePublicationDisposition>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
 }
 fn select_product_terminal(
     result: Result<MaintenanceActionOutcome, TerminalError>,
@@ -232,8 +232,8 @@ fn from_connector_cause(error: novarocks_spi::connector::ConnectorError) -> Term
 fn health(
     detail: &'static str,
     cause: impl std::error::Error + Send + Sync + 'static,
-) -> StatementNativeHealthFailure {
-    StatementNativeHealthFailure::actual_exit_unproven(detail, Arc::new(cause))
+) -> StatementBackendHealthFailure {
+    StatementBackendHealthFailure::actual_exit_unproven(detail, Arc::new(cause))
 }
 pub(crate) fn guard_terminal_error(error: QueryServiceError) -> TerminalError {
     let mut terminal = computation_error(error);
@@ -310,16 +310,15 @@ impl RewriteDomain {
             let execution = computation
                 .preparation_execution(&self.engine.execution)
                 .map_err(service)?;
-            let cancellation =
-                novarocks_query::cancellation::QueryCancellationView::governed(
-                    execution
-                        .result_capacity()
-                        .unwrap()
-                        .scope()
-                        .cancellation()
-                        .map_err(service)?,
-                    None,
-                );
+            let cancellation = novarocks_query::cancellation::QueryCancellationView::governed(
+                execution
+                    .result_capacity()
+                    .unwrap()
+                    .scope()
+                    .cancellation()
+                    .map_err(service)?,
+                None,
+            );
             let runtime = self
                 .engine
                 .kernel
@@ -414,7 +413,7 @@ impl RewriteActionState {
     fn poll_refused_close(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if self.refused_close.is_none() && self.refused_result.is_none() {
             let refused = self.domain.try_lock().ok().is_some_and(|source| {
                 source
@@ -526,7 +525,7 @@ impl RewriteActionState {
     fn poll_close(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.wake.0.register(cx.waker());
         if let Ok(mut source) = self.domain.try_lock() {
             source.stopping = true;
@@ -596,7 +595,7 @@ impl RewriteActionState {
         let _observed = std::task::ready!(self.io.poll_actual_quiescent_continuing(cx))?;
         Poll::Ready(Ok(()))
     }
-    fn local_health(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.io.health_failure())
@@ -607,7 +606,7 @@ impl RewriteActionState {
                         .clone()
                         .or_else(|| {
                             source.cpu.local_failure().map(|cause| {
-                                StatementNativeHealthFailure::actual_exit_unproven(
+                                StatementBackendHealthFailure::actual_exit_unproven(
                                     "Rewrite CPU exit is unproven",
                                     cause,
                                 )
@@ -630,7 +629,7 @@ impl RewriteActionState {
                                 .tails
                                 .iter()
                                 .flatten()
-                                .find_map(StatementNativeTail::local_health_failure)
+                                .find_map(StatementTail::local_health_failure)
                         })
                 })
             })
@@ -1106,18 +1105,16 @@ fn receive_mutation_failure(
     target: &mut Option<novarocks_failure_types::SharedFailureCause>,
     failure: &novarocks_spi::connector::ConnectorMutationFailure,
 ) -> RewriteFailure {
-    let cause = target.get_or_insert_with(|| {
-        novarocks_failure_types::SharedFailureCause::new(failure.clone())
-    });
+    let cause = target
+        .get_or_insert_with(|| novarocks_failure_types::SharedFailureCause::new(failure.clone()));
     RewriteFailure::from_cause(cause.clone())
 }
 fn receive_connector_failure(
     target: &mut Option<novarocks_failure_types::SharedFailureCause>,
     failure: &novarocks_spi::connector::ConnectorError,
 ) -> RewriteFailure {
-    let cause = target.get_or_insert_with(|| {
-        novarocks_failure_types::SharedFailureCause::new(failure.clone())
-    });
+    let cause = target
+        .get_or_insert_with(|| novarocks_failure_types::SharedFailureCause::new(failure.clone()));
     RewriteFailure::from_cause(cause.clone())
 }
 fn project_rewrite_publication(
@@ -1424,7 +1421,7 @@ async fn product_port_begin_rewrite<'a>(
 }
 async fn close_refused_cohort(
     source: RewriteDomainAlias,
-) -> Result<(), StatementNativeHealthFailure> {
+) -> Result<(), StatementBackendHealthFailure> {
     let mut original = source.lock().await;
     let cpu = original.cpu.clone();
     if let Some(provider) = original.provider.clone() {
@@ -1437,7 +1434,7 @@ async fn close_refused_cohort(
     if let Some(computation) = original.computation.as_mut() {
         std::future::poll_fn(|cx| computation.poll_actual_exit(cx)).await?;
     }
-    // No failed local producer or Native observer remains. Retire the exact
+    // No failed local producer or observer remains. Retire the exact
     // old stage aliases before the Root's publication/GC continuation.
     if let Some(call) = original.cohort.as_mut() {
         drop(call.engine.take());
@@ -1448,7 +1445,7 @@ async fn close_refused_cohort(
     Ok(())
 }
 
-async fn close_original(source: RewriteDomainAlias) -> Result<(), StatementNativeHealthFailure> {
+async fn close_original(source: RewriteDomainAlias) -> Result<(), StatementBackendHealthFailure> {
     let mut original = source.lock().await;
     let cpu = original.cpu.clone();
     if let Some(provider) = original.provider.clone() {

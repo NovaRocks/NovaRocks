@@ -138,7 +138,7 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
     use std::sync::Arc;
 
     // The fixture runs the actual actor, ledger, inputs and effect tickets.
-    // Installed is a pure protocol model fact, not a Native physical-exit proof.
+    // Installed is a pure protocol model fact, not a runtime physical-exit proof.
     let mut f = Fixture::new();
     let task = task(f.identity, 1);
     let create = f.send(
@@ -361,7 +361,7 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
     // These are actual actor inputs and original effect tickets. The fixture's
     // Installed/RF facts are a pure protocol model: completing Prepare below
     // models only a synchronous mechanical pin, not an actual RF loan issuer,
-    // getter, codec, transport, Native exit or S8 recovery proof.
+    // getter, codec, transport, runtime exit or S8 recovery proof.
     let mut f = Fixture::new();
     let task = task(f.identity, 1);
     for (command, request, class) in [

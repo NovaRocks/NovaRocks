@@ -1316,7 +1316,8 @@ fn terminal_participation_commands() -> Vec<ParticipationCommand> {
         },
         ParticipationCommand::Subscribe {
             generation: 7,
-            position: novarocks_worker_decisions::observation::CoveredSubscriptionRequest::default(),
+            position: novarocks_worker_decisions::observation::CoveredSubscriptionRequest::default(
+            ),
         },
         ParticipationCommand::Renew {
             sequence: LeaseSequence::INITIAL,

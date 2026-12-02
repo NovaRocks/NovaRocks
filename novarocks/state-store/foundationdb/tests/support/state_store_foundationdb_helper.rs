@@ -77,7 +77,7 @@ pub enum Command {
     },
     Commit {
         handle: Uuid,
-        hold_pre_native: bool,
+        hold_pre: bool,
     },
     Resolve {
         handle: Uuid,
@@ -138,7 +138,7 @@ enum RawCommand {
     Commit {
         handle: Uuid,
         #[serde(default)]
-        hold_pre_native: bool,
+        hold_pre: bool,
     },
     Resolve {
         handle: Uuid,
@@ -224,13 +224,7 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
             key: decode_hex("key", &key)?,
             precondition: decode_precondition(precondition)?,
         }),
-        RawCommand::Commit {
-            handle,
-            hold_pre_native,
-        } => Ok(Command::Commit {
-            handle,
-            hold_pre_native,
-        }),
+        RawCommand::Commit { handle, hold_pre } => Ok(Command::Commit { handle, hold_pre }),
         RawCommand::Resolve { handle } => Ok(Command::Resolve { handle }),
         RawCommand::Release { handle } => Ok(Command::Release { handle }),
         RawCommand::Shutdown => Ok(Command::Shutdown),
@@ -355,10 +349,7 @@ impl HelperState {
                 key,
                 precondition,
             } => self.delete(handle, key, precondition).await,
-            Command::Commit {
-                handle,
-                hold_pre_native,
-            } => self.commit(handle, hold_pre_native).await,
+            Command::Commit { handle, hold_pre } => self.commit(handle, hold_pre).await,
             Command::Resolve { handle } => self.resolve(handle).await,
             Command::Release { handle } => self.release(handle).await,
             Command::Shutdown => self.shutdown().await,
@@ -495,17 +486,17 @@ impl HelperState {
         Ok(Response::success("Staged"))
     }
 
-    async fn commit(&mut self, handle: Uuid, hold_pre_native: bool) -> Result<Response, String> {
+    async fn commit(&mut self, handle: Uuid, hold_pre: bool) -> Result<Response, String> {
         let transaction = self
             .transactions
             .remove(&handle)
             .ok_or_else(|| format!("transaction {handle} is not active"))?;
-        if !hold_pre_native {
+        if !hold_pre {
             return Ok(commit_response(transaction.commit().await));
         }
         let control = arm_next_foundationdb_commit(true, false, false).map_err(display_error)?;
         let owner = tokio::spawn(async move { transaction.commit().await });
-        control.wait_pre_native().await;
+        control.wait_pre().await;
         self.pending
             .insert(handle, PendingCommit { control, owner });
         Ok(Response::success("CommitHeld"))
@@ -530,7 +521,7 @@ impl HelperState {
             .pending
             .remove(&handle)
             .ok_or_else(|| format!("transaction {handle} is not held"))?;
-        pending.control.release_pre_native();
+        pending.control.release_pre();
         let outcome = pending
             .owner
             .await
@@ -543,7 +534,7 @@ impl HelperState {
         self.observations.clear();
         let pending = std::mem::take(&mut self.pending);
         for (_, pending) in pending {
-            pending.control.release_pre_native();
+            pending.control.release_pre();
             pending
                 .owner
                 .await

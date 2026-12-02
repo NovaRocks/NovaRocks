@@ -48,8 +48,8 @@ use novarocks_coordination_types::{
 use novarocks_execution_contract::ParticipationRef;
 use novarocks_logical_execution::{
     LogicalExecutionCore, LogicalRequestToken,
-    effect::{ConsumerEffect, GovernanceEffect, LogicalEffectBody, NativeEffect},
-    input::{ActionResult, ConsumerFact, GovernanceFact, NativeFact},
+    effect::{BackendEffect, ConsumerEffect, GovernanceEffect, LogicalEffectBody},
+    input::{ActionResult, BackendFact, ConsumerFact, GovernanceFact},
     start::{
         InitialAttempt, LogicalBudgets, LogicalFinishBoundary, LogicalOutputMode, LogicalPolicy,
         LogicalStart, ObservationBudgets,
@@ -189,7 +189,7 @@ impl LogicalJobExecutor for ScriptExecutor {
             self.seen.lock().unwrap().push(effect.body.clone());
             if matches!(
                 effect.body,
-                LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+                LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
             ) && let Some(original) = &self.panic
             {
                 std::panic::panic_any(Arc::clone(original));
@@ -220,27 +220,27 @@ impl LogicalJobExecutor for ScriptExecutor {
                 LogicalHostEffect::Protocol(effect) => *effect,
             };
             match effect.body {
-                LogicalEffectBody::Native(NativeEffect::ActivateAttempt { activation, .. }) => {
-                    Some(ActionResult::Native(NativeFact::AttemptActivated {
-                        activation,
-                        root: None,
-                    }))
-                }
-                LogicalEffectBody::Native(NativeEffect::RunAttempt { activation }) => {
+                LogicalEffectBody::Backend(BackendEffect::ActivateAttempt {
+                    activation, ..
+                }) => Some(ActionResult::Backend(BackendFact::AttemptActivated {
+                    activation,
+                    root: None,
+                })),
+                LogicalEffectBody::Backend(BackendEffect::RunAttempt { activation }) => {
                     if self.omit_run_result.load(Ordering::Acquire) {
                         return None;
                     }
                     self.run.wait().await;
-                    Some(ActionResult::Native(NativeFact::RunCompleted {
+                    Some(ActionResult::Backend(BackendFact::RunCompleted {
                         activation,
                     }))
                 }
-                LogicalEffectBody::Native(
-                    NativeEffect::FinishResources { .. }
-                    | NativeEffect::AbandonResources { .. }
-                    | NativeEffect::RetirePreparation
-                    | NativeEffect::RecordTerminalCut { .. },
-                ) => Some(ActionResult::Native(NativeFact::Applied)),
+                LogicalEffectBody::Backend(
+                    BackendEffect::FinishResources { .. }
+                    | BackendEffect::AbandonResources { .. }
+                    | BackendEffect::RetirePreparation
+                    | BackendEffect::RecordTerminalCut { .. },
+                ) => Some(ActionResult::Backend(BackendFact::Applied)),
                 LogicalEffectBody::Consumer(
                     ConsumerEffect::PublishCompletion | ConsumerEffect::PublishFailure(_),
                 ) => Some(ActionResult::Consumer(ConsumerFact::Applied)),

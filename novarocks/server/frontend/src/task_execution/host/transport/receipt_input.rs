@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Own the original paid Native input and its one physical send's receipt.
+//! Own the original paid Backend input and its one physical send's receipt.
 use super::SendKey;
 use crate::{
     control_runtime::actor::{FrontendActor, FrontendInput},
@@ -37,7 +37,7 @@ use novarocks_execution_contract::OperationKind;
 use std::task::Poll;
 
 #[derive(Debug)]
-pub(crate) enum NativeReceiptError {
+pub(crate) enum BackendReceiptError {
     WrongSend,
     AlreadyRecorded,
     WrongDiagnosticRelease,
@@ -59,13 +59,13 @@ enum Receipt {
     },
 }
 impl Receipt {
-    fn into_retired(self) -> RetiredNativeReceipt {
+    fn into_retired(self) -> RetiredBackendReceipt {
         match self {
-            Self::Prepared { original, value } => RetiredNativeReceipt {
+            Self::Prepared { original, value } => RetiredBackendReceipt {
                 original,
                 unpublished: Some(value),
             },
-            Self::Submitted { original, .. } => RetiredNativeReceipt {
+            Self::Submitted { original, .. } => RetiredBackendReceipt {
                 original,
                 unpublished: None,
             },
@@ -80,7 +80,7 @@ impl Receipt {
     dead_code,
     reason = "The original ACK and refused projection retain their aliases through physical disposal."
 )]
-pub(crate) struct RetiredNativeReceipt {
+pub(crate) struct RetiredBackendReceipt {
     pub(crate) original: OperationAcknowledgement,
     pub(crate) unpublished: Option<FrontendInput>,
 }
@@ -88,14 +88,14 @@ pub(crate) struct RetiredNativeReceipt {
 /// The original Source must keep this row through actual producer exit and
 /// input retirement. One row can submit at most one original receipt.
 #[must_use]
-pub(crate) struct NativeReceiptInput {
+pub(crate) struct BackendReceiptInput {
     key: SendKey,
     kind: OperationKind,
     position: StandingInputObligation<FrontendActor>,
     release_diagnostic: Option<DiagnosticReleaseReport>,
     receipt: Option<Receipt>,
 }
-impl NativeReceiptInput {
+impl BackendReceiptInput {
     pub(super) fn matches_receiver(&self, registration: &ActorRegistration) -> bool {
         self.position
             .author()
@@ -135,15 +135,15 @@ impl NativeReceiptInput {
         original: OperationAcknowledgement,
         filter: Option<PayloadRef>,
         workload: Option<HostFailureRef>,
-    ) -> Result<(), (NativeReceiptError, OperationAcknowledgement)> {
+    ) -> Result<(), (BackendReceiptError, OperationAcknowledgement)> {
         if key != self.key
             || original.operation_id() != self.key.operation
             || original.kind() != self.kind
         {
-            return Err((NativeReceiptError::WrongSend, original));
+            return Err((BackendReceiptError::WrongSend, original));
         }
         if self.receipt.is_some() {
-            return Err((NativeReceiptError::AlreadyRecorded, original));
+            return Err((BackendReceiptError::AlreadyRecorded, original));
         }
         let observation = match original.attempt_observation(
             self.key.operation,
@@ -152,12 +152,12 @@ impl NativeReceiptInput {
             workload,
         ) {
             Ok(observation) => observation,
-            Err(error) => return Err((NativeReceiptError::Projection(error), original)),
+            Err(error) => return Err((BackendReceiptError::Projection(error), original)),
         };
         if let Some(report) = &self.release_diagnostic
             && !report.record(&original, filter)
         {
-            return Err((NativeReceiptError::WrongDiagnosticRelease, original));
+            return Err((BackendReceiptError::WrongDiagnosticRelease, original));
         }
         self.receipt = Some(Receipt::Prepared {
             original,
@@ -175,7 +175,7 @@ impl NativeReceiptInput {
         }
     }
 
-    /// The actual fill decides Native FIFO order. On runtime refusal retain
+    /// The actual fill decides Backend FIFO order. On runtime refusal retain
     /// both originals, including the already materialized passive input.
     pub(crate) fn submit(&mut self) -> Result<InputId, ActorTurnError> {
         let Some(receipt) = self.receipt.take() else {
@@ -204,7 +204,7 @@ impl NativeReceiptInput {
     /// The raw ACK can outlive this mailbox role in the original error owner.
     pub(in crate::task_execution::host) fn retire_ready_after_exit(
         &mut self,
-    ) -> Result<Poll<Option<RetiredNativeReceipt>>, ActorTurnError> {
+    ) -> Result<Poll<Option<RetiredBackendReceipt>>, ActorTurnError> {
         if !retire_passive_report_position(&self.position)? {
             return Ok(Poll::Pending);
         }
@@ -272,12 +272,12 @@ mod tests {
             step: &mut ActorStep<'_, FrontendEffect>,
         ) {
             let FrontendInput::Attempt(value) = value else {
-                panic!("expected a Native receipt")
+                panic!("expected a backend receipt")
             };
             let AttemptInput::Executor(ExecutorFact::Operation(receipt)) = *value else {
                 panic!("expected the passive operation observation")
             };
-            let cut = step.input_source_cut().expect("original Native cut");
+            let cut = step.input_source_cut().expect("original backend cut");
             self.0.lock().unwrap().push((
                 envelope,
                 cut.tail,
@@ -288,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_native_input_keeps_fill_order_and_original_ack_until_retirement() {
+    fn exact_backend_input_keeps_fill_order_and_original_ack_until_retirement() {
         let ledger = RuntimeLedger::new(ResourceVector::default());
         let epoch = Generation::new(1).unwrap();
         let scope = ledger.open_scope_next(None, epoch).unwrap();
@@ -335,7 +335,7 @@ mod tests {
                 .unwrap()
                 .into_standing_input()
                 .unwrap();
-            NativeReceiptInput::new(key, kind, position)
+            BackendReceiptInput::new(key, kind, position)
         };
         let mut old = reserve(key(1));
         let mut latest = reserve(key(2));
@@ -349,7 +349,7 @@ mod tests {
         let (refused, returned) = latest
             .record(key(1), unknown.clone(), None, None)
             .unwrap_err();
-        assert!(matches!(refused, NativeReceiptError::WrongSend));
+        assert!(matches!(refused, BackendReceiptError::WrongSend));
         old.record(key(1), returned, None, None).unwrap();
         latest.record(key(2), positive.clone(), None, None).unwrap();
         let latest_input = latest.submit().unwrap();

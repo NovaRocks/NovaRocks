@@ -177,7 +177,7 @@ fn unknown_establish_budget_exhaustion_keeps_the_dedicated_typed_verdict_and_abo
     assert!(f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(p) if matches!(p.body,LogicalToAttemptBody::Abort{..}))));
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+        LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
     )));
 }
 
@@ -593,9 +593,7 @@ fn late_parent_refusal_closes_only_the_original_pre_ready_watch_and_requery_refu
 fn cancellation_closes_pre_ready_permission_without_replacing_the_accepted_original_attempt_failure()
  {
     use novarocks_coordination_types::PreReadyProcessReplacementWitness;
-    use novarocks_logical_execution::cancel::{
-        LogicalCancellationReason, cancellation_decision,
-    };
+    use novarocks_logical_execution::cancel::{LogicalCancellationReason, cancellation_decision};
     let (mut f, p, _, mut refusal) =
         observation_fixture(RecoveryMode::RestartAttemptBeforeVisibility, true);
     let original = refusal.input().clone();

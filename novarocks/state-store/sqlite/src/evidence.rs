@@ -205,9 +205,7 @@ impl SqliteCommitEvidence {
             internal("SQLite evidence original scope is not initialized").into_original_failure()
         })
     }
-    fn original_arc(
-        &self,
-    ) -> Result<Arc<Self>, novarocks_state_store::StateStoreExecutionFailure> {
+    fn original_arc(&self) -> Result<Arc<Self>, novarocks_state_store::StateStoreExecutionFailure> {
         self.original.upgrade().ok_or_else(|| {
             internal("SQLite evidence original owner is unavailable").into_original_failure()
         })

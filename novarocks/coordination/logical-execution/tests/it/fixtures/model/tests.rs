@@ -63,12 +63,15 @@ fn seeded_result_receipts_keep_success_end_and_original_read_close_in_order() {
         let read_close = f.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Native(NativeEffect::SealRootRead { .. })
+                LogicalEffectBody::Backend(BackendEffect::SealRootRead { .. })
             )
         });
         assert!(!f.effects.iter().any(|e| matches!(&e.body,
             LogicalEffectBody::AttemptPort(p) if matches!(p.body, LogicalToAttemptBody::BeginConvergence { .. }))));
-        f.ack(read_close.action, ActionResult::Native(NativeFact::Applied));
+        f.ack(
+            read_close.action,
+            ActionResult::Backend(BackendFact::Applied),
+        );
         assert!(f.effects.iter().any(|e| matches!(&e.body,
             LogicalEffectBody::AttemptPort(p) if matches!(p.body, LogicalToAttemptBody::BeginConvergence { .. }))));
         port.settle_all(&mut f);

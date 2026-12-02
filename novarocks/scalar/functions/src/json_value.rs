@@ -37,7 +37,7 @@ use std::fmt;
 
 pub const MAX_DEPTH: usize = 1024;
 
-/// Convert a checked SQL NUMBER to the native JSON NUMBER item.
+/// Convert a checked SQL NUMBER to the JSON value NUMBER item.
 pub(crate) fn encode_sql_number(
     value: novarocks_type_contract::NumberRef<'_>,
     work: &mut impl JsonWork,
@@ -62,7 +62,7 @@ pub(crate) fn encode_sql_number(
     encode(Input::Scalar(Scalar::Number(number)), work)
 }
 
-/// Errors at the native value boundary. External text syntax errors and
+/// Errors at the JSON value boundary. External text syntax errors and
 /// failures reported by the actual query owner remain separate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum JsonValueError {
@@ -90,12 +90,12 @@ impl From<novarocks_json_value_format::FrameError> for JsonValueError {
 impl fmt::Display for JsonValueError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str(match self {
-            Self::Version => "Invalid native JSON version",
-            Self::Extent => "Invalid native JSON extent",
-            Self::Tag => "Invalid native JSON tag",
-            Self::Text => "Invalid native JSON UTF-8",
-            Self::Scalar => "Invalid native JSON scalar",
-            Self::Directory => "Invalid native JSON directory",
+            Self::Version => "Invalid JSON value version",
+            Self::Extent => "Invalid JSON value extent",
+            Self::Tag => "Invalid JSON value tag",
+            Self::Text => "Invalid JSON value UTF-8",
+            Self::Scalar => "Invalid JSON value scalar",
+            Self::Directory => "Invalid JSON value directory",
             Self::Depth => "JSON nesting depth exceeds 1024",
         })
     }

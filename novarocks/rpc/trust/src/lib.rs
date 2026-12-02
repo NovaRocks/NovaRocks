@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Deployment-scoped authentication material for Native RPC.
+//! Deployment-scoped authentication material for RPC.
 //!
 //! This crate deliberately has no configuration-source, filesystem, role, or
 //! protocol ownership. The Server supplies already-resolved inputs and role
@@ -38,18 +38,18 @@ mod error;
 mod transport;
 
 pub use adapter::{
-    NATIVE_DNS_RESOLUTION_POSITIONS, NativeConnectFailure, NativeDnsResolver,
-    NativeEndpointConnector, NativeIncomingAdapter,
+    RPC_DNS_RESOLUTION_POSITIONS, RpcConnectFailure, RpcDnsResolver, RpcEndpointConnector,
+    RpcIncomingAdapter,
 };
 pub use auth::{
-    AuthenticatedNativeCaller, ManualClock, NativeCallerSubject, NativeClientAuthInterceptor,
-    NativeListenerAuthLayer, NativeListenerAuthService, NativeProcessIdentity,
-    NativeServerAdmission, NativeTrust, NativeTrustClock, SystemClock, TOKEN_LIFETIME_SECONDS,
+    AuthenticatedRpcCaller, ManualClock, RpcCallerSubject, RpcClientAuthInterceptor,
+    RpcListenerAuthLayer, RpcListenerAuthService, RpcProcessIdentity, RpcServerAdmission, RpcTrust,
+    RpcTrustClock, SystemClock, TOKEN_LIFETIME_SECONDS,
 };
 pub use deployment::{DeploymentId, ValidatedSharedSecret};
 pub use encoded_host::{decode_ip_hostname, encode_ip_as_hostname};
-pub use error::NativeTrustFailureKind;
+pub use error::RpcTrustFailureKind;
 pub use transport::{
-    AutomaticTlsMaterial, NativeTlsMaterial, NativeTransportMode, NativeTransportProfile,
-    PemTransportMaterial,
+    AutomaticTlsMaterial, PemTransportMaterial, RpcTlsMaterial, RpcTransportMode,
+    RpcTransportProfile,
 };

@@ -136,7 +136,7 @@ pub(crate) struct RuntimeFilterTerminalConsumerTotals {
     pub(crate) output_rows: u64,
 }
 
-/// Project the original validated Native release while its paid reply is
+/// Project the original validated release while its paid reply is
 /// borrowed. The developer observation holds only the diagnostic value.
 pub(crate) fn project_release_contribution(
     process_id: BackendProcessId,
@@ -305,8 +305,8 @@ mod tests {
         RuntimeFilterParticipantTerminalTelemetryValue, RuntimeFilterTerminalRollup,
         RuntimeFilterTerminalTotalsTelemetry, RuntimeFilterTerminalTotalsUnavailable,
     };
-    use novarocks_proto_codec::lifecycle::QueryTerminalProfileContributionTelemetry;
     use novarocks_proto::{common, novarocks};
+    use novarocks_proto_codec::lifecycle::QueryTerminalProfileContributionTelemetry;
 
     /// Pairs one fixture contribution with the backend that released it, which
     /// is exactly what the live rollup consumes.

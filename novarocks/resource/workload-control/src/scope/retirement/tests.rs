@@ -178,7 +178,7 @@ fn first_bind_grow_and_cancellation_do_not_masquerade_as_control_reset() {
         control.progress_revision(),
         "pure observation cannot author progress"
     );
-    // This fixture has no Native or external action: acknowledge the actual
+    // This fixture has no Backend or external action: acknowledge the actual
     // local cancellation control intent before ordinary owner completion.
     while let Some(control) = control.next_control() {
         control.acknowledge();

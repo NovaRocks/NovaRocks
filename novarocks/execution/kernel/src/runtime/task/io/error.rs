@@ -72,11 +72,7 @@ impl TaskIoError {
     /// operation/kind remain transport context and cannot reclassify it.
     pub fn from_domain<E>(operation: TaskIoOperation, kind: TaskIoErrorKind, cause: E) -> Self
     where
-        E: std::error::Error
-            + novarocks_failure_types::FailureProjection
-            + Send
-            + Sync
-            + 'static,
+        E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
     {
         let source = crate::runtime::task::SharedDomainFailure::new(cause);
         Self {

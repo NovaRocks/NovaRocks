@@ -16,7 +16,7 @@
 // under the License.
 
 //! Actual statistics role/input custody with explicit pure Participation facts.
-//! The model does not claim Native runtime or callback physical exit.
+//! The model does not claim runtime or callback physical exit.
 
 use super::*;
 use crate::{

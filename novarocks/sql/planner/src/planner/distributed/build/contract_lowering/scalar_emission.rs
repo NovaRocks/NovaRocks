@@ -131,8 +131,7 @@ impl ScalarStorage<'_> {
     }
     fn unit_mut(
         &mut self,
-    ) -> Result<&mut novarocks_expression_types::BoundExprSetBuilder, ContractLoweringError>
-    {
+    ) -> Result<&mut novarocks_expression_types::BoundExprSetBuilder, ContractLoweringError> {
         match self {
             Self::Node(storage) => Ok(storage.fragment.unit(storage.node)?),
             Self::Standalone(storage) => Ok(storage.draft),
@@ -617,15 +616,13 @@ impl ScalarEmission<'_, '_> {
                 captured_call = Some((captured, channels, canonical));
                 ContractExprKind::FunctionCall {
                     function: BoundFunction {
-                        legacy_metadata: Some(
-                            novarocks_expression_types::LegacyBindingMetadata {
-                                semantic_parameters: semantic_parameters.into_boxed_slice(),
-                                volatility: binding.semantics.volatility,
-                                argument_evaluation: binding.semantics.argument_evaluation,
-                                failure_behavior: binding.semantics.failure_behavior,
-                                intrinsic_row_error: binding.semantics.intrinsic_row_error,
-                            },
-                        ),
+                        legacy_metadata: Some(novarocks_expression_types::LegacyBindingMetadata {
+                            semantic_parameters: semantic_parameters.into_boxed_slice(),
+                            volatility: binding.semantics.volatility,
+                            argument_evaluation: binding.semantics.argument_evaluation,
+                            failure_behavior: binding.semantics.failure_behavior,
+                            intrinsic_row_error: binding.semantics.intrinsic_row_error,
+                        }),
                         function_id: binding.function_id.clone(),
                         overload: binding.selected.overload.clone(),
                         kind: binding.kind,

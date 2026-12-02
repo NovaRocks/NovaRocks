@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Optimizer-native interned scalar expression IR (ScalarArena + ScalarId).
+//! Optimizer interned scalar expression IR (ScalarArena + ScalarId).
 //!
 //! Operators will reference scalar expressions by a Copy `ScalarId` handle
 //! instead of owning analyzer `TypedExpr` by value, so cloning an operator /
@@ -1564,7 +1564,10 @@ mod bridge_tests {
             typed(
                 ExprKind::Case {
                     ieee_float_equality: false,
-                    operand: Some(novarocks_sql_parser::ast::AstBox::new(col(4, DataType::Int64))),
+                    operand: Some(novarocks_sql_parser::ast::AstBox::new(col(
+                        4,
+                        DataType::Int64,
+                    ))),
                     when_then: (vec![
                         (lit_int(1), lit_string("one")),
                         (lit_int(2), lit_string("two")),

@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native wire projection for a sealed runtime-filter observation.
+//! RPC wire projection for a sealed runtime-filter observation.
 //!
 //! Worker owns the observation and its semantics. This adapter only encodes
-//! that immutable snapshot as terminal telemetry for the Native carrier.
+//! that immutable snapshot as terminal telemetry for the RPC carrier.
 
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionV1;
 use novarocks_worker::RuntimeFilterContractError;

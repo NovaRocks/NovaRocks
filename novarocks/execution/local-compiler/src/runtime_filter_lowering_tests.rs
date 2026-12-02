@@ -171,7 +171,7 @@ fn hash(keys: &[ValueId]) -> Distribution {
                     requires_power_of_two: true,
                 },
             },
-            definition: HashDefinition::native_exchange(),
+            definition: HashDefinition::exchange(),
         },
     }
 }
@@ -694,8 +694,7 @@ fn join_filter(
                     null_ordering: NullOrdering::Last,
                 },
                 inclusive: true,
-                comparator:
-                    novarocks_type_contract::OrderedComparisonAlgorithm::NativeScalarOrderV1,
+                comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
             },
             RuntimeFilterReduction::UnionOrderedHull,
             [
@@ -1485,7 +1484,7 @@ fn ordered_filter(
                 null_ordering,
             },
             inclusive: true,
-            comparator: novarocks_type_contract::OrderedComparisonAlgorithm::NativeScalarOrderV1,
+            comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
         },
         lifecycle: RuntimeFilterLifecycle::MonotonicUpdates,
         reduction: RuntimeFilterReduction::TightenOrderedBound,

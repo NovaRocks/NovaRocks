@@ -39,7 +39,7 @@ pub(crate) struct TaskProtocolTestObservation {
     pub observer: std::sync::Arc<dyn crate::runtime::exchange::TestEventObserver>,
 }
 
-/// Development-only loan from the Native owner of one exact Task.
+/// Development-only loan from the owner of one exact Task.
 #[cfg(novarocks_dev_controls)]
 pub type ContentApplyInsertControl =
     std::sync::Arc<dyn Fn(i32) -> crate::runtime::task::ExecutionResult<bool> + Send + Sync>;

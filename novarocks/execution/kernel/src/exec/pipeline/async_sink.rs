@@ -2492,7 +2492,7 @@ mod tests {
         );
     }
 
-    /// Finite native source: the last output and data Finished are one step.
+    /// Finite source: the last output and data Finished are one step.
     struct TestSource {
         remaining: usize,
     }

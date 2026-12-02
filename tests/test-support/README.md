@@ -114,6 +114,6 @@ fn run_nested_runner(program: &Path) -> io::Result<()> {
 - cluster build-info probe 保留自身 64 KiB 输出界限和有界回收；listing observer、Docker/fixture owner、普通无原期限 SQL shell 不自动变为受管 payload。
 - 容器、外部 MySQL 实例、远端 fixture、主动逃离进程组的后代及作业级 containment 不由本库保证。Linux monitor 死亡保护只覆盖其直接 child，不证明完整树已清理。
 
-相关测试在 `tests/process_monitor.rs`、`tests/process_retention.rs` 及共享 Unix 原语层，改动相应 owner/helper 时运行定向用例；Loom/Miri 继续各自专用入口。完整产品接线仍要求 native 1FE+3BE。**截至 2026-10-19，已有 macOS arm64 定向机制证据，native Linux x86_64 的生命周期/FD 和真实消费者验收仍未验证；Linux arm64 探针、编译通过或本指南本身都不能补齐该缺口。** 完整 workspace、专项 fixture 与产品结果按实际原始记录分别报告。
+相关测试在 `tests/process_monitor.rs`、`tests/process_retention.rs` 及共享 Unix 原语层，改动相应 owner/helper 时运行定向用例；Loom/Miri 继续各自专用入口。完整产品接线仍要求 1FE+3BE。**截至 2026-10-19，已有 macOS arm64 定向机制证据，native Linux x86_64 的生命周期/FD 和真实消费者验收仍未验证；Linux arm64 探针、编译通过或本指南本身都不能补齐该缺口。** 完整 workspace、专项 fixture 与产品结果按实际原始记录分别报告。
 
 macOS 上实际观察到简单测试启动异常缓慢时，按[官方 nextest macOS 指南](https://nexte.st/docs/installation/macos/)检查 Developer Tools 等环境因素；不自动更改授权，不以单次耗时判定原因，也不增加常设性能门。

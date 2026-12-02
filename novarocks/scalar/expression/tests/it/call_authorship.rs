@@ -198,11 +198,7 @@ impl AuthorFixture {
         }
     }
 
-    fn add(
-        &mut self,
-        ty: FunctionValueType,
-        kind: ExprKind,
-    ) -> novarocks_expression_types::ExprId {
+    fn add(&mut self, ty: FunctionValueType, kind: ExprKind) -> novarocks_expression_types::ExprId {
         self.draft.add(None, ty, kind).unwrap()
     }
 
@@ -247,11 +243,7 @@ impl AuthorFixture {
         super::zero_port::add_constant(&mut self.draft, &mut self.constants, array, ty)
     }
 
-    fn root(
-        &mut self,
-        definition: novarocks_expression_types::ExprId,
-        demand: EvaluationDemand,
-    ) {
+    fn root(&mut self, definition: novarocks_expression_types::ExprId, demand: EvaluationDemand) {
         self.draft
             .root(definition, demand, RootScope::AllPorts)
             .unwrap();
@@ -261,10 +253,7 @@ impl AuthorFixture {
         self.seal_with_ports(Vec::new())
     }
 
-    fn seal_with_ports(
-        &mut self,
-        ports: Vec<ExprPort>,
-    ) -> novarocks_expression_types::SealedUnit {
+    fn seal_with_ports(&mut self, ports: Vec<ExprPort>) -> novarocks_expression_types::SealedUnit {
         register_call_requests(&mut self.draft, &self.authors, &mut self.constants);
         let parameters = SemanticParameters::default();
         let inputs = CallAuthorInputs {

@@ -20,15 +20,15 @@
 use super::*;
 use crate::control_runtime::actor::FrontendEffect;
 use crate::{
-    native::task_transport::tests::Loopback,
-    query_execution::native_execution_adapter::source_cohort, task_execution::clock::ManualClock,
+    query_execution::backend_execution_adapter::source_cohort,
+    rpc::task_transport::tests::Loopback, task_execution::clock::ManualClock,
 };
 use novarocks_execution_contract::BackendProcessDescriptor;
 use novarocks_types::BackendProcessId;
 use novarocks_workload_control::joint_admission::JointProgressDriver;
 use std::{future::Future, task::Poll, time::Duration};
 
-// The original finite queue turns are driven even while the external native
+// The original finite queue turns are driven even while the external backend
 // future is pending. No Core input, source callback or exit fact is synthesized.
 async fn drive_until<F: Future>(
     process: &FrontendAttemptRuntime,
@@ -87,7 +87,7 @@ async fn drive_until_with_original_clock<F: Future>(
     }
 }
 
-use crate::fixtures::native_recipe::{
+use crate::fixtures::recipe::{
     OriginalFixture, ReadCloseGate, count_description, install_original_fixture,
     install_original_fixture_shape,
 };
@@ -110,7 +110,7 @@ async fn installed_core_failure_waits_for_original_read_close_and_really_retires
     run_original_recipe(false, false, true, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn installed_shutdown_keeps_same_join_and_native_work_after_cancelled_wait() {
+async fn installed_shutdown_keeps_same_join_and_backend_work_after_cancelled_wait() {
     run_original_recipe(false, false, false, true).await;
 }
 #[tokio::test]
@@ -509,7 +509,7 @@ async fn run_original_recipe_shape(
         assert!(!*installed.fixture_exit.observe_actual_exit().borrow());
         if shutdown_during_read_close {
             // Cancelling this borrow must retain the same supervisor Join,
-            // Registry registration and actual installed Native work.
+            // Registry registration and actual installed Backend work.
             let shutdown_wait = original_shutdown_wait
                 .insert(Box::pin(supervisor.shutdown_until(Instant::now() + wait)));
             assert!(futures::poll!(shutdown_wait.as_mut()).is_pending());
@@ -674,7 +674,7 @@ async fn run_original_recipe_shape(
             novarocks_query::api::logical_runtime::LogicalExit::Completed => None,
         }
     });
-    // Preserve the original carrier's raw disposition. Paid Native tails
+    // Preserve the original carrier's raw disposition. Paid Backend tails
     // return their actual role footer; they do not mint a Tokio Source Join.
     let qa_local_return = closure
         .as_ref()
@@ -736,7 +736,7 @@ async fn run_original_recipe_shape(
     }
     let subscribed = !peer.subscription_requests().is_empty();
     let released = peer.single_root_release_observed();
-    let no_native_dispatch =
+    let no_backend_dispatch =
         peer.subscription_requests().is_empty() && peer.applied_requests().is_empty();
     let read_closed = logical
         .probe
@@ -750,7 +750,7 @@ async fn run_original_recipe_shape(
         .and_then(|endpoint| endpoint.facts.completion_receipt());
     let (end_offered, actual_acked) = peer.single_root_result_progress();
     eprintln!(
-        "original actual fixture result: unstarted={unstarted}, ready_ok={ready_ok}, actual_ap_exit={actual_ap_exit}, qa_local_return={qa_local_return:?}, original_remote_closure={original_remote_closure}, read_closed={read_closed}, original_business_error={original_business_error:?}, native_failure={}",
+        "original actual fixture result: unstarted={unstarted}, ready_ok={ready_ok}, actual_ap_exit={actual_ap_exit}, qa_local_return={qa_local_return:?}, original_remote_closure={original_remote_closure}, read_closed={read_closed}, original_business_error={original_business_error:?}, failure={}",
         logical.binding.original_failure_for_fixture()
     );
     drop(original_endpoint);
@@ -828,9 +828,7 @@ async fn run_original_recipe_shape(
     source_cohort::tests::drive(&mut joint);
     let workload_exit = workload.shutdown();
     let apply_exit = data.drain_original_apply_until(Instant::now() + wait).await;
-    let outgoing_exit = data
-        .drain_native_outgoing_until(Instant::now() + wait)
-        .await;
+    let outgoing_exit = data.drain_rpc_outgoing_until(Instant::now() + wait).await;
     let peer_exit = peer.settle().await;
     let clean = process.host.is_empty()
         && process.runtime.is_empty()
@@ -904,7 +902,7 @@ async fn run_original_recipe_shape(
         )));
     }
     if unstarted {
-        assert!(no_native_dispatch);
+        assert!(no_backend_dispatch);
     } else if shutdown_during_read_close {
         assert!(normal_within_watchdog && convergence_within_watchdog && ready_ok);
         assert!(original_owner_error.is_none() && original_runtime_failure.is_none());
@@ -1035,33 +1033,30 @@ fn fixture_pending_open(
 // Their only final release boundary is the actual child process exit, not a
 // fabricated WC/Scope completion or an ordinary serving-process abandon.
 #[test]
-fn installed_activation_future_drop_keeps_native_unknown_after_actual_ap_exit() {
+fn installed_activation_future_drop_keeps_backend_unknown_after_actual_ap_exit() {
     run_activation_drop_subprocess(
-        crate::fixtures::native_recipe::ActivationDropFault::Future,
-        "installed_activation_future_drop_keeps_native_unknown_after_actual_ap_exit",
+        crate::fixtures::recipe::ActivationDropFault::Future,
+        "installed_activation_future_drop_keeps_backend_unknown_after_actual_ap_exit",
     );
 }
 
 #[test]
-fn installed_dormant_drop_keeps_native_unknown_after_actual_ap_exit() {
+fn installed_dormant_drop_keeps_backend_unknown_after_actual_ap_exit() {
     run_activation_drop_subprocess(
-        crate::fixtures::native_recipe::ActivationDropFault::Dormant,
-        "installed_dormant_drop_keeps_native_unknown_after_actual_ap_exit",
+        crate::fixtures::recipe::ActivationDropFault::Dormant,
+        "installed_dormant_drop_keeps_backend_unknown_after_actual_ap_exit",
     );
 }
 
-fn run_activation_drop_subprocess(
-    fault: crate::fixtures::native_recipe::ActivationDropFault,
-    leaf: &str,
-) {
+fn run_activation_drop_subprocess(fault: crate::fixtures::recipe::ActivationDropFault, leaf: &str) {
     let output = run_installed_unknown_subprocess(
         leaf,
-        "TST_G9B3_NATIVE_ACTIVATION_DROP_CHILD",
+        "TST_G9B3_BACKEND_ACTIVATION_DROP_CHILD",
         |runtime| runtime.block_on(run_activation_drop_child(fault)),
     );
     assert!(
         String::from_utf8_lossy(&output.stdout).contains(
-            novarocks_failpoint::observation_marker::TST_G9B3_NATIVE_UNKNOWN_AFTER_AP_EXIT
+            novarocks_failpoint::observation_marker::TST_G9B3_BACKEND_UNKNOWN_AFTER_AP_EXIT
         )
     );
 }
@@ -1130,7 +1125,7 @@ fn run_installed_unknown_subprocess(
     output
 }
 
-async fn run_activation_drop_child(fault: crate::fixtures::native_recipe::ActivationDropFault) {
+async fn run_activation_drop_child(fault: crate::fixtures::recipe::ActivationDropFault) {
     let wait = Duration::from_secs(5);
     let data =
         std::mem::ManuallyDrop::new(FrontendDataRuntime::new(tokio::runtime::Handle::current()));
@@ -1138,7 +1133,7 @@ async fn run_activation_drop_child(fault: crate::fixtures::native_recipe::Activa
     let descriptor = peer.bounded_root_descriptor(BackendProcessId::new_v7());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     // Keep this WHOLE same original fixture, including the original Work and
-    // joins. Neither a test assertion nor Source exit retires its Native UNKNOWN.
+    // joins. Neither a test assertion nor Source exit retires its Backend UNKNOWN.
     let mut storage =
         std::mem::ManuallyDrop::new(install_original_fixture(&data, descriptor, history.clone()));
     let original: &mut OriginalFixture = &mut storage;
@@ -1180,10 +1175,10 @@ async fn run_activation_drop_child(fault: crate::fixtures::native_recipe::Activa
     assert_eq!(causes.original_panic_fault, Some(fault));
     {
         let view = original.logical.exit.as_ref().unwrap().view().unwrap();
-        assert_eq!(view.pending_native_returns(), 1);
-        assert!(!view.native_preparation_exited());
+        assert_eq!(view.pending_backend_returns(), 1);
+        assert!(!view.backend_preparation_exited());
     }
-    // This releases the SAME real Root read call. It does not supply a Native
+    // This releases the SAME real Root read call. It does not supply a Backend
     // exit receipt, change Core phase or terminate a Work future.
     gate.release();
     let logical_exit = original.logical.exit.as_ref().unwrap();
@@ -1193,10 +1188,10 @@ async fn run_activation_drop_child(fault: crate::fixtures::native_recipe::Activa
         &mut original.joint,
         async {
             loop {
-                let native_returned = logical_exit.view().unwrap().pending_native_returns() == 0;
+                let backend_returned = logical_exit.view().unwrap().pending_backend_returns() == 0;
                 // The active return and AP exit can be visible before the
                 // failure supervisor calls the separate dormant destructor.
-                if native_returned
+                if backend_returned
                     && *installed.fixture_exit.observe_actual_exit().borrow()
                     && probe.activation_drop_observation().dormant_drops != 0
                 {
@@ -1211,9 +1206,9 @@ async fn run_activation_drop_child(fault: crate::fixtures::native_recipe::Activa
     .await;
     assert!(
         exited.is_some(),
-        "actual AP exit, Native return, or dormant destructor remains unobserved"
+        "actual AP exit, backend return, or dormant destructor remains unobserved"
     );
-    let port_exit = novarocks_query::api::NativeInstalledAttemptPort::resources_exited(
+    let port_exit = novarocks_query::api::BackendInstalledAttemptPort::resources_exited(
         original.logical.binding.as_ref(),
         activation,
     )
@@ -1224,11 +1219,12 @@ async fn run_activation_drop_child(fault: crate::fixtures::native_recipe::Activa
     );
     {
         let view = original.logical.exit.as_ref().unwrap().view().unwrap();
-        assert!(!view.native_preparation_exited());
-        assert_eq!(view.pending_native_returns(), 0);
-        assert_eq!(view.native_return_disposition(), Some(
-            novarocks_query::coordination::LocalExecutionDisposition::OriginalPaidOwnerReturn
-        ));
+        assert!(!view.backend_preparation_exited());
+        assert_eq!(view.pending_backend_returns(), 0);
+        assert_eq!(
+            view.backend_return_disposition(),
+            Some(novarocks_query::coordination::LocalExecutionDisposition::OriginalPaidOwnerReturn)
+        );
     }
     let causes = probe.activation_drop_observation();
     assert_eq!(causes.activation_calls, 1, "no ordinary activation retry");
@@ -1245,7 +1241,7 @@ async fn run_activation_drop_child(fault: crate::fixtures::native_recipe::Activa
     // payload normal Drop, healthy QA shutdown or AP remote-positive evidence.
     println!(
         "{} activation={activation:?} fault={fault:?}",
-        novarocks_failpoint::observation_marker::TST_G9B3_NATIVE_UNKNOWN_AFTER_AP_EXIT,
+        novarocks_failpoint::observation_marker::TST_G9B3_BACKEND_UNKNOWN_AFTER_AP_EXIT,
     );
     std::process::exit(0);
 }

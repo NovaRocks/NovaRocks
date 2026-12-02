@@ -109,7 +109,7 @@ impl OrderedObservationHost {
     }
 
     /// At most one indexed occurrence per paid role plus the ordered writer.
-    /// Leave a further unit for the independent Native retirement visit.
+    /// Leave a further unit for the independent Backend retirement visit.
     pub(crate) fn fits_host_turn(&self, turn_budget: usize) -> bool {
         self.progress_roles.len() <= turn_budget.saturating_sub(2)
     }

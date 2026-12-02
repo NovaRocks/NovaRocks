@@ -566,7 +566,7 @@ impl MvRefreshPreparationIo {
     pub(crate) async fn capture_pin(
         &self,
         source: &IcebergMvCorePorts,
-        projection:&novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
+        projection: &novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
         context: &ConnectorRequestContext,
     ) -> Result<crate::mv::domain::refresh::pin::RefreshSnapshotPin, PreparationError> {
         let mut occurrences = Vec::with_capacity(projection.facts.binding().occurrences.len());

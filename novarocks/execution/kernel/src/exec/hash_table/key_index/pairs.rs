@@ -246,7 +246,7 @@ pub(super) fn compare_value_pairs(
                             checkpoint_at(i, checkpoint)?;
                             *slot = u8::from(*previous != Some(false));
                         }
-                        // Keep the same native canonical comparison, including
+                        // Keep the same canonical comparison, including
                         // signed zero/NaN and exact FixedSizeBinary width.
                         compare_fixed_pairs(
                             a,

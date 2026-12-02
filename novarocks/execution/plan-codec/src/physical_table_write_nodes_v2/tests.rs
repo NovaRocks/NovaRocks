@@ -1162,8 +1162,8 @@ fn table_writer_full_header_fields_payload_and_all_distribution_forms_have_hand_
         ),
     ];
     for (algorithm, tag) in [
-        (PartitionHashAlgorithm::NativeExchangeV1, 1),
-        (PartitionHashAlgorithm::NativeBucketCrc32V1, 2),
+        (PartitionHashAlgorithm::ExchangeV1, 1),
+        (PartitionHashAlgorithm::BucketCrc32V1, 2),
     ] {
         variants.push((hash(algorithm), expected_hash(tag).kind.unwrap()));
         variants.push((bucket(algorithm), expected_bucket(tag).kind.unwrap()));

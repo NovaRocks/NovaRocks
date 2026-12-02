@@ -26,9 +26,7 @@ use crate::catalog_application::statement::external_listing_tests::{
 };
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
 use novarocks_failure_types::FailureProjection;
-use novarocks_query::{
-    cancellation::QueryCancellationView, cpu::QueryBlockingExecutorConfig,
-};
+use novarocks_query::{cancellation::QueryCancellationView, cpu::QueryBlockingExecutorConfig};
 use novarocks_workload_control::{
     CancellationReason, ControlStorageConfig, ResultCapacityConfig, ResultWindowClass,
     ResultWindowGrant, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
@@ -70,10 +68,7 @@ impl Fixture {
         Self::new_in(
             provider,
             class,
-            Arc::new(
-                novarocks_query::system_tables::SystemTableRegistry::try_new([])
-                    .unwrap(),
-            ),
+            Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
             ResultCapacityConfig::V1,
             Duration::from_secs(5),
         )
@@ -477,10 +472,7 @@ async fn actual_root_deadline_does_not_release_a_held_snapshot_listing() {
         let fixture = Fixture::with_root_deadline(
             pin,
             class,
-            Arc::new(
-                novarocks_query::system_tables::SystemTableRegistry::try_new([])
-                    .unwrap(),
-            ),
+            Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
             ResultCapacityConfig::V1,
             Duration::from_secs(5),
             Some(Instant::now() + Duration::from_secs(1)),

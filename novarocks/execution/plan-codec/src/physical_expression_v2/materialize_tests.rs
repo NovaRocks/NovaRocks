@@ -242,8 +242,7 @@ impl Fixture {
             logical_argument_count: 1,
             state_format: "original-state/v1".into(),
             state_argument_contract:
-                novarocks_proto::common::AggregateStateArgumentContract::ExactSignature
-                    as i32,
+                novarocks_proto::common::AggregateStateArgumentContract::ExactSignature as i32,
             intermediate_value_type_id: Some(5),
         }];
         let mut value_types = vec![(0, 0), (1, 6), (2, 4)];
@@ -1101,9 +1100,7 @@ fn owned_expression_unit_enters_actual_sparse_fragment_construction() {
             columns: Box::from([value]),
         },
         kind: p::NodeKind::Values {
-            rows: Box::from([Box::from([
-                novarocks_expression_types::RootOrdinal::new(0),
-            ])]),
+            rows: Box::from([Box::from([novarocks_expression_types::RootOrdinal::new(0)])]),
         },
     };
     let input = p::FragmentStructureInput {

@@ -972,7 +972,7 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
             null_ordering: NullOrdering::Last,
         },
         inclusive: false,
-        comparator: novarocks_type_contract::OrderedComparisonAlgorithm::NativeScalarOrderV1,
+        comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
     };
     let control = Control::default();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();

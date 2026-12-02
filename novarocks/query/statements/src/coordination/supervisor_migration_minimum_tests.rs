@@ -59,9 +59,9 @@ mod supervisor_minimum_bank_migration {
     impl Drop for OriginalRefusalPort {
         fn drop(&mut self) { self.0.port_drops.fetch_add(1, Ordering::SeqCst); }
     }
-    impl NativeAttemptPreparationPort for OriginalRefusalPort {
-        fn prepare_in<'a>(&'a mut self, request: &'a mut crate::api::NativeAttemptPreparationWork)
-            -> NativeAttemptPreparationFuture<'a> {
+    impl AttemptPreparationPort for OriginalRefusalPort {
+        fn prepare_in<'a>(&'a mut self, request: &'a mut crate::api::AttemptPreparationWork)
+            -> AttemptPreparationFuture<'a> {
             self.0.calls.fetch_add(1, Ordering::SeqCst);
             *self.0.execution.lock().unwrap() = Some(request.execution());
             let frame = OriginalPrepareFrame(self.0.clone());
@@ -69,7 +69,7 @@ mod supervisor_minimum_bank_migration {
                 let _same_original_frame = frame;
                 self.0.entered.store(true, Ordering::SeqCst);
                 self.0.release.notified().await;
-                Err(NativeAttemptPreparationFailure::from_input(fixture_execution_input(
+                Err(AttemptPreparationFailure::from_input(fixture_execution_input(
                     "original finite preparation refusal after accepted-bank handoff",
                 )).into())
             })
@@ -102,10 +102,10 @@ mod supervisor_minimum_bank_migration {
         background: OriginalBackgroundSlots,
         notification: Option<std::task::Waker>,
     }
-    async fn assert_original_native_bank_class_and_reply(drop_reply: bool) {
+    async fn assert_original_backend_bank_class_and_reply(drop_reply: bool) {
         let control = governance_empty();
         let (supervisor, client) = test_supervisor(&control, Handle::current(),
-            Arc::new(BindingNativePort), QueryProcessNamespace::new(0x9b56),
+            Arc::new(BindingBackendPort), QueryProcessNamespace::new(0x9b56),
             FrontendProcessId::new_v7(), supervisor_config());
         let mut custody = WholeOriginal(Some(Box::new(OriginalBankFixture {
             control, supervisor, client, input: None, owner: None, ready: None, exit: None,
@@ -126,7 +126,7 @@ mod supervisor_minimum_bank_migration {
             original.originals.push(signals.clone());
             original.input = Some(original.client.prepare_observed_start(
                 completion_request(OriginalRefusalPort(signals.clone())), None,
-            ).unwrap_or_else(|_| panic!("original Native-bank input")));
+            ).unwrap_or_else(|_| panic!("original backend-bank input")));
             original.client.start_observed_in(&mut original.input, &mut original.owner,
                 &mut original.ready, &mut original.exit).unwrap().finish().unwrap();
             if drop_reply {
@@ -154,7 +154,7 @@ mod supervisor_minimum_bank_migration {
             ).await.expect("actual original role/session exit").unwrap());
             assert_eq!(original.receipt.as_ref().unwrap().local_disposition(),
                 crate::api::LocalExecutionDisposition::ActualSourcesExited);
-            assert!(original.receipt.as_ref().unwrap().view().native_preparation_exited());
+            assert!(original.receipt.as_ref().unwrap().view().backend_preparation_exited());
             assert_eq!(signals.future_drops.load(Ordering::SeqCst), 1);
             assert_eq!(signals.port_drops.load(Ordering::SeqCst), 1);
             assert_eq!(signals.calls.load(Ordering::SeqCst), 1);
@@ -172,12 +172,12 @@ mod supervisor_minimum_bank_migration {
         original.control.finish().await;
     }
     #[tokio::test(flavor = "current_thread")]
-    async fn one_original_native_bank_keeps_each_of_four_original_work_classes_through_handoff() {
-        assert_original_native_bank_class_and_reply(false).await;
+    async fn one_original_backend_bank_keeps_each_of_four_original_work_classes_through_handoff() {
+        assert_original_backend_bank_class_and_reply(false).await;
     }
     #[tokio::test(flavor = "current_thread")]
-    async fn dropped_unpolled_accepted_reply_keeps_same_native_preparation_frame_and_actual_exit() {
-        assert_original_native_bank_class_and_reply(true).await;
+    async fn dropped_unpolled_accepted_reply_keeps_same_backend_preparation_frame_and_actual_exit() {
+        assert_original_backend_bank_class_and_reply(true).await;
     }
 
     struct OriginalReplyWakeCause(Arc<AtomicU64>);
@@ -196,7 +196,7 @@ mod supervisor_minimum_bank_migration {
     async fn original_async_reply_wake_keeps_raw_cause_while_same_bank_serves_successful_statement_root() {
         let control = governance_empty();
         let (supervisor, client) = test_supervisor(&control, Handle::current(),
-            Arc::new(BindingNativePort), QueryProcessNamespace::new(0x9b57),
+            Arc::new(BindingBackendPort), QueryProcessNamespace::new(0x9b57),
             FrontendProcessId::new_v7(), supervisor_config());
         let mut custody = WholeOriginal(Some(Box::new(OriginalBankFixture {
             control, supervisor, client, input: None, owner: None, ready: None, exit: None,
@@ -249,7 +249,7 @@ mod supervisor_minimum_bank_migration {
         assert!(!original.supervisor.service_has_exited());
 
         // A real successful BackgroundAction uses the SAME installed bank and
-        // its existing statement Root path. It does not impersonate Native/AP
+        // its existing statement Root path. It does not impersonate Backend/AP
         // completion or supply an actor/Scope exit by hand.
         let sibling = original.control.begin_root().await;
         let sibling_scope = sibling.owner.scope();

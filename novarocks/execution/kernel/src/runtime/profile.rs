@@ -92,7 +92,7 @@ pub const RUNTIME_FILTER_OUTPUT_ROWS: &str = "RuntimeFilterOutputRows";
 /// fragment entrypoints build it here so that key has one spelling.
 pub fn fragment_root_profiler(root_plan_node_id: i32) -> Profiler {
     let profiler = Profiler::new(format!(
-        "execute_fragment_native (plan_node_id={root_plan_node_id})"
+        "execute_fragment (plan_node_id={root_plan_node_id})"
     ));
     profiler.set_metadata(i64::from(root_plan_node_id));
     profiler
@@ -552,9 +552,9 @@ impl RuntimeProfile {
         ScopedTimer::new(counter)
     }
 
-    pub fn to_native_tree(&self) -> RuntimeProfileTree {
+    pub fn to_tree(&self) -> RuntimeProfileTree {
         RuntimeProfileTree {
-            root: self.to_native_node(),
+            root: self.to_node(),
         }
     }
 
@@ -622,7 +622,7 @@ impl RuntimeProfile {
         merged
     }
 
-    fn to_native_node(&self) -> ProfileNode {
+    fn to_node(&self) -> ProfileNode {
         let info_strings = self
             .inner
             .info_strings
@@ -637,12 +637,12 @@ impl RuntimeProfile {
         });
         let counters = counter_snapshots
             .into_iter()
-            .map(counter_snapshot_to_native)
+            .map(counter_snapshot_to)
             .collect();
         let children = self
             .children()
             .into_iter()
-            .map(|child| child.to_native_node())
+            .map(|child| child.to_node())
             .collect();
 
         ProfileNode {
@@ -710,7 +710,7 @@ fn metadata_to_proto_node_id(metadata: i64) -> i32 {
     }
 }
 
-fn counter_snapshot_to_native(snapshot: CounterSnapshot) -> ProfileCounter {
+fn counter_snapshot_to(snapshot: CounterSnapshot) -> ProfileCounter {
     ProfileCounter {
         name: snapshot.name,
         parent_name: snapshot.parent_name,
@@ -892,7 +892,7 @@ mod tests {
     };
 
     #[test]
-    fn native_counter_strategy_defaults_match_existing_merge_behavior() {
+    fn counter_strategy_defaults_match_existing_merge_behavior() {
         let cases = [
             (ProfileUnit::Unit, CounterAggregateType::Sum),
             (ProfileUnit::CpuTicks, CounterAggregateType::Avg),
@@ -902,12 +902,12 @@ mod tests {
             (ProfileUnit::TimeS, CounterAggregateType::Avg),
             (ProfileUnit::None, CounterAggregateType::Sum),
         ];
-        for (native_unit, aggregate_type) in cases {
-            let strategy = default_counter_strategy(native_unit);
+        for (unit, aggregate_type) in cases {
+            let strategy = default_counter_strategy(unit);
             assert_eq!(
                 strategy.aggregate_type(),
                 aggregate_type,
-                "native aggregate strategy for {native_unit:?} must match existing merge behavior"
+                "aggregate strategy for {unit:?} must match existing merge behavior"
             );
             assert_eq!(strategy.merge_type(), CounterMergeType::MergeAll);
             assert_eq!(strategy.display_threshold(), 0);
@@ -916,8 +916,8 @@ mod tests {
     }
 
     #[test]
-    fn runtime_profile_counters_use_native_units() {
-        let profile = RuntimeProfile::new("native-profile");
+    fn runtime_profile_counters_use_units() {
+        let profile = RuntimeProfile::new("profile");
         profile.counter_set("RowsRead", ProfileUnit::Unit, 7);
         profile.counter_set("ScanTime", ProfileUnit::TimeNs, 11);
 
@@ -935,7 +935,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_profile_builds_native_tree_with_recursive_children() {
+    fn runtime_profile_builds_tree_with_recursive_children() {
         let profile = RuntimeProfile::new("Root");
         profile.set_metadata(10);
         profile.counter_set("RowsRead", ProfileUnit::Unit, 3);
@@ -943,7 +943,7 @@ mod tests {
         child.set_metadata(20);
         child.counter_set("ScanTime", ProfileUnit::TimeNs, 5);
 
-        let tree = profile.to_native_tree();
+        let tree = profile.to_tree();
 
         assert_eq!(tree.root.name, "Root");
         assert_eq!(tree.root.node_id, 10);
@@ -955,7 +955,7 @@ mod tests {
     }
 
     #[test]
-    fn native_tree_preserves_counter_strategy_fields() {
+    fn tree_preserves_counter_strategy_fields() {
         let profile = RuntimeProfile::new("strategy-profile");
         let counter = profile.add_counter_with_strategy(
             "CustomCounter",
@@ -971,42 +971,42 @@ mod tests {
         counter.set_min(7);
         counter.set_max(123);
 
-        let tree = profile.to_native_tree();
-        let native_counter = tree
+        let tree = profile.to_tree();
+        let profile_counter = tree
             .root
             .counters
             .iter()
             .find(|counter| counter.name == "CustomCounter")
             .expect("custom counter");
 
-        assert_eq!(native_counter.unit, ProfileUnit::TimeMs);
-        assert_eq!(native_counter.value, 99);
-        assert_eq!(native_counter.min_value, Some(7));
-        assert_eq!(native_counter.max_value, Some(123));
+        assert_eq!(profile_counter.unit, ProfileUnit::TimeMs);
+        assert_eq!(profile_counter.value, 99);
+        assert_eq!(profile_counter.min_value, Some(7));
+        assert_eq!(profile_counter.max_value, Some(123));
         assert_eq!(
-            native_counter.strategy.aggregate_type(),
+            profile_counter.strategy.aggregate_type(),
             CounterAggregateType::SumAvg
         );
         assert_eq!(
-            native_counter.strategy.merge_type(),
+            profile_counter.strategy.merge_type(),
             CounterMergeType::SkipFirstMerge
         );
-        assert_eq!(native_counter.strategy.display_threshold(), 42);
+        assert_eq!(profile_counter.strategy.display_threshold(), 42);
         assert_eq!(
-            native_counter.strategy.min_max_type(),
+            profile_counter.strategy.min_max_type(),
             Some(CounterMinMaxType::SkipAll)
         );
     }
 
     #[test]
-    fn native_tree_keeps_child_counter_hierarchy() {
+    fn tree_keeps_child_counter_hierarchy() {
         let profile = RuntimeProfile::new("test");
         profile.counter_add("IOTaskExecTime", ProfileUnit::TimeNs, 10);
         profile.counter_add_with_parent("ColumnReadTime", ProfileUnit::TimeNs, 5, "IOTaskExecTime");
         let _ = profile.add_child_counter("InputStream", ProfileUnit::None, "IOTaskExecTime");
         profile.counter_add_with_parent("AppIOTime", ProfileUnit::TimeNs, 3, "InputStream");
 
-        let tree = profile.to_native_tree();
+        let tree = profile.to_tree();
         let parent_name = |name: &str| {
             tree.root
                 .counters
@@ -1032,7 +1032,7 @@ mod tests {
         p2.counter_add_with_parent("OpenFile", ProfileUnit::TimeNs, 5, "IOTaskExecTime");
 
         let merged = RuntimeProfile::merge_isomorphic_profiles(&[p1, p2]);
-        let tree = merged.to_native_tree();
+        let tree = merged.to_tree();
         let open_file = tree
             .root
             .counters

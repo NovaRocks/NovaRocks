@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Borrowed Parquet Variant values and the native length-prefixed envelope.
+//! Borrowed Parquet Variant values and the length-prefixed envelope.
 //!
 //! Header parsing is independent of the number of descendants. Each access
 //! checks the requested directory entry and the extent of the selected value.
@@ -92,7 +92,7 @@ impl FailureProjection for VariantError {
 
 impl OuterFailureProjection for VariantError {}
 
-/// Measure the native envelope before reserving space for a copy.
+/// Measure the RPC envelope before reserving space for a copy.
 pub fn envelope_size(metadata_len: usize, value_len: usize) -> Result<usize, VariantError> {
     let required = metadata_len as u128 + value_len as u128;
     let error = VariantError::EnvelopeSize { required };

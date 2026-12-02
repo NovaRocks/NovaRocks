@@ -116,10 +116,10 @@ trait NetworkStopAction: Send {
 }
 
 #[cfg(feature = "foundationdb-provider")]
-struct NativeNetworkStop(NetworkStop);
+struct NetworkStop(NetworkStop);
 
 #[cfg(feature = "foundationdb-provider")]
-impl NetworkStopAction for NativeNetworkStop {
+impl NetworkStopAction for NetworkStop {
     fn stop(self: Box<Self>) -> Result<(), StateStoreError> {
         self.0.stop().map_err(|_| {
             StateStoreError::new(
@@ -793,7 +793,7 @@ fn start_foundationdb_network(
         })?;
     finish_foundationdb_network_start(thread, || {
         catch_unwind(AssertUnwindSafe(|| wait.wait()))
-            .map(|stop| Box::new(NativeNetworkStop(stop)) as Box<dyn NetworkStopAction>)
+            .map(|stop| Box::new(NetworkStop(stop)) as Box<dyn NetworkStopAction>)
             .map_err(|_| {
                 StateStoreError::new(
                     StateStoreErrorKind::ProviderUnavailable,

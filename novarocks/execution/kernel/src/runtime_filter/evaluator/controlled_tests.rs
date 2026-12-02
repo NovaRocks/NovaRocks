@@ -17,7 +17,7 @@
 
 //! Local declared-artifact tests for the controlled evaluator policy. The
 //! literal mask/effect oracle is independent of the row decoder; this is not
-//! a Worker ordering oracle, a Native lane or GLOBAL/physical-peak evidence.
+//! a Worker ordering oracle, a RPC lane or GLOBAL/physical-peak evidence.
 
 use super::*;
 use crate::runtime::tracked_state_allocator::expression_allocation_host;

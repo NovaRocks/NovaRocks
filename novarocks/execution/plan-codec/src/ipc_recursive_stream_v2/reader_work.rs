@@ -38,7 +38,7 @@ pub(super) struct SourceMetadataWork {
     pub total: usize,
     #[cfg(test)]
     pub one_comparison: usize,
-    pub native_comparisons: usize,
+    pub metadata_comparisons: usize,
 }
 
 #[cfg(test)]
@@ -57,7 +57,7 @@ fn metadata_entry_work(key: &str, value: &str) -> Result<usize, FlatPoolResource
     add(8, mul(2, add(key.len(), value.len())?)?)
 }
 
-pub(super) fn native_metadata_frequency(
+pub(super) fn metadata_frequency(
     node: &RecursiveNodeGeometry<'_>,
 ) -> Result<usize, FlatPoolResourceError> {
     // get_valid_child_data compares the child's DataType, excluding that
@@ -86,7 +86,7 @@ pub(super) fn source_metadata_work<W: ResourceWork>(
     let mut source_passes = 0;
     #[cfg(test)]
     let mut comparisons = 0;
-    let mut native_comparisons = 0;
+    let mut metadata_comparisons = 0;
     for (ordinal, node) in nodes.iter().enumerate() {
         model_work = work.numeric(add(model_work, 1))?;
         let name_work = work.numeric(mul(2, node.field.name().len()))?;
@@ -114,9 +114,9 @@ pub(super) fn source_metadata_work<W: ResourceWork>(
             {
                 comparisons = work.numeric(add(comparisons, metadata))?;
             }
-            native_comparisons = work.numeric(add(
-                native_comparisons,
-                work.numeric(mul(metadata, native_metadata_frequency(node)?))?,
+            metadata_comparisons = work.numeric(add(
+                metadata_comparisons,
+                work.numeric(mul(metadata, metadata_frequency(node)?))?,
             ))?;
         }
         source_passes = work.numeric(add(source_passes, work.numeric(mul(6, local))?))?;
@@ -129,7 +129,7 @@ pub(super) fn source_metadata_work<W: ResourceWork>(
         total,
         #[cfg(test)]
         one_comparison: comparisons,
-        native_comparisons,
+        metadata_comparisons,
     })
 }
 
@@ -257,14 +257,14 @@ pub(super) fn preflight<W: ResourceWork>(
         work.library_work(total)?;
         work.step()?;
     }
-    // Native recursive comparisons inspect only actual nested child-type
+    // recursive comparisons inspect only actual nested child-type
     // paths, not every Field in every type visit. In particular, a wide Struct
-    // of primitive children has no native metadata visits. RecordBatch's root
+    // of primitive children has no metadata visits. RecordBatch's root
     // type comparison retains the cloned source DataType's nested Arc owners:
     // Arc equality short-circuits those identical Field/Fields owners. Arrays
     // in this reader are built solely from that source, without reauthoring
     // Fields; supplied FVT is used only by the three Constant comparisons.
-    total = work.numeric(add(total, source.native_comparisons))?;
+    total = work.numeric(add(total, source.metadata_comparisons))?;
     // Formatting visits
     // complete descendant types once per candidate and ancestor wrapper;
     // metadata sorting has its own key-pair term, independent of type width.

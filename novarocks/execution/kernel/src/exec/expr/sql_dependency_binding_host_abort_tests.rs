@@ -227,7 +227,7 @@ fn workflow<H>(
             result: ResultTypeIds::Relation(&relation),
         },
     ];
-    // Explicit finite fixture invoice, including aliasing backing; not a native memory claim.
+    // Explicit finite fixture invoice, including aliasing backing; not a memory claim.
     let source = 512 * 1024;
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     let encoded = if original {

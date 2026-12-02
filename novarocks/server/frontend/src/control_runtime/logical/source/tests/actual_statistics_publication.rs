@@ -18,7 +18,7 @@
 //! Real canonical statistics payload and publication are distinct from cleanup.
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn actual_statistics_publication_commits_before_original_native_cleanup_exits() {
+async fn actual_statistics_publication_commits_before_original_backend_cleanup_exits() {
     use crate::control_runtime::installed_subscription_tests::statistics_recipe::{
         StatisticsRecipeCase, run_actual_statistics_case,
     };

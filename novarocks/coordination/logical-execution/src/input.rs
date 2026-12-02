@@ -89,7 +89,7 @@ pub enum QualificationSettlement {
 }
 
 #[derive(Clone, Debug)]
-pub enum NativeFact {
+pub enum BackendFact {
     AttemptActivated {
         activation: AttemptActivationIdentity,
         root: Option<TaskIdentity>,
@@ -119,7 +119,7 @@ pub enum NativeFact {
         failure: FailureReport,
     },
     /// Independent recovery veto, not an attempt's ordinary terminal failure.
-    NativeRunFailed {
+    RunFailed {
         activation: AttemptActivationIdentity,
         failure: FailureReport,
     },
@@ -204,7 +204,7 @@ pub enum ConsumerFact {
 pub enum RelayFact {
     Applied,
     /// Exact consumed End after the optional ACK future has been admitted and
-    /// handed to its original Native tail. Does not prove ACK success or Join.
+    /// handed to its original Tail. Does not prove ACK success or Join.
     EndRelayed {
         activation: AttemptActivationIdentity,
         root: TaskIdentity,
@@ -249,7 +249,7 @@ pub enum GovernanceFact {
 
 #[derive(Clone, Debug)]
 pub enum ActionResult {
-    Native(NativeFact),
+    Backend(BackendFact),
     Relay(RelayFact),
     Consumer(ConsumerFact),
     Governance(GovernanceFact),

@@ -47,9 +47,7 @@ impl DropProjectionRequests {
         novarocks_spi::connector::ConnectorRequestContext,
         novarocks_query::session_error::QueryServiceError,
     > {
-        use novarocks_query::session_error::{
-            QueryServiceError, QueryServiceErrorKind,
-        };
+        use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
         let invalid = |message| QueryServiceError::new(QueryServiceErrorKind::Internal, message);
         let context = {
             let observation = receiving.observation();
@@ -62,9 +60,9 @@ impl DropProjectionRequests {
         }
         .ok_or_else(|| invalid("Applied MV mutation has no original finite finalization context"))?
         .map_err(|error| {
-            QueryServiceError::from_failure_cause(
-                novarocks_failure_types::SharedFailureCause::new(error),
-            )
+            QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
+                error,
+            ))
         })?;
         if self.obligation.get().is_some() {
             return Err(invalid("MV continuation was already selected"));

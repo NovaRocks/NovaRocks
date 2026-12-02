@@ -21,16 +21,16 @@ use super::{
 };
 use crate::{state_store::testing as state_store_fixture, topology::ClusterBackendOpenConfig};
 use bytes::Bytes;
-use novarocks_native_adapter::FrontendNativeTransport;
-use novarocks_rpc_trust::{
-    DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust, ValidatedSharedSecret,
-};
-use novarocks_sql_parser::parser::parse_statement;
+use novarocks_native_adapter::FrontendRpcTransport;
 use novarocks_query::view::{
     CreateExternalViewRequest, ResolvedExternalView, ViewColumnDefinition, ViewEngine,
     ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
 };
+use novarocks_rpc_trust::{
+    DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
+};
 use novarocks_secret::SecretValue;
+use novarocks_sql_parser::parser::parse_statement;
 use novarocks_state_store::{CommitOutcome, Key, Precondition, Value};
 use novarocks_state_store_runtime::StateStoreHostInput;
 use std::sync::Arc;
@@ -38,13 +38,13 @@ use std::time::Duration;
 use tempfile::TempDir;
 use uuid::Uuid;
 
-fn test_native_trust() -> Arc<NativeTrust> {
-    Arc::new(NativeTrust::new(
+fn test_rpc_trust() -> Arc<RpcTrust> {
+    Arc::new(RpcTrust::new(
         DeploymentId::parse("frontend-integration-test").expect("deployment"),
         ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
             .expect("secret"),
-        NativeCallerSubject::parse("fe@127.0.0.1:19040").expect("subject"),
-        NativeTransportMode::Disabled,
+        RpcCallerSubject::parse("fe@127.0.0.1:19040").expect("subject"),
+        RpcTransportMode::Disabled,
     ))
 }
 
@@ -72,8 +72,8 @@ async fn open_host(
         backend_config(),
         Vec::new(),
         tokio::runtime::Handle::current(),
-        test_native_trust(),
-        FrontendNativeTransport::plaintext(),
+        test_rpc_trust(),
+        FrontendRpcTransport::plaintext(),
     )
     .await
 }
@@ -212,8 +212,8 @@ async fn fe_without_state_store_fails_before_durable_services_open() {
         execution_config(),
         fe_backend_config(),
         tokio::runtime::Handle::current(),
-        test_native_trust(),
-        FrontendNativeTransport::plaintext(),
+        test_rpc_trust(),
+        FrontendRpcTransport::plaintext(),
     )
     .await
     {
@@ -249,7 +249,7 @@ async fn role_metrics_sample_the_installed_control_ledger_and_omit_it_after_exit
             .unwrap();
         let scope_limit = host
             .execution_runtime_owner
-            .native_capacity_profile
+            .capacity_profile
             .policy()
             .scope_limit();
         let budget = ObservationBudget::for_task_attempt();
@@ -302,7 +302,7 @@ async fn original_process_health_blocks_ready_and_triggers_running_host_observat
     host.execution_runtime_owner
         .logical_execution_client
         .report_process_failure(
-            novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
+            novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
                 "original MV background source failed",
                 cause,
             ),
@@ -323,19 +323,18 @@ async fn original_process_health_blocks_ready_and_triggers_running_host_observat
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_outgoing_io_holds_state_store_until_original_public_exit() {
-    use novarocks_native_adapter::native_lane::frontend_lane_connector;
-    use novarocks_rpc_trust::NativeEndpointConnector;
-    use novarocks_proto_codec::native_rpc::FrontendNativeLane;
+    use novarocks_native_adapter::rpc_lane::frontend_lane_connector;
+    use novarocks_proto_codec::rpc::FrontendRpcLane;
+    use novarocks_rpc_trust::RpcEndpointConnector;
     use tower::ServiceExt;
 
     let mut host = open_host(Some(state_store_input())).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint =
-        novarocks_types::NativeEndpoint::from_socket_addr(listener.local_addr().unwrap());
+    let endpoint = novarocks_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
     let connector = frontend_lane_connector(
-        NativeEndpointConnector::plaintext(endpoint),
+        RpcEndpointConnector::plaintext(endpoint),
         host.data_runtime.transport_admission().clone(),
-        FrontendNativeLane::ResultData,
+        FrontendRpcLane::ResultData,
     );
     let io = tokio::time::timeout(
         Duration::from_secs(2),
@@ -448,8 +447,8 @@ async fn unregistered_provider_fails_before_store_open() {
         execution_config(),
         backend_config(),
         tokio::runtime::Handle::current(),
-        test_native_trust(),
-        FrontendNativeTransport::plaintext(),
+        test_rpc_trust(),
+        FrontendRpcTransport::plaintext(),
     )
     .await
     {
@@ -634,9 +633,7 @@ impl novarocks_state_store::StateStoreOriginalOpen for HeldPureOpen {
 }
 #[async_trait::async_trait]
 impl novarocks_state_store::StateStoreProviderFactory for HeldPureFactory {
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store::SharedDependency>> {
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
         Some(Vec::new())
     }
     fn descriptor(&self) -> &novarocks_state_store::StateStoreProviderDescriptor {
@@ -718,8 +715,8 @@ async fn cancelled_bootstrap_borrow_retains_the_original_opening_until_host_clos
         backend_config(),
         Vec::new(),
         tokio::runtime::Handle::current(),
-        test_native_trust(),
-        FrontendNativeTransport::plaintext(),
+        test_rpc_trust(),
+        FrontendRpcTransport::plaintext(),
     )
     .unwrap();
     assert!(host.state_store_host.is_none());

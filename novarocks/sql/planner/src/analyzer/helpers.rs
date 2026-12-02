@@ -1230,10 +1230,10 @@ mod tests {
         }
     }
 
-    fn parse_native_cast_type(sql: &str) -> novarocks_sql_parser::ast::TypeName {
-        let query = &novarocks_sql_parser::parser::parse_query(sql).expect("parse native SQL");
+    fn parse_cast_type(sql: &str) -> novarocks_sql_parser::ast::TypeName {
+        let query = &novarocks_sql_parser::parser::parse_query(sql).expect("parse SQL");
         let novarocks_sql_parser::ast::SetExpr::Select(select) = query.body.as_ref() else {
-            panic!("expected native select body");
+            panic!("expected select body");
         };
         let [novarocks_sql_parser::ast::SelectItem::SingleColumn(projection_column)] =
             select.projection.as_slice()
@@ -1317,12 +1317,12 @@ mod tests {
 
     #[test]
     fn sql_type_to_arrow_requires_the_supported_timestamp_declaration() {
-        let standard = parse_native_cast_type("SELECT CAST(NULL AS TIMESTAMP(6))");
+        let standard = parse_cast_type("SELECT CAST(NULL AS TIMESTAMP(6))");
         assert_eq!(
             sql_type_to_arrow(&standard).expect("type"),
             DataType::Timestamp(TimeUnit::Microsecond, None)
         );
-        let retired = parse_native_cast_type("SELECT CAST(NULL AS DATETIME_NS)");
+        let retired = parse_cast_type("SELECT CAST(NULL AS DATETIME_NS)");
         let error = sql_type_to_arrow(&retired).unwrap_err();
         assert_eq!(
             error.kind(),
@@ -1341,7 +1341,7 @@ mod tests {
             ("DECIMAL(9,9)", DataType::Decimal128(9, 9)),
             ("DECIMAL(18,18)", DataType::Decimal128(18, 18)),
         ] {
-            let target = parse_native_cast_type(&format!("SELECT CAST(NULL AS {type_name})"));
+            let target = parse_cast_type(&format!("SELECT CAST(NULL AS {type_name})"));
             assert_eq!(sql_type_to_arrow(&target).unwrap(), expected, "{type_name}");
         }
     }
@@ -1365,7 +1365,7 @@ mod tests {
             "NUMERIC(76,76)",
             "DECIMAL(10,2,3)",
         ] {
-            let target = parse_native_cast_type(&format!("SELECT CAST(NULL AS {type_name})"));
+            let target = parse_cast_type(&format!("SELECT CAST(NULL AS {type_name})"));
             let error = sql_type_to_arrow(&target)
                 .expect_err("invalid decimal type must fail before binding");
             assert_eq!(error.span(), Some(target.span), "{type_name}: {error}");
@@ -1375,21 +1375,22 @@ mod tests {
         const FRACTIONAL_SOURCE: &str = "SELECT CAST(NULL AS DECIMAL(1.5,0))";
         let error = novarocks_sql_parser::parser::parse_query(FRACTIONAL_SOURCE)
             .expect_err("fractional type parameters have no final AST representation");
-        let novarocks_sql_parser::ParserError::Parse(novarocks_sql_parser::ParseError::UnexpectedToken {
-            span,
-            ..
-        }) = error
+        let novarocks_sql_parser::ParserError::Parse(
+            novarocks_sql_parser::ParseError::UnexpectedToken { span, .. },
+        ) = error
         else {
             panic!("fractional parameter must be a syntax rejection, got {error:?}");
         };
         let cast_start = FRACTIONAL_SOURCE.find("CAST").unwrap();
         assert!(!span.is_empty());
         assert!(span.start() >= cast_start && span.end() <= FRACTIONAL_SOURCE.len());
-        // Signed parameters are already rejected by the native parser.
+        // Signed parameters are already rejected by the parser.
         for type_name in ["DECIMAL(-1,0)", "DECIMAL(10,-1)"] {
             assert!(
-                novarocks_sql_parser::parser::parse_query(&format!("SELECT CAST(NULL AS {type_name})"))
-                    .is_err(),
+                novarocks_sql_parser::parser::parse_query(&format!(
+                    "SELECT CAST(NULL AS {type_name})"
+                ))
+                .is_err(),
                 "{type_name}"
             );
         }
@@ -1397,7 +1398,7 @@ mod tests {
 
     #[test]
     fn sql_decimal_type_producer_preserves_nested_cast_carriers() {
-        let target = parse_native_cast_type(
+        let target = parse_cast_type(
             "SELECT CAST(NULL AS ROW(a ARRAY(DECIMAL(38,2)),m MAP(INTEGER,DECIMAL(38,4))))",
         );
         let DataType::Struct(fields) = sql_type_to_arrow(&target).unwrap() else {
@@ -1419,7 +1420,7 @@ mod tests {
 
     #[test]
     fn sql_type_to_value_type_preserves_nominal_variant() {
-        let data_type = parse_native_cast_type("SELECT CAST(NULL AS VARIANT)");
+        let data_type = parse_cast_type("SELECT CAST(NULL AS VARIANT)");
         let value = sql_type_to_value_type(
             &data_type,
             true,
@@ -1615,7 +1616,7 @@ mod tests {
                 TemporalType::TimestampWithTimeZone(TemporalPrecision::PICOSECONDS),
             ),
         ] {
-            let ty = parse_native_cast_type(&format!("SELECT CAST(NULL AS {syntax})"));
+            let ty = parse_cast_type(&format!("SELECT CAST(NULL AS {syntax})"));
             let value = super::sql_type_to_value_type(&ty, false, &control).unwrap();
             assert_eq!(value.value_type().temporal(), Some(expected), "{syntax}");
             assert_eq!(value.data_type(), &expected.carrier(), "{syntax}");
@@ -1689,9 +1690,10 @@ mod tests {
             }));
         }
         for expression in expressions {
-            let query =
-                &mut novarocks_sql_parser::parser::parse_query("SELECT NULL FROM missing_type_input")
-                    .unwrap();
+            let query = &mut novarocks_sql_parser::parser::parse_query(
+                "SELECT NULL FROM missing_type_input",
+            )
+            .unwrap();
             let ast::SetExpr::Select(select) = query.body.as_mut() else {
                 panic!("select")
             };

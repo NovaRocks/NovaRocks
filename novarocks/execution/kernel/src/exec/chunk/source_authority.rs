@@ -25,26 +25,26 @@ use super::memory::ChunkAccounting;
 /// stays beside its private owner fields; no byte or buffer identity is used.
 #[derive(Clone, Copy)]
 pub(crate) struct ChunkSourceAuthorityRef<'a> {
-    native: Option<&'a Arc<ChunkAccounting>>,
+    accounting: Option<&'a Arc<ChunkAccounting>>,
     provider: Option<&'a Arc<Mutex<ConnectorOutputMemoryToken>>>,
     shared_provider: Option<&'a Arc<Vec<SharedSourceHold>>>,
 }
 
 impl<'a> ChunkSourceAuthorityRef<'a> {
     pub(super) fn from_attached(
-        native: Option<&'a Arc<ChunkAccounting>>,
+        accounting: Option<&'a Arc<ChunkAccounting>>,
         provider: Option<&'a Arc<Mutex<ConnectorOutputMemoryToken>>>,
         shared_provider: Option<&'a Arc<Vec<SharedSourceHold>>>,
     ) -> Self {
         Self {
-            native,
+            accounting,
             provider,
             shared_provider,
         }
     }
 
     pub(crate) fn is_attached(self) -> bool {
-        self.native.is_some() || self.provider.is_some() || self.shared_provider.is_some()
+        self.accounting.is_some() || self.provider.is_some() || self.shared_provider.is_some()
     }
 
     /// Shares the original charge without allocation, transfer or a new
@@ -56,7 +56,7 @@ impl<'a> ChunkSourceAuthorityRef<'a> {
     )]
     pub(crate) fn capture(self) -> Option<ChunkSourceAuthority> {
         self.is_attached().then(|| ChunkSourceAuthority {
-            _native: self.native.map(Arc::clone),
+            _accounting: self.accounting.map(Arc::clone),
             _provider: self.provider.map(Arc::clone),
             _shared_provider: self.shared_provider.map(Arc::clone),
         })
@@ -65,7 +65,7 @@ impl<'a> ChunkSourceAuthorityRef<'a> {
     #[cfg(test)]
     pub(crate) fn strong_counts(self) -> (Option<usize>, Option<usize>) {
         (
-            self.native.map(Arc::strong_count),
+            self.accounting.map(Arc::strong_count),
             self.provider.map(Arc::strong_count),
         )
     }
@@ -73,7 +73,7 @@ impl<'a> ChunkSourceAuthorityRef<'a> {
     #[cfg(test)]
     pub(crate) fn owner_identity(self) -> (Option<usize>, Option<usize>) {
         (
-            self.native.map(|owner| Arc::as_ptr(owner) as usize),
+            self.accounting.map(|owner| Arc::as_ptr(owner) as usize),
             self.provider.map(|owner| Arc::as_ptr(owner) as usize),
         )
     }
@@ -87,7 +87,7 @@ impl<'a> ChunkSourceAuthorityRef<'a> {
     reason = "Prepared capture handle; not installed on production output buffers"
 )]
 pub(crate) struct ChunkSourceAuthority {
-    _native: Option<Arc<ChunkAccounting>>,
+    _accounting: Option<Arc<ChunkAccounting>>,
     _provider: Option<Arc<Mutex<ConnectorOutputMemoryToken>>>,
     _shared_provider: Option<Arc<Vec<SharedSourceHold>>>,
 }
@@ -95,7 +95,7 @@ pub(crate) struct ChunkSourceAuthority {
 impl ChunkSourceAuthority {
     pub(super) fn borrowed(&self) -> ChunkSourceAuthorityRef<'_> {
         ChunkSourceAuthorityRef::from_attached(
-            self._native.as_ref(),
+            self._accounting.as_ref(),
             self._provider.as_ref(),
             self._shared_provider.as_ref(),
         )

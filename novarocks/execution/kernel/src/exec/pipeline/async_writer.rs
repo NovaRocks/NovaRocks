@@ -3834,7 +3834,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn compiled_writer_source_loan_preserves_native_storage_until_actual_last_alias_exit() {
+    fn compiled_writer_source_loan_preserves_storage_until_actual_last_alias_exit() {
         compiled_writer_source_loan(false);
     }
 
@@ -4157,7 +4157,7 @@ pub(crate) mod tests {
             "{error:?}"
         );
         assert!(Arc::ptr_eq(
-            &lease.tracker().expect("native input tracker"),
+            &lease.tracker().expect("input tracker"),
             &input_tracker
         ));
         assert_eq!(input_tracker.current(), i64::try_from(bytes).unwrap());

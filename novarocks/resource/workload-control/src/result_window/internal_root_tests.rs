@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Real original paid claims/driver; no Native profile qualification.
+//! Real original paid claims/driver; no profile qualification.
 use super::*;
 use crate::joint_admission::*;
 use crate::{
@@ -368,7 +368,7 @@ fn root_owner_data_does_not_occupy_single_compute_and_last_buffer_keeps_root() {
     assert_eq!(control.snapshot().result_windows.held_positions, [0; 4]);
     assert!(original.internal_manifest_binding().unwrap().is_none());
     assert!(matches!(
-        original.native_action_authority(),
+        original.backend_action_authority(),
         Err(WorkError::Conflict)
     ));
     assert!(

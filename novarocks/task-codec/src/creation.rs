@@ -43,8 +43,8 @@ use novarocks_execution_contract::task_execution::identity::ParticipationRef;
 use novarocks_execution_contract::task_execution::operation::{
     MaxWait, OperationEnvelope, OperationKind,
 };
-use novarocks_proto_codec::{FieldPath, ProtocolError};
 use novarocks_proto::novarocks;
+use novarocks_proto_codec::{FieldPath, ProtocolError};
 use prost::Message;
 use prost::encoding::{encoded_len_varint, key_len};
 

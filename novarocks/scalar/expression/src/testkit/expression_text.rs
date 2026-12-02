@@ -260,12 +260,10 @@ fn type_parsed<'a>(
         .project_observed(
             draft.definitions().flat_map(|node| {
                 let call_refs = match &node.kind {
-                    novarocks_expression_types::ExprKind::FunctionCall { function, .. } => {
-                        function
-                            .legacy_metadata
-                            .as_ref()
-                            .map_or(&[][..], |info| info.semantic_parameters.as_ref())
-                    }
+                    novarocks_expression_types::ExprKind::FunctionCall { function, .. } => function
+                        .legacy_metadata
+                        .as_ref()
+                        .map_or(&[][..], |info| info.semantic_parameters.as_ref()),
                     _ => &[],
                 };
                 call_refs.iter().copied()

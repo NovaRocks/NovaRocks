@@ -18,9 +18,7 @@
 //! Existing actor, transport and destructor mechanics are covered by their owners.
 
 use super::*;
-use novarocks_coordination_types::{
-    IdSeed, OperationIds, TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
-};
+use novarocks_coordination_types::{IdSeed, OperationIds, TASK_PROTOCOL_IDENTITY_MISMATCH_REASON};
 use novarocks_execution_contract::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, CredentialUpdate, EstablishParticipation,

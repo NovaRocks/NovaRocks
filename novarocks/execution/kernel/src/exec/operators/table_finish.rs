@@ -21,7 +21,7 @@
 //! gather Exchange. It validates each row's shape against the frozen relation,
 //! checks the target ordinal against the sealed set, hands the canonical bytes
 //! to the validator port for a structural check, and tracks the retained bytes.
-//! Output batches respect Native framing. The operator reports resource refusals
+//! Output batches respect framing. The operator reports resource refusals
 //! without truncating its input.
 //!
 //! Nothing is emitted before every sender reaches EOS: a prepared write set is
@@ -3329,11 +3329,11 @@ mod tests {
     }
 
     #[test]
-    fn native_finish_retains_accepted_rows_across_zero_quota_and_signals_eos_once() {
+    fn finish_retains_accepted_rows_across_zero_quota_and_signals_eos_once() {
         use crate::exec::pipeline::{
             driver_step::TurnWork, shape::StepOperator, step::InputResult,
         };
-        let tracker = MemTracker::new_root("native finish quantum custody");
+        let tracker = MemTracker::new_root("finish quantum custody");
         let factory = factory(1);
         let mut operator = factory.create_operator(1, 0);
         operator.set_mem_tracker(tracker.clone());

@@ -261,8 +261,7 @@ mod tests {
         )
         .unwrap();
         let a = {
-            let mut occurrence =
-                novarocks_mv::persistence::test_support::relation(1, 1, "a");
+            let mut occurrence = novarocks_mv::persistence::test_support::relation(1, 1, "a");
             occurrence.namespace_at_binding = "db".into();
             occurrence.relation_at_binding = "t".into();
             occurrence.object_id = ObjectIdentity::try_new(vec![1]).unwrap();

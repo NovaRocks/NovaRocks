@@ -30,7 +30,7 @@ fn handle() -> PreparedAggregateHandle {
     .unwrap()
 }
 // Keep the exhaustive control matrix on an explicitly admitted small sketch.
-// The independent native/value oracle retains its original lgK=17 source.
+// The independent value oracle retains its original lgK=17 source.
 fn control_handle() -> PreparedAggregateHandle {
     PreparedAggregateHandle::from_typed(
         Arc::new(kernel(

@@ -20,7 +20,7 @@
 //! SQL publishes immutable typed needs and consumes exact fact batches. This
 //! module owns the asynchronous application loop around that pure protocol,
 //! statement cancellation, the admitted `WorkScope`, and publication of the
-//! validated immutable plan candidate. Connector handles, native DTOs, task
+//! validated immutable plan candidate. Connector handles, DTOs, task
 //! placement, encoders, and runtime objects remain outside this boundary.
 
 use std::{fmt, sync::Arc, time::Instant};
@@ -255,7 +255,7 @@ pub trait SqlCompletionFactSource: Send + Sync {
 
 /// A business verdict and the original physical-worker health are independent.
 pub type SqlCompletionCpuResult<T> =
-    Result<Result<T, FinalPlanCompletionError>, crate::api::StatementNativeHealthFailure>;
+    Result<Result<T, FinalPlanCompletionError>, crate::api::StatementBackendHealthFailure>;
 
 /// The role explicitly supplies the three pure SQL operations. Metadata stays
 /// in the driver's single resolve loop; this port grants no execution capacity.

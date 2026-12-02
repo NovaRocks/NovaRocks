@@ -50,7 +50,7 @@ pub enum ScalarOpaqueType {
     Percentile,
 }
 
-/// The closed exact Native scalar vocabulary, rather than a formatted literal.
+/// The closed exact scalar vocabulary, rather than a formatted literal.
 /// Decimal coefficients, temporal units and opaque identities survive intact.
 /// Dictionary/view choices belong to the runtime carrier, not this vocabulary.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -95,8 +95,8 @@ pub struct NamedScalarField {
     pub field: ScalarField,
 }
 
-/// One exact root occurrence. Local producers have no Native slot; binding a
-/// Native program requires its sole layout slot and never guesses a default.
+/// One exact root occurrence. Local producers have no slot; binding a
+/// program requires its sole layout slot and never guesses a default.
 #[derive(Clone, Debug)]
 pub struct ScalarSchema {
     source_slot: Option<u32>,
@@ -132,7 +132,7 @@ impl ScalarSchema {
         &self.field
     }
     /// Refine the root nullability after lowering while preserving its semantic
-    /// type, native slot, and retained schema bounds.
+    /// type, slot, and retained schema bounds.
     pub fn with_nullability(mut self, nullable: bool) -> Self {
         self.field.nullable = nullable;
         self
@@ -143,7 +143,7 @@ impl ScalarSchema {
     pub const fn source_ordinal(&self) -> u32 {
         0
     }
-    pub fn bind_native_slots(mut self, slots: &[u32]) -> Result<Self, RootContractError> {
+    pub fn bind_slots(mut self, slots: &[u32]) -> Result<Self, RootContractError> {
         let [slot] = slots else {
             return Err(RootContractError::InvalidSchema);
         };
@@ -153,7 +153,7 @@ impl ScalarSchema {
         self.source_slot = Some(*slot);
         Ok(self)
     }
-    pub fn validate_native_slots(&self, slots: &[u32]) -> Result<(), RootContractError> {
+    pub fn validate_slots(&self, slots: &[u32]) -> Result<(), RootContractError> {
         match slots {
             [slot] if self.source_slot == Some(*slot) => Ok(()),
             _ => Err(RootContractError::InvalidSchema),

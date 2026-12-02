@@ -18,11 +18,11 @@
 use super::*;
 
 #[test]
-fn coverage_is_required_before_any_native_publication_or_retirement() {
+fn coverage_is_required_before_any_publication_or_retirement() {
     let deficient = DeleteVerificationCounts::try_new(5, 3, 2, 17).unwrap();
     for (required, summary) in [(false, None), (true, Some(deficient))] {
         assert_eq!(
-            verify_native_refresh(required, false, summary),
+            verify_refresh(required, false, summary),
             Err(VerificationIncomplete::SplitCoverage)
         );
     }
@@ -33,28 +33,28 @@ fn exact_delete_proof_gates_publish_and_preserves_retirement_facts() {
     let matched = DeleteVerificationCounts::try_new(5, 5, 0, 17).unwrap();
     let deficient = DeleteVerificationCounts::try_new(5, 3, 2, 29).unwrap();
     assert_eq!(
-        verify_native_refresh(false, true, None),
+        verify_refresh(false, true, None),
         Ok(VerificationDecision::Publish)
     );
     assert_eq!(
-        verify_native_refresh(true, true, Some(matched)),
+        verify_refresh(true, true, Some(matched)),
         Ok(VerificationDecision::Publish)
     );
     assert_eq!(
-        verify_native_refresh(true, true, Some(deficient)),
+        verify_refresh(true, true, Some(deficient)),
         Ok(VerificationDecision::Retire(deficient))
     );
     assert_eq!(
-        verify_native_refresh(true, true, None),
+        verify_refresh(true, true, None),
         Err(VerificationIncomplete::MissingDeleteVerification)
     );
     assert_eq!(
-        verify_native_refresh(false, true, Some(matched)),
+        verify_refresh(false, true, Some(matched)),
         Err(VerificationIncomplete::UnexpectedDeleteVerification)
     );
     let contradictory = DeleteVerificationCounts::try_new(3, 5, 0, 17).unwrap();
     assert_eq!(
-        verify_native_refresh(true, true, Some(contradictory)),
+        verify_refresh(true, true, Some(contradictory)),
         Err(VerificationIncomplete::InvalidDeleteVerification)
     );
 }

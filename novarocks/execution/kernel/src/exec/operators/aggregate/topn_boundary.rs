@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Aggregate-owned selection state for native TopN ordered boundaries.
+//! Aggregate-owned selection state for TopN ordered boundaries.
 //!
 //! The state keeps only the best `N` projected order tuples. Complete aggregate
 //! group identity is supplied by `KeyIndex`'s monotonically allocated group id,

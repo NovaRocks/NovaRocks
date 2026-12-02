@@ -39,7 +39,7 @@ use crate::{
             install_frontend_fact_source,
         },
         kernels::QueryPreparationKernel,
-        mv_native_write::PreparedMvNativeWriteAssembly,
+        mv_write::PreparedMvWriteAssembly,
         planning::statistics::{QueryStatisticsContext, StatisticsSnapshotFailure},
         provider_read_facts::{FrozenProviderRead, ProviderReadError},
         write_session::ConnectorWriteSession,
@@ -47,7 +47,7 @@ use crate::{
 };
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
-    api::StatementNativeHealthFailure,
+    api::StatementBackendHealthFailure,
     preparation::{FinalPlanRuntimeAccess, FrozenReadAccess, ReadAccessSink},
 };
 use novarocks_spi::connector::ConnectorRequestContext;
@@ -59,7 +59,7 @@ pub(crate) enum MvWritePreparationFailure {
     Turn(MvTurnFailure),
     Provider(ProviderReadError),
     Statistics(StatisticsSnapshotFailure),
-    Health(StatementNativeHealthFailure),
+    Health(StatementBackendHealthFailure),
 }
 
 pub struct MvWritePreparationCustody {
@@ -84,7 +84,7 @@ pub struct MvWritePreparationCustody {
     facts: Option<Vec<novarocks_sql::compiler::ProviderReadFact>>,
     access: Option<FinalPlanRuntimeAccess<FrozenProviderRead>>,
     returned_access: Option<Vec<FrozenReadAccess<FrozenProviderRead>>>,
-    assembly: Option<PreparedMvNativeWriteAssembly>,
+    assembly: Option<PreparedMvWriteAssembly>,
     failure: Option<MvWritePreparationFailure>,
     started: bool,
     assembly_ready: bool,
@@ -336,7 +336,7 @@ impl MvWritePreparationCustody {
     }
     /// Failure retains the same job, rejected access, session and raw health.
     /// It does not authorize abort/publication; those belong to the MV Action.
-    pub(crate) async fn close(&mut self) -> Result<(), StatementNativeHealthFailure> {
+    pub(crate) async fn close(&mut self) -> Result<(), StatementBackendHealthFailure> {
         std::future::poll_fn(|cx| self.turn.poll_closed(cx)).await?;
         self.provider.close().await?;
         std::future::poll_fn(|cx| self.io.poll_closed(cx)).await?;
@@ -348,7 +348,7 @@ impl MvWritePreparationCustody {
     }
     pub(crate) fn take_assembly_in(
         &mut self,
-        destination: &mut Option<PreparedMvNativeWriteAssembly>,
+        destination: &mut Option<PreparedMvWriteAssembly>,
     ) -> Result<(), &'static str> {
         if destination.is_some()
             || !self.assembly_ready

@@ -14,7 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Small, allocation-free resource checks before prost builds Native task objects.
+//! Small, allocation-free resource checks before prost builds task objects.
 //!
 //! This scanner recognizes only fields needed to bound repeated object expansion
 //! and task metadata. It does not decide protobuf encoding legality or
@@ -30,7 +30,7 @@ mod operation_reply;
 pub use operation_reply::check_operation_reply;
 
 use novarocks_execution_contract::{
-    CatalogHandle, native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+    CatalogHandle, result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
 };
 
 use crate::TransportBudget;
@@ -352,9 +352,7 @@ impl RenderExpansion {
         if self
             .backing
             .checked_add(self.growth_old)
-            .is_none_or(|peak| {
-                peak > novarocks_result_types::RootProfileV1::SCHEMA_BACKING_BYTES
-            })
+            .is_none_or(|peak| peak > novarocks_result_types::RootProfileV1::SCHEMA_BACKING_BYTES)
         {
             return Err(limit("render schema exceeds decoded backing profile"));
         }
@@ -787,8 +785,8 @@ fn scan_catalog_handles(raw: &[u8], decoded: &mut usize) -> ScanResult {
 
 fn charge_catalog_decode(decoded: &mut usize, bytes: usize, structures: usize) -> ScanResult {
     *decoded = decoded.saturating_add(bytes).saturating_add(structures);
-    if *decoded > NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES {
-        return Err(limit("catalog metadata exceeds native decode capacity"));
+    if *decoded > RPC_GRPC_DECODED_MESSAGE_MAX_BYTES {
+        return Err(limit("catalog metadata exceeds decode capacity"));
     }
     Ok(())
 }
@@ -1104,7 +1102,7 @@ mod tests {
             * (std::mem::size_of::<novarocks_proto::catalog::CatalogHandle>()
                 + std::mem::size_of::<CatalogHandle>())
             + 2 * std::mem::size_of::<usize>();
-        let count = NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES / per_object / 2 + 1;
+        let count = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES / per_object / 2 + 1;
         let mut handles = Vec::new();
         for _ in 0..count {
             handles.extend_from_slice(&empty_handle);
@@ -1117,17 +1115,15 @@ mod tests {
         write_bytes_field(&mut metadata, 2, &descriptor);
         assert_eq!(
             check_creation_metadata(&metadata).unwrap_err().to_string(),
-            "catalog metadata exceeds native decode capacity"
+            "catalog metadata exceeds decode capacity"
         );
     }
 
     #[test]
     fn managed_catalog_domains_share_the_decode_budget_across_batch_items() {
         let mut development = Vec::new();
-        let count = NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES
-            / (4 * std::mem::size_of::<
-                novarocks_proto::catalog::DevelopmentCatalogDefinition,
-            >())
+        let count = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
+            / (4 * std::mem::size_of::<novarocks_proto::catalog::DevelopmentCatalogDefinition>())
             / 2
             + 1;
         for _ in 0..count {
@@ -1149,7 +1145,7 @@ mod tests {
         let batch = [establish, advance].concat();
         assert_eq!(
             check_operation_batch(&batch).unwrap_err().to_string(),
-            "catalog metadata exceeds native decode capacity"
+            "catalog metadata exceeds decode capacity"
         );
     }
 
@@ -1450,7 +1446,7 @@ mod root_preflight_tests {
     #[test]
     fn widest_short_primitive_schema_passes_raw_prost_and_neutral_decode() {
         use novarocks_result_types::{
-            ClientRenderSchema, NativeRenderType, RenderColumn, RenderField, RenderPresentation,
+            ClientRenderSchema, RenderColumn, RenderField, RenderPresentation, RenderType,
         };
         let columns = (0..RootProfileV1::MAX_COLUMNS)
             .map(|index| RenderColumn {
@@ -1459,7 +1455,7 @@ mod root_preflight_tests {
                 name: "x".into(),
                 field: RenderField {
                     nullable: true,
-                    native_type: NativeRenderType::String,
+                    render_type: RenderType::String,
                     presentation: RenderPresentation::TrinoValue,
                 },
             })

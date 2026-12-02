@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Credentialed single-operation Native sends and failure Abort supervision.
+//! Credentialed single-operation Backend sends and failure Abort supervision.
 
 use super::{
     QueueCustody, QueueWindow, SendContext, SendKey,
@@ -30,10 +30,10 @@ use super::{
     source_ports::{BodyOutcome, TransportCompletionObligation, TransportLeg},
 };
 use crate::{
-    native::{
+    rpc::{
         apply_send_owner::{ApplySendPort, RegistrationFailure},
         transport::Client,
-        transport_capacity::{NativeTransportCapacity, TransportCapacityLane},
+        transport_capacity::{RpcTransportCapacity, TransportCapacityLane},
     },
     task_execution::{
         host::custody::{
@@ -65,7 +65,7 @@ use novarocks_type_contract::owned_resources::layout::arc_layout;
 use novarocks_types::BackendProcessId;
 use novarocks_workload_control::{
     WorkError,
-    joint_admission::{NativeAsyncActionAuthority, NativeAsyncActionQuote},
+    joint_admission::{RpcAsyncActionAuthority, RpcAsyncActionQuote},
 };
 use std::{
     alloc::Layout,
@@ -175,13 +175,13 @@ impl<R> std::fmt::Debug for SingleSendError<R> {
                     JoinFunding(error, _) => {
                         f.debug_tuple("RetireJoinFunding").field(error).finish()
                     }
-                    NativeJoin(..) => f.write_str("RetireNativeJoin"),
+                    BackendJoin(..) => f.write_str("RetireBackendJoin"),
                     MissingCleanup(..) => f.write_str("RetireMissingCleanup"),
                     StartCleanup(error, _) => f
                         .debug_tuple("RetireStartCleanup")
                         .field(&error.error)
                         .finish(),
-                    NativeCleanup(..) => f.write_str("RetireNativeCleanup"),
+                    BackendCleanup(..) => f.write_str("RetireBackendCleanup"),
                     Physical(..) => f.write_str("RetirePhysical"),
                     ReportInput(error) => f.debug_tuple("RetireReportInput").field(error).finish(),
                 }
@@ -198,7 +198,7 @@ pub(crate) struct FailureAbortAttempt {
     pub(crate) result: Result<AbortSendResult, AbortSendError>,
 }
 
-/// The original logical owner takes raw local failures and exact Native
+/// The original logical owner takes raw local failures and exact Backend
 /// verdicts together with the conservative remote residual.
 pub(crate) trait FailureResidualPort: Send + 'static {
     fn finish(
@@ -208,7 +208,7 @@ pub(crate) trait FailureResidualPort: Send + 'static {
     ) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }
 
-pub(crate) struct NativeFailureCleanup {
+pub(crate) struct BackendFailureCleanup {
     targets: Arc<BTreeMap<BackendProcessId, SendContext>>,
     parent: ReservationId,
     executor: Handle,
@@ -216,7 +216,7 @@ pub(crate) struct NativeFailureCleanup {
     residual: Box<dyn FailureResidualPort>,
 }
 
-impl NativeFailureCleanup {
+impl BackendFailureCleanup {
     pub(crate) fn new(
         targets: Arc<BTreeMap<BackendProcessId, SendContext>>,
         parent: ReservationId,
@@ -234,7 +234,7 @@ impl NativeFailureCleanup {
     }
 }
 
-impl FailureCleanupPort for NativeFailureCleanup {
+impl FailureCleanupPort for BackendFailureCleanup {
     fn abort_once(
         &mut self,
         request: AbortParticipation,
@@ -244,7 +244,7 @@ impl FailureCleanupPort for NativeFailureCleanup {
                 .targets
                 .get(&request.participation().backend_process_id())
             {
-                NativeAbortSender {
+                BackendAbortSender {
                     context,
                     parent: self.parent,
                     executor: &self.executor,
@@ -277,12 +277,12 @@ impl TransportCompletionObligation for SingleSendBodyReport {
 
 /// Uses the original target's authenticated control client and a live cleanup
 /// payer in the failed Scope.
-struct NativeAbortSender<'a> {
+struct BackendAbortSender<'a> {
     context: &'a SendContext,
     parent: ReservationId,
     executor: &'a Handle,
 }
-impl NativeAbortSender<'_> {
+impl BackendAbortSender<'_> {
     async fn send(&self, request: AbortParticipation) -> Result<AbortSendResult, AbortSendError> {
         let ctx = self.context;
         let gates = ctx.scope.gates().map_err(AbortSendError::Runtime)?;
@@ -320,9 +320,7 @@ impl NativeAbortSender<'_> {
             1,
             prepared.operation.queued_bytes(),
         )
-        .map_err(|_| {
-            AbortSendError::Governance(WorkError::Capacity("Native failure Abort queue"))
-        })?;
+        .map_err(|_| AbortSendError::Governance(WorkError::Capacity("Failure Abort queue")))?;
         let guard = ctx
             .scope
             .reserve_child_next(
@@ -350,9 +348,9 @@ impl NativeAbortSender<'_> {
 pub(crate) struct SingleSendContext<'a> {
     pub(crate) ledger: &'a RuntimeLedger,
     pub(crate) scope: &'a ScopeHandle,
-    pub(crate) layout: &'a NativeTransportCapacity,
+    pub(crate) layout: &'a RpcTransportCapacity,
     pub(crate) transport: novarocks_task_codec::TransportBudget,
-    pub(crate) authority: &'a NativeAsyncActionAuthority,
+    pub(crate) authority: &'a RpcAsyncActionAuthority,
     pub(crate) client: &'a Client,
     pub(crate) apply: &'a ApplySendPort,
     pub(crate) clock: &'a Arc<dyn MonotonicClock>,
@@ -364,8 +362,8 @@ pub(crate) struct PreparedSingleSend<'a> {
     context: SingleSendContext<'a>,
     operation: OperationIntent,
     key: SendKey,
-    quote: NativeAsyncActionQuote,
-    encoding: novarocks_native_adapter::native_codec::NativeUnaryEncodingPlan,
+    quote: RpcAsyncActionQuote,
+    encoding: novarocks_native_adapter::rpc_codec::UnaryEncodingPlan,
 }
 
 impl<'a> PreparedSingleSend<'a> {
@@ -591,8 +589,8 @@ fn quote(
     budget: novarocks_task_codec::TransportBudget,
 ) -> Result<
     (
-        NativeAsyncActionQuote,
-        novarocks_native_adapter::native_codec::NativeUnaryEncodingPlan,
+        RpcAsyncActionQuote,
+        novarocks_native_adapter::rpc_codec::UnaryEncodingPlan,
     ),
     WorkError,
 > {

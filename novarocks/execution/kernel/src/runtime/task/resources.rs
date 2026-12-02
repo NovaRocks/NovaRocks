@@ -1045,10 +1045,7 @@ mod receiver_construction_tests {
                     Ok(_) => panic!("the cancelled prefix cannot acquire a receiver handle"),
                 };
                 let fact = novarocks_failure_types::FailureProjection::failure_fact(&refused);
-                assert_eq!(
-                    fact.class(),
-                    novarocks_failure_types::FailureClass::Control
-                );
+                assert_eq!(fact.class(), novarocks_failure_types::FailureClass::Control);
                 assert_eq!(fact.reason().code(), 102);
             } else {
                 assert!(error.cleanup_diagnostics().is_empty());

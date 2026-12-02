@@ -180,7 +180,7 @@ impl Fixture {
     }
 }
 // Loan the real checked unit to the same generic preflight/emission authors.
-// Only tests isolating a native emission quantum need these split helpers;
+// Only tests isolating an emission quantum need these split helpers;
 // complete caller-borrowed projections below use encode_unit_requests_in.
 fn prepare_unit_token<'a, 's>(
     unit: &'a BoundExprSet,

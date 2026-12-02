@@ -60,8 +60,7 @@ pub struct TerminalError {
     pub state: MaintenanceJobState,
     pub message: String,
     pub compile_control: Option<novarocks_type_contract::CompileControlError>,
-    pub execution_failure:
-        Option<novarocks_query::execution_error::ExecutionFailureInput>,
+    pub execution_failure: Option<novarocks_query::execution_error::ExecutionFailureInput>,
 }
 
 impl TerminalError {

@@ -143,11 +143,7 @@ pub struct CatalogApplicationError {
 impl CatalogApplicationError {
     pub fn from_domain<E>(kind: CatalogApplicationErrorKind, cause: E) -> Self
     where
-        E: std::error::Error
-            + novarocks_failure_types::FailureProjection
-            + Send
-            + Sync
-            + 'static,
+        E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
     {
         let source = novarocks_failure_types::SharedFailureCause::new(cause);
         Self {

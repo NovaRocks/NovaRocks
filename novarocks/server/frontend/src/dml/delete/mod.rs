@@ -63,7 +63,7 @@ mod execution_error_tests {
             assert_eq!(
                 error.to_string(),
                 format!(
-                    "Executor: native attempt initialization failed in its owning domain (reason {})",
+                    "Executor: attempt initialization failed in its owning domain (reason {})",
                     expected.reason(),
                 ),
             );

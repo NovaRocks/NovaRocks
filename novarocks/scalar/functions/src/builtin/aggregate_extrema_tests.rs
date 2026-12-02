@@ -634,7 +634,7 @@ fn aggregate_extrema_independent_fixed_width_and_signed_largeint_oracles() {
 }
 
 #[test]
-fn aggregate_extrema_float_nan_unordered_zero_ties_and_f32_native_roundtrip() {
+fn aggregate_extrema_float_nan_unordered_zero_ties_and_f32_roundtrip() {
     for (name, expected) in [
         ("min", f64::NEG_INFINITY.to_bits()),
         ("max", f64::INFINITY.to_bits()),

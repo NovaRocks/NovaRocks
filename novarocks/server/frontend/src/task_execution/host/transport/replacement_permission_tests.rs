@@ -27,9 +27,7 @@ use crate::{
         sources::AttemptEstablishFacts,
     },
 };
-use novarocks_attempt::port_output::{
-    AttemptTerminal, AttemptToLogical, AttemptToLogicalBody,
-};
+use novarocks_attempt::port_output::{AttemptTerminal, AttemptToLogical, AttemptToLogicalBody};
 use novarocks_attempt::{
     AttemptCore, AttemptStep, Core, InputSelection,
     capacity::{QueueStage, ReservationToken, StepContext},
@@ -175,7 +173,10 @@ impl Cut {
         };
         let boot = cut.actor(AttemptInput::Bootstrap);
         assert!(boot.effect.is_none());
-        assert_eq!(boot.selection, InputSelection::Prefer(sources.native));
+        assert_eq!(
+            boot.selection,
+            InputSelection::Prefer(sources.backend_source)
+        );
         cut
     }
 
@@ -197,9 +198,9 @@ impl Cut {
                 AttemptInputClaim {
                     source,
                     input: input_id,
-                    native_cut: Some(AttemptSourceCut {
-                        source: self.sources.native,
-                        tail: (source == self.sources.native).then_some(input_id),
+                    backend_cut: Some(AttemptSourceCut {
+                        source: self.sources.backend_source,
+                        tail: (source == self.sources.backend_source).then_some(input_id),
                     }),
                     selected_cut: Some(AttemptSourceCut {
                         source: self.sources.observation,
@@ -216,22 +217,22 @@ impl Cut {
         self.step(self.sources.actor, input)
     }
 
-    fn native(&mut self, fact: ExecutorFact) -> AttemptStep {
-        self.step(self.sources.native, AttemptInput::Executor(fact))
+    fn backend(&mut self, fact: ExecutorFact) -> AttemptStep {
+        self.step(self.sources.backend_source, AttemptInput::Executor(fact))
     }
 
-    fn native_before_queued_reply(&mut self, fact: ExecutorFact) -> AttemptStep {
+    fn backend_before_queued_reply(&mut self, fact: ExecutorFact) -> AttemptStep {
         self.next += 1;
         let input = AttemptInputId(id(self.next));
         let tail = AttemptInputId(id(self.next + 1));
-        let source = self.sources.native;
+        let source = self.sources.backend_source;
         self.core
             .handle(
                 self.clock.instant(),
                 AttemptInputClaim {
                     source,
                     input,
-                    native_cut: Some(AttemptSourceCut {
+                    backend_cut: Some(AttemptSourceCut {
                         source,
                         tail: Some(tail),
                     }),
@@ -552,7 +553,7 @@ async fn rejected_establish(case: Case) {
     let OperationIntent::AcquireParticipationAdmissionTicket(admission) = operation else {
         panic!("the original admission must precede Establish");
     };
-    let started = cut.native(ExecutorFact::SendStarted {
+    let started = cut.backend(ExecutorFact::SendStarted {
         effect: sent,
         started_at: clock.instant(),
     });
@@ -570,7 +571,7 @@ async fn rejected_establish(case: Case) {
     )
     .attempt_observation(admission.envelope().operation_id(), generation, None, None)
     .unwrap();
-    let got_ticket = cut.native(ExecutorFact::Operation(admitted));
+    let got_ticket = cut.backend(ExecutorFact::Operation(admitted));
     let establish = cut.advance(got_ticket).await.unwrap();
     let (operation, generation, sent) = cut.send(establish).await;
     let operation_id = operation.operation_id();
@@ -578,16 +579,19 @@ async fn rejected_establish(case: Case) {
         matches!(operation, OperationIntent::EstablishParticipation { participation: exact, ticket: original, .. }
         if exact == participation && original == ticket.ticket_id())
     );
-    // Both original facts can already be queued when AP claims the Native
+    // Both original facts can already be queued when AP claims the Backend
     // prefix. Do not advance candidates between RPC start and its refusal.
-    let started = cut.native_before_queued_reply(ExecutorFact::EstablishRpcStarted {
+    let started = cut.backend_before_queued_reply(ExecutorFact::EstablishRpcStarted {
         effect: sent,
         operation: operation_id,
         participation,
         started_at: clock.instant(),
     });
     assert!(started.effect.is_none() && started.round_result.is_none());
-    assert_eq!(started.selection, InputSelection::Only(cut.sources.native));
+    assert_eq!(
+        started.selection,
+        InputSelection::Only(cut.sources.backend_source)
+    );
 
     clock.set_seconds(1);
     let raw = OperationAcknowledgement::worker_receipt(
@@ -612,7 +616,7 @@ async fn rejected_establish(case: Case) {
         rejection,
     }
     .preparation_input();
-    let refused = cut.native(ExecutorFact::Operation(
+    let refused = cut.backend(ExecutorFact::Operation(
         raw.attempt_observation(operation_id, generation, None, None)
             .unwrap(),
     ));
@@ -793,7 +797,7 @@ impl PermissionOwner {
         start.sources.publication = source(1);
         start.sources.qa = source(2);
         start.sources.process = source(3);
-        start.sources.native = source(4);
+        start.sources.backend_source = source(4);
         start.sources.observation = source(5);
         start.sources.capacity = source(6);
         start.sources.membership = source(7);
@@ -827,7 +831,7 @@ impl PermissionOwner {
     }
     fn assert_unconcluded(&self) {
         use novarocks_logical_execution::effect::{
-            ConsumerEffect, LogicalEffectBody, NativeEffect,
+            BackendEffect, ConsumerEffect, LogicalEffectBody,
         };
         let actual = self.fixture.observe(&self.logical);
         assert!(!actual.failed);
@@ -835,8 +839,9 @@ impl PermissionOwner {
             e,
             LogicalEffectBody::Consumer(
                 ConsumerEffect::PublishFailure(_) | ConsumerEffect::PublishCompletion
-            ) | LogicalEffectBody::Native(
-                NativeEffect::PrepareSuccessor { .. } | NativeEffect::DispatchQualification { .. }
+            ) | LogicalEffectBody::Backend(
+                BackendEffect::PrepareSuccessor { .. }
+                    | BackendEffect::DispatchQualification { .. }
             )
         )));
     }

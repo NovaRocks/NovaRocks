@@ -35,10 +35,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use novarocks_proto::connector_write as write_dto;
 use novarocks_proto_codec::connector_write::{
     ConnectorWriteFragmentDecoder, ConnectorWriteHandleEncoder,
 };
-use novarocks_proto::connector_write as write_dto;
 use novarocks_spi::connector::write_stack::{
     ConnectorWriteBeginRequest, ConnectorWriteFinishPublication, ConnectorWriteQueryIdentity,
     ConnectorWriteSessionAbortRequest, ConnectorWriteSessionFlavor, ConnectorWriteSessionPlan,
@@ -407,7 +407,7 @@ impl ConnectorWriteSession {
             .existing_finalization_context(self.plan.commit_session())
     }
 
-    /// Settle the original begin on preparation or Native refusal. The same
+    /// Settle the original begin on preparation or refusal. The same
     /// Call keeps the actual abort result independently of cancellation.
     pub(crate) fn prepare_abort_call(
         self: &Arc<Self>,

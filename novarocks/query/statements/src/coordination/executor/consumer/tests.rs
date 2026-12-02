@@ -1637,7 +1637,7 @@ async fn original_client_start_failure_keeps_its_cause_and_cannot_become_exposed
 }
 
 // Physical component tier only. The same-bank isolation half is tested in the
-// supervisor bank regression; no Logical/Native exit is inferred here.
+// supervisor bank regression; no Logical/Backend exit is inferred here.
 #[tokio::test]
 async fn ordinary_completion_reply_waker_panic_preserves_actual_raw_payload_and_first_business_promise()
  {

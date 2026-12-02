@@ -35,7 +35,7 @@ use std::{
 };
 
 /// Compiled-only receiver address of one actual `ExchangeSource` node. A
-/// compiled node has no legacy native identity, so the program carries the
+/// compiled node has no legacy identity, so the program carries the
 /// physical routing facts explicitly instead of deriving them from a node ID.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CompiledExchangeRouting {
@@ -75,7 +75,7 @@ pub struct CompiledExchangeInput {
 }
 
 /// Compiled-only physical address of one actual provider `Scan` node. A
-/// compiled node has no legacy native identity, so the program names the
+/// compiled node has no legacy identity, so the program names the
 /// physical node that keys every relation's task-local work-unit queue, range scope and
 /// scan assignment instead of deriving it from a node ID.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -582,138 +582,140 @@ fn validate_exchange_inputs(
     )?;
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)
         .map_err(LocalProgramCompileError::Control)?;
-    let result = (|| {
-        let mut declarations = BTreeMap::new();
-        for declared in graph.requirements().entries() {
-            if let BindingRequirement::ExchangeInput {
-                node,
-                role,
-                delivery,
-                ..
-            } = declared
-            {
-                declarations.insert(*node, (*role, *delivery));
+    let result =
+        (|| {
+            let mut declarations = BTreeMap::new();
+            for declared in graph.requirements().entries() {
+                if let BindingRequirement::ExchangeInput {
+                    node,
+                    role,
+                    delivery,
+                    ..
+                } = declared
+                {
+                    declarations.insert(*node, (*role, *delivery));
+                }
+                work.step().map_err(LocalProgramCompileError::Control)?;
             }
-            work.step().map_err(LocalProgramCompileError::Control)?;
-        }
-        for (id, input) in exchange_inputs {
-            let layout = graph.nodes()[id.index()].output_layout();
-            let transport = input.routing_layout.as_ref().unwrap_or(layout);
-            let slots = transport.slots();
-            validate_exchange_wire_layout(*id, &input.wire_layout, transport, &mut work)?;
-            if input.routing_layout.is_some() {
-                let [key] = input.hash_partition_slots.as_ref() else {
-                    return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
-                };
-                let prefix = layout.slots().len();
-                let exact = slots.len() == prefix + 1
-                    && slots.starts_with(layout.slots())
-                    && slots.last() == Some(key)
-                    && matches!(input.routing, CompiledExchangeRouting::Hash {
-                        algorithm: novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1
+            for (id, input) in exchange_inputs {
+                let layout = graph.nodes()[id.index()].output_layout();
+                let transport = input.routing_layout.as_ref().unwrap_or(layout);
+                let slots = transport.slots();
+                validate_exchange_wire_layout(*id, &input.wire_layout, transport, &mut work)?;
+                if input.routing_layout.is_some() {
+                    let [key] = input.hash_partition_slots.as_ref() else {
+                        return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
+                    };
+                    let prefix = layout.slots().len();
+                    let exact =
+                        slots.len() == prefix + 1
+                            && slots.starts_with(layout.slots())
+                            && slots.last() == Some(key)
+                            && matches!(input.routing, CompiledExchangeRouting::Hash {
+                        algorithm: novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
                     });
-                if !exact
-                    || !matches!(graph.nodes()[graph.root().index()].kind(),
+                    if !exact
+                        || !matches!(graph.nodes()[graph.root().index()].kind(),
                     ProgramNodeKind::TableWriter { input, .. } if input == id)
+                    {
+                        return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
+                    }
+                    validate_exchange_layout_prefix(*id, transport, layout, &mut work)?;
+                }
+                let requirement = declarations.get(id).copied();
+                if requirement != Some((input.role, input.delivery))
+                    || (input.role != crate::ProgramOutputRole::Relational
+                        && input.delivery
+                            != novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain)
                 {
                     return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
                 }
-                validate_exchange_layout_prefix(*id, transport, layout, &mut work)?;
-            }
-            let requirement = declarations.get(id).copied();
-            if requirement != Some((input.role, input.delivery))
-                || (input.role != crate::ProgramOutputRole::Relational
-                    && input.delivery
-                        != novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain)
-            {
-                return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
-            }
-            let valid_routing = match input.routing {
-                CompiledExchangeRouting::Unpartitioned | CompiledExchangeRouting::RoundRobin => {
-                    input.hash_partition_slots.is_empty()
-                }
-                CompiledExchangeRouting::Hash { algorithm } => {
-                    !input.hash_partition_slots.is_empty()
-                        && matches!(
+                let valid_routing = match input.routing {
+                    CompiledExchangeRouting::Unpartitioned
+                    | CompiledExchangeRouting::RoundRobin => input.hash_partition_slots.is_empty(),
+                    CompiledExchangeRouting::Hash { algorithm } => {
+                        !input.hash_partition_slots.is_empty()
+                            && matches!(
                         algorithm,
-                        novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV1
-                            | novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV2
-                            | novarocks_type_contract::PartitionHashAlgorithm::NativeVariantV1
-                            | novarocks_type_contract::PartitionHashAlgorithm::NativeVariantGroupingV1
-                            | novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1
+                        novarocks_type_contract::PartitionHashAlgorithm::ExchangeV1
+                            | novarocks_type_contract::PartitionHashAlgorithm::ExchangeV2
+                            | novarocks_type_contract::PartitionHashAlgorithm::VariantV1
+                            | novarocks_type_contract::PartitionHashAlgorithm::VariantGroupingV1
+                            | novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
                     )
+                    }
+                    CompiledExchangeRouting::BucketShuffle { algorithm } => {
+                        !input.hash_partition_slots.is_empty()
+                            && algorithm
+                                == novarocks_type_contract::PartitionHashAlgorithm::BucketCrc32V1
+                    }
+                    CompiledExchangeRouting::ConditionalKey { applies, algorithm } => {
+                        let mut ordinal = None;
+                        for (index, slot) in slots.iter().enumerate() {
+                            if *slot == applies {
+                                ordinal = Some(index);
+                            }
+                            work.step().map_err(LocalProgramCompileError::Control)?;
+                        }
+                        !input.hash_partition_slots.is_empty()
+                            && algorithm
+                                == novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
+                            && ordinal.is_some_and(|i| {
+                                layout.schema().field(i).data_type()
+                                    == &arrow_schema::DataType::Boolean
+                            })
+                    }
+                };
+                work.step().map_err(LocalProgramCompileError::Control)?;
+                if !valid_routing {
+                    return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
                 }
-                CompiledExchangeRouting::BucketShuffle { algorithm } => {
-                    !input.hash_partition_slots.is_empty()
-                        && algorithm
-                            == novarocks_type_contract::PartitionHashAlgorithm::NativeBucketCrc32V1
+                let algorithm = match input.routing {
+                    CompiledExchangeRouting::Hash { algorithm }
+                    | CompiledExchangeRouting::ConditionalKey { algorithm, .. }
+                    | CompiledExchangeRouting::BucketShuffle { algorithm } => Some(algorithm),
+                    _ => None,
+                };
+                if let crate::ProgramOutputRole::Summary(kind) = input.role {
+                    let valid = matches!(input.routing, CompiledExchangeRouting::Unpartitioned)
+                        && crate::validate_summary_layout(kind, layout).is_ok();
+                    work.step().map_err(LocalProgramCompileError::Control)?;
+                    if !valid {
+                        return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
+                    }
                 }
-                CompiledExchangeRouting::ConditionalKey { applies, algorithm } => {
-                    let mut ordinal = None;
-                    for (index, slot) in slots.iter().enumerate() {
-                        if *slot == applies {
-                            ordinal = Some(index);
+                let mut variant_leaf = false;
+                for key in &input.hash_partition_slots {
+                    let mut occurrences = 0usize;
+                    let mut supported = false;
+                    for (ordinal, slot) in slots.iter().enumerate() {
+                        if slot == key {
+                            occurrences += 1;
+                            supported = algorithm.is_some_and(|algorithm| {
+                                let data_type = transport.schema().field(ordinal).data_type();
+                                if let Some((semantic, _)) = transport.slot_metadata_at(ordinal) {
+                                    if algorithm.is_variant() {
+                                        variant_leaf |=
+                                            novarocks_type_contract::contains_variant(semantic);
+                                    }
+                                    algorithm.supports_partition_binding(semantic, data_type)
+                                } else {
+                                    algorithm.supports_partition_key(data_type)
+                                }
+                            });
                         }
                         work.step().map_err(LocalProgramCompileError::Control)?;
                     }
-                    !input.hash_partition_slots.is_empty()
-                        && algorithm
-                            == novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1
-                        && ordinal.is_some_and(|i| {
-                            layout.schema().field(i).data_type() == &arrow_schema::DataType::Boolean
-                        })
-                }
-            };
-            work.step().map_err(LocalProgramCompileError::Control)?;
-            if !valid_routing {
-                return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
-            }
-            let algorithm = match input.routing {
-                CompiledExchangeRouting::Hash { algorithm }
-                | CompiledExchangeRouting::ConditionalKey { algorithm, .. }
-                | CompiledExchangeRouting::BucketShuffle { algorithm } => Some(algorithm),
-                _ => None,
-            };
-            if let crate::ProgramOutputRole::Summary(kind) = input.role {
-                let valid = matches!(input.routing, CompiledExchangeRouting::Unpartitioned)
-                    && crate::validate_summary_layout(kind, layout).is_ok();
-                work.step().map_err(LocalProgramCompileError::Control)?;
-                if !valid {
-                    return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
-                }
-            }
-            let mut variant_leaf = false;
-            for key in &input.hash_partition_slots {
-                let mut occurrences = 0usize;
-                let mut supported = false;
-                for (ordinal, slot) in slots.iter().enumerate() {
-                    if slot == key {
-                        occurrences += 1;
-                        supported = algorithm.is_some_and(|algorithm| {
-                            let data_type = transport.schema().field(ordinal).data_type();
-                            if let Some((semantic, _)) = transport.slot_metadata_at(ordinal) {
-                                if algorithm.is_variant() {
-                                    variant_leaf |=
-                                        novarocks_type_contract::contains_variant(semantic);
-                                }
-                                algorithm.supports_partition_binding(semantic, data_type)
-                            } else {
-                                algorithm.supports_partition_key(data_type)
-                            }
-                        });
+                    if occurrences != 1 || !supported {
+                        return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
                     }
-                    work.step().map_err(LocalProgramCompileError::Control)?;
                 }
-                if occurrences != 1 || !supported {
+                if algorithm.is_some_and(|algorithm| algorithm.is_variant()) && !variant_leaf {
                     return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
                 }
             }
-            if algorithm.is_some_and(|algorithm| algorithm.is_variant()) && !variant_leaf {
-                return Err(LocalProgramCompileError::ExchangeInputMismatch(*id));
-            }
-        }
-        Ok(())
-    })();
+            Ok(())
+        })();
     if matches!(result, Err(LocalProgramCompileError::Control(_))) {
         return result;
     }

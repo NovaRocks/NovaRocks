@@ -800,7 +800,7 @@ fn topn_owner_refuses_a_partial_offset_and_a_grouped_state_reduction() {
         *reduction = novarocks_physical_plan::TopNReduction::GroupedStates {
             group_by: Box::default(),
             calls: Box::default(),
-            comparator: novarocks_type_contract::OrderedComparisonAlgorithm::NativeScalarOrderV1,
+            comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
         };
         assert!(matches!(
             lower_topn(&node, ProgramNodeId::new(0), layout, &ids, &Control::good()),
@@ -1342,7 +1342,7 @@ fn grouped_topn_refuses_invalid_phase_offset_and_empty_keys_before_construction(
                 Box::from([(expr, value)])
             },
             calls: Box::default(),
-            comparator: novarocks_type_contract::OrderedComparisonAlgorithm::NativeScalarOrderV1,
+            comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
         };
         assert!(matches!(
             crate::topn::admit_grouped_topn_shape(&node),
@@ -1413,9 +1413,9 @@ fn grouped_topn_rejects_a_key_outside_the_partition_domain() {
     let Some(value) = definition.kind.input_value() else {
         unreachable!()
     };
-    let comparator = novarocks_type_contract::OrderedComparisonAlgorithm::NativeScalarOrderV1;
+    let comparator = novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1;
     assert!(
-        !novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV1
+        !novarocks_type_contract::PartitionHashAlgorithm::ExchangeV1
             .supports_partition_value_type(&definition.ty)
     );
     assert!(!novarocks_physical_plan::grouped_state_topn_key_supported(

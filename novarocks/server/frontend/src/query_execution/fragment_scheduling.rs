@@ -31,9 +31,9 @@ use novarocks_execution_contract::ExchangeEdgeId;
 use novarocks_proto_codec::lifecycle::ScanRangeParams;
 use novarocks_query::api::RuntimeSplitPlacement;
 use novarocks_query::api::{
-    ExecutionSchedulingFacts, FragmentSchedulingFacts as QueryApplicationFragmentSchedulingFacts,
-    NativeScanWork, PlanScanIdentity, PlanSeal, ScanSchedulingFacts,
-    SchedulingEdgeFacts as QueryApplicationEdgeFacts,
+    BackendScanWork, ExecutionSchedulingFacts,
+    FragmentSchedulingFacts as QueryApplicationFragmentSchedulingFacts, PlanScanIdentity, PlanSeal,
+    ScanSchedulingFacts, SchedulingEdgeFacts as QueryApplicationEdgeFacts,
     SchedulingStreamKind as QueryApplicationStreamKind,
 };
 
@@ -79,7 +79,7 @@ pub struct SchedulingEdgeFacts {
     pub target: FragmentId,
     /// The exchange node in the target fragment that receives this edge.
     pub target_exchange_node_id: i32,
-    pub native_hash_partitioned: bool,
+    pub hash_partitioned: bool,
     pub stream_kind: SchedulingStreamKind,
 }
 
@@ -167,7 +167,7 @@ impl FragmentSchedulingFacts {
                         }
                         SchedulingStreamKind::Other => QueryApplicationStreamKind::Other,
                     },
-                    hash_partitioned: edge.native_hash_partitioned,
+                    hash_partitioned: edge.hash_partitioned,
                 })
                 .collect(),
         })
@@ -183,14 +183,14 @@ impl FragmentSchedulingFacts {
 fn attempt_scan_work(
     fragment_id: FragmentId,
     scan: &SchedulingScanFacts,
-) -> Result<NativeScanWork, String> {
+) -> Result<BackendScanWork, String> {
     Ok(match scan.runtime_splits {
-        Some(placement) => NativeScanWork::RuntimeSplits { placement },
+        Some(placement) => BackendScanWork::RuntimeSplits { placement },
         None => match std::num::NonZeroUsize::new(scan.ranges.len()) {
-            Some(count) => NativeScanWork::FrozenUnits { count },
+            Some(count) => BackendScanWork::FrozenUnits { count },
             None => {
                 let _ = fragment_id;
-                NativeScanWork::Empty
+                BackendScanWork::Empty
             }
         },
     })

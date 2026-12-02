@@ -21,7 +21,6 @@
 
 use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
 use novarocks_functions::{ConstantValidation, ConstantValue};
-use novarocks_sql_parser::ast::Expr;
 use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
     sql::property_evaluation::{DdlPropertyConstantError, DdlPropertyConstantPort},
@@ -35,6 +34,7 @@ use novarocks_sql::{
     },
     sql_mode::SqlSemanticSettings,
 };
+use novarocks_sql_parser::ast::Expr;
 use novarocks_type_contract::CompileControlError;
 use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 use std::sync::Arc;

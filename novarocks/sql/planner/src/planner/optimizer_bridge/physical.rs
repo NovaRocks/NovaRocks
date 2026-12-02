@@ -2010,7 +2010,7 @@ mod tests {
             crate::optimizer::operator::PersistentGroupingHashOp {
                 key_columns: vec![input.column_id].into_boxed_slice(),
                 output_columns: vec![input.clone(), hash.clone()],
-                algorithm: novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV1,
+                algorithm: novarocks_type_contract::PartitionHashAlgorithm::ExchangeV1,
             },
         ));
         node.output_columns = vec![input, hash];

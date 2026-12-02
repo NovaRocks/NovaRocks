@@ -38,7 +38,7 @@ impl OperationReplyDecodePlan {
     ) -> Result<Self, ResourcePreflightError> {
         if expected_receipts == 0 || response_max_encoded_bytes == 0 {
             return Err(ResourcePreflightError(
-                "Native reply requires its original nonempty request and effective message limit",
+                "Reply requires its original nonempty request and effective message limit",
             ));
         }
         let mut rate = 0usize;
@@ -54,7 +54,7 @@ impl OperationReplyDecodePlan {
             .checked_add(8)
             .and_then(|v| v.checked_mul(response_max_encoded_bytes))
             .and_then(|v| v.checked_add(receipts))
-            .ok_or(ResourcePreflightError("Native reply layout bound overflow"))?;
+            .ok_or(ResourcePreflightError("Reply layout bound overflow"))?;
         Ok(Self {
             peak,
             expected_receipts,
@@ -77,7 +77,7 @@ impl OperationReplyDecodePlan {
             .add(
                 raw.len()
                     .checked_mul(8)
-                    .ok_or(ResourcePreflightError("Native reply text backing overflow"))?,
+                    .ok_or(ResourcePreflightError("Reply text backing overflow"))?,
             )
             .map_err(scan_error)?;
         finish(scan_object(
@@ -97,18 +97,16 @@ fn scan_error(error: ScanError) -> ResourcePreflightError {
 fn array_backing(size: usize, entries: usize) -> Result<usize, ResourcePreflightError> {
     size.checked_mul(entries)
         .and_then(|v| v.checked_mul(4))
-        .ok_or(ResourcePreflightError(
-            "Native reply vector backing overflow",
-        ))
+        .ok_or(ResourcePreflightError("Reply vector backing overflow"))
 }
 fn box_backing(size: usize) -> Result<usize, ResourcePreflightError> {
     size.checked_mul(2)
-        .ok_or(ResourcePreflightError("Native reply Box backing overflow"))
+        .ok_or(ResourcePreflightError("Reply Box backing overflow"))
 }
 fn text_backing(size: usize) -> Result<usize, ResourcePreflightError> {
     size.max(8)
         .checked_mul(4)
-        .ok_or(ResourcePreflightError("Native reply text backing overflow"))
+        .ok_or(ResourcePreflightError("Reply text backing overflow"))
 }
 fn typed_size(id: &str) -> usize {
     use novarocks_execution_contract::{
@@ -161,7 +159,7 @@ fn quote_storage(
 ) -> Result<usize, ResourcePreflightError> {
     let add = |a: usize, b: usize| {
         a.checked_add(b)
-            .ok_or(ResourcePreflightError("Native reply local layout overflow"))
+            .ok_or(ResourcePreflightError("Reply local layout overflow"))
     };
     match layout.storage {
         Storage::Scalar => Ok(0),
@@ -186,7 +184,7 @@ fn quote_storage(
                 .iter()
                 .find(|field| field.wire.iter().any(|v| v.number == wire.number))
                 .ok_or(ResourcePreflightError(
-                    "Native reply oneof has no original wire field",
+                    "Reply oneof has no original wire field",
                 ))?;
             quote_storage(&field.rust, wire, path, rate)
         }
@@ -213,7 +211,7 @@ fn quote_storage(
             }
         }
         Storage::BTreeMap { .. } | Storage::HashMap { .. } => Err(ResourcePreflightError(
-            "Native reply map lacks an original backing author",
+            "Reply map lacks an original backing author",
         )),
     }
 }
@@ -226,9 +224,9 @@ impl Charge {
         self.used = self
             .used
             .checked_add(bytes)
-            .ok_or_else(|| limit("Native reply backing overflow"))?;
+            .ok_or_else(|| limit("Reply backing overflow"))?;
         if self.used > self.maximum {
-            return Err(limit("Native reply exceeds its registered layout bound"));
+            return Err(limit("Reply exceeds its registered layout bound"));
         }
         Ok(())
     }
@@ -239,11 +237,11 @@ impl Charge {
 fn object(id: &str) -> Result<&'static ObjectLayout, ScanError> {
     generated_resource_layouts()
         .find(|layout| layout.schema_id == id)
-        .ok_or_else(|| limit("Native reply has an unsupported generated backing shape"))
+        .ok_or_else(|| limit("Reply has an unsupported generated backing shape"))
 }
 fn scan_object(layout: &ObjectLayout, raw: &[u8], charge: &mut Charge, depth: usize) -> ScanResult {
     if depth > 32 {
-        return Err(limit("Native reply backing depth exceeds its source"));
+        return Err(limit("Reply backing depth exceeds its source"));
     }
     // Count every typed array member while scanning the actual corresponding
     // generated occurrence. Earlier canonical receipts remain paid by this
@@ -301,7 +299,7 @@ fn scan_storage(
                 .find(|field| field.wire.iter().any(|v| v.number == wire.number))
             else {
                 return Err(limit(
-                    "Native reply oneof layout does not match its original field",
+                    "Reply oneof layout does not match its original field",
                 ));
             };
             scan_storage(&field.rust, wire, value, charge, depth + 1)
@@ -337,7 +335,7 @@ fn scan_storage(
             Ok(())
         }
         Storage::BTreeMap { .. } | Storage::HashMap { .. } => {
-            Err(limit("Native reply map lacks an original backing author"))
+            Err(limit("Reply map lacks an original backing author"))
         }
     }
 }

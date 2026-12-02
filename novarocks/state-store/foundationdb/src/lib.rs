@@ -41,8 +41,7 @@ pub const FOUNDATIONDB_STATE_STORE_CAPACITY: novarocks_state_store::StateStoreCa
         10_000_000,
         usize::MAX,
     );
-pub const FOUNDATIONDB_STATE_STORE_DESCRIPTOR:
-    novarocks_state_store::StateStoreProviderDescriptor =
+pub const FOUNDATIONDB_STATE_STORE_DESCRIPTOR: novarocks_state_store::StateStoreProviderDescriptor =
     novarocks_state_store::StateStoreProviderDescriptor::new(
         FOUNDATIONDB_STATE_STORE_PROVIDER_ID,
         FOUNDATIONDB_STATE_STORE_CAPACITY,
@@ -73,10 +72,8 @@ impl FoundationDbProviderBuildError {
 pub fn foundationdb_provider_factory(
     config: FoundationDbProviderConfig,
     client: FoundationDbClientConfig,
-) -> Result<
-    Box<dyn novarocks_state_store::StateStoreProviderFactory>,
-    FoundationDbProviderBuildError,
-> {
+) -> Result<Box<dyn novarocks_state_store::StateStoreProviderFactory>, FoundationDbProviderBuildError>
+{
     FoundationDbStateStoreProviderFactory::new(config, client)
         .map(|factory| {
             Box::new(factory) as Box<dyn novarocks_state_store::StateStoreProviderFactory>
@@ -88,10 +85,8 @@ pub fn foundationdb_provider_factory(
 pub fn foundationdb_provider_factory(
     _config: FoundationDbProviderConfig,
     _client: FoundationDbClientConfig,
-) -> Result<
-    Box<dyn novarocks_state_store::StateStoreProviderFactory>,
-    FoundationDbProviderBuildError,
-> {
+) -> Result<Box<dyn novarocks_state_store::StateStoreProviderFactory>, FoundationDbProviderBuildError>
+{
     Err(FoundationDbProviderBuildError::NotCompiled)
 }
 
@@ -246,7 +241,7 @@ fn record_provider_error_metric(metrics: &ProviderMetrics, error: &StateStoreErr
 }
 
 #[cfg(feature = "foundationdb-provider")]
-fn classify_native_read_error(error: FdbError) -> StateStoreError {
+fn classify_read_error(error: FdbError) -> StateStoreError {
     let kind = match error.code() {
         1031 => StateStoreErrorKind::DeadlineExceeded,
         2006 | 2007 => StateStoreErrorKind::InvalidConfiguration,
@@ -397,25 +392,25 @@ mod tests {
     }
 
     #[test]
-    fn native_read_errors_preserve_deadline_provider_and_fail_closed_boundaries() {
+    fn read_errors_preserve_deadline_provider_and_fail_closed_boundaries() {
         assert_eq!(
-            classify_native_read_error(foundationdb::FdbError::from_code(1031)).kind(),
+            classify_read_error(foundationdb::FdbError::from_code(1031)).kind(),
             StateStoreErrorKind::DeadlineExceeded
         );
         assert_eq!(
-            classify_native_read_error(foundationdb::FdbError::from_code(1007)).kind(),
+            classify_read_error(foundationdb::FdbError::from_code(1007)).kind(),
             StateStoreErrorKind::ProviderUnavailable
         );
         assert_eq!(
-            classify_native_read_error(foundationdb::FdbError::from_code(2006)).kind(),
+            classify_read_error(foundationdb::FdbError::from_code(2006)).kind(),
             StateStoreErrorKind::InvalidConfiguration
         );
         assert_eq!(
-            classify_native_read_error(foundationdb::FdbError::from_code(2102)).kind(),
+            classify_read_error(foundationdb::FdbError::from_code(2102)).kind(),
             StateStoreErrorKind::LimitExceeded
         );
         assert_eq!(
-            classify_native_read_error(foundationdb::FdbError::from_code(9999)).kind(),
+            classify_read_error(foundationdb::FdbError::from_code(9999)).kind(),
             StateStoreErrorKind::Internal
         );
     }

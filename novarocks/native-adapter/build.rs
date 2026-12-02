@@ -22,7 +22,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 const IDL_DIR: &str = "../../idl/novarocks";
-const NATIVE_PROTO_FILES: [&str; 5] = [
+const RPC_PROTO_FILES: [&str; 5] = [
     "common.proto",
     "connector_read.proto",
     "execution_shared.proto",
@@ -32,7 +32,7 @@ const NATIVE_PROTO_FILES: [&str; 5] = [
 
 fn main() {
     development::emit();
-    for file in NATIVE_PROTO_FILES {
+    for file in RPC_PROTO_FILES {
         println!(
             "cargo:rerun-if-changed={}",
             Path::new(IDL_DIR).join(file).display()
@@ -43,7 +43,7 @@ fn main() {
     tonic_build::configure()
         .build_client(true)
         .build_server(true)
-        .codec_path("crate::native_codec::NativeProstCodec")
+        .codec_path("crate::rpc_codec::RpcProstCodec")
         .extern_path(".novarocks.common", "::novarocks_proto::common")
         .extern_path(".novarocks.filter", "::novarocks_proto::filter")
         .extern_path(".novarocks.plan", "::novarocks_proto::plan")
@@ -52,5 +52,5 @@ fn main() {
             &[PathBuf::from(IDL_DIR).join("service.proto")],
             &[PathBuf::from(IDL_DIR)],
         )
-        .expect("compile native Tonic transport stubs against protocol DTOs");
+        .expect("compile Tonic transport stubs against protocol DTOs");
 }

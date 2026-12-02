@@ -202,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn native_lock_errors_preserve_transaction_disposition() {
+    fn lock_errors_preserve_transaction_disposition() {
         assert_eq!(
             classify_server_transaction_disposition(1205),
             MysqlTransactionDisposition::RollbackRequired

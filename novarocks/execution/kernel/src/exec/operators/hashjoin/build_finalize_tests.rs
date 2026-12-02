@@ -165,7 +165,7 @@ fn exact_e_receipts_gate_real_k_csr_and_one_bitmap_before_publication() {
 
 #[test]
 fn concurrent_original_finalizers_publish_one_small_build_and_exit_normally() {
-    // Small native builds still use all real F positions. Include both the
+    // Small builds still use all real F positions. Include both the
     // original integer selector and a sparse range that must use original K hash.
     for finalizers in [1, 3, 5] {
         for values in [

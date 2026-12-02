@@ -20,7 +20,7 @@
 
 use super::{PreparedDistributedRewriteCohort, io_admission::MetadataIoAdmission};
 use crate::query::statement_computation::{
-    StatementComputation, StatementComputationAssembly, StatementNativeTail,
+    StatementComputation, StatementComputationAssembly, StatementTail,
 };
 use crate::query_execution::{
     internal_consumer::{
@@ -33,7 +33,7 @@ use crate::query_execution::{
     write_session::ConnectorWriteSession,
 };
 use novarocks_query::{
-    api::{QueryExecutionError, ReservedExecutionIdentity, StatementNativeHealthFailure},
+    api::{QueryExecutionError, ReservedExecutionIdentity, StatementBackendHealthFailure},
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
@@ -74,9 +74,9 @@ pub(crate) struct RewriteCohortComputation {
     expected_session: Arc<ConnectorWriteSession>,
     computation: StatementComputation<PreparedDistributedRewriteCohort>,
     ready: Option<ReadyWriteComputation>,
-    native_tail: Option<StatementNativeTail>,
+    backend_tail: Option<StatementTail>,
     handed_off: bool,
-    failure: Option<StatementNativeHealthFailure>,
+    failure: Option<StatementBackendHealthFailure>,
 }
 impl RewriteCohortComputation {
     /// The real Stage is admitted before cohort planning. This is the SAME
@@ -101,7 +101,7 @@ impl RewriteCohortComputation {
             root,
             expected_session,
             ready: None,
-            native_tail: None,
+            backend_tail: None,
             handed_off: false,
             failure: None,
         }
@@ -117,8 +117,7 @@ impl RewriteCohortComputation {
     pub(crate) fn preparation_execution(
         &self,
         original: &novarocks_query::admitted_query_context::QueryExecutionContext,
-    ) -> Result<novarocks_query::admitted_query_context::QueryExecutionContext, WorkError>
-    {
+    ) -> Result<novarocks_query::admitted_query_context::QueryExecutionContext, WorkError> {
         self.computation.computation_context(original)
     }
     pub(crate) fn preparation_context(
@@ -150,12 +149,12 @@ impl RewriteCohortComputation {
         self.computation.install_assembly(prepared)
     }
     /// Success requires the real Ready token and original local CPU exit.
-    /// Unrelated Native cleanup stays in the SAME retained observer.
+    /// Unrelated cleanup stays in the SAME retained observer.
     pub(crate) fn poll_ready(
         &mut self,
         runtime: &(
             crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-            crate::native::data_runtime::FrontendDataRuntime,
+            crate::rpc::data_runtime::FrontendDataRuntime,
         ),
         io: &Arc<MetadataIoAdmission>,
         owner: &mut GovernedActionContext<'_>,
@@ -180,7 +179,7 @@ impl RewriteCohortComputation {
                 "rewrite cohort Ready was already handed to its original receiver",
             )));
         }
-        if self.native_tail.is_some() {
+        if self.backend_tail.is_some() {
             return Poll::Ready(Ok(()));
         }
         if self.ready.is_none() {
@@ -214,8 +213,8 @@ impl RewriteCohortComputation {
             self.failure = Some(failure);
             return Poll::Pending;
         }
-        match self.computation.take_native_tail() {
-            Ok(tail) => self.native_tail = Some(tail),
+        match self.computation.take_tail() {
+            Ok(tail) => self.backend_tail = Some(tail),
             Err(failure) => {
                 self.failure = Some(failure);
                 return Poll::Pending;
@@ -225,25 +224,25 @@ impl RewriteCohortComputation {
     }
     /// Validate BOTH stable receiving cells before either original value
     /// moves. Next cohort may start after the local handoff; this receiver
-    /// retains the same Native tail until actual exit, independent of Ready.
+    /// retains the same tail until actual exit, independent of Ready.
     pub(crate) fn handoff_ready_in(
         &mut self,
         ready: &mut Option<ReadyRewriteCohort>,
-        tail: &mut Option<StatementNativeTail>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+        tail: &mut Option<StatementTail>,
+    ) -> Result<(), StatementBackendHealthFailure> {
         if self.handed_off
             || self.failure.is_some()
             || ready.is_some()
             || tail.is_some()
             || self.ready.is_none()
-            || self.native_tail.is_none()
+            || self.backend_tail.is_none()
         {
             return Err(self.computation.retained_health());
         }
         *ready = self.ready.take().map(|original| ReadyRewriteCohort {
             _original: original,
         });
-        *tail = self.native_tail.take();
+        *tail = self.backend_tail.take();
         self.handed_off = true;
         Ok(())
     }
@@ -252,26 +251,26 @@ impl RewriteCohortComputation {
     pub(crate) fn poll_actual_exit(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if self.failure.is_some() {
             return Poll::Pending;
         }
         if self.handed_off {
             return Poll::Ready(Err(self.computation.retained_health()));
         }
-        match self.native_tail.as_mut() {
+        match self.backend_tail.as_mut() {
             Some(tail) => tail.poll_exit(cx),
             None => self.computation.poll_actual_exit(cx),
         }
     }
-    pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.failure
             .clone()
             .or_else(|| self.computation.local_health_failure())
             .or_else(|| {
-                self.native_tail
+                self.backend_tail
                     .as_ref()
-                    .and_then(StatementNativeTail::local_health_failure)
+                    .and_then(StatementTail::local_health_failure)
             })
     }
 }

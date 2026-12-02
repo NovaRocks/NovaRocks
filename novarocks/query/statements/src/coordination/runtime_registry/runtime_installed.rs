@@ -384,9 +384,8 @@ impl RuntimeCarrier {
                 state.protocol_ready = true;
                 if may_close && !self.explicit_join_claimed() {
                     state.closing = true;
-                    self.installed.request_close(
-                        novarocks_logical_execution::input::RegistryClose::Retire,
-                    );
+                    self.installed
+                        .request_close(novarocks_logical_execution::input::RegistryClose::Retire);
                     state.query_epoch = self.wake.epoch.load(Ordering::Acquire);
                     state.reply = Some(self.enqueue_readiness(true));
                 }

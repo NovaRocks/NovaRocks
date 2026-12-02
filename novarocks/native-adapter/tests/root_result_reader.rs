@@ -56,7 +56,7 @@ use novarocks_execution_contract::failure::{
     FailureClass, FailureFact, FailureReason, ResourceDimension, ResourceFacts, ResourceScope,
     domain,
 };
-use novarocks_execution_contract::native_result_support::NativeResultSupportGeometry;
+use novarocks_execution_contract::result_support::ResultSupportGeometry;
 use novarocks_execution_contract::root_result::{
     RootReadDeferral, RootReadOutcome, RootReadRefusal, RootReadResponse, RootResultData,
     RootResultEnd, RootResultRead, RootResultReply,
@@ -83,12 +83,11 @@ use novarocks_execution_contract::task_execution::operation::{
 use novarocks_execution_contract::task_execution::status::{AbortCause, CancelReason};
 use novarocks_execution_contract::task_execution::transition::ParticipationState;
 use novarocks_native_adapter::root_result_reader::{
-    NativeRootReadResponse, NativeRootResultReader, NativeRootResultReply,
-    native_root_send_metadata_bytes,
+    RpcRootReadResponse, RpcRootResultReader, RpcRootResultReply, rpc_root_send_metadata_bytes,
 };
 use novarocks_result_types::{
-    ClientRenderSchema, FrozenRootOutput, NativeRenderType, RenderColumn, RenderField,
-    RenderPresentation, RootOutputContract, RootOutputKind, RootProfileId, RootProfileV1,
+    ClientRenderSchema, FrozenRootOutput, RenderColumn, RenderField, RenderPresentation,
+    RenderType, RootOutputContract, RootOutputKind, RootProfileId, RootProfileV1,
 };
 use novarocks_types::{
     AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
@@ -564,7 +563,7 @@ impl TaskExecutionHost for Host {
         Ok(None)
     }
 }
-// This component fixture has no Native listener. Its original finite
+// This component fixture has no RPC listener. Its original finite
 // ingress backing holds only the actual admission permit, never rich input.
 struct ComponentIngressBacking {
     _permit: tokio::sync::OwnedSemaphorePermit,
@@ -577,7 +576,7 @@ struct Fixture {
     control: WorkerTaskControl,
     completion_runtime: Option<tokio::runtime::Runtime>,
     release: Mutex<Option<std::thread::JoinHandle<ParticipationState>>>,
-    reader: NativeRootResultReader,
+    reader: RpcRootResultReader,
     root: Arc<RootResultChannel>,
     budget: Arc<ResultRetainedBudget>,
     host: Arc<Host>,
@@ -629,7 +628,7 @@ impl Fixture {
                         field: RenderField {
                             presentation: RenderPresentation::TrinoValue,
                             nullable: false,
-                            native_type: NativeRenderType::SignedInteger(64),
+                            render_type: RenderType::SignedInteger(64),
                         },
                     }],
                     1,
@@ -711,7 +710,7 @@ impl Fixture {
         );
         drop(established);
         Self {
-            reader: NativeRootResultReader::new(control.clone()),
+            reader: RpcRootResultReader::new(control.clone()),
             node: Mutex::new(Some(node)),
             ingress,
             control,
@@ -968,7 +967,7 @@ fn start_node(
         preparing_bytes: nz(64 << 20),
 
         policy,
-        native_root_data_holders: nz(2),
+        rpc_root_data_holders: nz(2),
     })
     .unwrap();
     let requests = geometry.request_positions().get();
@@ -1024,7 +1023,7 @@ fn start_node(
 fn observation_projection() -> ObservationProjection {
     use novarocks_task_codec::operation::{
         CoveredStatusStreamEvent, CoveredStatusStreamFact as WireFact,
-        NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES, covered_quiesce_fact_size_bound,
+        RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, covered_quiesce_fact_size_bound,
         encode_covered_status_event,
     };
     fn bytes(
@@ -1055,7 +1054,7 @@ fn observation_projection() -> ObservationProjection {
     }
     ObservationProjection {
         fact_bytes: bytes,
-        max_frame_bytes: nz(NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES),
+        max_frame_bytes: nz(RPC_GRPC_DECODED_MESSAGE_MAX_BYTES),
         max_initial_bytes: nz(64 << 20),
     }
 }
@@ -1066,12 +1065,12 @@ fn granted(admission: ResultWriteAdmission) -> ResultWriteCredit {
         ResultWriteAdmission::Blocked => panic!("expected capacity"),
     }
 }
-fn owned(response: NativeRootReadResponse) -> NativeRootResultReply {
+fn owned(response: RpcRootReadResponse) -> RpcRootResultReply {
     match response {
-        NativeRootReadResponse::Owned(reply) => reply,
-        NativeRootReadResponse::Deferred(reason) => panic!("read deferred: {reason:?}"),
-        NativeRootReadResponse::Refused(reason) => panic!("read refused: {reason:?}"),
-        NativeRootReadResponse::AwaitTerminalControl { accepted_consumed } => {
+        RpcRootReadResponse::Owned(reply) => reply,
+        RpcRootReadResponse::Deferred(reason) => panic!("read deferred: {reason:?}"),
+        RpcRootReadResponse::Refused(reason) => panic!("read refused: {reason:?}"),
+        RpcRootReadResponse::AwaitTerminalControl { accepted_consumed } => {
             panic!("sealed at {accepted_consumed}")
         }
     }
@@ -1082,8 +1081,8 @@ fn assert_binding(response: &RootReadResponse, request: &RootResultRead) {
     assert_eq!(response.kind(), request.kind());
     response.validate().unwrap();
 }
-fn deferred(response: NativeRootReadResponse, request: &RootResultRead) -> RootReadDeferral {
-    let NativeRootReadResponse::Deferred(deferred) = response else {
+fn deferred(response: RpcRootReadResponse, request: &RootResultRead) -> RootReadDeferral {
+    let RpcRootReadResponse::Deferred(deferred) = response else {
         panic!("expected an actual deferral without an ACK receipt");
     };
     let response = RootReadResponse::Deferred(deferred);
@@ -1093,15 +1092,15 @@ fn deferred(response: NativeRootReadResponse, request: &RootResultRead) -> RootR
     };
     deferred.reason()
 }
-fn refused(response: NativeRootReadResponse, request: &RootResultRead) -> RootReadRefusal {
-    let NativeRootReadResponse::Refused(refused) = response else {
+fn refused(response: RpcRootReadResponse, request: &RootResultRead) -> RootReadRefusal {
+    let RpcRootReadResponse::Refused(refused) = response else {
         panic!("expected a domain refusal without an ACK receipt");
     };
     assert_binding(&RootReadResponse::Refused(refused.clone()), request);
     *refused
 }
 fn read_holders_busy() -> RootReadDeferral {
-    let positions = NativeResultSupportGeometry::V1.root_live_send_holders;
+    let positions = ResultSupportGeometry::V1.root_live_send_holders;
     RootReadDeferral::ReadHoldersBusy(ResourceFacts {
         request_scope: Some(ResourceScope::Request),
         constraint_scope: Some(ResourceScope::Task),
@@ -1142,14 +1141,14 @@ mod root_observation_tests {
         scope::ProcessBinding,
         session::{DomainGrant, SessionDeclaration, SessionRole},
     };
-    use novarocks_native_adapter::test_observation_controls::{DOMAIN, NativeObservationControls};
+    use novarocks_native_adapter::test_observation_controls::{BackendObservationControls, DOMAIN};
     use serde_json::json;
 
     struct Session {
         _directory: tempfile::TempDir,
         role: RoleSessionOwner,
         runner: RunnerSession,
-        controls: Arc<NativeObservationControls>,
+        controls: Arc<BackendObservationControls>,
         observer: Arc<dyn TestEventObserver>,
     }
 
@@ -1191,7 +1190,7 @@ mod root_observation_tests {
                 .bind(ProcessBinding::Backend(task.backend_process_id()))
                 .unwrap();
             let controls = Arc::new(
-                NativeObservationControls::from_grants(role.scope().grants_for(DOMAIN)).unwrap(),
+                BackendObservationControls::from_grants(role.scope().grants_for(DOMAIN)).unwrap(),
             );
             let observer = controls
                 .observation_for("task-protocol", execution)
@@ -1206,8 +1205,8 @@ mod root_observation_tests {
             }
         }
 
-        fn reader(&self, fixture: &Fixture) -> NativeRootResultReader {
-            NativeRootResultReader::new(fixture.control.clone())
+        fn reader(&self, fixture: &Fixture) -> RpcRootResultReader {
+            RpcRootResultReader::new(fixture.control.clone())
                 .with_observation_controls(Some(Arc::clone(&self.controls)))
         }
 
@@ -1342,7 +1341,7 @@ mod root_observation_tests {
         assert!(session.role.scope().observations().is_empty());
         assert!(matches!(
             reader.read(&fixture.request(Some(3), 2, 1)).await,
-            NativeRootReadResponse::AwaitTerminalControl {
+            RpcRootReadResponse::AwaitTerminalControl {
                 accepted_consumed: 1
             }
         ));
@@ -1542,7 +1541,7 @@ async fn root_metadata_and_delivery_stay_until_actual_owner_drop() {
     assert_eq!(held.metadata_holders, 1);
     assert_eq!(
         held.metadata_bytes,
-        baseline.metadata_bytes + native_root_send_metadata_bytes()
+        baseline.metadata_bytes + rpc_root_send_metadata_bytes()
     );
     let filler = fixture.fill_process(PROCESS - FIXED);
     assert!(!fixture.root.physical_idle());
@@ -1633,7 +1632,7 @@ async fn fixed_metadata_refusal_does_not_apply_ack_or_keep_admission() {
         .metadata_bytes;
     assert_eq!(
         deferred(fixture.reader.read(&request).await, &request),
-        send_metadata_busy(native_root_send_metadata_bytes(), committed,)
+        send_metadata_busy(rpc_root_send_metadata_bytes(), committed,)
     );
     assert_eq!(fixture.root.snapshot().consumed_through, 0);
     drop(metadata);
@@ -1675,7 +1674,7 @@ async fn two_ack_only_sends_share_one_fixed_reservation_each() {
     );
     assert_eq!(
         held.metadata_bytes,
-        baseline + 2 * native_root_send_metadata_bytes()
+        baseline + 2 * rpc_root_send_metadata_bytes()
     );
     assert_eq!(
         deferred(fixture.reader.read(&request).await, &request),
@@ -1767,7 +1766,7 @@ async fn release_wakes_admitted_long_poll_and_late_route_uses_real_ack() {
     assert_eq!(reply.reply().accepted_consumed, 1);
     assert!(matches!(
         fixture.reader.read(&fixture.request(Some(3), 2, 1)).await,
-        NativeRootReadResponse::AwaitTerminalControl {
+        RpcRootReadResponse::AwaitTerminalControl {
             accepted_consumed: 1
         }
     ));
@@ -1928,7 +1927,7 @@ use novarocks_memory::attribution::{
     binding::flush_current, future::AttributedFuture,
 };
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
-use novarocks_native_adapter::root_result_unary::{NativeRootUnaryBody, root_result_unary};
+use novarocks_native_adapter::root_result_unary::{RpcRootUnaryBody, root_result_unary};
 use novarocks_proto::novarocks as wire;
 use prost::Message;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -2202,7 +2201,7 @@ fn unary_request(read: &RootResultRead) -> axum::http::Request<axum::body::Body>
     message.encode(&mut bytes).unwrap();
     axum::http::Request::builder()
         .uri(
-            novarocks_proto_codec::native_rpc::NativeRpcMethod::FetchRootResult
+            novarocks_proto_codec::rpc::RpcMethod::FetchRootResult
                 .contract()
                 .path,
         )
@@ -2210,7 +2209,7 @@ fn unary_request(read: &RootResultRead) -> axum::http::Request<axum::body::Body>
         .body(axum::body::Body::from(bytes))
         .unwrap()
 }
-async fn unary_data(body: &mut NativeRootUnaryBody) -> Bytes {
+async fn unary_data(body: &mut RpcRootUnaryBody) -> Bytes {
     poll_fn(|cx| std::pin::Pin::new(&mut *body).poll_frame(cx))
         .await
         .expect("one unary frame")
@@ -2398,7 +2397,7 @@ async fn unary_extra_metadata_is_pregranted_before_ack_or_projection() {
     drop(owned(
         fixture.reader.read(&fixture.request(Some(1), 0, 1)).await,
     ));
-    let reader_metadata = native_root_send_metadata_bytes();
+    let reader_metadata = rpc_root_send_metadata_bytes();
     // Core owner layout is independent of the wire envelope. Account the
     // actual already reserved metadata at this cut, then leave exactly the
     // reader-only demand; the unary transport's additional demand must fail.
@@ -2433,7 +2432,7 @@ async fn unary_extra_metadata_is_pregranted_before_ack_or_projection() {
         novarocks_execution_contract::root_result::RootReadDeferred::for_request(
             &read,
             send_metadata_busy(
-                reader_metadata + novarocks_native_adapter::root_result_unary::native_root_unary_metadata_bytes(),
+                reader_metadata + novarocks_native_adapter::root_result_unary::rpc_root_unary_metadata_bytes(),
                 committed,
             ),
         ),
@@ -2926,14 +2925,14 @@ mod end_observation {
         session::{DomainGrant, SessionDeclaration, SessionRole},
         target_binding::StatementExecutionBinding,
     };
-    use novarocks_native_adapter::test_observation_controls::{DOMAIN, NativeObservationControls};
+    use novarocks_native_adapter::test_observation_controls::{BackendObservationControls, DOMAIN};
     use serde_json::json;
 
     struct ObservationSession {
         _directory: tempfile::TempDir,
         role: RoleSessionOwner,
         runner: RunnerSession,
-        controls: Arc<NativeObservationControls>,
+        controls: Arc<BackendObservationControls>,
     }
     impl ObservationSession {
         fn new(task: TaskIdentity, execution: QueryExecutionId) -> Self {
@@ -2987,7 +2986,7 @@ mod end_observation {
             )
             .unwrap();
             let controls = Arc::new(
-                NativeObservationControls::from_grants(role.scope().grants_for(DOMAIN)).unwrap(),
+                BackendObservationControls::from_grants(role.scope().grants_for(DOMAIN)).unwrap(),
             );
             Self {
                 _directory: directory,
@@ -3018,7 +3017,7 @@ mod end_observation {
         let task = fixture.root.spec().task;
         let session = ObservationSession::new(task, task.query_execution_id());
         assert_eq!(session.hits(), 0);
-        fixture.reader = NativeRootResultReader::new(fixture.control.clone())
+        fixture.reader = RpcRootResultReader::new(fixture.control.clone())
             .with_observation_controls(Some(Arc::clone(&session.controls)));
         let producer = fixture.root.start_producer().unwrap();
         fixture.root.request_finish().unwrap();
@@ -3038,7 +3037,7 @@ mod end_observation {
         let mut fixture = Fixture::new(false);
         let task = fixture.root.spec().task;
         let session = ObservationSession::new(task, task.query_execution_id());
-        fixture.reader = NativeRootResultReader::new(fixture.control.clone())
+        fixture.reader = RpcRootResultReader::new(fixture.control.clone())
             .with_observation_controls(Some(Arc::clone(&session.controls)));
         let observer = session
             .controls
@@ -3087,7 +3086,7 @@ mod end_observation {
         )
         .unwrap();
         let foreign_session = ObservationSession::new(task, execution);
-        foreign.reader = NativeRootResultReader::new(foreign.control.clone())
+        foreign.reader = RpcRootResultReader::new(foreign.control.clone())
             .with_observation_controls(Some(Arc::clone(&foreign_session.controls)));
         foreign.finish();
         let end = owned(foreign.reader.read(&foreign.request(Some(1), 0, 1)).await);
@@ -3106,7 +3105,7 @@ mod end_observation {
             .observation_for("task-protocol", task.query_execution_id())
             .unwrap()
             .unwrap();
-        fixture.reader = NativeRootResultReader::new(fixture.control.clone())
+        fixture.reader = RpcRootResultReader::new(fixture.control.clone())
             .with_observation_controls(Some(Arc::clone(&session.controls)));
         assert_eq!(session.hits(), 0);
         assert!(observer.is_active());

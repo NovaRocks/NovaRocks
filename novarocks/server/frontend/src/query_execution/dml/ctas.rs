@@ -41,12 +41,12 @@ use novarocks_user_error::UserError;
 
 use crate::dml::error::DmlExecutionError;
 use crate::query_execution::kernels::DmlExecutionKernel;
-use novarocks_sql_parser::ast::Query;
-use novarocks_sql_parser::printer;
 use novarocks_proto_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
 use novarocks_sql::semantic::ObjectName;
+use novarocks_sql_parser::ast::Query;
+use novarocks_sql_parser::printer;
 
 #[derive(Clone)]
 pub struct CtasCommand {
@@ -116,10 +116,8 @@ impl CtasTargetBinding {
 
     pub(crate) fn read_binding(
         &self,
-    ) -> Result<
-        novarocks_query::api::CatalogTableReadBinding,
-        novarocks_query::api::CommandError,
-    > {
+    ) -> Result<novarocks_query::api::CatalogTableReadBinding, novarocks_query::api::CommandError>
+    {
         novarocks_query::api::CatalogTableReadBinding::try_new(
             ConnectorTableIdentity {
                 instance_id: self.planning.binding().descriptor().instance_id.clone(),
@@ -427,7 +425,7 @@ pub struct PreparedCtasDescription {
 
 pub type CtasDescriptionResult = Result<
     Result<PreparedCtasDescription, novarocks_query::session_error::QueryServiceError>,
-    novarocks_query::api::StatementNativeHealthFailure,
+    novarocks_query::api::StatementBackendHealthFailure,
 >;
 
 #[async_trait::async_trait]
@@ -441,9 +439,7 @@ pub trait CtasEngine: Send + Sync {
         Box<dyn novarocks_query::session_control::GovernedStatementAction>,
         novarocks_query::session_error::QueryServiceError,
     > {
-        use novarocks_query::session_error::{
-            QueryServiceError, QueryServiceErrorKind,
-        };
+        use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
         Err(QueryServiceError::new(
             QueryServiceErrorKind::Unsupported,
             "connector does not support a governed typed CTAS statement action",
@@ -1241,23 +1237,18 @@ async fn prepare_planned_ctas_connector_write_async(
         targets,
         &completion_control,
     )?;
-    let candidate =
-        novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
-            plan,
-            &completion_control,
-        )
-        .and_then(|candidate| {
-            candidate.freeze_root_output(
-                novarocks_result_types::FrozenRootOutput::InternalFacts(
-                    novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
-                ),
-            )
-        })
-        .map_err(crate::dml::error::DmlExecutionError::from_completion)?;
-    let paired = novarocks_query::preparation::CompletedPlanWithAccess::try_pair(
-        candidate, access,
+    let candidate = novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
+        plan,
+        &completion_control,
     )
-    .map_err(|(error, _returned)| error.to_string())?;
+    .and_then(|candidate| {
+        candidate.freeze_root_output(novarocks_result_types::FrozenRootOutput::InternalFacts(
+            novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
+        ))
+    })
+    .map_err(crate::dml::error::DmlExecutionError::from_completion)?;
+    let paired = novarocks_query::preparation::CompletedPlanWithAccess::try_pair(candidate, access)
+        .map_err(|(error, _returned)| error.to_string())?;
     let encoded = crate::query_execution::physical_encoding::encode_completed_plan(
         paired,
         state.static_plan_carrier(),
@@ -1988,10 +1979,9 @@ mod tests {
             ExecutionFailureSite::Coordinator,
         );
         let target = RecordingTarget::default();
-        let original =
-            novarocks_query::session_error::QueryServiceError::from_execution_failure(
-                input.clone(),
-            );
+        let original = novarocks_query::session_error::QueryServiceError::from_execution_failure(
+            input.clone(),
+        );
         let failure = CtasFailure {
             kind: CtasFailureKind::Internal,
             message: original.message().to_owned(),
@@ -2046,9 +2036,7 @@ mod typed_compile_source_tests {
         let failure = internal_failure("unsupported text does not imply capability");
         assert_eq!(
             failure.into_governed_dml_error("").engine_error_code(),
-            Some(
-                novarocks_query::engine_error::EngineErrorCode::CommitKnownUncommitted
-            )
+            Some(novarocks_query::engine_error::EngineErrorCode::CommitKnownUncommitted)
         );
     }
 
@@ -2117,9 +2105,7 @@ mod typed_compile_source_tests {
             novarocks_coordination_types::AttemptFailureClass::ResourceGovernance
         );
         let service =
-            novarocks_query::session_error::QueryServiceError::from_compile_control(
-                control,
-            );
+            novarocks_query::session_error::QueryServiceError::from_compile_control(control);
         assert_eq!(
             service.execution_failure().unwrap().fact(),
             source.failure_fact()
@@ -2165,7 +2151,10 @@ mod typed_compile_source_tests {
         let failure = gate
             .execute_once::<()>([7; 32], |_, _| {
                 calls.fetch_add(1, Ordering::SeqCst);
-                let original = novarocks_query::session_error::QueryServiceError::from_execution_failure(input.clone());
+                let original =
+                    novarocks_query::session_error::QueryServiceError::from_execution_failure(
+                        input.clone(),
+                    );
                 Err(CtasFailure {
                     kind: CtasFailureKind::Internal,
                     message: original.message().to_owned(),

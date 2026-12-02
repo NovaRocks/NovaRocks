@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 use arrow::datatypes::{DataType, Field};
-use novarocks_sql_parser::Span;
 use novarocks_physical_plan::{
     Distribution, NodeKind, RowMultiplicity, SetOperationKind, StagePlacementPolicy, ValueOrigin,
 };
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql::compiler::{SqlCompileError, SqlCompileProgressError};
+use novarocks_sql_parser::Span;
 use novarocks_sql_testkit::{sql_source_with_declared_fields, try_sql_source_with_declared_fields};
 
 #[test]

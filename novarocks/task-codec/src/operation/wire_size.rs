@@ -160,10 +160,9 @@ pub fn task_domain(value: &TaskDomainUpdate) -> SizeResult {
     match value {
         TaskDomainUpdate::SplitAssignment(value) => split_assignment(value),
         TaskDomainUpdate::TaskDynamicFilter { version, payload } => {
-            let original = stored_message::<novarocks_proto::filter::RuntimeFilterEnvelope>(
-                payload.as_ref(),
-            )
-            .ok_or(WireSizeError::NotCodecProduced)?;
+            let original =
+                stored_message::<novarocks_proto::filter::RuntimeFilterEnvelope>(payload.as_ref())
+                    .ok_or(WireSizeError::NotCodecProduced)?;
             message(
                 2,
                 add(uint(1, version.get()), message(2, original.encoded_len())?)?,

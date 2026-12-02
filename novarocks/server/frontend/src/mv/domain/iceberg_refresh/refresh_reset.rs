@@ -355,7 +355,10 @@ async fn prepare_aggregate_layout(
         operation,
         context,
     )?;
-    state.layout = novarocks_mv::persistence::aggregate_state::AggregateStateLayoutReference::from_version(&version)
+    state.layout =
+        novarocks_mv::persistence::aggregate_state::AggregateStateLayoutReference::from_version(
+            &version,
+        )
         .map_err(|error| RefreshError::user(error.to_string()))?;
     Ok(Some((state, version)))
 }

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The original statement's joint admission and actual Native computation.
+//! The original statement's joint admission and actual computation.
 
 use super::*;
 use crate::query_execution::{
@@ -36,7 +36,7 @@ use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{
         ComputationReadyToken, ExecutionOutputObligation, ReservedExecutionIdentity,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     },
     session_control::GovernedActionContext,
 };
@@ -73,7 +73,7 @@ pub(crate) struct StatementStageAdmission {
     capacity: Option<QueryResultCapacityBinding>,
     q_wait: Option<novarocks_workload_control::joint_admission::JointProposalSlotWait>,
     busy: bool,
-    health: StatementNativeHealthFailure,
+    health: StatementBackendHealthFailure,
 }
 impl StatementStageAdmission {
     pub(crate) fn new(root: WorkScope, peak_bytes: u64) -> Self {
@@ -323,7 +323,7 @@ impl StatementStageAdmission {
     pub(crate) fn take_compute(&mut self) -> Option<InternalComputationGrant> {
         self.compute.take()
     }
-    pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.busy.then(|| self.health.clone())
     }
     /// Requires the original launcher/consumer's actual exit, or no launch.
@@ -442,13 +442,12 @@ pub(crate) struct StatementComputation<A: StatementComputationAssembly> {
     original: OriginalComputationStart,
     execution: Option<Result<ExecutionOutputObligation, QueryExecutionError>>,
     ready: Option<<A::Output as StatementComputationOutput>::Ready>,
-    exit_receipt: Option<
-        Result<novarocks_query::api::LogicalExecutionExitReceipt, QueryExecutionError>,
-    >,
-    close_failure: Option<StatementNativeHealthFailure>,
+    exit_receipt:
+        Option<Result<novarocks_query::api::LogicalExecutionExitReceipt, QueryExecutionError>>,
+    close_failure: Option<StatementBackendHealthFailure>,
     ready_confirmed: bool,
     local_exit_observed: bool,
-    native_tail_taken: bool,
+    tail_taken: bool,
     busy: bool,
     launcher: Arc<dyn LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
@@ -486,7 +485,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
             close_failure: None,
             ready_confirmed: false,
             local_exit_observed: false,
-            native_tail_taken: false,
+            tail_taken: false,
             busy: false,
             launcher,
             #[cfg(novarocks_dev_controls)]
@@ -510,7 +509,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         self.admission.capacity()
     }
     /// The original paid negative health cause; cloning conveys no exit fact.
-    pub(crate) fn retained_health(&self) -> StatementNativeHealthFailure {
+    pub(crate) fn retained_health(&self) -> StatementBackendHealthFailure {
         self.admission.health.clone()
     }
     pub(crate) fn preparation_connector_context(
@@ -541,8 +540,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
     pub(crate) fn computation_context(
         &self,
         original: &novarocks_query::admitted_query_context::QueryExecutionContext,
-    ) -> Result<novarocks_query::admitted_query_context::QueryExecutionContext, WorkError>
-    {
+    ) -> Result<novarocks_query::admitted_query_context::QueryExecutionContext, WorkError> {
         original.for_internal_computation(
             self.admission
                 .capacity()
@@ -564,7 +562,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
     ) -> Option<<A::Output as StatementComputationOutput>::Ready> {
         self.ready.take()
     }
-    pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.close_failure
             .clone()
             .or_else(|| self.admission.local_health_failure())
@@ -574,7 +572,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         &mut self,
         runtime: &(
             crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-            crate::native::data_runtime::FrontendDataRuntime,
+            crate::rpc::data_runtime::FrontendDataRuntime,
         ),
         io: &Arc<MetadataIoAdmission>,
         owner: &mut GovernedActionContext<'_>,
@@ -592,7 +590,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         &mut self,
         runtime: &(
             crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-            crate::native::data_runtime::FrontendDataRuntime,
+            crate::rpc::data_runtime::FrontendDataRuntime,
         ),
         io: &Arc<MetadataIoAdmission>,
         owner: &mut GovernedActionContext<'_>,
@@ -680,11 +678,11 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
     }
 
     /// A real Ready and the actual local CPU join permit the next business
-    /// phase. The original Native exit observer stays in this same Source.
+    /// phase. The original exit observer stays in this same Source.
     pub(crate) fn poll_ready_local_exit(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if self.busy || self.close_failure.is_some() {
             return Poll::Pending;
         }
@@ -705,7 +703,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
     fn poll_local_cpu_exit(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if self.local_exit_observed {
             return Poll::Ready(Ok(()));
         }
@@ -723,7 +721,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
             match cpu.poll_statement_closed(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(cause)) => {
-                    self.close_failure = Some(StatementNativeHealthFailure::actual_exit_unproven(
+                    self.close_failure = Some(StatementBackendHealthFailure::actual_exit_unproven(
                         "statement local computation exit is unproven",
                         cause,
                     ));
@@ -737,13 +735,13 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
     pub(crate) fn poll_actual_exit(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.poll_refused_exit(cx)
     }
     pub(crate) fn poll_refused_exit(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if self.busy || self.close_failure.is_some() {
             return Poll::Pending;
         }
@@ -755,7 +753,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
     fn poll_refused_exit_inner(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         match self.poll_local_cpu_exit(cx) {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(result) => result?,
@@ -788,7 +786,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
             && self.close_failure.is_none())
         .then_some(self.admission.peak_bytes)
     }
-    pub(crate) fn release_result_aliases(&mut self) -> Result<(), StatementNativeHealthFailure> {
+    pub(crate) fn release_result_aliases(&mut self) -> Result<(), StatementBackendHealthFailure> {
         if !self.local_exit_observed || self.ready.is_some() {
             return Err(self.admission.health.clone());
         }
@@ -799,22 +797,20 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
     }
     /// Install the exact original observer before a fallible domain observation.
     /// Refusal and unwind leave that observer in the caller's stable tail slot.
-    pub(crate) fn transfer_native_tail_then<T, E>(
+    pub(crate) fn transfer_tail_then<T, E>(
         &mut self,
-        target: &mut Option<StatementNativeTail>,
+        target: &mut Option<StatementTail>,
         observe: impl FnOnce() -> Result<T, E>,
-    ) -> Result<Result<T, E>, StatementNativeHealthFailure> {
+    ) -> Result<Result<T, E>, StatementBackendHealthFailure> {
         if target.is_some() {
             return Err(self.admission.health.clone());
         }
         self.release_result_aliases()?;
-        *target = Some(self.take_native_tail()?);
+        *target = Some(self.take_tail()?);
         Ok(observe())
     }
-    pub(crate) fn take_native_tail(
-        &mut self,
-    ) -> Result<StatementNativeTail, StatementNativeHealthFailure> {
-        if self.native_tail_taken
+    pub(crate) fn take_tail(&mut self) -> Result<StatementTail, StatementBackendHealthFailure> {
+        if self.tail_taken
             || !self.local_exit_observed
             || !self.ready_confirmed
             || self.ready.is_some()
@@ -831,8 +827,8 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         {
             return Err(self.admission.health.clone());
         }
-        self.native_tail_taken = true;
-        Ok(StatementNativeTail {
+        self.tail_taken = true;
+        Ok(StatementTail {
             exit: self.original.exit.take(),
             receipt: self.exit_receipt.take(),
             health: self.admission.health.clone(),
@@ -841,18 +837,16 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         })
     }
 }
-/// Same exact original Native observer after the actual local Ready handoff.
+/// Same exact original observer after the actual local Ready handoff.
 /// It carries no computation grant, CPU observer or second task owner.
-pub(crate) struct StatementNativeTail {
+pub(crate) struct StatementTail {
     exit: Option<novarocks_query::api::LogicalExecutionExitObserver>,
-    receipt: Option<
-        Result<novarocks_query::api::LogicalExecutionExitReceipt, QueryExecutionError>,
-    >,
-    health: StatementNativeHealthFailure,
+    receipt: Option<Result<novarocks_query::api::LogicalExecutionExitReceipt, QueryExecutionError>>,
+    health: StatementBackendHealthFailure,
     busy: bool,
     failed: bool,
 }
-impl StatementNativeTail {
+impl StatementTail {
     pub(crate) fn supervision_observation(
         &self,
     ) -> Option<novarocks_query::api::LogicalOwnerFailureObservation> {
@@ -867,7 +861,7 @@ impl StatementNativeTail {
     pub(crate) fn poll_exit(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if self.busy || self.failed {
             return Poll::Pending;
         }
@@ -894,7 +888,7 @@ impl StatementNativeTail {
             Poll::Ready(Ok(()))
         }
     }
-    pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         (self.busy || self.failed).then(|| self.health.clone())
     }
 }
@@ -914,10 +908,7 @@ fn original_supervision_observation(
 fn poll_original_supervision_failure(
     exit: Option<&mut novarocks_query::api::LogicalExecutionExitObserver>,
     receipt: Option<
-        &mut Result<
-            novarocks_query::api::LogicalExecutionExitReceipt,
-            QueryExecutionError,
-        >,
+        &mut Result<novarocks_query::api::LogicalExecutionExitReceipt, QueryExecutionError>,
     >,
     cx: &mut Context<'_>,
 ) -> Option<QueryExecutionError> {
@@ -937,8 +928,8 @@ impl std::fmt::Display for SourceExitUnproven {
     }
 }
 impl std::error::Error for SourceExitUnproven {}
-fn health() -> StatementNativeHealthFailure {
-    StatementNativeHealthFailure::actual_exit_unproven(
+fn health() -> StatementBackendHealthFailure {
+    StatementBackendHealthFailure::actual_exit_unproven(
         "statement computation local exit is unproven",
         Arc::new(SourceExitUnproven),
     )
@@ -953,14 +944,14 @@ mod tests {
         statistics::StatisticsRootResultDecoder,
     };
     use novarocks_query::cancellation::QueryCancellationSource;
-    struct NoNativeLaunch;
-    impl LogicalExecutionLauncher for NoNativeLaunch {
+    struct NoLaunch;
+    impl LogicalExecutionLauncher for NoLaunch {
         #[cfg(novarocks_dev_controls)]
         fn resolve_statement_observation(
             &self,
             _: &novarocks_failpoint::target_binding::StatementWorkNomination,
         ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
-            panic!("this fixture cannot resolve a Native statement observation")
+            panic!("this fixture cannot resolve a Statement execution observation")
         }
 
         fn start_read_in(
@@ -973,14 +964,12 @@ mod tests {
             #[cfg(novarocks_dev_controls)] _: Option<
                 crate::preparation_diagnostics::StatementObservationHandle,
             >,
-        ) -> Result<
-            novarocks_query::api::LogicalExecutionStartAttempt,
-            QueryExecutionError,
-        > {
-            panic!("the CPU-exit fixture cannot start a Native read")
+        ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>
+        {
+            panic!("the CPU-exit fixture cannot start a distributed read")
         }
         fn reserve_identity(&self) -> Result<ReservedExecutionIdentity, QueryExecutionError> {
-            panic!("Local EXPLAIN cannot reserve Native work")
+            panic!("Local EXPLAIN cannot reserve Work")
         }
         fn start_computation_in(
             &self,
@@ -992,11 +981,9 @@ mod tests {
             #[cfg(novarocks_dev_controls)] _: Option<
                 crate::preparation_diagnostics::StatementObservationHandle,
             >,
-        ) -> Result<
-            novarocks_query::api::LogicalExecutionStartAttempt,
-            QueryExecutionError,
-        > {
-            panic!("Local EXPLAIN cannot start Native work")
+        ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>
+        {
+            panic!("Local EXPLAIN cannot start backend work")
         }
     }
 
@@ -1031,25 +1018,23 @@ mod tests {
         }
     }
     #[tokio::test(flavor = "current_thread")]
-    async fn actual_local_join_is_required_and_does_not_fabricate_a_native_exit_observer() {
+    async fn actual_local_join_is_required_and_does_not_fabricate_a_rpc_exit_observer() {
         let (_control, root, binding, capacity) = admitted_internal_fixture();
         let mut cpu_owner = InternalResultCpuOwner::try_new_for_test().unwrap();
         let cancellation = QueryCancellationSource::new();
-        let cpu =
-            DomainCpuCustody::try_new(
-                InternalDomainState::Statistics(
-                    StatisticsRootResultDecoder::for_test_with_capacity([], &binding),
-                ),
-                binding.clone(),
-                cpu_owner.runtime(),
-                crate::native::data_runtime::FrontendDataRuntime::new(
-                    tokio::runtime::Handle::current(),
-                ),
-                cancellation.view(),
-            )
-            .unwrap();
+        let cpu = DomainCpuCustody::try_new(
+            InternalDomainState::Statistics(StatisticsRootResultDecoder::for_test_with_capacity(
+                [],
+                &binding,
+            )),
+            binding.clone(),
+            cpu_owner.runtime(),
+            crate::rpc::data_runtime::FrontendDataRuntime::new(tokio::runtime::Handle::current()),
+            cancellation.view(),
+        )
+        .unwrap();
         // The Ready boundary is already recorded; this test exercises its
-        // distinct actual local-CPU join and the absent Native-observer guard.
+        // distinct actual local-CPU join and the absent rpc-observer guard.
         let mut helper = StatementComputation::<OriginalCpuAssembly> {
             admission: StatementStageAdmission::new(root.owner.scope(), 0),
             initial: None,
@@ -1063,9 +1048,9 @@ mod tests {
             close_failure: None,
             ready_confirmed: true,
             local_exit_observed: false,
-            native_tail_taken: false,
+            tail_taken: false,
             busy: false,
-            launcher: Arc::new(NoNativeLaunch),
+            launcher: Arc::new(NoLaunch),
             #[cfg(novarocks_dev_controls)]
             observation: None,
         };
@@ -1078,7 +1063,7 @@ mod tests {
         ));
         assert!(helper.release_result_aliases().is_ok());
         assert!(helper.output.is_none());
-        assert!(helper.take_native_tail().is_err());
+        assert!(helper.take_tail().is_err());
         cpu.join_closed().await.unwrap();
         drop(helper);
         drop(cpu);
@@ -1092,8 +1077,8 @@ mod tests {
             .unwrap();
     }
     #[test]
-    fn absent_native_observer_and_absent_receipt_never_report_actual_exit() {
-        let mut tail = StatementNativeTail {
+    fn absent_rpc_observer_and_absent_receipt_never_report_actual_exit() {
+        let mut tail = StatementTail {
             exit: None,
             receipt: None,
             health: health(),
@@ -1210,7 +1195,7 @@ mod tests {
                 .install_internal_read_capacity_in(&io, &mut target)
                 .is_err()
         );
-        // This stage never launched Native work. Its original receiving value
+        // This stage never launched work. Its original receiving value
         // actually exits before its positive position and stage owner retire.
         drop(target.take());
         assert_eq!(result_capacity.snapshot().held_positions, [0; 4]);
@@ -1230,7 +1215,7 @@ mod tests {
 
     #[test]
     fn retired_unlaunched_client_stage_settles_its_inherited_deadline_cancel() {
-        use crate::query_execution::native_execution_adapter::source_cohort::tests::{
+        use crate::query_execution::backend_execution_adapter::source_cohort::tests::{
             drive, fixture,
         };
         use novarocks_workload_control::{CancellationReason, ControlIntent, ResultWindowClass};

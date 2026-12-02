@@ -28,9 +28,7 @@ use novarocks_mv::persistence::aggregate_state::{
     AggregateStateGroupKey, AggregateStateHash, AggregateStateLayout,
     AggregateStateLayoutReference, AggregateStateRelation, build_aggregate_state_layout_version,
 };
-use novarocks_query::api::{
-    StatementExternalEffectDisposition, StatementNativeHealthFailure,
-};
+use novarocks_query::api::{StatementBackendHealthFailure, StatementExternalEffectDisposition};
 use novarocks_spi::connector::write_stack::{
     ConnectorWriteBeginRequest, ConnectorWriteSessionFlavor,
 };
@@ -95,9 +93,7 @@ pub(crate) struct PrivateAggregateCreateInput<'a> {
 
 impl PrivateAggregateCreate {
     pub(crate) fn new(
-        session_properties: Arc<
-            novarocks_query::sql::session::registry::SessionPropertyInputs,
-        >,
+        session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
     ) -> Self {
         Self {
             stage: None,
@@ -398,7 +394,7 @@ impl PrivateAggregateCreate {
         }
     }
 
-    pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.empty.local_health_failure()
     }
 

@@ -25,7 +25,7 @@ use crate::query_execution::{
 };
 use crate::wake::StatusIntakeWake;
 use novarocks_query::{
-    api::StatementNativeHealthFailure, cancellation::QueryCancellationView,
+    api::StatementBackendHealthFailure, cancellation::QueryCancellationView,
     execution_error::ExecutionFailureInput,
 };
 use novarocks_workload_control::{ResultWindowAlias, WorkError, WorkScope};
@@ -40,7 +40,7 @@ use std::{
 pub(crate) enum MvTurnFailure {
     Admission(WorkError),
     Cpu(Arc<ExecutionFailureInput>),
-    Health(StatementNativeHealthFailure),
+    Health(StatementBackendHealthFailure),
 }
 
 /// This is the actual selected CPU input, including its site and full fact.
@@ -164,7 +164,7 @@ impl MvRefreshTurnCustody {
         self.failure = Some(failure.clone());
         Poll::Ready(Err(failure))
     }
-    pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         if let Some(MvTurnFailure::Health(failure)) = &self.failure {
             return Some(failure.clone());
         }
@@ -222,7 +222,7 @@ impl MvRefreshTurnCustody {
             {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(cause)) => {
-                    let failure = StatementNativeHealthFailure::actual_exit_unproven(
+                    let failure = StatementBackendHealthFailure::actual_exit_unproven(
                         "original MV pure turn actual exit is unproven",
                         cause,
                     );
@@ -240,7 +240,7 @@ impl MvRefreshTurnCustody {
                         .unwrap()
                         .local_health_failure()
                         .unwrap_or_else(|| {
-                            StatementNativeHealthFailure::actual_exit_unproven(
+                            StatementBackendHealthFailure::actual_exit_unproven(
                                 "original MV foreign turn remains poisoned after its CPU failure",
                                 Arc::new(SelectedCpuFailure(failure.clone())),
                             )
@@ -298,7 +298,7 @@ impl MvRefreshTurnCustody {
     pub(crate) fn poll_closed(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if self.closed {
             return Poll::Ready(Ok(()));
         }
@@ -306,7 +306,7 @@ impl MvRefreshTurnCustody {
             match job.poll_closed(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(cause)) => {
-                    let failure = StatementNativeHealthFailure::actual_exit_unproven(
+                    let failure = StatementBackendHealthFailure::actual_exit_unproven(
                         "original MV CPU close is unproven",
                         cause,
                     );

@@ -160,7 +160,7 @@ impl QueryAttemptReservation {
     }
 
     /// The initializer borrows its original reservation through the one-shot
-    /// Native drain. The reservation continues to anchor terminal material.
+    /// drain. The reservation continues to anchor terminal material.
     pub(crate) fn drain_credential_leases(
         &self,
     ) -> Result<QueryCredentialLeases, crate::query_execution::contract::DistributedQueryError>
@@ -171,7 +171,7 @@ impl QueryAttemptReservation {
 
 impl Drop for QueryAttemptReservation {
     fn drop(&mut self) {
-        // Abandonment closes collection/Native transfer rights. It does not
+        // Abandonment closes collection/transfer rights. It does not
         // prove any asynchronous initializer or external operation has exited.
         // An explicit terminal owner observes validation errors before Drop.
         let _ = self.seal_for_terminal();
@@ -180,14 +180,14 @@ impl Drop for QueryAttemptReservation {
 
 pub enum PreparedQueryOperation {
     /// Plain read query owned by Query Application. The carrier retains the
-    /// frozen logical description and the reusable Native attempt template;
+    /// frozen logical description and the reusable attempt template;
     /// it cannot be downgraded to one legacy coordinator round.
     LogicalRead(PreparedLogicalRead),
 }
 
 /// Move-only plain SELECT handoff into the Query Application runtime.
 ///
-/// The three fields originate in one semantic/native finalization. Keeping
+/// The three fields originate in one semantic/finalization. Keeping
 /// them private prevents callers from pairing an immutable description with a
 /// different attempt template or resolved option set.
 pub struct PreparedLogicalRead {
@@ -217,15 +217,13 @@ impl PreparedLogicalRead {
             || self.description.recovery() != RecoveryMode::RestartAttemptBeforeVisibility
             || !self
                 .description
-                .matches_plan_seal(self.attempt_template.native_manifest_template().plan())
+                .matches_plan_seal(self.attempt_template.manifest_template().plan())
         {
             return Err("ordinary Read has a foreign output, recovery, or plan seal");
         }
         Ok(())
     }
-    pub(crate) fn row_carrier(
-        &self,
-    ) -> Result<novarocks_query::api::ResultRowCarrier, String> {
+    pub(crate) fn row_carrier(&self) -> Result<novarocks_query::api::ResultRowCarrier, String> {
         self.description.row_carrier()
     }
 
@@ -320,14 +318,14 @@ fn render_profile_result(
     }
     lines.extend(diagnostics);
     if let Some(apply) =
-        crate::query_execution::profile::collect_native_runtime_filter_apply_from_profile_trees(
+        crate::query_execution::profile::collect_backend_runtime_filter_apply_from_profile_trees(
             &fragment_profiles,
         )
     {
         lines.push(apply.to_string());
     }
     if let Some(apply) =
-        crate::query_execution::profile::collect_native_scan_conjunct_apply_from_profile_trees(
+        crate::query_execution::profile::collect_scan_conjunct_apply_from_profile_trees(
             &fragment_profiles,
         )
     {
@@ -373,7 +371,7 @@ fn render_profile_result(
 }
 
 impl PreparedQueryCompletion {
-    /// Render the accepted computation with its independent, exact Native
+    /// Render the accepted computation with its independent, exact
     /// diagnostic snapshot. A missing diagnostic is not a missing Ready cut.
     pub(crate) fn complete_profile_observation(
         self,
@@ -418,7 +416,7 @@ impl PreparedQueryCompletion {
                         .fragments()
                         .get(&novarocks_physical_plan::FragmentId::new(*fragment))
                         .ok_or_else(|| "EXPLAIN ANALYZE diagnostic Task names an absent plan fragment".to_string())?;
-                    let root = i32::try_from(fragment.root().get()).map_err(|_| "EXPLAIN ANALYZE fragment root exceeds native profile range".to_string())?;
+                    let root = i32::try_from(fragment.root().get()).map_err(|_| "EXPLAIN ANALYZE fragment root exceeds execution profile range".to_string())?;
                     match fact {
                         ProfileTaskDiagnostic::Available(info) => {
                             if info.final_status().identity() != *task {
@@ -490,7 +488,7 @@ fn render_completed_profile(
         .flat_map(|(fragment_id, fragment)| {
             fragment.nodes().keys().map(move |node_id| {
                 let wire_id = i32::try_from(node_id.get()).map_err(|_| {
-                    "completed EXPLAIN ANALYZE node ID exceeds native profile range".to_string()
+                    "completed EXPLAIN ANALYZE node ID exceeds execution profile range".to_string()
                 })?;
                 let observation = actuals.get(&wire_id).map_or(
                     SqlExplainObservation::Unavailable(
@@ -531,7 +529,8 @@ fn render_completed_profile(
         .iter()
         .map(|(fragment_id, fragment)| {
             let root_id = i32::try_from(fragment.root().get()).map_err(|_| {
-                "completed EXPLAIN ANALYZE fragment root exceeds native profile range".to_string()
+                "completed EXPLAIN ANALYZE fragment root exceeds execution profile range"
+                    .to_string()
             })?;
             let observation = per_fragment.get(&root_id).map_or(
                 SqlExplainObservation::Unavailable(
@@ -656,7 +655,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_connector_summary_includes_carrier_native_counters() {
+    fn typed_connector_summary_includes_carrier_counters() {
         assert_eq!(
             super::TYPED_CONNECTOR_COUNTER_NAMES,
             [

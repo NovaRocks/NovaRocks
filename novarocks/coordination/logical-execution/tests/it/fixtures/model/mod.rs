@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Passive, seeded external ports for the real LP Core. No AP/Native/host
+//! Passive, seeded external ports for the real LP Core. No AP/Backend/host
 //! execution or physical-resource exit is inferred from these value models.
 mod result;
 pub(crate) use result::*;

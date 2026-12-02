@@ -22,9 +22,9 @@ use arrow::buffer::{OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::{Field, Schema, i256};
 use novarocks_result_types::{NamedRenderField, RenderPresentation as P, TrinoJsonFacts};
 use novarocks_type_contract::TemporalValue;
-fn field(native_type: N, nullable: bool) -> RenderField {
+fn field(render_type: N, nullable: bool) -> RenderField {
     RenderField {
-        native_type,
+        render_type,
         nullable,
         presentation: P::TrinoValue,
     }
@@ -669,7 +669,7 @@ fn nested_rows_arrays_and_map_keys_use_their_distinct_projections() {
         vec![list],
         None,
     ));
-    let native = N::Struct(vec![NamedRenderField {
+    let render_type = N::Struct(vec![NamedRenderField {
         name: "values".into(),
         field: lf,
     }]);
@@ -677,7 +677,7 @@ fn nested_rows_arrays_and_map_keys_use_their_distinct_projections() {
         payloads(
             encoder(
                 vec![array],
-                vec![field(native, true)],
+                vec![field(render_type, true)],
                 TrinoJsonFacts::default()
             ),
             7
@@ -961,7 +961,7 @@ fn explicit_trino_facts_select_the_direct_wire_encoder() {
         source_slot: None,
         name: "v".into(),
         field: RenderField {
-            native_type: N::String,
+            render_type: N::String,
             presentation,
             nullable: true,
         },
@@ -979,7 +979,7 @@ fn explicit_trino_facts_select_the_direct_wire_encoder() {
 }
 
 #[test]
-fn nulls_of_every_supported_native_family_are_json_null() {
+fn nulls_of_every_supported_family_are_json_null() {
     use arrow::datatypes::DataType as D;
     let mut types = vec![
         (N::Null, D::Null),
@@ -1064,7 +1064,7 @@ fn nulls_of_every_supported_native_family_are_json_null() {
         .collect();
     let fields = types
         .iter()
-        .map(|(native, _)| field(native.clone(), true))
+        .map(|(render_type, _)| field(render_type.clone(), true))
         .collect();
     let expected = format!("[{}]", vec!["null"; types.len()].join(","));
     assert_eq!(

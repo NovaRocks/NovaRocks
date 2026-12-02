@@ -30,9 +30,7 @@ use arrow::datatypes::{DataType, Field, Int64Type};
 use novarocks_expression::{
     EvaluationEnvironment, ScopeColumn, ScopeLayout, ScopeLayouts, compile_expr_set_pure,
 };
-use novarocks_expression_types::{
-    ExprKind, LegacyBindingMetadata, PhysicalCallRequest, RootScope,
-};
+use novarocks_expression_types::{ExprKind, LegacyBindingMetadata, PhysicalCallRequest, RootScope};
 use novarocks_functions::{
     CallEffectInput, ConstantPool, FunctionArgument, FunctionBindingRequest,
     FunctionBindingSelection, FunctionKind, FunctionResultType, PureCallPreparation,

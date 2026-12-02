@@ -17,7 +17,7 @@
 
 //! Original S4 tier: current AP Core, real H2 Source and exact Root carrier.
 //! Open/ordinary protocol acknowledgements are explicit protocol-fixture
-//! inputs. They claim no Native Create, Worker, logical Ready or resource grant.
+//! inputs. They claim no Backend Create, Worker, logical Ready or resource grant.
 #[path = "current_covered_recovery/terminal.rs"]
 mod terminal;
 
@@ -28,10 +28,8 @@ use crate::{
         logical::adapter::{LogicalEffectEnvelope, LogicalHostEffect},
         transport_withdrawal::AttemptEffectEnvelope,
     },
-    native::{
-        data_runtime::FrontendDataRuntime, task_transport::tests::Loopback, transport::Client,
-    },
-    query_execution::native_execution_adapter::source_cohort::tests as wc,
+    query_execution::backend_execution_adapter::source_cohort::tests as wc,
+    rpc::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback, transport::Client},
     task_execution::host::{
         adapter::descriptor,
         custody::{OriginalTransportJoinObligation, tests::original_transport_join_id},
@@ -168,7 +166,7 @@ impl StepContext for PaidUnits<'_, '_> {
     ) -> QueueStage {
         // AdmitQueuedInput remains a SCRIPTED protocol intent. No queue grant
         // is fabricated by this lower-tier Root/observation test.
-        panic!("the observation fixture never grants or dispatches Native work");
+        panic!("the observation fixture never grants or dispatches Work");
     }
 }
 #[derive(Clone)]
@@ -276,8 +274,8 @@ impl TestActor for CurrentCore {
                     AttemptInputClaim {
                         source,
                         input: id,
-                        native_cut: Some(AttemptSourceCut {
-                            source: self.sources.native,
+                        backend_cut: Some(AttemptSourceCut {
+                            source: self.sources.backend_source,
                             tail: None,
                         }),
                         selected_cut: Some(AttemptSourceCut {
@@ -404,8 +402,12 @@ impl TestActor for CurrentCore {
                     }
                     EffectBody::Port(port)
                         if self.mode.failure().is_none()
-                            && matches!(&port.body, AttemptToLogicalBody::AttemptTerminal(
-                                novarocks_attempt::port_output::AttemptTerminal::Completed)) =>
+                            && matches!(
+                                &port.body,
+                                AttemptToLogicalBody::AttemptTerminal(
+                                    novarocks_attempt::port_output::AttemptTerminal::Completed
+                                )
+                            ) =>
                     {
                         // The SAME public Core selected its passive Completed
                         // fact after the original Seal and normal drain. This
@@ -487,8 +489,7 @@ impl TestActor for Logical {
                 )
                 .unwrap(),
             FrontendInput::Logical(input) => {
-                let novarocks_logical_execution::input::LogicalInput::AttemptPort(message) =
-                    *input
+                let novarocks_logical_execution::input::LogicalInput::AttemptPort(message) = *input
                 else {
                     panic!("exact original AP fact");
                 };
@@ -601,7 +602,7 @@ impl Rig {
         start.sources.publication = AttemptSourceId(n(3));
         start.sources.observation = AttemptSourceId(n(4));
         start.sources.subscription = AttemptSourceId(n(5));
-        start.sources.native = AttemptSourceId(n(6));
+        start.sources.backend_source = AttemptSourceId(n(6));
         start.sources.transport = AttemptSourceId(n(7));
         start.sources.capacity = AttemptSourceId(n(8));
         start.sources.membership = AttemptSourceId(n(9));
@@ -963,7 +964,7 @@ impl Rig {
             };
             if request.generation == n(1) {
                 assert_eq!(request.participation, self.participation);
-                // The preinstalled metadata-only generation has no Native Source row.
+                // The preinstalled metadata-only generation has no Backend Source row.
                 continue;
             }
             source.adjust_read_window(request).unwrap();
@@ -1122,8 +1123,7 @@ impl Rig {
                         request,
                         participation,
                         sampled_at: self.clock.now(),
-                        observation:
-                            novarocks_attempt::input::MembershipObservation::Unobserved,
+                        observation: novarocks_attempt::input::MembershipObservation::Unobserved,
                     }),
                 );
                 changed = true;
@@ -1176,14 +1176,13 @@ impl Rig {
                         panic!("real Root port");
                     };
                     let original = effect.clone();
-                    let projected =
-                        novarocks_attempt::port_projection::project_attempt_message(
-                            port,
-                            &mut |_| None,
-                            &mut |_, _| None,
-                            &mut |_, _, _| None,
-                        )
-                        .unwrap();
+                    let projected = novarocks_attempt::port_projection::project_attempt_message(
+                        port,
+                        &mut |_| None,
+                        &mut |_, _| None,
+                        &mut |_, _, _| None,
+                    )
+                    .unwrap();
                     let ack = if matches!(&port.body, AttemptToLogicalBody::RootStatus(_)) {
                         let receipt = loan
                             .publish_root_status_now(&self.runtime, &ticket, projected)
@@ -1299,10 +1298,10 @@ impl Rig {
         }
     }
 }
-// Before ANY actual Actor/Scope/Native job is bound, establish the original
+// Before ANY actual Actor/Scope/Backend job is bound, establish the original
 // declared pure-protocol prefix through public Core inputs and emitted actions.
 // These reservation/grant references are metadata stubs, like strict_tail's
-// pure fixture. None is ever presented to Native IO, WC, CR or the later actor.
+// pure fixture. None is ever presented to RPC IO, WC, CR or the later actor.
 fn preinstalled_protocol(
     start: novarocks_attempt::start::AttemptStart,
     mode: &SeedMode,
@@ -1362,7 +1361,7 @@ fn preinstalled_protocol(
     let leaf = *tasks.iter().find(|task| **task != root).unwrap();
     let mut core = Core::new(start).unwrap();
     // Pure metadata from the same public Core output, before any actual
-    // Actor, Work or Native source exists. This grants no physical capacity.
+    // Actor, Work or Backend source exists. This grants no physical capacity.
     let establish_metadata = |operation: &OperationIntent| {
         let OperationIntent::EstablishParticipation {
             envelope,
@@ -1547,9 +1546,9 @@ fn preinstalled_protocol(
                 AttemptInputClaim {
                     source,
                     input: id,
-                    native_cut: Some(AttemptSourceCut {
-                        source: sources.native,
-                        tail: (source == sources.native).then_some(id),
+                    backend_cut: Some(AttemptSourceCut {
+                        source: sources.backend_source,
+                        tail: (source == sources.backend_source).then_some(id),
                     }),
                     selected_cut: Some(AttemptSourceCut {
                         source: sources.observation,
@@ -1735,7 +1734,7 @@ fn preinstalled_protocol(
             }
             EffectBody::SendBatch { batch, .. } => {
                 post(
-                    sources.native,
+                    sources.backend_source,
                     AttemptInput::Executor(ExecutorFact::SendStarted {
                         effect: effect.id,
                         started_at: MonotonicInstant::ORIGIN,
@@ -1764,7 +1763,7 @@ fn preinstalled_protocol(
                                     .0
                             );
                             post(
-                                sources.native,
+                                sources.backend_source,
                                 AttemptInput::Executor(ExecutorFact::EstablishRpcStarted {
                                     effect: effect.id,
                                     operation: operation.operation_id(),
@@ -1822,12 +1821,12 @@ fn preinstalled_protocol(
                                 ParticipationState::Aborting,
                             ))
                         }
-                        other => panic!("unexpected pristine Native protocol operand: {other:?}"),
+                        other => panic!("unexpected pristine RPC protocol operand: {other:?}"),
                     };
                     let generation: SendGeneration =
                         *generations.get(&operation.operation_id()).unwrap();
                     post(
-                        sources.native,
+                        sources.backend_source,
                         AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
                             generation,
                             reply: OperationReply {
@@ -1893,7 +1892,7 @@ fn preinstalled_protocol(
                 );
                 assert_eq!(exact, participation);
                 assert_eq!(generation, n(1));
-                // Pure virtual-prefix input only: there is no actual Native
+                // Pure virtual-prefix input only: there is no actual Backend
                 // job, Work, Scope or Join to claim here, before any binding.
                 post(
                     sources.subscription,
@@ -1983,7 +1982,7 @@ impl Rig {
             observer,
             panic.clone(),
         )
-        .unwrap_or_else(|e| panic!("same original Native Work: {}", e.error));
+        .unwrap_or_else(|e| panic!("same original backend Work: {}", e.error));
         assert!(handoff.owns_exit(&exit));
         let failure = SubscriptionFailureRecord::new(
             effect,
@@ -1997,10 +1996,10 @@ impl Rig {
         let out = result.clone();
         handoff
             .spawn(&Handle::current(), exit, move |exit, _| {
-                let running = run_future(exit, generation.run_native(client, failed), panic_in);
+                let running = run_future(exit, generation.run_backend(client, failed), panic_in);
                 async move {
                     let Ok(Ok(end)) = running.await else {
-                        panic!("actual Native generation");
+                        panic!("actual backend generation");
                     };
                     *out.lock().unwrap() = Some(end);
                 }
@@ -2259,14 +2258,15 @@ async fn settle_original(
 struct Run {
     rig: Rig,
     peer: Option<Loopback>,
-    native: Option<FrontendDataRuntime>,
+    data_runtime: Option<FrontendDataRuntime>,
     control: Option<novarocks_workload_control::WorkloadControl>,
     root: Option<novarocks_workload_control::RootWork>,
     driver: Option<novarocks_workload_control::joint_admission::JointProgressDriver>,
     capacity: Option<novarocks_workload_control::ResultCapacityHandle>,
     window: Option<novarocks_workload_control::ResultWindowGrant>,
-    cohort:
-        Option<crate::query_execution::native_execution_adapter::source_cohort::NativeSourceCohort>,
+    cohort: Option<
+        crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
+    >,
     source: Option<Arc<SubscriptionSource<FrontendActor>>>,
     jobs: [Option<Original>; 2],
 }
@@ -2292,7 +2292,7 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
     let mut retained = Retained(Some(Box::new(Run {
         rig: Rig::new(),
         peer: None,
-        native: None,
+        data_runtime: None,
         control: None,
         root: None,
         driver: None,
@@ -2385,11 +2385,11 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
     );
     let source = c.source.as_ref().unwrap();
     let source_scope = source.scope().unwrap();
-    c.native = Some(FrontendDataRuntime::new(Handle::current()));
+    c.data_runtime = Some(FrontendDataRuntime::new(Handle::current()));
     let client = Client::for_backend_in(
         Arc::from([peer.descriptor(rig.participation.backend_process_id())]),
         0,
-        c.native.as_ref().unwrap().clone(),
+        c.data_runtime.as_ref().unwrap().clone(),
     );
     let [first_slot, second_slot] = &mut c.jobs;
     *first_slot = Some(rig.start(source, effect, request, client.clone()));
@@ -2463,8 +2463,7 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
         matches!(
             &effect.body,
             EffectBody::AdmitQueuedInput {
-                operation:
-                    novarocks_attempt::effect::OperationIntent::QuiesceParticipation(_),
+                operation: novarocks_attempt::effect::OperationIntent::QuiesceParticipation(_),
                 ..
             }
         )
@@ -2612,13 +2611,13 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
     );
     {
         let seen = rig.seen.lock().unwrap();
-        let reply = seen
-            .iter()
-            .find(|message| {
-                matches!(&message.body,
+        let reply =
+            seen.iter()
+                .find(|message| {
+                    matches!(&message.body,
         novarocks_coordination_types::logical_port::AttemptToLogicalBody::SealResult {..})
-            })
-            .unwrap();
+                })
+                .unwrap();
         assert_eq!(reply.activation, rig.activation);
         assert!(matches!(&reply.body,
         novarocks_coordination_types::logical_port::AttemptToLogicalBody::SealResult {token,result}
@@ -2657,20 +2656,20 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
         c.capacity.take(),
     ));
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    c.native
+    c.data_runtime
         .as_mut()
         .unwrap()
         .drain_original_apply_until(deadline)
         .await
         .unwrap();
-    c.native
+    c.data_runtime
         .as_mut()
         .unwrap()
-        .drain_native_outgoing_until(deadline)
+        .drain_rpc_outgoing_until(deadline)
         .await
         .unwrap();
     assert!(c.peer.as_mut().unwrap().settle().await);
-    drop((c.native.take(), c.peer.take()));
+    drop((c.data_runtime.take(), c.peer.take()));
     // Complete the same actual Root only after all original Source jobs,
     // aliases and child accounting above have actually exited. Keep the
     // unique process Control and driver in whole-original custody on failure.

@@ -741,10 +741,7 @@ fn first_and_later_recipe_construction_refusals_leave_no_receiver() {
             )
             .unwrap_err();
         let fact = novarocks_failure_types::FailureProjection::failure_fact(&stopped);
-        assert_eq!(
-            fact.class(),
-            novarocks_failure_types::FailureClass::Control
-        );
+        assert_eq!(fact.class(), novarocks_failure_types::FailureClass::Control);
         assert_eq!(fact.reason().code(), 102);
         assert_eq!(
             factory.begins.load(std::sync::atomic::Ordering::SeqCst),
@@ -788,7 +785,7 @@ impl UnitFixture {
             2,
             std::time::Duration::from_secs(30),
             std::num::NonZeroUsize::new(
-                novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+                novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
             )
             .expect("unit bound"),
         )
@@ -846,7 +843,8 @@ impl UnitFixture {
                 Arc::new(RuntimeErrorState::for_task(Arc::new(
                     task.view(TaskFailurePhase::Execution),
                 ))),
-                novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES as u64,
+                novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
+                    as u64,
                 None,
             )
             .unwrap();
@@ -1791,7 +1789,7 @@ fn decode_root_result_chunks_uses_expected_schema_positionally() {
 }
 
 #[test]
-fn native_exchange_publication_retains_descriptor_metadata_ownership() {
+fn exchange_publication_retains_descriptor_metadata_ownership() {
     use crate::exec::chunk::{RootArrayStorageLimits, borrowed_root_chunk_storage};
     use novarocks_types::arrow_metadata_owner::{
         ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnerLimits,
@@ -2294,7 +2292,7 @@ fn eos_completion_counts_unique_sender_instances() {
 }
 
 #[test]
-fn native_senders_keep_independent_wire_metadata_by_exact_identity() {
+fn rpc_senders_keep_independent_wire_metadata_by_exact_identity() {
     let first = exchange_test_chunk("_cse_0");
     let second_schema = ChunkSchema::try_ref_from_schema_and_slot_ids(
         first.record_batch().schema().as_ref(),
@@ -2390,7 +2388,7 @@ fn positional_receiver_binds_a_reversed_slot_sender_by_wire_position() {
         })
         .collect();
     let expected = Arc::new(ChunkSchema::try_new_typed(slots, storage).unwrap());
-    let sender = ExchangeSenderIdentity::native(UniqueId::new(1, 1), 0);
+    let sender = ExchangeSenderIdentity::remote_task(UniqueId::new(1, 1), 0);
     let column = |chunk: &Chunk, slot: u32| -> Vec<i64> {
         chunk
             .column_by_slot_id(SlotId::new(slot))
@@ -2508,7 +2506,7 @@ fn positional_receiver_binds_a_reversed_slot_sender_by_wire_position() {
     );
 }
 
-fn native_stream_fixture() -> (UnitFixture, ExchangeUnitReceiverFrame, Chunk) {
+fn stream_fixture() -> (UnitFixture, ExchangeUnitReceiverFrame, Chunk) {
     let chunk = exchange_test_chunk("k2");
     let f = UnitFixture::new(plain_declaration(chunk.chunk_schema()), 1);
     let frame = f.frame(
@@ -2521,10 +2519,10 @@ fn native_stream_fixture() -> (UnitFixture, ExchangeUnitReceiverFrame, Chunk) {
 }
 
 #[test]
-fn native_exchange_decode_failure_does_not_advance_and_unit_replays_are_idempotent() {
+fn exchange_decode_failure_does_not_advance_and_unit_replays_are_idempotent() {
     // A real decoder refusal retains its Task source; physical lease release
     // neither advances custody nor turns that refusal into a retry success.
-    let (invalid_fixture, frame, _) = native_stream_fixture();
+    let (invalid_fixture, frame, _) = stream_fixture();
     let invalid = invalid_fixture.frame(0, 1, vec![0xff], false);
     invalid_fixture.register(&invalid);
     let error = invalid_fixture
@@ -2556,7 +2554,7 @@ fn native_exchange_decode_failure_does_not_advance_and_unit_replays_are_idempote
         0
     );
 
-    let (f, frame, _) = native_stream_fixture();
+    let (f, frame, _) = stream_fixture();
     let ungranted_gap = f.frame(0, 2, frame.payload.to_vec(), false);
     let ExchangeUnitItem::Unit { demand, .. } = ungranted_gap.item else {
         unreachable!()
@@ -2632,7 +2630,7 @@ fn native_exchange_decode_failure_does_not_advance_and_unit_replays_are_idempote
     // Granted units may arrive out of order, but neither custody nor the
     // Source queue can skip the missing prefix. This replaces the old wire
     // implementation's blanket gap refusal with the Unit contract.
-    let (reordered, first, _) = native_stream_fixture();
+    let (reordered, first, _) = stream_fixture();
     let second = reordered.frame(0, 2, first.payload.to_vec(), false);
     reordered.register(&first);
     reordered.register(&second);
@@ -2662,8 +2660,8 @@ fn native_exchange_decode_failure_does_not_advance_and_unit_replays_are_idempote
 }
 
 #[test]
-fn native_exchange_invalid_schema_retains_its_task_failure_without_custody() {
-    let (f, frame, _) = native_stream_fixture();
+fn exchange_invalid_schema_retains_its_task_failure_without_custody() {
+    let (f, frame, _) = stream_fixture();
     let incompatible = exchange_test_zero_column_chunk(1);
     let invalid = f.frame(0, 1, online_unit(&[incompatible], true).unwrap(), false);
     f.register(&invalid);
@@ -2687,9 +2685,9 @@ fn native_exchange_invalid_schema_retains_its_task_failure_without_custody() {
 }
 
 #[test]
-fn native_exchange_consumed_requires_source_exhaustion_and_retains_final_data_end_sequence() {
+fn exchange_consumed_requires_source_exhaustion_and_retains_final_data_end_sequence() {
     use super::{ExchangeCloseDisposition, SourcedExchangePopResult};
-    let (f, mut frame, chunk) = native_stream_fixture();
+    let (f, mut frame, chunk) = stream_fixture();
     let ExchangeUnitItem::Unit { end_after_unit, .. } = &mut frame.item else {
         unreachable!()
     };
@@ -2729,9 +2727,9 @@ fn native_exchange_consumed_requires_source_exhaustion_and_retains_final_data_en
 }
 
 #[test]
-fn native_exchange_empty_end_is_consumed_only_at_input_exhaustion() {
+fn exchange_empty_end_is_consumed_only_at_input_exhaustion() {
     use super::ExchangeCloseDisposition;
-    let (f, _, _) = native_stream_fixture();
+    let (f, _, _) = stream_fixture();
     let frame = f.end(0, 1);
     let stream = frame.stream;
     f.receive(frame).unwrap();
@@ -2749,8 +2747,8 @@ fn native_exchange_empty_end_is_consumed_only_at_input_exhaustion() {
 }
 
 #[test]
-fn native_exchange_concurrent_same_sequence_has_one_admission() {
-    let (f, frame, _) = native_stream_fixture();
+fn exchange_concurrent_same_sequence_has_one_admission() {
+    let (f, frame, _) = stream_fixture();
     f.register(&frame);
     let barrier = Arc::new(std::sync::Barrier::new(3));
     let handles = (0..2)
@@ -2875,7 +2873,7 @@ fn paused_decoder_fixture(
         f.registry
             .decode_chunks_for_sender(
                 f.key,
-                ExchangeSenderIdentity::native(
+                ExchangeSenderIdentity::remote_task(
                     stream.source().task_key(),
                     stream.source().sender_ordinal(),
                 ),
@@ -2893,7 +2891,7 @@ fn paused_decoder_fixture(
     (f, frame, observed, release)
 }
 #[test]
-fn native_exchange_one_stream_decoder_does_not_serialize_other_sources() {
+fn exchange_one_stream_decoder_does_not_serialize_other_sources() {
     let (f, first, entered, release) = paused_decoder_fixture(2);
     let second = f.frame(1, 1, first.payload.to_vec(), false);
     f.register(&second);
@@ -2923,7 +2921,7 @@ fn native_exchange_one_stream_decoder_does_not_serialize_other_sources() {
     );
 }
 #[test]
-fn native_exchange_cancellation_retains_slots_until_actual_decoder_exit() {
+fn exchange_cancellation_retains_slots_until_actual_decoder_exit() {
     let (f, frame, entered, release) = paused_decoder_fixture(1);
     let registry = f.registry.clone();
     let key = f.key;

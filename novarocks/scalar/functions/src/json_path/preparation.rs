@@ -222,7 +222,7 @@ pub fn validate_dispatch<C>(
         let ty = &input.value_type;
         let valid = ty.data_type() == &DataType::Null
             || match input.format {
-                JsonPathInputFormat::Native => ty.logical_type() == ValueLogicalType::Json,
+                JsonPathInputFormat::JsonValue => ty.logical_type() == ValueLogicalType::Json,
                 JsonPathInputFormat::Text => matches!(
                     ty.value_type().kind(),
                     ValueKind::String | ValueKind::BoundedCharacter(_)
@@ -241,7 +241,7 @@ pub fn validate_dispatch<C>(
         JsonPathPolicy::Exists { .. } => result.data_type() == &DataType::Boolean,
         JsonPathPolicy::Value { .. } => super::supports_path_scalar_type(result),
         JsonPathPolicy::Query { output, .. } => match output {
-            JsonPathOutput::Native => result.logical_type() == ValueLogicalType::Json,
+            JsonPathOutput::JsonValue => result.logical_type() == ValueLogicalType::Json,
             JsonPathOutput::Text { .. } => result.value_type().kind() == &ValueKind::String,
             JsonPathOutput::Binary { .. } => result.value_type().kind() == &ValueKind::Binary,
         },

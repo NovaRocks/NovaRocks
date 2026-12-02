@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A finite, activation-exact handoff between the fixed FA consumer and Native owner.
+//! A finite, activation-exact handoff between the fixed FA consumer and owner.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
@@ -128,9 +128,9 @@ enum Closed {
 impl Closed {
     fn error(self) -> QueryExecutionError {
         handoff_error(match self {
-            Self::ProducerDropped => "the original Native handoff producer exited before transfer",
-            Self::OwnerConverging => "the original Native owner converged before consumer transfer",
-            Self::ReplacedBeforeClaim => "the original unclaimed Native handoff was superseded",
+            Self::ProducerDropped => "the original Handoff producer exited before transfer",
+            Self::OwnerConverging => "the original Owner converged before consumer transfer",
+            Self::ReplacedBeforeClaim => "the original unclaimed Handoff was superseded",
         })
     }
 }
@@ -181,7 +181,7 @@ pub(crate) struct AttemptHandoffOfferPort {
     mailbox: Arc<Mailbox>,
 }
 /// Only the fixed consumer receives this endpoint. It cannot reserve, stage,
-/// bind or redirect a Native attempt.
+/// bind or redirect an attempt.
 pub(crate) struct AttemptHandoffClaimPort {
     mailbox: Arc<Mailbox>,
 }
@@ -279,7 +279,7 @@ impl Mailbox {
                 .is_some_and(|held| held.execution == execution)
             {
                 return Err(handoff_error(
-                    "internal handoff repeats an unclaimed Native attempt",
+                    "internal handoff repeats an unclaimed Attempt",
                 ));
             }
             offer.replace(Arc::clone(&cell))
@@ -294,7 +294,7 @@ impl Mailbox {
     }
 }
 
-/// Move-only and private to the original Native behavior. Binding records the
+/// Move-only and private to the original behavior. Binding records the
 /// exact activation already issued to that original factory; it grants no work.
 pub(crate) struct AttemptHandoffProducer {
     cell: Arc<Cell>,
@@ -373,7 +373,7 @@ impl AttemptHandoffProducer {
     }
 
     /// Dormant/active convergence calls this before awaiting remote cleanup.
-    /// It releases no Native pump, RPC, CPU receipt, or actual-exit obligation.
+    /// It releases no pump, RPC, CPU receipt, or actual-exit obligation.
     pub(crate) fn retire_unclaimed(&mut self) {
         self.cell.close(Closed::OwnerConverging);
     }
@@ -409,14 +409,14 @@ async fn claim_exact(
             .offer
             .lock()
             .map_err(|_| handoff_error("internal handoff offer lock was poisoned"))?;
-        let cell = offer.as_ref().ok_or_else(|| {
-            handoff_error("internal consumer has no original Native handoff offer")
-        })?;
+        let cell = offer
+            .as_ref()
+            .ok_or_else(|| handoff_error("internal consumer has no original Handoff offer"))?;
         if cell.execution != key.activation.execution()
             || key.root.query_execution_id() != cell.execution
         {
             return Err(handoff_error(
-                "internal consumer names a stale or foreign Native handoff offer",
+                "internal consumer names a stale or foreign Handoff offer",
             ));
         }
         Arc::clone(cell)
@@ -441,9 +441,7 @@ async fn claim_exact(
                 State::Bound { activation, frozen } => {
                     key.verify_frozen(frozen)?;
                     if key.activation != *activation {
-                        return Err(handoff_error(
-                            "internal consumer has a foreign Native activation",
-                        ));
+                        return Err(handoff_error("internal consumer has a foreign Activation"));
                     }
                     let State::Bound { frozen, .. } =
                         std::mem::replace(&mut *state, State::Claimed(key))
@@ -458,9 +456,7 @@ async fn claim_exact(
                     })
                 }
                 State::Claimed(_) => {
-                    return Err(handoff_error(
-                        "the original Native handoff was already claimed",
-                    ));
+                    return Err(handoff_error("the original Handoff was already claimed"));
                 }
                 State::Closed(reason) => return Err(reason.error()),
             }

@@ -18,9 +18,9 @@
 //! Real paid builders, original driver and typed grants; no invented grant.
 use super::*;
 use crate::joint_admission::{
-    NativeAsyncActionAdmission, NativeAsyncActionGrant, NativeAsyncActionQuote,
-    NativeDispatchSource, NativeQueuedInputGrant, NativeQueuedInputQuote, NativeReplyGrant,
-    RootDomainBinding, RootPayloadAdmission, RootPayloadReady,
+    RootDomainBinding, RootPayloadAdmission, RootPayloadReady, RpcAsyncActionAdmission,
+    RpcAsyncActionGrant, RpcAsyncActionQuote, RpcDispatchSource, RpcQueuedInputGrant,
+    RpcQueuedInputQuote, RpcReplyGrant,
 };
 use std::num::NonZeroU64;
 
@@ -128,18 +128,18 @@ fn control_id(control: &WorkloadControl, work: &WorkScope) -> u64 {
         .claim
         .unwrap()
 }
-fn positive_native(
+fn positive_rpc(
     control: &WorkloadControl,
     driver: &mut JointProgressDriver,
     work: &crate::RootWork,
     stage: &WorkOwner,
     payload: &RetainedPayloadGrant,
 ) -> (
-    NativeAsyncActionAdmission,
+    RpcAsyncActionAdmission,
     JointGrantedClaims,
-    NativeAsyncActionGrant,
-    NativeReplyGrant,
-    NativeQueuedInputGrant,
+    RpcAsyncActionGrant,
+    RpcReplyGrant,
+    RpcQueuedInputGrant,
     u64,
     u64,
 ) {
@@ -149,11 +149,11 @@ fn positive_native(
         payload,
     )
     .unwrap();
-    let authority = alias.native_action_authority().unwrap();
+    let authority = alias.backend_action_authority().unwrap();
     let mut input_pending = authority
         .begin_queued_input(
             JointLane::Foreground,
-            NativeQueuedInputQuote::for_original_native_input(nz(1), 1),
+            RpcQueuedInputQuote::for_original_rpc_input(nz(1), 1),
         )
         .unwrap();
     drive(driver);
@@ -168,9 +168,9 @@ fn positive_native(
     input_ready.install_in(&mut input).unwrap().notify();
     drop((input_ready, input_pending));
     drive(driver);
-    let quote = NativeAsyncActionQuote::for_original_native_transport(
+    let quote = RpcAsyncActionQuote::for_original_rpc_transport(
         nz(1),
-        nz(NativeDispatchSource::metadata_backing_bytes(1).unwrap() as u64),
+        nz(RpcDispatchSource::metadata_backing_bytes(1).unwrap() as u64),
         nz(1),
         nz(1),
         nz(1),
@@ -198,7 +198,7 @@ fn positive_native(
             Poll::Pending
         }) {
         Poll::Ready(Ok(o)) => o,
-        _ => panic!("original Native local offer"),
+        _ => panic!("original local offer"),
     };
     let mut physical = Some(());
     let mut accepted = None;
@@ -251,7 +251,7 @@ fn remaining(control: &WorkloadControl, action: u64) -> u64 {
         .as_ref()
         .unwrap()
         .claims[&action]
-        .native_dispatch
+        .rpc_dispatch
         .unwrap()
         .ticket
 }
@@ -358,12 +358,12 @@ fn canonical_pending_root_does_not_authorize_new_inherited_birth_before_rollback
 }
 
 #[test]
-fn native_dispatch_official_epoch_reobserve_keeps_original_ticket() {
+fn rpc_dispatch_official_epoch_reobserve_keeps_original_ticket() {
     let (control, mut driver, work, stage, _domains, payload) = canonical_setup();
     let (_admission, _body, action, reply, input, id, original) =
-        positive_native(&control, &mut driver, &work, &stage, &payload);
+        positive_rpc(&control, &mut driver, &work, &stage, &payload);
     let mut source =
-        NativeDispatchSource::capture(&action, &reply, [Some(&input)].into_iter()).unwrap();
+        RpcDispatchSource::capture(&action, &reply, [Some(&input)].into_iter()).unwrap();
     assert!(
         Pin::new(&mut source)
             .poll(&mut Context::from_waker(Waker::noop()))
@@ -405,7 +405,7 @@ fn native_dispatch_official_epoch_reobserve_keeps_original_ticket() {
     );
     let frozen_d = effective(&control, id);
     // B's reply aliases exited above; its original fixed Q still needs the
-    // driver to reap that backing. Keep Native's original body until exit.
+    // driver to reap that backing. Keep Backend's original body until exit.
     drive(&mut driver);
     let mut pending = growth(&payload, &work.owner.scope(), "c");
     drive(&mut driver);
@@ -419,7 +419,7 @@ fn native_dispatch_official_epoch_reobserve_keeps_original_ticket() {
         frozen_d,
         "the already dispatched finite action remains at actual B"
     );
-    assert!(NativeDispatchSource::capture(&action, &reply, [Some(&input)].into_iter()).is_err());
+    assert!(RpcDispatchSource::capture(&action, &reply, [Some(&input)].into_iter()).is_err());
 }
 
 #[test]
@@ -814,13 +814,13 @@ fn canonical_manifest_building_and_pending_serialize_same_mio_root_without_selfw
 }
 
 #[test]
-fn native_dispatch_preserves_original_ticket_and_drop_retains_original_action() {
+fn rpc_dispatch_preserves_original_ticket_and_drop_retains_original_action() {
     let (control, mut driver, work, stage, _domains, payload) = canonical_setup();
     let (_admission, _body, action, reply, input, id, original) =
-        positive_native(&control, &mut driver, &work, &stage, &payload);
+        positive_rpc(&control, &mut driver, &work, &stage, &payload);
     assert_eq!(remaining(&control, id), original);
     let mut source =
-        NativeDispatchSource::capture(&action, &reply, [Some(&input)].into_iter()).unwrap();
+        RpcDispatchSource::capture(&action, &reply, [Some(&input)].into_iter()).unwrap();
     let after_capture = remaining(&control, id);
     assert_eq!(after_capture, original);
     assert!(
@@ -833,7 +833,7 @@ fn native_dispatch_preserves_original_ticket_and_drop_retains_original_action() 
     let state = control.inner.state.lock().unwrap();
     let row = &state.joint.as_ref().unwrap().claims[&id];
     assert_eq!(row.dispatch_staging, None);
-    assert!(!row.native_dispatch.unwrap().frozen);
+    assert!(!row.rpc_dispatch.unwrap().frozen);
     assert_eq!(
         row.active_amounts.get(JointResource::AsyncIo),
         1,

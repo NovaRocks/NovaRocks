@@ -111,7 +111,7 @@ impl FragmentProfileTree {
     }
 }
 
-/// Pure consuming builder from neutral native reports to the intent-safe
+/// Pure consuming builder from neutral reports to the intent-safe
 /// profile completion payload.
 ///
 /// An execution can legitimately produce no fragment profile, so completion
@@ -262,7 +262,7 @@ impl ProfileTerminalBuilder {
         }
         self.profiles.push(FragmentProfileTree::for_fragment(
             fragment_root_plan_node_id,
-            task.to_native_tree(),
+            task.to_tree(),
         ));
         Ok(())
     }
@@ -283,7 +283,7 @@ impl ProfileTerminalBuilder {
             .counter_set(FINAL_TASK_INFO_UNAVAILABLE, ProfileUnit::Unit, 1);
         self.profiles.push(FragmentProfileTree::for_fragment(
             fragment_root_plan_node_id,
-            task.to_native_tree(),
+            task.to_tree(),
         ));
     }
 
@@ -308,7 +308,7 @@ impl ProfileTerminalBuilder {
         // Split assignment happens on the frontend, before any fragment runs.
         // It belongs to the query, not to one of its fragments.
         self.profiles
-            .push(FragmentProfileTree::unattributed(node.to_native_tree()));
+            .push(FragmentProfileTree::unattributed(node.to_tree()));
     }
 }
 
@@ -441,7 +441,7 @@ fn runtime_filter_profile_tree(
         }
     }
 
-    Ok(participant.to_native_tree())
+    Ok(participant.to_tree())
 }
 
 fn checked_add_profile_counter(
@@ -482,12 +482,12 @@ impl Default for ProfileTerminalBuilder {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct NativeRuntimeFilterApply {
+pub(crate) struct BackendRuntimeFilterApply {
     pub(crate) input_rows: i64,
     pub(crate) output_rows: i64,
 }
 
-impl std::fmt::Display for NativeRuntimeFilterApply {
+impl std::fmt::Display for BackendRuntimeFilterApply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -497,9 +497,9 @@ impl std::fmt::Display for NativeRuntimeFilterApply {
     }
 }
 
-pub(crate) fn collect_native_runtime_filter_apply_from_profile_trees(
+pub(crate) fn collect_backend_runtime_filter_apply_from_profile_trees(
     trees: &[RuntimeProfileTree],
-) -> Option<NativeRuntimeFilterApply> {
+) -> Option<BackendRuntimeFilterApply> {
     fn visit(
         node: &ProfileNode,
         input_rows: &mut i64,
@@ -512,9 +512,9 @@ pub(crate) fn collect_native_runtime_filter_apply_from_profile_trees(
                     || counter.name == RUNTIME_FILTER_OUTPUT_ROWS
             });
             *input_rows =
-                input_rows.saturating_add(native_counter(node, RUNTIME_FILTER_INPUT_ROWS));
+                input_rows.saturating_add(profile_counter(node, RUNTIME_FILTER_INPUT_ROWS));
             *output_rows =
-                output_rows.saturating_add(native_counter(node, RUNTIME_FILTER_OUTPUT_ROWS));
+                output_rows.saturating_add(profile_counter(node, RUNTIME_FILTER_OUTPUT_ROWS));
         }
         for child in &node.children {
             visit(child, input_rows, output_rows, counters_present);
@@ -532,7 +532,7 @@ pub(crate) fn collect_native_runtime_filter_apply_from_profile_trees(
             &mut counters_present,
         );
     }
-    counters_present.then_some(NativeRuntimeFilterApply {
+    counters_present.then_some(BackendRuntimeFilterApply {
         input_rows,
         output_rows,
     })
@@ -544,12 +544,12 @@ pub(crate) fn collect_native_runtime_filter_apply_from_profile_trees(
 /// path, so this summary is the execution-side proof that correctness did not
 /// depend on connector pruning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct NativeScanConjunctApply {
+pub(crate) struct ScanConjunctApply {
     pub(crate) input_rows: i64,
     pub(crate) output_rows: i64,
 }
 
-impl std::fmt::Display for NativeScanConjunctApply {
+impl std::fmt::Display for ScanConjunctApply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -559,9 +559,9 @@ impl std::fmt::Display for NativeScanConjunctApply {
     }
 }
 
-pub(crate) fn collect_native_scan_conjunct_apply_from_profile_trees(
+pub(crate) fn collect_scan_conjunct_apply_from_profile_trees(
     trees: &[RuntimeProfileTree],
-) -> Option<NativeScanConjunctApply> {
+) -> Option<ScanConjunctApply> {
     fn visit(
         node: &ProfileNode,
         input_rows: &mut i64,
@@ -573,9 +573,10 @@ pub(crate) fn collect_native_scan_conjunct_apply_from_profile_trees(
                 counter.name == SCAN_CONJUNCT_INPUT_ROWS
                     || counter.name == SCAN_CONJUNCT_OUTPUT_ROWS
             });
-            *input_rows = input_rows.saturating_add(native_counter(node, SCAN_CONJUNCT_INPUT_ROWS));
+            *input_rows =
+                input_rows.saturating_add(profile_counter(node, SCAN_CONJUNCT_INPUT_ROWS));
             *output_rows =
-                output_rows.saturating_add(native_counter(node, SCAN_CONJUNCT_OUTPUT_ROWS));
+                output_rows.saturating_add(profile_counter(node, SCAN_CONJUNCT_OUTPUT_ROWS));
         }
         for child in &node.children {
             visit(child, input_rows, output_rows, counters_present);
@@ -593,7 +594,7 @@ pub(crate) fn collect_native_scan_conjunct_apply_from_profile_trees(
             &mut counters_present,
         );
     }
-    counters_present.then_some(NativeScanConjunctApply {
+    counters_present.then_some(ScanConjunctApply {
         input_rows,
         output_rows,
     })
@@ -661,7 +662,7 @@ pub(crate) fn collect_actuals_by_plan_node_id_multi(
     let trees = profilers
         .iter()
         .map(novarocks_execution::runtime::profile::merge_pipeline_profiles)
-        .map(|profiler| profiler.to_native_tree())
+        .map(|profiler| profiler.to_tree())
         .collect::<Vec<_>>();
     collect_actuals_by_plan_node_id_from_profile_trees(&trees)
 }
@@ -671,7 +672,7 @@ pub(crate) fn collect_actuals_by_plan_node_id_from_profile_trees(
 ) -> HashMap<i32, ActualMetrics> {
     let mut actuals = HashMap::new();
     for tree in trees {
-        collect_native_tree_rec(&tree.root, &mut actuals);
+        collect_tree_rec(&tree.root, &mut actuals);
     }
     actuals
 }
@@ -768,7 +769,7 @@ pub(crate) fn format_join_key_work_from_profile_trees(trees: &[RuntimeProfileTre
                 for (name, value) in [
                     (
                         OPERATOR_COUNTERS_TRUNCATED,
-                        native_counter(counters, OPERATOR_COUNTERS_TRUNCATED),
+                        profile_counter(counters, OPERATOR_COUNTERS_TRUNCATED),
                     ),
                     (OPERATOR_STATISTICS_TRUNCATED, task_truncated),
                 ] {
@@ -790,7 +791,7 @@ pub(crate) fn format_join_key_work_from_profile_trees(trees: &[RuntimeProfileTre
     }
     let mut lines = Vec::new();
     for tree in trees {
-        let task_truncated = native_counter_in_node(&tree.root, OPERATOR_STATISTICS_TRUNCATED);
+        let task_truncated = counter_in_node(&tree.root, OPERATOR_STATISTICS_TRUNCATED);
         visit(&tree.root, &tree.root, task_truncated, &mut lines);
     }
     lines
@@ -837,25 +838,25 @@ fn profile_tree_has_runtime_statistics(tree: &RuntimeProfileTree) -> bool {
 
 /// Summarize one fragment-instance profile tree into a single-instance summary.
 fn summarize_one_tree(tree: &RuntimeProfileTree) -> DistributedProfileSummary {
-    let task_wall_ns = native_counter_in_tree(tree, "TaskWallTime");
+    let task_wall_ns = counter_in_tree(tree, "TaskWallTime");
     DistributedProfileSummary {
         task_count: 1,
         task_wall_max_ns: task_wall_ns,
         task_wall_sum_ns: task_wall_ns,
-        driver_total_time_ns: native_counter_in_tree(tree, "DriverTotalTime"),
-        operator_active_time_ns: native_counter_in_tree(tree, "OperatorTotalTime"),
-        driver_blocked_time_ns: native_counter_in_tree(tree, "DriverBlockedTime"),
-        source_wait_time_ns: native_counter_in_tree(tree, "DriverInputEmptyTime"),
-        sink_wait_time_ns: native_counter_in_tree(tree, "DriverOutputFullTime"),
-        dependency_wait_time_ns: native_counter_in_tree(tree, "DriverDependencyWaitTime"),
-        exchange_wait_time_ns: native_counter_in_tree(tree, "WaitTime"),
-        exchange_process_time_ns: native_counter_in_tree(tree, "ReceiverProcessTotalTime"),
-        network_time_ns: native_counter_in_tree(tree, "NetworkTime"),
-        scan_io_time_ns: native_counter_in_tree(tree, "IOTaskExecTime"),
+        driver_total_time_ns: counter_in_tree(tree, "DriverTotalTime"),
+        operator_active_time_ns: counter_in_tree(tree, "OperatorTotalTime"),
+        driver_blocked_time_ns: counter_in_tree(tree, "DriverBlockedTime"),
+        source_wait_time_ns: counter_in_tree(tree, "DriverInputEmptyTime"),
+        sink_wait_time_ns: counter_in_tree(tree, "DriverOutputFullTime"),
+        dependency_wait_time_ns: counter_in_tree(tree, "DriverDependencyWaitTime"),
+        exchange_wait_time_ns: counter_in_tree(tree, "WaitTime"),
+        exchange_process_time_ns: counter_in_tree(tree, "ReceiverProcessTotalTime"),
+        network_time_ns: counter_in_tree(tree, "NetworkTime"),
+        scan_io_time_ns: counter_in_tree(tree, "IOTaskExecTime"),
     }
 }
 
-fn collect_native_tree_rec(node: &ProfileNode, actuals: &mut HashMap<i32, ActualMetrics>) {
+fn collect_tree_rec(node: &ProfileNode, actuals: &mut HashMap<i32, ActualMetrics>) {
     if let Some(node_id) = parse_plan_node_id(&node.name) {
         let common = node
             .children
@@ -867,41 +868,38 @@ fn collect_native_tree_rec(node: &ProfileNode, actuals: &mut HashMap<i32, Actual
             .find(|child| child.name == UNIQUE_METRICS);
         if let Some(common) = common {
             let (total_time_ns, total_time_min_ns, total_time_max_ns) =
-                native_counter_value_min_max(common, "OperatorTotalTime");
+                counter_value_min_max(common, "OperatorTotalTime");
             merge_actual_metrics(
                 actuals,
                 node_id,
                 ActualMetrics {
-                    output_rows: native_counter(common, "PullRowNum"),
+                    output_rows: profile_counter(common, "PullRowNum"),
                     total_time_ns,
-                    peak_mem_bytes: native_counter(common, "OperatorPeakMemoryUsage"),
+                    peak_mem_bytes: profile_counter(common, "OperatorPeakMemoryUsage"),
                     total_time_max_ns,
                     total_time_min_ns,
-                    build_ht_ns: native_counter(common, "BuildHashTableTime"),
-                    search_ns: native_counter(common, "SearchHashTableTime"),
-                    out_build_ns: native_counter(common, "OutputBuildColumnTime"),
-                    out_probe_ns: native_counter(common, "OutputProbeColumnTime"),
-                    dict_input_rows: native_optional_counter(unique, DICT_INPUT_ROWS),
-                    dict_input_columns: native_optional_counter(unique, DICT_INPUT_COLUMNS),
-                    dict_kept_rows: native_optional_counter(unique, DICT_KEPT_ROWS),
-                    dict_kept_columns: native_optional_counter(unique, DICT_KEPT_COLUMNS),
-                    dict_hydrated_rows: native_optional_counter(unique, DICT_HYDRATED_ROWS),
-                    dict_hydrated_columns: native_optional_counter(unique, DICT_HYDRATED_COLUMNS),
-                    dict_unsupported_columns: native_optional_counter(
-                        unique,
-                        DICT_UNSUPPORTED_COLUMNS,
-                    ),
+                    build_ht_ns: profile_counter(common, "BuildHashTableTime"),
+                    search_ns: profile_counter(common, "SearchHashTableTime"),
+                    out_build_ns: profile_counter(common, "OutputBuildColumnTime"),
+                    out_probe_ns: profile_counter(common, "OutputProbeColumnTime"),
+                    dict_input_rows: optional_counter(unique, DICT_INPUT_ROWS),
+                    dict_input_columns: optional_counter(unique, DICT_INPUT_COLUMNS),
+                    dict_kept_rows: optional_counter(unique, DICT_KEPT_ROWS),
+                    dict_kept_columns: optional_counter(unique, DICT_KEPT_COLUMNS),
+                    dict_hydrated_rows: optional_counter(unique, DICT_HYDRATED_ROWS),
+                    dict_hydrated_columns: optional_counter(unique, DICT_HYDRATED_COLUMNS),
+                    dict_unsupported_columns: optional_counter(unique, DICT_UNSUPPORTED_COLUMNS),
                 },
             );
         }
     }
 
     for child in &node.children {
-        collect_native_tree_rec(child, actuals);
+        collect_tree_rec(child, actuals);
     }
 }
 
-fn native_counter(node: &ProfileNode, name: &str) -> i64 {
+fn profile_counter(node: &ProfileNode, name: &str) -> i64 {
     node.counters
         .iter()
         .filter(|counter| counter.name == name)
@@ -909,11 +907,11 @@ fn native_counter(node: &ProfileNode, name: &str) -> i64 {
         .fold(0_i64, i64::saturating_add)
 }
 
-fn native_optional_counter(node: Option<&ProfileNode>, name: &str) -> i64 {
-    node.map_or(0, |node| native_counter(node, name))
+fn optional_counter(node: Option<&ProfileNode>, name: &str) -> i64 {
+    node.map_or(0, |node| profile_counter(node, name))
 }
 
-fn native_counter_value_min_max(node: &ProfileNode, name: &str) -> (i64, i64, i64) {
+fn counter_value_min_max(node: &ProfileNode, name: &str) -> (i64, i64, i64) {
     let mut value = 0_i64;
     let mut max_of_max = None;
     let mut min_of_min = None;
@@ -933,15 +931,15 @@ fn native_counter_value_min_max(node: &ProfileNode, name: &str) -> (i64, i64, i6
     )
 }
 
-fn native_counter_in_tree(tree: &RuntimeProfileTree, name: &str) -> i64 {
-    native_counter_in_node(&tree.root, name)
+fn counter_in_tree(tree: &RuntimeProfileTree, name: &str) -> i64 {
+    counter_in_node(&tree.root, name)
 }
 
-fn native_counter_in_node(node: &ProfileNode, name: &str) -> i64 {
-    let local = native_counter(node, name);
+fn counter_in_node(node: &ProfileNode, name: &str) -> i64 {
+    let local = profile_counter(node, name);
     node.children
         .iter()
-        .map(|child| native_counter_in_node(child, name))
+        .map(|child| counter_in_node(child, name))
         .fold(local, i64::saturating_add)
 }
 
@@ -1067,23 +1065,20 @@ mod tests {
         collect_actuals_by_plan_node_id, collect_actuals_by_plan_node_id_from_profile_trees,
         collect_actuals_by_plan_node_id_multi,
         collect_distributed_profile_summary_from_profile_trees,
-        collect_per_fragment_profile_summaries, merge_actual_metrics, native_counter,
+        collect_per_fragment_profile_summaries, merge_actual_metrics, profile_counter,
     };
     use novarocks_execution::runtime::profile::{ProfileUnit, Profiler};
     use novarocks_execution::task_execution::{
         FinalTaskInfo, OperatorStatistics, SafeDetail, TaskIdentity, TaskOutputFacts, TaskState,
         TaskStatus, TaskStatusVersion,
     };
+    use novarocks_proto::{common, novarocks};
     use novarocks_proto_codec::lifecycle::{
         AttemptId, QueryExecutionId, QueryTerminalProfileContributionTelemetry,
     };
-    use novarocks_proto::{common, novarocks};
     use novarocks_spi::connector::read_stack::SplitSourceProfile;
     use novarocks_types::QueryId;
-    use novarocks_types::identity::{
-        AttemptId as NativeAttemptId, BackendProcessId, QueryExecutionId as NativeQueryExecutionId,
-        QueryId as NativeQueryId, StageId, TaskId,
-    };
+    use novarocks_types::identity::{BackendProcessId, StageId, TaskId};
 
     fn test_backend_process_id(participant_seed: u64) -> novarocks::BackendProcessId {
         let mut value = vec![
@@ -1213,7 +1208,7 @@ mod tests {
             .into_iter()
             .map(super::FragmentProfileTree::into_tree)
             .collect::<Vec<_>>();
-        let apply = super::collect_native_runtime_filter_apply_from_profile_trees(&trees)
+        let apply = super::collect_backend_runtime_filter_apply_from_profile_trees(&trees)
             .expect("row effects produce RuntimeFilterApply");
         assert_eq!((apply.input_rows, apply.output_rows), (100, 30));
     }
@@ -1263,10 +1258,10 @@ mod tests {
             .iter()
             .find(|node| node.name == COMMON_METRICS)
             .expect("common metrics");
-        assert_eq!(native_counter(common, "ConnectorFilesConsidered"), 7);
-        assert_eq!(native_counter(common, "ConnectorWholeFilesPruned"), 3);
-        assert_eq!(native_counter(common, "ConnectorFilesExpanded"), 4);
-        assert_eq!(native_counter(common, "ConnectorSplitsEmitted"), 11);
+        assert_eq!(profile_counter(common, "ConnectorFilesConsidered"), 7);
+        assert_eq!(profile_counter(common, "ConnectorWholeFilesPruned"), 3);
+        assert_eq!(profile_counter(common, "ConnectorFilesExpanded"), 4);
+        assert_eq!(profile_counter(common, "ConnectorSplitsEmitted"), 11);
     }
 
     #[test]
@@ -1291,10 +1286,10 @@ mod tests {
     }
 
     #[test]
-    fn native_runtime_filter_apply_sums_common_metrics_across_fragments() {
+    fn backend_runtime_filter_apply_sums_common_metrics_across_fragments() {
         let fragment_one = Profiler::new("fragment-one");
         let fragment_one_common = fragment_one
-            .child("NativeRuntimeFilter (id=1)")
+            .child("BackendRuntimeFilter (id=1)")
             .child(COMMON_METRICS);
         fragment_one_common.counter_set("RuntimeFilterInputRows", ProfileUnit::Unit, 40);
         fragment_one_common.counter_set("RuntimeFilterOutputRows", ProfileUnit::Unit, 10);
@@ -1308,11 +1303,11 @@ mod tests {
         unrelated.counter_set("RuntimeFilterInputRows", ProfileUnit::Unit, 1_000);
         unrelated.counter_set("RuntimeFilterOutputRows", ProfileUnit::Unit, 1_000);
 
-        let apply = super::collect_native_runtime_filter_apply_from_profile_trees(&[
-            fragment_one.to_native_tree(),
-            fragment_two.to_native_tree(),
+        let apply = super::collect_backend_runtime_filter_apply_from_profile_trees(&[
+            fragment_one.to_tree(),
+            fragment_two.to_tree(),
         ])
-        .expect("native runtime-filter counters must produce a summary");
+        .expect("runtime filter counters must produce a summary");
         assert_eq!(apply.input_rows, 100);
         assert_eq!(apply.output_rows, 30);
         assert_eq!(
@@ -1322,7 +1317,7 @@ mod tests {
     }
 
     #[test]
-    fn native_runtime_filter_apply_uses_counter_presence_for_empty_input() {
+    fn backend_runtime_filter_apply_uses_counter_presence_for_empty_input() {
         let configured = Profiler::new("configured");
         let common = configured
             .child("SCAN (plan_node_id=2)")
@@ -1330,18 +1325,15 @@ mod tests {
         common.counter_set("RuntimeFilterInputRows", ProfileUnit::Unit, 0);
         common.counter_set("RuntimeFilterOutputRows", ProfileUnit::Unit, 0);
 
-        let apply = super::collect_native_runtime_filter_apply_from_profile_trees(&[
-            configured.to_native_tree()
-        ])
-        .expect("present zero-valued counters still identify a configured apply point");
+        let apply =
+            super::collect_backend_runtime_filter_apply_from_profile_trees(&[configured.to_tree()])
+                .expect("present zero-valued counters still identify a configured apply point");
         assert_eq!((apply.input_rows, apply.output_rows), (0, 0));
 
         let absent = Profiler::new("absent");
         assert!(
-            super::collect_native_runtime_filter_apply_from_profile_trees(&[
-                absent.to_native_tree()
-            ])
-            .is_none()
+            super::collect_backend_runtime_filter_apply_from_profile_trees(&[absent.to_tree()])
+                .is_none()
         );
     }
 
@@ -1364,9 +1356,9 @@ mod tests {
         unrelated.counter_set("ScanConjunctInputRows", ProfileUnit::Unit, 1_000);
         unrelated.counter_set("ScanConjunctOutputRows", ProfileUnit::Unit, 1_000);
 
-        let apply = super::collect_native_scan_conjunct_apply_from_profile_trees(&[
-            fragment_one.to_native_tree(),
-            fragment_two.to_native_tree(),
+        let apply = super::collect_scan_conjunct_apply_from_profile_trees(&[
+            fragment_one.to_tree(),
+            fragment_two.to_tree(),
         ])
         .expect("scan-conjunct counters must produce a summary");
         assert_eq!((apply.input_rows, apply.output_rows), (100, 30));
@@ -1441,15 +1433,15 @@ mod tests {
     }
 
     #[test]
-    fn collect_actuals_reads_dictionary_unique_metrics_from_native_tree() {
+    fn collect_actuals_reads_dictionary_unique_metrics_from_tree() {
         let profiler = Profiler::new("query");
         let driver = profiler
             .child("Pipeline (id=0)")
             .child("PipelineDriver (id=0)");
         add_operator_metrics(&driver, "SCAN (plan_node_id=2)", 10, 5, 64);
         add_dictionary_metrics(&driver, "SCAN (plan_node_id=2)", 101, 4, 81, 3, 21, 2, 5);
-        let tree = novarocks_execution::runtime::profile::merge_pipeline_profiles(&profiler)
-            .to_native_tree();
+        let tree =
+            novarocks_execution::runtime::profile::merge_pipeline_profiles(&profiler).to_tree();
 
         let actuals = collect_actuals_by_plan_node_id_from_profile_trees(&[tree]);
         let metrics = actuals.get(&2).expect("node 2 metrics");
@@ -1474,8 +1466,8 @@ mod tests {
         // The result-buffer sink is a runtime bridge with no plan node, and a
         // scan whose op template carries no node id names itself the same way.
         add_operator_metrics(&driver, "RESULT_BUFFER_SINK (plan_node_id=-1)", 10, 3, 32);
-        let tree = novarocks_execution::runtime::profile::merge_pipeline_profiles(&profiler)
-            .to_native_tree();
+        let tree =
+            novarocks_execution::runtime::profile::merge_pipeline_profiles(&profiler).to_tree();
 
         let actuals = collect_actuals_by_plan_node_id_from_profile_trees(&[tree]);
 
@@ -1687,14 +1679,14 @@ mod tests {
     }
 
     #[test]
-    fn collects_actuals_from_native_profile_trees_after_pipeline_merge() {
+    fn collects_actuals_from_profile_trees_after_pipeline_merge() {
         let profiler = Profiler::new("query");
         let driver = profiler
             .child("Pipeline (id=0)")
             .child("PipelineDriver (id=0)");
         add_operator_metrics(&driver, "HASH JOIN (plan_node_id=4)", 8, 900_000, 4096);
-        let tree = novarocks_execution::runtime::profile::merge_pipeline_profiles(&profiler)
-            .to_native_tree();
+        let tree =
+            novarocks_execution::runtime::profile::merge_pipeline_profiles(&profiler).to_tree();
 
         let actuals = collect_actuals_by_plan_node_id_from_profile_trees(&[tree]);
 
@@ -1712,14 +1704,14 @@ mod tests {
     }
 
     #[test]
-    fn collects_actuals_from_native_profile_trees() {
+    fn collects_actuals_from_profile_trees() {
         let profiler = Profiler::new("query");
         let driver = profiler
             .child("Pipeline (id=0)")
             .child("PipelineDriver (id=0)");
         add_operator_metrics(&driver, "HASH JOIN (plan_node_id=4)", 8, 900_000, 4096);
-        let tree = novarocks_execution::runtime::profile::merge_pipeline_profiles(&profiler)
-            .to_native_tree();
+        let tree =
+            novarocks_execution::runtime::profile::merge_pipeline_profiles(&profiler).to_tree();
 
         let actuals = collect_actuals_by_plan_node_id_from_profile_trees(&[tree]);
 
@@ -1737,7 +1729,7 @@ mod tests {
     }
 
     #[test]
-    fn summarizes_distributed_profile_attribution_from_native_trees() {
+    fn summarizes_distributed_profile_attribution_from_trees() {
         let profiler = Profiler::new("fragment");
         profiler.counter_set("TaskWallTime", ProfileUnit::TimeNs, 20_000);
         let driver = profiler
@@ -1762,8 +1754,7 @@ mod tests {
         let scan_unique = driver.child("SCAN (plan_node_id=4)").child("UniqueMetrics");
         scan_unique.counter_set("IOTaskExecTime", ProfileUnit::TimeNs, 1_100);
 
-        let summary =
-            collect_distributed_profile_summary_from_profile_trees(&[profiler.to_native_tree()]);
+        let summary = collect_distributed_profile_summary_from_profile_trees(&[profiler.to_tree()]);
 
         assert_eq!(summary.task_count, 1);
         assert_eq!(summary.task_wall_max_ns, 20_000);
@@ -1781,7 +1772,7 @@ mod tests {
     }
 
     #[test]
-    fn sums_named_profile_counters_from_native_trees() {
+    fn sums_named_profile_counters_from_trees() {
         let make_tree = |files_pruned: i64, unsupported: i64| {
             let profiler = Profiler::new("fragment");
             let common = profiler
@@ -1799,7 +1790,7 @@ mod tests {
                 ProfileUnit::Unit,
                 unsupported,
             );
-            profiler.to_native_tree()
+            profiler.to_tree()
         };
         let names = [
             "IcebergRuntimeFilePruning/FilesPruned",
@@ -1816,7 +1807,7 @@ mod tests {
     }
 
     #[test]
-    fn sums_connector_page_index_counters_across_native_trees_saturating() {
+    fn sums_connector_page_index_counters_across_trees_saturating() {
         let make_tree = |attempts: i64, fallbacks: i64, considered: i64, pruned: i64| {
             let profiler = Profiler::new("fragment");
             let common = profiler
@@ -1844,7 +1835,7 @@ mod tests {
                 ProfileUnit::Unit,
                 pruned,
             );
-            profiler.to_native_tree()
+            profiler.to_tree()
         };
         let names = [
             "ConnectorFilePageIndexAttempts",
@@ -1865,7 +1856,7 @@ mod tests {
     }
 
     #[test]
-    fn collects_phase_timers_and_minmax_from_native_tree() {
+    fn collects_phase_timers_and_minmax_from_tree() {
         let profiler = Profiler::new("Fragment");
         let op = profiler.child("HASH JOIN (plan_node_id=9)");
         let common = op.child("CommonMetrics");
@@ -1882,7 +1873,7 @@ mod tests {
         common.add_timer("OutputBuildColumnTime").set(6_000);
         common.add_timer("OutputProbeColumnTime").set(9_000);
 
-        let tree = profiler.to_native_tree();
+        let tree = profiler.to_tree();
         let actuals = collect_actuals_by_plan_node_id_from_profile_trees(&[tree]);
         let m = actuals.get(&9).expect("node 9 metrics");
         assert_eq!(m.output_rows, 100);
@@ -1910,7 +1901,7 @@ mod tests {
             driver.counter_set("DriverBlockedTime", ProfileUnit::TimeNs, blocked);
             add_operator_metrics(&driver, "HASH JOIN (plan_node_id=9)", 1, active, 0);
             add_operator_metrics(&driver, "SCAN (plan_node_id=4)", 1, 0, 0);
-            p.to_native_tree()
+            p.to_tree()
         };
         // Fragment B: root (output) plan-node id = 2.
         let make_b = || {
@@ -1920,7 +1911,7 @@ mod tests {
             let driver = pipeline.child("PipelineDriver (id=0)");
             driver.counter_set("DriverBlockedTime", ProfileUnit::TimeNs, 300);
             add_operator_metrics(&driver, "SCAN (plan_node_id=2)", 1, 5_000, 0);
-            p.to_native_tree()
+            p.to_tree()
         };
 
         let trees = [make_a(10_000, 100), make_a(20_000, 200), make_b()]
@@ -1947,11 +1938,7 @@ mod tests {
     #[test]
     fn missing_final_info_retains_exact_task_without_fabricating_operator_metrics() {
         let identity = TaskIdentity::new(
-            NativeQueryExecutionId::new(
-                NativeQueryId::new(31, 41),
-                NativeAttemptId::new(1).unwrap(),
-            )
-            .unwrap(),
+            QueryExecutionId::new(QueryId::new(31, 41), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
             TaskId::new(4).unwrap(),
             BackendProcessId::new_v7(),
@@ -1987,9 +1974,9 @@ mod tests {
         operators: Vec<OperatorStatistics>,
     ) -> FinalTaskInfo {
         let identity = TaskIdentity::new(
-            NativeQueryExecutionId::new(
-                NativeQueryId::new(31, 41),
-                NativeAttemptId::new(1).expect("nonzero attempt"),
+            QueryExecutionId::new(
+                QueryId::new(31, 41),
+                AttemptId::new(1).expect("nonzero attempt"),
             )
             .expect("execution id"),
             StageId::new(stage).expect("nonzero stage"),
@@ -2038,7 +2025,7 @@ mod tests {
             .into_iter()
             .map(super::FragmentProfileTree::into_tree)
             .collect::<Vec<_>>();
-        let apply = super::collect_native_runtime_filter_apply_from_profile_trees(&trees)
+        let apply = super::collect_backend_runtime_filter_apply_from_profile_trees(&trees)
             .expect("the carried contribution renders an apply line");
         assert_eq!(
             apply.to_string(),
@@ -2236,7 +2223,7 @@ mod tests {
         total.set_min(-5_000);
         total.set_max(-1_000);
 
-        let tree = profiler.to_native_tree();
+        let tree = profiler.to_tree();
         let actuals = collect_actuals_by_plan_node_id_from_profile_trees(&[tree]);
         let m = actuals.get(&2).expect("node 2 metrics");
         assert_eq!(m.total_time_ns, 0);

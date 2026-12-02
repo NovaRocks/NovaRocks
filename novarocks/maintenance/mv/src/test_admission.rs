@@ -100,13 +100,10 @@ pub(crate) fn publication_admission(
         })),
     )
     .expect("test document storage binding");
-    let binding = novarocks_catalog::test_support::test_control_binding_for(
-        instance_id.clone(),
-        8,
-    )
-    .with_catalog_properties(catalog_properties(&instance_id))
-    .and_then(|binding| binding.try_with_document_storage(Some(documents)))
-    .expect("test control binding");
+    let binding = novarocks_catalog::test_support::test_control_binding_for(instance_id.clone(), 8)
+        .with_catalog_properties(catalog_properties(&instance_id))
+        .and_then(|binding| binding.try_with_document_storage(Some(documents)))
+        .expect("test control binding");
     let lease = ConnectorControlPlanningPin::new(Arc::new(binding), || {})
         .derive_document_storage_lease()
         .expect("test document storage lease");

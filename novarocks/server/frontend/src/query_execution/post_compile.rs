@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Identity shared by the artifacts produced by one Native plan encoding.
+//! Identity shared by the artifacts produced by one plan encoding.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// One encoding identity; fragments from another encode cannot join this template.
-pub(crate) fn mint_native_encoding_provenance() -> u64 {
+pub(crate) fn mint_encoding_provenance() -> u64 {
     static NEXT_PROVENANCE: AtomicU64 = AtomicU64::new(1);
     loop {
         let provenance = NEXT_PROVENANCE.fetch_add(1, Ordering::Relaxed);

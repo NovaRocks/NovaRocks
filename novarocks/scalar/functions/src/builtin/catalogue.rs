@@ -3694,7 +3694,7 @@ pub(super) fn dynamic_definition_parts(
     Ok((declaration, resolver))
 }
 
-// A single native binding family can supply several SQL call shapes, like
+// A single binding family can supply several SQL call shapes, like
 // COUNT's zero-argument and one-argument forms. Freeze the display strings
 // under that family's original stable identity.
 fn attach_public_signatures(
@@ -5687,8 +5687,8 @@ pub(super) fn ndv_invocation_data_test_catalog() -> EngineFunctionCatalog {
 // Test-only attachment to the original immutable binding and resolver authors.
 #[cfg(test)]
 pub(super) fn map_agg_private_catalog_for_test() -> EngineFunctionCatalog {
-    let native = build_builtin_engine_function_catalog().unwrap();
-    let original = native
+    let catalogue = build_builtin_engine_function_catalog().unwrap();
+    let original = catalogue
         .definition("map_agg", FunctionKind::Aggregate)
         .unwrap()
         .binding_declaration()

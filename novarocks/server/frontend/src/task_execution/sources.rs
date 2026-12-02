@@ -39,10 +39,10 @@ use novarocks_spi::connector::{
     CatalogHandle, CredentialLeaseDescriptor, DevMemoryCatalogDefinition,
 };
 
-use novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor;
 #[cfg(test)]
 use novarocks_proto::catalog::CatalogSet;
 use novarocks_proto::novarocks::{QueryOptions, RuntimeFilterContribution};
+use novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor;
 use novarocks_task_codec::domain::{MANAGED_CATALOG_DOMAIN_TAG, WireContent, WireCredential};
 use novarocks_task_codec::operation::{
     ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
@@ -51,7 +51,7 @@ use novarocks_types::identity::BackendProcessId;
 
 use crate::query_execution::artifact::FragmentId;
 
-use crate::query_execution::artifact::{TaskManifestBinding, ValidatedNativeSubmission};
+use crate::query_execution::artifact::{TaskManifestBinding, ValidatedSubmission};
 #[cfg(test)]
 use crate::query_execution::lifecycle_plan::QueryCredentialLeases;
 use crate::task_execution::error::TaskExecutionError;
@@ -117,7 +117,7 @@ impl SubmissionTaskPlans {
     /// Indexes sealed plans against the exact Task manifest without consulting
     /// the scheduling plan that preceded it.
     pub(crate) fn index_manifest(
-        submissions: Vec<ValidatedNativeSubmission>,
+        submissions: Vec<ValidatedSubmission>,
         manifest: &TaskManifestBinding,
     ) -> Result<Self, TaskExecutionError> {
         let expected = manifest
@@ -428,9 +428,9 @@ mod tests {
     use novarocks_types::UniqueId;
     use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
 
-    use crate::native::fragment_encoder::frozen::FragmentArtifact;
-    use crate::query_execution::artifact::NativePlacementAssignment;
+    use crate::query_execution::artifact::PlacementAssignment;
     use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
+    use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
 
     const ROOT: FragmentId = 1;
     const LEAF: FragmentId = 2;
@@ -480,7 +480,7 @@ mod tests {
     }
 
     fn artifact(fragment_id: FragmentId) -> Arc<FragmentArtifact> {
-        crate::native::fragment_encoder::frozen::tests::frozen_package(
+        crate::rpc::fragment_encoder::frozen::tests::frozen_package(
             fragment_id,
             0,
             [1; 16],
@@ -497,14 +497,14 @@ mod tests {
     fn submission_of(
         fragment: &Arc<FragmentArtifact>,
         instance_index: usize,
-    ) -> ValidatedNativeSubmission {
+    ) -> ValidatedSubmission {
         let fragment_id = fragment.facts().fragment_id();
-        ValidatedNativeSubmission::new(
+        ValidatedSubmission::new(
             instance_index,
             task_key(fragment_id, instance_index),
             execution_id(),
             Arc::clone(fragment),
-            NativePlacementAssignment::new(
+            PlacementAssignment::new(
                 instance_index as u32,
                 NonZeroUsize::new(2).expect("nonzero"),
                 BTreeMap::new(),
@@ -515,7 +515,7 @@ mod tests {
     fn submission_fixture(
         leaves: usize,
     ) -> (
-        Vec<ValidatedNativeSubmission>,
+        Vec<ValidatedSubmission>,
         TaskManifestBinding,
         Arc<FragmentArtifact>,
     ) {

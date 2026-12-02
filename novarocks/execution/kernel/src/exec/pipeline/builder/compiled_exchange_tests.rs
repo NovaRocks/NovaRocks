@@ -406,7 +406,7 @@ struct Programs {
     receiver: NodeId,
 }
 
-/// A native-exchange hash scheme over the given ordered key columns.
+/// A exchange hash scheme over the given ordered key columns.
 fn hash(keys: [ValueId; 2]) -> Distribution {
     Distribution::Hash {
         keys: Box::from(keys),
@@ -420,7 +420,7 @@ fn hash(keys: [ValueId; 2]) -> Distribution {
                     requires_power_of_two: true,
                 },
             },
-            definition: HashDefinition::native_exchange(),
+            definition: HashDefinition::exchange(),
         },
     }
 }
@@ -483,7 +483,7 @@ fn programs_from_plan(plan: PhysicalPlan, receiver: NodeId) -> Programs {
     }
 }
 
-/// Delivers every encoded frame to the receiver port, as the native data
+/// Delivers every encoded frame to the receiver port, as the data
 /// plane does after its wire hop.
 struct LoopbackTransmitter {
     unit: Arc<UnitLoopback>,
@@ -963,7 +963,7 @@ fn sorted(mut rows: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
 
 // Values -> Stream(Hash[b, a]) to two consumer instances. The partition keys
 // are compiled SlotId roots over the sink's input port; each destination must
-// receive exactly the rows the native-exchange placement assigns to it when
+// receive exactly the rows the exchange placement assigns to it when
 // applied to the same key columns in key order.
 #[test]
 fn compiled_hash_stream_places_rows_by_the_exchange_hash_of_its_key_roots() {

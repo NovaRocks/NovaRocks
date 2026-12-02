@@ -2800,9 +2800,9 @@ mod list_cast_selected;
 /// Original signed integral Decimal128 conversion and policy projection.
 pub mod integral_decimal128;
 
-pub mod native_inlist;
+pub mod inlist;
 
-pub mod native_like;
+pub mod like;
 
 pub mod approx_percentile_failure;
 

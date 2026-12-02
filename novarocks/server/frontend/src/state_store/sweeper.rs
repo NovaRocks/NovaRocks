@@ -194,9 +194,7 @@ mod tests {
         crate::state_store::execution::StateStoreOriginalOwner,
         novarocks_query::cpu::QueryBlockingExecutorOwner,
     ) {
-        use novarocks_query::cpu::{
-            QueryBlockingExecutorConfig, QueryBlockingExecutorOwner,
-        };
+        use novarocks_query::cpu::{QueryBlockingExecutorConfig, QueryBlockingExecutorOwner};
         let workers = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
             NonZeroUsize::new(1).unwrap(),
             NonZeroUsize::new(1).unwrap(),

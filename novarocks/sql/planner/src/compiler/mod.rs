@@ -18,7 +18,7 @@
 //! The statement-scoped SQL compiler boundary.
 //!
 //! This module deliberately owns only neutral compiler inputs and outputs.
-//! Application admission, connector execution preparation, native encoding,
+//! Application admission, connector execution preparation, encoding,
 //! and query lifecycle orchestration remain outside this boundary.
 // Design: ADR-0073 (docs/adr/ADR-0073-sql-compilation-freezes-statistics-after-analysis.md)
 // Design: ADR-0040 (docs/adr/ADR-0040-sql-compiler-dependency-inversion.md)
@@ -901,22 +901,14 @@ pub enum SqlConstantEvaluationError {
 impl SqlConstantEvaluationError {
     pub fn outer_domain<E>(source: E) -> Self
     where
-        E: std::error::Error
-            + novarocks_failure_types::FailureProjection
-            + Send
-            + Sync
-            + 'static,
+        E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
     {
         Self::Outer(novarocks_failure_types::SharedFailureCause::new(source))
     }
 
     pub fn from_domain<E>(source: E) -> Self
     where
-        E: std::error::Error
-            + novarocks_failure_types::FailureProjection
-            + Send
-            + Sync
-            + 'static,
+        E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
     {
         Self::Source(novarocks_failure_types::SharedFailureCause::new(source))
     }
@@ -1835,7 +1827,7 @@ pub(crate) struct SqlOptimizedOutput {
     pub(crate) mv_rewrite_diagnostics: Vec<mv_rewrite::SqlMvRewriteDiagnostic>,
 }
 
-/// SQL-owned compiler facts. Native DTOs/bytes, lifecycle state and result
+/// SQL-owned compiler facts. DTOs/bytes, lifecycle state and result
 /// buffers are intentionally absent; application owns post-compile assembly.
 ///
 /// The carrier is intentionally opaque outside SQL. Its public terminal
@@ -3471,8 +3463,8 @@ mod tests {
 
     #[test]
     fn imv_refresh_explain_terminal_keeps_logical_rewrite_inside_sql() {
-        let query =
-            &mut novarocks_sql_parser::parser::parse_query("SELECT 1").expect("query fixture parses");
+        let query = &mut novarocks_sql_parser::parser::parse_query("SELECT 1")
+            .expect("query fixture parses");
         let cancellation = Arc::new(Cancellation::default());
         let input = imv_validation_input(SqlImvRewriteValidation::None);
         let request = imv_refresh_explain_request(

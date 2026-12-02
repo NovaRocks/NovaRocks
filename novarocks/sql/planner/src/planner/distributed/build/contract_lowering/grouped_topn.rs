@@ -172,13 +172,13 @@ impl ContractLoweringVisitor<'_> {
                 "GroupedStates TopN order omits a complete grouping key",
             ));
         }
-        let comparator = OrderedComparisonAlgorithm::NativeScalarOrderV1;
+        let comparator = OrderedComparisonAlgorithm::ScalarOrderV1;
         let mut group_by = Vec::new();
         for value in &keys {
             let ty = self.value_declared_type(*value)?;
             if !novarocks_physical_plan::grouped_state_topn_key_supported(comparator, &ty) {
                 return Err(grouped_shape(
-                    "GroupedStates TopN grouping key lacks NativeScalarOrderV1 comparison equivalence",
+                    "GroupedStates TopN grouping key lacks ScalarOrderV1 comparison equivalence",
                 ));
             }
             let expression =

@@ -20,9 +20,7 @@ use crate::query_execution::{
     internal_result_cpu::InternalResultCpu, maintenance::io_admission::MetadataIoAdmission,
 };
 use crate::wake::StatusIntakeWake;
-use novarocks_query::{
-    api::StatementNativeHealthFailure, cancellation::QueryCancellationView,
-};
+use novarocks_query::{api::StatementBackendHealthFailure, cancellation::QueryCancellationView};
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorError, ConnectorRequestContext,
     ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest, ProviderMetadataCpuPort,
@@ -174,7 +172,7 @@ impl std::fmt::Display for CaptureExitUnproven {
 impl std::error::Error for CaptureExitUnproven {}
 pub(crate) fn new_current_metadata_capture() -> Arc<CurrentMetadataCapture> {
     CurrentMetadataCapture::new(
-        StatementNativeHealthFailure::actual_exit_unproven(
+        StatementBackendHealthFailure::actual_exit_unproven(
             "MV Current metadata capture exit is unproven",
             Arc::new(CaptureExitUnproven),
         ),

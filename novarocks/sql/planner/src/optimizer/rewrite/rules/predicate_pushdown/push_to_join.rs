@@ -159,7 +159,7 @@ impl LogicalRewriteRule for PushDownPredicateJoin {
 
 // ---------------------------------------------------------------------------
 // Local re-implementation of the join pushdown logic in OptExpr output terms.
-// Predicate classification and derivation stay ScalarId-native; only the tree
+// Predicate classification and derivation stay ScalarId; only the tree
 // construction is specific to OptExpr.
 // ---------------------------------------------------------------------------
 

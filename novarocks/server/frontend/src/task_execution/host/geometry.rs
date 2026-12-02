@@ -20,7 +20,7 @@
 //! common ledger and workload owner still authorize every actual occupation.
 
 use super::{adapter::OUTPUT_UNITS, pumps::AttemptPumpSource};
-use crate::native::transport_capacity::NativeTransportCapacity;
+use crate::rpc::transport_capacity::RpcTransportCapacity;
 use novarocks_attempt::{
     config::DispatchBudget,
     effect::PumpKind,
@@ -99,7 +99,7 @@ impl AttemptHostGeometry {
         scope: ScopeId,
         participants: NonZeroUsize,
         dispatch: DispatchBudget,
-        layout: &NativeTransportCapacity,
+        layout: &RpcTransportCapacity,
         pumps: &[(PayloadRef, PumpKind)],
         retain_diagnostics: bool,
     ) -> Result<Self, &'static str> {
@@ -216,7 +216,7 @@ impl AttemptHostGeometry {
 fn transport_roles(
     participants: usize,
     dispatch: DispatchBudget,
-    layout: &NativeTransportCapacity,
+    layout: &RpcTransportCapacity,
 ) -> Option<[usize; 2]> {
     let facts = layout.capacity_sources();
     // The dispatcher enforces the per-attempt target queue limit for both
@@ -297,7 +297,7 @@ fn attempt_sources(scope: ScopeId, mailbox: [usize; 4]) -> Result<AttemptSources
         publication: source(2),
         qa: source(3),
         process: source(4),
-        native: source(5),
+        backend_source: source(5),
         transport: source(6),
         subscription: source(7),
         observation: source(8),
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn three_participants_pay_causal_predecessors_and_each_send_report() {
-        let layout = NativeTransportCapacity::from_transport(TransportBudget::DEFAULT).unwrap();
+        let layout = RpcTransportCapacity::from_transport(TransportBudget::DEFAULT).unwrap();
         let pumps = [
             (
                 PayloadRef(NonZeroU64::new(1).unwrap()),
@@ -364,7 +364,7 @@ mod tests {
             std::time::Duration::from_secs(1),
         )
         .unwrap();
-        let layout = NativeTransportCapacity::from_transport(transport).unwrap();
+        let layout = RpcTransportCapacity::from_transport(transport).unwrap();
         let geometry = |scope| {
             AttemptHostGeometry::derive(
                 ScopeId::new(scope).unwrap(),

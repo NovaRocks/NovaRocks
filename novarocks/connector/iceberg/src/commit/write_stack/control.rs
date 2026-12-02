@@ -390,10 +390,9 @@ fn validate_statistics_artifacts(
     by_identity
         .into_iter()
         .map(|(identity, bodies)| {
-            let body = novarocks_iceberg_functions::union_compact_theta(
-                bodies.iter().map(Bytes::as_ref),
-            )
-            .map_err(|error| corrupt(error.to_string()))?;
+            let body =
+                novarocks_iceberg_functions::union_compact_theta(bodies.iter().map(Bytes::as_ref))
+                    .map_err(|error| corrupt(error.to_string()))?;
             normalized_theta_artifact(identity, Bytes::from(body))
         })
         .collect()

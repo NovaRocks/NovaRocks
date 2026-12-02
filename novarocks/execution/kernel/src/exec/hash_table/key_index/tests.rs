@@ -477,7 +477,7 @@ fn pairs(
 
 // These are literal equality-class oracles for K's collision path, independent
 // of the randomized hash and table implementation. Unit scope is sufficient:
-// no fixture, global state or native transport participates in comparisons.
+// no fixture, global state or RPC transport participates in comparisons.
 #[test]
 fn prepared_collision_pairs_keep_mixed_null_policy_dictionary_values_and_order() {
     let owner = owner();

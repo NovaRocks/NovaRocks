@@ -23,7 +23,7 @@
     )
 )]
 
-//! Server-resolved Native transport capabilities and protocol adapters.
+//! Server-resolved RPC transport capabilities and protocol adapters.
 
 /// Capabilities compiled by this owner; activation still requires a role session.
 pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static str]) {
@@ -61,13 +61,6 @@ mod exchange_grant_subscription;
 pub mod exchange_transmitter;
 pub mod management_http;
 pub mod metrics_encoding;
-mod native_channel_cache;
-mod native_channel_identity;
-pub mod native_client;
-mod native_connection_key_capacity;
-pub mod native_fd_capacity;
-mod native_incoming_key_capacity;
-pub mod native_lane;
 pub mod role_stop;
 #[cfg(novarocks_dev_controls)]
 pub mod role_test_control;
@@ -80,21 +73,28 @@ pub mod root_scalar_container_codec;
 pub mod root_scalar_leaf_codec;
 pub mod root_statistics_codec;
 pub mod root_write_commit_codec;
+mod rpc_channel_cache;
+mod rpc_channel_identity;
+pub mod rpc_client;
+mod rpc_connection_key_capacity;
+pub mod rpc_fd_capacity;
+mod rpc_incoming_key_capacity;
+pub mod rpc_lane;
 pub mod task_instance;
 pub mod task_result_writer;
 pub mod task_submission;
-pub use native_client::NativeRpcClient;
-pub mod native_codec;
-pub mod native_ingress;
-pub mod native_query_context;
+pub use rpc_client::RpcClient;
+pub mod rpc_codec;
+pub mod rpc_ingress;
+pub mod rpc_query_context;
 #[cfg(test)]
-mod native_query_context_tests;
-pub mod native_server;
-pub mod native_transport_admission;
-pub mod native_transport_geometry;
-pub(crate) mod native_type_construction;
-pub(crate) mod native_type_decode;
-pub use native_server::NativeRpcListener;
+mod rpc_query_context_tests;
+pub mod rpc_server;
+pub mod rpc_transport_admission;
+pub mod rpc_transport_geometry;
+pub(crate) mod type_construction;
+pub(crate) mod type_decode;
+pub use rpc_server::RpcListener;
 pub mod established_query_options;
 pub mod query_options;
 pub mod runtime_filter_feedback;
@@ -130,41 +130,37 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use novarocks_rpc_trust::{
-    AutomaticTlsMaterial, NativeEndpointConnector, NativeIncomingAdapter, NativeTlsMaterial,
-    NativeTrust,
+    AutomaticTlsMaterial, RpcEndpointConnector, RpcIncomingAdapter, RpcTlsMaterial, RpcTrust,
 };
 use novarocks_task_codec::TransportBudget;
 pub use novarocks_task_codec::TransportMessageLimits;
 pub use novarocks_task_codec::exchange_unit_codec::{
     grantable_delivery_payload_bytes, max_delivery_non_payload_bytes,
 };
-use novarocks_types::NativeEndpoint;
+use novarocks_types::RpcEndpoint;
 use tokio::runtime::Handle;
 
 #[derive(Clone, Debug)]
-pub enum BackendNativeTransport {
+pub enum BackendRpcTransport {
     Plaintext,
     Automatic(AutomaticTlsMaterial),
-    Pem(NativeTlsMaterial),
+    Pem(RpcTlsMaterial),
 }
 
-impl BackendNativeTransport {
-    pub fn connector_for(
-        &self,
-        endpoint: NativeEndpoint,
-    ) -> Result<NativeEndpointConnector, String> {
+impl BackendRpcTransport {
+    pub fn connector_for(&self, endpoint: RpcEndpoint) -> Result<RpcEndpointConnector, String> {
         match self {
-            Self::Plaintext => Ok(NativeEndpointConnector::plaintext(endpoint)),
-            Self::Automatic(material) => NativeEndpointConnector::automatic(endpoint, material)
-                .map_err(|error| format!("construct automatic native connector: {error}")),
-            Self::Pem(material) => Ok(NativeEndpointConnector::pem(endpoint, material)),
+            Self::Plaintext => Ok(RpcEndpointConnector::plaintext(endpoint)),
+            Self::Automatic(material) => RpcEndpointConnector::automatic(endpoint, material)
+                .map_err(|error| format!("construct automatic RPC connector: {error}")),
+            Self::Pem(material) => Ok(RpcEndpointConnector::pem(endpoint, material)),
         }
     }
-    pub fn incoming_adapter(&self) -> NativeIncomingAdapter {
+    pub fn incoming_adapter(&self) -> RpcIncomingAdapter {
         match self {
-            Self::Plaintext => NativeIncomingAdapter::plaintext(),
-            Self::Automatic(material) => NativeIncomingAdapter::automatic(material),
-            Self::Pem(material) => NativeIncomingAdapter::pem(material),
+            Self::Plaintext => RpcIncomingAdapter::plaintext(),
+            Self::Automatic(material) => RpcIncomingAdapter::automatic(material),
+            Self::Pem(material) => RpcIncomingAdapter::pem(material),
         }
     }
 }
@@ -172,16 +168,16 @@ impl BackendNativeTransport {
 /// Server-materialized transport capability consumed by the Frontend role.
 ///
 /// It contains no source configuration or filesystem path. The Server builds
-/// it before role startup and Frontend uses it for every Native dial and the
+/// it before role startup and Frontend uses it for every RPC dial and the
 /// report listener's incoming stream.
 #[derive(Clone)]
-pub enum FrontendNativeTransport {
+pub enum FrontendRpcTransport {
     Plaintext,
     Automatic(AutomaticTlsMaterial),
-    Pem(NativeTlsMaterial),
+    Pem(RpcTlsMaterial),
 }
 
-impl FrontendNativeTransport {
+impl FrontendRpcTransport {
     pub fn plaintext() -> Self {
         Self::Plaintext
     }
@@ -190,7 +186,7 @@ impl FrontendNativeTransport {
         Self::Automatic(material)
     }
 
-    pub fn pem(material: NativeTlsMaterial) -> Self {
+    pub fn pem(material: RpcTlsMaterial) -> Self {
         Self::Pem(material)
     }
 
@@ -199,43 +195,38 @@ impl FrontendNativeTransport {
     /// This pure projection grants no connection, stream or dispatch capacity.
     pub fn selected_network_origin<'a>(
         &self,
-        endpoint: &'a NativeEndpoint,
+        endpoint: &'a RpcEndpoint,
     ) -> Result<
         novarocks_resource_contract::SelectedNetworkOrigin<'a>,
         novarocks_resource_contract::DependencyFactError,
     > {
         let mode = match self {
-            Self::Plaintext => novarocks_rpc_trust::NativeTransportMode::Disabled,
-            Self::Automatic(_) => novarocks_rpc_trust::NativeTransportMode::Automatic,
-            Self::Pem(_) => novarocks_rpc_trust::NativeTransportMode::Pem,
+            Self::Plaintext => novarocks_rpc_trust::RpcTransportMode::Disabled,
+            Self::Automatic(_) => novarocks_rpc_trust::RpcTransportMode::Automatic,
+            Self::Pem(_) => novarocks_rpc_trust::RpcTransportMode::Pem,
         };
-        NativeEndpointConnector::selected_origin_for(endpoint, mode)
+        RpcEndpointConnector::selected_origin_for(endpoint, mode)
     }
 
-    pub fn connector_for(
-        &self,
-        endpoint: NativeEndpoint,
-    ) -> Result<NativeEndpointConnector, String> {
+    pub fn connector_for(&self, endpoint: RpcEndpoint) -> Result<RpcEndpointConnector, String> {
         match self {
-            Self::Plaintext => Ok(NativeEndpointConnector::plaintext(endpoint)),
-            Self::Automatic(material) => NativeEndpointConnector::automatic(endpoint, material)
-                .map_err(|error| {
-                    format!("construct automatic Native TLS connector failed: {error}")
-                }),
-            Self::Pem(material) => Ok(NativeEndpointConnector::pem(endpoint, material)),
+            Self::Plaintext => Ok(RpcEndpointConnector::plaintext(endpoint)),
+            Self::Automatic(material) => RpcEndpointConnector::automatic(endpoint, material)
+                .map_err(|error| format!("construct automatic RPC TLS connector failed: {error}")),
+            Self::Pem(material) => Ok(RpcEndpointConnector::pem(endpoint, material)),
         }
     }
 
-    pub fn incoming_adapter(&self) -> NativeIncomingAdapter {
+    pub fn incoming_adapter(&self) -> RpcIncomingAdapter {
         match self {
-            Self::Plaintext => NativeIncomingAdapter::plaintext(),
-            Self::Automatic(material) => NativeIncomingAdapter::automatic(material),
-            Self::Pem(material) => NativeIncomingAdapter::pem(material),
+            Self::Plaintext => RpcIncomingAdapter::plaintext(),
+            Self::Automatic(material) => RpcIncomingAdapter::automatic(material),
+            Self::Pem(material) => RpcIncomingAdapter::pem(material),
         }
     }
 }
 
-/// Server-frozen deployment limits for the Frontend Native Task transport.
+/// Server-frozen deployment limits for the Frontend Task transport.
 ///
 /// The adapter alone materializes the task-codec budget consumed by its wire
 /// ports. Frontend receives the validated value and never owns a second
@@ -321,28 +312,28 @@ impl FrontendTaskTransportBudget {
 #[derive(Clone)]
 pub struct BackendDataRuntime {
     handle: Handle,
-    native_trust: Arc<NativeTrust>,
-    native_transport: BackendNativeTransport,
+    native_trust: Arc<RpcTrust>,
+    rpc_transport: BackendRpcTransport,
     message_limits: TransportMessageLimits,
-    channels: native_channel_cache::NativeChannelCache,
-    transport_admission: Option<native_transport_admission::NativeTransportAdmission>,
+    channels: rpc_channel_cache::RpcChannelCache,
+    transport_admission: Option<rpc_transport_admission::RpcTransportAdmission>,
     transport_memory_observation: Option<novarocks_memory::LaneShards>,
 }
 
 impl BackendDataRuntime {
     pub fn new(
         handle: Handle,
-        native_trust: Arc<NativeTrust>,
-        native_transport: BackendNativeTransport,
+        native_trust: Arc<RpcTrust>,
+        rpc_transport: BackendRpcTransport,
         message_limits: TransportMessageLimits,
     ) -> Self {
         Self {
             handle,
             native_trust,
-            native_transport,
+            rpc_transport,
             message_limits,
-            channels: native_channel_cache::NativeChannelCache::bounded()
-                .expect("frozen Native channel-cache geometry is finite"),
+            channels: rpc_channel_cache::RpcChannelCache::bounded()
+                .expect("frozen RPC channel-cache geometry is finite"),
             transport_admission: None,
             transport_memory_observation: None,
         }
@@ -351,14 +342,14 @@ impl BackendDataRuntime {
     /// Channels dialed before admission was installed are never reused.
     pub(crate) fn with_transport_admission(
         &self,
-        admission: native_transport_admission::NativeTransportAdmission,
+        admission: rpc_transport_admission::RpcTransportAdmission,
     ) -> std::io::Result<Self> {
         Ok(Self {
             handle: self.handle.clone(),
             native_trust: Arc::clone(&self.native_trust),
-            native_transport: self.native_transport.clone(),
+            rpc_transport: self.rpc_transport.clone(),
             message_limits: self.message_limits,
-            channels: native_channel_cache::NativeChannelCache::bounded()?,
+            channels: rpc_channel_cache::RpcChannelCache::bounded()?,
             transport_admission: Some(admission),
             transport_memory_observation: self.transport_memory_observation.clone(),
         })
@@ -366,7 +357,7 @@ impl BackendDataRuntime {
 
     pub(crate) fn transport_admission(
         &self,
-    ) -> Option<&native_transport_admission::NativeTransportAdmission> {
+    ) -> Option<&rpc_transport_admission::RpcTransportAdmission> {
         self.transport_admission.as_ref()
     }
 
@@ -397,8 +388,7 @@ impl BackendDataRuntime {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let future =
-            crate::native_server::observe_native_work(work.observation().cloned(), || future);
+        let future = crate::rpc_server::observe_rpc_work(work.observation().cloned(), || future);
         let (obligation, panic, wake) = work.into_parts();
         let future = novarocks_control_runtime::exit_work::run_future(obligation, future, panic);
         self.handle.spawn(ParticipationExitWakeFuture {
@@ -421,16 +411,16 @@ impl BackendDataRuntime {
     pub(crate) fn handle(&self) -> &Handle {
         &self.handle
     }
-    pub fn native_trust(&self) -> &Arc<NativeTrust> {
+    pub fn native_trust(&self) -> &Arc<RpcTrust> {
         &self.native_trust
     }
-    pub fn native_transport(&self) -> &BackendNativeTransport {
-        &self.native_transport
+    pub fn rpc_transport(&self) -> &BackendRpcTransport {
+        &self.rpc_transport
     }
     pub fn message_limits(&self) -> TransportMessageLimits {
         self.message_limits
     }
-    pub(crate) fn channels(&self) -> &native_channel_cache::NativeChannelCache {
+    pub(crate) fn channels(&self) -> &rpc_channel_cache::RpcChannelCache {
         &self.channels
     }
 }
@@ -477,7 +467,7 @@ mod tests {
             2,
             Duration::from_secs(1),
         )
-        .expect("valid native transport budget");
+        .expect("valid RPC transport budget");
 
         assert_eq!(budget.max_batch_items(), 2);
         assert_eq!(budget.batch_target_encoded_bytes(), 1024);
@@ -496,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_native_stubs_reference_the_canonical_protocol_dtos() {
+    fn generated_rpc_stubs_reference_the_canonical_protocol_dtos() {
         let generated = include_str!(concat!(env!("OUT_DIR"), "/novarocks.rs"));
         assert!(generated.contains("nova_rocks_grpc_client"));
         assert!(generated.contains("nova_rocks_grpc_server"));
@@ -522,32 +512,32 @@ compile_error!("novarocks_dev_controls must match debug_assertions");
 
 #[cfg(test)]
 mod frontend_selected_origin_tests {
-    use super::FrontendNativeTransport;
+    use super::FrontendRpcTransport;
     use novarocks_rpc_trust::{
-        AutomaticTlsMaterial, DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust,
+        AutomaticTlsMaterial, DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust,
         ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;
-    use novarocks_types::NativeEndpoint;
+    use novarocks_types::RpcEndpoint;
 
     #[test]
     fn frozen_frontend_policy_projects_the_same_origin_as_its_actual_connector_without_io() {
-        let endpoint = NativeEndpoint::from_host_port("SELECTED.example", 443).unwrap();
-        let trust = NativeTrust::new(
+        let endpoint = RpcEndpoint::from_host_port("SELECTED.example", 443).unwrap();
+        let trust = RpcTrust::new(
             DeploymentId::parse("frontend-origin-pure").unwrap(),
             ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
                 .unwrap(),
-            NativeCallerSubject::parse("fe@localhost:19040").unwrap(),
-            NativeTransportMode::Automatic,
+            RpcCallerSubject::parse("fe@localhost:19040").unwrap(),
+            RpcTransportMode::Automatic,
         );
         let material = AutomaticTlsMaterial::for_endpoint(trust, endpoint.clone()).unwrap();
         for (transport, expected) in [
             (
-                FrontendNativeTransport::plaintext(),
+                FrontendRpcTransport::plaintext(),
                 "http://selected.example:443",
             ),
             (
-                FrontendNativeTransport::automatic(material),
+                FrontendRpcTransport::automatic(material),
                 "https://selected.example",
             ),
         ] {

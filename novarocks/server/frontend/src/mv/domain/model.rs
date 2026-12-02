@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MvStorageEngine {
-    /// Legacy persisted state only. Native DDL rejects this value; future
+    /// Legacy persisted state only. DDL rejects this value; future
     /// StarRocks support must be represented by an external connector.
     #[cfg(test)]
     StarRocks,
@@ -265,11 +265,9 @@ mod tests {
 
     fn key(value: &str) -> MvPartitionKey {
         MvPartitionKey::new(
-            novarocks_mv::persistence::identity::PartitionSpecVersion::try_new(vec![7])
-                .unwrap(),
+            novarocks_mv::persistence::identity::PartitionSpecVersion::try_new(vec![7]).unwrap(),
             vec![MvPartitionKeyField::new(
-                novarocks_mv::persistence::identity::FieldIdentity::try_new(vec![9])
-                    .unwrap(),
+                novarocks_mv::persistence::identity::FieldIdentity::try_new(vec![9]).unwrap(),
                 MvPartitionValue::String(value.to_string()),
             )],
         )

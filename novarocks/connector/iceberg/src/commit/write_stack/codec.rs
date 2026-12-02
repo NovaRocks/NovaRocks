@@ -2106,13 +2106,13 @@ mod tests {
         }
     }
     use super::*;
+    use novarocks_proto::connector_write as public_dto;
     use novarocks_proto_codec::ProtocolErrorKind;
     use novarocks_proto_codec::connector_common::encode_connector_payload_message;
     use novarocks_proto_codec::connector_write::{
         ConnectorWriteFragmentDecoder, ConnectorWriteFragmentEncoder, ConnectorWriteHandleDecoder,
         ConnectorWriteHandleEncoder, ValidatedCommitFragment, ValidatedWriterHandle,
     };
-    use novarocks_proto::connector_write as public_dto;
     use novarocks_spi::connector::{
         CatalogHandle, CatalogVersion, ConnectorDecodeContext, ConnectorDecodeLedger,
         ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,

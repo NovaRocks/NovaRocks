@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The attempt's frozen abort requests and actual Native start evidence.
+//! The attempt's frozen abort requests and actual Backend start evidence.
 
 use futures::task::AtomicWaker;
 use novarocks_execution_contract::{
@@ -123,7 +123,7 @@ impl LifecycleStarts {
             .0
             .members
             .binary_search_by_key(&participation, |row| row.abort.participation())
-            .expect("Native lifecycle operation belongs to the original frozen roster");
+            .expect("backend lifecycle operation belongs to the original frozen roster");
         &self.0.members[index]
     }
 

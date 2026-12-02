@@ -481,9 +481,7 @@ mod tests {
             weak.upgrade().is_none(),
             "failure records must not retain unfunded Arrow type backing"
         );
-        assert!(
-            failure.expected.as_str().len() <= novarocks_failure_types::DIAGNOSTIC_MAX_BYTES
-        );
+        assert!(failure.expected.as_str().len() <= novarocks_failure_types::DIAGNOSTIC_MAX_BYTES);
     }
     #[test]
     fn identical_scalars_pass_exact_check() {

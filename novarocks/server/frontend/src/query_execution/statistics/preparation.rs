@@ -62,8 +62,7 @@ pub(crate) struct StatisticsComputationPlanningServices<'a> {
 pub(crate) struct StatisticsPreparationCustody {
     sink: Option<ReadAccessSink<FrozenProviderRead>>,
     access: Option<FinalPlanRuntimeAccess<FrozenProviderRead>>,
-    returned:
-        Option<Vec<novarocks_query::preparation::FrozenReadAccess<FrozenProviderRead>>>,
+    returned: Option<Vec<novarocks_query::preparation::FrozenReadAccess<FrozenProviderRead>>>,
     started: bool,
     closed: bool,
 }
@@ -80,7 +79,7 @@ impl StatisticsPreparationCustody {
     pub(crate) async fn close(
         &mut self,
         provider: &FrontendCompletionCustody,
-    ) -> Result<(), novarocks_query::api::StatementNativeHealthFailure> {
+    ) -> Result<(), novarocks_query::api::StatementBackendHealthFailure> {
         provider.close().await?;
         // The Provider has truly joined: a late freeze can no longer deposit.
         // Take into the SAME original receiving slot, never clear/drop entries
@@ -352,8 +351,7 @@ impl StatisticsPlanCpuInput {
             ],
         )
         .unwrap();
-        let cancellation =
-            novarocks_query::cancellation::QueryCancellationSource::new();
+        let cancellation = novarocks_query::cancellation::QueryCancellationSource::new();
         Self {
             execution: QueryExecutionContext::new(
                 novarocks_types::ClusterRole::Fe,
@@ -548,19 +546,16 @@ fn build_statistics_plan_parts(
     let version = plan.plan().version();
     let candidate = CompletedPhysicalPlanCandidate::for_sql_program(plan, &completion_control)
         .and_then(|candidate| {
-            candidate.freeze_root_output(
-                novarocks_result_types::FrozenRootOutput::InternalFacts(
-                    novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
-                ),
-            )
+            candidate.freeze_root_output(novarocks_result_types::FrozenRootOutput::InternalFacts(
+                novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
+            ))
         })
         .map_err(|error| contract_violation(error.to_string()))?;
-    let output =
-        novarocks_query::preparation::OutputContract::from_completed_candidate(
-            novarocks_query::api::QueryExecutionKind::Statistics,
-            &candidate,
-        )
-        .map_err(contract_violation)?;
+    let output = novarocks_query::preparation::OutputContract::from_completed_candidate(
+        novarocks_query::api::QueryExecutionKind::Statistics,
+        &candidate,
+    )
+    .map_err(contract_violation)?;
     let encoded = crate::query_execution::physical_encoding::encode_completed_plan_borrowed(
         candidate,
         access,
@@ -673,9 +668,9 @@ mod tests {
         let releases = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let released = releases.clone();
         let pin = ConnectorControlPlanningPin::new(
-            Arc::new(
-                novarocks_catalog::test_support::test_control_binding_for(instance, 7),
-            ),
+            Arc::new(novarocks_catalog::test_support::test_control_binding_for(
+                instance, 7,
+            )),
             move || {
                 released.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             },

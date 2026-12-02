@@ -168,15 +168,11 @@ mod tests {
 
     fn physical(name: &str) -> MvPhysicalFieldFacts {
         MvPhysicalFieldFacts {
-            field_id: novarocks_mv::persistence::identity::FieldIdentity::try_new(
-                vec![0xfe, 1],
-            )
-            .expect("test field identity"),
+            field_id: novarocks_mv::persistence::identity::FieldIdentity::try_new(vec![0xfe, 1])
+                .expect("test field identity"),
             name: name.to_string(),
             ordinal: 0,
-            source_type: novarocks_mv::persistence::test_support::fixture_type(
-                "bigint",
-            ),
+            source_type: novarocks_mv::persistence::test_support::fixture_type("bigint"),
             nullable: false,
         }
     }

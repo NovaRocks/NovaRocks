@@ -64,7 +64,9 @@ pub enum MapProjectionFailure {
 }
 impl MapProjectionFailure {
     fn contract(detail: impl std::fmt::Display) -> Self {
-        Self::Contract(novarocks_failure_types::BoundedDetail::truncating_display(detail))
+        Self::Contract(novarocks_failure_types::BoundedDetail::truncating_display(
+            detail,
+        ))
     }
 }
 impl std::fmt::Display for MapProjectionFailure {

@@ -229,8 +229,9 @@ fn set_arity_distinct_corresponding_and_union_all_flattening_are_independent_rea
             corresponding,
             span,
         });
-        let result =
-            novarocks_sql_parser::ast::validate_statement(&TrinoStatement::Query(build::query(body)));
+        let result = novarocks_sql_parser::ast::validate_statement(&TrinoStatement::Query(
+            build::query(body),
+        ));
         if valid {
             result.unwrap();
         } else {

@@ -406,13 +406,13 @@ mod tests {
     /// suffix as part of the operator label, or loses the plan-node id.
     #[test]
     fn projects_driver_counters_onto_the_plan_node_they_name() {
-        let fragment = RuntimeProfile::new("execute_fragment_native (plan_node_id=3)");
+        let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment
             .child("Pipeline (id=0)")
             .child("PipelineDriver (id=0)");
         add_operator(&driver, "SCAN (plan_node_id=2)", 0, 500, 7_000);
 
-        let projection = project_operator_statistics(&fragment.to_native_tree());
+        let projection = project_operator_statistics(&fragment.to_tree());
 
         assert_eq!(projection.unattributed_operators(), 0);
         let entries = projection.statistics();
@@ -437,7 +437,7 @@ mod tests {
             label: "ValuesSource".into(),
         }));
         let merged = RuntimeProfile::merge_isomorphic_profiles(&[profile.clone(), profile]);
-        let result = project_operator_statistics(&merged.to_native_tree());
+        let result = project_operator_statistics(&merged.to_tree());
         assert_eq!(result.statistics().len(), 1);
         assert_eq!(result.statistics()[0].plan_node_id(), 42);
         assert_eq!(result.statistics()[0].operator().as_str(), "ValuesSource");
@@ -448,7 +448,7 @@ mod tests {
             DiagnosticSourceNodeId::new(43),
         ]);
         operator.set_compiled_operator(Arc::new(fused));
-        let result = project_operator_statistics(&operator.to_native_tree());
+        let result = project_operator_statistics(&operator.to_tree());
         assert!(result.is_empty());
         assert_eq!(result.unattributed_operators(), 1);
     }
@@ -464,7 +464,7 @@ mod tests {
     /// row and fills the copies with nothing.
     #[test]
     fn the_memory_hierarchy_is_never_read_as_operator_statistics() {
-        let fragment = RuntimeProfile::new("execute_fragment_native (plan_node_id=3)");
+        let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment
             .child("Pipeline (id=0)")
             .child("PipelineDriver (id=0)");
@@ -481,7 +481,7 @@ mod tests {
         operator_tracker.consume(4096);
         crate::runtime::profile::attach_mem_tracker_tree(&fragment, &fragment_tracker);
 
-        let projection = project_operator_statistics(&fragment.to_native_tree());
+        let projection = project_operator_statistics(&fragment.to_tree());
 
         assert_eq!(
             projection.unattributed_operators(),
@@ -512,7 +512,7 @@ mod tests {
     /// three, so both halves are asserted here.
     #[test]
     fn an_operators_own_counters_survive_the_projection() {
-        let fragment = RuntimeProfile::new("execute_fragment_native (plan_node_id=3)");
+        let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment
             .child("Pipeline (id=0)")
             .child("PipelineDriver (id=0)");
@@ -524,7 +524,7 @@ mod tests {
         let unique = operator.child("UniqueMetrics");
         unique.counter_set("TypedConnectorPageSourcesOpened", ProfileUnit::Unit, 2);
 
-        let projection = project_operator_statistics(&fragment.to_native_tree());
+        let projection = project_operator_statistics(&fragment.to_tree());
         let entries = projection.statistics();
         assert_eq!(entries.len(), 1);
         let carried = entries[0]
@@ -556,7 +556,7 @@ mod tests {
     /// `OperatorTotalTime` has.
     #[test]
     fn time_and_size_counters_are_not_folded_into_the_open_counter_set() {
-        let fragment = RuntimeProfile::new("execute_fragment_native (plan_node_id=3)");
+        let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment
             .child("Pipeline (id=0)")
             .child("PipelineDriver (id=0)");
@@ -566,7 +566,7 @@ mod tests {
         common.counter_set("BuildHashTableTime", ProfileUnit::TimeNs, 4_000);
         common.counter_set("OperatorPeakMemoryUsage", ProfileUnit::Bytes, 8_192);
 
-        let projection = project_operator_statistics(&fragment.to_native_tree());
+        let projection = project_operator_statistics(&fragment.to_tree());
         let entries = projection.statistics();
         assert_eq!(entries.len(), 1);
         assert!(
@@ -581,14 +581,14 @@ mod tests {
     /// statements, and only the second may be rendered as a count.
     #[test]
     fn absent_counters_stay_absent_and_zero_counters_stay_zero() {
-        let fragment = RuntimeProfile::new("execute_fragment_native (plan_node_id=3)");
+        let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment
             .child("Pipeline (id=0)")
             .child("PipelineDriver (id=0)");
         let silent = driver.child("SCAN (plan_node_id=2)").child("CommonMetrics");
         silent.counter_set(OUTPUT_ROWS_COUNTER, ProfileUnit::Unit, 0);
 
-        let projection = project_operator_statistics(&fragment.to_native_tree());
+        let projection = project_operator_statistics(&fragment.to_tree());
 
         let entries = projection.statistics();
         assert_eq!(entries.len(), 1);
@@ -602,7 +602,7 @@ mod tests {
     /// over disjoint input: rows add, elapsed time does not.
     #[test]
     fn parallel_driver_copies_merge_rows_by_sum_and_time_by_max() {
-        let fragment = RuntimeProfile::new("execute_fragment_native (plan_node_id=3)");
+        let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let pipeline = fragment.child("Pipeline (id=0)");
         add_operator(
             &pipeline.child("PipelineDriver (id=0)"),
@@ -619,7 +619,7 @@ mod tests {
             4_000,
         );
 
-        let projection = project_operator_statistics(&fragment.to_native_tree());
+        let projection = project_operator_statistics(&fragment.to_tree());
 
         let entries = projection.statistics();
         assert_eq!(entries.len(), 1);
@@ -632,14 +632,14 @@ mod tests {
     /// merging them reports a row count no operator ever observed.
     #[test]
     fn operators_sharing_one_plan_node_stay_separate() {
-        let fragment = RuntimeProfile::new("execute_fragment_native (plan_node_id=3)");
+        let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment
             .child("Pipeline (id=0)")
             .child("PipelineDriver (id=0)");
         add_operator(&driver, "HASH_JOIN_BUILD (plan_node_id=9)", 100, 0, 5_000);
         add_operator(&driver, "HASH_JOIN_PROBE (plan_node_id=9)", 40, 30, 2_000);
 
-        let projection = project_operator_statistics(&fragment.to_native_tree());
+        let projection = project_operator_statistics(&fragment.to_tree());
 
         let entries = projection.statistics();
         assert_eq!(entries.len(), 2);
@@ -656,13 +656,13 @@ mod tests {
     /// counters under an unrelated plan node.
     #[test]
     fn pipeline_and_driver_ids_are_not_plan_node_ids() {
-        let fragment = RuntimeProfile::new("execute_fragment_native (plan_node_id=3)");
+        let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let pipeline = fragment.child("Pipeline (id=7)");
         let driver = pipeline.child("PipelineDriver (id=11)");
         let _ = driver.add_timer("DriverTotalTime");
         add_operator(&driver, "SCAN (plan_node_id=2)", 0, 5, 1_000);
 
-        let projection = project_operator_statistics(&fragment.to_native_tree());
+        let projection = project_operator_statistics(&fragment.to_tree());
 
         let ids: Vec<i32> = projection
             .statistics()
@@ -678,14 +678,14 @@ mod tests {
     /// renderer key real facts by a node the plan never had.
     #[test]
     fn operators_without_a_plan_node_are_refused_and_counted() {
-        let fragment = RuntimeProfile::new("execute_fragment_native (plan_node_id=3)");
+        let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment
             .child("Pipeline (id=0)")
             .child("PipelineDriver (id=0)");
         add_operator(&driver, "SCAN (plan_node_id=2)", 0, 5, 1_000);
         add_operator(&driver, "RESULT_BUFFER_SINK (plan_node_id=-1)", 5, 0, 500);
 
-        let projection = project_operator_statistics(&fragment.to_native_tree());
+        let projection = project_operator_statistics(&fragment.to_tree());
 
         assert_eq!(projection.unattributed_operators(), 1);
         let entries = projection.statistics();
@@ -698,7 +698,7 @@ mod tests {
     /// names a plan node but has no `CommonMetrics` of its own.
     #[test]
     fn fragment_root_is_not_reported_as_an_operator() {
-        let fragment = RuntimeProfile::new("execute_fragment_native (plan_node_id=3)");
+        let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let _ = fragment.add_timer("TaskWallTime");
         add_operator(
             &fragment
@@ -710,7 +710,7 @@ mod tests {
             2_000,
         );
 
-        let projection = project_operator_statistics(&fragment.to_native_tree());
+        let projection = project_operator_statistics(&fragment.to_tree());
 
         let entries = projection.statistics();
         assert_eq!(entries.len(), 1);
@@ -723,7 +723,7 @@ mod tests {
     /// would silently change which operators survive.
     #[test]
     fn entries_are_ordered_by_plan_node_then_operator() {
-        let fragment = RuntimeProfile::new("execute_fragment_native (plan_node_id=3)");
+        let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment
             .child("Pipeline (id=0)")
             .child("PipelineDriver (id=0)");
@@ -731,7 +731,7 @@ mod tests {
         add_operator(&driver, "SCAN (plan_node_id=2)", 0, 1, 10);
         add_operator(&driver, "AGGREGATE (id=8)", 1, 1, 10);
 
-        let projection = project_operator_statistics(&fragment.to_native_tree());
+        let projection = project_operator_statistics(&fragment.to_tree());
 
         let order: Vec<(i32, &str)> = projection
             .statistics()
@@ -745,13 +745,13 @@ mod tests {
     /// turn a corrupt reading into a confident claim that nothing flowed.
     #[test]
     fn negative_counter_values_are_not_reported_as_zero() {
-        let fragment = RuntimeProfile::new("execute_fragment_native (plan_node_id=3)");
+        let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment
             .child("Pipeline (id=0)")
             .child("PipelineDriver (id=0)");
         add_operator(&driver, "SCAN (plan_node_id=2)", -1, 4, 1_000);
 
-        let projection = project_operator_statistics(&fragment.to_native_tree());
+        let projection = project_operator_statistics(&fragment.to_tree());
 
         let entries = projection.statistics();
         assert_eq!(entries[0].input_rows(), None);

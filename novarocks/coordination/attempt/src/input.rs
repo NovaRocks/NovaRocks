@@ -453,7 +453,7 @@ pub struct AttemptSourceCut {
 pub struct AttemptInputClaim {
     pub source: AttemptSourceId,
     pub input: AttemptInputId,
-    pub native_cut: Option<AttemptSourceCut>,
+    pub backend_cut: Option<AttemptSourceCut>,
     pub selected_cut: Option<AttemptSourceCut>,
 }
 
@@ -463,7 +463,7 @@ pub struct AttemptInputClaim {
     reason = "the original prepaid input retains the complete bounded executor fact inline without another allocation"
 )]
 pub enum AttemptInput {
-    /// The original paid first step installs the initial Native preference.
+    /// The original paid first step installs the initial Backend preference.
     Bootstrap,
     /// The original drive is bound and all permanent Sources are installed.
     StartProtocol,

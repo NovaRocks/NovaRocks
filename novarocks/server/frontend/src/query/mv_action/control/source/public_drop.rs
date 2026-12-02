@@ -271,10 +271,7 @@ pub(crate) async fn observed_drop_storage(
     planning: &ConnectorControlPlanningPin,
     public: &ConnectorCurrentView,
     context: ConnectorRequestContext,
-) -> Result<
-    Option<PublicDropStorage>,
-    novarocks_mv::persistence::documents::MvDocumentError,
-> {
+) -> Result<Option<PublicDropStorage>, novarocks_mv::persistence::documents::MvDocumentError> {
     use crate::catalog_application::query_catalog::relation::{
         NamedViewStorage, observe_public_view_storage,
     };

@@ -1250,7 +1250,7 @@ mod tests {
         let data = queued.result_window_alias().unwrap();
         assert!(data.is_root_backed_internal());
         assert!(data.internal_manifest_binding().unwrap().is_none());
-        assert!(data.native_action_authority().is_err());
+        assert!(data.backend_action_authority().is_err());
         let receipt = data.reserve_payload_bytes(40).unwrap();
         let backing = vec![0u8; 40];
         assert!(data.reserve_payload_bytes(25).is_err());
@@ -2510,13 +2510,13 @@ mod tests {
             }
         }
         struct HealthAction {
-            failure: crate::api::StatementNativeHealthFailure,
+            failure: crate::api::StatementBackendHealthFailure,
             ready: bool,
             polls: Arc<AtomicUsize>,
             drops: Arc<AtomicUsize>,
         }
         impl GovernedStatementAction for HealthAction {
-            fn local_health_failure(&self) -> Option<crate::api::StatementNativeHealthFailure> {
+            fn local_health_failure(&self) -> Option<crate::api::StatementBackendHealthFailure> {
                 Some(self.failure.clone())
             }
             fn poll_action(
@@ -2566,7 +2566,7 @@ mod tests {
             );
             let mut action: Option<Box<dyn GovernedStatementAction>> =
                 Some(Box::new(HealthAction {
-                    failure: crate::api::StatementNativeHealthFailure::actual_exit_unproven(
+                    failure: crate::api::StatementBackendHealthFailure::actual_exit_unproven(
                         "original local failure",
                         Arc::new(OriginalHealthCause(Arc::clone(&cause_drops))),
                     ),
@@ -3606,7 +3606,8 @@ mod tests {
             fn poll_retirement(
                 &mut self,
                 cx: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Result<(), crate::api::StatementNativeHealthFailure>> {
+            ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>
+            {
                 assert!(
                     self.control
                         .upgrade()
@@ -3657,7 +3658,7 @@ mod tests {
             fn handoff_residual_in(
                 &mut self,
                 target: &mut Option<Box<dyn GovernedStatementResidual>>,
-            ) -> Result<(), crate::api::StatementNativeHealthFailure> {
+            ) -> Result<(), crate::api::StatementBackendHealthFailure> {
                 assert!(target.is_none());
                 *target = self.tail.take();
                 Ok(())
@@ -3844,7 +3845,8 @@ mod tests {
             fn poll_retirement(
                 &mut self,
                 _: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Result<(), crate::api::StatementNativeHealthFailure>> {
+            ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>
+            {
                 self.polls.fetch_add(1, Ordering::SeqCst);
                 std::panic::panic_any(self.cause.take().expect("original opaque cause"));
             }
@@ -3870,7 +3872,7 @@ mod tests {
             fn handoff_residual_in(
                 &mut self,
                 target: &mut Option<Box<dyn GovernedStatementResidual>>,
-            ) -> Result<(), crate::api::StatementNativeHealthFailure> {
+            ) -> Result<(), crate::api::StatementBackendHealthFailure> {
                 assert!(target.is_none());
                 *target = self.0.take();
                 Ok(())
@@ -3983,7 +3985,8 @@ mod tests {
             fn poll_retirement(
                 &mut self,
                 _: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Result<(), crate::api::StatementNativeHealthFailure>> {
+            ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>
+            {
                 self.polls.fetch_add(1, Ordering::SeqCst);
                 std::panic::panic_any(self.cause.take().expect("original retirement cause"));
             }
@@ -4009,7 +4012,7 @@ mod tests {
             fn handoff_residual_in(
                 &mut self,
                 target: &mut Option<Box<dyn GovernedStatementResidual>>,
-            ) -> Result<(), crate::api::StatementNativeHealthFailure> {
+            ) -> Result<(), crate::api::StatementBackendHealthFailure> {
                 assert!(target.is_none());
                 *target = self.0.take();
                 Ok(())
@@ -4424,7 +4427,8 @@ mod tests {
             fn poll_retirement(
                 &mut self,
                 cx: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Result<(), crate::api::StatementNativeHealthFailure>> {
+            ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>
+            {
                 use std::future::Future;
                 std::pin::Pin::new(&mut self.gate).poll(cx).map(|result| {
                     result.expect("same original residual exit sender");
@@ -4456,7 +4460,7 @@ mod tests {
             fn handoff_residual_in(
                 &mut self,
                 target: &mut Option<Box<dyn GovernedStatementResidual>>,
-            ) -> Result<(), crate::api::StatementNativeHealthFailure> {
+            ) -> Result<(), crate::api::StatementBackendHealthFailure> {
                 assert!(target.is_none());
                 *target = self.0.take();
                 Ok(())

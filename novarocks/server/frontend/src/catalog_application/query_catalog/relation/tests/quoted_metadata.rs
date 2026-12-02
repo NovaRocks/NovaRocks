@@ -220,8 +220,9 @@ impl InstalledIcebergCatalog {
         &self,
         bindings: &QueryTableBindingStore,
     ) -> SqlCapturedCatalogPreparation {
-        let query = novarocks_sql_parser::parser::parse_query(r#"SELECT x FROM ice.db."orders$files""#)
-            .unwrap();
+        let query =
+            novarocks_sql_parser::parser::parse_query(r#"SELECT x FROM ice.db."orders$files""#)
+                .unwrap();
         let compile_control = SqlCompileControl::unbounded();
         let candidates =
             quoted_metadata_catalogs(&query, Some("ice"), "db", &compile_control).unwrap();
@@ -378,7 +379,8 @@ async fn installed_quoted_metadata_uses_one_exact_pin_and_a_separate_statement_m
             assert_eq!(installed.counts.table_prepare.load(Ordering::Relaxed), 1);
 
             assert!(
-                novarocks_sql_parser::parser::parse_query("SELECT x FROM ice.db.orders$files").is_err()
+                novarocks_sql_parser::parser::parse_query("SELECT x FROM ice.db.orders$files")
+                    .is_err()
             );
             let other_bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
             let other_materializer =

@@ -165,7 +165,7 @@ pub struct DmlExecutionKernel {
     connector_runtime: Option<tokio::runtime::Handle>,
     write_runtime: Option<(
         crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-        crate::native::data_runtime::FrontendDataRuntime,
+        crate::rpc::data_runtime::FrontendDataRuntime,
     )>,
 }
 
@@ -273,7 +273,7 @@ impl DmlExecutionKernel {
     pub(crate) fn with_write_runtime(
         mut self,
         blocking: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-        data: crate::native::data_runtime::FrontendDataRuntime,
+        data: crate::rpc::data_runtime::FrontendDataRuntime,
     ) -> Self {
         self.write_runtime = Some((blocking, data));
         self
@@ -284,7 +284,7 @@ impl DmlExecutionKernel {
     ) -> Result<
         &(
             crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-            crate::native::data_runtime::FrontendDataRuntime,
+            crate::rpc::data_runtime::FrontendDataRuntime,
         ),
         String,
     > {
@@ -480,7 +480,7 @@ pub(crate) struct MaintenanceRewriteRuntime {
     pub(crate) completion: crate::query_execution::completion_facts::CompletionFactOwners,
     pub(crate) execution: (
         crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-        crate::native::data_runtime::FrontendDataRuntime,
+        crate::rpc::data_runtime::FrontendDataRuntime,
     ),
 }
 
@@ -604,8 +604,7 @@ pub struct SessionCatalogResolver {
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    session_properties:
-        Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
+    session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
 }
 
 impl SessionCatalogResolver {
@@ -613,9 +612,7 @@ impl SessionCatalogResolver {
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        session_properties: Arc<
-            novarocks_query::sql::session::registry::SessionPropertyRegistry,
-        >,
+        session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
         system_relations: Arc<SystemTableRegistry>,
     ) -> Self {
         Self {
@@ -827,8 +824,7 @@ mod session_catalog_tests {
             None,
             Arc::new(crate::query_execution::compiler::TestConnectorControlRegistry::default()),
             Arc::new(
-                novarocks_query::sql::session::registry::SessionPropertyRegistry::new()
-                    .unwrap(),
+                novarocks_query::sql::session::registry::SessionPropertyRegistry::new().unwrap(),
             ),
             Arc::new(SystemTableRegistry::try_new([]).unwrap()),
         )
@@ -862,8 +858,7 @@ mod session_catalog_tests {
             None,
             Arc::new(crate::query_execution::compiler::TestConnectorControlRegistry::default()),
             Arc::new(
-                novarocks_query::sql::session::registry::SessionPropertyRegistry::new()
-                    .unwrap(),
+                novarocks_query::sql::session::registry::SessionPropertyRegistry::new().unwrap(),
             ),
             Arc::new(SystemTableRegistry::try_new([]).unwrap()),
         );
@@ -874,9 +869,12 @@ mod session_catalog_tests {
         let (control, root, window) = crate::task_execution::blocking_io::tests::admitted_class(
             novarocks_workload_control::ResultWindowClass::Local,
         );
-        let capacity = novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
-            &root.owner.scope(), window.retain_alias(),
-        ).unwrap();
+        let capacity =
+            novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
+                &root.owner.scope(),
+                window.retain_alias(),
+            )
+            .unwrap();
         let error = resolver
             .external_namespace_exists(request, &capacity, "warehouse", "analytics")
             .await

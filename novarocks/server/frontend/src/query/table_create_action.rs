@@ -33,14 +33,11 @@ use crate::query_execution::{
     planning::sql_cancellation_observation, required_constant_eval::RequiredConstantInterpreter,
     table_exists_source::TableExistsSource,
 };
-use novarocks_sql_parser::ast::{
-    AstVec, ObjectName as ParsedObjectName, StatementProperty, StatementSaveMode, TrinoCreateTable,
-};
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{
         CatalogTablePropertyBinding, CatalogTableReadBinding, CommandContext,
-        StatementExternalEffectDisposition, StatementNativeHealthFailure,
+        StatementBackendHealthFailure, StatementExternalEffectDisposition,
     },
     session_control::{
         GovernedActionContext, GovernedQueryStatementOwner, GovernedStatementAction,
@@ -54,6 +51,9 @@ use novarocks_query::{
 use novarocks_sql::{
     compiler::SqlCompileControl,
     semantic::{ObjectName, TableColumnDef},
+};
+use novarocks_sql_parser::ast::{
+    AstVec, ObjectName as ParsedObjectName, StatementProperty, StatementSaveMode, TrinoCreateTable,
 };
 use novarocks_workload_control::WorkError;
 use std::{
@@ -72,7 +72,7 @@ enum Prepared {
 type Preparation = Pin<
     Box<
         dyn Future<
-                Output = Result<Result<Prepared, QueryServiceError>, StatementNativeHealthFailure>,
+                Output = Result<Result<Prepared, QueryServiceError>, StatementBackendHealthFailure>,
             > + Send,
     >,
 >;
@@ -84,10 +84,10 @@ struct Tail {
     read: Option<LikeSourceRead>,
     inner: Option<Box<dyn GovernedStatementAction>>,
     residual: Option<Box<dyn GovernedStatementResidual>>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
 }
 impl Tail {
-    fn health(&self) -> Option<StatementNativeHealthFailure> {
+    fn health(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.cpu.local_health_failure())
@@ -142,7 +142,7 @@ impl GovernedStatementResidual for Tail {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(health) = self.health() {
             return Poll::Ready(Err(health));
         }
@@ -452,7 +452,7 @@ impl GovernedStatementAction for Action {
             .and_then(|tail| tail.inner.as_ref())
             .and_then(|inner| inner.external_effect_disposition())
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.exists
             .as_ref()
             .and_then(TableExistsSource::local_health_failure)
@@ -461,12 +461,12 @@ impl GovernedStatementAction for Action {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if !self.delivered {
             return Ok(());
         }
         if target.is_some() {
-            return Err(StatementNativeHealthFailure::actual_exit_unproven(
+            return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "table preparation residual receiver is occupied",
                 Arc::new(WorkError::Conflict),
             ));

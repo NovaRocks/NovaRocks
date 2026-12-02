@@ -34,13 +34,11 @@ use novarocks_coordination_types::{
     logical_port::LogicalToAttempt,
 };
 use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
-use novarocks_logical_execution::{
-    effect::AttemptLifecycleDiagnostic, start::LogicalStart,
-};
+use novarocks_logical_execution::{effect::AttemptLifecycleDiagnostic, start::LogicalStart};
 use novarocks_query::{
     api::{
-        ComputationReadyToken, LogicalFuture, NativeAttemptStartupOutcome,
-        NativeInstalledAttemptPort, StatementNativeHealthFailure,
+        AttemptStartupOutcome, BackendInstalledAttemptPort, ComputationReadyToken, LogicalFuture,
+        StatementBackendHealthFailure,
     },
     coordination::executor::ConsumerObservationPort,
 };
@@ -78,7 +76,7 @@ pub(crate) struct BoundLogicalPorts {
 }
 
 /// A small receipt of the original publisher, never a copy of its rich profile
-/// snapshot or an additional reader of canonical Native replies.
+/// snapshot or an additional reader of canonical replies.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum OriginalProfilePublication {
     NoProfile {
@@ -276,10 +274,8 @@ impl BoundLogicalPorts {
     pub(crate) fn original_consumer_for_fixture(
         &self,
         activation: AttemptActivationIdentity,
-    ) -> Result<
-        Weak<novarocks_query::coordination::executor::ConsumerExecutor>,
-        QueryExecutionError,
-    > {
+    ) -> Result<Weak<novarocks_query::coordination::executor::ConsumerExecutor>, QueryExecutionError>
+    {
         self.observation(activation)?;
         Ok(self.original_consumer.clone())
     }
@@ -600,11 +596,11 @@ impl OriginalAttemptObservation {
     }
 }
 
-impl NativeInstalledAttemptPort for LogicalAttemptBindingCell {
+impl BackendInstalledAttemptPort for LogicalAttemptBindingCell {
     fn start(
         &self,
         activation: AttemptActivationIdentity,
-    ) -> LogicalFuture<'_, Result<NativeAttemptStartupOutcome, QueryExecutionError>> {
+    ) -> LogicalFuture<'_, Result<AttemptStartupOutcome, QueryExecutionError>> {
         Box::pin(async move {
             let bound = self.bound()?;
             let row = bound.observation(activation)?;
@@ -635,7 +631,7 @@ impl NativeInstalledAttemptPort for LogicalAttemptBindingCell {
     fn resources_exited(
         &self,
         activation: AttemptActivationIdentity,
-    ) -> LogicalFuture<'_, Result<(), StatementNativeHealthFailure>> {
+    ) -> LogicalFuture<'_, Result<(), StatementBackendHealthFailure>> {
         Box::pin(async move {
             let row = self
                 .bound()
@@ -706,8 +702,8 @@ impl NativeInstalledAttemptPort for LogicalAttemptBindingCell {
 fn unproven_exit(
     detail: &'static str,
     cause: impl std::error::Error + Send + Sync + 'static,
-) -> StatementNativeHealthFailure {
-    StatementNativeHealthFailure::actual_exit_unproven(detail, Arc::new(cause))
+) -> StatementBackendHealthFailure {
+    StatementBackendHealthFailure::actual_exit_unproven(detail, Arc::new(cause))
 }
 
 impl ConsumerObservationPort for LogicalAttemptBindingCell {

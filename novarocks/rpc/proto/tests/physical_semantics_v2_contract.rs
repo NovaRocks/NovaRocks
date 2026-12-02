@@ -74,12 +74,10 @@ fn effects(scope: v2::proof_scope::Kind) -> v2::CallEffects {
 fn all_parameter_variants_preserve_raw_values_and_oneof_presence() {
     use v2::semantic_parameter::Value;
     let values = [
-        Value::StatementStartUtc(
-            novarocks_proto::physical_semantics_v2::StatementStartUtc {
-                seconds: Some(i64::MIN),
-                nanos: Some(7),
-            },
-        ),
+        Value::StatementStartUtc(novarocks_proto::physical_semantics_v2::StatementStartUtc {
+            seconds: Some(i64::MIN),
+            nanos: Some(7),
+        }),
         Value::TimeZone("+08:00".into()),
         Value::StatementStartUtc(v2::StatementStartUtc {
             seconds: Some(0),

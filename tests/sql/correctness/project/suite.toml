@@ -56,7 +56,7 @@ paths = [
     "novarocks/scalar/functions/src/lib.rs",
     "novarocks/scalar/functions/src/evaluation.rs",
     "novarocks/scalar/functions/src/arithmetic.rs",
-    "novarocks/scalar/functions/src/native_negate.rs",
+    "novarocks/scalar/functions/src/negate.rs",
     "novarocks/scalar/functions/src/failure_projection.rs",
     "novarocks/scalar/function-types/src/kernel_failure.rs",
     "novarocks/query/statements/src/execution_error.rs",

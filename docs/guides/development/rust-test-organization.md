@@ -68,7 +68,7 @@ owner 启动真实进程。
 | 算子与 pipeline 的局部行为 | Execution 的 Rust 测试 |
 | 只有在编译产物与求值器之间才看得见的性质；需要特殊输入形状、注入控制或非法 package 才能触发的行为 | 接缝测试 package `tests/compile-to-execute` |
 | 一条语句端到端的结果，以及依赖拓扑的行为 | SQL 套件，在 1FE+3BE 上运行 |
-| 启动真实进程、走真实协议的行为 | 原生多节点测试与 System 场景；协议核心的纯逻辑仍是 owner crate 的 Rust 测试 |
+| 启动真实进程、走真实协议的行为 | 分布式多节点测试与 System 场景；协议核心的纯逻辑仍是 owner crate 的 Rust 测试 |
 
 预期由测试手写，独立于被测代码，不引入 golden 录制。这个分工接受一个代价：跨层问题，例如分析期推导的类型与
 运行期结果类型不一致，发现得较晚；接缝测试 package 覆盖其中最常见的一段。
@@ -439,7 +439,7 @@ testkit 构造领域输入，也可以按 ADR-0140 承载跨实现共用的行�
    [ADR-0181](../../adr/ADR-0181-unified-development-capabilities-and-executable-provenance.md)。
 2. 它必须触及 owner 的私有项吗？是，则在 owner 内放开发 cfg 门控、以 `_for_test` 结尾的 `pub` 函数，只转调私有项，
    不写输入构造逻辑。例如 `novarocks/execution/kernel/src/exec/operators/compiled_expression.rs` 的
-   `prepare_project_factory_for_test`，供 Native Adapter 的测试使用。如果这份支持本身是一份被 owner 白盒测试共用的输入构造，
+   `prepare_project_factory_for_test`，供 RPC 适配器的测试使用。如果这份支持本身是一份被 owner 白盒测试共用的输入构造，
    直接按第 3 步放进门控 testkit 模块：门控模块在 owner 内，可以使用私有项。本 crate 的 `tests/it/` 不使用薄入口。
 3. 同一份输入也被 owner 的 `src/` 白盒测试使用吗？是，则放在 owner 内开发 cfg 门控的 testkit 模块，保持单份。例如
    `novarocks/execution/plan-codec/src/physical_package_v2.rs` 的 `test_support` 模块，被 Plan Codec 自己的白盒测试和其他 crate 的测试共用。
@@ -685,8 +685,8 @@ nextest 用 binary ID 标识测试：lib 单元测试是 `<package>`，集成 ta
 第 6 问：到达阶梯上跨 crate 的一级，按[测试支持的暴露方式](#测试支持的暴露方式)判定：事实 owner 的白盒测试也用这份输入，
 就放 owner 内的门控 testkit 模块；否则由事实 owner 新建领域 testkit crate。两个消费者各自依赖它，不复制。
 
-**I：新增，Native Adapter 的测试要用 Execution 私有的 project 工厂准备逻辑。**
-第 2 问：Native Adapter 生产依赖 Execution。测试支持的暴露方式第 2 步：在 Execution 内放开发 cfg 门控的薄入口，
+**I：新增，RPC 适配器的测试要用 Execution 私有的 project 工厂准备逻辑。**
+第 2 问：RPC 适配器生产依赖 Execution。测试支持的暴露方式第 2 步：在 Execution 内放开发 cfg 门控的薄入口，
 只转调私有项。现有的例子是 `prepare_project_factory_for_test`。
 
 **J：Plan Codec 的 package 测试输入，被 Plan Codec 自己的白盒测试和其他 crate 的测试共用。**

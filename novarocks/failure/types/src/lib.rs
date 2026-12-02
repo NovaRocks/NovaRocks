@@ -143,7 +143,7 @@ pub mod domain {
     pub const WORKER: NonZeroU16 = NonZeroU16::new(10).unwrap();
     pub const SQL: NonZeroU16 = NonZeroU16::new(11).unwrap();
     pub const LOCAL_PROGRAM: NonZeroU16 = NonZeroU16::new(12).unwrap();
-    pub const NATIVE: NonZeroU16 = NonZeroU16::new(13).unwrap();
+    pub const RPC: NonZeroU16 = NonZeroU16::new(13).unwrap();
     pub const FUNCTION_BINDING: NonZeroU16 = NonZeroU16::new(14).unwrap();
     pub const PROTOCOL: NonZeroU16 = NonZeroU16::new(15).unwrap();
     pub const CONSTANT: NonZeroU16 = NonZeroU16::new(16).unwrap();

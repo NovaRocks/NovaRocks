@@ -462,7 +462,7 @@ impl ConnectorWriteSession {
                     .check_receive()
                     .map_err(production::production_work_error)?;
             }
-            (None, None) => {} // Non-producing pure/legacy relation fixture; Native writer ingress never uses this path.
+            (None, None) => {} // Non-producing pure/legacy relation fixture; writer ingress never uses this path.
             _ => {
                 return Err(production::production_error(
                     "complete write End has no matching original production record",

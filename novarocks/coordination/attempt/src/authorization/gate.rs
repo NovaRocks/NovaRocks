@@ -444,7 +444,7 @@ impl AuthorizationGate {
                     | OperationIntent::EstablishParticipation { .. }
             )
         {
-            return Err(schedule("Native send crossed the closed original QA gate"));
+            return Err(schedule("Send crossed the closed original QA gate"));
         }
         let operation = intent.operation_id();
         let available = match intent {
@@ -465,9 +465,7 @@ impl AuthorizationGate {
             _ => true,
         };
         if !available {
-            return Err(schedule(
-                "Native send has no matching original QA authorization",
-            ));
+            return Err(schedule("Send has no matching original QA authorization"));
         }
         Ok(())
     }
@@ -784,7 +782,7 @@ mod tests {
                 _: usize,
                 _: usize,
             ) -> QueueStage {
-                panic!("original QA gate does not reserve Native capacity")
+                panic!("original QA gate does not reserve backend capacity")
             }
         }
 

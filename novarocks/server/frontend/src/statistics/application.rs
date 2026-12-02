@@ -433,9 +433,9 @@ impl StatisticsApplicationError {
                 novarocks_failure_types::SharedFailureCause::new(source.clone()),
             )
         } else if let Some(source) = &self.source {
-            QueryServiceError::from_failure_cause(
-                novarocks_failure_types::SharedFailureCause::new(source.clone()),
-            )
+            QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
+                source.clone(),
+            ))
         } else if let Some(user) = &self.user_error {
             QueryServiceError::from_user_error(user.clone())
         } else {

@@ -23,7 +23,7 @@ use super::{
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_logical_execution::{
     effect::{
-        ConsumerEffect as C, GovernanceEffect as G, LogicalEffectBody as E, NativeEffect as N,
+        BackendEffect as N, ConsumerEffect as C, GovernanceEffect as G, LogicalEffectBody as E,
         RelayEffect as R,
     },
     input::ObligationKind,
@@ -89,7 +89,7 @@ impl LogicalPurposes {
                 23
             }
             LogicalHostEffect::Protocol(effect) => match &effect.body {
-                E::Native(effect) => match effect {
+                E::Backend(effect) => match effect {
                     N::ActivateAttempt { activation, .. } => {
                         a = Some(*activation);
                         0

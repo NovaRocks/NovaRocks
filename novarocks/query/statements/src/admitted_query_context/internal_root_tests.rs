@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Real original paid claims/driver; no Native profile qualification.
+//! Real original paid claims/driver; no profile qualification.
 use super::*;
 use novarocks_resource_contract::SharedDependency;
 use novarocks_workload_control::joint_admission::*;
@@ -398,7 +398,7 @@ fn root_owner_binding_is_retention_only_and_preserves_same_root_budget() {
     let peer = QueryResultCapacityBinding::from_root_owner(&work.owner).unwrap();
     assert!(original.is_root_backed_internal());
     assert_eq!(original.class(), ResultWindowClass::Internal);
-    assert!(original.native_action_authority().is_err());
+    assert!(original.backend_action_authority().is_err());
     assert!(original.begin_result_activity().is_err());
     let alias = original.try_window_alias().unwrap();
     assert!(alias.internal_manifest_binding().unwrap().is_none());

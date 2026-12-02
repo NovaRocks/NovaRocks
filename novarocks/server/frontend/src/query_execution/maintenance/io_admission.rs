@@ -629,7 +629,10 @@ impl MetadataIoAdmission {
         if !initial_dependencies.contains(&SharedDependency::LocalHost) {
             initial_dependencies.push(SharedDependency::LocalHost);
         }
-        let capacity = novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(owner)?;
+        let capacity =
+            novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(
+                owner,
+            )?;
         let configured_bytes = NonZeroU64::new(capacity.window_alias().payload_capacity_bytes())
             .ok_or(WorkError::NotReady)?;
         // Carry the original configured payload budget and fixed Body
@@ -749,7 +752,7 @@ impl MetadataIoAdmission {
     }
     pub(crate) fn health_failure(
         self: &Arc<Self>,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         if self
             .cleanup
             .lock()
@@ -757,7 +760,12 @@ impl MetadataIoAdmission {
             .rejected_drop_panic
             .is_some()
         {
-            return Some(novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven("metadata cleanup cause disposition panicked",Arc::clone(self) as Arc<dyn std::error::Error+Send+Sync>));
+            return Some(
+                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                    "metadata cleanup cause disposition panicked",
+                    Arc::clone(self) as Arc<dyn std::error::Error + Send + Sync>,
+                ),
+            );
         }
         let (direct, progress) = {
             let original = self.original.lock().unwrap_or_else(|p| p.into_inner());
@@ -781,11 +789,21 @@ impl MetadataIoAdmission {
             (direct, progress)
         };
         if let Some(cause) = direct {
-            return Some(novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven("metadata original stream exit unproven",cause));
+            return Some(
+                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                    "metadata original stream exit unproven",
+                    cause,
+                ),
+            );
         }
         for source in progress {
             if let Some(cause) = source.health_cause() {
-                return Some(novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven("metadata original acquisition exit unproven",cause));
+                return Some(
+                    novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                        "metadata original acquisition exit unproven",
+                        cause,
+                    ),
+                );
             }
         }
         None
@@ -1605,10 +1623,8 @@ impl MetadataIoAdmission {
         &self,
         stage: &WorkOwner,
         compute: &novarocks_workload_control::joint_admission::InternalComputationGrant,
-    ) -> Result<
-        novarocks_query::admitted_query_context::QueryResultCapacityBinding,
-        WorkError,
-    > {
+    ) -> Result<novarocks_query::admitted_query_context::QueryResultCapacityBinding, WorkError>
+    {
         let mut original = self.loan_body().ok_or(WorkError::Conflict)?;
         let body = original.body.as_mut().ok_or(WorkError::Released)?;
         if body.unstarted_withdrawing || body.unstarted_withdrawn {
@@ -1622,9 +1638,7 @@ impl MetadataIoAdmission {
         &self,
         stage: &WorkOwner,
         compute: &mut Option<novarocks_workload_control::joint_admission::InternalComputationGrant>,
-        target: &mut Option<
-            novarocks_query::admitted_query_context::QueryResultCapacityBinding,
-        >,
+        target: &mut Option<novarocks_query::admitted_query_context::QueryResultCapacityBinding>,
     ) -> Result<(), WorkError> {
         let mut original = self.loan_body().ok_or(WorkError::Conflict)?;
         let body = original.body.as_mut().ok_or(WorkError::Released)?;
@@ -1641,9 +1655,7 @@ impl MetadataIoAdmission {
         window: &novarocks_workload_control::ResultWindowAlias,
         stage: &WorkOwner,
         compute: &mut Option<novarocks_workload_control::joint_admission::InternalComputationGrant>,
-        target: &mut Option<
-            novarocks_query::admitted_query_context::QueryResultCapacityBinding,
-        >,
+        target: &mut Option<novarocks_query::admitted_query_context::QueryResultCapacityBinding>,
     ) -> Result<(), WorkError> {
         let mut original = self.loan_body().ok_or(WorkError::Conflict)?;
         let body = original.body.as_mut().ok_or(WorkError::Released)?;
@@ -1779,12 +1791,8 @@ impl MetadataIoAdmission {
     pub(crate) fn poll_actual_quiescent_continuing(
         self: &Arc<Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<
-        Result<
-            MetadataIoQuiescence,
-            novarocks_query::api::StatementNativeHealthFailure,
-        >,
-    > {
+    ) -> Poll<Result<MetadataIoQuiescence, novarocks_query::api::StatementBackendHealthFailure>>
+    {
         if let Some(failure) = self.health_failure() {
             return Poll::Ready(Err(failure));
         }
@@ -1796,7 +1804,7 @@ impl MetadataIoAdmission {
         }
         observed.map(|result| {
             result.map_err(|error| {
-                novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
+                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
                     "metadata original quiescence could not be established",
                     Arc::new(error),
                 )
@@ -2499,7 +2507,11 @@ mod original_governor_tests {
         assert_eq!(dependencies.len(), 2);
         assert!(dependencies.contains(&catalog));
         assert!(dependencies.contains(&other));
-        let retained = novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(&root.owner).unwrap();
+        let retained =
+            novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(
+                &root.owner,
+            )
+            .unwrap();
         let source = MetadataIoAdmission::for_original_source(&root.owner, dependencies).unwrap();
         let mut ready = false;
         for _ in 0..256 {
@@ -2649,7 +2661,11 @@ mod original_governor_tests {
         let source =
             MetadataIoAdmission::for_original_source(&root.owner, vec![selected.clone()]).unwrap();
         assert_eq!(control.snapshot().result_windows.held_positions, [0; 4]);
-        let original = novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(&root.owner).unwrap();
+        let original =
+            novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(
+                &root.owner,
+            )
+            .unwrap();
         let mut ready = false;
         for _ in 0..256 {
             ready = source

@@ -39,7 +39,7 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 开发 system 基础配置为 FE 选择 `catalog.management=dynamic` 与 `catalog.store=memory`，BE 只接收 management。需要部署预置输入的场景分别为 FE 和 BE 生成 catalog 目录。目录及角色环境覆盖同一集群的重启，直到各角色实际退出。旧凭据快照暂由仍需旧载体的过渡场景使用。
 
-`frontend-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog-state/catalog-attachment-restart` 验证普通 FE 重启后开发目录消失，同名重建使用新 reader version 且读回原数据。`membership/catalog-manifest-pages` 检查实际控制端点的清单分页、旧 BE 身份请求的拒绝及 FE 重启后的清单重建。`connector/static-catalog-placement` 检查按角色目录放置、分区写入及无匹配时零派发。`connector/role-local-rest-identity` 记录公开的角色请求计数，覆盖原生 1FE+3BE 中不同本机身份和真实 STS 写入与读回。
+`frontend-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog-state/catalog-attachment-restart` 验证普通 FE 重启后开发目录消失，同名重建使用新 reader version 且读回原数据。`membership/catalog-manifest-pages` 检查实际控制端点的清单分页、旧 BE 身份请求的拒绝及 FE 重启后的清单重建。`connector/static-catalog-placement` 检查按角色目录放置、分区写入及无匹配时零派发。`connector/role-local-rest-identity` 记录公开的角色请求计数，覆盖 1FE+3BE 中不同本机身份和真实 STS 写入与读回。
 
 `catalog/mem-1-m07-real-rest-listing` 沿旧动态入口验证注册零枚举、零元数据加载、后续 SQL 的精确计数、独立余量核对和清理。`catalog/static-real-rest-listing` 使用独立 READY 数据，从角色启动前观察同一组断言。两者按原声明在 Linux arm64 运行。在同一候选取得完整对照和 `catalog-state/drop-blocked-by-mv` 的真实退出与清理证据之后才切换正式入口。
 
@@ -115,14 +115,14 @@ remove the generated runtime directory.
 Trino 语句会话的 `query_timeout=120` 和 `2` 执行 `SLEEP(35)`，验证独立预期
 Boolean true / `131075 / EXCEEDED_TIME_LIMIT / INSUFFICIENT_RESOURCES`，再由同一客户端
 执行独立 `SELECT 1`。每例独占
-native 1FE+3BE，使用 `--launch-profile performance --timeout-secs 300` 和独立
+1FE+3BE，使用 `--launch-profile performance --timeout-secs 300` 和独立
 artifact root；不构建数据 fixture，不参与默认基线。公开 root census、BE
 query owner 计数与双零 FE/BE barrier 分别证明实际排空；typed 错误、客户端关闭和
 进程 shutdown 保留为不同事实。35 秒是旧期限错误的复现输入，不是性能门。
 
-`result-delivery/many-small-rows-cross-segment` 验证 200000 小行跨 Native
-1 MiB 段时的准确顺序与字节；`result-delivery/large-row-cross-native-segment` 验证一个
-含三个 1 MiB 字符串字段的合法 Trino 行跨 Native 段。独立 SQL、精确列声明、行数、
+`result-delivery/many-small-rows-cross-segment` 验证 200000 小行跨
+1 MiB 段时的准确顺序与字节；`result-delivery/large-row-cross-segment` 验证一个
+含三个 1 MiB 字符串字段的合法 Trino 行跨结果段。独立 SQL、精确列声明、行数、
 固定宽度整数与长度前缀字符串的值摘要在 `result_delivery_trino_rows.rs` 声明；逐页检查
 原查询 ID、续页、值及摘要，计数命令不能冒充结果集。旧 U24 packet 输入保留为历史材料。
 每项还要求真实 BE Task 创建，并保留前后两次连续零值的 FE window/governance
@@ -130,10 +130,10 @@ query owner 计数与双零 FE/BE barrier 分别证明实际排空；typed 错�
 全部 W=2 容量矩阵和 transport 测量仍是独立验收。
 
 `result-delivery/producer-exit-participation-retention` 在真实 Trino 查询下按独立 Installed
-身份持有原 Native 根响应。一个合法 1 MiB 字符串形成 S+8 Native 行字节，要求
+身份持有原根结果 RPC 响应。一个合法 1 MiB 字符串形成 S+8 行字节，要求
 连续两次观测同一个仍由 context 持有的 root：两个 Data position、End 已发布、
 producer guard 已退出且 task 已为退休记录、最终 End 尚未 ACK。准确释放后核对
-原 Trino 列声明、独立字符串长度/内容与 Native ACK，并等待原 actor/proxy 实际 Join
+原 Trino 列声明、独立字符串长度/内容与根结果 ACK，并等待原 actor/proxy 实际 Join
 及公开 owner 收敛。输入由 `result_delivery_inputs.rs` 声明。BE ownership 指标只在
 1024 个 context/root 扫描位置内作非阻塞 census；锁忙或覆盖不完整时明确
 不可用并省略 ownership family。它不包含移出 context 的固定 backing 或其它
@@ -152,14 +152,14 @@ holds no cluster lifecycle of its own.
 The same `query-lifecycle/distributed-baseline` scenario is reused by the
 FoundationDB and MySQL StateStore provider gates as a feature-binary
 coexistence smoke. Read it narrowly: it proves a feature-enabled binary still
-completes a standard native topology, query and cleanup, not that any query
+completes a standard FE/BE topology, query and cleanup, not that any query
 used that provider.
 
-The `native-ingress/*` scenarios require the real 1FE+3BE launch. They send
+The `rpc-ingress/*` scenarios require the real 1FE+3BE launch. They send
 authenticated raw gRPC requests to a BE to check header-stage refusal,
 pre-prost resource checks, and the ordinary/control message boundaries. The
 current-gate case reads the BE management `/metrics?type=json` surface before,
-during, and after a runner-held original asynchronous Native ordinary request,
+during, and after a runner-held original asynchronous ordinary RPC request,
 so an available gate can be distinguished from an unknown source. Actual Node
 resources are read only from an available original Node snapshot; protocol
 Context/ticket counts do not become capacity limits. The explicit
@@ -181,7 +181,7 @@ control receipt. HTTP/2 may end that half-open stream with a reset, leaving no
 readable gRPC status; a fully received unary request has separate status checks.
 `registry-contention-control` retains its existing scenario name but now
 holds one exact Context's Accepted preparation in the existing supervised
-Native host action. While that original action remains held, another Context
+RPC host action. While that original action remains held, another Context
 on the same BE must establish, renew its exact next lease, fence and Release.
 The held Task must still replay as Planned and not Installed before release;
 afterwards its real installation, covered stop, release and owner-idle barrier
@@ -191,11 +191,11 @@ Each selected case records its individual probes in `scenario-evidence.json`;
 the scenario must execute at least one probe to count as passed. These are
 correctness and coarse regression checks, not throughput benchmarks.
 
-The `native-creation/*` scenarios also require the real 1FE+3BE launch and
+The `task-creation/*` scenarios also require the real 1FE+3BE launch and
 check frozen task creation across the process boundary. An Accepted receipt
 proves Worker ownership; Installed is a separate runtime-installation fact.
 The `accepted-preparation-control-races` case checks preparation/control races
-and authenticated covered-observation refusals. Native subscriptions require
+and authenticated covered-observation refusals. RPC subscriptions require
 nonzero generations; cursor-only requests cannot enter the production stream.
 Preparation count, byte and per-context position charges remain until the job
 actually exits. FE deployment positions remain occupied after Accepted or an
@@ -238,11 +238,11 @@ pass and transport supervisor composition tests, not by these scenarios.
 
 ### 内存归属观测
 
-默认场景 `memory-attribution/observation-families` 启动原生 1FE+3BE，验证分布式结果、真实取消、客户端和 Worker 资源结清。证据写入 `memory-attribution.json`，绑定独立 BE 进程身份并保存各 BE 原始 Prometheus 采样。生产接线须为具名 Native 传输服务取得观察分片，场景检查其覆盖并记录实际有符号 tagged 字节。进程尺寸段、归属分类、记录状态、故障和独立采样口径由原指标测试覆盖。此场景的主动查询与取消证据不充当 G2 的数值判据。
+默认场景 `memory-attribution/observation-families` 启动 1FE+3BE，验证分布式结果、真实取消、客户端和 Worker 资源结清。证据写入 `memory-attribution.json`，绑定独立 BE 进程身份并保存各 BE 原始 Prometheus 采样。生产接线须为具名 RPC 服务取得观察分片，场景检查其覆盖并记录实际有符号 tagged 字节。进程尺寸段、归属分类、记录状态、故障和独立采样口径由原指标测试覆盖。此场景的主动查询与取消证据不充当 G2 的数值判据。
 
 ## 迁入的显式功能保护与维护频率
 
-下列场景独占原生1FE+3BE，以有限输入和独立行袋/协议预期检验性质；timeout只停止挂死，不是性能门。选择时用准确selector，每次独占artifact root；`--launch-profile performance`是clean配置，原有需要fault的场景继续使用自己的fault-scenario要求。
+下列场景独占 1FE+3BE，以有限输入和独立行袋/协议预期检验性质；timeout只停止挂死，不是性能门。选择时用准确selector，每次独占artifact root；`--launch-profile performance`是clean配置，原有需要fault的场景继续使用自己的fault-scenario要求。
 
 | 性质 | 原生selector | 输入/实际退出 |
 |---|---|---|
@@ -262,7 +262,7 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 
 MV 旧场景及独立 oracle 保留，禁止扩展旧屏障/CALL/directive。7B3 唯一承接非聚合冷恢复、配置/paused、known-committed、Unknown/迟到提交和管理接续；7B4 承接 spine SUM/COUNT、聚合状态、聚合冷恢复与后续刷新；7B5 承接 V/S 身份、发现/CREATE/DROP、REST 路由和实际 materialized S/fallback；7B11 同格式切换承接 `mv_recovery.rs` / `mv_uea7_storage.rs` 的 document graph 与 shared-document-revisions。替代保护实际通过后逐项退出，最后消费者退出再删共享载体；G2 不新建启动期缓存缺失或通用擦除接口。
 
-`mv/content-strict-recovery-restart` 使用原来的私有 Iceberg REST 夹具和原生 1FE+3BE。场景通过单次 FE 授权关闭准确的目标扫描，核对失败前后的可见行袋，再换 FE 执行同一 Pending 窗口的严格恢复。严格重放核对同一 Root 的两种 summary、Worker 收束、外部效果和原 Action 实际退出。两个后续 ContentLocate 窗口分别在 write-committed 和 publication-committed 替换 FE，按 REST 快照与写入计数核对原发布及重启后仅提交一次无行变更的 MetadataOnly。普通重启由测试集群在原 FE 退出后发布与新进程绑定的隔离声明，并等待 FE 自己报告结束宽限。跨重启保留外部请求的场景可延后声明，由该场景在确认旧效果收束后发布。
+`mv/content-strict-recovery-restart` 使用原来的私有 Iceberg REST 夹具和 1FE+3BE。场景通过单次 FE 授权关闭准确的目标扫描，核对失败前后的可见行袋，再换 FE 执行同一 Pending 窗口的严格恢复。严格重放核对同一 Root 的两种 summary、Worker 收束、外部效果和原 Action 实际退出。两个后续 ContentLocate 窗口分别在 write-committed 和 publication-committed 替换 FE，按 REST 快照与写入计数核对原发布及重启后仅提交一次无行变更的 MetadataOnly。普通重启由测试集群在原 FE 退出后发布与新进程绑定的隔离声明，并等待 FE 自己报告结束宽限。跨重启保留外部请求的场景可延后声明，由该场景在确认旧效果收束后发布。
 
 `mv/content-pending-slot-change` 在 Pending 窗口变更调度槽，核对严格恢复后的行袋和已持久化的暂停状态。`mv/content-deployment-budget` 用低部署预算验证事前拒绝、EXPLAIN 零提交以及 FullReplace 的一次原子提交。`mv/content-late-landing`、`mv/content-late-retirement`、`mv/content-late-pending-marker` 分别保留旧发布、退役和 Pending 写入的原始 REST 请求，等新 FE 提交后再核对旧请求的实际目录冲突。`mv/name-grace-restart` 则保留旧 DROP，核对宽限期间的拒绝、DROP 实际生效和随后创建的新表身份。
 
@@ -272,7 +272,7 @@ MV 旧场景及独立 oracle 保留，禁止扩展旧屏障/CALL/directive。7B3
 
 The explicit MV document stages are `mv/document-expiry-channel`,
 `mv/document-consistent-read`, and `mv/document-keyed-writes`. They require private
-REST/S3/Spark fixtures and native 1FE+3BE. The expiry and consistent-read stages
+REST/S3/Spark fixtures and 1FE+3BE. The expiry and consistent-read stages
 also require the matching test-controls FE artifact, with finite target/token
 authorizations created by the scenario. They are excluded from `--list-default`.
 Choose the original deadline before launch; the consistent-read stage performs
@@ -286,13 +286,13 @@ private recording REST proxy retains method/path/query only, forwards request
 and response bodies unchanged, and distinguishes ordinary `snapshots=refs`
 loads from the Full expiry load. Scenario evidence records inline property and
 snapshot-record byte counts and historical interpretation diagnostics. A unit
-or registry pass does not replace running these native stages on the integrated
+or registry pass does not replace running these stages on the integrated
 candidate.
 
 ### Catalog publication (explicit)
 
 The `catalog-publication/*` scenarios require the local publication Java image
-inputs, the normal fixture BOM, and native 1FE+3BE. They are excluded from the
+inputs, the normal fixture BOM, and 1FE+3BE. They are excluded from the
 default suite. Select each exact name with a fresh `--artifact-root`:
 
 - `catalog-publication/late-commit-observation` holds an ordinary ALTER after
@@ -332,7 +332,7 @@ A before-forward proxy hold cannot substitute for the late-request scene.
 
 The explicit `query-lifecycle/json-membership-full-eos`, `json-membership-cancel`
 and `json-membership-capacity` scenarios protect the null-aware mark join's real
-build/probe lifecycle. Run them on the main dev artifact with native FE+3BE when
+build/probe lifecycle. Run them on the main dev artifact with 1FE+3BE when
 changing SQL mark planning, signed JSON IN equality, join build/probe or the
 JSON normalization or Variant rendering. Each invocation creates private Hadoop Iceberg tables under
 its managed runtime; it needs no shared external fixture.

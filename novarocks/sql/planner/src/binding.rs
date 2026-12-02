@@ -162,9 +162,7 @@ impl SqlFunctionBinding {
         self
     }
 
-    pub(crate) fn json_path(
-        &self,
-    ) -> Option<&novarocks_function_types::json_path::JsonPathCall> {
+    pub(crate) fn json_path(&self) -> Option<&novarocks_function_types::json_path::JsonPathCall> {
         self.0.json_path.as_ref()
     }
 

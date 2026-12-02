@@ -21,11 +21,11 @@
 use super::{
     proposal_wait::ProposalWait, queue_input::SendInputLoan, release_wake::LedgerReleaseWake,
 };
-use crate::native::{
+use crate::rpc::{
     apply_send_owner::{ApplySendPort, RegistrationFailure, SharedApplyPreparation},
-    task_transport::{NativeCallSource, NativePhysicalOffer},
-    transport::{Client, NativeChannelSource, NativeDialHandoff},
-    transport_capacity::{NativeTransportCapacity, TransportCapacityLane},
+    task_transport::{RpcCallSource, RpcPhysicalOffer},
+    transport::{Client, RpcChannelSource, RpcDialHandoff},
+    transport_capacity::{RpcTransportCapacity, TransportCapacityLane},
 };
 use crate::task_execution::host::custody::{
     CustodyError, EncodingBinding, EncodingJob, TransportJoinRegistration,
@@ -39,12 +39,12 @@ use novarocks_control_runtime_core::{
     identity::{Generation, ReservationId},
     scope::WorkKind,
 };
-use novarocks_proto_codec::native_rpc::NativeRpcMethod;
+use novarocks_proto_codec::rpc::RpcMethod;
 use novarocks_types::BackendProcessId;
 use novarocks_workload_control::{
     WorkError,
     joint_admission::{
-        JointLane, NativeAsyncActionAdmission, NativeAsyncActionAuthority, NativeAsyncActionQuote,
+        JointLane, RpcAsyncActionAdmission, RpcAsyncActionAuthority, RpcAsyncActionQuote,
     },
 };
 use std::{
@@ -62,20 +62,20 @@ pub(crate) enum PreparationFailure {
     Governance(WorkError),
     Runtime(RuntimeError),
     Role(RegistrationFailure),
-    Channel(crate::native::transport::ChannelAcquisitionError),
+    Channel(crate::rpc::transport::ChannelAcquisitionError),
     LocalCall(Box<dyn std::error::Error + Send + Sync>),
     GenerationRetired,
-    Layout(crate::native::transport_capacity::TransportCapacityError),
+    Layout(crate::rpc::transport_capacity::TransportCapacityError),
 }
 
 /// No encoded bytes or child Work has started. A withdrawal destroys the
 /// actual selected call before the outer GatedWork destroys captures and
 /// revokes its original parent. Once attached, the same unused child guard
-/// remains in the Native row until its credentialed physical disposal; this
+/// remains in the Backend row until its credentialed physical disposal; this
 /// preparation loan's Drop cannot certify that later boundary.
 pub(crate) struct ReadyAction {
-    pub(crate) call: Option<NativeCallSource>,
-    pub(crate) publisher: Option<crate::native::apply_send_owner::OriginalReplyPublisher>,
+    pub(crate) call: Option<RpcCallSource>,
+    pub(crate) publisher: Option<crate::rpc::apply_send_owner::OriginalReplyPublisher>,
     pub(crate) row: SharedApplyPreparation,
     encoding: Option<(TransportJoinRegistration, EncodingBinding)>,
 }
@@ -95,7 +95,7 @@ impl Drop for ReadyAction {
 }
 
 #[derive(Clone, Copy)]
-enum NativeWait {
+enum BackendWait {
     None,
     Encoding,
     Cold,
@@ -103,42 +103,42 @@ enum NativeWait {
     Stream,
 }
 struct WarmAttempt {
-    acquired: crate::native::data_runtime::CachedNativeChannel,
-    sdk: Option<novarocks_native_adapter::native_lane::SelectedNativeCall>,
+    acquired: crate::rpc::data_runtime::CachedRpcChannel,
+    sdk: Option<novarocks_native_adapter::rpc_lane::SelectedRpcCall>,
     stream_wait: Option<Pin<Box<tokio::sync::futures::OwnedNotified>>>,
 }
 pub(crate) struct PrepareSend {
-    admission: NativeAsyncActionAdmission,
+    admission: RpcAsyncActionAdmission,
     proposal: ProposalWait,
     ledger: RuntimeLedger,
     scope: ScopeHandle,
     parent: ReservationId,
     generation: Generation,
-    layout: NativeTransportCapacity,
+    layout: RpcTransportCapacity,
     backend: BackendProcessId,
     lane: TransportCapacityLane,
     encoding_bytes: usize,
-    method: NativeRpcMethod,
+    method: RpcMethod,
     client: Client,
     apply: ApplySendPort,
     inputs: Option<Vec<SendInputLoan>>,
     registration: TransportJoinRegistration,
     registrant: Option<CapacityRegistrant>,
     items: usize,
-    channel_source: Option<NativeChannelSource>,
+    channel_source: Option<RpcChannelSource>,
     warm: Option<WarmAttempt>,
-    native_wait: NativeWait,
+    backend_wait: BackendWait,
     released: Arc<LedgerReleaseWake>,
     generation_wait: Option<Pin<Box<tokio::sync::futures::OwnedNotified>>>,
 }
 impl PrepareSend {
-    /// Only preparation-private allocations. Native source pointees are
-    /// invoiced once across all phases by their own author: a ReservedNativeDial
+    /// Only preparation-private allocations. Backend source pointees are
+    /// invoiced once across all phases by their own author: a ReservedRpcDial
     /// Box can survive into the body, while its two notified layouts also cover
     /// the mutually exclusive warm generation/stream wait boxes.
     pub(crate) fn owned_wait_bytes() -> Result<usize, WorkError> {
         let release = LedgerReleaseWake::allocation_layout()
-            .map_err(|_| WorkError::InvalidConfig("Native release-wake allocation layout"))?;
+            .map_err(|_| WorkError::InvalidConfig("Release-wake allocation layout"))?;
         release
             .size()
             .checked_add(ProposalWait::owned_future_layout().size())
@@ -149,17 +149,17 @@ impl PrepareSend {
         reason = "All arguments are frozen facts or original Source authorities; no defaults or identity reconstruction."
     )]
     pub(crate) fn new(
-        authority: &NativeAsyncActionAuthority,
-        quote: NativeAsyncActionQuote,
+        authority: &RpcAsyncActionAuthority,
+        quote: RpcAsyncActionQuote,
         ledger: RuntimeLedger,
         scope: ScopeHandle,
         parent: ReservationId,
         generation: Generation,
-        layout: NativeTransportCapacity,
+        layout: RpcTransportCapacity,
         backend: BackendProcessId,
         lane: TransportCapacityLane,
         encoding_bytes: usize,
-        method: NativeRpcMethod,
+        method: RpcMethod,
         client: Client,
         apply: ApplySendPort,
         inputs: Vec<SendInputLoan>,
@@ -202,7 +202,7 @@ impl PrepareSend {
             items,
             channel_source: None,
             warm: None,
-            native_wait: NativeWait::None,
+            backend_wait: BackendWait::None,
             released: LedgerReleaseWake::new(),
             generation_wait: None,
         })
@@ -236,26 +236,26 @@ impl Future for PrepareSend {
                 drop(this.generation_wait.take());
             }
         }
-        // Native/WC refund wakes are not permission to retry the physical
+        // Backend/WC refund wakes are not permission to retry the physical
         // author. First wait on the EXACT resource that blocked this source.
-        match this.native_wait {
-            NativeWait::None => {}
-            NativeWait::Encoding => {
+        match this.backend_wait {
+            BackendWait::None => {}
+            BackendWait::Encoding => {
                 if !this.released.take_release() {
                     return Poll::Pending;
                 }
-                this.native_wait = NativeWait::None;
+                this.backend_wait = BackendWait::None;
             }
-            NativeWait::Cold => {
-                match NativeChannelSource::poll_selected_ready(&mut this.channel_source, cx) {
+            BackendWait::Cold => {
+                match RpcChannelSource::poll_selected_ready(&mut this.channel_source, cx) {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(Err(error)) => {
                         return Poll::Ready(Err(PreparationFailure::Channel(error)));
                     }
-                    Poll::Ready(Ok(())) => this.native_wait = NativeWait::None,
+                    Poll::Ready(Ok(())) => this.backend_wait = BackendWait::None,
                 }
             }
-            NativeWait::Sdk => {
+            BackendWait::Sdk => {
                 let warm = this.warm.as_mut().expect("same selected SDK source");
                 if warm.acquired.is_retired() {
                     return Poll::Ready(Err(PreparationFailure::GenerationRetired));
@@ -270,15 +270,15 @@ impl Future for PrepareSend {
                     Poll::Ready(Err(error)) => {
                         return Poll::Ready(Err(PreparationFailure::LocalCall(error)));
                     }
-                    Poll::Ready(Ok(())) => this.native_wait = NativeWait::None,
+                    Poll::Ready(Ok(())) => this.backend_wait = BackendWait::None,
                 }
             }
-            NativeWait::Stream => {
+            BackendWait::Stream => {
                 let warm = this.warm.as_mut().expect("same SDK-qualified source");
                 loop {
                     match warm.sdk.as_mut().unwrap().poll_sdk_ready(cx) {
                         Poll::Pending => {
-                            this.native_wait = NativeWait::Sdk;
+                            this.backend_wait = BackendWait::Sdk;
                             return Poll::Pending;
                         }
                         Poll::Ready(Err(error)) => {
@@ -296,7 +296,7 @@ impl Future for PrepareSend {
                     }
                     if warm.acquired.channel().available_streams() != 0 {
                         drop(warm.stream_wait.take());
-                        this.native_wait = NativeWait::None;
+                        this.backend_wait = BackendWait::None;
                         break;
                     }
                     if warm
@@ -339,7 +339,7 @@ impl Future for PrepareSend {
             Ok(slot) => slot,
             Err(failure) => {
                 let notice = offer
-                    .reobserve_after_drop(&mut None::<NativePhysicalOffer>)
+                    .reobserve_after_drop(&mut None::<RpcPhysicalOffer>)
                     .map_err(PreparationFailure::Governance);
                 drop(offer);
                 match notice {
@@ -358,7 +358,7 @@ impl Future for PrepareSend {
                 Err(_) => {
                     drop(slot);
                     let notice = offer
-                        .reobserve_after_drop(&mut None::<NativePhysicalOffer>)
+                        .reobserve_after_drop(&mut None::<RpcPhysicalOffer>)
                         .map_err(PreparationFailure::Governance);
                     drop(offer);
                     match notice {
@@ -366,7 +366,7 @@ impl Future for PrepareSend {
                         Err(error) => return Poll::Ready(Err(error)),
                     };
                     return Poll::Ready(Err(PreparationFailure::Governance(WorkError::Capacity(
-                        "Native original encoding bytes",
+                        "Original encoding bytes",
                     ))));
                 }
             };
@@ -390,7 +390,7 @@ impl Future for PrepareSend {
             Err(error) => {
                 drop(slot);
                 let notice = offer
-                    .reobserve_after_drop(&mut None::<NativePhysicalOffer>)
+                    .reobserve_after_drop(&mut None::<RpcPhysicalOffer>)
                     .map_err(PreparationFailure::Governance);
                 drop(offer);
                 match notice {
@@ -399,13 +399,13 @@ impl Future for PrepareSend {
                 };
                 return match error {
                     RuntimeError::CapacityDenied(denial) => {
-                        match NativeTransportCapacity::classify_denial(denial) {
-                            Ok(crate::native::transport_capacity::TransportCapacityRefusal::ProcessFull)=>{},
-                            Ok(crate::native::transport_capacity::TransportCapacityRefusal::TargetFull(backend)) if backend==this.backend=>{},
-                            Ok(_)=>return Poll::Ready(Err(PreparationFailure::Layout(crate::native::transport_capacity::TransportCapacityError::ForeignDimension))),
+                        match RpcTransportCapacity::classify_denial(denial) {
+                            Ok(crate::rpc::transport_capacity::TransportCapacityRefusal::ProcessFull)=>{},
+                            Ok(crate::rpc::transport_capacity::TransportCapacityRefusal::TargetFull(backend)) if backend==this.backend=>{},
+                            Ok(_)=>return Poll::Ready(Err(PreparationFailure::Layout(crate::rpc::transport_capacity::TransportCapacityError::ForeignDimension))),
                             Err(error)=>return Poll::Ready(Err(PreparationFailure::Layout(error))),
                         }
-                        this.native_wait = NativeWait::Encoding;
+                        this.backend_wait = BackendWait::Encoding;
                         Poll::Pending
                     }
                     other => Poll::Ready(Err(PreparationFailure::Runtime(other))),
@@ -422,13 +422,10 @@ impl Future for PrepareSend {
                     );
                 }
                 let mut handoff = None;
-                match NativeChannelSource::poll_reserve_in(
-                    &mut this.channel_source,
-                    &mut handoff,
-                    cx,
-                ) {
+                match RpcChannelSource::poll_reserve_in(&mut this.channel_source, &mut handoff, cx)
+                {
                     Poll::Pending => {
-                        this.native_wait = NativeWait::Cold;
+                        this.backend_wait = BackendWait::Cold;
                         return Ok(None);
                     }
                     Poll::Ready(Err(error)) => return Err(PreparationFailure::Channel(error)),
@@ -436,9 +433,9 @@ impl Future for PrepareSend {
                 }
                 match handoff
                     .take()
-                    .expect("same original selected Native source")
+                    .expect("same original selected backend source")
                 {
-                    NativeDialHandoff::Ready(acquired) => {
+                    RpcDialHandoff::Ready(acquired) => {
                         let sdk = acquired.channel().select_local_call();
                         this.warm = Some(WarmAttempt {
                             acquired,
@@ -446,11 +443,11 @@ impl Future for PrepareSend {
                             stream_wait: None,
                         });
                     }
-                    cold @ NativeDialHandoff::Reserved(_) => {
-                        return Ok(Some(NativePhysicalOffer {
+                    cold @ RpcDialHandoff::Reserved(_) => {
+                        return Ok(Some(RpcPhysicalOffer {
                             #[cfg(test)]
                             encoding: None,
-                            call: Some(NativeCallSource::Cold(cold)),
+                            call: Some(RpcCallSource::Cold(cold)),
                         }));
                     }
                 }
@@ -464,7 +461,7 @@ impl Future for PrepareSend {
             }
             match warm.sdk.as_mut().unwrap().poll_sdk_ready(cx) {
                 Poll::Pending => {
-                    this.native_wait = NativeWait::Sdk;
+                    this.backend_wait = BackendWait::Sdk;
                     return Ok(None);
                 }
                 Poll::Ready(Err(error)) => return Err(PreparationFailure::LocalCall(error)),
@@ -478,18 +475,25 @@ impl Future for PrepareSend {
                 warm.stream_wait = Some(wait);
             }
             let mut call = None;
-            match novarocks_native_adapter::native_lane::SelectedNativeCall::try_reserve_qualified_in(&mut warm.sdk,&mut call,cx){
-                Poll::Pending=>{this.native_wait=NativeWait::Stream;return Ok(None);},
-                Poll::Ready(Err(error))=>return Err(PreparationFailure::LocalCall(error)),
-                Poll::Ready(Ok(()))=>{},
+            match novarocks_native_adapter::rpc_lane::SelectedRpcCall::try_reserve_qualified_in(
+                &mut warm.sdk,
+                &mut call,
+                cx,
+            ) {
+                Poll::Pending => {
+                    this.backend_wait = BackendWait::Stream;
+                    return Ok(None);
+                }
+                Poll::Ready(Err(error)) => return Err(PreparationFailure::LocalCall(error)),
+                Poll::Ready(Ok(())) => {}
             }
             let WarmAttempt { acquired, .. } = this.warm.take().unwrap();
-            let call = NativeCallSource::Warm {
+            let call = RpcCallSource::Warm {
                 acquired,
                 call: call.expect("same SDK-qualified local call"),
             };
             // The original ledger guard owns the encoding funding.
-            Ok(Some(NativePhysicalOffer {
+            Ok(Some(RpcPhysicalOffer {
                 #[cfg(test)]
                 encoding: None,
                 call: Some(call),
@@ -501,7 +505,7 @@ impl Future for PrepareSend {
                 drop(encoding);
                 drop(slot);
                 let notice = offer
-                    .reobserve_after_drop(&mut None::<NativePhysicalOffer>)
+                    .reobserve_after_drop(&mut None::<RpcPhysicalOffer>)
                     .map_err(PreparationFailure::Governance);
                 drop(offer);
                 match notice {
@@ -538,7 +542,7 @@ impl Future for PrepareSend {
                 return Poll::Ready(Err(PreparationFailure::Role(error)));
             }
         };
-        let accepted = match row.accept_native_in(&mut offer, &mut physical) {
+        let accepted = match row.accept_rpc_in(&mut offer, &mut physical) {
             Ok(notice) => notice,
             Err(error) => {
                 let notice = offer
@@ -553,14 +557,14 @@ impl Future for PrepareSend {
             }
         };
         drop(offer);
-        let (publisher, action, reply) = match row.prepare_native_in(&this.admission, this.items) {
+        let (publisher, action, reply) = match row.prepare_rpc_in(&this.admission, this.items) {
             Ok(value) => value,
             Err(error) => {
                 accepted.notify();
                 return Poll::Ready(Err(PreparationFailure::Governance(error)));
             }
         };
-        let mut physical = match row.take_native_physical() {
+        let mut physical = match row.take_rpc_physical() {
             Ok(value) => value,
             Err(error) => {
                 for notice in [accepted, action, reply] {

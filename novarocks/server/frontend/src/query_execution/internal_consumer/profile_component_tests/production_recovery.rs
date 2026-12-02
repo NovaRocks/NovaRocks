@@ -15,20 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! SAME production Launcher, preparation, qualifier and Native/AP/LP Sources.
+//! SAME production Launcher, preparation, qualifier and AP/LP Sources.
 //! Finite RPC peers supply explicit external facts, not BE execution/M5.
 #[path = "production_recovery/authorized_establish.rs"]
 mod authorized_establish;
 #[path = "production_recovery/growing.rs"]
 mod growing;
 use super::*;
-use crate::fixtures::native_recipe::{
+use crate::fixtures::recipe::{
     OriginalRecipeProcessPolicy, PreparedOriginalRecipeProcess, ReadCloseGate,
     prepare_original_recipe_process_with_policy,
 };
-use crate::native::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
 use crate::query::statement_computation::StatementStageAdmission;
 use crate::query_execution::{
+    backend_execution_adapter::{
+        FrontendBackendLogicalExecutionLauncher, FrontendBackendLogicalExecutionRuntime,
+        original_install_fixture::OriginalInstallProbe,
+    },
     contract::ResolvedQueryOptions,
     lifecycle_diagnostics::FrontendLifecycleDiagnostics,
     logical_execution::{
@@ -36,11 +39,8 @@ use crate::query_execution::{
         PreparedLogicalComputation,
     },
     maintenance::io_admission::MetadataIoAdmission,
-    native_execution_adapter::{
-        FrontendNativeLogicalExecutionLauncher, FrontendNativeLogicalExecutionRuntime,
-        original_install_fixture::OriginalInstallProbe,
-    },
 };
+use crate::rpc::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
 use novarocks_coordination_types::{AttemptFailureClass, MonotonicClock};
 use novarocks_execution_contract::failure::FailureProjection;
 use novarocks_execution_contract::{
@@ -244,7 +244,7 @@ async fn drive<F: Future>(
     let mut future = Box::pin(future);
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            crate::query_execution::native_execution_adapter::source_cohort::tests::drive(
+            crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
                 &mut original.joint,
             );
             metadata
@@ -300,7 +300,7 @@ async fn drive<F: Future>(
             let actual = start.exit.as_ref().and_then(|observer| {
                 observer.view().map(|view| {
                     let preparation = view
-                        .native_preparation_failure()
+                        .backend_preparation_failure()
                         .and_then(|raw| {
                             raw.downcast_ref::<novarocks_coordination_types::ExecutionFailure>()
                         })
@@ -310,14 +310,14 @@ async fn drive<F: Future>(
                         view.role_ended(),
                         view.role_failed(),
                         format!("{:?}", view.runtime_actor_result()),
-                        view.native_preparation_failure().is_some(),
+                        view.backend_preparation_failure().is_some(),
                         preparation,
-                        view.native_dormant_failed(),
-                        view.native_preparation_exited(),
-                        view.native_action_started(),
-                        view.pending_native_returns(),
-                        view.native_closure_observed(),
-                        view.native_return_disposition(),
+                        view.backend_dormant_failed(),
+                        view.backend_preparation_exited(),
+                        view.backend_action_started(),
+                        view.pending_backend_returns(),
+                        view.backend_closure_observed(),
+                        view.backend_return_disposition(),
                     )
                 })
             });
@@ -525,7 +525,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
     let metadata = original.metadata.as_ref().unwrap().clone();
     watchdog("same positive original metadata Root", async {
         loop {
-            crate::query_execution::native_execution_adapter::source_cohort::tests::drive(
+            crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
                 &mut original.bootstrap.joint,
             );
             if metadata
@@ -603,7 +603,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
         .unwrap(),
     );
     let probe = Arc::new(OriginalInstallProbe::default());
-    let runtime = FrontendNativeLogicalExecutionRuntime::new(
+    let runtime = FrontendBackendLogicalExecutionRuntime::new(
         topology.clone(),
         topology.clone(),
         original.data.clone(),
@@ -617,7 +617,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
     )
     .with_original_install_probe(probe.clone());
     let launcher =
-        FrontendNativeLogicalExecutionLauncher::new(original.bootstrap.client.clone(), runtime);
+        FrontendBackendLogicalExecutionLauncher::new(original.bootstrap.client.clone(), runtime);
     launcher
         .start_computation_in(
             &mut original.prepared,
@@ -877,7 +877,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
     );
     assert!(first.activation.generation() < next.activation.generation());
     drive(
-        "same A original Native disposal body entered",
+        "same A original backend disposal body entered",
         Some(&probe),
         None,
         &mut original.bootstrap,
@@ -892,7 +892,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
     .await;
     assert!(
         !first.actual_exit_observed(),
-        "SAME A Native captures and their actual disposal Join are still held"
+        "SAME A backend captures and their actual disposal Join are still held"
     );
     for participation in &first.participations {
         assert!(
@@ -1117,7 +1117,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
     }
     assert!(
         !first.actual_exit_observed(),
-        "B actual Ready does not destroy A's original Native captures"
+        "B actual Ready does not destroy A's original backend captures"
     );
     held_originals.release();
     drive(
@@ -1202,7 +1202,7 @@ async fn finish_original_run(
     mut retained: RetainOriginalRecovery,
     probe: &Arc<OriginalInstallProbe>,
     metadata: Arc<MetadataIoAdmission>,
-    launcher: FrontendNativeLogicalExecutionLauncher,
+    launcher: FrontendBackendLogicalExecutionLauncher,
     actual_children: Option<[novarocks_control_runtime_core::identity::ActorId; 2]>,
     cancelled: bool,
 ) {
@@ -1300,14 +1300,14 @@ async fn finish_original_run(
         root.owner.complete();
     }
     root.business.release();
-    crate::query_execution::native_execution_adapter::source_cohort::tests::drive(
+    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
         &mut original.bootstrap.joint,
     );
     tokio::time::timeout(Duration::from_secs(5), scope.wait_released())
         .await
         .unwrap();
     original.bootstrap.workload.close_admission();
-    crate::query_execution::native_execution_adapter::source_cohort::tests::drive(
+    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
         &mut original.bootstrap.joint,
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -1318,7 +1318,7 @@ async fn finish_original_run(
         .unwrap();
     original
         .data
-        .drain_native_outgoing_until(deadline)
+        .drain_rpc_outgoing_until(deadline)
         .await
         .unwrap();
     for peer in &mut original.peers {
@@ -1330,7 +1330,7 @@ async fn finish_original_run(
             .process
             .original_registries_empty_for_fixture()
     );
-    // All actual Native/peer cleanup completed before consuming the SAME WC
+    // All actual RPC/peer cleanup completed before consuming the SAME WC
     // owner and disarming the assertion-unwind custody guard.
     drop(scope);
     let completed = *retained.0.take().unwrap();

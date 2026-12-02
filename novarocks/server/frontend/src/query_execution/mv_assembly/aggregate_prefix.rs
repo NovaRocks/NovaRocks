@@ -84,7 +84,7 @@ use crate::{
 };
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
-    api::StatementNativeHealthFailure,
+    api::StatementBackendHealthFailure,
     preparation::{FrozenReadAccess, ReadAccessSink},
 };
 use novarocks_spi::connector::ConnectorRequestContext;
@@ -299,7 +299,7 @@ impl AggregatePrefixPlanParts {
             OutputContract::from_completed_candidate(kind, &candidate).map_err(contract_error)?;
         let encoded = encode_completed_plan_borrowed(candidate, access, carrier, control, capacity)
             .and_then(|encoded| encoded.prepare_access(access))
-            .map_err(crate::query_execution::mv_native_write::encode_compile_error)
+            .map_err(crate::query_execution::mv_write::encode_compile_error)
             .map_err(MvApplicationError::from_compile)?;
         let scheduling = encoded.scheduling_facts(version).map_err(contract_error)?;
         let description = FrozenExecutionDescription::for_completed_plan(
@@ -725,7 +725,7 @@ impl AggregatePrefixPreparation {
         Ok(())
     }
 
-    pub(crate) async fn close(&mut self) -> Result<(), StatementNativeHealthFailure> {
+    pub(crate) async fn close(&mut self) -> Result<(), StatementBackendHealthFailure> {
         std::future::poll_fn(|cx| self.turn.poll_closed(cx)).await?;
         self.provider.close().await?;
         if let Some(sink) = self.sink.take() {

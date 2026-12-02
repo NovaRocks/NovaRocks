@@ -17,14 +17,12 @@
 //! Actual public SQL DML optimization, Writer statistics and final publication.
 //! This fixture never constructs a replacement PhysicalPlan or state route.
 use arrow::datatypes::DataType;
-use novarocks_iceberg_functions::{
-    ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration,
-};
 use novarocks_functions::{
     AggregateBindingSelection, EngineFunctionCatalog, EngineFunctionCatalogBuilder,
     FunctionArgument, FunctionBindingRequest, FunctionBindingSelection, FunctionKind,
     FunctionResultType, PureEngineFunctionCatalog,
 };
+use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration};
 use novarocks_physical_plan::{EdgeKind, NodeKind, PipelineDopDomain, PlanVersionId};
 use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
 use novarocks_spi::connector::{
@@ -365,8 +363,8 @@ fn numeric_unary_writer_dml_actual_narrow_statistics_preserve_exact_selected_con
 #[path = "sql_call_dependency_writer_loan_tests.rs"]
 mod sql_call_dependency_writer_loan_tests;
 
-// Isolate the real 1024-channel statistics tail from the native provider scan.
-// NULL literals keep the native nullable BIGINT declarations without needing
+// Isolate the real 1024-channel statistics tail from the provider scan.
+// NULL literals keep the nullable BIGINT declarations without needing
 // a catalog observation. This fixture does not execute rows or assert NDV.
 fn wide_collect_true_source() -> (
     novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
@@ -413,8 +411,8 @@ fn wide_collect_true_source() -> (
         },
         SqlSessionContext {
             sql_semantics: semantics,
-            current_catalog: Some("native_statistics".into()),
-            current_database: "native_statistics_db".into(),
+            current_catalog: Some("statistics".into()),
+            current_database: "statistics_db".into(),
             optimizer_settings: settings.clone(),
         },
         SqlPlanningEnvironment::Distributed,
@@ -438,9 +436,9 @@ fn wide_collect_true_source() -> (
         DmlWriteSinkMode::Data,
         DmlWriteTarget {
             binding: allocator.allocate().unwrap(),
-            catalog: "native_statistics".into(),
-            namespace: "native_statistics_db".into(),
-            table: "native_statistics_wide_target".into(),
+            catalog: "statistics".into(),
+            namespace: "statistics_db".into(),
+            table: "statistics_wide_target".into(),
             fields: columns
                 .iter()
                 .enumerate()
@@ -479,7 +477,7 @@ fn wide_collect_true_source() -> (
         .collect::<Vec<_>>();
     assert_eq!(requirements.len(), 1024);
     let provider = ConnectorProviderId::parse("statistics_test").unwrap();
-    let instance = ConnectorInstanceId::parse("native_statistics").unwrap();
+    let instance = ConnectorInstanceId::parse("statistics").unwrap();
     let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([31; 32]));
     let binding = ConnectorWriteBinding::new(
         ConnectorInstanceDescriptor {

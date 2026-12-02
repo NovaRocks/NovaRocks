@@ -16,7 +16,7 @@
 // under the License.
 
 //! Frontend-private binding of an application-owned attempt schedule to one
-//! immutable Native template.
+//! immutable template.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -27,7 +27,7 @@ use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::task_execution::AdmissionEpochCapability;
 use novarocks_execution_contract::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
-use novarocks_query::api::{NativeScanWork, PlanScanIdentity};
+use novarocks_query::api::{BackendScanWork, PlanScanIdentity};
 use novarocks_query::coordination::{
     AttemptSchedule, ScheduledFrozenUnits, ScheduledScanAssignment,
 };
@@ -38,7 +38,7 @@ use novarocks_types::identity::{BackendProcessId, QueryExecutionId, StageId};
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use novarocks_query::api::{BackendTopologySnapshot, LiveBackendTarget};
 
-use super::{PreparedDistributedNativeTemplate, RequestBoundNativeTemplate, derive_task_key};
+use super::{PreparedDistributedTemplate, RequestBoundTemplate, derive_task_key};
 
 /// Exact process-local facts frozen with one backend in the dormant attempt.
 /// Acquire/establish code consumes this value without consulting live
@@ -83,7 +83,7 @@ pub(crate) struct BoundWriterCohort {
     task: TaskIdentity,
     task_key: UniqueId,
     fragment: FragmentId,
-    writer: crate::native::fragment_encoder::frozen::StaticTableWriter,
+    writer: crate::rpc::fragment_encoder::frozen::StaticTableWriter,
 }
 impl BoundWriterCohort {
     pub(crate) const fn plan(self) -> novarocks_query::api::PlanSeal {
@@ -99,7 +99,7 @@ impl BoundWriterCohort {
     pub(crate) const fn fragment(self) -> FragmentId {
         self.fragment
     }
-    pub(crate) const fn writer(self) -> crate::native::fragment_encoder::frozen::StaticTableWriter {
+    pub(crate) const fn writer(self) -> crate::rpc::fragment_encoder::frozen::StaticTableWriter {
         self.writer
     }
 }
@@ -172,7 +172,7 @@ impl BoundManifestScanWork {
     }
 }
 
-/// Immutable Native binding for one exact application-scheduled Task.
+/// Immutable binding for one exact application-scheduled Task.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct BoundManifestTask {
     identity: TaskIdentity,
@@ -302,7 +302,7 @@ impl BoundManifestEdge {
 }
 
 /// Move-only projection of the one topology snapshot captured while preparing
-/// a Native attempt.
+/// an attempt.
 ///
 /// Query Application obtains its eligible process identities from the dormant
 /// owner that retains this value. Activation then consumes the same value to
@@ -330,13 +330,13 @@ impl FrozenAttemptTopology {
     ) -> Result<Self, DistributedQueryError> {
         Self::capture_for_candidate(
             snapshot,
-            novarocks_query::api::NativeAttemptTopologyRequirement::LiveSnapshot,
+            novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot,
         )
     }
 
     pub(crate) fn capture_for_candidate(
         snapshot: BackendTopologySnapshot,
-        requirement: novarocks_query::api::NativeAttemptTopologyRequirement,
+        requirement: novarocks_query::api::AttemptTopologyRequirement,
     ) -> Result<Self, DistributedQueryError> {
         // Retain every exact owner-provided target. Selection constrains this
         // attempt's placement, never the registry's membership snapshot.
@@ -345,8 +345,10 @@ impl FrozenAttemptTopology {
             .keys()
             .copied()
             .filter(|process| match requirement {
-                novarocks_query::api::NativeAttemptTopologyRequirement::LiveSnapshot => true,
-                novarocks_query::api::NativeAttemptTopologyRequirement::ExcludeProcess(excluded) => *process != excluded,
+                novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot => true,
+                novarocks_query::api::AttemptTopologyRequirement::ExcludeProcess(excluded) => {
+                    *process != excluded
+                }
             })
             .collect::<Vec<_>>()
             .into_boxed_slice();
@@ -369,10 +371,7 @@ impl FrozenAttemptTopology {
         &self,
     ) -> Option<novarocks_query::api::CatalogPlacementFacts<'_>> {
         self.snapshot.catalog_management_mode().map(|mode| {
-            novarocks_query::api::CatalogPlacementFacts::new(
-                mode,
-                self.snapshot.targets(),
-            )
+            novarocks_query::api::CatalogPlacementFacts::new(mode, self.snapshot.targets())
         })
     }
 
@@ -391,11 +390,11 @@ impl FrozenAttemptTopology {
     }
 }
 
-/// Move-only result of joining one immutable Native template to one exact
+/// Move-only result of joining one immutable template to one exact
 /// application-owned attempt schedule.
 ///
 /// This value does not submit RPCs, open split sources, or obtain credentials.
-/// It consumes and retains the exact static Native template so later encoding
+/// It consumes and retains the exact static template so later encoding
 /// cannot pair the validated manifest with another logical execution. The
 /// template carries no Connector attempt access or planning pin.
 pub(crate) struct TaskManifestBinding {
@@ -403,7 +402,7 @@ pub(crate) struct TaskManifestBinding {
     topology_revision: u64,
     catalog_management_mode: Option<novarocks_execution_contract::CatalogManagementMode>,
     eligible_backends: Box<[BackendProcessId]>,
-    native_template: RequestBoundNativeTemplate,
+    compiled_template: RequestBoundTemplate,
     tasks: Box<[BoundManifestTask]>,
     participations: Box<[BoundManifestParticipation]>,
     edges: Box<[BoundManifestEdge]>,
@@ -518,7 +517,7 @@ impl TaskManifestBinding {
         processes: &BTreeMap<usize, BackendProcessId>,
         fragments: BTreeMap<
             FragmentId,
-            std::sync::Arc<crate::native::fragment_encoder::frozen::FragmentArtifact>,
+            std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
         >,
     ) -> Result<Self, DistributedQueryError> {
         let (template, scheduled, topology) = protocol_fixture_inputs(
@@ -538,7 +537,7 @@ impl TaskManifestBinding {
         processes: &BTreeMap<usize, BackendProcessId>,
         fragments: BTreeMap<
             FragmentId,
-            std::sync::Arc<crate::native::fragment_encoder::frozen::FragmentArtifact>,
+            std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
         >,
         descriptors: &BTreeMap<usize, novarocks_execution_contract::BackendProcessDescriptor>,
     ) -> Result<Self, DistributedQueryError> {
@@ -555,7 +554,7 @@ impl TaskManifestBinding {
     }
 
     /// Bind the finite protocol recipe to the SAME schedule issued by the
-    /// actual QA Native activation. This never invokes the fixture scheduler
+    /// actual QA activation. This never invokes the fixture scheduler
     /// or reconstructs task/participation identities from matching numbers.
     #[cfg(test)]
     pub(crate) fn protocol_fixture_with_schedule_for_test(
@@ -566,7 +565,7 @@ impl TaskManifestBinding {
         processes: &BTreeMap<usize, BackendProcessId>,
         fragments: BTreeMap<
             FragmentId,
-            std::sync::Arc<crate::native::fragment_encoder::frozen::FragmentArtifact>,
+            std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
         >,
         descriptors: &BTreeMap<usize, novarocks_execution_contract::BackendProcessDescriptor>,
     ) -> Result<Self, DistributedQueryError> {
@@ -594,7 +593,7 @@ impl TaskManifestBinding {
         processes: &BTreeMap<usize, BackendProcessId>,
         fragments: BTreeMap<
             FragmentId,
-            std::sync::Arc<crate::native::fragment_encoder::frozen::FragmentArtifact>,
+            std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
         >,
         missing: usize,
     ) -> Result<Self, DistributedQueryError> {
@@ -633,16 +632,16 @@ impl TaskManifestBinding {
         tests::original_writer_occurrences()
     }
 
-    pub(super) const fn request_bound_native(&self) -> &RequestBoundNativeTemplate {
-        &self.native_template
+    pub(super) const fn request_bound(&self) -> &RequestBoundTemplate {
+        &self.compiled_template
     }
 
     pub(crate) fn bind(
-        bound_template: RequestBoundNativeTemplate,
+        bound_template: RequestBoundTemplate,
         schedule: &AttemptSchedule,
         topology: FrozenAttemptTopology,
     ) -> Result<Self, DistributedQueryError> {
-        let RequestBoundNativeTemplate { execution, .. } = bound_template;
+        let RequestBoundTemplate { execution, .. } = bound_template;
         let facts = ScheduleFacts::from_schedule(schedule);
         let mode = topology.snapshot.catalog_management_mode();
         let (topology_revision, backends, eligible_backends) = topology.into_parts();
@@ -659,7 +658,7 @@ impl TaskManifestBinding {
     }
 
     fn bind_facts(
-        bound_template: RequestBoundNativeTemplate,
+        bound_template: RequestBoundTemplate,
         expected_execution: QueryExecutionId,
         schedule: ScheduleFacts,
         topology_revision: u64,
@@ -899,7 +898,7 @@ impl TaskManifestBinding {
             topology_revision,
             catalog_management_mode: None,
             eligible_backends,
-            native_template: bound_template,
+            compiled_template: bound_template,
             tasks: bound_tasks.into_boxed_slice(),
             participations: bound_participations.into_boxed_slice(),
             edges: bound_edges.into_boxed_slice(),
@@ -918,7 +917,7 @@ impl TaskManifestBinding {
     }
 
     pub(crate) const fn plan(&self) -> novarocks_query::api::PlanSeal {
-        self.native_template.template.identity.plan
+        self.compiled_template.template.identity.plan
     }
 
     pub(crate) const fn catalog_management_mode(
@@ -947,7 +946,7 @@ impl TaskManifestBinding {
     pub(crate) fn write_root_targets(
         &self,
     ) -> Option<&[novarocks_spi::connector::write_stack::WriteTargetOrdinal]> {
-        self.native_template
+        self.compiled_template
             .template
             .plan_facts()
             .write_root_targets()
@@ -956,8 +955,8 @@ impl TaskManifestBinding {
     /// Borrow the existing frozen occurrence list; no per-Task list is cloned.
     /// Binding already proved that every Task's fragment is in this template.
     pub(crate) fn writer_cohorts(&self) -> impl Iterator<Item = BoundWriterCohort> + '_ {
-        let template = &self.native_template.template;
-        bound_writer_cohorts(template.plan(), &self.tasks, &template.native_template)
+        let template = &self.compiled_template.template;
+        bound_writer_cohorts(template.plan(), &self.tasks, &template.compiled_template)
     }
 
     /// Each exact Task that owns the independent summary output of its
@@ -968,32 +967,35 @@ impl TaskManifestBinding {
         Item = (
             novarocks_physical_plan::SummaryKind,
             TaskIdentity,
-            crate::native::fragment_encoder::frozen::StaticSinkTarget,
+            crate::rpc::fragment_encoder::frozen::StaticSinkTarget,
         ),
     > + '_ {
-        bound_summary_sources(&self.tasks, &self.native_template.template.native_template)
+        bound_summary_sources(
+            &self.tasks,
+            &self.compiled_template.template.compiled_template,
+        )
     }
 
     pub(crate) fn validate_submission_fragment(
         &self,
         execution: QueryExecutionId,
-        fragment: &std::sync::Arc<crate::native::fragment_encoder::frozen::FragmentArtifact>,
+        fragment: &std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
     ) -> Result<(), DistributedQueryError> {
         validate_schedule_execution(self.execution, execution)?;
         let id = fragment.facts().fragment_id();
         let original = self
-            .native_template
+            .compiled_template
             .template
-            .native_template
+            .compiled_template
             .get(id)
             .ok_or_else(|| {
                 contract_error(format!(
-                    "submission fragment {id} is absent from its retained Native template"
+                    "submission fragment {id} is absent from its retained Template"
                 ))
             })?;
         if !std::sync::Arc::ptr_eq(original, fragment) {
             return Err(contract_error(format!(
-                "submission fragment {id} belongs to another frozen Native artifact"
+                "submission fragment {id} belongs to another frozen artifact"
             )));
         }
         Ok(())
@@ -1009,7 +1011,7 @@ impl TaskManifestBinding {
     /// invokes no network/callback, and carries no admission authority.
     pub(crate) fn selected_network_origins<'a>(
         &'a self,
-        transport: &'a novarocks_native_adapter::FrontendNativeTransport,
+        transport: &'a novarocks_native_adapter::FrontendRpcTransport,
     ) -> impl Iterator<
         Item = Result<
             novarocks_resource_contract::SelectedNetworkOrigin<'a>,
@@ -1019,8 +1021,8 @@ impl TaskManifestBinding {
         self.participations.iter().flat_map(move |participation| {
             let descriptor = participation.backend().target().descriptor();
             [
-                descriptor.endpoint().native_endpoint(),
-                descriptor.control_endpoint().native_endpoint(),
+                descriptor.endpoint().rpc_endpoint(),
+                descriptor.control_endpoint().rpc_endpoint(),
             ]
             .into_iter()
             .map(move |endpoint| transport.selected_network_origin(endpoint))
@@ -1032,9 +1034,9 @@ impl TaskManifestBinding {
         self.tasks
             .iter()
             .filter(|task| {
-                self.native_template
+                self.compiled_template
                     .template
-                    .native_template
+                    .compiled_template
                     .get(task.fragment_id())
                     .is_some_and(|fragment| fragment.facts().has_left_mark_join())
             })
@@ -1106,18 +1108,18 @@ enum ProjectedScanAssignment {
 
 fn bound_summary_sources<'a>(
     tasks: &'a [BoundManifestTask],
-    fragments: &'a crate::query_execution::native_fragment::NativeFragmentAttachment,
+    fragments: &'a crate::query_execution::static_fragment::FragmentAttachment,
 ) -> impl Iterator<
     Item = (
         novarocks_physical_plan::SummaryKind,
         TaskIdentity,
-        crate::native::fragment_encoder::frozen::StaticSinkTarget,
+        crate::rpc::fragment_encoder::frozen::StaticSinkTarget,
     ),
 > + 'a {
     tasks.iter().flat_map(move |task| {
         fragments
             .get(task.fragment_id)
-            .expect("bound Task fragment belongs to its retained Native template")
+            .expect("bound Task fragment belongs to its retained Template")
             .facts()
             .summary_outputs()
             .iter()
@@ -1128,12 +1130,12 @@ fn bound_summary_sources<'a>(
 fn bound_writer_cohorts<'a>(
     plan: novarocks_query::api::PlanSeal,
     tasks: &'a [BoundManifestTask],
-    fragments: &'a crate::query_execution::native_fragment::NativeFragmentAttachment,
+    fragments: &'a crate::query_execution::static_fragment::FragmentAttachment,
 ) -> impl Iterator<Item = BoundWriterCohort> + 'a {
     tasks.iter().flat_map(move |task| {
         fragments
             .get(task.fragment_id)
-            .expect("bound Task fragment belongs to its retained Native template")
+            .expect("bound Task fragment belongs to its retained Template")
             .facts()
             .table_writers()
             .iter()
@@ -1206,7 +1208,7 @@ enum PreparedScanSource {
     FrozenUnits { unit_count: usize },
 }
 
-/// Minimal immutable Native facts the schedule is allowed to bind against.
+/// Minimal immutable facts the schedule is allowed to bind against.
 ///
 /// This projection is constructed from the retained preparation/template
 /// owners. Tests can exercise the validation core without creating a second
@@ -1228,7 +1230,7 @@ struct PreparedManifestFacts {
 
 impl PreparedManifestFacts {
     fn from_template(
-        template: &PreparedDistributedNativeTemplate,
+        template: &PreparedDistributedTemplate,
     ) -> Result<Self, DistributedQueryError> {
         let scheduling = template
             .attempt_scheduling_facts()
@@ -1238,12 +1240,12 @@ impl PreparedManifestFacts {
             .iter()
             .map(|fragment| fragment.fragment_id)
             .collect::<BTreeSet<_>>();
-        let native_fragments = template.native_fragment_ids().collect::<BTreeSet<_>>();
-        if native_fragments != fragments {
+        let compiled_fragments = template.fragment_ids().collect::<BTreeSet<_>>();
+        if compiled_fragments != fragments {
             return Err(set_mismatch(
-                "Native template fragment",
+                "Template fragment",
                 &fragments,
-                &native_fragments,
+                &compiled_fragments,
             ));
         }
 
@@ -1252,9 +1254,9 @@ impl PreparedManifestFacts {
         for fragment in &scheduling.fragments {
             for scan in &fragment.scans {
                 let source = match scan.work {
-                    NativeScanWork::RuntimeSplits { .. } => PreparedScanSource::RuntimeSplits,
-                    NativeScanWork::Empty => PreparedScanSource::FrozenUnits { unit_count: 0 },
-                    NativeScanWork::FrozenUnits { count } => PreparedScanSource::FrozenUnits {
+                    BackendScanWork::RuntimeSplits { .. } => PreparedScanSource::RuntimeSplits,
+                    BackendScanWork::Empty => PreparedScanSource::FrozenUnits { unit_count: 0 },
+                    BackendScanWork::FrozenUnits { count } => PreparedScanSource::FrozenUnits {
                         unit_count: count.get(),
                     },
                 };
@@ -1264,7 +1266,7 @@ impl PreparedManifestFacts {
                         .is_some()
                 {
                     return Err(contract_error(format!(
-                        "prepared Native projection repeats scan occurrence fragment_id={} node_id={}",
+                        "prepared projection repeats scan occurrence fragment_id={} node_id={}",
                         fragment.fragment_id,
                         scan.scan.node_id()
                     )));
@@ -1290,7 +1292,7 @@ impl PreparedManifestFacts {
                 .is_some()
             {
                 return Err(contract_error(
-                    "prepared Native projection repeats an inter-fragment edge",
+                    "prepared projection repeats an inter-fragment edge",
                 ));
             }
         }
@@ -1767,17 +1769,10 @@ fn protocol_fixture_inputs(
     processes: &BTreeMap<usize, BackendProcessId>,
     fragments: BTreeMap<
         FragmentId,
-        std::sync::Arc<crate::native::fragment_encoder::frozen::FragmentArtifact>,
+        std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
     >,
     descriptors: Option<&BTreeMap<usize, novarocks_execution_contract::BackendProcessDescriptor>>,
-) -> Result<
-    (
-        RequestBoundNativeTemplate,
-        AttemptSchedule,
-        FrozenAttemptTopology,
-    ),
-    DistributedQueryError,
-> {
+) -> Result<(RequestBoundTemplate, AttemptSchedule, FrozenAttemptTopology), DistributedQueryError> {
     let seal = novarocks_query::api::PlanSeal::Version(
         novarocks_physical_plan::PlanVersionId::try_new([9; 16])
             .expect("original protocol fixture version"),
@@ -1834,13 +1829,11 @@ fn protocol_fixture_material(
     processes: &BTreeMap<usize, BackendProcessId>,
     fragments: BTreeMap<
         FragmentId,
-        std::sync::Arc<crate::native::fragment_encoder::frozen::FragmentArtifact>,
+        std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
     >,
     descriptors: Option<&BTreeMap<usize, novarocks_execution_contract::BackendProcessDescriptor>>,
-) -> Result<(RequestBoundNativeTemplate, FrozenAttemptTopology), DistributedQueryError> {
-    use super::native_submission::{
-        NativeSubmissionFragmentRole, SubmissionFragmentFacts, SubmissionPlanFacts,
-    };
+) -> Result<(RequestBoundTemplate, FrozenAttemptTopology), DistributedQueryError> {
+    use super::submission::{SubmissionFragmentFacts, SubmissionFragmentRole, SubmissionPlanFacts};
     use crate::query_execution::fragment_scheduling::{
         FragmentSchedulingFacts, SchedulingEdgeFacts, SchedulingFragmentFacts, SchedulingScanFacts,
         SchedulingStreamKind,
@@ -1883,12 +1876,12 @@ fn protocol_fixture_material(
             source: edge.source_fragment_id,
             target: edge.target_fragment_id,
             target_exchange_node_id: edge.target_exchange_node_id,
-            native_hash_partitioned: edge.partition_kind == AttemptPartitionKind::Hash,
+            hash_partitioned: edge.partition_kind == AttemptPartitionKind::Hash,
             stream_kind: if edge.partition_kind == AttemptPartitionKind::Unpartitioned { SchedulingStreamKind::Gather } else { SchedulingStreamKind::Partitioned },
         }).collect(),
     };
-    let native =
-        crate::query_execution::native_fragment::NativeFragmentAttachment::for_completed_plan(
+    let compiled_fragments =
+        crate::query_execution::static_fragment::FragmentAttachment::for_completed_plan(
             fragments,
             schedule.root_fragment_id,
         )
@@ -1905,9 +1898,9 @@ fn protocol_fixture_material(
                     SubmissionFragmentFacts::for_completed_plan(
                         id,
                         if id == schedule.root_fragment_id {
-                            NativeSubmissionFragmentRole::Result
+                            SubmissionFragmentRole::Result
                         } else {
-                            NativeSubmissionFragmentRole::NonTerminal
+                            SubmissionFragmentRole::NonTerminal
                         },
                         Vec::new(),
                     )
@@ -1918,12 +1911,12 @@ fn protocol_fixture_material(
         Default::default(),
         None,
     );
-    let template = RequestBoundNativeTemplate {
+    let template = RequestBoundTemplate {
         execution,
-        template: PreparedDistributedNativeTemplate {
+        template: PreparedDistributedTemplate {
             identity: super::PreparedDistributedTemplateIdentity::new(9, seal),
             plan_facts: Arc::new(facts),
-            native_template: Arc::new(native),
+            compiled_template: Arc::new(compiled_fragments),
         },
         affinity: Arc::new(super::PreparedDistributedAttemptAffinity),
     };
@@ -1945,9 +1938,10 @@ fn protocol_fixture_material(
                 let descriptor = descriptors.get(&index).ok_or_else(|| {
                     contract_error("protocol fixture omitted its exact backend descriptor")
                 })?;
-                if placed_endpoints.get(&index).is_some_and(|endpoint| {
-                    descriptor.endpoint() != endpoint
-                }) {
+                if placed_endpoints
+                    .get(&index)
+                    .is_some_and(|endpoint| descriptor.endpoint() != endpoint)
+                {
                     return Err(contract_error(
                         "protocol fixture placement differs from its actual backend endpoint",
                     ));
@@ -1968,13 +1962,16 @@ fn protocol_fixture_material(
                     control_endpoint.clone(),
                     "test-deployment",
                     "test-build",
-                    novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+                    novarocks_execution_contract::membership::NodeVersion::try_new(
+                        "novarocks-test",
+                    )
+                    .unwrap(),
                     4096,
                 )
                 .map_err(|error| contract_error(error.to_string()))?;
                 descriptor
                     .with_bounded_root_support(
-                        novarocks_execution_contract::native_result_support::BoundedRootSupport::new(
+                        novarocks_execution_contract::result_support::BoundedRootSupport::new(
                             control_endpoint,
                             novarocks_result_types::RootProfileId::V1,
                         ),
@@ -2144,10 +2141,10 @@ mod tests {
         CountOnly,
     }
 
-    fn full_bind_native_template(
+    fn full_bind_template(
         execution: QueryExecutionId,
         purpose: FullBindPurpose,
-    ) -> super::super::RequestBoundNativeTemplate {
+    ) -> super::super::RequestBoundTemplate {
         use std::sync::Arc;
 
         use arrow::datatypes::DataType;
@@ -2274,8 +2271,8 @@ mod tests {
             None,
             &novarocks_sql::compiler::SqlCompileControl::unbounded(),
         )
-        .expect("production physical-to-native encoding");
-        assert_eq!(encoded.native.fragment_ids().count(), 2);
+        .expect("production physical-to encoding");
+        assert_eq!(encoded.compiled_fragments.fragment_ids().count(), 2);
         assert_eq!(encoded.access.iter().count(), 0);
         assert!(encoded.plan_facts.scans().is_empty());
         assert_eq!(encoded.plan_facts.edges().len(), 1);
@@ -2293,19 +2290,19 @@ mod tests {
                 .all(|fragment| fragment.scans.is_empty())
         );
 
-        // Finite component-only request-bound fixture. All static Native facts
+        // Finite component-only request-bound fixture. All static facts
         // and template affinity above came from the real encoder; no provider,
         // runtime, application request ticket or activation is opened here.
-        super::super::RequestBoundNativeTemplate {
+        super::super::RequestBoundTemplate {
             execution,
-            template: template.native.fork_for_attempt(),
+            template: template.distributed_template.fork_for_attempt(),
             affinity: std::sync::Arc::new(super::super::PreparedDistributedAttemptAffinity),
         }
     }
 
     fn full_bind_supported(target: LiveBackendTarget) -> LiveBackendTarget {
         let descriptor = target.descriptor().clone();
-        let support = novarocks_execution_contract::native_result_support::BoundedRootSupport::new(
+        let support = novarocks_execution_contract::result_support::BoundedRootSupport::new(
             descriptor.control_endpoint().clone(),
             novarocks_result_types::RootProfileId::V1,
         );
@@ -2321,10 +2318,10 @@ mod tests {
     fn full_bind_schedule(
         execution: QueryExecutionId,
         backend: BackendProcessId,
-        template: &super::super::RequestBoundNativeTemplate,
+        template: &super::super::RequestBoundTemplate,
     ) -> super::ScheduleFacts {
         let prepared = super::PreparedManifestFacts::from_template(&template.template)
-            .expect("the actual frozen Native graph supplies every manifest fact");
+            .expect("the actual frozen task graph supplies every manifest fact");
         let scheduling = template
             .template
             .attempt_scheduling_facts()
@@ -2444,7 +2441,7 @@ mod tests {
             let (revision, backends, eligible_backends) = FrozenAttemptTopology::capture(snapshot)
                 .expect("legacy descriptors are representable before selected-root use")
                 .into_parts();
-            let template = full_bind_native_template(execution, purpose);
+            let template = full_bind_template(execution, purpose);
             let schedule = full_bind_schedule(execution, process, &template);
             let error = super::TaskManifestBinding::bind_facts(
                 template,
@@ -2483,7 +2480,7 @@ mod tests {
             let expected_eligible = frozen.eligible_backends().to_vec();
             assert!(frozen.eligible_backends().contains(&legacy_process));
             let (revision, backends, eligible_backends) = frozen.into_parts();
-            let template = full_bind_native_template(execution, purpose);
+            let template = full_bind_template(execution, purpose);
             let schedule = full_bind_schedule(execution, process, &template);
             let root = schedule.root;
             let expected_edge = &schedule.edges[0];
@@ -2570,9 +2567,7 @@ mod tests {
             BackendTopologySnapshot::try_new(87, vec![selected, excluded, unplaced]).unwrap();
         let frozen = FrozenAttemptTopology::capture_for_candidate(
             snapshot,
-            novarocks_query::api::NativeAttemptTopologyRequirement::ExcludeProcess(
-                excluded_process,
-            ),
+            novarocks_query::api::AttemptTopologyRequirement::ExcludeProcess(excluded_process),
         )
         .unwrap();
         let original = frozen.eligible_backends().as_ptr();
@@ -2582,7 +2577,7 @@ mod tests {
             backends.contains_key(&excluded_process),
             "membership facts remain complete despite placement exclusion"
         );
-        let template = full_bind_native_template(execution, FullBindPurpose::ClientRows);
+        let template = full_bind_template(execution, FullBindPurpose::ClientRows);
         let schedule = full_bind_schedule(execution, process, &template);
         let manifest = super::TaskManifestBinding::bind_facts(
             template, execution, schedule, revision, backends, eligible,
@@ -2603,7 +2598,7 @@ mod tests {
                 .backend_process_id(),
             process
         );
-        let transport = novarocks_native_adapter::FrontendNativeTransport::plaintext();
+        let transport = novarocks_native_adapter::FrontendRpcTransport::plaintext();
         let selected = manifest
             .selected_network_origins(&transport)
             .map(|origin| origin.unwrap().into_owned().as_str().to_owned())
@@ -2631,7 +2626,7 @@ mod tests {
         let (revision, backends, eligible_backends) = FrozenAttemptTopology::capture(snapshot)
             .unwrap()
             .into_parts();
-        let template = full_bind_native_template(execution, FullBindPurpose::ClientRows);
+        let template = full_bind_template(execution, FullBindPurpose::ClientRows);
         let mut schedule = full_bind_schedule(execution, process, &template);
         let foreign = QueryExecutionId::new(
             execution.query_id(),
@@ -2665,7 +2660,7 @@ mod tests {
         let legacy = live_target(0, BackendProcessId::new_v7(), 19010);
         let supported = live_target(1, BackendProcessId::new_v7(), 19011);
         let descriptor = supported.descriptor().clone();
-        let support = novarocks_execution_contract::native_result_support::BoundedRootSupport::new(
+        let support = novarocks_execution_contract::result_support::BoundedRootSupport::new(
             descriptor.control_endpoint().clone(),
             novarocks_result_types::RootProfileId::V1,
         );
@@ -2728,9 +2723,7 @@ mod tests {
         .unwrap();
         let frozen = FrozenAttemptTopology::capture_for_candidate(
             snapshot,
-            novarocks_query::api::NativeAttemptTopologyRequirement::ExcludeProcess(
-                failed,
-            ),
+            novarocks_query::api::AttemptTopologyRequirement::ExcludeProcess(failed),
         )
         .unwrap();
         assert_eq!(frozen.eligible_backends(), &[remaining]);
@@ -3257,12 +3250,12 @@ mod tests {
     #[test]
     fn manifest_submission_requires_the_original_attempt_and_frozen_artifact() {
         let execution = execution();
-        let template = full_bind_native_template(execution, FullBindPurpose::ClientRows);
+        let template = full_bind_template(execution, FullBindPurpose::ClientRows);
         let fragment = std::sync::Arc::clone(
             template
                 .template
-                .native_template
-                .get(template.template.native_template.root())
+                .compiled_template
+                .get(template.template.compiled_template.root())
                 .unwrap(),
         );
         let supported = full_bind_supported(live_target(0, BackendProcessId::new_v7(), 19010));
@@ -3293,10 +3286,10 @@ mod tests {
                 .is_err()
         );
         // Freeze the exact same valid bytes into a distinct original artifact.
-        let other = full_bind_native_template(execution, FullBindPurpose::ClientRows);
+        let other = full_bind_template(execution, FullBindPurpose::ClientRows);
         let other_fragment = other
             .template
-            .native_template
+            .compiled_template
             .get(fragment.facts().fragment_id())
             .unwrap();
         assert_eq!(fragment.content().bytes(), other_fragment.content().bytes());
@@ -3305,7 +3298,7 @@ mod tests {
                 .validate_submission_fragment(execution, other_fragment)
                 .unwrap_err()
                 .message()
-                .contains("another frozen Native artifact")
+                .contains("another frozen artifact")
         );
         assert_eq!(
             manifest.writer_cohorts().count(),
@@ -3316,10 +3309,10 @@ mod tests {
 
     #[test]
     fn actual_participant_domain_projection_preserves_data_control_and_tls_policy_without_io() {
-        use novarocks_native_adapter::FrontendNativeTransport;
+        use novarocks_native_adapter::FrontendRpcTransport;
         use novarocks_rpc_trust::{
-            AutomaticTlsMaterial, DeploymentId, NativeCallerSubject, NativeTransportMode,
-            NativeTrust, ValidatedSharedSecret,
+            AutomaticTlsMaterial, DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust,
+            ValidatedSharedSecret,
         };
         use novarocks_secret::SecretValue;
         let execution = execution();
@@ -3346,7 +3339,7 @@ mod tests {
         )
         .unwrap();
         let (revision, backends, eligible) = frozen.into_parts();
-        let template = full_bind_native_template(execution, FullBindPurpose::ClientRows);
+        let template = full_bind_template(execution, FullBindPurpose::ClientRows);
         let schedule = full_bind_schedule(execution, process, &template);
         let manifest = super::TaskManifestBinding::bind_facts(
             template, execution, schedule, revision, backends, eligible,
@@ -3361,22 +3354,22 @@ mod tests {
         let endpoint = manifest.participations()[0]
             .backend()
             .endpoint()
-            .native_endpoint();
-        let trust = NativeTrust::new(
+            .rpc_endpoint();
+        let trust = RpcTrust::new(
             DeploymentId::parse("manifest-domain-pure").unwrap(),
             ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
                 .unwrap(),
-            NativeCallerSubject::parse("fe@localhost:19040").unwrap(),
-            NativeTransportMode::Automatic,
+            RpcCallerSubject::parse("fe@localhost:19040").unwrap(),
+            RpcTransportMode::Automatic,
         );
         let material = AutomaticTlsMaterial::for_endpoint(trust, endpoint.clone()).unwrap();
         for (transport, expected) in [
             (
-                FrontendNativeTransport::plaintext(),
+                FrontendRpcTransport::plaintext(),
                 ["http://[2001:db8::1]:443", "http://control.example:443"],
             ),
             (
-                FrontendNativeTransport::automatic(material),
+                FrontendRpcTransport::automatic(material),
                 ["https://[2001:db8::1]", "https://control.example"],
             ),
         ] {
@@ -3386,7 +3379,7 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(facts, expected);
         }
-        // No Native open/activation, split source, client, DNS, socket or task.
+        // No open/activation, split source, client, DNS, socket or task.
     }
     #[cfg(novarocks_dev_controls)]
     pub(super) fn qualification_fixture(
@@ -3404,7 +3397,7 @@ mod tests {
         let topology =
             FrozenAttemptTopology::capture(BackendTopologySnapshot::try_new(91, targets).unwrap())
                 .unwrap();
-        let template = full_bind_native_template(execution, FullBindPurpose::ClientRows);
+        let template = full_bind_template(execution, FullBindPurpose::ClientRows);
         let facts = template.template.attempt_scheduling_facts().unwrap();
         let schedule = novarocks_query::test_support::qualification_schedule(
             execution,

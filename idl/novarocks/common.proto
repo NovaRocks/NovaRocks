@@ -17,22 +17,22 @@
 
 syntax = "proto3";
 
-// NovaRocks-native shared foundation types. Consumed by novarocks (service),
+// NovaRocks shared foundation types. Consumed by novarocks (service),
 // novarocks.filter (NIDL-2), and novarocks.{expr,plan} (NIDL-3). This is the
 // single authority for type descriptor / status / id / literal / output column.
 // Discipline: idl/novarocks/README.md.
 package novarocks.common;
 
 // Fragment-instance / query id. Replaces novarocks.PUniqueId (NIDL-0).
-// Owner: produced/consumed by native service RPC envelopes now and future NIDL
+// Owner: produced/consumed by service RPC envelopes now and future NIDL
 // faces.
 message UniqueId {
   int64 hi = 1;  // high 64 bits of the id
   int64 lo = 2;  // low 64 bits of the id
 }
 
-// Execution/RPC status. Replaces starrocks.StatusPb on native faces.
-// Owner: produced/consumed by future native status-bearing faces; not wired in
+// Execution/RPC status. Replaces starrocks.StatusPb on RPC surfaces.
+// Owner: produced/consumed by future status-bearing RPC surfaces; not wired in
 // Task 1.
 message Status {
   int32 code = 1;      // 0 == OK
@@ -40,7 +40,7 @@ message Status {
 }
 
 // Complete value binding in the explicit fragment or runtime-filter domain
-// owner's ExecutionTypeTable. Generated DTOs stay at the native boundary.
+// owner's ExecutionTypeTable. Generated DTOs stay at the RPC boundary.
 message TypeDesc {
   reserved 1, 2, 3, 4;
   reserved "scalar", "list", "map", "strct";
@@ -82,8 +82,8 @@ enum PrimitiveType {
 
 // Scalar literal. Decimal is structured (analysis-layer decimal-as-string is
 // parsed at the conversion boundary; the wire never carries a decimal string).
-// Owner: produced by future FE/native encode conversion layer and consumed by
-// future BE/native prepare conversion layer. Planner/exec must not import
+// Owner: produced by future FE encode conversion layer and consumed by
+// future BE prepare conversion layer. Planner/exec must not import
 // generated proto directly.
 message LiteralValue {
   oneof value {
@@ -103,8 +103,8 @@ message LiteralValue {
 }
 
 // Structured decimal literal value.
-// Owner: produced by future FE/native encode conversion layer and consumed by
-// future BE/native prepare conversion layer. Planner/exec must not import
+// Owner: produced by future FE encode conversion layer and consumed by
+// future BE prepare conversion layer. Planner/exec must not import
 // generated proto directly.
 message DecimalLiteral {
   // Unscaled signed two's-complement big-endian integer, 16 or 32 bytes.
@@ -115,8 +115,8 @@ message DecimalLiteral {
 
 // Node-owned output column schema (D3-5). Consumed by plan.proto nodes (NIDL-3)
 // and fragment output (NIDL-4); defined here so all faces share one shape.
-// Owner: produced by future FE/native encode conversion layer for plan/fragment
-// output schema and consumed by future BE/native prepare conversion layer.
+// Owner: produced by future FE encode conversion layer for plan/fragment
+// Output schema and consumed by future BE prepare conversion layer.
 // Planner/exec must not import generated proto directly.
 message OutputColumn {
   uint32 column_id = 1;  // stable output column id

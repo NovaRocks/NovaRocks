@@ -70,7 +70,7 @@ pub fn content_route_keys(
         if !novarocks_physical_plan::supports_result_content_key(ty.data_type()) {
             return Err(ContentKeyInadmissible::UnsupportedColumn(ordinal));
         }
-        if PartitionHashAlgorithm::NativeExchangeV1.supports_partition_value_type(ty)
+        if PartitionHashAlgorithm::ExchangeV1.supports_partition_value_type(ty)
             && let Ok(ordinal) = u32::try_from(ordinal)
         {
             keys.push(ordinal);

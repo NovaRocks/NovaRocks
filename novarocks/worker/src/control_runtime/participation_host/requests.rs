@@ -1713,7 +1713,7 @@ impl ParticipationRequestCustody {
             && let Some(ingress) = create.rejected_ingress.take()
         {
             // Only this direct R's actual raw return/report/header have ended.
-            // This pure Native bookkeeping was never attached to Source/H.
+            // This pure runtime bookkeeping was never attached to Source/H.
             drop(std::mem::ManuallyDrop::into_inner(ingress));
         }
         if let Some(capture) = &mut self.rejected_domain {

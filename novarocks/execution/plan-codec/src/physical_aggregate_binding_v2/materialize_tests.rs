@@ -177,7 +177,8 @@ fn raw_aggregate(id: u32, phase: wire::aggregate_phase::Kind) -> wire::Aggregate
 fn four_phases() -> Vec<wire::AggregateBindingDefinition> {
     let mut independent = raw_aggregate(0, wire::aggregate_phase::Kind::PartialSequenceId(0));
     independent.state_argument_contract =
-        novarocks_proto::common::AggregateStateArgumentContract::ValueRootNullabilityIndependent as i32;
+        novarocks_proto::common::AggregateStateArgumentContract::ValueRootNullabilityIndependent
+            as i32;
     vec![
         raw_aggregate(
             u32::MAX,

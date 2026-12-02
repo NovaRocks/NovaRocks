@@ -184,14 +184,14 @@ impl StateStore for HeldMvStateStore {
 }
 
 #[derive(Debug)]
-struct NoNativeStart;
-impl novarocks_query::api::LogicalExecutionNativePort for NoNativeStart {
+struct NoStart;
+impl novarocks_query::api::LogicalExecutionBackendPort for NoStart {
     fn bind_in(
         &self,
-        _: &mut Option<novarocks_query::api::LogicalNativeOpenRequest>,
-        _: &mut Option<novarocks_query::api::LogicalNativeSession>,
-    ) -> Result<(), novarocks_query::api::LogicalNativeOpenError> {
-        panic!("completion facts cannot start Native work")
+        _: &mut Option<novarocks_query::api::LogicalBackendOpenRequest>,
+        _: &mut Option<novarocks_query::api::LogicalBackendSession>,
+    ) -> Result<(), novarocks_query::api::LogicalBackendOpenError> {
+        panic!("completion facts cannot start Work")
     }
 }
 
@@ -210,13 +210,9 @@ impl novarocks_query::session_control::GovernedStatementAction for ActualFactAct
         >,
     > {
         self.original.as_mut().poll(cx).map(|()| {
-            Ok(
-                novarocks_query::session_control::StatementActionValue::Ok(
-                    novarocks_query::session_control::StatementCommandCompletion::new(
-                        0,
-                    ),
-                ),
-            )
+            Ok(novarocks_query::session_control::StatementActionValue::Ok(
+                novarocks_query::session_control::StatementCommandCompletion::new(0),
+            ))
         })
     }
 }
@@ -250,7 +246,7 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
     let (mut fixture, client) =
         crate::query_execution::logical_execution_test_profile::process_with_statement_control(
             runtime.handle().clone(),
-            Arc::new(NoNativeStart),
+            Arc::new(NoStart),
             novarocks_types::identity::QueryProcessNamespace::new(0x9b1),
             novarocks_types::identity::FrontendProcessId::new_v7(),
             LogicalExecutionSupervisorConfig::new(
@@ -383,10 +379,13 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
     let repository = runtime
         .block_on(StateStoreMvRepository::open(store, Default::default()))
         .unwrap();
-    let product = novarocks_mv::service::MvKeyedProductService::new_with_keyed_management_continuation(
-        repository, Default::default(),
-        crate::mv::domain::test_admission::management_entrance(), Default::default(),
-    );
+    let product =
+        novarocks_mv::service::MvKeyedProductService::new_with_keyed_management_continuation(
+            repository,
+            Default::default(),
+            crate::mv::domain::test_admission::management_entrance(),
+            Default::default(),
+        );
     let inventory = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
         product.keyed_readiness_service().unwrap(),
         runtime.handle().clone(),
@@ -468,9 +467,8 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
         }
     });
     let mut owner = Some(owner);
-    let mut action: Option<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-    > = Some(Box::new(ActualFactAction { original }));
+    let mut action: Option<Box<dyn novarocks_query::session_control::GovernedStatementAction>> =
+        Some(Box::new(ActualFactAction { original }));
     let mut receive = None;
     service
         .publish_statement_action_in(
@@ -541,10 +539,8 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
     // predicates; never let a new assertion discard opaque task causes.
     struct Failure {
         _waiter: Result<Result<(), tokio::task::JoinError>, tokio::time::error::Elapsed>,
-        _shutdown: Result<
-            (),
-            novarocks_query::coordination::LogicalExecutionSupervisorShutdownError,
-        >,
+        _shutdown:
+            Result<(), novarocks_query::coordination::LogicalExecutionSupervisorShutdownError>,
         _fixture: crate::query_execution::logical_execution_test_profile::IdentityTestOwner,
         _runtime: tokio::runtime::Runtime,
     }

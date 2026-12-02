@@ -23,8 +23,8 @@ use crate::{
         host::{EffectSource, FrontendLanePolicy, HostBinding, HostRegistry, PendingHandoff},
         metrics::FrontendHostObservations,
     },
-    native::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback},
-    query_execution::native_execution_adapter::source_cohort::tests as wc,
+    query_execution::backend_execution_adapter::source_cohort::tests as wc,
+    rpc::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback},
     task_execution::host::{
         custody::{TransportRetirements, tests::WithdrawalInbox},
         funding::AttemptHostFunding,
@@ -290,7 +290,7 @@ async fn subscription_staging_retires_only_its_unpublished_children() {
 }
 
 #[tokio::test]
-async fn installed_subscription_uses_one_native_stream_and_reports_exact_actual_exit() {
+async fn installed_subscription_uses_one_backend_stream_and_reports_exact_actual_exit() {
     run_installed_subscription(false).await;
 }
 
@@ -537,8 +537,8 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         control_runtime::membership::{
             AttemptMembershipSource, MembershipRegistry, MembershipTarget, membership_input,
         },
-        native::transport_capacity::{
-            NativeTransportCapacity, TransportCapacityLane, TransportCapacityRefusal,
+        rpc::transport_capacity::{
+            RpcTransportCapacity, TransportCapacityLane, TransportCapacityRefusal,
         },
         task_execution::host::{
             adapter::AttemptCapacitySource, geometry::AttemptHostGeometry,
@@ -586,7 +586,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         .checked_add(quote.quota())
         .unwrap();
     let transport_budget = novarocks_task_codec::TransportBudget::DEFAULT;
-    let layout = NativeTransportCapacity::from_transport(transport_budget).unwrap();
+    let layout = RpcTransportCapacity::from_transport(transport_budget).unwrap();
     let history = saturate_ordinary.then(|| HistoryCapture::new(4096));
     let ledger = if let Some(history) = &history {
         RuntimeLedger::with_keyed_families_and_observation(
@@ -798,9 +798,8 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         BTreeMap::from([(participation, progress.clone())]),
         metadata,
     );
-    let source_id = |source: novarocks_attempt::input::AttemptSourceId| {
-        ActorId::new(source.0.get()).unwrap()
-    };
+    let source_id =
+        |source: novarocks_attempt::input::AttemptSourceId| ActorId::new(source.0.get()).unwrap();
     let observation_source =
         sources.map_or_else(|| ActorId::new(4).unwrap(), |s| source_id(s.observation));
     let control_position = standing(observation_source, InputClass::Control, root_control);
@@ -1104,7 +1103,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
             _ => panic!("the original Ordinary queue wait must be denied"),
         };
         assert!(
-            matches!(NativeTransportCapacity::classify_denial(denial).unwrap(),
+            matches!(RpcTransportCapacity::classify_denial(denial).unwrap(),
             TransportCapacityRefusal::TargetFull(target) if target == backend)
         );
         wait_target = Some((registrant.id(), denial.wait_target()));
@@ -1118,7 +1117,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
                 },
             },
         )))).unwrap();
-        // The actual stream takes its first original credit before the native
+        // The actual stream takes its first original credit before the backend
         // opening poll. Leave its genuine resume hint in the paid role.
         tokio::time::timeout(wait, async {
             while !ordinary_inventory()
@@ -1434,7 +1433,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     assert!(ledger.is_empty());
     drop((cohort, capacity, wc_scope));
     wc::finish(wc_owner, wc_root, wc_driver);
-    data.drain_native_outgoing_until(Instant::now() + wait)
+    data.drain_rpc_outgoing_until(Instant::now() + wait)
         .await
         .unwrap();
     assert!(peer.settle().await);

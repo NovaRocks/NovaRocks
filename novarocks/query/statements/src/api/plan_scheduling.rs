@@ -30,7 +30,7 @@ use novarocks_execution_contract::{CatalogManagementMode, ExchangeEdgeId};
 use novarocks_physical_plan::PlanVersionId;
 use novarocks_spi::connector::CatalogHandle;
 
-use super::{LiveBackendTarget, NativeScanWork};
+use super::{BackendScanWork, LiveBackendTarget};
 
 /// Read-only catalog availability from the same retained topology as the
 /// eligible process identities, with the role-local catalog source mode.
@@ -101,7 +101,7 @@ impl PlanScanIdentity {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScanSchedulingFacts {
     pub scan: PlanScanIdentity,
-    pub work: NativeScanWork,
+    pub work: BackendScanWork,
 }
 
 /// One fragment, as scheduling reads it.

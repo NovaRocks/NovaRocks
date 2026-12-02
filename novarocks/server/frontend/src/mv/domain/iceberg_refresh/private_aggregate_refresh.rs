@@ -196,7 +196,7 @@ pub(crate) enum AggregateScopedRepairExclusion {
 pub(crate) enum AggregateScopedRepairToBasis {
     FullManifest,
     /// Complete exact To manifest counts on the direct operand, combined with
-    /// an append-only Delta. The original native gate still consumes R.
+    /// an append-only Delta. The original RPC gate still consumes R.
     AllNullAppend {
         rows: u64,
     },
@@ -470,12 +470,14 @@ pub(crate) async fn plan_private_aggregate_refresh(
             Ok((version, reference)) if reference != input.binding.layout => {
                 input.binding.layout = reference;
                 candidate.observed.document.aggregate_state = Some(input.binding.clone());
-                candidate.versions = novarocks_mv::persistence::keyed_documents::build_view_keyed_versions(
-                    &candidate.interpretation,
-                    candidate.observed.document.clone(),
-                    candidate.versions.mapping_document.clone(),
-                    Some(version),
-                ).map_err(document_error)?;
+                candidate.versions =
+                    novarocks_mv::persistence::keyed_documents::build_view_keyed_versions(
+                        &candidate.interpretation,
+                        candidate.observed.document.clone(),
+                        candidate.versions.mapping_document.clone(),
+                        Some(version),
+                    )
+                    .map_err(document_error)?;
             }
             Ok(_) => {}
             Err(_) if input.explicit_rebuild => {

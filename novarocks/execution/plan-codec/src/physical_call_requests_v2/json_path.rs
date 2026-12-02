@@ -80,16 +80,16 @@ fn copy_boxed_text(s: &str, work: &mut CompileCheckpoints<'_>) -> Result<Box<str
 
 // Zero is unspecified. Tags are supplied by the dedicated wire enumeration.
 macro_rules! enums {
-    ($get:ident, $read:ident, $native:ident, $wire:path, {$($variant:ident => $tag:ident),+ $(,)?}) => {
-        fn $get(input: $native) -> i32 {
+    ($get:ident, $read:ident, $logical:ident, $wire:path, {$($variant:ident => $tag:ident),+ $(,)?}) => {
+        fn $get(input: $logical) -> i32 {
             use $wire as Tag;
-            match input { $($native::$variant => Tag::$tag as i32),+ }
+            match input { $($logical::$variant => Tag::$tag as i32),+ }
         }
 
-        fn $read(input: i32) -> Result<$native, Error> {
+        fn $read(input: i32) -> Result<$logical, Error> {
             use $wire as Tag;
             match Tag::try_from(input) {
-                $(Ok(Tag::$tag) => Ok($native::$variant),)+
+                $(Ok(Tag::$tag) => Ok($logical::$variant),)+
                 _ => Err(invalid()),
             }
         }
@@ -134,7 +134,7 @@ use wire::JsonPathFormat as Format;
 
 fn format(input: JsonPathInputFormat) -> i32 {
     (match input {
-        JsonPathInputFormat::Native => Format::Native,
+        JsonPathInputFormat::JsonValue => Format::JsonValue,
         JsonPathInputFormat::Text => Format::Text,
         JsonPathInputFormat::Binary(JsonPathEncoding::Utf8) => Format::BinaryUtf8,
         JsonPathInputFormat::Binary(JsonPathEncoding::Utf16) => Format::BinaryUtf16,
@@ -145,7 +145,7 @@ fn format(input: JsonPathInputFormat) -> i32 {
 
 fn read_format(input: i32) -> Result<JsonPathInputFormat, Error> {
     Ok(match Format::try_from(input) {
-        Ok(Format::Native) => JsonPathInputFormat::Native,
+        Ok(Format::JsonValue) => JsonPathInputFormat::JsonValue,
         Ok(Format::Text) => JsonPathInputFormat::Text,
         Ok(Format::BinaryUtf8) => JsonPathInputFormat::Binary(JsonPathEncoding::Utf8),
         Ok(Format::BinaryUtf16) => JsonPathInputFormat::Binary(JsonPathEncoding::Utf16),
@@ -222,7 +222,7 @@ fn encode_policy(
             output,
         } => {
             let (target, omit_quotes) = match *output {
-                JsonPathOutput::Native => (JsonPathInputFormat::Native, false),
+                JsonPathOutput::JsonValue => (JsonPathInputFormat::JsonValue, false),
                 JsonPathOutput::Text { omit_quotes } => (JsonPathInputFormat::Text, omit_quotes),
                 JsonPathOutput::Binary {
                     encoding,
@@ -443,7 +443,9 @@ where
             },
             W::Query(input) => {
                 let output = match read_format(input.format)? {
-                    JsonPathInputFormat::Native if !input.omit_quotes => JsonPathOutput::Native,
+                    JsonPathInputFormat::JsonValue if !input.omit_quotes => {
+                        JsonPathOutput::JsonValue
+                    }
                     JsonPathInputFormat::Text => JsonPathOutput::Text {
                         omit_quotes: input.omit_quotes,
                     },

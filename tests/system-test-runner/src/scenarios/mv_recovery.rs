@@ -12,7 +12,7 @@ use super::mv_uea7::{
     require_preconfigured_catalog,
 };
 use super::mv_uea7_documents::{current_mv_storage_name, load_metadata, load_mv_storage_metadata};
-use super::native_sql_controls::SelectedStatement;
+use super::sql_execution_controls::SelectedStatement;
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
@@ -95,7 +95,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 #[derive(Default)]
 struct MvExternallyTriggeredRefresh {
     fixture: Mutex<Option<(ManagedMvRestFixture, TwoStagePublicationProxy, S3WriteFault)>>,
-    withdrawal_faults: super::native_sql_controls::SqlIntentOwner,
+    withdrawal_faults: super::sql_execution_controls::SqlIntentOwner,
 }
 
 impl MvExternallyTriggeredRefresh {
@@ -252,9 +252,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             "NoChange admitted new BE tasks: {before_tasks:?} -> {after_tasks:?}"
         );
         fs::write(
-            context
-                .scenario_root()
-                .join("no-change-native-evidence.json"),
+            context.scenario_root().join("no-change-evidence.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
                 "before_tasks": before_tasks,
                 "after_tasks": after_tasks,
@@ -846,9 +844,7 @@ impl Scenario for MvConcurrentExternalRefresh {
             objects.endpoint(),
         )?;
         disable_aggregate_observation_caches(&mut launch);
-        launch.native_trust_fixture = launch
-            .native_trust_fixture
-            .with_deployment_id("production")?;
+        launch.rpc_trust_fixture = launch.rpc_trust_fixture.with_deployment_id("production")?;
         *self
             .fixture
             .lock()
@@ -963,8 +959,8 @@ impl Scenario for MvConcurrentExternalRefresh {
                 sql,
             )?;
         }
-        peer_launch.native_trust_fixture = peer_launch
-            .native_trust_fixture
+        peer_launch.rpc_trust_fixture = peer_launch
+            .rpc_trust_fixture
             .with_deployment_id("production")?;
         let mut peer = context.launch_peer_cluster("actor-b", peer_launch)?;
         let result = (|| -> Result<()> {
@@ -1349,7 +1345,7 @@ impl Scenario for MvConcurrentExternalRefresh {
             }
             restart_frontend(
                 context,
-                "restart actor A with the same production environment and its original Native key",
+                "restart actor A with the same production environment and its original RPC key",
             )?;
             let mut restarted = connect(context)?;
             restarted
@@ -2362,7 +2358,7 @@ struct MvContentEffect {
     owner: MvNameGraceRestart,
     kind: RetainedMvCommit,
     unknown: bool,
-    initial_fault: super::native_sql_controls::SqlIntentOwner,
+    initial_fault: super::sql_execution_controls::SqlIntentOwner,
 }
 
 impl MvContentEffect {
@@ -2478,7 +2474,7 @@ impl Scenario for MvContentEffect {
         }
         let fault = novarocks_failpoint::QueryLifecycleFaultKind::MvContentApplyDropInsert.as_str();
         let mut plan = self.initial_fault.freeze(
-            vec![super::native_sql_controls::StatementSpec {
+            vec![super::sql_execution_controls::StatementSpec {
                 sql: Self::REFRESH.into(),
                 faults: (0..cluster_size).map(|index| (index, fault)).collect(),
                 observations: vec![],
@@ -3477,7 +3473,7 @@ impl Scenario for MvContentPendingRecovery {
 
 impl MvContentPendingRecovery {
     fn observe_strict_replay(context: &mut ScenarioContext, conn: &mut SqlSession) -> Result<()> {
-        context.action("submit the original strict replay with its finite Native observation");
+        context.action("submit the original strict replay with its finite Execution observation");
         let deadline = context.deadline();
         let selected = SelectedStatement {
             sql: Self::REFRESH.into(),
@@ -3865,13 +3861,13 @@ fn strict_replay_summary_evidence(
     let mut root_index = None;
     for index in 0..handle.be_count() {
         let Some(binding) =
-            handle.selected_native_observation_binding(index, action, &selected.token, None)?
+            handle.selected_execution_observation_binding(index, action, &selected.token, None)?
         else {
             continue;
         };
         ensure!(
             binding.execution()? == root.query_execution_id(),
-            "writer observation attached a foreign Native execution"
+            "writer observation attached a foreign Execution"
         );
         if binding.process()? == root.backend_process_id() {
             ensure!(
@@ -4195,8 +4191,8 @@ impl MvRewriteBindingBarrier {
                 sql,
             )?;
         }
-        launch.native_trust_fixture = launch
-            .native_trust_fixture
+        launch.rpc_trust_fixture = launch
+            .rpc_trust_fixture
             .with_deployment_id("mv_rewrite_earlier_writer")?;
         let mut peer = context.launch_peer_cluster("rewrite-peer", launch)?;
         let result = (|| -> Result<()> {
@@ -4561,9 +4557,7 @@ impl Scenario for MvRewriteBindingBarrier {
                 context.diagnostics()
             );
         }
-        context.action(
-            "verified native 1FE+3BE query consumed M1 after concurrent S102/M2 publication",
-        );
+        context.action("verified 1FE+3BE query consumed M1 after concurrent S102/M2 publication");
         Ok(())
     }
 
@@ -5086,7 +5080,7 @@ fn wait_window_target_cleanup(
             .checked_add(1)
             .context("target cleanup observation ordinal overflow")?;
         // Poll an actual catalog fact under the original deadline; this does
-        // not declare Native/Source exit, which the original teardown owns.
+        // not declare backend or Source exit, which the original teardown owns.
         thread::sleep(POLL_INTERVAL);
     }
 }
@@ -5749,7 +5743,7 @@ impl Scenario for MvFirstRefreshStaging {
             &[(1, 10), (2, 20)],
             "public V expands to the source after its first refresh fails",
         )?;
-        context.action("validated native first-refresh staging publishes no partial main snapshot");
+        context.action("validated first-refresh staging publishes no partial main snapshot");
         Ok(())
     }
 
@@ -6137,12 +6131,12 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let be_count = context.handle().be_count();
     if be_count != 3 {
         bail!(
-            "{} requires native 1FE+3BE, but runner launched {} BE(s)",
+            "{} requires 1FE+3BE, but runner launched {} BE(s)",
             context.name(),
             be_count
         );
     }
-    context.action("confirmed native 1FE+3BE topology");
+    context.action("confirmed 1FE+3BE topology");
     Ok(())
 }
 

@@ -62,10 +62,10 @@ fn main() {
     ]);
     let descriptors = config
         .load_fds(&proto_paths, &[PathBuf::from(IDL_DIR)])
-        .expect("load NovaRocks native protobuf descriptors");
+        .expect("load NovaRocks protobuf descriptors");
     let resources = resource_layout::Generator::new(&descriptors, &mut config);
     config
         .compile_fds(descriptors)
-        .expect("compile NovaRocks native protobuf DTOs");
+        .expect("compile NovaRocks protobuf DTOs");
     resources.generate(&out_dir, Path::new("src/lib.rs"));
 }

@@ -2434,7 +2434,10 @@ mod tests {
                     "case_operand",
                 ))),
                 when_then: (vec![(col_ref(5, "case_when"), then_expr)]).into(),
-                else_expr: Some(novarocks_sql_parser::ast::AstBox::new(col_ref(2, "case_else"))),
+                else_expr: Some(novarocks_sql_parser::ast::AstBox::new(col_ref(
+                    2,
+                    "case_else",
+                ))),
             }),
             typed_expr(ExprKind::WindowCall {
                 name: "row_number".to_string(),

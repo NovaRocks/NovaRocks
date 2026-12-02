@@ -130,9 +130,7 @@ impl fmt::Display for IcebergThetaError {
 
 impl std::error::Error for IcebergThetaError {}
 
-pub(crate) fn theta_type_description(
-    value: &DataType,
-) -> novarocks_failure_types::BoundedDetail {
+pub(crate) fn theta_type_description(value: &DataType) -> novarocks_failure_types::BoundedDetail {
     novarocks_failure_types::BoundedDetail::truncating_display(format_args!("{value:?}"))
 }
 impl novarocks_failure_types::FailureProjection for IcebergThetaError {

@@ -120,8 +120,7 @@ fn append_count_chain(
                 reduction: TopNReduction::GroupedStates {
                     group_by: groups.into_boxed_slice(),
                     calls: Box::from([call]),
-                    comparator:
-                        novarocks_type_contract::OrderedComparisonAlgorithm::NativeScalarOrderV1,
+                    comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
                 },
             }
         } else {
@@ -507,7 +506,7 @@ fn grouped_topn_installs_intermediate_scope_independent_roots_and_fresh_state_ch
     assert_eq!(*limit, 2);
     assert_eq!(
         *comparator,
-        novarocks_type_contract::OrderedComparisonAlgorithm::NativeScalarOrderV1
+        novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1
     );
     assert!(!order_by[0].asc && order_by[0].nulls_first);
     assert!(order_by[1].asc && !order_by[1].nulls_first);
@@ -566,7 +565,7 @@ fn grouped_topn_installs_intermediate_scope_independent_roots_and_fresh_state_ch
 fn ordered_topn_distinct_count_chain_is_refused_before_compilation() {
     // The original GroupedStates TopN state-path rejection is proved by
     // physical-plan's aggregate_sequence_contract::grouped_topn_rejects_missing_contributions_row_budgets_and_binding_drift
-    // for its actual DistinctState input. The native COUNT owner refuses the
+    // for its actual DistinctState input. The COUNT owner refuses the
     // real DISTINCT preparation before this compiler can receive that plan.
     let catalog = count_catalog();
     let count = CountStar::bind(&catalog);
@@ -611,6 +610,6 @@ fn ordered_topn_distinct_count_chain_is_refused_before_compilation() {
             "COUNT lifecycle does not implement DISTINCT or function ORDER BY"
         ),
         Err(other) => panic!("original COUNT preparation cause: {other}"),
-        Ok(_) => panic!("native COUNT DISTINCT must refuse before compilation"),
+        Ok(_) => panic!("COUNT DISTINCT must refuse before compilation"),
     }
 }

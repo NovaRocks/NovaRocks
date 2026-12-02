@@ -493,9 +493,7 @@ pub(crate) fn schema_validation_from_spi(
     observation: SpiSchemaValidationObservation,
     context: &ConnectorRequestContext,
 ) -> Result<MvSchemaValidationObservation, ConnectorError> {
-    use novarocks_mv::persistence::codec::{
-        TargetPartitionFieldBinding, TargetPartitionTransform,
-    };
+    use novarocks_mv::persistence::codec::{TargetPartitionFieldBinding, TargetPartitionTransform};
     use novarocks_mv::persistence::identity::{
         FieldIdentity, PartitionSpecVersion, SchemaVersion, SortOrderVersion,
     };
@@ -646,10 +644,7 @@ fn durable_partition_from_spi(
 
 fn durable_partition_transform_from_spi(
     transform: &SpiObservedPartitionTransform,
-) -> Result<
-    novarocks_mv::persistence::schema::MvPartitionTransformContract,
-    ConnectorError,
-> {
+) -> Result<novarocks_mv::persistence::schema::MvPartitionTransformContract, ConnectorError> {
     use novarocks_mv::persistence::schema::MvPartitionTransformContract as Durable;
     Ok(match transform {
         SpiObservedPartitionTransform::Identity => Durable::Identity,
@@ -733,9 +728,9 @@ fn validate_partition_contract(
             } if *num_buckets == 0 => {
                 return corrupt("created MV target partition contract has zero buckets");
             }
-            novarocks_mv::persistence::schema::MvPartitionTransformContract::Truncate {
-                width,
-            } if *width == 0 => {
+            novarocks_mv::persistence::schema::MvPartitionTransformContract::Truncate { width }
+                if *width == 0 =>
+            {
                 return corrupt("created MV target partition contract has zero truncate width");
             }
             _ => {}

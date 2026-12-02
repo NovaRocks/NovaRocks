@@ -654,9 +654,9 @@ pub fn encode_neutral_task_domain(
 ) -> Result<novarocks::TaskDomainUpdate, ProtocolError> {
     let domain = match value {
         TaskDomainUpdate::SplitAssignment(intent) => {
-            let assignment = stored_message::<
-                novarocks_proto::connector_read::SplitAssignment,
-            >(intent.payload().as_ref())
+            let assignment = stored_message::<novarocks_proto::connector_read::SplitAssignment>(
+                intent.payload().as_ref(),
+            )
             .ok_or_else(|| {
                 invalid(
                     path.field("split_assignment"),
@@ -865,7 +865,7 @@ impl novarocks_execution_contract::failure::FailureProjection for DynamicFilterP
         };
         FailureFact::new(
             FailureClass::Invariant,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         )
     }
 }

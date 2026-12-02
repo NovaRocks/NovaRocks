@@ -38,7 +38,7 @@ impl TypedValuesSourceFactory {
     ) -> crate::runtime::task::ExecutionResult<Self> {
         if !values.layout().is_typed() || values.batch_projection().is_none() {
             return Err(crate::exec::fragment::error::node_construction_failure(
-                "native Values require the original complete guarded batch",
+                "Values require the original complete guarded batch",
             ));
         }
         Ok(Self {
@@ -107,9 +107,10 @@ impl SourceKernel for TypedValuesSource {
         &mut self,
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
     ) -> ExecutionResult<StepResult> {
-        let source = self.values.batch_projection().ok_or_else(|| {
-            ConstructionFailure::InvalidSource("native Values batch disappeared".into())
-        })?;
+        let source = self
+            .values
+            .batch_projection()
+            .ok_or_else(|| ConstructionFailure::InvalidSource("Values batch disappeared".into()))?;
         let batch = source.record_batch();
         if batch.num_rows() == 0 || self.driver_id != 0 {
             return Ok(StepResult::new(None, NextStep::Finished, 0));

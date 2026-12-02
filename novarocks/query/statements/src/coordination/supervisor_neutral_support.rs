@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Included in supervisor::tests; same original paid bank, final Native API only.
+// Included in supervisor::tests; same original paid bank, final Backend API only.
 #[derive(Clone, Copy, Debug)]
 enum FixtureFailureReason {
     InjectedExecution,
@@ -79,7 +79,7 @@ fn fixture_version() -> [u8; 16] {
     version
 }
 
-fn completion_request(attempts: impl NativeAttemptPreparationPort) -> QueryExecutionRequest {
+fn completion_request(attempts: impl AttemptPreparationPort) -> QueryExecutionRequest {
     let plan = crate::completed_plan_fixture::completed_noop_plan(fixture_version());
     let description = FrozenExecutionDescription::for_completed_plan(
         crate::api::QueryExecutionKind::Maintenance,
@@ -93,7 +93,7 @@ fn completion_request(attempts: impl NativeAttemptPreparationPort) -> QueryExecu
         ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
     )
     .unwrap();
-    QueryExecutionRequest::bind_native(description, None, attempts)
+    QueryExecutionRequest::bind(description, None, attempts)
 }
 
 fn acknowledge_all_control(control: &WorkloadControl) {
@@ -115,12 +115,12 @@ async fn wait_preparation_exit_fact(flag: &AtomicBool) -> Result<(), &'static st
 #[derive(Debug)]
 struct UnreachablePreparationPort;
 
-impl NativeAttemptPreparationPort for UnreachablePreparationPort {
+impl AttemptPreparationPort for UnreachablePreparationPort {
     fn prepare_in<'a>(
         &'a mut self,
-        _request: &'a mut crate::api::NativeAttemptPreparationWork,
-    ) -> NativeAttemptPreparationFuture<'a> {
-        Box::pin(async { panic!("unreachable Native attempt preparation") })
+        _request: &'a mut crate::api::AttemptPreparationWork,
+    ) -> AttemptPreparationFuture<'a> {
+        Box::pin(async { panic!("unreachable Attempt preparation") })
     }
 }
 
@@ -135,12 +135,12 @@ impl Drop for DropTrackedPreparationPort {
     }
 }
 
-impl NativeAttemptPreparationPort for DropTrackedPreparationPort {
+impl AttemptPreparationPort for DropTrackedPreparationPort {
     fn prepare_in<'a>(
         &'a mut self,
-        _request: &'a mut crate::api::NativeAttemptPreparationWork,
-    ) -> NativeAttemptPreparationFuture<'a> {
-        Box::pin(async { panic!("rejected Native seed must never prepare an attempt") })
+        _request: &'a mut crate::api::AttemptPreparationWork,
+    ) -> AttemptPreparationFuture<'a> {
+        Box::pin(async { panic!("rejected backend seed must never prepare an attempt") })
     }
 }
 
@@ -159,11 +159,11 @@ impl fmt::Debug for CaptureAdmittedCapacityPort {
         formatter.write_str("CaptureAdmittedCapacityPort")
     }
 }
-impl NativeAttemptPreparationPort for CaptureAdmittedCapacityPort {
+impl AttemptPreparationPort for CaptureAdmittedCapacityPort {
     fn prepare_in<'a>(
         &'a mut self,
-        request: &'a mut crate::api::NativeAttemptPreparationWork,
-    ) -> NativeAttemptPreparationFuture<'a> {
+        request: &'a mut crate::api::AttemptPreparationWork,
+    ) -> AttemptPreparationFuture<'a> {
         self.captured
             .take()
             .unwrap()
@@ -171,7 +171,7 @@ impl NativeAttemptPreparationPort for CaptureAdmittedCapacityPort {
             .unwrap_or_else(|_| panic!("original admitted binding receiver exited"));
         Box::pin(async {
             Err(
-                NativeAttemptPreparationFailure::from_input(fixture_execution_input(
+                AttemptPreparationFailure::from_input(fixture_execution_input(
                     "observed original preparation request",
                 ))
                 .into(),
@@ -181,28 +181,28 @@ impl NativeAttemptPreparationPort for CaptureAdmittedCapacityPort {
 }
 
 #[derive(Debug)]
-    struct BindingNativePort;
+    struct BindingBackendPort;
 
-    impl LogicalExecutionNativePort for BindingNativePort {
+    impl LogicalExecutionBackendPort for BindingBackendPort {
         fn bind_in(
             &self,
-            source: &mut Option<LogicalNativeOpenRequest>,
-            target: &mut Option<LogicalNativeSession>,
-        ) -> Result<(), LogicalNativeOpenError> {
-            LogicalNativeOpenRequest::bind_in(source, target).map_err(Into::into)
+            source: &mut Option<LogicalBackendOpenRequest>,
+            target: &mut Option<LogicalBackendSession>,
+        ) -> Result<(), LogicalBackendOpenError> {
+            LogicalBackendOpenRequest::bind_in(source, target).map_err(Into::into)
         }
     }
 
 #[derive(Debug)]
-    struct PanickingOpenNativePort;
+    struct PanickingOpenBackendPort;
 
-    impl LogicalExecutionNativePort for PanickingOpenNativePort {
+    impl LogicalExecutionBackendPort for PanickingOpenBackendPort {
         fn bind_in(
             &self,
-            _source: &mut Option<LogicalNativeOpenRequest>,
-            _target: &mut Option<LogicalNativeSession>,
-        ) -> Result<(), LogicalNativeOpenError> {
-            panic!("injected Native bind panic")
+            _source: &mut Option<LogicalBackendOpenRequest>,
+            _target: &mut Option<LogicalBackendSession>,
+        ) -> Result<(), LogicalBackendOpenError> {
+            panic!("injected backend bind panic")
         }
     }
 
@@ -211,18 +211,18 @@ struct RecordingRejectedOpen {
     opened: Arc<std::sync::Mutex<Vec<QueryExecutionId>>>,
 }
 
-impl LogicalExecutionNativePort for RecordingRejectedOpen {
+impl LogicalExecutionBackendPort for RecordingRejectedOpen {
     fn bind_in(
         &self,
-        source: &mut Option<LogicalNativeOpenRequest>,
-        _target: &mut Option<LogicalNativeSession>,
-    ) -> Result<(), LogicalNativeOpenError> {
+        source: &mut Option<LogicalBackendOpenRequest>,
+        _target: &mut Option<LogicalBackendSession>,
+    ) -> Result<(), LogicalBackendOpenError> {
         self.opened
             .lock()
             .unwrap()
             .push(source.as_ref().unwrap().initial_execution());
-        Err(crate::api::LogicalNativeOpenFailure::rejected(
-            "injected Native bind rejection after identity observation",
+        Err(crate::api::LogicalBackendOpenFailure::rejected(
+            "injected backend bind rejection after identity observation",
         )
         .into())
     }
@@ -235,12 +235,12 @@ enum OriginalPreparationGateKind {
 }
 #[derive(Debug)]
 struct OriginalPreparationGate {
-    inner: Box<dyn NativeAttemptPreparationPort>,
+    inner: Box<dyn AttemptPreparationPort>,
     gate: OriginalPreparationGateKind,
 }
 impl OriginalPreparationGate {
     fn pending(
-        inner: impl NativeAttemptPreparationPort,
+        inner: impl AttemptPreparationPort,
         entered: Arc<tokio::sync::Notify>,
     ) -> Self {
         Self {
@@ -248,18 +248,18 @@ impl OriginalPreparationGate {
             gate: OriginalPreparationGateKind::Pending(entered),
         }
     }
-    fn delayed_cancel(inner: impl NativeAttemptPreparationPort) -> Self {
+    fn delayed_cancel(inner: impl AttemptPreparationPort) -> Self {
         Self {
             inner: Box::new(inner),
             gate: OriginalPreparationGateKind::DelayedCancel,
         }
     }
 }
-impl NativeAttemptPreparationPort for OriginalPreparationGate {
+impl AttemptPreparationPort for OriginalPreparationGate {
     fn prepare_in<'a>(
         &'a mut self,
-        request: &'a mut crate::api::NativeAttemptPreparationWork,
-    ) -> NativeAttemptPreparationFuture<'a> {
+        request: &'a mut crate::api::AttemptPreparationWork,
+    ) -> AttemptPreparationFuture<'a> {
         // Retain the original preparation input until this same gate exits.
         let _original = &self.inner;
         match &self.gate {
@@ -273,9 +273,9 @@ impl NativeAttemptPreparationPort for OriginalPreparationGate {
                     let reason = cancellation.cancelled().await;
                     tokio::time::sleep(Duration::from_millis(25)).await;
                     Err(
-                        NativeAttemptPreparationFailure::from_input(fixture_cancellation_input(
+                        AttemptPreparationFailure::from_input(fixture_cancellation_input(
                             reason,
-                            "server shutdown interrupted Native preparation",
+                            "server shutdown interrupted Preparation",
                         ))
                         .into(),
                     )
@@ -287,24 +287,24 @@ impl NativeAttemptPreparationPort for OriginalPreparationGate {
 
 #[derive(Debug)]
 struct HeldBeforeActorPreparation(Arc<AtomicBool>);
-impl NativeAttemptPreparationPort for HeldBeforeActorPreparation {
+impl AttemptPreparationPort for HeldBeforeActorPreparation {
     fn prepare_in<'a>(
         &'a mut self,
-        _: &'a mut crate::api::NativeAttemptPreparationWork,
-    ) -> NativeAttemptPreparationFuture<'a> {
+        _: &'a mut crate::api::AttemptPreparationWork,
+    ) -> AttemptPreparationFuture<'a> {
         self.0.store(true, Ordering::SeqCst);
         Box::pin(std::future::pending())
     }
 }
 
 fn internal_count_request(
-    attempts: impl NativeAttemptPreparationPort,
+    attempts: impl AttemptPreparationPort,
 ) -> QueryExecutionRequest {
     internal_count_request_with_recovery(attempts, RecoveryMode::NoRecovery, None)
 }
 
 fn internal_count_request_with_recovery(
-    attempts: impl NativeAttemptPreparationPort,
+    attempts: impl AttemptPreparationPort,
     recovery: RecoveryMode,
     replacements: Option<Arc<dyn crate::coordination::ReplacementQualificationEffectPort>>,
 ) -> QueryExecutionRequest {
@@ -341,7 +341,7 @@ fn internal_count_request_with_recovery(
     .unwrap()
     .into_internal_computation()
     .unwrap();
-    QueryExecutionRequest::bind_native(
+    QueryExecutionRequest::bind(
         description,
         replacements,
         attempts,
@@ -365,7 +365,7 @@ impl InternalComputationConsumer for ObservedCountConsumer {
     fn poll_local_closed(
         &self,
         _: &mut std::task::Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.0.local_closed.store(true, Ordering::SeqCst);
         Poll::Ready(Ok(()))
     }

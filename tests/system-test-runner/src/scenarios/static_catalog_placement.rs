@@ -74,7 +74,7 @@ impl Scenario for StaticCatalogPlacement {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == CLUSTER_SIZE,
-            "static catalog placement requires native 1FE+3BE"
+            "static catalog placement requires 1FE+3BE"
         );
         let mut session = connect(context)?;
         for catalog in ["cfg_a", "cfg_b"] {

@@ -35,18 +35,18 @@ This guide focuses on high-frequency implementation details and modification ent
 NovaRocks is a **Rust-based, cloud-native, compute-storage decoupling friendly**
 analytical query engine.
 
-Its production runtime is the native NovaRocks FE/BE role model:
+Its production runtime is the NovaRocks FE/BE role model:
 
-- **Native FE/BE roles**
+- **FE/BE roles**
   - `role=fe` owns the Trino HTTP SQL entrypoint, statement admission, planning, and
     distributed coordination.
-  - `role=be` owns local fragment execution and the native gRPC boundary.
+  - `role=be` owns local fragment execution and the gRPC boundary.
   - `all-in-one` is a server-owned local supervisor that reads one normal FE
     config and one normal BE config. It preserves the FE/BE application
     boundary and is not an application role or separate production topology.
 
 - **Role-local catalog deployment**
-  Each native role prepares its own Trino catalog properties and NovaRocks
+  Each role prepares its own Trino catalog properties and NovaRocks
   extensions before starting services. The FE places each fragment against
   verified catalog manifests from live BEs. The BE resolves its Task catalog
   subset against the exact local definitions before Provider I/O. Each role
@@ -69,7 +69,7 @@ Columnar processing is centered on Arrow `RecordBatch` / `Chunk`.
 
 ## 2. Architecture Overview (Current Code)
 
-### 2.1 Native FE/BE Roles
+### 2.1 FE/BE Roles
 
 ```text
 SQL client
@@ -79,7 +79,7 @@ SQL client
                             Frontend SQL / logical execution
                                       |
                                       v
-                            Native gRPC fragment submission
+                            gRPC fragment submission
                                       |
                                       v
                             NovaRocks role=be
@@ -91,17 +91,17 @@ SQL client
 
 ## 3. Non-Negotiable Rules (High Priority)
 
-1. **Strictly follow native frozen contracts and type metadata**
+1. **Strictly follow frozen contracts and type metadata**
    No fallback behavior, no guessed defaults, no implicit type downgrade.
 
 2. **Fail fast on unsupported or ambiguous semantics**
    Return explicit errors in parsing/lowering stages instead of "best effort" execution.
 
 3. **Keep protocol and execution responsibilities separated**
-   Native gRPC is the FE/BE process boundary; execution semantics belong to
+   gRPC is the FE/BE process boundary; execution semantics belong to
    their Rust application owners.
 
-4. **Keep native role and Connector responsibilities explicit**
+4. **Keep role and Connector responsibilities explicit**
    FE owns SQL admission and global coordination; BE owns local execution.
    Connectors own external-system facts. Do not mix those owners through
    process-global state, direct calls, or transport fallback.
@@ -134,6 +134,8 @@ SQL client
    - Code comments, logs, error messages, commit messages: English
 
 8. **执行与句柄词汇**
+   进程间调用采用 RPC，逻辑执行与 BE 交互的事实和效果采用 Backend，见
+   [ADR-0297](docs/adr/ADR-0297-name-engine-concepts-by-responsibility.md)。
    遵循 [ADR-0216](docs/adr/ADR-0216-execution-vocabulary-participation-task-and-handles.md)：
    Participation 指协议参与，QueryContext 只指查询资源上下文；Task 只指协议 task，
    plan fragment 与 commit fragment 保留。execution、worker、control-runtime 中的 driver
@@ -149,7 +151,7 @@ SQL client
 ### 4.1 Entrypoints and Services
 
 - `novarocks-server/src/main.rs`
-  Native top-level command dispatch. The only server command is `standalone`;
+  Top-level command dispatch. The only server command is `standalone`;
   it chooses `fe`, `be`, or `all-in-one` and prepares the selected role directories before startup side effects.
   Server application composition and role runners live in
   `novarocks-server/library/src/**` (`novarocks-server-application`); the root
@@ -157,7 +159,7 @@ SQL client
   process allocator installation.
 
 - `novarocks/server/frontend/src/**`
-  FE application composition、SQL admission、catalog projection、Native adapter 与领域 publication。
+  FE application composition、SQL admission、catalog projection、RPC adapter 与领域 publication。
   `novarocks/coordination/logical-execution/src/**` 拥有纯逻辑执行政策：授权、恢复、可见性、
   计算就绪与结论；`novarocks/coordination/attempt/src/**` 拥有纯 attempt 协议决定。
   `novarocks/query/statements/src/coordination/executor/**` 执行已决定的动作并回报原事实，
@@ -175,13 +177,13 @@ SQL client
 
 - `novarocks/worker/src/**` and `novarocks/native-adapter/src/**`
   Worker owns BE-local Task/Participation admission, lifecycle, leases, convergence
-  and connector execution policy. Native Adapter owns generated stubs/codec,
+  and connector execution policy. The RPC adapter owns generated stubs/codec,
   listener composition, data-plane handlers and role-local wire projection.
   Keep generated DTO decode at the adapter boundary; do not move it into
   Worker or recreate a Backend facade.
 
 - `novarocks/execution/kernel/src/**` and `novarocks/execution-contract/src/**`
-  Carrier-neutral execution, query lifecycle contracts, and native runtime
+  Carrier-neutral execution, query lifecycle contracts, and runtime
   kernels shared by FE and BE application owners. `execution-contract` owns the
   identities and contracts both roles must agree on; `execution` owns the
   runtime that runs under them.
@@ -193,7 +195,7 @@ SQL client
   完成证明仍属 Frontend 领域。共用 `control-runtime` 只核来源、原 Work/票据、失败保管与退休，
   不识别 FE 负面业务内容；失败清理时刻由宿主一次冻结，已有远端期限只缩短。
   见 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 与
-  [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md)；源码结构与局部测试不证明整族原生或最终全工作区验证完成。
+  [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md)；源码结构与局部测试不证明整族分布式或最终全工作区验证完成。
 
 ### 4.2 SQL Frontend: Parse, Plan, Admit
 
@@ -259,13 +261,13 @@ SQL client
   publication 与 residual 继续保管同原 Session，空表无统计产物时不发布 Puffin。
   scoped CPU 作者在 `query_execution/internal_result_cpu/scoped_statistics.rs`，准备访问保管在
   `query_execution/statistics/preparation.rs`。普通业务拒绝、actual quiescence 与 raw health 分别保留，
-  不能用其中一项代替另一项；这些源码入口不证明整族或原生验收完成。
+  不能用其中一项代替另一项；这些源码入口不证明整族或分布式验收完成。
 
 - `novarocks/resource/workload-control/src/result_window.rs` 与
   `novarocks/resource/workload-control/src/result_window/retained_bytes.rs`、
   `novarocks/query/statements/src/cpu.rs` 与
   `novarocks/query/statements/src/cpu/bounded_worker.rs`、
-  `novarocks/server/frontend/src/native/transport_capacity.rs`
+  `novarocks/server/frontend/src/rpc/transport_capacity.rs`
   分别拥有结果数据预算、实际 worker/队列和 FE 控制账本的传输 bytes/items 布局。
   传输按进程和准确 BackendProcessId 计量，WC 继续提供原联合准入及载荷保管。scope、完整 D 与
   factory 身份不能自行授予资源；普通 Full 沿原队列可取消等待，不当作资源失败。
@@ -273,18 +275,16 @@ SQL client
   Client 复用原结果窗口，Internal 计算位置与保留数据分开，不与 worker 数绑定。
   复制前按实际 buffer 的 old+new 并存峰取得同一预算回执，最后实际 alias 退出才退款；
   额外 schema lifetime 不授予 byte author。same Root 自持数据导致预算不足时 typed 拒绝，
-  不等待自己、不建立递归 SDK invoice。当前实现沿上述 owner 接线；原生/最终全工作区验证范围、
+  不等待自己、不建立递归 SDK invoice。当前实现沿上述 owner 接线；分布式与最终全工作区的验证范围、
   失败处置与验收资格分别核对。
 
 - `novarocks/server/frontend/src/query/{mv_action,mv_read_action}.rs` 与
-  `novarocks/server/frontend/src/mv/service/background_original.rs`
+  `novarocks/server/frontend/src/mv/service.rs`
   MV 的 CREATE、DROP、普通 ALTER、Refresh/Repartition 与 EXPLAIN 分别走原 Root 的
-  控制、数据或只读 Action；后台沿原 scheduler/runtime 的稳定 Source 提交同一执行 owner。
-  `novarocks/maintenance/mv/src/service.rs` 的 `MvProductOperations` 保同一业务闸门与调度状态，
-  process wrapper 独持 `process_runtime.rs` 的异步后台任务和原 Join；不让活动 Source 强持
-  wrapper 形成循环。借用 future 的取消不丢原 owner，停止等待不替代真实 close。
-  旧同步 runner、协调器及其第二身份来源已退役；未触及的 CALL/Host 辅助入口不能据此称为全域
-  异步完成。ADR-0198 所述架构已实施；既有基线失败、能力限制与正式准入资格仍须独立核对。
+  控制、数据或只读 Action。FE 组装 `MvKeyedProductService`、readiness 与 Provider activation。
+  `novarocks/maintenance/mv/src/service.rs` 的 `MvProductOperations` 保业务闸门，
+  `novarocks/maintenance/mv/src/process_runtime.rs` 管理本进程的目标就绪与发布归属。
+  已验证范围、既有失败、能力限制与正式准入资格分别核对。
 
 - `novarocks/type-contract/src/canonical_fact.rs` 提供版本化事实的规范编码；
   `novarocks/spi/src/connector/source_type.rs` 保留 Provider 的结构化源类型。
@@ -318,7 +318,7 @@ SQL client
   `error_mapping.rs` 编码 typed 错误。根结果只使用显式 TrinoJson 呈现事实；Internal
   Scalar/CountOnly/Arrow IPC 保留原领域。见 ADR-0203、ADR-0217。
 
-### 4.3 Native Compiled Package and BE Preparation
+### 4.3 Compiled Package and BE Preparation
 
 - `novarocks-server/library/src/{static_plan.rs,compiled_composition.rs}`
   Server 唯一组合 compiled package 解释器；FE/BE 共用冻结的 pure 目录与 codec 上限。
@@ -353,7 +353,7 @@ SQL client
   解码 package、验证 provider recipes，经 LocalCompiler 产生 `LocalProgram`；
   再绑定本 Task 的 scan、writer、exchange、sink 与 RF endpoints，准备 compiled pipeline。
   `compiled_scan_binding.rs`、`compiled_writer_binding.rs` 和 `compiled_runtime_filter.rs`
-  分别承接这些角色本地投影；`native_type_decode.rs` 是 RF 等消费者共用的类型解码 owner。
+  分别承接这些角色本地投影；`type_decode.rs` 是 RF 等消费者共用的类型解码 owner。
 
 生产静态计划只有 package → LocalCompiler → compiled pipeline 一条路径。generated DTO
 投影留在 adapter，纯降级留在 LocalCompiler，Task 生命周期留在 Worker。
@@ -361,7 +361,7 @@ SQL client
 
 F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力补齐或 CI 全绿。只有准确具名的
 能力拒绝可临时登记，错误结果、崩溃、非预期超时与未覆盖项不能白名单化。整个 UEA-5E 的 Z
-仍须清零修复账、相关登记及 pure 排除清单，并完成原生 1FE+3BE 与全部约定 CI 的最终验证。
+仍须清零修复账、相关登记及 pure 排除清单，并完成1FE+3BE 与全部约定 CI 的最终验证。
 
 ### 4.4 Local Program and Operators
 
@@ -419,7 +419,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   geometry/validity 预检并续接。根无 Buffer 不代表后代无 Buffer；来源持有不授予容量。
   控制结果的 carrier 准入、精确宽度/NULL 与布局预检共用 Functions `control_values.rs` 和
   `selected_copy` 作者；`FixedSizeBinary` 保持原宽度字节，不重解释成整数或变长 Binary。
-  IN 借用比较与候选归约由 `novarocks/scalar/functions/src/native_inlist.rs` 保管。普通调用沿已选
+  IN 借用比较与候选归约由 `novarocks/scalar/functions/src/inlist.rs` 保管。普通调用沿已选
   位置规则消费实参，Boolean 的 Value/TruthOnly 和 Let 沿同一守护使用点。见
   [ADR-0281](docs/adr/ADR-0281-argument-demand-preserves-sql-errors.md)。不得用函数名重建调用。
 
@@ -486,7 +486,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/execution/kernel/src/exec/operators/{write_layout_key,write_spread}.rs`
   分区亲和边的发送算子向已绑定 Provider 求分区键，Execution 按目的 Task 与发送端实际 DOP 扩散热点。
-  `routing_only` 键穿过 `NativeHierarchicalV1` 的实例级及 driver 级 hash，接收端在本地交换后将它剥离。
+  `routing_only` 键穿过 `HierarchicalV1` 的实例级及 driver 级 hash，接收端在本地交换后将它剥离。
   `ByKey` 的输入和归属契约仍由原作者校验。writer 队列的空位准入、软占用阈值与真实 tracker
   见 `exec/pipeline/async_writer.rs`，TableWriter multiplex 的单行分帧另行生效。
   见 [ADR-0235](docs/adr/ADR-0235-iceberg-write-layout-and-data-plane-capacity.md)。
@@ -509,7 +509,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/worker/src/host.rs` 的 `TaskPreparationContext`、`TaskScanSourceIssuer`
   与 `PreparationControlLoan` 按 Worker 原 Task 记录签发控制令牌及 scan 根/范围；
   `AdmissionProof` 仅证明签发时存活，不授予容量、派生权或未来生命周期保证。
-  Execution/Native 消费签发结果，不自填身份或接回 raw runtime/submit 入口。
+  Execution 与 RPC 适配器消费签发结果，不自填身份或接回 raw runtime/submit 入口。
 
 - `novarocks/execution/kernel/src/exec/pipeline/dependency.rs`
   Operator dependency management.
@@ -528,7 +528,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/execution/kernel/src/runtime/{exchange.rs,exchange/unit_ingress.rs,exchange_slots.rs}`
   接收 registry、原队列与结构 slot owner。唯一解码资格、提交、真实移交和退休由同一实例串行化；
   roster 与原 Task failure owner 在 Installed 前冻结，slot 只数单元，不是内存容量。
-  接收路由的失败封闭由 Worker 保留准确 roster 到原请求期限。Native 在已核对的一元回执中投影
+  接收路由的失败封闭由 Worker 保留准确 roster 到原请求期限。RPC 适配器在已核对的一元回执中投影
   原停止事实，发送流停发并等待原 Task 控制链。失败退役释放接收资源，已取得的 decode lease
   仍按实际退出结算。
 
@@ -545,7 +545,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   input idle deadline.
 
 - `novarocks/native-adapter/src/{exchange_data_plane.rs,exchange_transmitter.rs,exchange_grant_subscription.rs}`
-  Native 三方法的线路投影与传输，准确路由始终由 Worker `with_claimed_stream` 作者准入。
+  三项 RPC 方法的线路投影与传输，准确路由始终由 Worker `with_claimed_stream` 作者准入。
 
 - `novarocks/native-adapter/src/backend_metrics.rs`
   从角色实际使用的同一个 `ExecutionRuntime` 读取原 slot ledger 与发送 scheduler；
@@ -558,8 +558,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   BE-local result buffering, retained budget and fetch behavior.
 
 - `novarocks/execution/kernel/src/runtime/query_context.rs` 与
-  `novarocks/native-adapter/src/{native_query_context.rs,backend_task_execution/participation_host.rs}`
-  原 `NativeParticipationInstance` 拥有本次尝试的 `QueryContext`；Task 只取得原资源引用，
+  `novarocks/native-adapter/src/{rpc_query_context.rs,backend_task_execution/participation_host.rs}`
+  原 `RpcParticipationInstance` 拥有本次尝试的 `QueryContext`；Task 只取得原资源引用，
   不按键重建、不由全局管理器或过期线程回收。`QueryTaskGuard` 随 Execution
   `runtime/task/resources.rs` 的真实资源退出，在 `CompletionExited` 前放下原上下文引用；
   active_tasks 只作诊断，不决定参与寿命。参与工作由原 registry 退休/reap，
@@ -687,7 +687,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 ## 5. Core Execution Flows
 
-### 5.1 Native SQL and Connector Path
+### 5.1 SQL and Connector Path
 
 1. A Trino client submits SQL to the `role=fe` HTTP statement entrypoint.
 2. The frontend owns session admission, catalog resolution, planning, and
@@ -696,7 +696,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    与 catalog 投影，读取已暂停。恢复须待上游闭包支持 Arrow 60 与 zstd 0.14，
    并重新满足授权读取边界，见 ADR-0204。
 4. Frontend 将完成的物理计划冻结成 compiled packages，连同准确的 Connector facts
-   经 native gRPC 提交到一个或多个 `role=be` 进程。
+   经 gRPC 提交到一个或多个 `role=be` 进程。
 5. BE hosts bind installed Connector execution instances and run Arrow batches
    through the pipeline/runtime stack.
 
@@ -709,7 +709,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    has an Installed fact or has normally withdrawn its exact input demand
    (`novarocks/execution/kernel/src/runtime/task/io/exchange_edge.rs`), so no frame
    can precede the receiver that counts it.
-3. Native 的活动 Exchange 数据路径仅有 `DeliverExchangeUnit`、`RegisterExchangeDemand`、`SubscribeExchangeGrants`。
+3. 活动 Exchange 数据路径仅有 `DeliverExchangeUnit`、`RegisterExchangeDemand`、`SubscribeExchangeGrants`。
    旧双向 `Exchange` 保留 Retired 空入口并直接返回 `unimplemented`；`ExchangeUnary` 已删除，旧消息字段永久 reserved。
    adapter 经 Worker 准确 claim 后接原接收 port：先拿唯一资格再运行原 decoder，重复只读累计事实；
    解码失败即使原 RPC 应答未知也交原 Task owner。退休不提前回收仍在解码的 slot。
@@ -722,11 +722,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 5. On cancellation, `exchange::cancel_task` / `cancel_exchange_key` clear
    exchange keys and wake blocked waiters.
 
-### 5.3 Native Distributed Task Execution Path
+### 5.3 Distributed Task Execution Path
 
 1. Query Application 的 `coordination/supervisor.rs` 保留原 query 身份来源与安装前准备；
    `novarocks/coordination/logical-execution/src/core.rs` 决定 activation、授权与恢复，FA installer
-   从同一 reservation 续接原凭据。`query_execution/native_execution_adapter.rs` 从准确 backend
+   从同一 reservation 续接原凭据。`query_execution/backend_execution_adapter.rs` 从准确 backend
    snapshot 冻结 Task graph；`novarocks/server/frontend/src/task_execution/graph.rs` mints a `TaskIdentity`
    ({QueryExecutionId, StageId, TaskId, BackendProcessId}) per placement and a
    `ParticipationRef` ({QueryExecutionId, FrontendProcessId, BackendProcessId})
@@ -738,12 +738,12 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    冻结的域。manifest 从同一准确 placement 分别冻结 writer 与按种类的 summary-source Task 集合；
    各集合均属于原 Task graph，同一 Task 可承担多个种类，完成义务不能互相替代或跨 attempt 拼接。
 2. 纯逻辑核心决定恢复、结果可见性与计算就绪，纯 attempt 核心推进 Task/Participation 协议；
-   Query Application 的监督执行器和注册表保同原 Native/Relay/Consumer/Governance 与退出。
+   Query Application 的监督执行器和注册表保同原 Backend/Relay/Consumer/Governance 与退出。
    Frontend Action 仍编排 prepare、领域 publication 和必要 finalize，FA 宿主只绑定原端口、
    工作、回执与实际析构。稳定 Source 在启动前接过同 Root 责任和访问能力，借用取消不丢原件；
    Ready、正常启动观察返回、原 F/captures 退出、Unknown 处置分别取证，机械 Closed 不当失败。
    Stop/Cleanup 经端口交给 attempt 由它自己停止 Scope；子 Scope 只表达所有权与退休顺序。
-   ADR-0198 的就绪/publication 分离继续适用，三层分工见 ADR-0237；局部验证不证明整族原生通过。
+   ADR-0198 的就绪/publication 分离继续适用，三层分工见 ADR-0237；局部验证不证明整族分布式验证通过。
    `novarocks/coordination/attempt/src/core.rs` drives Establish and Task creation.
    The Frontend host dispatches the original effects through the shared runtime,
    pays each send generation, and retains the actual work and results through exit.
@@ -757,7 +757,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    stand-down. W must not exceed that exact backend descriptor's advertised
    per-participation preparation positions P.
    FE 只发送 compiled package。BE 的 `CompiledPackageInterpreter` 解码并局部编译，
-   `NativeTaskExecutionHost` 绑定 Task 能力后准备 compiled pipeline；没有 v1 解码或树构造桥。
+   `RpcTaskExecutionHost` 绑定 Task 能力后准备 compiled pipeline；没有 v1 解码或树构造桥。
    BE 的 typed 能力拒绝沿 `TaskFailureCategory::Unsupported` 与
    `AttemptFailureClass::Unsupported` 传至 `[UnsupportedCompiledShape]`，不重试或重新规划。
    SQL 分析期缺 pure 实现保留 `[sql.analyze.unavailable_implementation]`。
@@ -782,7 +782,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    normal-close retention have no count/byte admission caps or early eviction.
    Process drain retires retained metadata without waiting for that horizon;
    it still joins every actual request, host action and physical holder.
-   Native status observation uses covered subscriptions with a mandatory
+   Task status observation uses covered subscriptions with a mandatory
    nonzero generation (`novarocks/native-adapter/src/task_protocol.rs`);
    cursor-only generation-zero requests are refused.
 5. Runtime-filter contributions and an operator's own counters ride
@@ -791,7 +791,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    intent. The task protocol mints no participant proof or attestation -- a
    task's terminal *is* its own status.
 6. 客户端沿准确 continuation URI 的 DELETE 请求取消，由 Query Application 原语句 owner
-   续接 Native `AbortParticipation`。HTTP 连接不是查询身份；旧连接寻址的 KILL / SHOW
+   续接 RPC `AbortParticipation`。HTTP 连接不是查询身份；旧连接寻址的 KILL / SHOW
    PROCESSLIST 在准入时 typed 拒绝。取消不代替原本地编排、远端 Unknown publication
    或 residual 的实际退出；稳定 owner 继续保管原责任与容量。见 ADR-0198、ADR-0217。
 
@@ -822,7 +822,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   Query-application result type consumed by the Trino adapter's result projection.
 
 - `QueryExecutionId`: `novarocks/types/src/identity.rs`
-  Immutable native query-attempt identity, shared across the process boundary.
+  Immutable query-attempt identity, shared across the process boundary.
 
 - `TaskIdentity` / `ParticipationRef`:
   `novarocks/execution-contract/src/identity.rs`
@@ -858,20 +858,20 @@ and [role deployment](docs/guides/deployment/standalone.md).
 ### 7.2 Common settings
 
 - `node.environment` and `internal-communication.shared-secret` are required in both
-  roles. Derived Native domains bind JWT, KDF and membership. The original environment
+  roles. Derived deployment domains bind JWT, KDF and membership. The original environment
   and installation ID belong to public HTTP and process launch observations.
   `novarocks.native.transport` defaults to authenticated h2c. `automatic` and `pem`
-  add TLS 1.3/h2 to Native RPC. See
-  [Native Trust](docs/guides/deployment/native-trust.md) and ADR-0110.
+  add TLS 1.3/h2 to RPC. See
+  [RPC trust](docs/guides/deployment/internal-communication.md) and ADR-0110.
 - `http-server.http.port` selects each role's primary listener. FE SQL binds
   `127.0.0.1` at its explicit `novarocks.local-client.port`. HTTP supports 0 for
-  OS allocation. Native gRPC uses fixed addressable ports.
+  OS allocation. GRPC uses fixed addressable ports.
 - `novarocks.runtime.*`, `novarocks.cluster.*` and `novarocks.server.*` select
   registered typed settings. `app_config/role_settings.rs` supplies the role,
   units, defaults and original validation of each runtime leaf.
 - FE owns SQLite and its application policy. Its default is
   `<node-data-directory>/novarocks/frontend-state.sqlite`; its cluster ID is
-  independent of Native deployment trust.
+  independent of RPC deployment trust.
 
 - Iceberg catalog 写入属性
   `iceberg.max-partitions-per-writer` 为正 SQL INTEGER，默认 100。
@@ -1180,7 +1180,7 @@ cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
 
 Suites are discovered from `tests/sql/correctness/`; ask the runner for the
 current list with `--list-suites`.
-`trino-reference` is explicit-only and uses native 1FE+3BE with REST/MinIO.
+`trino-reference` is explicit-only and uses 1FE+3BE with REST/MinIO.
 Its Trino reference is declared in `docker/fixture-inputs/versions.json` and
 created on demand by the common input builder. Each reference run is bound under ADR-0231.
 The SQL grammar source for this cutover is recorded in [ADR-0241](docs/adr/ADR-0241-sole-trino-sql-dialect-and-closed-syntax-extensions.md).
@@ -1233,7 +1233,7 @@ required mode in the current attempt and registers failures. G17 owns the formal
 platform, merge gate and scheduling. Local runs, including an admission rehearsal,
 do not establish formal admission. See [layer rules](docs/guides/development/test-governance.md#三层验证与证据组合).
 
-Use `tools/ci/dev-verify.sh plan --base origin/main` to inspect native declarations,
+Use `tools/ci/dev-verify.sh plan --base origin/main` to inspect test declarations,
 selection reasons and mapping gaps. `run` creates a verification run with a fixed
 selection and one preparation. `resume` uses that selection and executes unsatisfied
 scopes while the run and preparation are current for the worktree. `compose` reads
@@ -1256,7 +1256,8 @@ unless you edited them.
 
 | Change lands in | Run at least |
 |---|---|
-| `novarocks/sql/planner/**` (parser, analyzer, optimizer, planner, function registry) | `-p novarocks-sql` |
+| `novarocks/sql/planner/**` (analyzer, optimizer, planner, function registry) | `-p novarocks-sql` |
+| `novarocks/sql/parser/**` (Trino syntax, AST, printer) | `-p novarocks-sql-parser` |
 | `novarocks/execution/kernel/**` (operators, expressions, pipeline, exchange, runtime filter) | `-p novarocks-execution` |
 | `novarocks/scalar/expression/**` (pure unit compilation) | `-p novarocks-expression`，并按实际调用接缝选择 LocalCompiler、Execution 或 FE 必需常量 owner |
 | `novarocks/coordination/logical-execution/**` | `-p novarocks-logical-execution`; port or host changes also cover their actual AP/QA/FA consumers |
@@ -1266,7 +1267,7 @@ unless you edited them.
 | `novarocks/state-store/**` | the touched backend crate plus `-p novarocks-state-store` |
 | `novarocks/types/**`, `novarocks/spi/**`, `novarocks/execution-contract/**`, `novarocks/coordination/types/**`, `novarocks/scalar/expression-types/**`, `novarocks/*-codec/**`, `novarocks/rpc/proto/**` | the whole workspace: a shared vocabulary or wire format has no bounded blast radius |
 
-**SQL: choose suites from native declarations** and their generated map in
+**SQL: choose suites from runner declarations** and their generated map in
 `tests/sql/correctness/README.md`. Direct `--only <case>` is useful for diagnosis;
 composition may split a suite only when its owner declares a case-level reuse
 scope and an eligible initial state. A change to array function declarations
@@ -1406,11 +1407,11 @@ the guide differ.
   Preserve cumulative effects through `novarocks/query/statements/src/api/result.rs`
   and Trino success/error projection; consult ADR-0198 and ADR-0217 before changing these boundaries.
   资源修改沿原 worker、Transport 与结果预算 owner；保留 typed Source、完整 D 和实际退出证据。
-  局部组件通过不证明原生调用面或最终全工作区验证完成。
+  局部组件通过不证明真实 FE/BE 调用面或最终全工作区验证完成。
 - **Iceberg 数据文件成形与写集容量**见
   [ADR-0235](docs/adr/ADR-0235-iceberg-write-layout-and-data-plane-capacity.md)。
   路由从 Provider `commit/partition_key.rs` 到 SQL `planner/distributed/build/contract_lowering.rs`，
-  在 LocalCompiler `lowering.rs` 冻结局部布局，由 Native Adapter `compiled_writer_binding.rs` 绑定执行能力，
+  在 LocalCompiler `lowering.rs` 冻结局部布局，由 RPC 适配器的 `compiled_writer_binding.rs` 绑定执行能力，
   由 Execution 的 `write_layout_key.rs`、`write_spread.rs` 与原写入交换消费。
   配置和 writer 生命周期见 Iceberg `catalog_config.rs`、`commit/write_stack/{control,execution}.rs`。
   FE 回执见 `novarocks/server/frontend/src/query_execution/write_result.rs` 与
@@ -1456,21 +1457,21 @@ the guide differ.
   `query_execution/statistics/preparation.rs`, and `query_execution/internal_result_cpu/scoped_statistics.rs`.
   Follow the original statement Root, query permit, captured binding, CPU/Provider source and retained result through actual exit;
   `query_execution/maintenance/io_admission.rs` separates ordinary refusal from actual quiescence.
-  Structural migration does not establish whole-family Native qualification or resolve recorded failures.
+  Structural migration does not establish whole-family cluster qualification or resolve recorded failures.
 - **Materialized views**: inspect `novarocks/server/frontend/src/query/{mv_action,mv_read_action}.rs`,
   `novarocks/maintenance/mv/src/{service,process_runtime}.rs` and
-  `novarocks/server/frontend/src/mv/service/background_original.rs` for original Action,
-  business-gate and async background custody. Provider publication, Current projection,
+  `novarocks/server/frontend/src/mv/service.rs` for Action routing, the product gate,
+  process-local readiness and provider activation. Provider publication, Current projection,
   cumulative effect, necessary finalization and physical retirement retain separate facts.
   MV query rewrite is an optimizer concern under `novarocks/sql/planner/src/optimizer/**`.
-- **Native distributed task execution**: 先读
+- **Distributed task execution**: 先读
   `novarocks/coordination/logical-execution/src/**` 的逻辑授权/恢复政策、
   `novarocks/coordination/attempt/src/**` 的单次协议与 `novarocks/coordination/types/src/**` 的被动消息；
   QA 的 `novarocks/query/statements/src/coordination/{supervisor,runtime_registry}.rs` 与
   `coordination/executor/**` 只准备、安装、监督执行并保原注册/退出。FA 的
   `novarocks/server/frontend/src/control_runtime/logical/**`、
   `novarocks/server/frontend/src/task_execution/host/port/**` 和
-  `novarocks/server/frontend/src/query_execution/native_execution_adapter.rs` 持原链接、
+  `novarocks/server/frontend/src/query_execution/backend_execution_adapter.rs` 持原链接、
   端口与受控 I/O/析构。随后看 `novarocks/worker/src/control_runtime/**`、
   `novarocks/control-runtime/src/**`、`novarocks/control-runtime-core/src/**`、
   `novarocks/native-adapter/src/task_protocol.rs` 与 `novarocks/execution/kernel/src/runtime/task/**`。

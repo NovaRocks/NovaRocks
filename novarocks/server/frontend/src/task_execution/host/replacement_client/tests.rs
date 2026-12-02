@@ -21,7 +21,7 @@ use crate::{
         FrontendControlRuntime, FrontendControlRuntimeConfig, ReplacementQualificationScope,
         ReplacementQualificationScopeError,
     },
-    native::{
+    rpc::{
         data_runtime::FrontendDataRuntime, task_transport::tests::Loopback, transport::Client,
         transport_capacity::TOTAL_ITEMS,
     },
@@ -61,7 +61,7 @@ use tokio::runtime::Handle;
 const GENERATION: Generation = Generation::new(1).unwrap();
 
 struct QualificationFixture {
-    layout: NativeTransportCapacity,
+    layout: RpcTransportCapacity,
     ledger: RuntimeLedger,
     scope: ScopeHandle,
     original: ReportedWork,
@@ -87,7 +87,7 @@ impl QualificationFixture {
     }
 
     fn with_budget(budget: TransportBudget) -> Self {
-        let layout = NativeTransportCapacity::from_transport(budget).unwrap();
+        let layout = RpcTransportCapacity::from_transport(budget).unwrap();
         let ledger =
             RuntimeLedger::with_keyed_families(layout.process_limits(), layout.keyed_families())
                 .unwrap();

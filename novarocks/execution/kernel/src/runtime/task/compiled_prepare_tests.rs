@@ -109,7 +109,7 @@ fn instance(
     pipeline_dop: usize,
     exchange_inputs: ExchangeInputAssignments,
 ) -> TaskInstanceSpec {
-    TaskInstanceSpec::new_native(
+    TaskInstanceSpec::new(
         FragmentContractVersion::CURRENT,
         QueryId::new(task_key.high() - 2, task_key.low() - 2),
         TaskKey::new(task_key),
@@ -705,7 +705,7 @@ fn a_host_root_sink_width_must_equal_the_compiled_width() {
 }
 
 fn scan_instance(task_key: UniqueId, assignments: ScanAssignments) -> TaskInstanceSpec {
-    TaskInstanceSpec::new_native(
+    TaskInstanceSpec::new(
         FragmentContractVersion::CURRENT,
         QueryId::new(task_key.high() - 2, task_key.low() - 2),
         TaskKey::new(task_key),

@@ -755,7 +755,7 @@ impl<'array, A: ScalarStateAllocator> CountBuffer<'array> for SelectedCountKey<'
     ) -> Result<Self, crate::KernelFailure> {
         if source.len() > 32 {
             return Err(source_failure::contract(
-                "native COUNT DISTINCT numeric key is at most 32 bytes",
+                "COUNT DISTINCT numeric key is at most 32 bytes",
             ));
         }
         let mut bytes = [0; 32];

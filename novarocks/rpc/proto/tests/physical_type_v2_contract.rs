@@ -142,8 +142,7 @@ fn nested_field_attributes_and_explicit_logical_domains_survive_the_carrier() {
                 kind: Some(
                     novarocks_proto::value_type::logical_type_definition::Kind::Scalar(
                         novarocks_proto::value_type::ScalarValue {
-                            kind: novarocks_proto::value_type::ScalarKind::FixedSizeBinary
-                                as i32,
+                            kind: novarocks_proto::value_type::ScalarKind::FixedSizeBinary as i32,
                             fixed_binary_width: Some(16),
                             ..Default::default()
                         },

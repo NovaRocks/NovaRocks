@@ -66,7 +66,7 @@ impl StepContext for Turn {
         _: usize,
         _: usize,
     ) -> QueueStage {
-        panic!("the original observation Source cannot admit Native sends")
+        panic!("the original observation Source cannot admit RPC sends")
     }
 }
 
@@ -90,7 +90,7 @@ impl Driver {
             publication: source(6),
             qa: source(7),
             process: source(8),
-            native: source(9),
+            backend_source: source(9),
             transport: source(10),
             capacity: source(11),
             membership: source(12),
@@ -103,7 +103,10 @@ impl Driver {
             continuation: 100_000,
         };
         let bootstrap = driver.synthetic(at(0), sources.actor, AttemptInput::Bootstrap);
-        assert_eq!(bootstrap.selection, InputSelection::Prefer(sources.native));
+        assert_eq!(
+            bootstrap.selection,
+            InputSelection::Prefer(sources.backend_source)
+        );
         let generation = driver
             .core
             .open_subscription_for_test(
@@ -151,8 +154,8 @@ impl Driver {
                 AttemptInputClaim {
                     source,
                     input: id,
-                    native_cut: Some(AttemptSourceCut {
-                        source: self.sources.native,
+                    backend_cut: Some(AttemptSourceCut {
+                        source: self.sources.backend_source,
                         tail: None,
                     }),
                     selected_cut: Some(AttemptSourceCut {
@@ -184,9 +187,7 @@ impl Driver {
                         EffectBody::Port(message)
                             if matches!(
                                 message.body,
-                                novarocks_attempt::port_output::AttemptToLogicalBody::RootStatus(
-                                    _
-                                )
+                                novarocks_attempt::port_output::AttemptToLogicalBody::RootStatus(_)
                             ) =>
                         {
                             PublicationApplied::RootStatus
@@ -213,7 +214,7 @@ impl Driver {
                 {
                     step = self.synthetic(now, self.sources.actor, AttemptInput::Timer);
                 }
-                (InputSelection::Prefer(source), None) if source == self.sources.native => {
+                (InputSelection::Prefer(source), None) if source == self.sources.backend_source => {
                     return effects;
                 }
                 other => panic!("unexpected original observation continuation: {other:?}"),

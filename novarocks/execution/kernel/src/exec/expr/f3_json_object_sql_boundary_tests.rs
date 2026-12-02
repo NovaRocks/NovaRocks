@@ -101,7 +101,7 @@ fn ancestors(
     seen
 }
 #[test]
-fn json_object_native_sql_metadata_and_error_preservation() {
+fn json_object_sql_metadata_and_error_preservation() {
     use novarocks_expression_types::ExprKind;
     use novarocks_physical_plan::{NodeKind, ResultValueDomain};
 

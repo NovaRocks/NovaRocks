@@ -18,7 +18,7 @@
 //! Process-owned logical-execution runtime registration.
 //!
 //! Reservation precedes installation in the FE runtime. The same registration
-//! retains original ingress, actual runtime exit and Native return custody.
+//! retains original ingress, actual runtime exit and Backend return custody.
 //! Cancellation of a wait never replaces these original retirement facts.
 
 pub(super) mod health;
@@ -105,7 +105,7 @@ struct RegistryInner {
     progress: Arc<Notify>,
     original_exit_ready: AtomicBool,
     health: health::LogicalExecutionHealth,
-    active_native: super::NativeActiveCustodyRegistry,
+    active_backend: super::BackendActiveCustodyRegistry,
 }
 
 struct RegistryState {
@@ -139,7 +139,7 @@ impl Default for RegistryState {
 pub struct LogicalExecutionRegistryEntryGeometry {
     record: std::alloc::Layout,
     internal_health_field: std::alloc::Layout,
-    native_active_slot: std::alloc::Layout,
+    backend_active_slot: std::alloc::Layout,
 }
 impl LogicalExecutionRegistryEntryGeometry {
     pub const fn record_layout(self) -> std::alloc::Layout {
@@ -148,8 +148,8 @@ impl LogicalExecutionRegistryEntryGeometry {
     pub const fn internal_health_field_layout(self) -> std::alloc::Layout {
         self.internal_health_field
     }
-    pub const fn native_active_slot_layout(self) -> std::alloc::Layout {
-        self.native_active_slot
+    pub const fn backend_active_slot_layout(self) -> std::alloc::Layout {
+        self.backend_active_slot
     }
 
     /// The caller supplies its actual bounded original entry inventory.
@@ -175,7 +175,7 @@ impl LogicalExecutionRuntimeRegistry {
         LogicalExecutionRegistryEntryGeometry {
             record: std::alloc::Layout::new::<RegistryEntry>(),
             internal_health_field: std::alloc::Layout::new::<Option<InternalConsumerHealth>>(),
-            native_active_slot: super::NativeActiveCustodyRegistry::slot_layout(),
+            backend_active_slot: super::BackendActiveCustodyRegistry::slot_layout(),
         }
     }
 }
@@ -197,7 +197,7 @@ struct ReservedEntry {
 // packet. This fixed field is not a second record or a new task/identity.
 struct InternalConsumerHealth {
     _consumer: Arc<dyn crate::api::InternalComputationConsumer>,
-    _failure: crate::api::StatementNativeHealthFailure,
+    _failure: crate::api::StatementBackendHealthFailure,
 }
 struct JoinedEntry {
     generation: u64,
@@ -456,7 +456,7 @@ impl LogicalExecutionRuntimeRegistry {
                     state: Mutex::new(RegistryState::default()),
                     progress: Arc::clone(&progress),
                     original_exit_ready: AtomicBool::new(false),
-                    active_native: super::NativeActiveCustodyRegistry::new(
+                    active_backend: super::BackendActiveCustodyRegistry::new(
                         health.clone(),
                         progress,
                     ),
@@ -546,7 +546,7 @@ impl LogicalExecutionRuntimeRegistry {
             )
         };
         drop(entries);
-        self.handle.inner.active_native.abandon_for_process_exit();
+        self.handle.inner.active_backend.abandon_for_process_exit();
         drop(health);
         self.handle.inner.progress.notify_waiters();
         self.shutdown_complete = true;
@@ -620,7 +620,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
         &self,
         registration: &LogicalExecutionRegistration,
         consumer: &Arc<dyn crate::api::InternalComputationConsumer>,
-        failure: &crate::api::StatementNativeHealthFailure,
+        failure: &crate::api::StatementBackendHealthFailure,
     ) -> Result<(), LogicalExecutionRuntimeRegistryError> {
         self.validate_registry(registration)?;
         let mut state = self.lock();
@@ -661,21 +661,21 @@ impl LogicalExecutionRuntimeRegistryHandle {
         Ok(())
     }
 
-    /// Reserve the exact original registration/attempt custody before Native
+    /// Reserve the exact original registration/attempt custody before Backend
     /// activation. This grants no new work, actor, permit, or dispatch authority.
     // Design: ADR-0187 (docs/adr/ADR-0187-receiver-owned-steps-and-single-task-conclusion.md)
-    pub(crate) fn reserve_active_native_owner(
+    pub(crate) fn reserve_active_backend_owner(
         &self,
         registration: &LogicalExecutionRegistration,
         execution: QueryExecutionId,
         participations: &[ParticipationRef],
-    ) -> Result<super::NativeActivationReservationObligation, LogicalExecutionRuntimeRegistryError>
+    ) -> Result<super::BackendActivationReservationObligation, LogicalExecutionRuntimeRegistryError>
     {
         self.validate_registry(registration)?;
         // Serialize the original custody insertion with begin_shutdown's
-        // admission cut. No Native activation can acquire a slot after close
+        // admission cut. No Backend activation can acquire a slot after close
         // has observed that this exact registration has no retained owner.
-        // Lock order is Registry state -> Native custody; neither invokes
+        // Lock order is Registry state -> Backend custody; neither invokes
         // foreign code or awaits while held.
         let state = self.lock();
         if !state.accepting {
@@ -694,8 +694,8 @@ impl LogicalExecutionRuntimeRegistryHandle {
         if execution.query_id() != registration.initial_execution.query_id() {
             return Err(LogicalExecutionRuntimeRegistryError::InvalidParticipationSet);
         }
-        let reserved = self.inner.active_native.reserve_with_original_exit(
-            super::NativeActiveCustodyKey {
+        let reserved = self.inner.active_backend.reserve_with_original_exit(
+            super::BackendActiveCustodyKey {
                 initial: registration.initial_execution,
                 generation: registration.generation,
                 execution,
@@ -706,7 +706,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
         if reserved.is_some()
             && let Some(source) = original_exit
         {
-            source.native_reserved_silent();
+            source.backend_reserved_silent();
         }
         drop(state);
         reserved.ok_or(LogicalExecutionRuntimeRegistryError::InvalidParticipationSet)
@@ -714,21 +714,21 @@ impl LogicalExecutionRuntimeRegistryHandle {
 
     /// Cleanup-only recovery of the same successful activation output. Existing
     /// custody remains claimable during Closing; no new slot or activation is
-    /// admitted and no original native-return count is incremented.
-    pub(in crate::coordination) fn take_pending_native_for_cleanup(
+    /// admitted and no original backend-return count is incremented.
+    pub(in crate::coordination) fn take_pending_backend_for_cleanup(
         &self,
         registration: &LogicalExecutionRegistration,
         original_exit: &Arc<OriginalLogicalExit>,
-        original_body: &Arc<tokio::sync::Mutex<super::original_exit::OriginalNativePreparation>>,
-        pending: &mut Option<super::native_active_custody::PendingNativeActivationObligation>,
+        original_body: &Arc<tokio::sync::Mutex<super::original_exit::OriginalBackendPreparation>>,
+        pending: &mut Option<super::backend_active_custody::PendingBackendActivationObligation>,
     ) -> Result<
         (
-            super::NativeActivationReturnObligation,
-            Option<crate::api::NativeRowsAttemptRuntime>,
+            super::BackendActivationReturnObligation,
+            Option<crate::api::BackendRowsAttemptRuntime>,
         ),
-        super::PendingNativeCleanupRefusal,
+        super::PendingBackendCleanupRefusal,
     > {
-        use super::PendingNativeCleanupRefusal as Refusal;
+        use super::PendingBackendCleanupRefusal as Refusal;
         self.validate_registry(registration)
             .map_err(Refusal::Registry)?;
         let state = self.lock();
@@ -755,13 +755,13 @@ impl LogicalExecutionRuntimeRegistryHandle {
         validate_generation(generation, registration.generation).map_err(Refusal::Registry)?;
         if initial != registration.initial_execution
             || !source.is_some_and(|source| Arc::ptr_eq(source, original_exit))
-            || !Arc::ptr_eq(&original_exit.native, original_body)
+            || !Arc::ptr_eq(&original_exit.backend, original_body)
         {
             return Err(Refusal::ForeignSource);
         }
         // Lock order stays Registry -> original custody map -> original owner.
         // The caller keeps its unique original-body loan through this transfer.
-        self.inner.active_native.take_staged_for_cleanup(
+        self.inner.active_backend.take_staged_for_cleanup(
             initial,
             generation,
             original_exit,
@@ -769,14 +769,14 @@ impl LogicalExecutionRuntimeRegistryHandle {
         )
     }
 
-    async fn wait_active_native_custody(&self, registration: &LogicalExecutionRegistration) {
+    async fn wait_active_backend_custody(&self, registration: &LogicalExecutionRegistration) {
         loop {
             let changed = self.inner.progress.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
             if !self
                 .inner
-                .active_native
+                .active_backend
                 .blocks_registration(registration.initial_execution, registration.generation)
             {
                 return;
@@ -786,12 +786,12 @@ impl LogicalExecutionRuntimeRegistryHandle {
     }
 
     #[cfg(test)]
-    pub(crate) fn active_native_registration_health(
+    pub(crate) fn active_backend_registration_health(
         &self,
         registration: &LogicalExecutionRegistration,
     ) -> Option<crate::api::QueryExecutionError> {
         self.inner
-            .active_native
+            .active_backend
             .registration_health(registration.initial_execution, registration.generation)
     }
 
@@ -828,21 +828,24 @@ impl LogicalExecutionRuntimeRegistryHandle {
         notice
     }
 
-    pub(crate) fn record_process_failure(&self, failure: crate::api::StatementNativeHealthFailure) {
+    pub(crate) fn record_process_failure(
+        &self,
+        failure: crate::api::StatementBackendHealthFailure,
+    ) {
         self.inner.health.record_unproven_exit(failure);
     }
 
-    pub(crate) fn record_native_supervision_panic(&self, original: Box<dyn std::any::Any + Send>) {
+    pub(crate) fn record_backend_supervision_panic(&self, original: Box<dyn std::any::Any + Send>) {
         self.inner.health.record_supervision_panic(original);
     }
 
     #[cfg(test)]
-    pub(crate) fn active_native_custody_count(&self) -> usize {
-        self.inner.active_native.len()
+    pub(crate) fn active_backend_custody_count(&self) -> usize {
+        self.inner.active_backend.len()
     }
 
     fn entry_count(&self) -> usize {
-        self.lock().entries.len() + self.inner.active_native.len()
+        self.lock().entries.len() + self.inner.active_backend.len()
     }
 
     fn request_close_for_installed(&self) {
@@ -858,9 +861,9 @@ impl LogicalExecutionRuntimeRegistryHandle {
                 .collect::<Vec<_>>()
         };
         for carrier in runtime {
-            carrier.installed.request_close(
-                novarocks_logical_execution::input::RegistryClose::Shutdown,
-            );
+            carrier
+                .installed
+                .request_close(novarocks_logical_execution::input::RegistryClose::Shutdown);
         }
     }
 
@@ -923,7 +926,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
             let registrations = registrations
                 .into_iter()
                 .filter(|registration| {
-                    !self.inner.active_native.blocks_registration(
+                    !self.inner.active_backend.blocks_registration(
                         registration.initial_execution,
                         registration.generation,
                     )
@@ -1068,7 +1071,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
             .await
             .map(|value| match value {
                 LogicalJoinReadiness::Ready
-                    if self.inner.active_native.blocks_registration(
+                    if self.inner.active_backend.blocks_registration(
                         registration.initial_execution,
                         registration.generation,
                     ) =>
@@ -1167,7 +1170,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
                 return Ok(());
             }
         }
-        self.wait_active_native_custody(registration).await;
+        self.wait_active_backend_custody(registration).await;
         carrier.installed.request_close(RegistryClose::Retire);
         carrier.wait_ingress().await;
         self.record_ingress_closed(registration)
@@ -1180,7 +1183,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
         registration: &mut LogicalExecutionRegistration,
     ) -> Result<LogicalExecutionJoinReceipt, LogicalExecutionRuntimeRegistryError> {
         self.claim_runtime_join(registration)?;
-        self.wait_active_native_custody(registration).await;
+        self.wait_active_backend_custody(registration).await;
         self.close_ingress_for_join(registration).await?;
         let query = registration.initial_execution.query_id();
         let generation = registration.generation;
@@ -1323,7 +1326,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
                 if !actually_exited {
                     let may_close = !self
                         .inner
-                        .active_native
+                        .active_backend
                         .blocks_registration(initial, generation);
                     match carrier.poll_natural_retirement(cx, may_close) {
                         Poll::Pending | Poll::Ready(Err(_)) => continue,
@@ -1358,7 +1361,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
         mut registration: LogicalExecutionRegistration,
     ) -> Result<(), LogicalExecutionRuntimeRegistryError> {
         self.claim_runtime_join(&registration)?;
-        self.wait_active_native_custody(&registration).await;
+        self.wait_active_backend_custody(&registration).await;
         self.close_ingress_for_join(&registration).await?;
         let receipt = self.join(&mut registration).await?;
         self.retire(receipt).map_err(|(error, _)| error)
@@ -1539,7 +1542,7 @@ impl fmt::Debug for RuntimeInstallRefusal {
 }
 
 impl LogicalExecutionRuntimeReservation {
-    /// Mint the original registration allocation once, before building Native
+    /// Mint the original registration allocation once, before building Backend
     /// executors which must retain this SAME allocation across installation.
     pub(crate) fn runtime_registration(&mut self) -> Arc<LogicalExecutionRegistration> {
         self.runtime_registration
@@ -1641,9 +1644,7 @@ impl LogicalExecutionRuntimeReservation {
         self.active = false;
         self.registry.inner.progress.notify_waiters();
         if closing {
-            installed.request_close(
-                novarocks_logical_execution::input::RegistryClose::Shutdown,
-            );
+            installed.request_close(novarocks_logical_execution::input::RegistryClose::Shutdown);
         }
         // All original association/map metadata is committed before this
         // foreign notification, and no Registry lock is held across it.
@@ -1772,7 +1773,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
         };
         if self
             .inner
-            .active_native
+            .active_backend
             .blocks_registration(initial, generation)
             || !carrier.source_idle()
         {
@@ -1819,7 +1820,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
         if let Some(source) = source {
             // The install-only role's earlier completion deferred this body.
             // Actual runtime Actor/Scope exit now permits its original tail.
-            source.retire_native_body_silent();
+            source.retire_backend_body_silent();
             if source.has_failure()
                 && let Some(notice) = self.publish_original_exit_health_silent(&source)
             {
@@ -1834,16 +1835,16 @@ impl LogicalExecutionRuntimeRegistryHandle {
 
 #[cfg(test)]
 mod tests {
-    //! Registry/Native-return component contracts only. The shared runtime
+    //! Registry/backend-return component contracts only. The shared runtime
     //! helper explicitly supplies a passive exit; no test here proves AP
     //! success or a real FA Scope exit. Those obligations remain in the
     //! accompanying migration manifest and actual installed-source tests.
     use super::runtime_tests::{
-        install_native_component_runtime, install_native_component_runtime_for_original,
+        install_backend_component_runtime, install_backend_component_runtime_for_original,
     };
     use super::*;
-    use crate::coordination::native_active_custody::{
-        NativeActivationReturnObligation, PendingNativeCleanupRefusal,
+    use crate::coordination::backend_active_custody::{
+        BackendActivationReturnObligation, PendingBackendCleanupRefusal,
     };
     use novarocks_coordination_types::AttemptActivationIdentity;
     use novarocks_execution_contract::TaskIdentity;
@@ -1885,14 +1886,14 @@ mod tests {
         registration: &LogicalExecutionRegistration,
         activation: AttemptActivationIdentity,
         participation: ParticipationRef,
-    ) -> NativeActivationReturnObligation {
+    ) -> BackendActivationReturnObligation {
         let mut reservation = registry
-            .reserve_active_native_owner(registration, activation.execution(), &[participation])
+            .reserve_active_backend_owner(registration, activation.execution(), &[participation])
             .unwrap();
         let mut pending = None;
         reservation.receive_activated_in(
             &mut pending,
-            crate::api::ActivatedNativeAttempt::completion(activation),
+            crate::api::ActivatedAttempt::completion(activation),
         );
         reservation
             .stage_activated_in(activation, root(participation), &mut pending)
@@ -1921,19 +1922,19 @@ mod tests {
         let observer =
             super::super::original_exit::LogicalExecutionExitObserver::new(source.clone());
         let handle = registry.handle();
-        let (registration, activation, release) = install_native_component_runtime_for_original(
+        let (registration, activation, release) = install_backend_component_runtime_for_original(
             &handle,
             exact,
             vec![member],
             Some(source.clone()),
         );
         let reservation = handle
-            .reserve_active_native_owner(&registration, exact, &[member])
+            .reserve_active_backend_owner(&registration, exact, &[member])
             .unwrap();
-        let mut body = source.native.lock().await;
+        let mut body = source.backend.lock().await;
         reservation.receive_activated_in(
             &mut body.pending_activated,
-            crate::api::ActivatedNativeAttempt::completion(activation),
+            crate::api::ActivatedAttempt::completion(activation),
         );
         reservation
             .stage_activated_in(activation, root(member), &mut body.pending_activated)
@@ -1945,23 +1946,23 @@ mod tests {
             .staged_slot_address()
             .unwrap();
         drop(reservation);
-        assert_eq!(handle.active_native_custody_count(), 1);
-        assert_eq!(observer.view().unwrap().pending_native_returns(), 1);
+        assert_eq!(handle.active_backend_custody_count(), 1);
+        assert_eq!(observer.view().unwrap().pending_backend_returns(), 1);
         let foreign = OriginalLogicalExit::new();
         for wrong_body in [false, true] {
-            let (original, native) = if wrong_body {
-                (&source, &foreign.native)
+            let (original, backend) = if wrong_body {
+                (&source, &foreign.backend)
             } else {
-                (&foreign, &source.native)
+                (&foreign, &source.backend)
             };
             assert!(matches!(
-                handle.take_pending_native_for_cleanup(
+                handle.take_pending_backend_for_cleanup(
                     &registration,
                     original,
-                    native,
+                    backend,
                     &mut body.pending_activated,
                 ),
-                Err(PendingNativeCleanupRefusal::ForeignSource)
+                Err(PendingBackendCleanupRefusal::ForeignSource)
             ));
             assert_eq!(
                 body.pending_activated
@@ -1973,41 +1974,41 @@ mod tests {
         }
         handle.begin_shutdown();
         assert!(matches!(
-            handle.reserve_active_native_owner(&registration, exact, &[member]),
+            handle.reserve_active_backend_owner(&registration, exact, &[member]),
             Err(LogicalExecutionRuntimeRegistryError::RegistryClosing)
         ));
         let (mut returned, rows) = handle
-            .take_pending_native_for_cleanup(
+            .take_pending_backend_for_cleanup(
                 &registration,
                 &source,
-                &source.native,
+                &source.backend,
                 &mut body.pending_activated,
             )
             .unwrap();
         assert!(rows.is_none() && body.pending_activated.is_none());
-        assert_eq!(handle.active_native_custody_count(), 1);
+        assert_eq!(handle.active_backend_custody_count(), 1);
         assert_eq!(
-            observer.view().unwrap().pending_native_returns(),
+            observer.view().unwrap().pending_backend_returns(),
             1,
             "adoption reserves no second slot"
         );
         assert!(matches!(
-            handle.take_pending_native_for_cleanup(
+            handle.take_pending_backend_for_cleanup(
                 &registration,
                 &source,
-                &source.native,
+                &source.backend,
                 &mut body.pending_activated,
             ),
-            Err(PendingNativeCleanupRefusal::NotStaged)
+            Err(PendingBackendCleanupRefusal::NotStaged)
         ));
         drop(body);
         // This task-free completion fixture models the exact original return
         // author after its independently supplied local-exit qualification.
-        // It does not synthesize a Native owner, future, AP or Scope proof.
+        // It does not synthesize a Backend owner, future, AP or Scope proof.
         let changed = returned.retire_local();
         changed.notify_waiters();
-        assert_eq!(handle.active_native_custody_count(), 0);
-        assert_eq!(observer.view().unwrap().pending_native_returns(), 0);
+        assert_eq!(handle.active_backend_custody_count(), 0);
+        assert_eq!(observer.view().unwrap().pending_backend_returns(), 0);
         drop(returned);
         release();
         handle
@@ -2022,7 +2023,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_shutdown_wait_resumes_when_original_native_return_notifies_after_metadata() {
+    async fn same_shutdown_wait_resumes_when_original_backend_return_notifies_after_metadata() {
         let mut registry = LogicalExecutionRuntimeRegistry::new();
         let exact = execution(983);
         let member = participation(exact);
@@ -2030,25 +2031,25 @@ mod tests {
         let observer =
             super::super::original_exit::LogicalExecutionExitObserver::new(source.clone());
         let handle = registry.handle();
-        let (registration, activation, release) = install_native_component_runtime_for_original(
+        let (registration, activation, release) = install_backend_component_runtime_for_original(
             &handle,
             exact,
             vec![member],
             Some(source.clone()),
         );
         let mut returned = original_return(&handle, &registration, activation, member);
-        release(); // Explicit scripted runtime exit, not Native closure.
+        release(); // Explicit scripted runtime exit, not Backend closure.
         let flag = Arc::new(WakeFlag::default());
         let wake = Waker::from(flag.clone());
         let mut cx = Context::from_waker(&wake);
         let mut wait = Box::pin(registry.shutdown_until(Instant::now() + Duration::from_secs(60)));
         assert!(wait.as_mut().poll(&mut cx).is_pending());
-        assert_eq!(handle.active_native_custody_count(), 1);
+        assert_eq!(handle.active_backend_custody_count(), 1);
         assert!(handle.lock().entries.contains_key(&exact.query_id()));
         flag.0.store(false, Ordering::Release);
         let progress = returned.retire_local();
-        assert_eq!(observer.view().unwrap().pending_native_returns(), 0);
-        assert_eq!(handle.active_native_custody_count(), 0);
+        assert_eq!(observer.view().unwrap().pending_backend_returns(), 0);
+        assert_eq!(handle.active_backend_custody_count(), 0);
         progress.notify_waiters();
         assert!(
             flag.0.load(Ordering::Acquire),
@@ -2060,7 +2061,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_explicit_retirement_wait_keeps_registration_until_original_native_return() {
+    async fn same_explicit_retirement_wait_keeps_registration_until_original_backend_return() {
         let mut registry = LogicalExecutionRuntimeRegistry::new();
         let exact = execution(984);
         let member = participation(exact);
@@ -2068,7 +2069,7 @@ mod tests {
         let observer =
             super::super::original_exit::LogicalExecutionExitObserver::new(source.clone());
         let handle = registry.handle();
-        let (registration, activation, release) = install_native_component_runtime_for_original(
+        let (registration, activation, release) = install_backend_component_runtime_for_original(
             &handle,
             exact,
             vec![member],
@@ -2078,13 +2079,13 @@ mod tests {
         release();
         let mut wait = Box::pin(handle.join_and_retire(borrowed(&registration)));
         assert!(futures::poll!(wait.as_mut()).is_pending());
-        assert_eq!(handle.active_native_custody_count(), 1);
+        assert_eq!(handle.active_backend_custody_count(), 1);
         assert!(handle.lock().entries.contains_key(&exact.query_id()));
         let progress = returned.retire_local();
         progress.notify_waiters();
         wait.await.unwrap();
         drop(returned);
-        assert_eq!(observer.view().unwrap().pending_native_returns(), 0);
+        assert_eq!(observer.view().unwrap().pending_backend_returns(), 0);
         assert_eq!(handle.entry_count(), 0);
         registry
             .shutdown_until(Instant::now() + Duration::from_secs(1))
@@ -2093,18 +2094,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_native_return_keeps_exact_registration_while_healthy_runtime_retires() {
+    async fn unknown_backend_return_keeps_exact_registration_while_healthy_runtime_retires() {
         let mut registry = LogicalExecutionRuntimeRegistry::new();
         let handle = registry.handle();
         let exact = execution(985);
         let member = participation(exact);
         let (unknown, activation, release_unknown) =
-            install_native_component_runtime(&handle, exact, vec![member]);
+            install_backend_component_runtime(&handle, exact, vec![member]);
         let returned = original_return(&handle, &unknown, activation, member);
         drop(returned); // Explicitly unresolved return, never a positive close.
         release_unknown();
         let (healthy, _, release_healthy) =
-            install_native_component_runtime(&handle, execution(986), vec![]);
+            install_backend_component_runtime(&handle, execution(986), vec![]);
         release_healthy();
         // Both exits above are explicit scripted InstalledRuntime inputs.
         // Only this SAME real Registry sweep may retire healthy B: an explicit
@@ -2138,13 +2139,17 @@ mod tests {
         );
         let original_return_still_blocks = handle
             .inner
-            .active_native
+            .active_backend
             .blocks_registration(exact, unknown.generation);
-        let one_return = handle.active_native_custody_count() == 1;
-        let a_health_kept = handle.active_native_registration_health(&unknown).is_some();
-        let b_health_absent = handle.active_native_registration_health(&healthy).is_none();
+        let one_return = handle.active_backend_custody_count() == 1;
+        let a_health_kept = handle
+            .active_backend_registration_health(&unknown)
+            .is_some();
+        let b_health_absent = handle
+            .active_backend_registration_health(&healthy)
+            .is_none();
         let original_entries_and_return = handle.entry_count() == 2;
-        // This component has no physical Native/AP resource. Only its explicit
+        // This component has no physical Backend/AP resource. Only its explicit
         // process-exit disposition releases the unresolved passive return slot.
         registry.abandon_for_process_exit();
         assert!(healthy_retired_by_same_sweep && same_wait_still_pending);
@@ -2154,7 +2159,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shutdown_cut_refuses_late_native_return_reservation_without_activation() {
+    async fn shutdown_cut_refuses_late_backend_return_reservation_without_activation() {
         let mut registry = LogicalExecutionRuntimeRegistry::new();
         let handle = registry.handle();
         let exact = execution(987);
@@ -2162,7 +2167,7 @@ mod tests {
         let source = OriginalLogicalExit::new();
         let observer =
             super::super::original_exit::LogicalExecutionExitObserver::new(source.clone());
-        let (registration, _, release) = install_native_component_runtime_for_original(
+        let (registration, _, release) = install_backend_component_runtime_for_original(
             &handle,
             exact,
             vec![member],
@@ -2170,11 +2175,11 @@ mod tests {
         );
         handle.begin_shutdown();
         assert!(matches!(
-            handle.reserve_active_native_owner(&registration, exact, &[member]),
+            handle.reserve_active_backend_owner(&registration, exact, &[member]),
             Err(LogicalExecutionRuntimeRegistryError::RegistryClosing)
         ));
-        assert_eq!(handle.active_native_custody_count(), 0);
-        assert_eq!(observer.view().unwrap().pending_native_returns(), 0);
+        assert_eq!(handle.active_backend_custody_count(), 0);
+        assert_eq!(observer.view().unwrap().pending_backend_returns(), 0);
         release();
         registry
             .shutdown_until(Instant::now() + Duration::from_secs(1))
@@ -2194,13 +2199,14 @@ mod tests {
             }
         }
         #[derive(Debug)]
-        struct OriginalConsumer(crate::api::StatementNativeHealthFailure);
+        struct OriginalConsumer(crate::api::StatementBackendHealthFailure);
         impl crate::api::InternalComputationConsumer for OriginalConsumer {
             fn begin_local_close(&self) {}
             fn poll_local_closed(
                 &self,
                 _cx: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Result<(), crate::api::StatementNativeHealthFailure>> {
+            ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>
+            {
                 // This original fixture already represents an unresolved local
                 // source; a close observer cannot turn it into a no-issue exit.
                 std::task::Poll::Ready(Err(self.0.clone()))
@@ -2214,7 +2220,7 @@ mod tests {
                     panic!("health custody fixture must not dispatch a second consumer")
                 })
             }
-            fn local_health_failure(&self) -> Option<crate::api::StatementNativeHealthFailure> {
+            fn local_health_failure(&self) -> Option<crate::api::StatementBackendHealthFailure> {
                 Some(self.0.clone())
             }
         }
@@ -2223,7 +2229,7 @@ mod tests {
         let mut registry = LogicalExecutionRuntimeRegistry::new();
         let exact = execution(95);
         let (registration, _, release) =
-            install_native_component_runtime(&registry.handle(), exact, Vec::new());
+            install_backend_component_runtime(&registry.handle(), exact, Vec::new());
         let mut registration = borrowed(&registration);
         let mut workers = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
             NonZeroUsize::new(1).unwrap(),
@@ -2243,7 +2249,7 @@ mod tests {
         let alias = cause.clone();
         let exact_alias = alias.shares_original_with(&cause);
         drop(alias);
-        let health = crate::api::StatementNativeHealthFailure::actual_exit_unproven(
+        let health = crate::api::StatementBackendHealthFailure::actual_exit_unproven(
             "Original Internal CPU failure remains in custody",
             Arc::new(cause),
         );
@@ -2330,7 +2336,7 @@ mod original_health_migration_tests {
             Arc::new(std::io::Error::other("original process failure"));
         let original = Arc::downgrade(&cause);
         handle.record_process_failure(
-            crate::api::StatementNativeHealthFailure::actual_exit_unproven(
+            crate::api::StatementBackendHealthFailure::actual_exit_unproven(
                 "original local closure is unproven",
                 cause,
             ),
@@ -2368,7 +2374,7 @@ mod process_exit_health_tests {
         fn drop(&mut self) {
             self.dropped.store(true, Ordering::SeqCst);
             self.handle.record_process_failure(
-                crate::api::StatementNativeHealthFailure::actual_exit_unproven(
+                crate::api::StatementBackendHealthFailure::actual_exit_unproven(
                     "original cleanup failed during process exit",
                     Arc::new(std::io::Error::other("original cleanup cause")),
                 ),
@@ -2381,7 +2387,7 @@ mod process_exit_health_tests {
         let mut registry = LogicalExecutionRuntimeRegistry::new();
         let handle = registry.handle();
         let dropped = Arc::new(AtomicBool::new(false));
-        handle.record_native_supervision_panic(Box::new(CleanupHealth {
+        handle.record_backend_supervision_panic(Box::new(CleanupHealth {
             handle: handle.clone(),
             dropped: Arc::clone(&dropped),
         }));

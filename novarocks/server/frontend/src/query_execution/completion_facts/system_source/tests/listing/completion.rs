@@ -16,7 +16,7 @@
 // under the License.
 
 //! Full FE fact-round integration with the original planning CPU and snapshot
-//! Source. Native execution owns result semantics; these tests prove the
+//! Source. execution owns result semantics; these tests prove the
 //! compiler handoff, projection and explain observation boundary.
 use super::*;
 use novarocks_query::preparation::{

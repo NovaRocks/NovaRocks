@@ -964,7 +964,7 @@ impl CompiledProjectProcessor {
             RootArrayStorageError, RootArrayStorageLimits, borrowed_root_chunk_storage,
             selected_window::SelectedWindow,
         };
-        use novarocks_execution_contract::native_result_support::NativeResultSupportGeometry;
+        use novarocks_execution_contract::result_support::ResultSupportGeometry;
         use novarocks_result_types::RootProfileV1;
         use novarocks_value_arrays::storage::OwnerFacts;
 
@@ -979,8 +979,7 @@ impl CompiledProjectProcessor {
         // Use the original Root input geometry at the producer. The sink
         // subsequently admits the actual publication under its own grant.
         let limits = RootArrayStorageLimits {
-            bytes: NativeResultSupportGeometry::V1.root_original_input_backing_capacity_bytes
-                as usize,
+            bytes: ResultSupportGeometry::V1.root_original_input_backing_capacity_bytes as usize,
             nodes: 2 * RootProfileV1::SCHEMA_TYPE_NODES,
             depth: RootProfileV1::MAX_DEPTH,
         };

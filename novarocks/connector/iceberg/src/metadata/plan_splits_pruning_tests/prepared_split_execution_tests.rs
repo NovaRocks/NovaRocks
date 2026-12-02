@@ -897,9 +897,7 @@ impl std::fmt::Display for InactiveOpeningControl {
 impl std::error::Error for InactiveOpeningControl {}
 impl novarocks_failure_types::FailureProjection for InactiveOpeningControl {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        novarocks_failure_types::FailureProjection::failure_fact(
-            &ConnectorErrorKind::Interrupted,
-        )
+        novarocks_failure_types::FailureProjection::failure_fact(&ConnectorErrorKind::Interrupted)
     }
 }
 struct InactiveOpeningScope {

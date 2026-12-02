@@ -1082,7 +1082,7 @@ fn a_partitioned_writer_input_is_refused_at_more_than_one_driver() {
                     requires_power_of_two: true,
                 },
             },
-            definition: HashDefinition::native_exchange(),
+            definition: HashDefinition::exchange(),
         },
     };
     admit_writer_family(
@@ -1137,15 +1137,15 @@ fn a_writer_family_node_below_its_fragment_root_is_refused() {
 // Writer statistics: the Iceberg Theta sketch collected on write over `c1`
 // (BIGINT) and `c2` (STRING), exactly as the frontend plans and freezes it.
 
-use novarocks_iceberg_functions::{
-    ICEBERG_THETA_AGGREGATE_NAME, ICEBERG_THETA_IMPLEMENTATION_IDENTITY,
-    ICEBERG_THETA_STATE_FORMAT_IDENTITY, IcebergFunctionBundle,
-};
 use novarocks_functions::{
     AggregateBindingSelection, AggregateKernelPhase, AggregatePreparationOptions,
     AggregateStateFormatIdentity, CallArgumentUses, CallEffectInput, FunctionBindingRequest,
     FunctionBindingSelection, FunctionBundleContributor, FunctionResultType, PureCallPreparation,
     PurePreparationSource, ScopedRelationalEffects,
+};
+use novarocks_iceberg_functions::{
+    ICEBERG_THETA_AGGREGATE_NAME, ICEBERG_THETA_IMPLEMENTATION_IDENTITY,
+    ICEBERG_THETA_STATE_FORMAT_IDENTITY, IcebergFunctionBundle,
 };
 use novarocks_local_program::{
     ProgramCallSite, ProgramStateTemplate, UnpivotConstant as LocalConstant,

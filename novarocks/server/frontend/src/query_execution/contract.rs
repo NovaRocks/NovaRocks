@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Resolved Native execution options and typed Frontend execution failures.
+//! Resolved execution options and typed Frontend execution failures.
 
 use std::fmt;
 
@@ -27,7 +27,7 @@ use novarocks_proto_codec::lifecycle::QueryOptions;
 /// Query options resolved by core before ownership crosses into frontend.
 ///
 /// The runtime representation stays private; frontend only receives stable
-/// scalar views needed to schedule, submit, and time out native work.
+/// scalar views needed to schedule, submit, and time out work.
 pub struct ResolvedQueryOptions {
     runtime: RuntimeQueryOptions,
 }
@@ -53,8 +53,8 @@ impl ResolvedQueryOptions {
             .unwrap_or(300_000)
     }
 
-    pub fn native_submission_options(&self) -> NativeSubmissionOptionsView {
-        NativeSubmissionOptionsView {
+    pub fn submission_options(&self) -> SubmissionOptionsView {
+        SubmissionOptionsView {
             pipeline_dop: self
                 .runtime
                 .pipeline_dop
@@ -74,7 +74,7 @@ impl ResolvedQueryOptions {
     }
 
     /// Frozen execution options exposed to the Frontend only for its
-    /// role-owned native wire projection.  This does not provide lifecycle
+    /// role-owned RPC wire projection.  This does not provide lifecycle
     /// construction or a mutable execution handle.
     pub fn runtime_options(&self) -> &RuntimeQueryOptions {
         &self.runtime
@@ -84,20 +84,20 @@ impl ResolvedQueryOptions {
 /// Supply the runtime defaults for synthetic executions.
 pub(crate) fn synthetic_query_options() -> QueryOptions {
     QueryOptions::from_proto(
-        crate::native::fragment_encoder::instance::encode_query_options(
+        crate::rpc::fragment_encoder::instance::encode_query_options(
             &RuntimeQueryOptions::default(),
         ),
     )
 }
 
 /// Freeze a completed plan's per-instance driver range from the same resolved
-/// query DOP that its eventual native request will use. Backend count controls
+/// query DOP that its eventual RPC request will use. Backend count controls
 /// placement, not the number of drivers inside one placed fragment instance.
 pub(crate) fn completed_plan_dop_domain(
     options: Option<&QueryOptions>,
 ) -> Result<novarocks_physical_plan::PipelineDopDomain, String> {
     let resolved = ResolvedQueryOptions::from_upstream(options.cloned())
-        .native_submission_options()
+        .submission_options()
         .pipeline_dop();
     let max = u32::try_from(resolved)
         .ok()
@@ -150,11 +150,11 @@ fn reconstruct_runtime_query_options(options: &QueryOptions) -> RuntimeQueryOpti
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NativeSubmissionOptionsView {
+pub struct SubmissionOptionsView {
     pipeline_dop: i32,
 }
 
-impl NativeSubmissionOptionsView {
+impl SubmissionOptionsView {
     pub const fn pipeline_dop(self) -> i32 {
         self.pipeline_dop
     }
@@ -239,7 +239,7 @@ impl DistributedQueryError {
         let input = novarocks_query::execution_error::ExecutionFailureInput::new(
             source.failure_fact(),
             novarocks_execution_contract::SafeDetail::truncating_display(format_args!(
-                "native attempt initialization failed in its owning domain (reason {})",
+                "attempt initialization failed in its owning domain (reason {})",
                 source.failure_fact().reason(),
             )),
             novarocks_query::execution_error::ExecutionFailureSite::Coordinator,
@@ -337,7 +337,7 @@ impl DistributedQueryError {
             return ExecutionFailureInput::new(
                 source.failure_fact(),
                 SafeDetail::truncating_display(format_args!(
-                    "native attempt initialization failed in its owning domain (reason {})",
+                    "attempt initialization failed in its owning domain (reason {})",
                     source.failure_fact().reason(),
                 )),
                 site,
@@ -346,9 +346,7 @@ impl DistributedQueryError {
         if let Some(control) = self.compile_control {
             return ExecutionFailureInput::new(
                 control.failure_fact(),
-                SafeDetail::truncating(
-                    "native attempt compilation was stopped by its control owner",
-                ),
+                SafeDetail::truncating("attempt compilation was stopped by its control owner"),
                 site,
             );
         }
@@ -361,7 +359,7 @@ impl DistributedQueryError {
         tracing::debug!(error = %message, kind = ?self.kind, "coordinator preparation failed");
         ExecutionFailureInput::new(
             reason.failure_fact(),
-            SafeDetail::truncating("native attempt initialization failed"),
+            SafeDetail::truncating("attempt initialization failed"),
             site,
         )
     }
@@ -440,13 +438,9 @@ mod typed_compile_source_tests {
             assert_eq!(input.site(), ExecutionFailureSite::Coordinator);
             assert_eq!(
                 input.detail().as_str(),
-                format!(
-                    "native attempt initialization failed in its owning domain (reason 4:{reason})"
-                )
+                format!("attempt initialization failed in its owning domain (reason 4:{reason})")
             );
-            assert!(
-                input.detail().as_str().len() <= novarocks_failure_types::DIAGNOSTIC_MAX_BYTES
-            );
+            assert!(input.detail().as_str().len() <= novarocks_failure_types::DIAGNOSTIC_MAX_BYTES);
             let public = input.user_error();
             assert_eq!(public.code().as_str(), "query.execution.dependency");
             assert_eq!(public.message(), input.detail().as_str());
@@ -484,9 +478,7 @@ mod typed_compile_source_tests {
 mod selected_execution_carrier_tests {
     use super::*;
     use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
-    use novarocks_query::execution_error::{
-        ExecutionFailureInput, ExecutionFailureSite,
-    };
+    use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
 
     #[test]
     fn selected_execution_carrier_preserves_its_original_input() {

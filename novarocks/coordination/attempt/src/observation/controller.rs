@@ -571,7 +571,7 @@ mod tests {
             None,
             "the original local exit is still an independent input"
         );
-        // Pure policy input only; this unit test launches no native job and
+        // Pure policy input only; this unit test launches no backend job and
         // cannot claim a physical Join from this passive fact.
         original.observe_actual_exit(last).unwrap();
         for _ in 0..2 {

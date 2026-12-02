@@ -84,10 +84,10 @@ fn record_cut(f: &mut Fixture) {
     let record = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::RecordComputationReady { .. })
+            LogicalEffectBody::Backend(BackendEffect::RecordComputationReady { .. })
         )
     });
-    f.ack(record.action, ActionResult::Native(NativeFact::Applied));
+    f.ack(record.action, ActionResult::Backend(BackendFact::Applied));
 }
 #[test]
 fn decoded_internal_end_waits_original_finished_seal_and_common_protocol_gates() {
@@ -167,7 +167,7 @@ fn required_ready_custody_failure_preserves_cut_and_requests_supervised_isolatio
     let record = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::RecordComputationReady { .. })
+            LogicalEffectBody::Backend(BackendEffect::RecordComputationReady { .. })
         )
     });
     let error = original_error();
@@ -178,7 +178,7 @@ fn required_ready_custody_failure_preserves_cut_and_requests_supervised_isolatio
     };
     f.result(
         record.action,
-        ActionResult::Native(NativeFact::Failed {
+        ActionResult::Backend(BackendFact::Failed {
             execution: activation(1).execution(),
             failure,
         }),
@@ -277,7 +277,7 @@ fn assert_no_ready(f: &Fixture) {
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
         LogicalEffectBody::Consumer(ConsumerEffect::PublishReady { .. })
-            | LogicalEffectBody::Native(NativeEffect::RecordComputationReady { .. })
+            | LogicalEffectBody::Backend(BackendEffect::RecordComputationReady { .. })
     )));
 }
 
@@ -322,9 +322,7 @@ fn queued_authoritative_root_failure_prevents_the_ready_cut_and_keeps_exact_task
     let original = original_task_failure();
     let selected = SelectedTaskTermination::new(
         match original.input().site() {
-            novarocks_coordination_types::ExecutionFailureSite::Task { identity, .. } => {
-                identity
-            }
+            novarocks_coordination_types::ExecutionFailureSite::Task { identity, .. } => identity,
             _ => panic!("original producer Task site required"),
         },
         TerminationDetail::Failed(TaskFailure::new(
@@ -448,8 +446,7 @@ fn governed_cancellation_rejects_pending_end_with_exact_reason_site_and_detail()
     ] {
         let mut f = decoded();
         let request = proposal(&mut f);
-        let expected =
-            novarocks_logical_execution::failure::query_failure(expected_reason, detail);
+        let expected = novarocks_logical_execution::failure::query_failure(expected_reason, detail);
         f.send(LogicalInput::Cancelled(reason));
         assert_no_ready(&f);
         assert_eq!(f.core.facts().failure(), Some(&expected));
@@ -548,7 +545,7 @@ fn ready_handoff_retains_the_exact_full_cut_before_observation_or_actual_exit() 
     );
     assert!(f.effects.iter().any(|e| matches!(
         &e.body,
-        LogicalEffectBody::Native(NativeEffect::RecordComputationReady { cut: original })
+        LogicalEffectBody::Backend(BackendEffect::RecordComputationReady { cut: original })
             if *original == cut
     )));
     assert!(f.effects.iter().any(|e| matches!(
@@ -570,10 +567,10 @@ fn ready_handoff_retains_the_exact_full_cut_before_observation_or_actual_exit() 
     let seal = f.take(|body| {
         matches!(
             body,
-            LogicalEffectBody::Native(NativeEffect::SealRootRead { .. })
+            LogicalEffectBody::Backend(BackendEffect::SealRootRead { .. })
         )
     });
-    let LogicalEffectBody::Native(NativeEffect::SealRootRead {
+    let LogicalEffectBody::Backend(BackendEffect::SealRootRead {
         activation: a,
         sealed,
     }) = &seal.body
@@ -587,7 +584,7 @@ fn ready_handoff_retains_the_exact_full_cut_before_observation_or_actual_exit() 
     // Physical action exit is independent from its successful callback result.
     f.exit(seal.action);
     assert!(!has_begin_convergence(&f));
-    f.result(seal.action, ActionResult::Native(NativeFact::Applied));
+    f.result(seal.action, ActionResult::Backend(BackendFact::Applied));
     assert!(f.effects.iter().any(|e| matches!(
         &e.body,
         LogicalEffectBody::AttemptPort(p)
@@ -608,7 +605,7 @@ fn has_read_seal(f: &Fixture) -> bool {
     f.effects.iter().any(|effect| {
         matches!(
             &effect.body,
-            LogicalEffectBody::Native(NativeEffect::SealRootRead { .. })
+            LogicalEffectBody::Backend(BackendEffect::SealRootRead { .. })
         )
     })
 }
@@ -667,13 +664,13 @@ fn original_read_close_refusal_preserves_ready_and_is_not_actual_exit() {
     let seal = f.take(|body| {
         matches!(
             body,
-            LogicalEffectBody::Native(NativeEffect::SealRootRead { .. })
+            LogicalEffectBody::Backend(BackendEffect::SealRootRead { .. })
         )
     });
     let error = original_error();
     f.result(
         seal.action,
-        ActionResult::Native(NativeFact::Failed {
+        ActionResult::Backend(BackendFact::Failed {
             execution: activation(1).execution(),
             failure: FailureReport {
                 error: error.clone(),

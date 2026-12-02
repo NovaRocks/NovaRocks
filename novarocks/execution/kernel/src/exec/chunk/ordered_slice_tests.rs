@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! LIMIT views retain the original native/provider source through the last
+//! LIMIT views retain the original provider source through the last
 //! Buffer, including when the input has never passed through a mixed filter.
 
 use super::*;
@@ -165,7 +165,7 @@ fn assert_middle(output: &Chunk) {
 }
 
 #[test]
-fn ordered_slice_native_zero_delta_and_original_input_survive_last_value_or_null_buffer() {
+fn ordered_slice_zero_delta_and_original_input_survive_last_value_or_null_buffer() {
     for (offset, rows) in [(0, 5), (1, 3)] {
         for null_buffer in [false, true] {
             let mut fixture = Fixture::new(true);

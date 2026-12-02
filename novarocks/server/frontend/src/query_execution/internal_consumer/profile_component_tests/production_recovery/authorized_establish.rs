@@ -27,7 +27,7 @@ pub(super) async fn cancel_original_authorized_handoff(
     original: &mut OriginalRecoveryRun,
     probe: &Arc<OriginalInstallProbe>,
     metadata: &Arc<MetadataIoAdmission>,
-    first: &Arc<crate::query_execution::native_execution_adapter::original_install_fixture::OriginalInstallRow>,
+    first: &Arc<crate::query_execution::backend_execution_adapter::original_install_fixture::OriginalInstallRow>,
 ) {
     let observed = drive(
         "SAME actual authorized Establish before launch",
@@ -154,7 +154,7 @@ pub(super) async fn cancel_original_authorized_handoff(
     drop(original.output.take());
     let mut exit = original.start.exit.take().unwrap();
     let receipt = drive(
-        "SAME actual Native/AP/LP exit after original job settlement",
+        "SAME actual backend/AP/LP exit after original job settlement",
         Some(probe),
         None,
         &mut original.bootstrap,
@@ -173,11 +173,11 @@ pub(super) async fn cancel_original_authorized_handoff(
         ));
         assert!(!view.role_failed());
         assert!(!view.internal_consumer_failed());
-        assert!(view.native_preparation_failure().is_none());
-        assert!(view.native_run_panic().is_none());
-        assert!(view.native_run_cleanup_panic().is_none());
-        assert!(view.native_body_cleanup_panic().is_none());
-        assert!(!view.native_dormant_failed());
+        assert!(view.backend_preparation_failure().is_none());
+        assert!(view.backend_run_panic().is_none());
+        assert!(view.backend_run_cleanup_panic().is_none());
+        assert!(view.backend_body_cleanup_panic().is_none());
+        assert!(!view.backend_dormant_failed());
     }
     let actual = original.peers[0].applied_requests();
     let decoded = actual

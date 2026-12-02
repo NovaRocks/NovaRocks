@@ -21,7 +21,7 @@ use crate::query_execution::kernels::MaintenanceExecutionKernel;
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
-    api::{LocalResultProducer, StatementNativeHealthFailure},
+    api::{LocalResultProducer, StatementBackendHealthFailure},
     session_control::{
         GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
         StatementActionValue,
@@ -114,8 +114,8 @@ fn original_service(error: WorkError) -> QueryServiceError {
         "cleanup original admission failed",
     ))
 }
-fn health(error: impl std::error::Error + Send + Sync + 'static) -> StatementNativeHealthFailure {
-    StatementNativeHealthFailure::actual_exit_unproven(
+fn health(error: impl std::error::Error + Send + Sync + 'static) -> StatementBackendHealthFailure {
+    StatementBackendHealthFailure::actual_exit_unproven(
         "cleanup original source exit is unproven",
         Arc::new(error),
     )
@@ -364,7 +364,7 @@ impl State {
             .clone();
         observer.and_then(|source| source.publication_disposition())
     }
-    fn local_health(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health(&self) -> Option<StatementBackendHealthFailure> {
         self.io
             .as_ref()
             .and_then(|io| io.health_failure())
@@ -373,7 +373,7 @@ impl State {
                     .as_ref()
                     .and_then(|cpu| cpu.local_failure())
                     .map(|cause| {
-                        StatementNativeHealthFailure::actual_exit_unproven(
+                        StatementBackendHealthFailure::actual_exit_unproven(
                             "cleanup original CPU exit is unproven",
                             cause,
                         )
@@ -383,7 +383,7 @@ impl State {
     fn poll_close(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.wake.waker.register(cx.waker());
         let Some(io) = self.io.as_ref() else {
             return Poll::Ready(Ok(()));
@@ -456,13 +456,13 @@ impl GovernedStatementAction for Action {
             .and_then(State::disposition)
             .map(crate::query::external_effect_from_lake)
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.state.as_ref().and_then(State::local_health)
     }
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() {
             return Err(health(WorkError::Conflict));
         }
@@ -479,7 +479,7 @@ impl GovernedStatementResidual for Residual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.state.poll_close(cx)
     }
 }

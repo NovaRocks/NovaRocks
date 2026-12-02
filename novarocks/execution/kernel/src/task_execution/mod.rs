@@ -17,7 +17,7 @@
 
 //! Transport-neutral task execution contracts.
 //!
-//! This module is the single definition point for the native task protocol's
+//! This module is the single definition point for the task protocol's
 //! domain model: identities, the immutable task descriptor, closed typed
 //! operations and domains, task and query-context states, immutable versioned
 //! status, the query execution lease, and the pure transitions that classify

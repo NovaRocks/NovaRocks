@@ -32,7 +32,7 @@ use crate::query_execution::kernels::QueryPreparationKernel;
 use crate::query_execution::mv_assembly::refresh_artifact::{
     MvIncrementalWriteRequest, PreparedMvFirstRefreshWrite, PreparedMvMetadataOnlyWrite,
 };
-use crate::query_execution::mv_native_write::MvRefreshProviderActivation;
+use crate::query_execution::mv_write::MvRefreshProviderActivation;
 use novarocks_mv::product::MvIncrementalWriteMode;
 use novarocks_mv::publication::{
     MvRefreshCommittedFacts, MvRefreshPublicationIntent, MvRefreshPublicationTechnique,
@@ -608,8 +608,7 @@ pub(crate) fn document_publication_declaration(
     let declaration = if let Some(binding) = publication.expected_root() {
         declaration
             .with_expected_root(
-                novarocks_mv::persistence::keyed_documents::MV_DOCUMENT_OWNER
-                    .to_owned(),
+                novarocks_mv::persistence::keyed_documents::MV_DOCUMENT_OWNER.to_owned(),
                 binding,
             )
             .map_err(|error| format!("bind the original MV root to publication: {error}"))?

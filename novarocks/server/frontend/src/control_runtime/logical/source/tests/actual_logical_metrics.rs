@@ -18,11 +18,11 @@
 //! Actual LP-only observation cut; the caller keeps all original teardown duties.
 
 use crate::control_runtime::actor::FrontendEffect;
-use crate::fixtures::{ProgressBudget, ProgressSelection, native_recipe::OriginalFixture};
+use crate::fixtures::{ProgressBudget, ProgressSelection, recipe::OriginalFixture};
 use novarocks_control_runtime::{actor_turn::InputPhase, history::HistoryCapture};
 use novarocks_control_runtime_core::{effect::EffectState, identity::Tick, mailbox::InputClass};
 use novarocks_logical_execution::{
-    effect::{GovernanceEffect, LogicalEffectBody, NativeEffect},
+    effect::{BackendEffect, GovernanceEffect, LogicalEffectBody},
     start::LogicalOutputMode,
 };
 use prometheus::proto::MetricFamily;
@@ -61,7 +61,7 @@ pub(super) async fn assert_before_attempt(
     // preparation and installation. This dedicated process has no other Host.
     // The installer publishes the ports before inserting its real Host entry.
     while original.process.host.is_empty() {
-        crate::query_execution::native_execution_adapter::source_cohort::tests::drive(
+        crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
             &mut original.joint,
         );
         assert!(
@@ -91,9 +91,9 @@ pub(super) async fn assert_before_attempt(
 
     // Registry commit can follow Host installation. Drive only that SAME
     // Host until its controlled Bootstrap job really fills the original input.
-    // No Core poll or native activation can occur during this preparation.
+    // No Core poll or backend activation can occur during this preparation.
     loop {
-        crate::query_execution::native_execution_adapter::source_cohort::tests::drive(
+        crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
             &mut original.joint,
         );
         original
@@ -174,7 +174,7 @@ pub(super) async fn assert_before_attempt(
                     && let crate::control_runtime::logical::adapter::LogicalHostEffect::Protocol(
                         effect,
                     ) = &envelope.body
-                    && matches!(&effect.body, LogicalEffectBody::Native(NativeEffect::ActivateAttempt { activation: actual, .. }) if *actual == activation)
+                    && matches!(&effect.body, LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { activation: actual, .. }) if *actual == activation)
                 {
                     assert_eq!(*state, EffectState::Pending);
                     assert_eq!(descriptor.id.get(), effect.action.get());
@@ -194,7 +194,7 @@ pub(super) async fn assert_before_attempt(
     };
 
     // This Started batch's two original effects have not been claimed:
-    // RegisterObligation, then Native ActivateAttempt. Other real startup
+    // RegisterObligation, then Backend ActivateAttempt. Other real startup
     // inputs may already have committed their own independent batches.
     assert_eq!(effects.len(), 2);
     assert!(
@@ -282,7 +282,7 @@ pub(super) async fn assert_before_attempt(
             };
             assert!(
                 matches!(&effect.body,
-                LogicalEffectBody::Native(NativeEffect::ActivateAttempt { activation: actual, .. })
+                LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { activation: actual, .. })
                 | LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { activation: actual, .. }) if *actual == activation)
                     || matches!(
                         &effect.body,

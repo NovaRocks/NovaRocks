@@ -29,7 +29,7 @@ impl crate::session_control::GovernedStatementResidual for BackgroundHostResidua
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), crate::api::StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), crate::api::StatementBackendHealthFailure>> {
         self.0.residual_wake.register(cx.waker());
         if self.0.release.load(Ordering::Acquire) {
             Poll::Ready(Ok(()))
@@ -66,7 +66,7 @@ impl crate::session_control::GovernedBackgroundAction for BackgroundHostAction {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn crate::session_control::GovernedStatementResidual>>,
-    ) -> Result<(), crate::api::StatementNativeHealthFailure> {
+    ) -> Result<(), crate::api::StatementBackendHealthFailure> {
         assert!(target.is_none());
         *target = self.residual.take();
         Ok(())
@@ -133,7 +133,7 @@ async fn background_ready_retains_same_root_until_actual_residual_and_bank_foote
                     }),
                 }));
             let (mut bank, _shutdown, mut registry, client) =
-                unpolled_test_driver(&control, Arc::new(PanickingOpenNativePort));
+                unpolled_test_driver(&control, Arc::new(PanickingOpenBackendPort));
             let mut owner = Some(root.owner);
             let mut input = None;
             client
@@ -297,7 +297,7 @@ async fn background_preparation_and_mount_refuse_without_consuming_original_slot
                 error: None,
             }));
         let (mut bank, _shutdown, mut registry, client) =
-            unpolled_test_driver(&control, Arc::new(PanickingOpenNativePort));
+            unpolled_test_driver(&control, Arc::new(PanickingOpenBackendPort));
         let mut owner = Some(root.owner);
         let mut input = None;
         // A foreign Root cannot borrow this job's actual query permit/window/cancel view.

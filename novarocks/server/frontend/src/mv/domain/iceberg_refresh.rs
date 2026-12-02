@@ -81,7 +81,6 @@ use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
 use novarocks_mv::persistence::schema as mv_schema;
 #[cfg(test)]
 use novarocks_mv::product::{MvIncrementalJoinMode, MvIncrementalWriteMode};
-use novarocks_sql_parser::{Span, ast};
 use novarocks_spi::connector::MvStorageObservationPort;
 use novarocks_spi::connector::{
     ConnectorControlRegistry, ConnectorProviderBindingKey, ConnectorTableObjectId, DdlPropertyValue,
@@ -101,6 +100,7 @@ use novarocks_sql::planning::mv::{
 };
 use novarocks_sql::planning::mv::{SqlMvApplyKeySourceFacts, extract_join_aliases};
 use novarocks_sql::semantic::TableColumnDef;
+use novarocks_sql_parser::{Span, ast};
 use novarocks_types::naming::TableIdentity;
 
 /// SQL-owned bridge for refresh planning.  It owns only analysis and immutable
@@ -187,9 +187,7 @@ impl IcebergMvCorePorts {
         })
     }
 
-    pub(crate) fn typed_connector_control(
-        &self,
-    ) -> &Arc<novarocks_catalog::ConnectorControlHost> {
+    pub(crate) fn typed_connector_control(&self) -> &Arc<novarocks_catalog::ConnectorControlHost> {
         &self.typed_connector_control
     }
 
@@ -249,8 +247,7 @@ pub(crate) struct IcebergMvCreatePlan {
     pub(crate) create_persistence_facts: novarocks_sql::planning::mv::SqlMvCreatePersistenceFacts,
     pub(crate) source_field_observations:
         Vec<novarocks_mv::persistence::aggregate_bindings::MvCreateRelationObservation>,
-    pub(crate) binding_document:
-        novarocks_mv::persistence::codec::keyed::BindingDocument,
+    pub(crate) binding_document: novarocks_mv::persistence::codec::keyed::BindingDocument,
     pub(crate) created_at_ms: i64,
     pub(crate) aggregate_state_layout:
         Option<novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout>,
@@ -1764,8 +1761,11 @@ fn rewrite_snapshot_table_factor(
     *name = synthetic_snapshot_object_name(base, snapshot_id);
     *version = None;
     if !has_alias && let Some(default_alias) = default_alias {
-        *factor =
-            novarocks_sql_parser::build::alias(factor.clone(), generated_ident(default_alias), None);
+        *factor = novarocks_sql_parser::build::alias(
+            factor.clone(),
+            generated_ident(default_alias),
+            None,
+        );
     }
     Ok(())
 }
@@ -1854,11 +1854,9 @@ mod partition_planning_tests {
 
     fn key(value: &str) -> crate::mv::domain::model::MvPartitionKey {
         crate::mv::domain::model::MvPartitionKey::new(
-            novarocks_mv::persistence::identity::PartitionSpecVersion::try_new(vec![7])
-                .unwrap(),
+            novarocks_mv::persistence::identity::PartitionSpecVersion::try_new(vec![7]).unwrap(),
             vec![crate::mv::domain::model::MvPartitionKeyField::new(
-                novarocks_mv::persistence::identity::FieldIdentity::try_new(vec![9])
-                    .unwrap(),
+                novarocks_mv::persistence::identity::FieldIdentity::try_new(vec![9]).unwrap(),
                 crate::mv::domain::model::MvPartitionValue::String(value.to_string()),
             )],
         )

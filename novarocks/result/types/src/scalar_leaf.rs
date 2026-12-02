@@ -32,7 +32,7 @@ pub(crate) const CONTAINER_LIST: u8 = 15;
 pub(crate) const CONTAINER_MAP: u8 = 16;
 pub(crate) const CONTAINER_STRUCT: u8 = 17;
 // Tag 12 was the retired UTF-8 JSON leaf.
-const NATIVE_JSON: u8 = 18;
+const JSON_VALUE: u8 = 18;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScalarLeafError {
@@ -91,8 +91,8 @@ pub enum BorrowedScalarLeaf<'a> {
         ticks: i64,
         unit: ScalarTimestampUnit,
     },
-    /// The original v1 native document bytes, bounded by this record.
-    /// A typed consumer opens the document through the native JSON value reader.
+    /// The original v1 document bytes, bounded by this record.
+    /// A typed consumer opens the document through the JSON value reader.
     Json(&'a [u8]),
     Variant(&'a [u8]),
     Opaque {
@@ -343,7 +343,7 @@ impl<'a> ScalarLeafCursor<'a> {
             T::Date => (9, 32, 0, 0, 0, 0),
             T::TimeMicros => (10, 64, 0, 0, 1, 0),
             T::Timestamp { unit, .. } => (11, 64, 0, 0, timestamp_unit(*unit), 0),
-            T::Json => (NATIVE_JSON, 0, 0, 0, 0, 0),
+            T::Json => (JSON_VALUE, 0, 0, 0, 0, 0),
             T::Variant => (13, 0, 0, 0, 0, 0),
             T::Opaque(kind) => (14, 0, 0, 0, 0, opaque_kind(*kind)),
             // Container records carry their payload through ScalarRecordWriter;
@@ -422,7 +422,7 @@ impl<'a> ScalarLeafCursor<'a> {
                 cursor.set_fixed(&coefficient_le);
             }
             (V::String(bytes), T::String) => cursor.set_variable(bytes.as_bytes())?,
-            (V::Json(bytes), T::Json) => cursor.set_variable(native_json_payload(bytes)?)?,
+            (V::Json(bytes), T::Json) => cursor.set_variable(json_value_payload(bytes)?)?,
             (V::Binary(bytes), T::Binary) | (V::Variant(bytes), T::Variant) => {
                 cursor.set_variable(bytes)?
             }
@@ -484,7 +484,7 @@ impl<'a> ScalarLeafCursor<'a> {
         turn
     }
     /// Read a bounded range of this immutable record without advancing its
-    /// cursor. Native owners can retain a separate offset and their immutable
+    /// cursor. owners can retain a separate offset and their immutable
     /// Arrow source, then borrow that source anew each turn without constructing
     /// a self-referential source/cursor pair. Ordering and single-record cardinality
     /// remain the root producer's responsibility; this adds no stream frontier.
@@ -527,7 +527,7 @@ impl<'a> ScalarLeafCursor<'a> {
 }
 
 /// Check the version and exact root-item extent within the admitted frame.
-pub(crate) fn native_json_payload(bytes: &[u8]) -> Result<&[u8], ScalarLeafError> {
+pub(crate) fn json_value_payload(bytes: &[u8]) -> Result<&[u8], ScalarLeafError> {
     novarocks_json_value_format::root_item(bytes).map_err(|_| ScalarLeafError::MalformedRecord)?;
     Ok(bytes)
 }

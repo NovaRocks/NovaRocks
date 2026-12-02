@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Independent Trino literals over the unchanged Native Root protocol.
+//! Independent Trino literals over the unchanged Root protocol.
 //! The caller supplies an independently installed exact Root and retains the
 //! actual held original response/actor under this same capture deadline.
 use super::result_delivery::root_census;
@@ -219,12 +219,7 @@ pub(super) fn installed_root_protocol(
                 && census["sealed"] == 0
                 && census["ends_acknowledged"] == u64::from(retired)
                 && census["data_positions"] == if retired { 0 } else { 2 }
-                && census["payload_bytes"]
-                    == if retired {
-                        0
-                    } else {
-                        shape.native_bytes() as u64
-                    },
+                && census["payload_bytes"] == if retired { 0 } else { shape.bytes() as u64 },
             "Root ownership changed outside its proven ACK frontier"
         );
         std::fs::write(

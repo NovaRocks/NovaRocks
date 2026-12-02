@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Execution fixtures whose original inputs go through the native fragment compiler.
+//! Execution fixtures whose original inputs go through the fragment compiler.
 use crate::exec::chunk::{Chunk, ChunkSchema};
 use arrow::{
     array::{BooleanArray, Int64Array},

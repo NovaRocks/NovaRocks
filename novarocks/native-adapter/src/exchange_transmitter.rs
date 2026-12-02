@@ -8,19 +8,19 @@ use std::time::Duration;
 use novarocks_execution::runtime::task::io::ExchangeFrameTransmitter;
 use novarocks_execution::runtime::task::io::exchange_unit::ExchangeCallActivity;
 
-use novarocks_proto_codec::FieldPath;
 #[cfg(test)]
 use novarocks_proto::novarocks as proto;
+use novarocks_proto_codec::FieldPath;
 use prost::Message;
 use tokio_util::sync::CancellationToken;
 
-use crate::{BackendDataRuntime, NativeRpcClient};
+use crate::{BackendDataRuntime, RpcClient};
 
 #[cfg(novarocks_dev_controls)]
 pub(crate) struct ExchangeTestHooks {
     pub(crate) observations:
-        Option<Arc<crate::test_observation_controls::NativeObservationControls>>,
-    pub(crate) faults: Arc<crate::test_controls::NativeTestControls>,
+        Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
+    pub(crate) faults: Arc<crate::test_controls::RpcTestControls>,
 }
 
 pub(crate) fn grpc_exchange_transmitter(
@@ -79,7 +79,7 @@ impl GrpcExchangeFrameTransmitter {
     fn grant_probe(
         &self,
         stream: novarocks_execution_contract::ExchangeStreamIdentity,
-    ) -> Result<Option<crate::test_controls::NativeFaultClaim>, String> {
+    ) -> Result<Option<crate::test_controls::RpcFaultClaim>, String> {
         self.test.as_ref().map_or(Ok(None), |test| {
             let source = stream.source().task();
             test.faults.claim(
@@ -91,12 +91,12 @@ impl GrpcExchangeFrameTransmitter {
         })
     }
 
-    /// The selected probe waits inside its original Native Data Unit call.
+    /// The selected probe waits inside its original RPC Data Unit call.
     /// The earlier pre-dispatch control still owns strict-delivery scenarios.
     fn selected_probe_call_hold(
         &self,
         stream: novarocks_execution_contract::ExchangeStreamIdentity,
-    ) -> Result<Option<crate::test_controls::NativeFaultClaim>, String> {
+    ) -> Result<Option<crate::test_controls::RpcFaultClaim>, String> {
         let Some(scope) = self.grant_probe(stream)? else {
             return Ok(None);
         };
@@ -210,16 +210,16 @@ fn spawn_exchange_call(
 }
 
 #[cfg(novarocks_dev_controls)]
-struct NativeDispatchTestHold {
+struct RpcDispatchTestHold {
     runtime: BackendDataRuntime,
-    scope: crate::test_controls::NativeFaultClaim,
+    scope: crate::test_controls::RpcFaultClaim,
     observer: Option<Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>>,
     stream: novarocks_execution_contract::ExchangeStreamIdentity,
 }
 
 #[cfg(novarocks_dev_controls)]
 impl novarocks_execution::runtime::task::io::exchange::ExchangeDispatchTestHold
-    for NativeDispatchTestHold
+    for RpcDispatchTestHold
 {
     fn run(
         self: Box<Self>,
@@ -273,7 +273,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         };
         let observer = self.probe_observer(stream).map_err(control_failure)?;
         scope.record_hit().map_err(control_failure)?;
-        Ok(Some(Box::new(NativeDispatchTestHold {
+        Ok(Some(Box::new(RpcDispatchTestHold {
             runtime: self.runtime.clone(),
             scope,
             observer,
@@ -291,7 +291,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             || notice.sender_count == 0
             || stream.source().sender_ordinal() >= notice.sender_count
             || self.runtime.native_trust().local_process_identity()
-                != Some(novarocks_rpc_trust::NativeProcessIdentity::Backend(
+                != Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(
                     stream.source().task().backend_process_id(),
                 ))
         {
@@ -347,7 +347,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         };
         let local = self.runtime.native_trust().local_process_identity();
         if local
-            != Some(novarocks_rpc_trust::NativeProcessIdentity::Backend(
+            != Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(
                 stream.source().task().backend_process_id(),
             ))
         {
@@ -412,7 +412,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                     _ = stop.cancelled() => {
                         observe_grant_only(observer.as_deref(), stream, "parked_dispatch_stopped");
                         done(ExchangeCallOutcome::NotProcessed(
-                            "selected probe stopped before its Native call".into(),
+                            "selected probe stopped before its RPC call".into(),
                         ));
                         return;
                     }
@@ -430,9 +430,9 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             }
             #[cfg(novarocks_dev_controls)]
             observe_grant_only(observer.as_deref(), stream, "deliver_started");
-            let client = NativeRpcClient::new_backend_endpoint(
+            let client = RpcClient::new_backend_endpoint(
                 runtime,
-                frame.destination.native_endpoint().clone(),
+                frame.destination.rpc_endpoint().clone(),
                 stream.destination().backend_process_id(),
             );
             let outcome = match client
@@ -463,10 +463,10 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                         "exchange unit response cannot be fully validated".into(),
                     ),
                 },
-                Err(crate::native_client::ExchangeRpcFailure::NotProcessed(detail)) => {
+                Err(crate::rpc_client::ExchangeRpcFailure::NotProcessed(detail)) => {
                     ExchangeCallOutcome::NotProcessed(detail)
                 }
-                Err(crate::native_client::ExchangeRpcFailure::Unknown(detail)) => {
+                Err(crate::rpc_client::ExchangeRpcFailure::Unknown(detail)) => {
                     ExchangeCallOutcome::Unknown(detail)
                 }
             };
@@ -497,7 +497,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         let local = self.runtime.native_trust().local_process_identity();
         if streams.iter().any(|stream| {
             local
-                != Some(novarocks_rpc_trust::NativeProcessIdentity::Backend(
+                != Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(
                     stream.source().task().backend_process_id(),
                 ))
         }) {
@@ -542,14 +542,14 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         }
         // Encoding is complete before the asynchronous request takes over.
         drop(entries);
-        // Same-process routing still uses Native RPC for data and ordinary
+        // Same-process routing still uses RPC for data and ordinary
         // control. Only the exact installed route's stop proof discharges
         // this already-stopped stream's debt locally.
         if stopping_one
             && first.source().task().query_execution_id()
                 == first.destination().query_execution_id()
             && local
-                == Some(novarocks_rpc_trust::NativeProcessIdentity::Backend(
+                == Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(
                     first.destination().backend_process_id(),
                 ))
             && matches!(
@@ -580,9 +580,9 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                 },
             );
             let outcome = async move {
-                let client = NativeRpcClient::new_backend_endpoint(
+                let client = RpcClient::new_backend_endpoint(
                     runtime,
-                    destination.native_endpoint().clone(),
+                    destination.rpc_endpoint().clone(),
                     first.destination().backend_process_id(),
                 );
                 match client
@@ -604,10 +604,10 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                             "exchange demand response cannot be fully validated".into(),
                         ),
                     },
-                    Err(crate::native_client::ExchangeRpcFailure::NotProcessed(detail)) => {
+                    Err(crate::rpc_client::ExchangeRpcFailure::NotProcessed(detail)) => {
                         ExchangeDemandCallOutcome::NotProcessed(detail)
                     }
-                    Err(crate::native_client::ExchangeRpcFailure::Unknown(detail)) => {
+                    Err(crate::rpc_client::ExchangeRpcFailure::Unknown(detail)) => {
                         ExchangeDemandCallOutcome::Unknown(detail)
                     }
                 }
@@ -1023,8 +1023,8 @@ pub(crate) mod tests {
             .unwrap();
         let runtime = BackendDataRuntime::new(
             carrier.handle().clone(),
-            crate::backend_test_support::test_backend_native_trust(),
-            crate::BackendNativeTransport::Plaintext,
+            crate::backend_test_support::test_backend_rpc_trust(),
+            crate::BackendRpcTransport::Plaintext,
             crate::TransportMessageLimits::DEFAULT,
         );
         let transmitter = grpc_exchange_transmitter(
@@ -1108,7 +1108,7 @@ pub(crate) mod tests {
         let runtime = crate::backend_test_support::test_backend_data_runtime();
         runtime
             .native_trust()
-            .bind_process_identity(novarocks_rpc_trust::NativeProcessIdentity::Backend(
+            .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Backend(
                 stream.source().task().backend_process_id(),
             ))
             .unwrap();
@@ -1160,7 +1160,7 @@ pub(crate) mod tests {
         accepted.read_exact(&mut preface).unwrap();
         assert_eq!(&preface, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
         accepted.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).unwrap();
-        // Use the existing Native client's H2 request barrier: a connected
+        // Use the existing RPC client's H2 request barrier: a connected
         // socket alone would still permit pre-dispatch cancellation.
         loop {
             let mut header = [0; 9];
@@ -1201,7 +1201,7 @@ pub(crate) mod tests {
         let runtime = crate::backend_test_support::test_backend_data_runtime();
         runtime
             .native_trust()
-            .bind_process_identity(novarocks_rpc_trust::NativeProcessIdentity::Backend(
+            .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Backend(
                 stream.source().task().backend_process_id(),
             ))
             .unwrap();

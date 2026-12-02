@@ -420,7 +420,7 @@ fn sparse_zero_max_ids_ordered_repetitions_and_exact_property_identity_survive()
                     },
                 },
                 definition: p::HashDefinition {
-                    algorithm: PartitionHashAlgorithm::NativeExchangeV1,
+                    algorithm: PartitionHashAlgorithm::ExchangeV1,
                 },
             },
         };

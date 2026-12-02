@@ -17,9 +17,9 @@
 
 use super::{omitted_insert_expr, shape_insert_source};
 use arrow::datatypes::{DataType, Field, Fields, TimeUnit};
+use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql_parser::ast::SyntaxEq;
 use novarocks_sql_parser::{SYNTHETIC, Span, ast, printer};
-use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_types::schema::{ColumnDef, ColumnDefault};
 use std::sync::Arc;
 

@@ -112,7 +112,7 @@ fn closed_task_admission_keeps_the_original_request_routable_until_unused_retire
     assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
     assert_eq!(ready.registered(), 1);
 
-    // This exact request has never submitted a command or started Native
+    // This exact request has never submitted a command or started
     // execution. Ending its real external wait lets its original sender and
     // unused author/source holders retire through the actual host route.
     drop(host);
@@ -167,7 +167,7 @@ fn closed_task_command_expires_before_read_seal(
     let operation = operation(123);
     let deadline = MonotonicInstant::from_origin(Duration::from_nanos(20));
     let address = f.service.participation(f.identity).unwrap();
-    // The queued original preparation never exposed a Native body. End its
+    // The queued original preparation never exposed an RPC body. End its
     // actual unused holder and reap its real payment before normal retirement.
     assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     preparation.work.body_exited().unwrap();
@@ -181,7 +181,7 @@ fn closed_task_command_expires_before_read_seal(
         let mut host = address.lock().unwrap();
         let owner = host.task(task).unwrap();
         assert!(owner.request_admission_open());
-        // This component has never exposed a Native host callback. Revoke
+        // This component has never exposed a runtime host callback. Revoke
         // only those original unused roles through their real exit protocol.
         crate::control_runtime::task::retire_unused_host_calls_for_test(
             &owner.resources_for_retirement().host_calls,

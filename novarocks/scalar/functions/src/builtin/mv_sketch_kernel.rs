@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Bounded native exchange and readback of exact Trino sketch payloads.
+//! Bounded exchange and readback of exact Trino sketch payloads.
 use super::mv_sketch_owner::MvSketchKernel;
 use crate::aggregate_scalar::BinaryResultBuilder;
 use crate::kernel_control::{compile_failure, internal, invalid};

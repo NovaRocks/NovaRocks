@@ -1014,7 +1014,7 @@ fn residual_scan_compiles_to_the_provider_layout_seal_address_and_residual_root(
     let graph = program.graph();
     assert_eq!(graph.nodes().len(), 1);
     let node = &graph.nodes()[0];
-    assert!(node.legacy_native_node_id().is_none());
+    assert!(node.legacy_node_id().is_none());
     let ProgramNodeKind::Scan {
         source,
         runtime_filters,

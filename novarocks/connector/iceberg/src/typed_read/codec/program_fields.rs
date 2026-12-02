@@ -1646,7 +1646,7 @@ mod tests {
                     })
                     .collect::<Vec<_>>();
                 // The frozen Files path only accepts its authored UTF-8
-                // declaration, including against a valid native JSON type.
+                // declaration, including against a valid JSON value type.
                 assert_eq!(logical[at], ValueLogicalType::Physical);
                 logical[at] = ValueLogicalType::Json;
                 fields[at] = Arc::new(

@@ -32,7 +32,7 @@ pub struct SourceCohort {
 
 impl WorkScope {
     /// Reserve all simultaneous child control bases before opening a Source,
-    /// watch or Native RPC. The already-bound parent's exact complete D is
+    /// watch or RPC. The already-bound parent's exact complete D is
     /// inherited by every position. Count comes from the actual frozen Source
     /// recipe, including overlapping attempts, never a topology default.
     pub fn request_source_cohort(

@@ -42,7 +42,7 @@ impl KernelEvaluationControl for Control {
         panic!("these Filter roots do not wait")
     }
 }
-const NATIVE: &str = "SELECT k FROM fixture.ndv_null_contract GROUP BY k\nHAVING approx_distinct(v) = 0 AND approx_distinct(CAST(v AS BIGINT)) = 0 ORDER BY k;";
+const NOVA_QUERY: &str = "SELECT k FROM fixture.ndv_null_contract GROUP BY k\nHAVING approx_distinct(v) = 0 AND approx_distinct(CAST(v AS BIGINT)) = 0 ORDER BY k;";
 struct Fixture {
     source: SqlAuthoredPhysicalPlan,
     fragment: FragmentId,
@@ -187,9 +187,9 @@ fn group(f: &Fixture) -> CompiledFilterConjunctionInstance {
 }
 
 #[test]
-fn filter_conjunction_actual_native_sql_frame_compiled_and_sparse_empty() {
+fn filter_conjunction_actual_sql_frame_compiled_and_sparse_empty() {
     {
-        let f = fixture(NATIVE);
+        let f = fixture(NOVA_QUERY);
         let input = batch(&f, &[0, 1, 0], &[]);
         let mut instance = group(&f);
         assert_eq!(

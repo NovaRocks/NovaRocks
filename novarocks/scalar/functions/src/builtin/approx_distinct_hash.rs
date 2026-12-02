@@ -630,7 +630,7 @@ fn hash_bytes(bytes: &[u8], work: &mut ScalarWork<'_, '_>) -> Result<u64, Kernel
 }
 
 fn malformed_json() -> KernelFailure {
-    internal("approx_distinct encountered malformed native JSON")
+    internal("approx_distinct encountered malformed JSON value")
 }
 
 fn observed_json_kind<'a>(
@@ -688,7 +688,7 @@ fn json_container_hash(
     root: JsonHashFrame<'_>,
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<u64, KernelFailure> {
-    // Follow the native JSON decoder's container depth without a recursive
+    // Follow the JSON value decoder's container depth without a recursive
     // Rust call per nested element or per-value heap scratch.
     let mut frames = [const { None }; crate::json_value::MAX_DEPTH];
     frames[0] = Some(root);
@@ -813,7 +813,7 @@ fn decimal_hash(mut coefficient: i128, mut scale: i32) -> u64 {
 }
 
 // Java BigDecimal.hashCode combines scale with the signed BigInteger word
-// hash. The native coefficient is little-endian two's complement; reading
+// hash. The coefficient is little-endian two's complement; reading
 // magnitude words from low to high avoids allocating a reversed copy.
 fn normalized_decimal_hash(coefficient: &[u8], scale: i32) -> u64 {
     let negative = coefficient.last().is_some_and(|byte| byte & 128 != 0);

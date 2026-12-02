@@ -94,9 +94,9 @@ impl CreatorCpuJob {
 
     pub(crate) fn local_health_failure(
         &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.original.health_failure().map(|cause| {
-            novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
+            novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
                 "original creator CPU exit is unproven",
                 cause,
             )

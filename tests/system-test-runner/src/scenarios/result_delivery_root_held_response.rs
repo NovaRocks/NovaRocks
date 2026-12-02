@@ -27,15 +27,15 @@ use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use h2::{RecvStream, SendStream, client};
 use http::{HeaderValue, Request, header};
-use novarocks_cluster_harness::NativeTrustFixtureMode;
+use novarocks_cluster_harness::RpcTrustFixtureMode;
 use novarocks_execution_contract::{
     TaskIdentity,
     root_result::{RootReadOutcome, RootResultRead, RootResultReply},
 };
-use novarocks_rpc_trust::NativeEndpointConnector;
-use novarocks_proto_codec::FieldPath;
 use novarocks_proto::novarocks as wire;
+use novarocks_proto_codec::FieldPath;
 use novarocks_result_types::{RootOutputKind, RootProfileId};
+use novarocks_rpc_trust::RpcEndpointConnector;
 use novarocks_task_codec::root_result::decode_read;
 use novarocks_transport_io::BoxedIo;
 use prost::Message;
@@ -284,7 +284,7 @@ impl std::fmt::Debug for JoinedOriginalConnection {
 pub(crate) struct HeldRootResponse {
     proof: ProvenReplayOne,
     deadline: Instant,
-    connector: Option<NativeEndpointConnector>,
+    connector: Option<RpcEndpointConnector>,
     authorization: Option<HeaderValue>,
     request_frame: Option<Bytes>,
     sender: Option<client::SendRequest<Bytes>>,
@@ -339,10 +339,10 @@ impl HeldRootResponse {
             "held request differs from original validated fetch1"
         );
         let handle = context.handle();
-        let mode = handle.native_trust_mode();
-        let advertised = handle.native_be_endpoint(backend)?;
+        let mode = handle.rpc_trust_mode();
+        let advertised = handle.rpc_be_endpoint(backend)?;
         ensure!(
-            mode == NativeTrustFixtureMode::Plaintext
+            mode == RpcTrustFixtureMode::Plaintext
                 && advertised.host().parse::<std::net::IpAddr>().is_ok(),
             "held response supports only original plaintext/IP transport"
         );
@@ -355,12 +355,12 @@ impl HeldRootResponse {
         // As in the existing strict root probe, retain the advertised host
         // identity but connect the exact original runtime BE listener. An
         // advertised proxy port is not an actual listener identity.
-        let endpoint = novarocks_types::NativeEndpoint::from_host_port(advertised.host(), port)
+        let endpoint = novarocks_types::RpcEndpoint::from_host_port(advertised.host(), port)
             .map_err(anyhow::Error::msg)?;
-        let connector = handle.native_probe_connector(endpoint, mode)?;
+        let connector = handle.rpc_probe_connector(endpoint, mode)?;
         let mut authorization_request = tonic::Request::new(());
         handle
-            .native_probe_trust()?
+            .rpc_probe_trust()?
             .apply_client_authorization(authorization_request.metadata_mut())
             .map_err(anyhow::Error::msg)?;
         let auth = authorization_request
@@ -392,7 +392,7 @@ impl HeldRootResponse {
     fn new(
         proof: ProvenReplayOne,
         deadline: Instant,
-        connector: Option<NativeEndpointConnector>,
+        connector: Option<RpcEndpointConnector>,
         authorization: HeaderValue,
         frame: Bytes,
         backend_index: usize,

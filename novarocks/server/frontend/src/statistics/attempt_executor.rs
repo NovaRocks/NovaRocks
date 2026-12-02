@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Frontend-owned native execution adapter for current-process ANALYZE attempts.
+//! Frontend-owned execution adapter for current-process ANALYZE attempts.
 //!
 //! Core owns the provider-neutral statistics program and its one-shot
-//! prepare/finish boundary.  This adapter owns the only native mapping step:
+//! prepare/finish boundary.  This adapter owns the only mapping step:
 //! it encodes the sealed prepared view before returning the resulting request
 //! to the carrier-neutral query-execution service.
 
@@ -49,7 +49,7 @@ pub struct StatisticsAttemptExecutorPorts {
     completion: CompletionFactOwners,
     execution_runtime: (
         crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-        crate::native::data_runtime::FrontendDataRuntime,
+        crate::rpc::data_runtime::FrontendDataRuntime,
     ),
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -62,7 +62,7 @@ impl StatisticsAttemptExecutorPorts {
         completion: CompletionFactOwners,
         execution_runtime: (
             crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-            crate::native::data_runtime::FrontendDataRuntime,
+            crate::rpc::data_runtime::FrontendDataRuntime,
         ),
         function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
         runtime: tokio::runtime::Handle,
@@ -133,7 +133,7 @@ fn operation_id(request: &StatisticsAttemptRequest) -> ConnectorMutationOperatio
     ConnectorMutationOperationId::from_bytes(request.operation_id.to_bytes())
 }
 
-use crate::query::statement_computation::{StatementComputation, StatementNativeTail};
+use crate::query::statement_computation::{StatementComputation, StatementTail};
 use crate::query_execution::{
     completion_facts::{CompletionFactOwners, FrontendCompletionCustody},
     internal_consumer::decoded::ReadyStatisticsComputation,
@@ -149,7 +149,7 @@ use crate::query_execution::{
 };
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
-    api::StatementNativeHealthFailure,
+    api::StatementBackendHealthFailure,
     cancellation::QueryCancellationView,
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
@@ -167,7 +167,7 @@ use std::{
 };
 
 type PhaseFuture = Pin<Box<dyn Future<Output = Result<(), CoreStatisticsAttemptError>> + Send>>;
-type CloseFuture = Pin<Box<dyn Future<Output = Result<(), StatementNativeHealthFailure>> + Send>>;
+type CloseFuture = Pin<Box<dyn Future<Output = Result<(), StatementBackendHealthFailure>> + Send>>;
 #[derive(Debug, Default)]
 struct StatisticsWake(futures::task::AtomicWaker);
 impl crate::wake::StatusIntakeWake for StatisticsWake {
@@ -219,8 +219,8 @@ struct StatisticsState {
     root: WorkScope,
     execution: QueryExecutionContext,
     context: ConnectorRequestContext,
-    // The Native factory borrows only a Weak. This same Arc crosses Action ->
-    // residual and remains live until the original Native tail actually exits.
+    // The factory borrows only a Weak. This same Arc crosses Action ->
+    // residual and remains live until the original tail actually exits.
     credentials: Arc<InitialComputationCredentials>,
     business_result: Option<
         Result<super::publication::StatisticsPublicationOutcome, CoreStatisticsAttemptError>,
@@ -243,11 +243,11 @@ struct StatisticsState {
     close_done: bool,
     cleanup_observed: bool,
     computation: StatementComputation<PreparedStatisticsComputationAssembly>,
-    native_tail: Option<StatementNativeTail>,
+    backend_tail: Option<StatementTail>,
     selected: bool,
     disposition: Option<LakePublicationDisposition>,
     failure: Option<CoreStatisticsAttemptError>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
     // Keep an exited ordinary I/O refusal without changing the selected statement.
     io_close_failure: Option<WorkError>,
 }
@@ -289,7 +289,7 @@ impl StatisticsState {
             self.failure.get_or_insert_with(|| failure(error));
         }
     }
-    fn retain_health(&mut self, error: StatementNativeHealthFailure) -> QueryServiceError {
+    fn retain_health(&mut self, error: StatementBackendHealthFailure) -> QueryServiceError {
         let projection = service_error(error.detail());
         self.health.get_or_insert(error);
         projection
@@ -463,9 +463,9 @@ impl StatisticsState {
                 self.computation
                     .release_result_aliases()
                     .map_err(|error| self.retain_health(error))?;
-                self.native_tail = Some(
+                self.backend_tail = Some(
                     self.computation
-                        .take_native_tail()
+                        .take_tail()
                         .map_err(|error| self.retain_health(error))?,
                 );
                 self.phase = ActionPhase::Publish;
@@ -474,7 +474,7 @@ impl StatisticsState {
                 self.pending = Some(Box::pin(publish_session(
                     self.session.clone(),
                     self.context.clone(),
-                    self.native_tail
+                    self.backend_tail
                         .as_ref()
                         .and_then(|tail| tail.supervision_observation()),
                 )));
@@ -523,7 +523,7 @@ impl StatisticsState {
     fn poll_close(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.wake.0.register(cx.waker());
         if let Some(health) = &self.health {
             return Poll::Ready(Err(health.clone()));
@@ -564,7 +564,7 @@ impl StatisticsState {
                 }
             }
         }
-        if let Some(tail) = self.native_tail.as_mut() {
+        if let Some(tail) = self.backend_tail.as_mut() {
             std::task::ready!(tail.poll_exit(cx))?;
         } else {
             std::task::ready!(self.computation.poll_actual_exit(cx))?;
@@ -622,8 +622,8 @@ fn preparation_failure(original: &StatisticsPreparationFailure) -> CoreStatistic
 fn health(
     message: &'static str,
     cause: Arc<dyn std::error::Error + Send + Sync>,
-) -> StatementNativeHealthFailure {
-    StatementNativeHealthFailure::actual_exit_unproven(message, cause)
+) -> StatementBackendHealthFailure {
+    StatementBackendHealthFailure::actual_exit_unproven(message, cause)
 }
 impl FrontendStatisticsAttemptExecutor {
     fn failure(message: impl Into<String>) -> CoreStatisticsAttemptError {
@@ -936,9 +936,7 @@ fn check_original_supervision(
         Ok(None) => Ok(()),
         Ok(Some(error)) | Err(error) => {
             Err(CoreStatisticsAttemptError::Failed(StatisticsFailure {
-                error: novarocks_query::session_outcome::governed_query_execution_error(
-                    error,
-                ),
+                error: novarocks_query::session_outcome::governed_query_execution_error(error),
             }))
         }
     }
@@ -949,7 +947,7 @@ async fn close_session(
     provider: Arc<FrontendCompletionCustody>,
     context: ConnectorRequestContext,
     cpu: Arc<dyn StatisticsCpuPort>,
-) -> Result<(), StatementNativeHealthFailure> {
+) -> Result<(), StatementBackendHealthFailure> {
     {
         let mut original = slot.lock().await;
         if let Some(session) = original.session.as_mut() {
@@ -1480,9 +1478,7 @@ pub(super) mod tests {
     #[test]
     fn preparation_cpu_and_domain_failures_keep_the_original_selected_input() {
         use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
-        use novarocks_query::execution_error::{
-            ExecutionFailureInput, ExecutionFailureSite,
-        };
+        use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
         let input = ExecutionFailureInput::new(
             WorkError::Capacity("original statistics capacity").failure_fact(),
             novarocks_execution_contract::SafeDetail::truncating(

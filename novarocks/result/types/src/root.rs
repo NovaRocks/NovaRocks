@@ -142,14 +142,14 @@ impl RootOutputContract {
     pub const fn new(profile: RootProfileId, output: FrozenRootOutput) -> Self {
         Self { profile, output }
     }
-    pub fn bind_native_slots(self, slots: &[u32]) -> Result<Self, RootContractError> {
+    pub fn bind_slots(self, slots: &[u32]) -> Result<Self, RootContractError> {
         self.validate_purpose()?;
         let output = match self.output {
             FrozenRootOutput::ClientRows(schema) => {
-                FrozenRootOutput::ClientRows(schema.bind_native_slots(slots)?)
+                FrozenRootOutput::ClientRows(schema.bind_slots(slots)?)
             }
             FrozenRootOutput::ScalarValue(schema) => {
-                FrozenRootOutput::ScalarValue(schema.bind_native_slots(slots)?)
+                FrozenRootOutput::ScalarValue(schema.bind_slots(slots)?)
             }
             other => other,
         };

@@ -183,9 +183,7 @@ impl KernelFailure {
     }
     // Only RowDataError's checked admission calls this. A non-Data source is
     // unmaskable; avoid reprojecting or replacing its actual occurrence.
-    pub(crate) fn rejected_row_source(
-        source: novarocks_failure_types::SharedFailureCause,
-    ) -> Self {
+    pub(crate) fn rejected_row_source(source: novarocks_failure_types::SharedFailureCause) -> Self {
         debug_assert_ne!(
             novarocks_failure_types::FailureProjection::failure_fact(&source).class(),
             novarocks_failure_types::FailureClass::Data

@@ -1094,9 +1094,7 @@ fn borrowed_property_empty_calls_and_foreign_source_still_use_original_owners() 
 }
 
 fn append_late_scalar(fixture: &mut Fixture) -> NodeId {
-    use novarocks_expression_types::{
-        BoundExprSetBuilder, DefinitionControl, ExprPort, RootScope,
-    };
+    use novarocks_expression_types::{BoundExprSetBuilder, DefinitionControl, ExprPort, RootScope};
     let mut parts = fixture.fragment.clone().into_parts();
     let input = parts.root;
     let node = NodeId::new(u32::MAX);

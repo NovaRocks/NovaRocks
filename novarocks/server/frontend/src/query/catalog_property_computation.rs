@@ -18,11 +18,11 @@
 //! CREATE CATALOG property computation on the original supervised planning CPU.
 
 use super::property_cpu_context::PropertyCpuContext;
-use novarocks_sql_parser::ast::TrinoCreateCatalog;
 use novarocks_query::{
     session_error::QueryServiceError, sql::property_evaluation::prepare_trino_create_catalog,
 };
 use novarocks_sql::semantic::command::CatalogCreateCommand;
+use novarocks_sql_parser::ast::TrinoCreateCatalog;
 use std::sync::Arc;
 
 pub(crate) struct CatalogPropertyCpuInput {

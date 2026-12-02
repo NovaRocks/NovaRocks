@@ -170,22 +170,20 @@ fn empty_completion_owners(
 }
 
 #[derive(Debug)]
-struct StatisticsNoNativeStart;
-impl novarocks_query::api::LogicalExecutionNativePort for StatisticsNoNativeStart {
+struct StatisticsNoStart;
+impl novarocks_query::api::LogicalExecutionBackendPort for StatisticsNoStart {
     fn bind_in(
         &self,
-        _: &mut Option<novarocks_query::api::LogicalNativeOpenRequest>,
-        _: &mut Option<novarocks_query::api::LogicalNativeSession>,
-    ) -> Result<(), novarocks_query::api::LogicalNativeOpenError> {
-        panic!("statistics completion facts cannot start Native work")
+        _: &mut Option<novarocks_query::api::LogicalBackendOpenRequest>,
+        _: &mut Option<novarocks_query::api::LogicalBackendSession>,
+    ) -> Result<(), novarocks_query::api::LogicalBackendOpenError> {
+        panic!("statistics completion facts cannot start Work")
     }
 }
 struct ActualStatisticsAction {
     original: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
 }
-impl novarocks_query::session_control::GovernedStatementAction
-    for ActualStatisticsAction
-{
+impl novarocks_query::session_control::GovernedStatementAction for ActualStatisticsAction {
     fn poll_action(
         &mut self,
         _: &mut novarocks_query::session_control::GovernedActionContext<'_>,
@@ -197,13 +195,9 @@ impl novarocks_query::session_control::GovernedStatementAction
         >,
     > {
         self.original.as_mut().poll(cx).map(|()| {
-            Ok(
-                novarocks_query::session_control::StatementActionValue::Ok(
-                    novarocks_query::session_control::StatementCommandCompletion::new(
-                        0,
-                    ),
-                ),
-            )
+            Ok(novarocks_query::session_control::StatementActionValue::Ok(
+                novarocks_query::session_control::StatementCommandCompletion::new(0),
+            ))
         })
     }
 }
@@ -234,7 +228,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     let (mut fixture, client) =
         crate::query_execution::logical_execution_test_profile::process_with_statement_control(
             runtime.handle().clone(),
-            Arc::new(StatisticsNoNativeStart),
+            Arc::new(StatisticsNoStart),
             novarocks_types::identity::QueryProcessNamespace::new(0x9b1),
             novarocks_types::identity::FrontendProcessId::new_v7(),
             LogicalExecutionSupervisorConfig::new(
@@ -347,9 +341,8 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         drop(answer);
     });
     let mut owner = Some(owner);
-    let mut action: Option<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-    > = Some(Box::new(ActualStatisticsAction { original }));
+    let mut action: Option<Box<dyn novarocks_query::session_control::GovernedStatementAction>> =
+        Some(Box::new(ActualStatisticsAction { original }));
     let mut receive = None;
     service
         .publish_statement_action_in(
@@ -445,10 +438,8 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         _waiter: Result<Result<(), tokio::task::JoinError>, tokio::time::error::Elapsed>,
         _waiter_handle: tokio::task::JoinHandle<()>,
         _watchdog: std::thread::Result<()>,
-        _shutdown: Result<
-            (),
-            novarocks_query::coordination::LogicalExecutionSupervisorShutdownError,
-        >,
+        _shutdown:
+            Result<(), novarocks_query::coordination::LogicalExecutionSupervisorShutdownError>,
         _blocking: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
         _fixture: crate::query_execution::logical_execution_test_profile::IdentityTestOwner,
         _runtime: tokio::runtime::Runtime,

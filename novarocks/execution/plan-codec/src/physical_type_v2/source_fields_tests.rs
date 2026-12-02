@@ -59,12 +59,10 @@ fn table() -> wire::SourceFieldTable {
         }),
         field_facts: vec![wire::SourceArrowFieldFacts {
             field_id: Some(0),
-            metadata: vec![
-                novarocks_proto::arrow_type::ArrowFieldMetadataEntry {
-                    key: String::from("nr.logical_type"),
-                    value: String::from("unknown-provider-attribute"),
-                },
-            ],
+            metadata: vec![novarocks_proto::arrow_type::ArrowFieldMetadataEntry {
+                key: String::from("nr.logical_type"),
+                value: String::from("unknown-provider-attribute"),
+            }],
             dictionary_id: None,
             dictionary_is_ordered: None,
         }],
@@ -74,20 +72,47 @@ fn table() -> wire::SourceFieldTable {
 // form the original input union; metadata visible length is never an invoice.
 pub(crate) fn source_bytes(table: &wire::SourceFieldTable) -> usize {
     let shape = table.shape.as_ref().unwrap();
-    std::mem::size_of_val(table)+std::mem::size_of_val(shape)
-        +shape.carriers.capacity()*std::mem::size_of::<wire::CarrierTypeDefinition>()
-        +shape.fields.capacity()*std::mem::size_of::<wire::FieldDefinition>()
-        +shape.fields.iter().map(|f|f.name.capacity()).sum::<usize>()
-        +shape.value_types.capacity()*std::mem::size_of::<wire::ValueTypeDefinition>()
-        +shape.logical_types.capacity()*std::mem::size_of::<novarocks_proto::value_type::LogicalTypeDefinition>()
-        +shape.carriers.iter().map(|carrier| match &carrier.kind {
-            Some(wire::carrier_type_definition::Kind::StructType(fields)) => fields.field_ids.capacity()*std::mem::size_of::<u32>(),
-            Some(wire::carrier_type_definition::Kind::UnionType(fields)) => fields.fields.capacity()*std::mem::size_of::<wire::UnionField>(),
-            Some(wire::carrier_type_definition::Kind::Timestamp(timestamp)) => timestamp.timezone.as_ref().map_or(0,String::capacity),
-            _ => 0,
-        }).sum::<usize>()
-        +table.field_facts.capacity()*std::mem::size_of::<wire::SourceArrowFieldFacts>()
-        +table.field_facts.iter().map(|f|f.metadata.capacity()*std::mem::size_of::<novarocks_proto::arrow_type::ArrowFieldMetadataEntry>()+f.metadata.iter().map(|e|e.key.capacity()+e.value.capacity()).sum::<usize>()).sum::<usize>()
+    std::mem::size_of_val(table)
+        + std::mem::size_of_val(shape)
+        + shape.carriers.capacity() * std::mem::size_of::<wire::CarrierTypeDefinition>()
+        + shape.fields.capacity() * std::mem::size_of::<wire::FieldDefinition>()
+        + shape
+            .fields
+            .iter()
+            .map(|f| f.name.capacity())
+            .sum::<usize>()
+        + shape.value_types.capacity() * std::mem::size_of::<wire::ValueTypeDefinition>()
+        + shape.logical_types.capacity()
+            * std::mem::size_of::<novarocks_proto::value_type::LogicalTypeDefinition>()
+        + shape
+            .carriers
+            .iter()
+            .map(|carrier| match &carrier.kind {
+                Some(wire::carrier_type_definition::Kind::StructType(fields)) => {
+                    fields.field_ids.capacity() * std::mem::size_of::<u32>()
+                }
+                Some(wire::carrier_type_definition::Kind::UnionType(fields)) => {
+                    fields.fields.capacity() * std::mem::size_of::<wire::UnionField>()
+                }
+                Some(wire::carrier_type_definition::Kind::Timestamp(timestamp)) => {
+                    timestamp.timezone.as_ref().map_or(0, String::capacity)
+                }
+                _ => 0,
+            })
+            .sum::<usize>()
+        + table.field_facts.capacity() * std::mem::size_of::<wire::SourceArrowFieldFacts>()
+        + table
+            .field_facts
+            .iter()
+            .map(|f| {
+                f.metadata.capacity()
+                    * std::mem::size_of::<novarocks_proto::arrow_type::ArrowFieldMetadataEntry>()
+                    + f.metadata
+                        .iter()
+                        .map(|e| e.key.capacity() + e.value.capacity())
+                        .sum::<usize>()
+            })
+            .sum::<usize>()
 }
 fn decode(
     table: &wire::SourceFieldTable,
@@ -798,23 +823,19 @@ fn original_nested_provider_source_attributes_and_dictionary_identity() {
         field_facts: vec![
             wire::SourceArrowFieldFacts {
                 field_id: Some(9),
-                metadata: vec![
-                    novarocks_proto::arrow_type::ArrowFieldMetadataEntry {
-                        key: "provider.field_id".into(),
-                        value: "17".into(),
-                    },
-                ],
+                metadata: vec![novarocks_proto::arrow_type::ArrowFieldMetadataEntry {
+                    key: "provider.field_id".into(),
+                    value: "17".into(),
+                }],
                 dictionary_id: Some(-37),
                 dictionary_is_ordered: Some(true),
             },
             wire::SourceArrowFieldFacts {
                 field_id: Some(10),
-                metadata: vec![
-                    novarocks_proto::arrow_type::ArrowFieldMetadataEntry {
-                        key: "provider.source".into(),
-                        value: "nested-original".into(),
-                    },
-                ],
+                metadata: vec![novarocks_proto::arrow_type::ArrowFieldMetadataEntry {
+                    key: "provider.source".into(),
+                    value: "nested-original".into(),
+                }],
                 dictionary_id: Some(0),
                 dictionary_is_ordered: Some(false),
             },
@@ -826,12 +847,10 @@ fn original_nested_provider_source_attributes_and_dictionary_identity() {
             },
             wire::SourceArrowFieldFacts {
                 field_id: Some(17),
-                metadata: vec![
-                    novarocks_proto::arrow_type::ArrowFieldMetadataEntry {
-                        key: "provider.schema".into(),
-                        value: "frozen".into(),
-                    },
-                ],
+                metadata: vec![novarocks_proto::arrow_type::ArrowFieldMetadataEntry {
+                    key: "provider.schema".into(),
+                    value: "frozen".into(),
+                }],
                 dictionary_id: None,
                 dictionary_is_ordered: None,
             },

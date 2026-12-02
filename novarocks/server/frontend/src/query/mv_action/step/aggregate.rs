@@ -18,14 +18,14 @@
 //! Private state computation and publication owned by the original refresh step.
 
 use super::{
-    MvNativePhase, MvPhaseFailure, StepExecution, StepPort,
-    aggregate_prefix::AggregatePrefixComputation, new_publication, service,
+    MvPhase, MvPhaseFailure, StepExecution, StepPort, aggregate_prefix::AggregatePrefixComputation,
+    new_publication, service,
 };
 use crate::query::statement_publication::{CommittedWriteEffect, StatementPublication};
 use crate::query_execution::mv_assembly::aggregate_prefix::AggregatePrefixBasis;
 use novarocks_mv::aggregate_refresh::{AggregateStateWindow, AggregateStateWrite};
 use novarocks_query::{
-    api::{StatementExternalEffectDisposition, StatementNativeHealthFailure},
+    api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
 use novarocks_spi::connector::{
@@ -53,7 +53,7 @@ enum Phase {
 pub(super) struct AggregatePhase {
     plan: AggregatePhasePlan,
     phase: Phase,
-    native: Option<MvNativePhase>,
+    distributed_phase: Option<MvPhase>,
     prefix: Option<AggregatePrefixComputation>,
     prefix_basis: Option<AggregatePrefixBasis>,
     publication: Option<StatementPublication>,
@@ -72,7 +72,7 @@ impl AggregatePhase {
         Self {
             plan,
             phase,
-            native: None,
+            distributed_phase: None,
             prefix: None,
             prefix_basis: None,
             publication: None,
@@ -103,10 +103,10 @@ impl AggregatePhase {
         }
     }
 
-    pub(super) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
-        self.native
+    pub(super) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
+        self.distributed_phase
             .as_ref()
-            .and_then(MvNativePhase::local_health_failure)
+            .and_then(MvPhase::local_health_failure)
             .or_else(|| {
                 self.prefix
                     .as_ref()
@@ -120,8 +120,8 @@ impl AggregatePhase {
     }
 
     pub(super) fn poll_live_tails(&mut self, cx: &mut Context<'_>) {
-        if let Some(native) = self.native.as_mut() {
-            native.poll_ready_tail(cx);
+        if let Some(distributed_phase) = self.distributed_phase.as_mut() {
+            distributed_phase.poll_ready_tail(cx);
         }
         if let Some(publication) = self.publication.as_mut()
             && publication.committed_needed().is_some()
@@ -134,9 +134,9 @@ impl AggregatePhase {
         &mut self,
         execution: &StepExecution,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
-        let native_closed = match self.native.as_mut() {
-            Some(native) => match native.poll_closed(cx) {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+        let closed = match self.distributed_phase.as_mut() {
+            Some(distributed_phase) => match distributed_phase.poll_closed(cx) {
                 Poll::Ready(Ok(())) => true,
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
                 Poll::Pending => false,
@@ -156,7 +156,7 @@ impl AggregatePhase {
             .as_ref()
             .expect("original aggregate refresh source");
         let session = source.state_session();
-        if native_closed && self.publication.is_none() && session.is_some() {
+        if closed && self.publication.is_none() && session.is_some() {
             if execution.future.is_some() {
                 return Poll::Pending;
             }
@@ -169,10 +169,9 @@ impl AggregatePhase {
             );
             self.context = Some(context);
         }
-        let mut pending = !native_closed || prefix_pending;
+        let mut pending = !closed || prefix_pending;
         if let Some(publication) = self.publication.as_mut() {
-            if native_closed && (publication.call.is_some() || publication.disposition().is_none())
-            {
+            if closed && (publication.call.is_some() || publication.disposition().is_none()) {
                 pending |= publication
                     .poll_settle(
                         session.as_ref(),
@@ -261,9 +260,9 @@ impl AggregatePhase {
                         Poll::Ready(result) => result?,
                     }
                     let mut handoff = None;
-                    source.take_native_in(&mut handoff)?;
+                    source.take_in(&mut handoff)?;
                     let (initial, assembly) = handoff.expect("original state computation");
-                    self.native = Some(MvNativePhase::new(
+                    self.distributed_phase = Some(MvPhase::new(
                         execution.root.clone(),
                         initial,
                         port.input.services.launcher.clone(),
@@ -274,8 +273,11 @@ impl AggregatePhase {
                     self.phase = Phase::Compute;
                 }
                 Phase::Compute => {
-                    let native = self.native.as_mut().expect("installed state computation");
-                    match native.poll_ready(
+                    let distributed_phase = self
+                        .distributed_phase
+                        .as_mut()
+                        .expect("installed state computation");
+                    match distributed_phase.poll_ready(
                         &(
                             port.input.services.blocking.clone(),
                             port.input.services.data.clone(),
@@ -287,7 +289,7 @@ impl AggregatePhase {
                         Poll::Pending => return Poll::Pending,
                         Poll::Ready(result) => result?,
                     }
-                    if !native.verified_coverage() {
+                    if !distributed_phase.verified_coverage() {
                         return Poll::Ready(Err(service(
                             "MV state computation has incomplete split coverage",
                         )
@@ -296,7 +298,7 @@ impl AggregatePhase {
                     if self.plan.write == AggregateStateWrite::Incremental {
                         verify_aggregate_withdrawals(
                             "the state table",
-                            native.delete_verification(),
+                            distributed_phase.delete_verification(),
                         )?;
                     }
                     self.phase = Phase::Freeze;
@@ -321,13 +323,14 @@ impl AggregatePhase {
                         .expect("original state publication");
                     if publication.call.is_none()
                         && let Some(error) = self
-                            .native
+                            .distributed_phase
                             .as_mut()
                             .expect("original state computation")
                             .poll_supervision_failure(cx)
                     {
                         return Poll::Ready(Err(
-                            novarocks_query::session_outcome::governed_query_execution_error(error).into(),
+                            novarocks_query::session_outcome::governed_query_execution_error(error)
+                                .into(),
                         ));
                     }
                     let session = source

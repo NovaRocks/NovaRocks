@@ -17,8 +17,8 @@
 
 use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole, NodeInfo, NodeInfoLifecycle};
-use novarocks_rpc_trust::NativeTrust;
-use novarocks_types::{NativeEndpoint, NativeReferenceHost};
+use novarocks_rpc_trust::RpcTrust;
+use novarocks_types::{ReferenceHost, RpcEndpoint};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 #[cfg(test)]
@@ -34,7 +34,7 @@ use crate::workload_lifecycle::{
     FrontendServingSnapshotReader, LateBoundFrontendServingSnapshotReader,
 };
 use novarocks_mv::service::MvKeyedProductService;
-use novarocks_native_adapter::FrontendNativeTransport;
+use novarocks_native_adapter::FrontendRpcTransport;
 use novarocks_native_adapter::management_http::{ManagementWork, MetricsHttpServer};
 use novarocks_native_adapter::role_stop::RoleStop;
 use novarocks_query::cancellation::QueryCancellationReason;
@@ -70,18 +70,18 @@ pub struct FrontendApplicationOpenConfig {
     /// Concrete provider registrations supplied only by Server composition.
     pub state_store_provider_registry: StateStoreProviderRegistry,
     /// Server-owned deployment trust capability. It is mandatory for every
-    /// production FE Native channel and report listener.
-    pub native_trust: Arc<NativeTrust>,
+    /// production FE RPC channel and report listener.
+    pub native_trust: Arc<RpcTrust>,
     /// Server-materialized plaintext/TLS transport capability paired with the
     /// deployment trust above.
-    pub native_transport: FrontendNativeTransport,
+    pub rpc_transport: FrontendRpcTransport,
 }
 
 /// Inputs for the Frontend-owned management listener.
 #[derive(Clone)]
 pub struct FrontendManagementConfig {
     pub bind_ip: std::net::IpAddr,
-    pub reference_host: NativeReferenceHost,
+    pub reference_host: ReferenceHost,
     pub installation_id: String,
     pub environment: String,
     pub node_version: NodeVersion,
@@ -97,14 +97,13 @@ pub struct FrontendManagementConfig {
     pub process_memory: Option<crate::metrics::FrontendProcessMemoryObservation>,
 }
 
-/// Inputs for serving one ready Frontend through Native and Trino listeners.
+/// Inputs for serving one ready Frontend through and Trino listeners.
 /// The Server role owns process supervision.
 #[derive(Clone)]
 pub struct FrontendServingConfig {
     /// Executable-frozen version exposed by the Trino information endpoint.
     pub node_version: NodeVersion,
-    pub client_query_history:
-        Option<novarocks_query::query_control::ClientQueryHistoryConfig>,
+    pub client_query_history: Option<novarocks_query::query_control::ClientQueryHistoryConfig>,
     pub report_bind_host: String,
     pub report_grpc_port: u16,
     /// Maximum time admitted FE workload leases may continue after drain starts.
@@ -113,14 +112,14 @@ pub struct FrontendServingConfig {
     pub frontend_cleanup_timeout: Duration,
     pub trino_listener: novarocks_trino_http::TrinoListenerSettings,
     pub memory_authority: Arc<novarocks_memory::MemoryAuthority>,
-    pub native_trust: Arc<NativeTrust>,
-    pub native_transport: FrontendNativeTransport,
-    pub native_ingress: novarocks_native_adapter::native_server::NativeIngressConfig,
+    pub native_trust: Arc<RpcTrust>,
+    pub rpc_transport: FrontendRpcTransport,
+    pub rpc_ingress: novarocks_native_adapter::rpc_server::RpcIngressConfig,
 }
 
 /// Immutable Frontend role products constructed before SQL session assembly.
 ///
-/// The Server composition creates this graph after the Native report endpoint
+/// The Server composition creates this graph after the report endpoint
 /// has a concrete port and before it opens MySQL admission.  Query-session
 /// assembly consumes these products; it does not start maintenance or MV
 /// workers as a side effect of creating a client-facing factory.
@@ -188,7 +187,7 @@ pub fn prepare_frontend_application_for_server(
         config.connector_control_role_factories.clone(),
         data_runtime,
         Arc::clone(&config.native_trust),
-        config.native_transport.clone(),
+        config.rpc_transport.clone(),
     )
 }
 
@@ -220,9 +219,7 @@ async fn build_frontend_role_products(
     exchange_port: u16,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     system_catalog: Arc<novarocks_query::system_tables::SystemTableRegistry>,
-    client_query_history: Option<
-        novarocks_query::query_control::ClientQueryHistoryConfig,
-    >,
+    client_query_history: Option<novarocks_query::query_control::ClientQueryHistoryConfig>,
 ) -> Result<FrontendRoleProducts, FrontendApplicationError> {
     let catalog_service =
         Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
@@ -287,9 +284,7 @@ async fn build_frontend_role_products(
 
     // The role composition root owns construction of the MV process product.
     // Frontend adapters receive only its already-created readiness service.
-    use novarocks_mv::management::{
-        DeploymentOwner, ManagementEntrance, ProcessIncarnation,
-    };
+    use novarocks_mv::management::{DeploymentOwner, ManagementEntrance, ProcessIncarnation};
     let mv_effect_policy = novarocks_mv::management::RemoteEffectPolicy::default();
     let mv_management_entrance = Arc::new(ManagementEntrance::new(
         DeploymentOwner::parse("local").expect("fixed MV local management owner"),
@@ -792,7 +787,7 @@ pub struct FrontendManagementServer {
     metrics_http_server: MetricsHttpServer,
     local_routes: axum::Router,
     local_access: HttpAccess,
-    primary_endpoint: NativeEndpoint,
+    primary_endpoint: RpcEndpoint,
     installation_id: String,
     environment: String,
 }
@@ -887,7 +882,7 @@ pub fn start_frontend_management_server(
         work,
     )
     .map_err(FrontendApplicationError::server)?;
-    let primary_endpoint = NativeEndpoint::new(
+    let primary_endpoint = RpcEndpoint::new(
         config.reference_host.clone(),
         metrics_http_server.bound_addr().port(),
     )
@@ -973,18 +968,17 @@ pub async fn serve_ready_frontend_session_factory(
         &config.report_bind_host,
         config.report_grpc_port,
         Arc::clone(&config.native_trust),
-        config.native_transport.clone(),
-        config.native_ingress,
+        config.rpc_transport.clone(),
+        config.rpc_ingress,
     )?;
     let exchange_port = report_server.bound_addr().port();
     // Design: ADR-0226 (docs/adr/ADR-0226-engine-metadata-through-typed-system-relations.md)
-    let system_catalog: Arc<novarocks_query::system_tables::SystemTableRegistry> =
-        Arc::new(
-            novarocks_query::system_tables::SystemTableRegistry::try_new([
-                crate::system_tables::materialized_view_states_registration(),
-            ])
-            .expect("sealed system table declarations"),
-        );
+    let system_catalog: Arc<novarocks_query::system_tables::SystemTableRegistry> = Arc::new(
+        novarocks_query::system_tables::SystemTableRegistry::try_new([
+            crate::system_tables::materialized_view_states_registration(),
+        ])
+        .expect("sealed system table declarations"),
+    );
     let mut products = match build_frontend_role_products(
         host,
         exchange_port,
@@ -1074,10 +1068,10 @@ struct ClientListenerInputs {
 }
 
 async fn run_client_listeners_with_supervision(
-    #[cfg(novarocks_dev_controls)] native_trust: Arc<NativeTrust>,
+    #[cfg(novarocks_dev_controls)] native_trust: Arc<RpcTrust>,
     listeners: ClientListenerInputs,
     shutdown: &RoleStop,
-    report_server: &mut crate::native::report_server::FrontendReportListener,
+    report_server: &mut crate::rpc::report_server::FrontendReportListener,
     management_server: &mut FrontendManagementServer,
     host: &FrontendApplicationHost,
     drain_timeout: Duration,
@@ -1222,7 +1216,7 @@ fn emit_frontend_trino_ready(
 }
 
 async fn wait_for_frontend_listener_failure(
-    report_server: &mut crate::native::report_server::FrontendReportListener,
+    report_server: &mut crate::rpc::report_server::FrontendReportListener,
     management_server: &mut FrontendManagementServer,
     trino_server: &mut novarocks_trino_http::TrinoListener,
     host: &FrontendApplicationHost,
@@ -1432,7 +1426,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use novarocks_rpc_trust::{
-        DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust, ValidatedSharedSecret,
+        DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;
     use novarocks_spi::connector::UnavailableMvStorageObservationPort;
@@ -1455,12 +1449,10 @@ mod tests {
         topology::ClusterBackendOpenConfig,
     };
     use novarocks_catalog::{CatalogAdmission, CatalogDesiredStateSourceInput};
-    use novarocks_native_adapter::FrontendNativeTransport;
+    use novarocks_native_adapter::FrontendRpcTransport;
     use novarocks_native_adapter::role_stop::role_stop_channel;
     use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
-    use novarocks_query::serving_admission::{
-        FrontendAdmissionError, FrontendServingState,
-    };
+    use novarocks_query::serving_admission::{FrontendAdmissionError, FrontendServingState};
     use novarocks_query::session::{
         QuerySession, QuerySessionFactory, QuerySessionStatement, StatementSessionRequest,
     };
@@ -1564,13 +1556,13 @@ mod tests {
         terminal.complete();
     }
 
-    fn test_native_trust() -> Arc<NativeTrust> {
-        Arc::new(NativeTrust::new(
+    fn test_rpc_trust() -> Arc<RpcTrust> {
+        Arc::new(RpcTrust::new(
             DeploymentId::parse("frontend-server-test").expect("deployment"),
             ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
                 .expect("secret"),
-            NativeCallerSubject::parse("fe@127.0.0.1:19040").expect("subject"),
-            NativeTransportMode::Disabled,
+            RpcCallerSubject::parse("fe@127.0.0.1:19040").expect("subject"),
+            RpcTransportMode::Disabled,
         ))
     }
 
@@ -1680,13 +1672,12 @@ mod tests {
             );
 
             async move {
-                let control =
-                    novarocks_catalog::test_support::test_control_binding_for(
-                        properties.handle().catalog_name().clone(),
-                        1,
-                    )
-                    .with_catalog_properties(properties.as_catalog_properties().clone())
-                    .map_err(novarocks_spi::connector::ConnectorMaterializationError::from)?;
+                let control = novarocks_catalog::test_support::test_control_binding_for(
+                    properties.handle().catalog_name().clone(),
+                    1,
+                )
+                .with_catalog_properties(properties.as_catalog_properties().clone())
+                .map_err(novarocks_spi::connector::ConnectorMaterializationError::from)?;
                 novarocks_spi::connector::ConnectorControlRoleBinding::try_new(
                     properties,
                     Arc::new(control),
@@ -1725,8 +1716,8 @@ mod tests {
             frontend_backend_open_config(),
             vec![Arc::new(EchoingControlRoleFactory)],
             tokio::runtime::Handle::current(),
-            test_native_trust(),
-            FrontendNativeTransport::plaintext(),
+            test_rpc_trust(),
+            FrontendRpcTransport::plaintext(),
         )
         .await
         .expect("open frontend application host");
@@ -1794,9 +1785,7 @@ mod tests {
             .open_statement_session(property_probe())
             .err()
             .expect("an admitted catalog with no such property must reject the property");
-        let novarocks_query::session_value::StatementSessionError::Service(error) =
-            error
-        else {
+        let novarocks_query::session_value::StatementSessionError::Service(error) = error else {
             panic!("catalog property admission keeps its typed service error");
         };
         assert_eq!(
@@ -1837,9 +1826,7 @@ mod tests {
             .open_statement_session(property_probe())
             .err()
             .expect("a dropped catalog must be absent at session admission");
-        let novarocks_query::session_value::StatementSessionError::Service(error) =
-            error
-        else {
+        let novarocks_query::session_value::StatementSessionError::Service(error) = error else {
             panic!("missing catalog admission keeps its typed service error");
         };
         assert_eq!(
@@ -1930,8 +1917,8 @@ mod tests {
             frontend_backend_open_config(),
             Vec::new(),
             tokio::runtime::Handle::current(),
-            test_native_trust(),
-            FrontendNativeTransport::plaintext(),
+            test_rpc_trust(),
+            FrontendRpcTransport::plaintext(),
         )
         .await
         .expect("open frontend application host");
@@ -1939,9 +1926,9 @@ mod tests {
             let mut report_server = host
                 .start_report_server(
                     bind_addr,
-                    test_native_trust(),
-                    FrontendNativeTransport::plaintext(),
-                    novarocks_native_adapter::native_server::NativeIngressConfig::default(),
+                    test_rpc_trust(),
+                    FrontendRpcTransport::plaintext(),
+                    novarocks_native_adapter::rpc_server::RpcIngressConfig::default(),
                 )
                 .expect("start frontend-owned report endpoint");
             let bound_addr = report_server.bound_addr();
@@ -1980,8 +1967,8 @@ mod tests {
             frontend_backend_open_config(),
             Vec::new(),
             tokio::runtime::Handle::current(),
-            test_native_trust(),
-            FrontendNativeTransport::plaintext(),
+            test_rpc_trust(),
+            FrontendRpcTransport::plaintext(),
         )
         .await
         .expect("open frontend application host");
@@ -2053,8 +2040,8 @@ mod tests {
             frontend_backend_open_config(),
             Vec::new(),
             tokio::runtime::Handle::current(),
-            test_native_trust(),
-            FrontendNativeTransport::plaintext(),
+            test_rpc_trust(),
+            FrontendRpcTransport::plaintext(),
         )
         .await
         .expect("open frontend application host");
@@ -2168,8 +2155,8 @@ mod tests {
             frontend_backend_open_config(),
             Vec::new(),
             tokio::runtime::Handle::current(),
-            test_native_trust(),
-            FrontendNativeTransport::plaintext(),
+            test_rpc_trust(),
+            FrontendRpcTransport::plaintext(),
         )
         .await
         .expect("open frontend application host");
@@ -2239,8 +2226,8 @@ mod tests {
             frontend_backend_open_config(),
             Vec::new(),
             tokio::runtime::Handle::current(),
-            test_native_trust(),
-            FrontendNativeTransport::plaintext(),
+            test_rpc_trust(),
+            FrontendRpcTransport::plaintext(),
         )
         .await
         .expect("open frontend application host")
@@ -2591,8 +2578,8 @@ mod tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn real_unbound_native_permission_cannot_retarget_sql_through_drain_and_rearm()
-        -> Result<()> {
+        async fn real_unbound_permission_cannot_retarget_sql_through_drain_and_rearm() -> Result<()>
+        {
             run_unbound_entry_case(true).await
         }
 
@@ -2649,8 +2636,8 @@ mod tests {
                     frontend_backend_open_config(),
                     Vec::new(),
                     tokio::runtime::Handle::current(),
-                    test_native_trust(),
-                    FrontendNativeTransport::plaintext(),
+                    test_rpc_trust(),
+                    FrontendRpcTransport::plaintext(),
                 )
                 .await;
             let mut host = match opened {
@@ -2754,7 +2741,7 @@ mod tests {
                         .err()
                         .ok_or_else(|| anyhow!("replacement input must be refused"))?;
                     ensure!(
-                        refusal.contains("Native original statement input replacement refused"),
+                        refusal.contains("Original statement input replacement refused"),
                         "unexpected finite input refusal: {refusal}"
                     );
                 } else {
@@ -2777,7 +2764,7 @@ mod tests {
                         .observations()
                         .iter()
                         .all(|event| event.domain != "native"),
-                    "replacement observation caused a Native authority claim/hit"
+                    "replacement observation caused a backend authority claim/hit"
                 );
                 ensure!(
                     !directory
@@ -2824,11 +2811,7 @@ mod tests {
 
         fn actual_statement_identity(
             work_id: Option<&str>,
-        ) -> Result<(
-            novarocks_query::session_control::ClientQueryId,
-            u64,
-            u64,
-        )> {
+        ) -> Result<(novarocks_query::session_control::ClientQueryId, u64, u64)> {
             let fields = work_id
                 .ok_or_else(|| anyhow!("real statement entry did not bind"))?
                 .split(':')
@@ -2837,9 +2820,8 @@ mod tests {
                 fields.len() == 4 && fields[0] == "client-query",
                 "invalid statement work identity"
             );
-            let query =
-                novarocks_query::session_control::ClientQueryId::parse(fields[1])
-                    .map_err(anyhow::Error::msg)?;
+            let query = novarocks_query::session_control::ClientQueryId::parse(fields[1])
+                .map_err(anyhow::Error::msg)?;
             let epoch = fields[2].parse()?;
             let generation = fields[3].parse()?;
             ensure!(
@@ -2903,8 +2885,8 @@ mod tests {
                     frontend_backend_open_config(),
                     Vec::new(),
                     tokio::runtime::Handle::current(),
-                    test_native_trust(),
-                    FrontendNativeTransport::plaintext(),
+                    test_rpc_trust(),
+                    FrontendRpcTransport::plaintext(),
                 )
                 .await;
             let mut host = match opened {
@@ -3014,7 +2996,7 @@ mod tests {
                     .err()
                     .ok_or_else(|| anyhow!("original input is immutable"))?;
                 ensure!(
-                    refusal.contains("Native original statement input replacement refused"),
+                    refusal.contains("Original statement input replacement refused"),
                     "unexpected unbound input refusal: {refusal}"
                 );
                 ensure!(
@@ -3084,7 +3066,7 @@ mod tests {
                     .err()
                     .ok_or_else(|| anyhow!("bound input cannot be replaced"))?;
                 ensure!(
-                    refusal.contains("Native original statement input replacement refused"),
+                    refusal.contains("Original statement input replacement refused"),
                     "unexpected bound input refusal: {refusal}"
                 );
                 ensure!(
@@ -3092,7 +3074,7 @@ mod tests {
                         .observations()
                         .iter()
                         .all(|event| event.domain != "native"),
-                    "nomination or observation consumed Native authority"
+                    "nomination or observation consumed backend authority"
                 );
                 ensure!(
                     !directory

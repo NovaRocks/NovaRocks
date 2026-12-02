@@ -38,8 +38,7 @@ pub(crate) enum Disposition {
 pub(crate) struct Settlement {
     pub(crate) owner: SettlementOwner,
     pub(crate) terminal: Box<dyn SessionProtocolTerminal>,
-    pub(crate) session:
-        Option<std::sync::Arc<dyn novarocks_query::session::QuerySession>>,
+    pub(crate) session: Option<std::sync::Arc<dyn novarocks_query::session::QuerySession>>,
 }
 impl SettlementOwner {
     pub(crate) fn external_effect_disposition(

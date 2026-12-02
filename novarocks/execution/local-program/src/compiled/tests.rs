@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Final-owner correspondence tests, not complete compiler/native acceptance.
+//! Final-owner correspondence tests, not complete compiler/distributed acceptance.
 use super::*;
 use crate::*;
 use arrow_array::{Int64Array, RecordBatch};
@@ -301,7 +301,7 @@ fn final_owner_has_one_complete_chain_and_sparse_actual_graph_origins() {
     )
     .unwrap();
     assert_eq!(program.graph().nodes().as_ptr(), graph_ptr);
-    assert!(program.graph().nodes()[0].legacy_native_node_id().is_none());
+    assert!(program.graph().nodes()[0].legacy_node_id().is_none());
     assert_eq!(
         program.graph().nodes()[0].local_id(),
         Some(ProgramNodeId::new(0))

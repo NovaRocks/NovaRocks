@@ -1,7 +1,7 @@
-# The REST service commit hook is an explicit native acceptance gate. It
+# The REST service commit hook is an explicit acceptance gate. It
 # requires the locally built test image and a private REST Catalog + MinIO.
 explicit_only = true
-heavy = { reason = "fixture", detail = "Builds the checked-in REST publication-hook image on provisioned base inputs; requires private REST and MinIO, native 1FE+3BE and serial execution." }
+heavy = { reason = "fixture", detail = "Builds the checked-in REST publication-hook image on provisioned base inputs; requires private REST and MinIO, 1FE+3BE and serial execution." }
 
 [impact]
 paths = ["novarocks/server/frontend/src/mv/**", "tests/fixtures/iceberg-rest-publication/**", "docker/iceberg-rest/spark-sql.sh", "docker/iceberg-rest/spark-shell.sh"]

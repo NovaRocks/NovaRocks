@@ -45,9 +45,8 @@ use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
 
 mod catalog_requirements;
 
-use crate::native::fragment_encoder::submission::freeze_completed_packages;
-use crate::query_execution::artifact::native_submission::{
-    NativeSubmissionFragmentRole, SubmissionFragmentFacts, SubmissionPlanFacts,
+use crate::query_execution::artifact::submission::{
+    SubmissionFragmentFacts, SubmissionFragmentRole, SubmissionPlanFacts,
 };
 use crate::query_execution::attempt_plan_facts::{
     AttemptEdgeFacts, AttemptPartitionKind, AttemptPlanFacts, AttemptScanFacts, PlanOutputColumn,
@@ -58,14 +57,15 @@ use crate::query_execution::fragment_scheduling::{
     FragmentSchedulingFacts, SchedulingEdgeFacts, SchedulingFragmentFacts, SchedulingScanFacts,
     SchedulingStreamKind,
 };
-use crate::query_execution::native_fragment::NativeFragmentAttachment;
 use crate::query_execution::package_freeze::{CompiledPackageCarrier, extract_checked_packages};
 use crate::query_execution::package_writes::{WriteRecipeSession, author_frozen_writes};
-use crate::query_execution::post_compile::mint_native_encoding_provenance;
+use crate::query_execution::post_compile::mint_encoding_provenance;
 use crate::query_execution::preparation::attempt_access::{
     ConnectorAttemptAccessPlan, FrozenReadCapability, attempt_access_for_completed_plan,
 };
 use crate::query_execution::provider_read_facts::{FrozenProviderRead, FrozenReadEncoding};
+use crate::query_execution::static_fragment::FragmentAttachment;
+use crate::rpc::fragment_encoder::submission::freeze_completed_packages;
 
 /// Production encoding checks the original statement scope before freezing.
 /// Pure semantic fixtures have no statement scope.
@@ -108,14 +108,13 @@ pub(crate) fn mint_plan_version() -> PlanVersionId {
 
 pub(crate) struct EncodedCompletedPlan {
     /// The validated semantic candidate shared with the logical execution
-    /// owner; Native projection consumes only a second reference to its plan.
-    pub(crate) semantic_candidate:
-        novarocks_query::preparation::CompletedPhysicalPlanCandidate,
+    /// owner; projection consumes only a second reference to its plan.
+    pub(crate) semantic_candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
     /// Every fragment's static plan, frozen once for every attempt of this
     /// plan, keyed for submission and stamped so it cannot be paired with
     /// another encoding's artifacts. The generated messages it was frozen
     /// from are gone.
-    pub(crate) native: NativeFragmentAttachment,
+    pub(crate) compiled_fragments: FragmentAttachment,
     #[cfg(test)]
     pub(crate) topology: CompletedPlanTopology,
     /// Everything the attempt that runs this plan reads about it.
@@ -149,7 +148,7 @@ impl EncodedCompletedPlan {
         crate::query_execution::artifact::PreparedDistributedAttemptTemplate::for_completed_plan(
             novarocks_query::api::PlanSeal::Version(plan),
             self.plan_facts,
-            self.native,
+            self.compiled_fragments,
             self.access,
         )
     }
@@ -293,14 +292,14 @@ pub(crate) fn encode_empty_values_exchange_program_for_test(
         }
         other => format!("empty fixture package extraction: {other:?}").into(),
     })?;
-    // These are the SAME production Native facts, frozen-carrier/codec and
+    // These are the SAME production facts, frozen-carrier/codec and
     // capability-binding authors. No alternate installer or runtime is built.
     let submission = compiled_plan_submission_facts(&candidate, &topology)?;
-    let provenance = mint_native_encoding_provenance();
+    let provenance = mint_encoding_provenance();
     let scheduling = completed_plan_scheduling_facts(
         plan, &encodings, &packages, &topology, provenance, control,
     )?;
-    let native = NativeFragmentAttachment::for_completed_plan(
+    let compiled_fragments = FragmentAttachment::for_completed_plan(
         freeze_completed_packages(
             packages,
             plan,
@@ -323,7 +322,7 @@ pub(crate) fn encode_empty_values_exchange_program_for_test(
     control.checkpoint(CompilePhase::Encode, 0)?;
     EncodedStaticPlan {
         candidate,
-        native,
+        compiled_fragments,
         topology,
         plan_facts,
     }
@@ -475,7 +474,7 @@ pub(super) fn observe_frozen_limits(plan: &PhysicalPlan, token: &str) {
 /// caller's stable Source throughout the closed worker call and its unwind.
 pub(crate) struct EncodedStaticPlan {
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-    native: NativeFragmentAttachment,
+    compiled_fragments: FragmentAttachment,
     #[cfg(test)]
     topology: CompletedPlanTopology,
     plan_facts: AttemptPlanFacts,
@@ -503,9 +502,7 @@ impl PreparedStaticPlan {
     }
     pub(crate) fn bind_access(
         self,
-        access: novarocks_query::preparation::FinalPlanRuntimeAccess<
-            FrozenProviderRead,
-        >,
+        access: novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
     ) -> EncodedCompletedPlan {
         let (_, capabilities) = split_frozen_reads(access);
         self.bind_capabilities(capabilities)
@@ -522,7 +519,7 @@ impl PreparedStaticPlan {
             .bind(self.encoded.candidate.plan(), capabilities);
         EncodedCompletedPlan {
             semantic_candidate: self.encoded.candidate,
-            native: self.encoded.native,
+            compiled_fragments: self.encoded.compiled_fragments,
             #[cfg(test)]
             topology: self.encoded.topology,
             plan_facts: self.encoded.plan_facts,
@@ -533,9 +530,7 @@ impl PreparedStaticPlan {
 impl EncodedStaticPlan {
     pub(crate) fn prepare_access(
         self,
-        access: &novarocks_query::preparation::FinalPlanRuntimeAccess<
-            FrozenProviderRead,
-        >,
+        access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
     ) -> Result<PreparedStaticPlan, novarocks_plan_codec::PhysicalEncodeError> {
         let mapping =
             crate::query_execution::preparation::attempt_access::PreparedAttemptAccess::prepare(
@@ -554,7 +549,7 @@ impl EncodedStaticPlan {
         let access = attempt_access_for_completed_plan(self.candidate.plan(), capabilities)?;
         Ok(EncodedCompletedPlan {
             semantic_candidate: self.candidate,
-            native: self.native,
+            compiled_fragments: self.compiled_fragments,
             #[cfg(test)]
             topology: self.topology,
             plan_facts: self.plan_facts,
@@ -678,7 +673,7 @@ fn encode_borrowed_original(
     result
 }
 
-// Sole package/Native fact author for both consuming and borrowing callers.
+// Sole package/fact author for both consuming and borrowing callers.
 fn encode_static_packages(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
     encodings: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
@@ -712,11 +707,11 @@ fn encode_static_packages(
         control,
     )?;
     let submission = compiled_plan_submission_facts(&candidate, &topology)?;
-    let provenance = mint_native_encoding_provenance();
+    let provenance = mint_encoding_provenance();
     let scheduling = completed_plan_scheduling_facts(
         plan, encodings, &packages, &topology, provenance, control,
     )?;
-    let native = NativeFragmentAttachment::for_completed_plan(
+    let compiled_fragments = FragmentAttachment::for_completed_plan(
         freeze_completed_packages(
             packages,
             plan,
@@ -743,7 +738,7 @@ fn encode_static_packages(
     );
     Ok(EncodedStaticPlan {
         candidate,
-        native,
+        compiled_fragments,
         #[cfg(test)]
         topology,
         plan_facts,
@@ -784,12 +779,10 @@ fn completed_plan_submission_fragments(
     let mut fragments = Vec::with_capacity(plan.fragments().len());
     for fragment in plan.fragments().values() {
         let role = match fragment.sink() {
-            FragmentSink::Result | FragmentSink::RootResult(_) => {
-                NativeSubmissionFragmentRole::Result
-            }
+            FragmentSink::Result | FragmentSink::RootResult(_) => SubmissionFragmentRole::Result,
             FragmentSink::Stream { .. }
             | FragmentSink::Multicast { .. }
-            | FragmentSink::Router { .. } => NativeSubmissionFragmentRole::NonTerminal,
+            | FragmentSink::Router { .. } => SubmissionFragmentRole::NonTerminal,
             // Read-only ContentApply drains its inputs and emits only the
             // node-authored DeleteVerification edge to the result fragment.
             FragmentSink::Noop
@@ -797,7 +790,7 @@ fn completed_plan_submission_fragments(
                     if summary.kind() == novarocks_physical_plan::SummaryKind::DeleteVerification
                     && summary.author == novarocks_physical_plan::SummaryAuthor::Node(fragment.root())) =>
             {
-                NativeSubmissionFragmentRole::NonTerminal
+                SubmissionFragmentRole::NonTerminal
             }
             other => {
                 return Err(format!(
@@ -988,7 +981,7 @@ fn completed_plan_scheduling_facts(
             let edge_id =
                 ExchangeEdgeId::from_physical_ordinal(edge.id.get()).ok_or_else(|| {
                     format!(
-                        "physical edge {} does not fit the native exchange edge space",
+                        "physical edge {} does not fit the exchange edge space",
                         edge.id.get()
                     )
                 })?;
@@ -997,7 +990,7 @@ fn completed_plan_scheduling_facts(
                 source: edge.source.fragment.get(),
                 target: edge.destination.fragment.get(),
                 target_exchange_node_id: wire_node_id(edge.destination.node)?,
-                native_hash_partitioned: matches!(
+                hash_partitioned: matches!(
                     edge.partitioning.destination,
                     Distribution::Hash { .. } | Distribution::ConditionalKey { .. }
                 ),
@@ -1269,7 +1262,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("VALUES completes without facts: {error}"));
         let plan_fragments = completed.candidate().plan().fragments().len();
 
-        let freezes = crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread();
+        let freezes = crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
         let encoded = encode_completed_plan_for_test(
             completed,
             &compiled_carrier(),
@@ -1281,7 +1274,7 @@ mod tests {
         // gathered at the result - and nothing in it had to be frozen.
         assert!(plan_fragments >= 2);
         assert_eq!(
-            crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread() - freezes,
+            crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread() - freezes,
             plan_fragments,
             "encoding freezes each fragment's static plan exactly once"
         );
@@ -1306,7 +1299,10 @@ mod tests {
                 .all(|fragment| !fragment.has_scans())
         );
         // The submission bundle is the same fragment set, keyed.
-        assert_eq!(encoded.native.fragment_ids().count(), plan_fragments);
+        assert_eq!(
+            encoded.compiled_fragments.fragment_ids().count(),
+            plan_fragments
+        );
     }
 
     /// The same completed statement freezes into one checked v2 package per
@@ -1645,17 +1641,20 @@ mod tests {
             "SELECT 1",
             "SELECT a FROM (SELECT 1 AS a UNION ALL SELECT 2) t ORDER BY a",
         ] {
-            let freezes = crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread();
+            let freezes = crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
             let (plan, encoded) = encode_with(sql, &compiled_carrier());
             let encoded = encoded
                 .unwrap_or_else(|error| panic!("{sql}: the compiled carrier encodes: {error}"));
             assert_eq!(
-                crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread() - freezes,
+                crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread() - freezes,
                 plan.fragments().len(),
                 "{sql}: each fragment is frozen exactly once"
             );
             assert_eq!(
-                encoded.native.fragment_ids().collect::<Vec<_>>(),
+                encoded
+                    .compiled_fragments
+                    .fragment_ids()
+                    .collect::<Vec<_>>(),
                 plan.fragments()
                     .keys()
                     .map(|id| id.get())
@@ -1666,7 +1665,7 @@ mod tests {
                 encoded.topology,
                 completed_plan_topology(&plan).expect("topology")
             );
-            assert!(encoded.native.carries_runtime_filter_bindings());
+            assert!(encoded.compiled_fragments.carries_runtime_filter_bindings());
             assert!(encoded.plan_facts.scans().is_empty());
             assert_eq!(encoded.access.iter().count(), 0);
             assert_eq!(
@@ -1676,7 +1675,7 @@ mod tests {
             let (_, packages) = frozen_packages(sql);
             for fragment in plan.fragments().values() {
                 let id = fragment.id().get();
-                let artifact = encoded.native.get(id).expect("artifact");
+                let artifact = encoded.compiled_fragments.get(id).expect("artifact");
                 let facts = artifact.facts();
                 assert_eq!(facts.fragment_id(), id);
                 assert_eq!(facts.dop_domain(), fragment.dop_domain());
@@ -1751,7 +1750,10 @@ mod tests {
             })
             .expect("shared CTE producer");
         assert_eq!(branch_ids.len(), 2);
-        let artifact = encoded.native.get(source.get()).expect("producer package");
+        let artifact = encoded
+            .compiled_fragments
+            .get(source.get())
+            .expect("producer package");
         let actual = artifact
             .facts()
             .sink_targets()
@@ -1765,13 +1767,13 @@ mod tests {
                 edge.kind,
                 EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled)
             );
-            let native_id = ExchangeEdgeId::from_physical_ordinal(id.get()).unwrap();
+            let id = ExchangeEdgeId::from_physical_ordinal(id.get()).unwrap();
             let scheduled = encoded
                 .plan_facts
                 .scheduling()
                 .edges
                 .iter()
-                .find(|scheduled| scheduled.edge_id == native_id)
+                .find(|scheduled| scheduled.edge_id == id)
                 .unwrap();
             assert_eq!(scheduled.source, source.get());
             assert_eq!(scheduled.target, edge.destination.fragment.get());
@@ -1893,7 +1895,7 @@ mod tests {
             .collect()
     }
 
-    // The native NULL-list refusal occurred after freezing, in the independent
+    // The NULL-list refusal occurred after freezing, in the independent
     // LocalProgram type author. Exercise that same complete receiver chain.
     #[test]
     fn null_list_json_and_varchar_casts_compile_through_the_actual_package_receiver() {
@@ -1990,7 +1992,7 @@ mod tests {
         }
     }
 
-    // The native statistics seed projects these exact 1024 additions before
+    // The statistics seed projects these exact 1024 additions before
     // its writer. Exercise the common SQL-to-package path with the production
     // policy and ceilings; small test-carrier limits are not its admission.
     // This source-only test does not claim to execute the INSERT or its writer.
@@ -2014,8 +2016,8 @@ mod tests {
             SqlCompileIntent::Query,
             SqlSessionContext {
                 sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-                current_catalog: Some("native_statistics".into()),
-                current_database: "native_statistics_db".into(),
+                current_catalog: Some("statistics".into()),
+                current_database: "statistics_db".into(),
                 optimizer_settings: SessionOptimizerSettings::default(),
             },
             SqlPlanningEnvironment::Distributed,
@@ -2068,7 +2070,7 @@ mod tests {
     }
 
     #[test]
-    fn completed_values_receiver_refusal_freezes_no_native_artifact_and_keeps_its_cause() {
+    fn completed_values_receiver_refusal_freezes_no_artifact_and_keeps_its_cause() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
         use novarocks_plan_codec::physical_package_v2::{
             PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits, encode_fragment_package,
@@ -2128,10 +2130,10 @@ mod tests {
         let tail = TailRefusal {
             decoded: std::sync::atomic::AtomicBool::new(false),
         };
-        let before = crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread();
+        let before = crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
         let error = match encode_completed_plan_for_test(completed, &carrier, None, &tail) {
             Err(error) => error,
-            Ok(_) => panic!("receiver refusal must not produce a Native encoding"),
+            Ok(_) => panic!("receiver refusal must not produce a encoding"),
         };
         assert_eq!(error.failure_fact(), expected.failure_fact());
         assert_eq!(error.failure_fact().class(), FailureClass::Resource);
@@ -2147,7 +2149,7 @@ mod tests {
         // Without a frozen artifact or EncodedCompletedPlan the original
         // attempt/transport owner has no submission capability to dispatch.
         assert_eq!(
-            crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread(),
+            crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread(),
             before
         );
     }
@@ -2177,7 +2179,7 @@ mod tests {
             )),
         ] {
             let completed = completed_for("SELECT a FROM (VALUES (1),(2)) t(a)");
-            let before = crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread();
+            let before = crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
             let error = match encode_completed_plan_for_test(
                 completed,
                 &compiled_carrier(),
@@ -2187,14 +2189,14 @@ mod tests {
                 },
             ) {
                 Err(error) => error,
-                Ok(_) => panic!("original control must refuse Native encoding"),
+                Ok(_) => panic!("original control must refuse encoding"),
             };
             assert_eq!(
                 error,
                 novarocks_plan_codec::PhysicalEncodeError::Control(cause)
             );
             assert_eq!(
-                crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread(),
+                crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread(),
                 before
             );
         }
@@ -2293,8 +2295,8 @@ mod tests {
 
     #[test]
     fn four_column_values_at_original_scale_preserve_frozen_field_resource_boundary() {
-        use crate::native::fragment_encoder::frozen::FragmentArtifact;
         use crate::query_execution::package_freeze::PackageFreezeError;
+        use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
         use novarocks_failure_types::{FailureClass, FailureProjection};
         use novarocks_plan_codec::physical_package_v2::{
             CONSTANT_POLICY_FIXTURE, PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits,
@@ -2429,8 +2431,7 @@ mod tests {
                     ResourceModelError::Limit("protobuf field occurrences exceed caller limit")
                 );
                 assert_eq!(original.failure_fact().class(), FailureClass::Resource);
-                let before =
-                    crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread();
+                let before = crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
                 let error = match FragmentArtifact::freeze_package(
                     &package,
                     completed.candidate().plan().edges(),
@@ -2438,7 +2439,7 @@ mod tests {
                     &control,
                 ) {
                     Err(error) => error,
-                    Ok(_) => panic!("an over-limit package must not produce its Native artifact"),
+                    Ok(_) => panic!("an over-limit package must not produce its artifact"),
                 };
                 assert_eq!(error.failure_fact(), original.failure_fact());
                 let PackageFreezeError::Receiver(actual) = &error else {
@@ -2452,7 +2453,7 @@ mod tests {
                     .unwrap();
                 assert!(std::ptr::eq(actual, source));
                 assert_eq!(
-                    crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread(),
+                    crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread(),
                     before,
                     "the refused Values fragment creates no artifact"
                 );
@@ -2522,8 +2523,8 @@ mod tests {
             },
             SqlSessionContext {
                 sql_semantics: semantics,
-                current_catalog: Some("native_statistics".into()),
-                current_database: "native_statistics_db".into(),
+                current_catalog: Some("statistics".into()),
+                current_database: "statistics_db".into(),
                 optimizer_settings: settings.clone(),
             },
             SqlPlanningEnvironment::Distributed,
@@ -2556,9 +2557,9 @@ mod tests {
             DmlWriteSinkMode::Data,
             DmlWriteTarget {
                 binding: allocator.allocate().expect("admitted test target"),
-                catalog: "native_statistics".into(),
-                namespace: "native_statistics_db".into(),
-                table: "native_statistics_wide_source".into(),
+                catalog: "statistics".into(),
+                namespace: "statistics_db".into(),
+                table: "statistics_wide_source".into(),
                 fields: columns
                     .iter()
                     .enumerate()
@@ -2575,7 +2576,7 @@ mod tests {
         )
         .expect("exact 1024-field write contract");
         let provider = ConnectorProviderId::parse("statistics_test").unwrap();
-        let instance = ConnectorInstanceId::parse("native_statistics").unwrap();
+        let instance = ConnectorInstanceId::parse("statistics").unwrap();
         let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([21; 32]));
         let binding = ConnectorWriteBinding::new(
             ConnectorInstanceDescriptor {
@@ -2824,7 +2825,7 @@ mod tests {
             ) -> Result<(), CompileControlError> {
                 self.checkpoints.lock().unwrap().push((phase, units));
                 // The last Encode checkpoint is the FE exit, after the actual
-                // native fragment freezes and attempt-fact projection.
+                // fragment freezes and attempt-fact projection.
                 if phase == CompilePhase::Encode
                     && Some(self.encode_checkpoints.fetch_add(1, Ordering::SeqCst)) == self.tail_at
                 {
@@ -2892,7 +2893,7 @@ mod tests {
                         .complete_for_test(request(), &scope),
                 )
                 .expect("the actual admitted VALUES plan completes");
-            let freezes = crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread();
+            let freezes = crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
             let control = CompletedTailControl {
                 encode_checkpoints: AtomicUsize::new(0),
                 checkpoints: Mutex::new(Vec::new()),
@@ -2914,9 +2915,9 @@ mod tests {
                 encode_checkpoints
             );
             assert_eq!(
-                crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread() - freezes,
+                crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread() - freezes,
                 fragments,
-                "tail refusal must occur after actual native freezing, rather than at entry",
+                "tail refusal must occur after actual plan freezing, rather than at entry",
             );
 
             let completed = runtime
@@ -2926,7 +2927,7 @@ mod tests {
                 )
                 .unwrap();
             let freezes_before_refusal =
-                crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread();
+                crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
             let first_failure = CompletedTailControl {
                 encode_checkpoints: AtomicUsize::new(0),
                 checkpoints: Mutex::new(Vec::new()),
@@ -2958,9 +2959,9 @@ mod tests {
                 "the first Validate refusal stops at its exact checkpoint with no subsequent checkpoint",
             );
             assert_eq!(
-                crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread(),
+                crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread(),
                 freezes_before_refusal,
-                "the first Validate refusal precedes any native fragment freezing",
+                "the first Validate refusal precedes any fragment freezing",
             );
         }
     }
@@ -2991,16 +2992,16 @@ mod tests {
         .expect("a completed plan encodes");
         let template = encoded.into_attempt_template(version);
 
-        let freezes = crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread();
+        let freezes = crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
         let first = template.instantiate_static_fragment_fixture();
         let recovery = template.instantiate_static_fragment_fixture();
         assert_eq!(
-            crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread(),
+            crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread(),
             freezes,
             "making an attempt freezes no static plan"
         );
         assert!(
-            first.shares_native_fragments_with(&recovery),
+            first.shares_fragments_with(&recovery),
             "a recovery attempt creates its tasks from the first attempt's frozen bytes"
         );
     }

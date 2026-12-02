@@ -57,7 +57,7 @@ impl StepContext for Units {
         _: usize,
         _: usize,
     ) -> QueueStage {
-        panic!("protocol publication must not reserve Native transport")
+        panic!("protocol publication must not reserve RPC transport")
     }
 }
 fn fixture() -> (QueryTaskExecution, ProtocolPublicationCursor) {

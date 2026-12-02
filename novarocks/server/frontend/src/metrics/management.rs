@@ -118,7 +118,7 @@ impl FrontendManagementSnapshot {
     }
 }
 
-/// Builds the complete Frontend management HTTP surface. Native report gRPC
+/// Builds the complete Frontend management HTTP surface. report gRPC
 /// must not compose any management routes.
 /// The process memory authority's own facts, rendered for a reader.
 ///
@@ -421,7 +421,7 @@ pub(crate) fn frontend_management_router_with_readers(
         let router = if let Some(reader) = convergence_reader {
             access.internal_route(
                 router,
-                crate::native::report_server::LIFECYCLE_CONVERGENCE_DEBUG_PATH,
+                crate::rpc::report_server::LIFECYCLE_CONVERGENCE_DEBUG_PATH,
                 get(move |headers: HeaderMap| {
                     latest_lifecycle_convergence_snapshot(
                         Arc::clone(&reader),
@@ -603,7 +603,10 @@ async fn latest_lifecycle_convergence_snapshot(
     let Some(snapshot) = reader.latest_convergence_snapshot() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    Json(crate::native::report_server::lifecycle_convergence_debug_json(snapshot)).into_response()
+    Json(crate::rpc::report_server::lifecycle_convergence_debug_json(
+        snapshot,
+    ))
+    .into_response()
 }
 
 #[cfg(test)]
@@ -1259,7 +1262,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
-                    .uri(crate::native::report_server::LIFECYCLE_CONVERGENCE_DEBUG_PATH)
+                    .uri(crate::rpc::report_server::LIFECYCLE_CONVERGENCE_DEBUG_PATH)
                     .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("debug-off request"),
@@ -1272,7 +1275,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
-                    .uri(crate::native::report_server::LIFECYCLE_CONVERGENCE_DEBUG_PATH)
+                    .uri(crate::rpc::report_server::LIFECYCLE_CONVERGENCE_DEBUG_PATH)
                     .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("debug-on request"),

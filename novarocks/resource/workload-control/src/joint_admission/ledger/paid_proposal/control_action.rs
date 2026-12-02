@@ -55,7 +55,7 @@ fn source_facts(
         return Err(WorkError::Closed);
     }
     if let Some(key) = fence.root_payload {
-        super::super::typed_custody::validate_native_payload_fence(state, owner, key)?;
+        super::super::typed_custody::validate_rpc_payload_fence(state, owner, key)?;
     }
     let node = state.nodes.get(&owner).ok_or(WorkError::Released)?;
     if node.owner != crate::OwnerState::Active {

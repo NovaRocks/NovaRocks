@@ -18,7 +18,7 @@
 //! One original source preparation, projected by its exact read generation.
 //!
 //! This process-local receipt retains Provider facts, not an access grant or
-//! executable callback. Native attempts still obtain their own access and
+//! executable callback. attempts still obtain their own access and
 //! perform the observations required by the selected immutable endpoints.
 
 use super::{ConnectorReadBinding, ConnectorReadChangeWindow, OpaquePayload, SchemaTableName};

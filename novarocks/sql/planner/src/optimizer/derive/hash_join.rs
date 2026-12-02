@@ -130,7 +130,7 @@ fn shuffle_join_eq_condition_is_supported(
                 || novarocks_type_contract::contains_variant(right.value_type());
             !variant
                 || (left.value_type().kind() == right.value_type().kind()
-                    && novarocks_type_contract::PartitionHashAlgorithm::NativeVariantV1
+                    && novarocks_type_contract::PartitionHashAlgorithm::VariantV1
                         .supports_partition_value_type(left))
         }
 }

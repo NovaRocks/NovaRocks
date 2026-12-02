@@ -681,7 +681,7 @@ fn format_failure(error: JsonError) -> RowFailure {
         JsonError::Value(cause) => cause.into(),
         JsonError::Depth => json_value::JsonValueError::Depth.into(),
         JsonError::InvalidText(_) => {
-            internal("Native JSON formatter unexpectedly parsed text").into()
+            internal("JSON value formatter unexpectedly parsed text").into()
         }
     }
 }

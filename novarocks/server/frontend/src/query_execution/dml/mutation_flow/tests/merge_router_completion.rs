@@ -48,7 +48,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
 
     let columns = vec![col("id"), col("v")];
     // Two source rows exercise the same matched UPDATE and unmatched INSERT
-    // branches as the native row-level scenario. The target supplies the exact
+    // branches as the row-level scenario. The target supplies the exact
     // locator and v3 lineage columns consumed by the production SQL builder.
     let query = merge_query_fixture(
         "(SELECT CAST(2 AS BIGINT) AS id, CAST(2 AS BIGINT) AS v, \
@@ -349,7 +349,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         .find(|summary| summary.kind() == novarocks_physical_plan::SummaryKind::WriteCounts)
         .unwrap();
     let sink_facts =
-        crate::native::fragment_encoder::frozen::tests::sink_targets_for_completed_fragment(
+        crate::rpc::fragment_encoder::frozen::tests::sink_targets_for_completed_fragment(
             router,
             physical.edges(),
         )
@@ -389,7 +389,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     wrong_role.get_mut(&summary.edge).unwrap().role =
         novarocks_physical_plan::OutputRole::WriterResults;
     assert!(
-        crate::native::fragment_encoder::frozen::tests::sink_targets_for_completed_fragment(
+        crate::rpc::fragment_encoder::frozen::tests::sink_targets_for_completed_fragment(
             router,
             &wrong_role
         )
@@ -399,7 +399,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     wrong_port.get_mut(&summary.edge).unwrap().source.port =
         novarocks_physical_plan::FragmentOutputPort::Root;
     assert!(
-        crate::native::fragment_encoder::frozen::tests::sink_targets_for_completed_fragment(
+        crate::rpc::fragment_encoder::frozen::tests::sink_targets_for_completed_fragment(
             router,
             &wrong_port
         )
@@ -408,7 +408,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     let mut missing_summary = physical.edges().clone();
     missing_summary.remove(&summary.edge);
     assert!(
-        crate::native::fragment_encoder::frozen::tests::sink_targets_for_completed_fragment(
+        crate::rpc::fragment_encoder::frozen::tests::sink_targets_for_completed_fragment(
             router,
             &missing_summary
         )
@@ -455,7 +455,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         .unwrap_or_else(|(error, _)| panic!("empty access: {error}"));
     let paired = CompletedPlanWithAccess::try_pair(candidate, access)
         .unwrap_or_else(|(error, _)| panic!("pair original completed plan: {error}"));
-    let freezes = crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread();
+    let freezes = crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
     let encoded = crate::query_execution::physical_encoding::encode_completed_plan_for_test(
         paired,
         &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
@@ -470,13 +470,13 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     )
     .expect("the normal encoder freezes this complete Router with its original sealed recipes");
     assert_eq!(
-        crate::native::fragment_encoder::frozen::tests::freezes_on_this_thread() - freezes,
+        crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread() - freezes,
         expected_fragments.len(),
         "each real completed fragment freezes once",
     );
     assert_eq!(
         encoded
-            .native
+            .compiled_fragments
             .fragment_ids()
             .collect::<std::collections::BTreeSet<_>>(),
         expected_fragments
@@ -493,7 +493,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
             delete_verification: None
         }
     );
-    let router_artifact = encoded.native.get(router_fragment).unwrap();
+    let router_artifact = encoded.compiled_fragments.get(router_fragment).unwrap();
     assert_eq!(
         router_artifact.facts().summary_outputs().write_counts,
         Some(expected_summary)
@@ -504,7 +504,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         "summary source is not a provider writer"
     );
 
-    // Decode the exact normal Native artifact; no alternate package author or
+    // Decode the exact normal artifact; no alternate package author or
     // test bytes are substituted. The session's two recipes must survive intact.
     let model =
         novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel::try_new(&control)
@@ -512,8 +512,8 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     let mut actual_writers = std::collections::BTreeSet::new();
     let mut compiled_finishes = 0;
     let mut decoded_assertions = 0;
-    for fragment in encoded.native.fragment_ids() {
-        let artifact = encoded.native.get(fragment).unwrap();
+    for fragment in encoded.compiled_fragments.fragment_ids() {
+        let artifact = encoded.compiled_fragments.get(fragment).unwrap();
         let carried = novarocks_task_codec::creation::decode_static_package(
             artifact.content(),
             novarocks_proto_codec::FieldPath::root("merge_freeze_component"),
@@ -622,7 +622,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
                 },
                 &control,
             )
-            .expect("the production SQL finish compiles from its normal Native package");
+            .expect("the production SQL finish compiles from its normal package");
             let ProgramNodeKind::TableFinish {
                 inputs,
                 input_roles,

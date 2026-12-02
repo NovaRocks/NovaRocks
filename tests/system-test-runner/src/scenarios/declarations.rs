@@ -55,7 +55,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "novarocks/result/render/**",
             "novarocks-server/**",
             "tests/system-test-runner/src/actors/sql.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
         ],
         "trino_protocol" => &[
             "novarocks/http-access/**",
@@ -99,7 +99,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "novarocks/execution-contract/**",
             "novarocks-server/**",
         ],
-        "native_trust" => &[
+        "rpc_trust" => &[
             "novarocks/query/trino-http/**",
             "tests/system-test-runner/src/actors/sql.rs",
             "novarocks/rpc/trust/**",
@@ -219,8 +219,8 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         ],
         "frontend_lifecycle"
         | "runtime_filter"
-        | "native_creation"
-        | "native_ingress"
+        | "task_creation"
+        | "rpc_ingress"
         | "execution_failure_prepared" => &[
             "novarocks/server/frontend/**",
             "novarocks/coordination/attempt/**",
@@ -263,7 +263,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "novarocks/sql/testkit/**",
             "tests/system-test-runner/src/actors/sql.rs",
             "tests/system-test-runner/src/actors/trino_protocol.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
         ],
         _ => &[
             "novarocks/server/frontend/**",
@@ -307,7 +307,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
                 "novarocks/query/trino-http/**",
                 "novarocks/result/render/**",
                 "tests/system-test-runner/src/actors/sql.rs",
-                "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+                "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
                 "tests/system-test-runner/src/scenarios/independent_root_target.rs",
                 "tests/system-test-runner/src/scenarios/result_delivery_inputs.rs",
                 "tests/system-test-runner/src/scenarios/result_delivery_trino_protocol.rs",
@@ -401,7 +401,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             [
                 "tests/system-test-runner/src/scenarios/connector.rs",
                 "tests/system-test-runner/src/scenarios/iceberg_delete_applicability.rs",
-                "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+                "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
                 "tests/system-test-runner/src/scenarios/writer_statement_actor.rs",
                 "docker/iceberg-rest/**",
                 "docker/fixture-inputs/**",
@@ -437,7 +437,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
                 "tests/system-test-runner/src/scenarios/query_concurrency_controls.rs",
                 "tests/system-test-runner/src/scenarios/query_concurrency_trino.rs",
                 "tests/system-test-runner/src/actors/trino_protocol.rs",
-                "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+                "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             ]
             .map(str::to_owned),
         );
@@ -466,7 +466,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
                     "tools/ci/fixtures/system-scenarios-base.toml",
                     "tests/system-test-runner/src/actors/sql.rs",
                     "tests/system-test-runner/src/scenarios/exchange_flow.rs",
-                    "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+                    "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
                     "tests/system-test-runner/src/scenarios/paimon/scan_statement_actor.rs",
                 ]
                 .map(str::to_owned),
@@ -500,7 +500,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
                 [
                     "novarocks/query/trino-http/**",
                     "tests/system-test-runner/src/actors/sql.rs",
-                    "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+                    "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
                 ]
                 .map(str::to_owned),
             );
@@ -535,13 +535,13 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "tests/system-test-runner/src/scenarios/distributed_writer_same_file.rs",
             "tests/system-test-runner/src/scenarios/distributed_writer_small_slots.rs",
             "tests/system-test-runner/src/scenarios/exchange_flow.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/storage_control_plan.rs",
             "tests/system-test-runner/src/scenarios/writer_statement_actor.rs",
         ],
         "connector" => &[
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/storage_control_plan.rs",
         ],
         "distributed_writer" => &[
@@ -552,32 +552,32 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "tests/system-test-runner/src/scenarios/distributed_writer_same_file.rs",
             "tests/system-test-runner/src/scenarios/distributed_writer_small_slots.rs",
             "tests/system-test-runner/src/scenarios/exchange_flow.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/storage_control_plan.rs",
             "tests/system-test-runner/src/scenarios/writer_statement_actor.rs",
         ],
         "exchange_flow" | "exchange_flow_cte_retained" => &[
             "tests/system-test-runner/src/scenarios/connector.rs",
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/storage_control_plan.rs",
         ],
         "execution_failure_prepared" => &[
-            "tests/system-test-runner/src/scenarios/native_rpc.rs",
-            "tests/system-test-runner/src/scenarios/native_creation.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/rpc.rs",
+            "tests/system-test-runner/src/scenarios/task_creation.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
         ],
         "iceberg_delete_applicability" => &[
             "tests/system-test-runner/src/scenarios/connector.rs",
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/storage_control_plan.rs",
         ],
         "iceberg_delete_warm" => &[
             "tests/system-test-runner/src/scenarios/connector.rs",
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs",
             "tests/system-test-runner/src/scenarios/iceberg_delete_applicability.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/paimon.rs",
             "tests/system-test-runner/src/scenarios/provider_mysql_actors.rs",
             "tests/system-test-runner/src/scenarios/scan_statement_actor.rs",
@@ -587,7 +587,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "tests/system-test-runner/src/scenarios/connector.rs",
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs",
             "tests/system-test-runner/src/scenarios/mv_uea7.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/storage_control_plan.rs",
         ],
         "listing_real_rest" => &[
@@ -595,13 +595,15 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs",
             "tests/system-test-runner/src/scenarios/listing.rs",
             "tests/system-test-runner/src/scenarios/mv_uea7.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/storage_control_plan.rs",
         ],
-        "memory_attribution" => &["tests/system-test-runner/src/scenarios/native_sql_controls.rs"],
+        "memory_attribution" => {
+            &["tests/system-test-runner/src/scenarios/sql_execution_controls.rs"]
+        }
         "mv_recovery" => &[
             "tests/system-test-runner/src/scenarios/mv_recovery/**",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/scan_statement_actor.rs",
             "tests/system-test-runner/src/scenarios/mv_uea7.rs",
             "tests/system-test-runner/src/scenarios/mv_uea7_documents.rs",
@@ -620,41 +622,41 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "tests/system-test-runner/src/scenarios/mv_uea7_storage.rs",
         ],
         "mv_uea7_storage" => &[
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/scan_statement_actor.rs",
             "tests/system-test-runner/src/scenarios/mv_recovery.rs",
             "tests/system-test-runner/src/scenarios/mv_uea7.rs",
             "tests/system-test-runner/src/scenarios/mv_uea7_documents.rs",
         ],
-        "native_creation" => &[
-            "tests/system-test-runner/src/scenarios/native_rpc.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+        "task_creation" => &[
+            "tests/system-test-runner/src/scenarios/rpc.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
         ],
-        "native_ingress" => &[
-            "tests/system-test-runner/src/scenarios/native_rpc.rs",
-            "tests/system-test-runner/src/scenarios/native_creation.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+        "rpc_ingress" => &[
+            "tests/system-test-runner/src/scenarios/rpc.rs",
+            "tests/system-test-runner/src/scenarios/task_creation.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
         ],
-        "native_trust" => &[
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
-            "tests/system-test-runner/src/scenarios/native_trust_controls.rs",
+        "rpc_trust" => &[
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
+            "tests/system-test-runner/src/scenarios/rpc_trust_controls.rs",
         ],
         "paimon" => &[
             "tests/system-test-runner/src/scenarios/connector.rs",
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/scan_statement_actor.rs",
             "tests/system-test-runner/src/scenarios/storage_control_plan.rs",
         ],
-        "runtime_filter" => &["tests/system-test-runner/src/scenarios/native_sql_controls.rs"],
+        "runtime_filter" => &["tests/system-test-runner/src/scenarios/sql_execution_controls.rs"],
         "table_maintenance" => &[
             "tests/system-test-runner/src/scenarios/mv_uea7.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
         ],
         "uea4_catalog_planning" => &[
             "tests/system-test-runner/src/scenarios/connector.rs",
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/paimon.rs",
             "tests/system-test-runner/src/scenarios/provider_mysql_actors.rs",
             "tests/system-test-runner/src/scenarios/scan_statement_actor.rs",
@@ -663,7 +665,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         "uea4_range_reads" => &[
             "tests/system-test-runner/src/scenarios/connector.rs",
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/paimon.rs",
             "tests/system-test-runner/src/scenarios/provider_mysql_actors.rs",
             "tests/system-test-runner/src/scenarios/scan_statement_actor.rs",
@@ -672,7 +674,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         "uea4_scan_readiness" => &[
             "tests/system-test-runner/src/scenarios/connector.rs",
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/paimon.rs",
             "tests/system-test-runner/src/scenarios/provider_mysql_actors.rs",
             "tests/system-test-runner/src/scenarios/scan_statement_actor.rs",
@@ -689,7 +691,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
     if module.starts_with("mv_") {
         for source in [
             "tests/system-test-runner/src/scenarios/mv_control_plan.rs",
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs",
             "tests/system-test-runner/src/scenarios/scan_statement_actor.rs",
         ] {
             if !paths.iter().any(|path| path == source) {
@@ -706,7 +708,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
     {
         paths.push("tests/system-test-runner/src/scenarios/scan_statement_actor.rs".into());
     }
-    if module == "native_creation" {
+    if module == "task_creation" {
         paths.push("tests/system-test-runner/src/actors/trino_protocol.rs".into());
     }
     if module == "exchange_flow_cte_retained" {
@@ -726,8 +728,8 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "novarocks/execution/local-compiler/**".into(),
             "novarocks/task-codec/**".into(),
             "tests/system-test-runner/src/scenarios/exchange_flow.rs".into(),
-            "tests/system-test-runner/src/scenarios/native_rpc.rs".into(),
-            "tests/system-test-runner/src/scenarios/native_creation.rs".into(),
+            "tests/system-test-runner/src/scenarios/rpc.rs".into(),
+            "tests/system-test-runner/src/scenarios/task_creation.rs".into(),
             "tests/system-test-runner/src/scenarios/query_lifecycle.rs".into(),
             "tests/system-test-runner/src/scenarios/result_delivery_root_protocol.rs".into(),
         ]);
@@ -748,14 +750,14 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "novarocks/execution/kernel/src/exec/operators/limit_processor.rs".into(),
             "novarocks/execution/kernel/src/exec/pipeline/**".into(),
             "novarocks/failpoint/src/observation_marker.rs".into(),
-            "tests/system-test-runner/src/scenarios/native_create_hold.rs".into(),
+            "tests/system-test-runner/src/scenarios/task_create_hold.rs".into(),
         ]);
         paths.extend([
             "novarocks/query/trino-http/**".into(),
             "tests/system-test-runner/src/actors/sql.rs".into(),
             "tests/system-test-runner/src/scenarios/connector.rs".into(),
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs".into(),
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs".into(),
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs".into(),
             "tests/system-test-runner/src/scenarios/paimon.rs".into(),
             "tests/system-test-runner/src/scenarios/scan_statement_actor.rs".into(),
             "tests/system-test-runner/src/scenarios/storage_control_plan.rs".into(),
@@ -785,7 +787,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
     if name.contains("vended-") || name == "catalog-state/drop-blocked-by-mv" {
         paths.push("tests/system-test-runner/src/scenarios/mv_uea7.rs".into());
     }
-    if module == "native_trust" && name.contains("vended-") {
+    if module == "rpc_trust" && name.contains("vended-") {
         paths.push("tests/system-test-runner/src/scenarios/connector.rs".into());
     }
     if name == "catalog-state/drop-blocked-by-mv" {
@@ -857,17 +859,17 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
     }
     if module == "exchange_flow" {
         declaration.basis = Some(
-            "Fresh native FE+3BE and a private managed-runtime Hadoop Iceberg warehouse; original invocation budget, authenticated finite statement/role scopes, exact stream fault receipts, actual SlotPool/call guards and joined SQL/process owners. No shared fixture mutation or prepared benchmark input.",
+            "Fresh FE+3BE and a private managed-runtime Hadoop Iceberg warehouse; original invocation budget, authenticated finite statement/role scopes, exact stream fault receipts, actual SlotPool/call guards and joined SQL/process owners. No shared fixture mutation or prepared benchmark input.",
         );
     }
     if module == "exchange_flow_cte_retained" {
         declaration.basis = Some(
-            "Fresh native FE+3BE with a private partitioned Iceberg fixture. The original Trino statement and bounded authenticated hold are bound to the same signed probe Unit; only the declared finite TaskProtocol and ExchangeSnapshot observations are enabled. Proof uses the receiver's accepted Consumed close, exact original result or cancellation, and joined process/fault owners.",
+            "Fresh FE+3BE with a private partitioned Iceberg fixture. The original Trino statement and bounded authenticated hold are bound to the same signed probe Unit; only the declared finite TaskProtocol and ExchangeSnapshot observations are enabled. Proof uses the receiver's accepted Consumed close, exact original result or cancellation, and joined process/fault owners.",
         );
     }
     if module == "exchange_normal_close" {
         declaration.basis = Some(
-            "Fresh native FE+3BE, independent raw Task attempts and exact process scopes; the multicast case also authenticates and holds an actual granted Data Unit during withdrawal. The same-edge control uses the original pre-open withdrawal. Root End, Task exits and resource convergence are observed.",
+            "Fresh FE+3BE, independent raw Task attempts and exact process scopes; the multicast case also authenticates and holds an actual granted Data Unit during withdrawal. The same-edge control uses the original pre-open withdrawal. Root End, Task exits and resource convergence are observed.",
         );
     }
     if name == "connector/distributed-writer-row-level-small-slots" {
@@ -882,7 +884,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "tests/system-test-runner/fixtures/trino_query_probe.py".into(),
         ]);
     }
-    use super::native_creation::constant_capacity::{
+    use super::task_creation::constant_capacity::{
         DEFAULT_FOLD, DEFAULT_STATIC, LARGE_STATIC, OVERSIZE,
     };
     if matches!(
@@ -898,8 +900,8 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "novarocks/resource/workload-control/**".into(),
             "novarocks-server/**".into(),
             "tools/ci/fixtures/system-scenarios-base.toml".into(),
-            "tests/system-test-runner/src/scenarios/native_creation_constant_capacity.rs".into(),
-            "tests/system-test-runner/src/scenarios/native_creation_constant_markers.rs".into(),
+            "tests/system-test-runner/src/scenarios/task_creation_constant_capacity.rs".into(),
+            "tests/system-test-runner/src/scenarios/task_creation_constant_markers.rs".into(),
             "tests/system-test-runner/src/scenarios/query_lifecycle.rs".into(),
             "tests/system-test-runner/src/scenarios/task_evidence.rs".into(),
         ]);
@@ -908,13 +910,13 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
                 "Fresh managed 1FE+3BE at default query and Client window limits. Generates the 990,000-unit ASCII and alternating 8,193-row SQL inputs, checks typed row bags, exact statement and Task evidence, and original resource/role cleanup."
             }
             DEFAULT_FOLD => {
-                "Independent managed 1FE+3BE at the same defaults. Generates a one-row rpad workload with a 9 MiB result before short projection, checks the typed Trino row and the function_translate step-four row, original Native Task exit, and resource/role cleanup."
+                "Independent managed 1FE+3BE at the same defaults. Generates a one-row rpad workload with a 9 MiB result before short projection, checks the typed Trino row and the function_translate step-four row, original Task exit, and resource/role cleanup."
             }
             LARGE_STATIC => {
                 "Fresh managed 1FE+3BE generates a 9 MiB literal and six 3 MiB literals. Raises only the FE SQL text length and uses the default Client window, verifies typed Trino rows and linked IPC/Values evidence on an exact released Task, and checks resource/role cleanup."
             }
             OVERSIZE => {
-                "Fresh managed 1FE+3BE uses an 8 MiB ordinary Native request limit on every role. The 9 MiB optional fold must freeze, fail in FE before CreateTask is sent, and surface one typed resource rejection on attempt 1. Observes actual Task, resource and role cleanup."
+                "Fresh managed 1FE+3BE uses an 8 MiB ordinary Request limit on every role. The 9 MiB optional fold must freeze, fail in FE before CreateTask is sent, and surface one typed resource rejection on attempt 1. Observes actual Task, resource and role cleanup."
             }
             _ => unreachable!(),
         });
@@ -1061,7 +1063,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
                 | "frontend_lifecycle"
         ) || name.contains("vended-")
             || name == "catalog-state/drop-blocked-by-mv"
-            || module == "native_trust"
+            || module == "rpc_trust"
         {
             (
                 "fixture",
@@ -1119,7 +1121,7 @@ mod tests {
     }
 
     #[test]
-    fn every_native_scenario_declares_shared_process_and_session_owners() {
+    fn every_scenario_declares_shared_process_and_session_owners() {
         let scenarios = super::super::all();
         assert!(!scenarios.is_empty());
         for scenario in scenarios {

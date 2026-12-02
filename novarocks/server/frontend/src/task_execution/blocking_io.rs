@@ -226,8 +226,7 @@ impl Drop for ConnectorBlockingIoJoinPin {
 /// Installing a cause is not completion: only that job's original join does it.
 pub(crate) struct ConnectorSourceCloseResult<'a> {
     failure: &'a Mutex<Option<Arc<novarocks_spi::connector::ConnectorError>>>,
-    worker_failure:
-        Option<&'a Mutex<Option<novarocks_query::cpu::QueryBlockingFailure>>>,
+    worker_failure: Option<&'a Mutex<Option<novarocks_query::cpu::QueryBlockingFailure>>>,
     source_drop_unproven: Option<&'a AtomicBool>,
 }
 impl<'a> ConnectorSourceCloseResult<'a> {

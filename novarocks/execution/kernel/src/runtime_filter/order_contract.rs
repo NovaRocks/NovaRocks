@@ -170,7 +170,7 @@ mod tests {
     }
 
     // Owner-local evidence uses the actual original tracker and strict contract
-    // author, not a private allocator trace, Native or GLOBAL qualification.
+    // author, not a private allocator trace, or GLOBAL qualification.
     #[test]
     fn ordered_contract_ref_preserves_legacy_arc_and_last_paid_whole_alias() {
         let frozen = frozen_utf8_order();

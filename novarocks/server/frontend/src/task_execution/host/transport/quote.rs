@@ -21,15 +21,13 @@ use super::{
     send,
 };
 use crate::{
-    native::task_transport::{
-        clone_input_backing, original_run_encoding, wire::EncodedMethodBatch,
-    },
+    rpc::task_transport::{clone_input_backing, original_run_encoding, wire::EncodedMethodBatch},
     task_execution::intent::{OperationAcknowledgement, OperationIntent},
 };
 use novarocks_execution_contract::{ParticipationRef, TaskOperationId};
 use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::{TransportBudget, operation::ReceiptHeader};
-use novarocks_workload_control::{WorkError, joint_admission::NativeAsyncActionQuote};
+use novarocks_workload_control::{WorkError, joint_admission::RpcAsyncActionQuote};
 use std::{alloc::Layout, num::NonZeroU64};
 
 /// P10a supplies layouts from its actual credentialed carrier/Source factories.
@@ -61,8 +59,8 @@ pub(crate) fn original_run(
     source: SourceLayouts<'_>,
 ) -> Result<
     (
-        NativeAsyncActionQuote,
-        novarocks_native_adapter::native_codec::NativeUnaryEncodingPlan,
+        RpcAsyncActionQuote,
+        novarocks_native_adapter::rpc_codec::UnaryEncodingPlan,
     ),
     WorkError,
 > {
@@ -88,8 +86,8 @@ pub(super) fn original_run_with_reports(
     reports: usize,
 ) -> Result<
     (
-        NativeAsyncActionQuote,
-        novarocks_native_adapter::native_codec::NativeUnaryEncodingPlan,
+        RpcAsyncActionQuote,
+        novarocks_native_adapter::rpc_codec::UnaryEncodingPlan,
     ),
     WorkError,
 > {
@@ -113,18 +111,19 @@ pub(super) fn original_run_with_reports(
     // destroy_pre releases P and its waits before GatedBody exists. The tuple
     // coexists with body creation; the encode F is allocated only after that
     // tuple has exited. Only the greatest supported phase is charged here.
-    // ReservedNativeDial can move from preparation into the actual body. Keep
-    // this original Native envelope across both phases, once. Its two notified
+    // ReservedRpcDial can move from preparation into the actual body. Keep
+    // this original RPC envelope across both phases, once. Its two notified
     // allocations also cover the exclusive warm generation/stream wait pair.
-    let native =
-        layout_sum(&crate::native::transport::NativeChannelSource::owned_source_layouts())?;
+    let source_layout =
+        layout_sum(&crate::rpc::transport::RpcChannelSource::owned_source_layouts())?;
     // The original Apply row moves the grants out of their distinct loan
     // records; both buffers can coexist during attachment.
-    let attached_inputs = array::<
-        novarocks_workload_control::joint_admission::NativeQueuedInputGrant,
-    >(operations.len())?
-    .size();
-    let owned_peak = native
+    let attached_inputs =
+        array::<novarocks_workload_control::joint_admission::RpcQueuedInputGrant>(
+            operations.len(),
+        )?
+        .size();
+    let owned_peak = source_layout
         .checked_add(preparation.max(transition).max(encoded))
         .and_then(|peak| peak.checked_add(attached_inputs))
         .and_then(|peak| peak.checked_add(reports))
@@ -155,8 +154,8 @@ pub(crate) fn original_run_for_factory(
     source: SourceLayouts<'_>,
 ) -> Result<
     (
-        NativeAsyncActionQuote,
-        novarocks_native_adapter::native_codec::NativeUnaryEncodingPlan,
+        RpcAsyncActionQuote,
+        novarocks_native_adapter::rpc_codec::UnaryEncodingPlan,
     ),
     WorkError,
 > {
@@ -177,15 +176,15 @@ fn original_run_inventory(
     owned_peak: usize,
 ) -> Result<
     (
-        NativeAsyncActionQuote,
-        novarocks_native_adapter::native_codec::NativeUnaryEncodingPlan,
+        RpcAsyncActionQuote,
+        novarocks_native_adapter::rpc_codec::UnaryEncodingPlan,
     ),
     WorkError,
 > {
     let first = operations.first().ok_or(WorkError::Conflict)?;
     if operations.len() > budget.max_batch_items()
         || operations.iter().any(|op| {
-            op.native_run_key() != first.native_run_key()
+            op.backend_run_key() != first.backend_run_key()
                 || op.backend_process_id() != first.backend_process_id()
                 || op.requires_control_progress() != first.requires_control_progress()
         })
@@ -218,20 +217,19 @@ fn original_run_inventory(
     for layout in source.original {
         add(&mut metadata, layout.size())?;
     }
-    let (tail, frame, body) =
-        novarocks_native_adapter::native_lane::native_request_custody_layouts()
-            .map_err(|_| WorkError::ArithmeticOverflow)?;
+    let (tail, frame, body) = novarocks_native_adapter::rpc_lane::rpc_request_custody_layouts()
+        .map_err(|_| WorkError::ArithmeticOverflow)?;
     for layout in [
         tail,
         frame,
         body,
-        novarocks_native_adapter::native_codec::original_operation_encoder_layout(),
+        novarocks_native_adapter::rpc_codec::original_operation_encoder_layout(),
     ] {
         add(&mut metadata, layout.size())?;
     }
     add(
         &mut metadata,
-        novarocks_workload_control::joint_admission::NativeDispatchSource::metadata_backing_bytes(
+        novarocks_workload_control::joint_admission::RpcDispatchSource::metadata_backing_bytes(
             operations.len(),
         )?,
     )?;
@@ -251,7 +249,7 @@ fn original_run_inventory(
         .checked_add(plan.peak_bytes())
         .ok_or(WorkError::ArithmeticOverflow)?;
     Ok((
-        NativeAsyncActionQuote::for_original_native_transport(
+        RpcAsyncActionQuote::for_original_rpc_transport(
             nz(operations.len())?,
             nz(metadata)?,
             nz(cloned.max(1))?,
@@ -273,7 +271,7 @@ fn original_run_inventory(
 pub(crate) fn queued_input(
     new_payload_backing: usize,
     source: SourceLayouts<'_>,
-) -> Result<novarocks_workload_control::joint_admission::NativeQueuedInputQuote, WorkError> {
+) -> Result<novarocks_workload_control::joint_admission::RpcQueuedInputQuote, WorkError> {
     let layouts = super::queued_job::owned_preparation_layouts();
     let preparation = layout_sum(&[layouts[0], layouts[4]])?;
     let body = layout_sum(&[layouts[1], layouts[2], layouts[3]])?;
@@ -292,7 +290,7 @@ pub(crate) fn queued_input_for_factory(
     new_payload_backing: usize,
     factory: Layout,
     source: SourceLayouts<'_>,
-) -> Result<novarocks_workload_control::joint_admission::NativeQueuedInputQuote, WorkError> {
+) -> Result<novarocks_workload_control::joint_admission::RpcQueuedInputQuote, WorkError> {
     queued_input_inventory(new_payload_backing, factory, source, 0)
 }
 fn queued_input_inventory(
@@ -300,17 +298,19 @@ fn queued_input_inventory(
     factory: Layout,
     source: SourceLayouts<'_>,
     owned_peak: usize,
-) -> Result<novarocks_workload_control::joint_admission::NativeQueuedInputQuote, WorkError> {
+) -> Result<novarocks_workload_control::joint_admission::RpcQueuedInputQuote, WorkError> {
     let mut metadata = Layout::new::<OriginalQueuedInput>().size();
     add(&mut metadata, factory.size())?;
     add(&mut metadata, owned_peak)?;
     for layout in source.original {
         add(&mut metadata, layout.size())?;
     }
-    Ok(novarocks_workload_control::joint_admission::NativeQueuedInputQuote::for_original_native_input(
-        nz(metadata)?,
-        u64::try_from(new_payload_backing).map_err(|_| WorkError::ArithmeticOverflow)?,
-    ))
+    Ok(
+        novarocks_workload_control::joint_admission::RpcQueuedInputQuote::for_original_rpc_input(
+            nz(metadata)?,
+            u64::try_from(new_payload_backing).map_err(|_| WorkError::ArithmeticOverflow)?,
+        ),
+    )
 }
 
 #[cfg(test)]

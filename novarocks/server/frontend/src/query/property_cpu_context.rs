@@ -18,7 +18,6 @@
 //! The original constant evaluator environment shared by Catalog and Table DDL.
 
 use novarocks_functions::ConstantValue;
-use novarocks_sql_parser::ast::Expr;
 use novarocks_query::sql::property_evaluation::{
     DdlPropertyConstantError, DdlPropertyConstantPort,
 };
@@ -29,6 +28,7 @@ use novarocks_sql::{
     },
     sql_mode::SqlSemanticSettings,
 };
+use novarocks_sql_parser::ast::Expr;
 use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 use std::sync::{Arc, RwLock};
 

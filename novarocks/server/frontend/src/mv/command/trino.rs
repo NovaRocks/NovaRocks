@@ -6,7 +6,6 @@ use novarocks_mv::engine_properties::{
     MvEnginePropertyError, MvEnginePropertyErrorKind, engine_property_declarations,
     prepare_create_engine_properties,
 };
-use novarocks_sql_parser::ast::{ObjectName, StatementProperty, TrinoCreateMaterializedView};
 use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
     sql::{
@@ -23,6 +22,7 @@ use novarocks_spi::connector::{
     ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorError,
     ConnectorProviderBindingKey,
 };
+use novarocks_sql_parser::ast::{ObjectName, StatementProperty, TrinoCreateMaterializedView};
 use novarocks_type_contract::PureCompileControl;
 
 use crate::mv::domain::application::MvCreateStorage;

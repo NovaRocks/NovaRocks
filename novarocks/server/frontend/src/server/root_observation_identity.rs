@@ -17,13 +17,13 @@
 
 //! Default-off independent original-FE observation, with no MySQL gate owner.
 use crate::application::FrontendApplicationError;
-use novarocks_rpc_trust::{NativeProcessIdentity, NativeTrust};
+use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
 use novarocks_types::FrontendProcessId;
 use std::io::{self, Write};
 
 pub(super) const DOMAIN: &str = "root-observation";
 pub(super) fn emit(
-    trust: &NativeTrust,
+    trust: &RpcTrust,
     grants: Vec<novarocks_failpoint::scope::GrantHandle>,
 ) -> Result<Option<novarocks_failpoint::scope::ActionClaim>, FrontendApplicationError> {
     if grants.is_empty() {
@@ -53,9 +53,9 @@ pub(super) fn emit(
         ));
     }
 
-    let Some(NativeProcessIdentity::Frontend(frontend)) = trust.local_process_identity() else {
+    let Some(RpcProcessIdentity::Frontend(frontend)) = trust.local_process_identity() else {
         return Err(FrontendApplicationError::server(
-            "root observation requires actual FE NativeTrust identity",
+            "root observation requires actual FE RpcTrust identity",
         ));
     };
     let mut claim = grant
@@ -88,7 +88,7 @@ fn write_marker(output: &mut impl Write, frontend: FrontendProcessId) -> io::Res
 mod tests {
     use super::*;
     #[test]
-    fn original_native_uuid_literal_has_no_gate_or_secret_fields() {
+    fn original_uuid_literal_has_no_gate_or_secret_fields() {
         let mut bytes = Vec::new();
         write_marker(
             &mut bytes,
@@ -157,22 +157,22 @@ mod authorization_tests {
         DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole,
     };
     use novarocks_rpc_trust::{
-        DeploymentId, NativeCallerSubject, NativeTransportMode, ValidatedSharedSecret,
+        DeploymentId, RpcCallerSubject, RpcTransportMode, ValidatedSharedSecret,
     };
     use std::time::{Duration, Instant};
 
-    fn trust(frontend: FrontendProcessId) -> NativeTrust {
-        let trust = NativeTrust::new(
+    fn trust(frontend: FrontendProcessId) -> RpcTrust {
+        let trust = RpcTrust::new(
             DeploymentId::parse("root-observation-owner-test").unwrap(),
             ValidatedSharedSecret::new(novarocks_secret::SecretValue::new(
                 "0123456789abcdef0123456789abcdef",
             ))
             .unwrap(),
-            NativeCallerSubject::parse("fe@127.0.0.1:19040").unwrap(),
-            NativeTransportMode::Disabled,
+            RpcCallerSubject::parse("fe@127.0.0.1:19040").unwrap(),
+            RpcTransportMode::Disabled,
         );
         trust
-            .bind_process_identity(NativeProcessIdentity::Frontend(frontend))
+            .bind_process_identity(RpcProcessIdentity::Frontend(frontend))
             .unwrap();
         trust
     }

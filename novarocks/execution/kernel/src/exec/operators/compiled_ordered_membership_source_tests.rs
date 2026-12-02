@@ -17,7 +17,7 @@
 
 //! Ordered and membership coexistence under the original checked component
 //! rebuild author. This is NOT physical-compiler mixed-route, Worker feedback
-//! or Native qualification. The real source, gate, key evaluators and creators
+//! or distributed qualification. The real source, gate, key evaluators and creators
 //! execute; local artifacts only declare literal scalar membership.
 use super::*;
 use crate::exec::operators::runtime_filter::CompiledRuntimeFilterConsumers;

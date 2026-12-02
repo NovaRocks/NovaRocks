@@ -590,7 +590,7 @@ mod tests {
             ]
         );
 
-        // These are native metadata edits with different layouts, so the SDK
+        // These are metadata edits with different layouts, so the SDK
         // records both supplied historical identities instead of deduplicating
         // them as a shape-compatible spec.
         let ambiguous = TableMetadataBuilder::new_from_metadata(history, None)

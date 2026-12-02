@@ -7,11 +7,11 @@ use crate::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
 use novarocks_constant_contract::ConstantValue;
+use novarocks_sql::compiler::RequiredConstantTarget;
 use novarocks_sql_parser::{
     Span,
     ast::{Expr, ObjectName, TrinoCall},
 };
-use novarocks_sql::compiler::RequiredConstantTarget;
 use novarocks_user_error::{
     ErrorCodeDescriptor, ErrorCodeId, ErrorCodeStatus, ErrorPhase, RetryClass, UserError,
 };

@@ -40,7 +40,7 @@ use novarocks_memory::{
     AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TeardownEvidence, TopUpPolicy,
     lane::{RecordRef, global_store},
 };
-use novarocks_native_adapter::backend_task_execution::node_test_support::NativeNodePreparation;
+use novarocks_native_adapter::backend_task_execution::node_test_support::RpcNodePreparation;
 use novarocks_native_adapter::backend_task_execution::{
     CompiledPackageInterpreter, CompiledTaskOptions, CompiledTaskProgram,
     PreparedProjectMetadataForTest, ProjectMetadataHost, ProjectMetadataJournal,
@@ -261,7 +261,7 @@ fn compile(
     let mut types = TypeMaterializationJournal::default();
     let mut type_host = TypeMaterializationHost::new(binding, preparation, &mut types);
     let mut project_host = ProjectMetadataHost::new(binding, preparation, journal);
-    novarocks_native_adapter::backend_task_execution::compile_native_package_with_funding_for_test(
+    novarocks_native_adapter::backend_task_execution::compile_rpc_package_with_funding_for_test(
         &interpreter(),
         bytes,
         CompiledTaskOptions {
@@ -317,7 +317,7 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
         let binding = binding(64 << 20);
         let tracker = construction_tracker();
         let bytes = source(ty.clone(), 512);
-        let owner = NativeNodePreparation::new(preparation_identity(binding.execution()));
+        let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
         let loan = owner.loan();
         let mut journal = ProjectMetadataJournal::default();
         let compiled = compile(&bytes, &binding, &tracker, &loan, &mut journal);
@@ -471,7 +471,7 @@ fn project_original_schema_host_preserves_capacity_and_worker_stop_before_body()
     let binding = binding(64 << 20);
     let tracker = construction_tracker();
     let bytes = source(json(), 512);
-    let owner = NativeNodePreparation::new(preparation_identity(binding.execution()));
+    let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     let loan = owner.loan();
     let mut journal = ProjectMetadataJournal::default();
     let first = compile(&bytes, &binding, &tracker, &loan, &mut journal);
@@ -539,7 +539,7 @@ fn project_original_schema_host_preserves_real_qualified_shared_shortage_before_
     let binding = binding(TOTAL);
     let tracker = construction_tracker();
     let bytes = source(json(), 512);
-    let owner = NativeNodePreparation::new(preparation_identity(binding.execution()));
+    let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     let loan = owner.loan();
     let mut journal = ProjectMetadataJournal::default();
     let compiled = compile(&bytes, &binding, &tracker, &loan, &mut journal);
@@ -605,7 +605,7 @@ fn project_original_schema_host_preserves_real_qualified_shared_shortage_before_
     };
     assert_eq!(journal.shortage.as_ref(), Some(receipt));
     assert!(receipt.coverage.complete);
-    // This helper consumes the actual native producer. Error rollback drops
+    // This helper consumes the actual producer. Error rollback drops
     // its last program owner after the host issued a complete receipt; those
     // genuine frees invalidate freshness. The nominal receipt survives, but
     // cannot be reused as a fresh admission verdict after that lifecycle cut.

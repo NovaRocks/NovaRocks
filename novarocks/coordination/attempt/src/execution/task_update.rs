@@ -253,7 +253,7 @@ impl QueryTaskExecution {
                 self.discard_unsent_split(
                     operation,
                     crate::split_delivery::SplitDeliverySettlement::Unknown(
-                        "split assignment stopped before Native dispatch".to_owned(),
+                        "split assignment stopped before Dispatch".to_owned(),
                     ),
                 );
             }

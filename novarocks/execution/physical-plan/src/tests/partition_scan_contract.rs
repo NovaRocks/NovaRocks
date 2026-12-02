@@ -23,7 +23,7 @@ fn bucket_scheme(seed: u8) -> BucketPartitionScheme {
     BucketPartitionScheme {
         space: PartitionSpaceId::try_new([seed; 32]).unwrap(),
         bucket_count: 16,
-        hash: PartitionHashAlgorithm::NativeBucketCrc32V1,
+        hash: PartitionHashAlgorithm::BucketCrc32V1,
         layout: BucketLayoutAlgorithm::DenseZeroBasedV1,
         ordinal_domain: BucketOrdinalDomainProof {
             first_ordinal: 0,
@@ -576,7 +576,7 @@ fn colocated_join_requires_exact_bucket_shuffle_compatibility() {
 #[test]
 fn bucket_hash_and_dense_ordinal_domain_are_validated() {
     let mut wrong_hash = bucket_scheme(63);
-    wrong_hash.hash = PartitionHashAlgorithm::NativeExchangeV1;
+    wrong_hash.hash = PartitionHashAlgorithm::ExchangeV1;
     let wrong_hash_right = wrong_hash.clone();
     assert!(contains_error(
         finish_join(

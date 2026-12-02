@@ -1579,7 +1579,7 @@ fn materialize_runtime_filter(
                         null_ordering: *null_ordering,
                     },
                     inclusive: true,
-                    comparator: OrderedComparisonAlgorithm::NativeScalarOrderV1,
+                    comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
                 },
                 lifecycle: RuntimeFilterLifecycle::MonotonicUpdates,
                 reduction: RuntimeFilterReduction::TightenOrderedBound,
@@ -3511,7 +3511,7 @@ impl<'a> ContractLoweringVisitor<'a> {
     /// being compared. Minting a space per exchange instead would have made
     /// that depend on the order the lowering happened to visit them in.
     fn allocate_hash_scheme(&mut self) -> Result<HashPartitionScheme, ContractLoweringError> {
-        self.allocate_exchange_hash_scheme(PartitionHashAlgorithm::NativeExchangeV1)
+        self.allocate_exchange_hash_scheme(PartitionHashAlgorithm::ExchangeV1)
     }
 
     fn allocate_exchange_hash_scheme(
@@ -3529,8 +3529,8 @@ impl<'a> ContractLoweringVisitor<'a> {
             return Ok(scheme.clone());
         }
         let partition_class = match algorithm {
-            PartitionHashAlgorithm::NativeExchangeV1 => b"sql-exchange".as_slice(),
-            PartitionHashAlgorithm::NativeExchangeV2 => b"sql-exchange-v2".as_slice(),
+            PartitionHashAlgorithm::ExchangeV1 => b"sql-exchange".as_slice(),
+            PartitionHashAlgorithm::ExchangeV2 => b"sql-exchange-v2".as_slice(),
             algorithm if algorithm.is_variant() => algorithm.stable_name().as_bytes(),
             _ => {
                 return Err(ContractLoweringError::InvalidPlanIdentity {
@@ -4658,7 +4658,7 @@ impl<'a> ContractLoweringVisitor<'a> {
     ) -> Result<HashPartitionScheme, ContractLoweringError> {
         let mut scheme = self.allocate_hash_scheme()?;
         scheme.definition.algorithm =
-            novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1;
+            novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1;
         // Writer instance counts are independent of pipeline DOP.
         scheme.count.admissible = PartitionCountDomain {
             min: 1,
@@ -6180,9 +6180,9 @@ impl<'a> ContractLoweringVisitor<'a> {
         let join_hash = if join.condition.keys().iter().any(|condition| {
             novarocks_type_contract::contains_variant(condition.left.value_type.value_type())
         }) {
-            PartitionHashAlgorithm::NativeVariantV1
+            PartitionHashAlgorithm::VariantV1
         } else {
-            PartitionHashAlgorithm::NativeExchangeV1
+            PartitionHashAlgorithm::ExchangeV1
         };
         let mut lowered_children: [Option<LoweredNode>; 2] = [None, None];
         let mut shared_hash_scheme = None;
@@ -7164,8 +7164,8 @@ impl<'a> ContractLoweringVisitor<'a> {
 
             let input = self.lower_node(child)?;
             if let Distribution::Hash { scheme, .. } = &input.properties.distribution {
-                if (algorithm == PartitionHashAlgorithm::NativeExchangeV2)
-                    != (scheme.definition.algorithm == PartitionHashAlgorithm::NativeExchangeV2)
+                if (algorithm == PartitionHashAlgorithm::ExchangeV2)
+                    != (scheme.definition.algorithm == PartitionHashAlgorithm::ExchangeV2)
                 {
                     return Err(ContractLoweringError::InvalidSetOp {
                         detail: "partitioned set input needs shuffle into its comparison key domain",
@@ -7946,13 +7946,13 @@ impl<'a> ContractLoweringVisitor<'a> {
                             keys: placed,
                             scheme,
                         },
-                        PartitionHashAlgorithm::NativeVariantGroupingV1,
+                        PartitionHashAlgorithm::VariantGroupingV1,
                     ) => {
                         placed.as_ref() == keys.as_slice()
                             && scheme.definition.algorithm == identity
                     }
                     (Distribution::Singleton, _) => true,
-                    (_, PartitionHashAlgorithm::NativeVariantGroupingV1) => false,
+                    (_, PartitionHashAlgorithm::VariantGroupingV1) => false,
                     (
                         Distribution::Hash {
                             keys: placed,
@@ -7966,7 +7966,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                             .collect::<Result<Vec<_>, _>>()?;
                         let placement =
                             PartitionHashAlgorithm::for_grouping_value_types(&placement_types);
-                        (placement != PartitionHashAlgorithm::NativeExchangeV2
+                        (placement != PartitionHashAlgorithm::ExchangeV2
                             || scheme.definition.algorithm == placement)
                             && distribution_colocates(&child.properties.distribution, &keys)
                     }
@@ -9436,7 +9436,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             self.current_fragment = destination;
             let mut scheme = self.allocate_hash_scheme()?;
             scheme.definition.algorithm =
-                novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1;
+                novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1;
             scheme.count.admissible = PartitionCountDomain {
                 min: 1,
                 max: novarocks_physical_plan::MAX_PARTITION_COUNT,
@@ -13115,7 +13115,7 @@ fn distribution_colocates(distribution: &Distribution, keys: &[ValueId]) -> bool
     match distribution {
         Distribution::Singleton => true,
         Distribution::Hash { scheme, .. }
-            if scheme.definition.algorithm == PartitionHashAlgorithm::NativeVariantGroupingV1 =>
+            if scheme.definition.algorithm == PartitionHashAlgorithm::VariantGroupingV1 =>
         {
             false
         }
@@ -13138,7 +13138,7 @@ fn aggregate_output_distribution(input: &PhysicalProperties, output: &[ValueId])
     match &input.distribution {
         Distribution::Singleton => Distribution::Singleton,
         Distribution::Hash { scheme, .. }
-            if scheme.definition.algorithm == PartitionHashAlgorithm::NativeVariantGroupingV1 =>
+            if scheme.definition.algorithm == PartitionHashAlgorithm::VariantGroupingV1 =>
         {
             Distribution::Unconstrained
         }
@@ -15392,7 +15392,7 @@ mod tests {
                 max: 8,
                 requires_power_of_two: true,
             },
-            algorithm: PartitionHashAlgorithm::NativeExchangeV1,
+            algorithm: PartitionHashAlgorithm::ExchangeV1,
         }
     }
 
@@ -15400,7 +15400,7 @@ mod tests {
         ProviderBucketPartitionScheme {
             space: crate::compiler::ProviderPartitionSpaceToken::from_bytes([seed; 32]),
             bucket_count: 16,
-            hash: PartitionHashAlgorithm::NativeBucketCrc32V1,
+            hash: PartitionHashAlgorithm::BucketCrc32V1,
             layout: BucketLayoutAlgorithm::DenseZeroBasedV1,
             ordinal_domain: crate::compiler::ProviderBucketOrdinalDomainProof {
                 first_ordinal: 0,
@@ -15761,7 +15761,7 @@ mod tests {
         assert!(
             matches!(&edge.partitioning.source, Distribution::Hash { keys, scheme }
             if keys.as_ref() == [*source_key] && scheme.definition.algorithm ==
-                novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1)
+                novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1)
         );
         let writer_fragment = &plan.fragments()[&edge.destination.fragment];
         assert_eq!(
@@ -17047,7 +17047,7 @@ mod tests {
         };
         assert_eq!(
             scheme.definition.algorithm,
-            novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1
+            novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
         );
         assert_eq!(
             scheme.count.admissible.max,
@@ -17587,7 +17587,7 @@ mod tests {
                 max: 8,
                 requires_power_of_two: true,
             },
-            algorithm: PartitionHashAlgorithm::NativeExchangeV1,
+            algorithm: PartitionHashAlgorithm::ExchangeV1,
         };
 
         let control = crate::compiler::SqlCompileControl::unbounded();
@@ -17608,7 +17608,7 @@ mod tests {
         assert_ne!(provider.count.id, sql_exchange.count.id);
 
         let mut drifted = scheme;
-        drifted.algorithm = PartitionHashAlgorithm::NativeBucketCrc32V1;
+        drifted.algorithm = PartitionHashAlgorithm::BucketCrc32V1;
         assert!(matches!(
             visitor.lower_provider_hash_scheme(&read, &drifted),
             Err(ContractLoweringError::ProviderRead { detail })
@@ -20868,7 +20868,7 @@ mod tests {
         };
         assert_eq!(
             scheme.definition.algorithm,
-            novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1
+            novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
         );
         assert_eq!(
             keys.len(),
@@ -21307,7 +21307,9 @@ mod tests {
                     value_type: declared.clone(),
                 },
                 2 => TypedExpr {
-                    kind: ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(literal_int32(2))),
+                    kind: ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(literal_int32(
+                        2,
+                    ))),
                     value_type: declared.clone(),
                 },
                 _ => literal_int32(row),

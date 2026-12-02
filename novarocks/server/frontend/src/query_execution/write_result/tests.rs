@@ -345,12 +345,11 @@ fn original_assembly_budget(
             ResultWindowClass::Internal,
         )
         .unwrap();
-    let binding =
-        novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
-            &root.owner.scope(),
-            window.retain_alias(),
-        )
-        .unwrap();
+    let binding = novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
+        &root.owner.scope(),
+        window.retain_alias(),
+    )
+    .unwrap();
     (control, root, binding)
 }
 

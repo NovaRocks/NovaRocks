@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Frontend-owned SQL admission and native assembly boundary.
+//! Frontend-owned SQL admission and assembly boundary.
 
 use std::sync::Arc;
 
@@ -28,7 +28,6 @@ use crate::query_execution::kernels::{
     QueryPreparationKernel, SystemTableQueryKernel, ViewExecutionKernel,
 };
 use crate::query_execution::planning::sql_compile_control_from_execution;
-use novarocks_sql_parser::ast::Query;
 use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_proto_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
@@ -39,6 +38,7 @@ use novarocks_sql::analyze_error::AnalyzeError;
 use novarocks_sql::compiler::{
     ExplainLevel, SqlCompileError, SqlCompileIntent, SqlPlanningEnvironment, SqlSessionContext,
 };
+use novarocks_sql_parser::ast::Query;
 
 /// Application intent is supplied by the caller, never inferred from a
 /// physical plan's column count. Wire installation remains a separate cut.
@@ -499,9 +499,7 @@ mod compile_control_tests {
         };
         assert_eq!(control, CompileControlError::Source(original.clone()));
         let routed_service =
-            novarocks_query::session_error::QueryServiceError::from_compile_control(
-                control,
-            );
+            novarocks_query::session_error::QueryServiceError::from_compile_control(control);
         assert_eq!(routed_service.execution_failure().unwrap().fact(), expected);
         assert_eq!(
             routed_service

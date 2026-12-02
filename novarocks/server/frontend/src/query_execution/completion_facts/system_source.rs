@@ -49,7 +49,7 @@ use novarocks_mv::{
     },
 };
 use novarocks_query::{
-    api::StatementNativeHealthFailure,
+    api::StatementBackendHealthFailure,
     preparation::SystemTableSnapshotFactPort,
     system_tables::{
         SystemTableError, SystemTableProvider, SystemTableRequest, SystemTableSnapshot,
@@ -113,7 +113,7 @@ struct IoState {
     joined: bool,
     pins: BTreeMap<String, Arc<PinnedCatalogListing>>,
     ports: BTreeMap<String, Arc<dyn ProviderMetadataCpuPort>>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
 }
 #[derive(Debug)]
 struct IoExitUnproven;
@@ -124,7 +124,7 @@ impl std::fmt::Display for IoExitUnproven {
 }
 impl std::error::Error for IoExitUnproven {}
 #[derive(Debug)]
-struct HealthCause(StatementNativeHealthFailure);
+struct HealthCause(StatementBackendHealthFailure);
 impl std::fmt::Display for HealthCause {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.0.detail())
@@ -132,7 +132,9 @@ impl std::fmt::Display for HealthCause {
 }
 impl novarocks_failure_types::FailureProjection for HealthCause {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        novarocks_failure_types::FailureProjection::failure_fact(&novarocks_query::execution_error::QueryFailureReason::BlockingSourceContract)
+        novarocks_failure_types::FailureProjection::failure_fact(
+            &novarocks_query::execution_error::QueryFailureReason::BlockingSourceContract,
+        )
     }
 }
 impl std::error::Error for HealthCause {
@@ -140,7 +142,7 @@ impl std::error::Error for HealthCause {
         Some(self.0.cause())
     }
 }
-fn health_error(health: StatementNativeHealthFailure) -> SystemTableError {
+fn health_error(health: StatementBackendHealthFailure) -> SystemTableError {
     ConnectorError::from_domain_static(
         ConnectorErrorKind::Internal,
         novarocks_failure_types::SharedFailureCause::new(HealthCause(health)),
@@ -193,7 +195,7 @@ pub(super) struct FrontendSystemTableFacts {
     self_ref: std::sync::Weak<FrontendSystemTableFacts>,
     show: Mutex<Option<show::ShowFacts>>,
     resolving: tokio::sync::Mutex<()>,
-    unproven: StatementNativeHealthFailure,
+    unproven: StatementBackendHealthFailure,
 }
 struct OperationLoan<'a> {
     original: &'a FrontendSystemTableFacts,
@@ -261,7 +263,7 @@ impl FrontendSystemTableFacts {
             self_ref: this.clone(),
             show: Mutex::new(None),
             resolving: tokio::sync::Mutex::const_new(()),
-            unproven: StatementNativeHealthFailure::actual_exit_unproven(
+            unproven: StatementBackendHealthFailure::actual_exit_unproven(
                 "system table original I/O exit is unproven",
                 Arc::new(IoExitUnproven),
             ),
@@ -428,7 +430,7 @@ impl FrontendSystemTableFacts {
             .take()
             .expect("same original system I/O response")
     }
-    pub(super) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(super) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         let (foreign, retained, ports) = {
             let state = self.io.lock().unwrap_or_else(|p| p.into_inner());
             (
@@ -442,14 +444,14 @@ impl FrontendSystemTableFacts {
             .or_else(|| self.capture.local_health_failure())
             .or_else(|| {
                 ports.iter().find_map(|p| p.local_failure()).map(|cause| {
-                    StatementNativeHealthFailure::actual_exit_unproven(
+                    StatementBackendHealthFailure::actual_exit_unproven(
                         "system metadata CPU exit is unproven",
                         cause,
                     )
                 })
             })
     }
-    pub(super) async fn close(&self) -> Result<(), StatementNativeHealthFailure> {
+    pub(super) async fn close(&self) -> Result<(), StatementBackendHealthFailure> {
         self.io.lock().unwrap_or_else(|p| p.into_inner()).closing = true;
         self.wait_progress().await;
         loop {
@@ -473,7 +475,7 @@ impl FrontendSystemTableFacts {
             if let Err(error) = std::future::poll_fn(|cx| port.poll_closed(cx)).await {
                 let mut state = self.io.lock().unwrap_or_else(|p| p.into_inner());
                 state.health.get_or_insert_with(|| {
-                    StatementNativeHealthFailure::actual_exit_unproven(
+                    StatementBackendHealthFailure::actual_exit_unproven(
                         "system metadata CPU close failed",
                         Arc::new(error),
                     )
@@ -953,9 +955,7 @@ impl FrontendSystemTableFacts {
                 return Ok("UNKNOWN");
             }
         };
-        use novarocks_mv::freshness::{
-            MvPublicationFreshness, mv_publication_freshness,
-        };
+        use novarocks_mv::freshness::{MvPublicationFreshness, mv_publication_freshness};
         let publication = current
             .servable_publication()
             .map(|publication| publication.inputs.as_slice());

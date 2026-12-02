@@ -23,9 +23,7 @@ use super::{
 };
 use crate::control_runtime::{actor::FrontendActor, host::HostExit};
 use novarocks_control_runtime::actor_turn::{ActorRegistration, ActorRuntime};
-use novarocks_logical_execution::{
-    LogicalRequestToken, LogicalSourceId, input::RegistryClose,
-};
+use novarocks_logical_execution::{LogicalRequestToken, LogicalSourceId, input::RegistryClose};
 use novarocks_query::api::logical_runtime::{
     InstalledLogicalExecution, LogicalExit, LogicalFactSource, LogicalFuture, LogicalHostFact,
     LogicalJoinReadiness, LogicalRegistryCommit, LogicalSourceClosed, LogicalSourceKind,
@@ -131,7 +129,7 @@ impl LogicalInstalledState {
     }
     #[cfg(test)]
     pub(super) fn start_direct_source_fixture(&self) {
-        // The private direct-Source fixture deliberately scripts the Native
+        // The private direct-Source fixture deliberately scripts the Backend
         // Registry boundary. It does not claim a real Registry commit.
         assert!(!self.registry_committed.swap(true, Ordering::AcqRel));
     }

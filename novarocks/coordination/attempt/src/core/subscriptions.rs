@@ -258,7 +258,7 @@ impl Subscriptions {
             if let SubscriptionStatus::Fatal(failure) = row.controller.status()
                 && previous != SubscriptionStatus::Fatal(failure)
             {
-                return Err(TaskExecutionError::NativeTransport(failure.cause));
+                return Err(TaskExecutionError::RpcTransport(failure.cause));
             }
             Ok(disposition)
         })

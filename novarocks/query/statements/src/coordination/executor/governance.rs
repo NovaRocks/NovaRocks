@@ -112,7 +112,7 @@ pub struct GovernanceExecutor {
 impl GovernanceExecutor {
     /// Installation refused before publishing a Source or issuing any action.
     /// This settles only the original uninstalled control owner; original
-    /// Native preparation/body exit remains with its independent fixed source.
+    /// Backend preparation/body exit remains with its independent fixed source.
     pub(in crate::coordination) fn close_uninstalled(&self) -> Result<(), QueryExecutionError> {
         let (owner, stage) = {
             let mut state = self.lock();

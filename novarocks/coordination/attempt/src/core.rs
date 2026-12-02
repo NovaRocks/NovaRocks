@@ -36,7 +36,7 @@ use crate::{
     dispatch::{BatchDispatch, BatchDispatchPass},
     effect::{AttemptEffect, EffectBody, OperationIntent},
     error::TaskExecutionError,
-    execution::{QueryTaskExecution, UnsentOwner, ack_phase::NativeAckPhase},
+    execution::{QueryTaskExecution, UnsentOwner, ack_phase::AckPhase},
     failure::AttemptFailure,
     graph::TaskGraph,
     ids::OperationIds,
@@ -72,7 +72,7 @@ pub struct Core {
     maximum_send_members: usize,
     observation_source: AttemptSourceId,
     execution: QueryTaskExecution,
-    acknowledgements: NativeAckPhase,
+    acknowledgements: AckPhase,
     subscriptions: Subscriptions,
     root: RootControl,
     publication: ProtocolPublicationCursor,
@@ -161,7 +161,7 @@ impl Core {
             publication: publication_source,
             qa,
             process,
-            native,
+            backend_source,
             transport: transport_source,
             subscription,
             observation,
@@ -174,7 +174,7 @@ impl Core {
             publication_source,
             qa,
             process,
-            native,
+            backend_source,
             transport_source,
             subscription,
             observation,
@@ -259,8 +259,8 @@ impl Core {
         execution.bind_diagnostic_collector(diagnostics);
         execution.bind_split_pump(split_source);
         execution.bind_dynamic_feedback(dynamic_source);
-        let acknowledgements = NativeAckPhase::new(native, mailbox)
-            .map_err(|_| schedule("invalid Native acknowledgement mailbox geometry"))?;
+        let acknowledgements = AckPhase::new(backend_source, mailbox)
+            .map_err(|_| schedule("invalid backend acknowledgement mailbox geometry"))?;
         Ok(Self {
             activation: activation.identity,
             sources,
@@ -287,7 +287,7 @@ impl Core {
     }
 
     /// Called after pending split input and already requested close are advanced.
-    pub(crate) fn begin_native_prefix(
+    pub(crate) fn begin_prefix(
         &mut self,
         now: MonotonicInstant,
         cut: AttemptSourceCut,
@@ -298,16 +298,16 @@ impl Core {
             || !self.round_tail.is_idle()
         {
             return Err(schedule(
-                "Native acknowledgement crossed an outstanding actual reply",
+                "backend acknowledgement crossed an outstanding actual reply",
             ));
         }
         self.execution.set_now(now)?;
         self.acknowledgements
             .begin(cut)
-            .map_err(|_| schedule("invalid Native acknowledgement cut"))
+            .map_err(|_| schedule("invalid backend acknowledgement cut"))
     }
 
-    pub(crate) fn apply_native(
+    pub(crate) fn apply_backend(
         &mut self,
         now: MonotonicInstant,
         source: AttemptSourceId,
@@ -353,7 +353,7 @@ impl Core {
         let action = self
             .acknowledgements
             .apply(source, input, fact, &mut self.execution, observe_abort)
-            .map_err(|_| schedule("invalid fact in the Native acknowledgement prefix"))?;
+            .map_err(|_| schedule("invalid fact in the backend acknowledgement prefix"))?;
         if let Some(reply) = split_reply {
             self.execution.note_split_reply(reply);
         }
@@ -382,7 +382,7 @@ impl Core {
             self.execution
                 .advance_send_batch(&mut self.dispatch, effect, context, |intent| {
                     if self.stop.business_closed() && !intent.requires_control_progress() {
-                        return Err(schedule("ordinary Native send crossed the original stop"));
+                        return Err(schedule("ordinary Send crossed the original stop"));
                     }
                     self.authorizations.validate_send(intent)
                 })?;
@@ -693,7 +693,7 @@ impl Core {
             .advance(&self.execution, now, effect, token, context)
     }
 
-    /// Issue a real subscription generation without a Native startup fixture.
+    /// Issue a real subscription generation without a Backend startup fixture.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn open_subscription_for_test(
@@ -1153,7 +1153,7 @@ mod tests {
                 publication: AttemptSourceId(id(4)),
                 qa: AttemptSourceId(id(5)),
                 process: AttemptSourceId(id(6)),
-                native: AttemptSourceId(id(7)),
+                backend_source: AttemptSourceId(id(7)),
                 observation: AttemptSourceId(id(8)),
                 capacity: AttemptSourceId(id(9)),
                 membership: AttemptSourceId(id(10)),
@@ -1231,7 +1231,7 @@ mod tests {
             let claim = |source, n| AttemptInputClaim {
                 source,
                 input: AttemptInputId(id(n)),
-                native_cut: None,
+                backend_cut: None,
                 selected_cut: None,
             };
             core.handle(
@@ -1328,7 +1328,7 @@ mod tests {
                     AttemptInputClaim {
                         source: sources.actor,
                         input: AttemptInputId(id(300)),
-                        native_cut: None,
+                        backend_cut: None,
                         selected_cut: None,
                     },
                     AttemptInput::Bootstrap,
@@ -1344,20 +1344,19 @@ mod tests {
                             sources.actor
                         },
                         input: AttemptInputId(id(301)),
-                        native_cut: None,
+                        backend_cut: None,
                         selected_cut: None,
                     },
                     AttemptInput::Port(LogicalToAttempt {
                         activation,
                         body: if failed_reply {
                             LogicalToAttemptBody::PreReadyReplacementOwnerFailed {
-                                token: novarocks_coordination_types::AttemptRequestToken::new(
-                                    id(19),
+                                token: novarocks_coordination_types::AttemptRequestToken::new(id(
+                                    19,
+                                )),
+                                failure: novarocks_coordination_types::ExecutionFailure::from_input(
+                                    crate::port_projection::owner_failure(),
                                 ),
-                                failure:
-                                    novarocks_coordination_types::ExecutionFailure::from_input(
-                                        crate::port_projection::owner_failure(),
-                                    ),
                             }
                         } else {
                             LogicalToAttemptBody::Stop {
@@ -1384,11 +1383,11 @@ mod tests {
     }
 
     fn round_with_start(start: AttemptStart) -> Core {
-        let source = start.sources.native;
+        let source = start.sources.backend_source;
         let now = start.initial_now;
         let mut core = Core::new(start).unwrap();
         assert_eq!(core.execution.monotonic_now(), now);
-        core.begin_native_prefix(now, AttemptSourceCut { source, tail: None })
+        core.begin_prefix(now, AttemptSourceCut { source, tail: None })
             .unwrap();
         core
     }
@@ -1565,8 +1564,8 @@ mod tests {
                         AttemptInputClaim {
                             source,
                             input: input_id(n),
-                            native_cut: Some(AttemptSourceCut {
-                                source: sources.native,
+                            backend_cut: Some(AttemptSourceCut {
+                                source: sources.backend_source,
                                 tail: None,
                             }),
                             selected_cut: Some(AttemptSourceCut {
@@ -1635,7 +1634,7 @@ mod tests {
                                 assert!(publication.is_none());
                                 return effects;
                             }
-                            InputSelection::Prefer(source) if source == sources.native => {
+                            InputSelection::Prefer(source) if source == sources.backend_source => {
                                 assert!(publication.is_none());
                                 return effects;
                             }
@@ -1831,7 +1830,7 @@ mod tests {
         };
         use novarocks_execution_contract::OperationOutcome;
         let start = start();
-        let native = start.sources.native;
+        let backend_source = start.sources.backend_source;
         let now = start.initial_now;
         let mut core = Core::new(start).unwrap();
         let participants: Vec<_> = core.execution.graph().participations().copied().collect();
@@ -1876,18 +1875,18 @@ mod tests {
             ));
         }
         let tail = AttemptInputId(id(2));
-        core.begin_native_prefix(
+        core.begin_prefix(
             now,
             AttemptSourceCut {
-                source: native,
+                source: backend_source,
                 tail: Some(tail),
             },
         )
         .unwrap();
         for (index, observation) in observations.iter().enumerate() {
-            core.apply_native(
+            core.apply_backend(
                 now,
-                native,
+                backend_source,
                 AttemptInputId(id(index as u64 + 1)),
                 &ExecutorFact::Operation(observation.clone()),
                 |_, _| panic!("not an Abort receipt"),
@@ -1923,7 +1922,7 @@ mod tests {
                 _: usize,
                 _: usize,
             ) -> QueueStage {
-                panic!("QA settlement has no Native queue reservation")
+                panic!("QA settlement has no Backend queue reservation")
             }
         }
 
@@ -1989,12 +1988,10 @@ mod tests {
             execution::ack_phase::{admission_intent, dispatch_admission, queue_establish},
             input::{QueuedInputGrantRef, SendGeneration, WithdrawalOutcome},
         };
-        use novarocks_coordination_types::{
-            AttemptAuthorizationDecision, AttemptAuthorizationRef,
-        };
+        use novarocks_coordination_types::{AttemptAuthorizationDecision, AttemptAuthorizationRef};
         use novarocks_execution_contract::OperationOutcome;
         let start = start();
-        let native = start.sources.native;
+        let backend_source = start.sources.backend_source;
         let now = start.initial_now;
         let mut core = Core::new(start).unwrap();
         let participant = *core.execution.graph().participations().next().unwrap();
@@ -2027,10 +2024,10 @@ mod tests {
             core.apply_qa_reply(reply).unwrap(),
             QaReply::Authorized(_)
         ));
-        core.begin_native_prefix(
+        core.begin_prefix(
             now,
             AttemptSourceCut {
-                source: native,
+                source: backend_source,
                 tail: None,
             },
         )
@@ -2316,7 +2313,7 @@ mod tests {
         use novarocks_execution_contract::OperationOutcome;
 
         let start = start();
-        let native = start.sources.native;
+        let backend_source = start.sources.backend_source;
         let now = start.initial_now;
         let expiry = now.saturating_add(Duration::from_secs(5));
         let mut core = Core::new(start).unwrap();
@@ -2347,19 +2344,19 @@ mod tests {
         let original =
             dispatch_admission(&mut core.execution, request, 1, OperationOutcome::Accepted);
         let tail = AttemptInputId(id(2));
-        core.begin_native_prefix(
+        core.begin_prefix(
             now,
             AttemptSourceCut {
-                source: native,
+                source: backend_source,
                 tail: Some(tail),
             },
         )
         .unwrap();
         assert_eq!(core.next_round_deadline(), None);
         assert!(core.begin_round_tail(true).is_err());
-        core.apply_native(
+        core.apply_backend(
             now,
-            native,
+            backend_source,
             tail,
             &ExecutorFact::Operation(original.clone()),
             |_, _| panic!("no Abort in the original prefix"),
@@ -2467,8 +2464,8 @@ mod tests {
         let claim = |source, n| AttemptInputClaim {
             source,
             input: AttemptInputId(id(n)),
-            native_cut: Some(AttemptSourceCut {
-                source: sources.native,
+            backend_cut: Some(AttemptSourceCut {
+                source: sources.backend_source,
                 tail: None,
             }),
             selected_cut: None,
@@ -2510,7 +2507,7 @@ mod tests {
         for route in [
             |sources: AttemptSources| sources.subscription,
             |sources: AttemptSources| sources.observation,
-            |sources: AttemptSources| sources.native,
+            |sources: AttemptSources| sources.backend_source,
         ] {
             let start = start();
             let now = start.initial_now;
@@ -2521,9 +2518,9 @@ mod tests {
                 AttemptInputClaim {
                     source,
                     input,
-                    native_cut: Some(AttemptSourceCut {
-                        source: sources.native,
-                        tail: (source == sources.native).then_some(input),
+                    backend_cut: Some(AttemptSourceCut {
+                        source: sources.backend_source,
+                        tail: (source == sources.backend_source).then_some(input),
                     }),
                     selected_cut: None,
                 }
@@ -2577,7 +2574,7 @@ mod tests {
     }
 
     #[test]
-    fn unified_step_keeps_frozen_native_prefix_and_observation_claim_order() {
+    fn unified_step_keeps_frozen_backend_prefix_and_observation_claim_order() {
         use crate::{
             AttemptCore,
             input::{AttemptInput, AttemptInputClaim},
@@ -2589,10 +2586,10 @@ mod tests {
         let mut core = <Core as AttemptCore>::new(start).unwrap();
         let input_id = |n| AttemptInputId(id(n));
         let cut = |source, tail| Some(AttemptSourceCut { source, tail });
-        let claim = |source, n, native_tail, selected_cut| AttemptInputClaim {
+        let claim = |source, n, backend_tail, selected_cut| AttemptInputClaim {
             source,
             input: input_id(n),
-            native_cut: cut(sources.native, native_tail),
+            backend_cut: cut(sources.backend_source, backend_tail),
             selected_cut,
         };
         let step =
@@ -2602,10 +2599,13 @@ mod tests {
             claim(sources.actor, 1, None, None),
             AttemptInput::Bootstrap,
         );
-        assert_eq!(bootstrap.selection, InputSelection::Prefer(sources.native));
+        assert_eq!(
+            bootstrap.selection,
+            InputSelection::Prefer(sources.backend_source)
+        );
 
         // Timer is allowed to win the actor's own FIFO but cannot widen the
-        // original two-member Native cut, or drive a later phase early.
+        // original two-member Backend cut, or drive a later phase early.
         let tail = input_id(12);
         let late = input_id(100);
         let first = step(
@@ -2613,7 +2613,10 @@ mod tests {
             claim(sources.actor, 2, Some(tail), None),
             AttemptInput::Timer,
         );
-        assert_eq!(first.selection, InputSelection::Only(sources.native));
+        assert_eq!(
+            first.selection,
+            InputSelection::Only(sources.backend_source)
+        );
         assert_eq!(core.next_deadline(), None);
         let started = || {
             AttemptInput::Executor(ExecutorFact::SendStarted {
@@ -2624,16 +2627,16 @@ mod tests {
         assert_eq!(
             step(
                 &mut core,
-                claim(sources.native, 49, Some(late), None),
+                claim(sources.backend_source, 49, Some(late), None),
                 started()
             )
             .selection,
-            InputSelection::Only(sources.native)
+            InputSelection::Only(sources.backend_source)
         );
         assert_eq!(
             step(
                 &mut core,
-                claim(sources.native, 12, Some(late), None),
+                claim(sources.backend_source, 12, Some(late), None),
                 started()
             )
             .selection,
@@ -2708,13 +2711,16 @@ mod tests {
             claim(sources.publication, 7, Some(late), None),
             actual(PublicationApplied::ProtocolBatch { published: true }),
         );
-        assert_eq!(completed.selection, InputSelection::Prefer(sources.native));
+        assert_eq!(
+            completed.selection,
+            InputSelection::Prefer(sources.backend_source)
+        );
         assert_eq!(completed.round_result, Some(Ok(())));
         assert_eq!(core.next_deadline(), None);
-        // The later paid Native input can only open a new prefix now.
+        // The later paid Backend input can only open a new prefix now.
         let next = step(
             &mut core,
-            claim(sources.native, 100, Some(late), None),
+            claim(sources.backend_source, 100, Some(late), None),
             started(),
         );
         assert_eq!(next.selection, InputSelection::Only(sources.observation));
@@ -2740,8 +2746,8 @@ mod tests {
                 let claim = AttemptInputClaim {
                     source,
                     input: AttemptInputId(id(n)),
-                    native_cut: Some(AttemptSourceCut {
-                        source: sources.native,
+                    backend_cut: Some(AttemptSourceCut {
+                        source: sources.backend_source,
                         tail: None,
                     }),
                     selected_cut: Some(AttemptSourceCut {
@@ -2970,8 +2976,8 @@ mod tests {
                     AttemptInputClaim {
                         source,
                         input: input_id,
-                        native_cut: Some(AttemptSourceCut {
-                            source: sources.native,
+                        backend_cut: Some(AttemptSourceCut {
+                            source: sources.backend_source,
                             tail: None,
                         }),
                         selected_cut: Some(AttemptSourceCut {
@@ -3028,7 +3034,9 @@ mod tests {
                         {
                             (sources.actor, AttemptInput::Timer)
                         }
-                        (InputSelection::Prefer(source), None) if source == sources.native => {
+                        (InputSelection::Prefer(source), None)
+                            if source == sources.backend_source =>
+                        {
                             assert_eq!(pending.round_result, Some(Ok(())));
                             return effects;
                         }
@@ -3279,8 +3287,8 @@ mod tests {
                     AttemptInputClaim {
                         source,
                         input: AttemptInputId(id(n)),
-                        native_cut: Some(AttemptSourceCut {
-                            source: sources.native,
+                        backend_cut: Some(AttemptSourceCut {
+                            source: sources.backend_source,
                             tail: None,
                         }),
                         selected_cut: Some(AttemptSourceCut {
@@ -3563,8 +3571,8 @@ mod tests {
                 AttemptInputClaim {
                     source: sources.actor,
                     input: AttemptInputId(id(n)),
-                    native_cut: Some(AttemptSourceCut {
-                        source: sources.native,
+                    backend_cut: Some(AttemptSourceCut {
+                        source: sources.backend_source,
                         tail: None,
                     }),
                     selected_cut: None,
@@ -3633,8 +3641,8 @@ mod tests {
                 AttemptInputClaim {
                     source: sources.actor,
                     input: AttemptInputId(id(sequence)),
-                    native_cut: Some(AttemptSourceCut {
-                        source: sources.native,
+                    backend_cut: Some(AttemptSourceCut {
+                        source: sources.backend_source,
                         tail: None,
                     }),
                     selected_cut: Some(AttemptSourceCut {
@@ -3673,7 +3681,7 @@ mod tests {
     }
 
     #[test]
-    fn quiesce_continuation_keeps_the_native_suffix_and_common_frames_behind_its_original_cut() {
+    fn quiesce_continuation_keeps_the_suffix_and_common_frames_behind_its_original_cut() {
         use crate::{
             AttemptCore,
             execution::ack_phase::emit_quiesce,
@@ -3701,13 +3709,13 @@ mod tests {
             ParticipationState::Quiescing,
         ));
         let ack = emit_quiesce(&mut core.execution, Arc::clone(&receipt));
-        let native_tail = AttemptInputId(id(4));
+        let backend_tail = AttemptInputId(id(4));
         let claim = |source, value| AttemptInputClaim {
             source,
             input: AttemptInputId(id(value)),
-            native_cut: Some(AttemptSourceCut {
-                source: sources.native,
-                tail: Some(native_tail),
+            backend_cut: Some(AttemptSourceCut {
+                source: sources.backend_source,
+                tail: Some(backend_tail),
             }),
             selected_cut: None,
         };
@@ -3729,7 +3737,7 @@ mod tests {
         let primary = core
             .handle(
                 now,
-                claim(sources.native, 3),
+                claim(sources.backend_source, 3),
                 AttemptInput::Executor(ExecutorFact::Operation(ack)),
                 &mut Units(1),
             )
@@ -3750,13 +3758,18 @@ mod tests {
             })
         };
         assert!(
-            core.handle(later, claim(sources.native, 4), suffix(), &mut Units(1))
-                .is_err()
+            core.handle(
+                later,
+                claim(sources.backend_source, 4),
+                suffix(),
+                &mut Units(1)
+            )
+            .is_err()
         );
 
         let mut selection = primary.selection;
         for n in 10..32 {
-            if selection == InputSelection::Only(sources.native) {
+            if selection == InputSelection::Only(sources.backend_source) {
                 break;
             }
             selection = core
@@ -3769,7 +3782,7 @@ mod tests {
                 .unwrap()
                 .selection;
         }
-        assert_eq!(selection, InputSelection::Only(sources.native));
+        assert_eq!(selection, InputSelection::Only(sources.backend_source));
         assert_eq!(core.execution.monotonic_now(), now);
         assert!(
             core.execution
@@ -3779,7 +3792,12 @@ mod tests {
         );
         assert!(!core.execution.has_pending_quiesce());
         let after_suffix = core
-            .handle(later, claim(sources.native, 4), suffix(), &mut Units(1))
+            .handle(
+                later,
+                claim(sources.backend_source, 4),
+                suffix(),
+                &mut Units(1),
+            )
             .unwrap();
         assert_eq!(
             after_suffix.selection,
@@ -3906,8 +3924,8 @@ mod tests {
             let claim = AttemptInputClaim {
                 source,
                 input: AttemptInputId(id(n)),
-                native_cut: Some(AttemptSourceCut {
-                    source: sources.native,
+                backend_cut: Some(AttemptSourceCut {
+                    source: sources.backend_source,
                     tail: None,
                 }),
                 selected_cut: None,
@@ -4097,7 +4115,7 @@ mod tests {
     }
 
     #[test]
-    fn stop_keeps_native_prefix_and_withdraws_only_unstarted_business() {
+    fn stop_keeps_prefix_and_withdraws_only_unstarted_business() {
         use crate::{
             AttemptCore,
             execution::ack_phase::{admission_intent, dispatch_admission},
@@ -4130,13 +4148,13 @@ mod tests {
         let started = AttemptActionId::new(id(101));
         let unstarted = AttemptActionId::new(id(102));
         let cut = |source, tail| Some(AttemptSourceCut { source, tail });
-        let step = |core: &mut Core, source, n, input, native_tail, selected_cut| {
+        let step = |core: &mut Core, source, n, input, backend_tail, selected_cut| {
             core.handle(
                 now,
                 AttemptInputClaim {
                     source,
                     input: AttemptInputId(id(n)),
-                    native_cut: cut(sources.native, native_tail),
+                    backend_cut: cut(sources.backend_source, backend_tail),
                     selected_cut,
                 },
                 input,
@@ -4170,13 +4188,16 @@ mod tests {
         });
         let closed = step(&mut core, sources.actor, 3, stop.clone(), Some(tail), None);
         assert!(closed.stop_producing);
-        assert_eq!(closed.selection, InputSelection::Only(sources.native));
+        assert_eq!(
+            closed.selection,
+            InputSelection::Only(sources.backend_source)
+        );
         assert!(closed.effect.is_none());
         assert!(!step(&mut core, sources.actor, 4, stop, Some(tail), None).stop_producing);
         assert!(core.terminal.requires_logical_failure_stand_down());
         step(
             &mut core,
-            sources.native,
+            sources.backend_source,
             7,
             AttemptInput::Executor(ExecutorFact::SendStarted {
                 effect: started,
@@ -4318,8 +4339,8 @@ mod tests {
                 AttemptInputClaim {
                     source,
                     input: AttemptInputId(id(n)),
-                    native_cut: Some(AttemptSourceCut {
-                        source: sources.native,
+                    backend_cut: Some(AttemptSourceCut {
+                        source: sources.backend_source,
                         tail: None,
                     }),
                     selected_cut: Some(AttemptSourceCut {
@@ -4557,7 +4578,7 @@ mod tests {
         let activation = start.activation.identity;
         let mut core = Core::new(start).unwrap();
         let sequence = Cell::new(0);
-        let native_tail = Cell::new(None);
+        let backend_tail = Cell::new(None);
         let step = |core: &mut Core, source, input| {
             sequence.set(sequence.get() + 1);
             let input_id = AttemptInputId(id(sequence.get()));
@@ -4566,10 +4587,10 @@ mod tests {
                 AttemptInputClaim {
                     source,
                     input: input_id,
-                    native_cut: Some(AttemptSourceCut {
-                        source: sources.native,
-                        tail: (source == sources.native)
-                            .then(|| native_tail.get().unwrap_or(input_id)),
+                    backend_cut: Some(AttemptSourceCut {
+                        source: sources.backend_source,
+                        tail: (source == sources.backend_source)
+                            .then(|| backend_tail.get().unwrap_or(input_id)),
                     }),
                     selected_cut: Some(AttemptSourceCut {
                         source: sources.observation,
@@ -4613,11 +4634,11 @@ mod tests {
             for _ in 0..16 {
                 let turn = step(core, sources.actor, AttemptInput::Timer);
                 assert!(turn.effect.is_none(), "{turn:?}");
-                if turn.selection == InputSelection::Prefer(sources.native) {
+                if turn.selection == InputSelection::Prefer(sources.backend_source) {
                     return;
                 }
             }
-            panic!("the original round did not return to its Native input");
+            panic!("the original round did not return to its Input");
         };
         let qa_reply = |core: &mut Core, token, decision| {
             step(
@@ -4692,7 +4713,7 @@ mod tests {
         if replacement.is_some() {
             step(
                 &mut core,
-                sources.native,
+                sources.backend_source,
                 AttemptInput::Executor(ExecutorFact::SendStarted {
                     effect: admission_send,
                     started_at: now.get(),
@@ -4722,7 +4743,7 @@ mod tests {
             })
         };
         let admission_replay = if replacement.is_none() {
-            step(&mut core, sources.native, unknown());
+            step(&mut core, sources.backend_source, unknown());
             let AttemptEffect {
                 id: replay_admission,
                 body:
@@ -4740,7 +4761,11 @@ mod tests {
             assert!(replay_generation > generation);
             idle(&mut core);
 
-            assert!(step(&mut core, sources.native, unknown()).effect.is_none());
+            assert!(
+                step(&mut core, sources.backend_source, unknown())
+                    .effect
+                    .is_none()
+            );
             idle(&mut core);
             Some((replay_admission, replay, replay_generation))
         } else {
@@ -4753,7 +4778,7 @@ mod tests {
         );
         let ticket_turn = step(
             &mut core,
-            sources.native,
+            sources.backend_source,
             observation(OperationReplyResult::Worker(OperationResult::Verdict {
                 outcome: OperationOutcome::Accepted,
                 detail: None,
@@ -4864,7 +4889,7 @@ mod tests {
             idle(&mut core);
             step(
                 &mut core,
-                sources.native,
+                sources.backend_source,
                 AttemptInput::Executor(ExecutorFact::EstablishRpcStarted {
                     effect: send,
                     operation: establish_operation,
@@ -4910,8 +4935,8 @@ mod tests {
         let expiry = initial.saturating_add(validity);
 
         let report_unknown = |core: &mut Core, send, generation, guard| {
-            // These are the three ordered facts from one original Native cut.
-            native_tail.set(Some(AttemptInputId(id(sequence.get() + 3))));
+            // These are the three ordered facts from one original backend cut.
+            backend_tail.set(Some(AttemptInputId(id(sequence.get() + 3))));
             for fact in [
                 ExecutorFact::SendStarted {
                     effect: send,
@@ -4924,14 +4949,17 @@ mod tests {
                     started_at: now.get(),
                 },
             ] {
-                let started = step(core, sources.native, AttemptInput::Executor(fact));
+                let started = step(core, sources.backend_source, AttemptInput::Executor(fact));
                 assert!(started.effect.is_none());
-                assert_eq!(started.selection, InputSelection::Only(sources.native));
+                assert_eq!(
+                    started.selection,
+                    InputSelection::Only(sources.backend_source)
+                );
             }
-            native_tail.set(None);
+            backend_tail.set(None);
             step(
                 core,
-                sources.native,
+                sources.backend_source,
                 AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
                     generation,
                     reply: OperationReply {
@@ -5110,7 +5138,10 @@ mod tests {
             sample(first_request, MembershipObservation::Unobserved),
         );
         assert!(waiting.effect.is_none() && !waiting.stop_producing);
-        assert_eq!(waiting.selection, InputSelection::Prefer(sources.native));
+        assert_eq!(
+            waiting.selection,
+            InputSelection::Prefer(sources.backend_source)
+        );
         assert_eq!(core.next_deadline(), Some(expiry));
 
         let replacement_backend = crate::test_support::backend(81);
@@ -5212,13 +5243,13 @@ mod tests {
         let request = AbortParticipation::new(operation, participation, AbortCause::QueryFailed);
         let actor_action = AttemptActionId::new(id(65));
         let cut = |source, tail| Some(AttemptSourceCut { source, tail });
-        let step = |core: &mut Core, source, n, input, native_tail, selected_cut| {
+        let step = |core: &mut Core, source, n, input, backend_tail, selected_cut| {
             core.handle(
                 now,
                 AttemptInputClaim {
                     source,
                     input: AttemptInputId(id(n)),
-                    native_cut: cut(sources.native, native_tail),
+                    backend_cut: cut(sources.backend_source, backend_tail),
                     selected_cut,
                 },
                 input,
@@ -5346,7 +5377,7 @@ mod tests {
 
         let failed = step(
             &mut core,
-            sources.native,
+            sources.backend_source,
             14,
             AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
                 generation,
@@ -5438,8 +5469,8 @@ mod tests {
                 AttemptInputClaim {
                     source,
                     input: AttemptInputId(id(n)),
-                    native_cut: Some(AttemptSourceCut {
-                        source: sources.native,
+                    backend_cut: Some(AttemptSourceCut {
+                        source: sources.backend_source,
                         tail: None,
                     }),
                     selected_cut,
@@ -5589,8 +5620,8 @@ mod tests {
                 AttemptInputClaim {
                     source,
                     input: AttemptInputId(id(n)),
-                    native_cut: Some(AttemptSourceCut {
-                        source: sources.native,
+                    backend_cut: Some(AttemptSourceCut {
+                        source: sources.backend_source,
                         tail: None,
                     }),
                     selected_cut,
@@ -5685,7 +5716,7 @@ mod tests {
             _: usize,
             _: usize,
         ) -> QueueStage {
-            panic!("subscription drive has no Native queue reservation")
+            panic!("subscription drive has no Backend queue reservation")
         }
     }
 
@@ -5702,7 +5733,7 @@ mod tests {
             _: usize,
             _: usize,
         ) -> QueueStage {
-            panic!("publication has no Native queue reservation");
+            panic!("publication has no Backend queue reservation");
         }
     }
 

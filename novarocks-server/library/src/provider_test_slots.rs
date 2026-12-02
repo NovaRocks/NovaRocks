@@ -16,8 +16,8 @@
 // under the License.
 
 //! Role-local inert provider observation slots and post-identity activation.
-use novarocks_iceberg::test_observation::IcebergObservationSlot;
 use novarocks_failpoint::scope::SessionScope;
+use novarocks_iceberg::test_observation::IcebergObservationSlot;
 use std::sync::{Arc, Mutex};
 #[derive(Clone, Default)]
 pub struct ProviderTestSlots {
@@ -39,8 +39,7 @@ impl ProviderTestSlots {
     pub fn bind_frontend(
         &self,
         scope: &SessionScope,
-    ) -> Result<novarocks_frontend::test_session::FrontendProviderTestBindings, String>
-    {
+    ) -> Result<novarocks_frontend::test_session::FrontendProviderTestBindings, String> {
         let result = self.try_bind_frontend(scope);
         if result.is_err() {
             self.iceberg.close();
@@ -50,8 +49,7 @@ impl ProviderTestSlots {
     fn try_bind_frontend(
         &self,
         scope: &SessionScope,
-    ) -> Result<novarocks_frontend::test_session::FrontendProviderTestBindings, String>
-    {
+    ) -> Result<novarocks_frontend::test_session::FrontendProviderTestBindings, String> {
         self.iceberg
             .activate(scope.grants_for(IcebergObservationSlot::DOMAIN))
             .map_err(str::to_owned)?;

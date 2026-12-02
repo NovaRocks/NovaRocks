@@ -18,22 +18,21 @@ use arrow::array::*;
 use arrow::buffer::{OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::{DataType, Field, Int32Type, Schema};
 use arrow::record_batch::RecordBatch;
-use novarocks_result_types::{
-    ClientRenderSchema, ClientRowProfile, ClientRowStreamCursor, NamedRenderField,
-    NativeRenderType as N, RenderColumn, RenderField, RenderPresentation as P, RenderTimeUnit as U,
-    RootProfileV1 as V,
-};
 use novarocks_result_render::{
     ArrowTrinoJsonEncoder, BoundedClientRowEncoder, RenderErrorKind as E, RenderTurnStatus,
 };
+use novarocks_result_types::{
+    ClientRenderSchema, ClientRowProfile, ClientRowStreamCursor, NamedRenderField, RenderColumn,
+    RenderField, RenderPresentation as P, RenderTimeUnit as U, RenderType as N, RootProfileV1 as V,
+};
 use novarocks_type_contract::{CharacterKind, CharacterType};
 use std::sync::Arc;
-#[path = "support/native_json.rs"]
-mod native_json_fixture;
-use native_json_fixture::native_json;
+#[path = "support/json_value.rs"]
+mod json_value_fixture;
+use json_value_fixture::json_value;
 fn field(n: N, p: P, nullable: bool) -> RenderField {
     RenderField {
-        native_type: n,
+        render_type: n,
         presentation: p,
         nullable,
     }
@@ -475,12 +474,12 @@ fn json_more_than_turn_cell_limit_keeps_exact_state() {
         "{{\"a\":[{}],\"b\":{{\"c\":true}}}}",
         vec!["0"; 4096].join(",")
     );
-    let native = native_json(&value);
+    let json_value_bytes = json_value(&value);
     assert_eq!(
         encode(
             encoder(
                 input(vec![Arc::new(LargeBinaryArray::from(vec![
-                    native.as_slice()
+                    json_value_bytes.as_slice()
                 ]))]),
                 vec![field(N::Json, P::TrinoValue, true)]
             ),
@@ -533,7 +532,7 @@ fn run_error(e: &mut ArrowTrinoJsonEncoder) -> E {
     panic!("expected finite rejection")
 }
 #[test]
-fn native_and_dynamic_depth_boundaries() {
+fn and_dynamic_depth_boundaries() {
     let base = Arc::new(Int32Array::from(vec![0])) as ArrayRef;
     let mut pair = (base, field(N::SignedInteger(32), P::TrinoValue, true));
     for _ in 0..63 {
@@ -595,10 +594,10 @@ fn native_and_dynamic_depth_boundaries() {
 }
 
 #[test]
-fn native_json_depth_is_independent_from_sql_container_depth() {
+fn json_value_depth_is_independent_from_sql_container_depth() {
     let text = format!("{}null{}", "[".repeat(1024), "]".repeat(1024));
-    let native = native_json(&text);
-    let array = || Arc::new(LargeBinaryArray::from(vec![native.as_slice()])) as ArrayRef;
+    let json_value_bytes = json_value(&text);
+    let array = || Arc::new(LargeBinaryArray::from(vec![json_value_bytes.as_slice()])) as ArrayRef;
     let render = field(N::Json, P::TrinoValue, true);
     let direct = encoder(input(vec![array()]), vec![render.clone()]);
     assert_eq!(encode(direct, 7).0, row(format!("[\"{text}\"]").as_bytes()));
@@ -815,7 +814,7 @@ fn timestamp_signed_units_and_gregorian_years() {
 }
 #[test]
 fn trino_row_uses_declared_struct_json_children() {
-    let value = native_json(r#"{"a":1,"a":2}"#);
+    let value = json_value(r#"{"a":1,"a":2}"#);
     let array = StructArray::new(
         vec![Arc::new(Field::new("payload", DataType::LargeBinary, true))].into(),
         vec![Arc::new(LargeBinaryArray::from(vec![

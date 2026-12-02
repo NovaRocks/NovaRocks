@@ -1597,7 +1597,7 @@ mod tests {
         assert!(state.earliest_deadline().is_none());
     }
 
-    // Native scheduling remains manually driven; neither a dispatcher thread nor
+    // scheduling remains manually driven; neither a dispatcher thread nor
     // the TaskContext's explicit fanout participates in the wake oracle.
     #[derive(Clone, Copy, Debug)]
     enum OwnerStopPark {

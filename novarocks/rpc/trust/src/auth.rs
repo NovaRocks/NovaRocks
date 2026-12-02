@@ -20,21 +20,21 @@ use sha2::Sha256;
 use tonic::{Request, Status, service::Interceptor};
 use tower::{Layer, Service};
 
-use crate::{DeploymentId, NativeTransportMode, NativeTrustFailureKind, ValidatedSharedSecret};
+use crate::{DeploymentId, RpcTransportMode, RpcTrustFailureKind, ValidatedSharedSecret};
 
 const JWT_KEY_INFO: &[u8] = b"novarocks/native-trust/jwt-hs256-key/v1";
 const AUTOMATIC_TLS_KEY_INFO: &[u8] = b"novarocks/native-trust/automatic-tls-key/v1";
 const MAX_TOKEN_BYTES: usize = 2048;
 const MAX_CLOCK_SKEW_SECONDS: i64 = 5 * 60;
 const TOKEN_REFRESH_THRESHOLD_SECONDS: i64 = 5 * 60;
-/// Native caller tokens are intentionally short-lived and have no grace after expiry.
+/// RPC caller tokens are intentionally short-lived and have no grace after expiry.
 pub const TOKEN_LIFETIME_SECONDS: i64 = 6 * 60;
 
 type HmacSha256 = Hmac<Sha256>;
 
 /// Injectable wall clock boundary. It has no authority other than providing a
 /// Unix timestamp; callers cannot use it to disable token verification.
-pub trait NativeTrustClock: Send + Sync + fmt::Debug {
+pub trait RpcTrustClock: Send + Sync + fmt::Debug {
     fn unix_seconds(&self) -> i64;
 }
 
@@ -42,7 +42,7 @@ pub trait NativeTrustClock: Send + Sync + fmt::Debug {
 #[derive(Debug)]
 pub struct SystemClock;
 
-impl NativeTrustClock for SystemClock {
+impl RpcTrustClock for SystemClock {
     fn unix_seconds(&self) -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -64,16 +64,16 @@ impl ManualClock {
         *self
             .0
             .lock()
-            .expect("manual native trust clock mutex poisoned") = unix_seconds;
+            .expect("manual RPC trust clock mutex poisoned") = unix_seconds;
     }
 }
 
-impl NativeTrustClock for ManualClock {
+impl RpcTrustClock for ManualClock {
     fn unix_seconds(&self) -> i64 {
         *self
             .0
             .lock()
-            .expect("manual native trust clock mutex poisoned")
+            .expect("manual RPC trust clock mutex poisoned")
     }
 }
 
@@ -81,17 +81,17 @@ impl NativeTrustClock for ManualClock {
 /// nor authorization; its only public use is local diagnostics after a token
 /// has already authenticated the deployment.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct NativeCallerSubject(String);
+pub struct RpcCallerSubject(String);
 
-impl NativeCallerSubject {
-    pub fn parse(value: impl Into<String>) -> Result<Self, NativeTrustFailureKind> {
+impl RpcCallerSubject {
+    pub fn parse(value: impl Into<String>) -> Result<Self, RpcTrustFailureKind> {
         let value = value.into();
         let bytes = value.as_bytes();
         if !(1..=256).contains(&bytes.len())
             || !bytes.iter().all(|byte| (0x21..=0x7e).contains(byte))
             || bytes.iter().any(|byte| matches!(*byte, b'"' | b'\\'))
         {
-            return Err(NativeTrustFailureKind::InvalidCallerSubject);
+            return Err(RpcTrustFailureKind::InvalidCallerSubject);
         }
         Ok(Self(value))
     }
@@ -101,16 +101,16 @@ impl NativeCallerSubject {
     }
 }
 
-impl fmt::Debug for NativeCallerSubject {
+impl fmt::Debug for RpcCallerSubject {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_tuple("NativeCallerSubject")
+            .debug_tuple("RpcCallerSubject")
             .field(&self.0)
             .finish()
     }
 }
 
-impl fmt::Display for NativeCallerSubject {
+impl fmt::Display for RpcCallerSubject {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
     }
@@ -122,7 +122,7 @@ impl fmt::Display for NativeCallerSubject {
 /// permission to operate on a query context. It neither mints an identity nor
 /// derives a role from the diagnostic subject.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum NativeProcessIdentity {
+pub enum RpcProcessIdentity {
     Frontend(FrontendProcessId),
     Backend(BackendProcessId),
 }
@@ -130,40 +130,40 @@ pub enum NativeProcessIdentity {
 /// Successful deployment authentication and its optional signed process claim.
 /// Membership and operation authorization remain with their application owners.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AuthenticatedNativeCaller {
-    subject: NativeCallerSubject,
-    process_identity: Option<NativeProcessIdentity>,
+pub struct AuthenticatedRpcCaller {
+    subject: RpcCallerSubject,
+    process_identity: Option<RpcProcessIdentity>,
 }
 
-impl AuthenticatedNativeCaller {
-    pub fn subject(&self) -> &NativeCallerSubject {
+impl AuthenticatedRpcCaller {
+    pub fn subject(&self) -> &RpcCallerSubject {
         &self.subject
     }
 
     /// Legacy unbound tokens carry no process assertion. A consumer requiring
     /// exact process admission must reject `None`, never interpret the subject.
-    pub const fn process_identity(&self) -> Option<NativeProcessIdentity> {
+    pub const fn process_identity(&self) -> Option<RpcProcessIdentity> {
         self.process_identity
     }
 }
 
 #[derive(Clone)]
-pub struct NativeTrust {
-    inner: Arc<NativeTrustInner>,
+pub struct RpcTrust {
+    inner: Arc<RpcTrustInner>,
 }
 
-struct NativeTrustInner {
+struct RpcTrustInner {
     deployment_id: DeploymentId,
-    local_subject: NativeCallerSubject,
+    local_subject: RpcCallerSubject,
     jwt_hmac_key: [u8; 32],
     automatic_ed25519_seed: [u8; 32],
-    transport_mode: NativeTransportMode,
-    clock: Arc<dyn NativeTrustClock>,
+    transport_mode: RpcTransportMode,
+    clock: Arc<dyn RpcTrustClock>,
     authentication: Mutex<AuthenticationState>,
 }
 
 struct AuthenticationState {
-    process_identity: Option<NativeProcessIdentity>,
+    process_identity: Option<RpcProcessIdentity>,
     cache: Option<CachedToken>,
 }
 
@@ -172,10 +172,10 @@ struct CachedToken {
     expires_at: i64,
 }
 
-impl fmt::Debug for NativeTrust {
+impl fmt::Debug for RpcTrust {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("NativeTrust")
+            .debug_struct("RpcTrust")
             .field("deployment_id", &self.inner.deployment_id)
             .field("local_subject", &self.inner.local_subject)
             .field("transport_mode", &self.inner.transport_mode)
@@ -192,12 +192,12 @@ impl fmt::Debug for NativeTrust {
     }
 }
 
-impl NativeTrust {
+impl RpcTrust {
     pub fn new(
         deployment_id: DeploymentId,
         shared_secret: ValidatedSharedSecret,
-        local_subject: NativeCallerSubject,
-        transport_mode: NativeTransportMode,
+        local_subject: RpcCallerSubject,
+        transport_mode: RpcTransportMode,
     ) -> Self {
         Self::new_with_clock(
             deployment_id,
@@ -211,16 +211,16 @@ impl NativeTrust {
     pub fn new_with_clock(
         deployment_id: DeploymentId,
         shared_secret: ValidatedSharedSecret,
-        local_subject: NativeCallerSubject,
-        transport_mode: NativeTransportMode,
-        clock: Arc<dyn NativeTrustClock>,
+        local_subject: RpcCallerSubject,
+        transport_mode: RpcTransportMode,
+        clock: Arc<dyn RpcTrustClock>,
     ) -> Self {
         let prk = hmac_sha256(
             deployment_id.as_str().as_bytes(),
             shared_secret.expose_for_kdf(),
         );
         Self {
-            inner: Arc::new(NativeTrustInner {
+            inner: Arc::new(RpcTrustInner {
                 deployment_id,
                 local_subject,
                 jwt_hmac_key: hkdf_expand_32(&prk, JWT_KEY_INFO),
@@ -239,7 +239,7 @@ impl NativeTrust {
         &self.inner.deployment_id
     }
 
-    pub fn local_subject(&self) -> &NativeCallerSubject {
+    pub fn local_subject(&self) -> &RpcCallerSubject {
         &self.inner.local_subject
     }
 
@@ -251,16 +251,16 @@ impl NativeTrust {
     /// conflict and leaves both the original identity and token cache unchanged.
     pub fn bind_process_identity(
         &self,
-        identity: NativeProcessIdentity,
-    ) -> Result<(), NativeTrustFailureKind> {
+        identity: RpcProcessIdentity,
+    ) -> Result<(), RpcTrustFailureKind> {
         let mut authentication = self
             .inner
             .authentication
             .lock()
-            .expect("native trust authentication state mutex poisoned");
+            .expect("RPC trust authentication state mutex poisoned");
         match authentication.process_identity {
             Some(existing) if existing == identity => Ok(()),
-            Some(_) => Err(NativeTrustFailureKind::ProcessIdentityConflict),
+            Some(_) => Err(RpcTrustFailureKind::ProcessIdentityConflict),
             None => {
                 authentication.cache = None;
                 authentication.process_identity = Some(identity);
@@ -270,27 +270,27 @@ impl NativeTrust {
     }
 
     /// The shared local binding, independent of a remote token's signed claim.
-    pub fn local_process_identity(&self) -> Option<NativeProcessIdentity> {
+    pub fn local_process_identity(&self) -> Option<RpcProcessIdentity> {
         self.inner
             .authentication
             .lock()
-            .expect("native trust authentication state mutex poisoned")
+            .expect("RPC trust authentication state mutex poisoned")
             .process_identity
     }
 
-    pub fn transport_mode(&self) -> NativeTransportMode {
+    pub fn transport_mode(&self) -> RpcTransportMode {
         self.inner.transport_mode
     }
 
-    pub fn client_interceptor(&self) -> NativeClientAuthInterceptor {
-        NativeClientAuthInterceptor::new(self.clone())
+    pub fn client_interceptor(&self) -> RpcClientAuthInterceptor {
+        RpcClientAuthInterceptor::new(self.clone())
     }
 
     /// Produces a listener-wide admission capability. Role applications install
     /// it outside their complete Tonic route set so unknown paths are subject
     /// to the same authentication decision as generated RPC methods.
-    pub fn server_admission(&self) -> NativeServerAdmission {
-        NativeServerAdmission::new(self.clone())
+    pub fn server_admission(&self) -> RpcServerAdmission {
+        RpcServerAdmission::new(self.clone())
     }
 
     /// Internal input for the automatic TLS material builder. It is deliberately
@@ -305,10 +305,10 @@ impl NativeTrust {
     pub fn apply_client_authorization(
         &self,
         metadata: &mut tonic::metadata::MetadataMap,
-    ) -> Result<(), NativeTrustFailureKind> {
+    ) -> Result<(), RpcTrustFailureKind> {
         let token = self.current_token()?;
         let value = tonic::metadata::MetadataValue::try_from(format!("Bearer {token}"))
-            .map_err(|_| NativeTrustFailureKind::MalformedAuthorization)?;
+            .map_err(|_| RpcTrustFailureKind::MalformedAuthorization)?;
         metadata.insert("authorization", value);
         Ok(())
     }
@@ -316,47 +316,47 @@ impl NativeTrust {
     pub fn verify_headers(
         &self,
         headers: &HeaderMap,
-    ) -> Result<AuthenticatedNativeCaller, NativeTrustFailureKind> {
+    ) -> Result<AuthenticatedRpcCaller, RpcTrustFailureKind> {
         let values: Vec<_> = headers
             .get_all(http::header::AUTHORIZATION)
             .iter()
             .collect();
         if values.is_empty() {
-            return Err(NativeTrustFailureKind::MissingAuthorization);
+            return Err(RpcTrustFailureKind::MissingAuthorization);
         }
         if values.len() != 1 {
-            return Err(NativeTrustFailureKind::DuplicateAuthorization);
+            return Err(RpcTrustFailureKind::DuplicateAuthorization);
         }
         let authorization = values[0]
             .to_str()
-            .map_err(|_| NativeTrustFailureKind::MalformedAuthorization)?;
+            .map_err(|_| RpcTrustFailureKind::MalformedAuthorization)?;
         self.verify_authorization_value(authorization)
     }
 
     pub fn verify_metadata(
         &self,
         metadata: &tonic::metadata::MetadataMap,
-    ) -> Result<AuthenticatedNativeCaller, NativeTrustFailureKind> {
+    ) -> Result<AuthenticatedRpcCaller, RpcTrustFailureKind> {
         let values: Vec<_> = metadata.get_all("authorization").iter().collect();
         if values.is_empty() {
-            return Err(NativeTrustFailureKind::MissingAuthorization);
+            return Err(RpcTrustFailureKind::MissingAuthorization);
         }
         if values.len() != 1 {
-            return Err(NativeTrustFailureKind::DuplicateAuthorization);
+            return Err(RpcTrustFailureKind::DuplicateAuthorization);
         }
         let authorization = values[0]
             .to_str()
-            .map_err(|_| NativeTrustFailureKind::MalformedAuthorization)?;
+            .map_err(|_| RpcTrustFailureKind::MalformedAuthorization)?;
         self.verify_authorization_value(authorization)
     }
 
-    fn current_token(&self) -> Result<String, NativeTrustFailureKind> {
+    fn current_token(&self) -> Result<String, RpcTrustFailureKind> {
         let now = self.inner.clock.unix_seconds();
         let mut authentication = self
             .inner
             .authentication
             .lock()
-            .expect("native trust authentication state mutex poisoned");
+            .expect("RPC trust authentication state mutex poisoned");
         if let Some(cached) = authentication.cache.as_ref()
             && now < cached.expires_at - TOKEN_REFRESH_THRESHOLD_SECONDS
         {
@@ -364,7 +364,7 @@ impl NativeTrust {
         }
         let expires_at = now
             .checked_add(TOKEN_LIFETIME_SECONDS)
-            .ok_or(NativeTrustFailureKind::InvalidTokenTime)?;
+            .ok_or(RpcTrustFailureKind::InvalidTokenTime)?;
         let token = self.encode_token(now, expires_at, authentication.process_identity)?;
         authentication.cache = Some(CachedToken {
             value: token.clone(),
@@ -377,8 +377,8 @@ impl NativeTrust {
         &self,
         issued_at: i64,
         expires_at: i64,
-        identity: Option<NativeProcessIdentity>,
-    ) -> Result<String, NativeTrustFailureKind> {
+        identity: Option<RpcProcessIdentity>,
+    ) -> Result<String, RpcTrustFailureKind> {
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
         let claims = match identity {
             None => format!(
@@ -388,7 +388,7 @@ impl NativeTrust {
                 issued_at,
                 expires_at
             ),
-            Some(NativeProcessIdentity::Frontend(process)) => format!(
+            Some(RpcProcessIdentity::Frontend(process)) => format!(
                 r#"{{"aud":"{}","sub":"{}","iat":{},"exp":{},"role":"frontend","process_id":"{}"}}"#,
                 self.inner.deployment_id.as_str(),
                 self.inner.local_subject.as_str(),
@@ -396,7 +396,7 @@ impl NativeTrust {
                 expires_at,
                 process
             ),
-            Some(NativeProcessIdentity::Backend(process)) => format!(
+            Some(RpcProcessIdentity::Backend(process)) => format!(
                 r#"{{"aud":"{}","sub":"{}","iat":{},"exp":{},"role":"backend","process_id":"{}"}}"#,
                 self.inner.deployment_id.as_str(),
                 self.inner.local_subject.as_str(),
@@ -417,24 +417,24 @@ impl NativeTrust {
     fn verify_authorization_value(
         &self,
         authorization: &str,
-    ) -> Result<AuthenticatedNativeCaller, NativeTrustFailureKind> {
+    ) -> Result<AuthenticatedRpcCaller, RpcTrustFailureKind> {
         let token = authorization
             .strip_prefix("Bearer ")
             .filter(|token| !token.is_empty() && token.is_ascii() && token.trim() == *token)
-            .ok_or(NativeTrustFailureKind::MalformedAuthorization)?;
+            .ok_or(RpcTrustFailureKind::MalformedAuthorization)?;
         if token.len() > MAX_TOKEN_BYTES {
-            return Err(NativeTrustFailureKind::TokenTooLarge);
+            return Err(RpcTrustFailureKind::TokenTooLarge);
         }
         let mut components = token.split('.');
         let header = components
             .next()
-            .ok_or(NativeTrustFailureKind::MalformedToken)?;
+            .ok_or(RpcTrustFailureKind::MalformedToken)?;
         let claims_segment = components
             .next()
-            .ok_or(NativeTrustFailureKind::MalformedToken)?;
+            .ok_or(RpcTrustFailureKind::MalformedToken)?;
         let signature = components
             .next()
-            .ok_or(NativeTrustFailureKind::MalformedToken)?;
+            .ok_or(RpcTrustFailureKind::MalformedToken)?;
         if components.next().is_some()
             || header.is_empty()
             || claims_segment.is_empty()
@@ -445,48 +445,48 @@ impl NativeTrust {
                 .chain(signature.bytes())
                 .all(is_unpadded_base64url_byte)
         {
-            return Err(NativeTrustFailureKind::MalformedToken);
+            return Err(RpcTrustFailureKind::MalformedToken);
         }
 
         let header_bytes = decode_base64url(header)?;
         let jose: JoseHeader = serde_json::from_slice(&header_bytes)
-            .map_err(|_| NativeTrustFailureKind::InvalidJoseHeader)?;
+            .map_err(|_| RpcTrustFailureKind::InvalidJoseHeader)?;
         if jose.alg != "HS256" || jose.typ != "JWT" {
-            return Err(NativeTrustFailureKind::InvalidJoseHeader);
+            return Err(RpcTrustFailureKind::InvalidJoseHeader);
         }
         let claims_bytes = decode_base64url(claims_segment)?;
         let claims: JwtClaims = serde_json::from_slice(&claims_bytes)
-            .map_err(|_| NativeTrustFailureKind::InvalidClaims)?;
+            .map_err(|_| RpcTrustFailureKind::InvalidClaims)?;
         let process_identity = claims.process_identity()?;
-        let subject = NativeCallerSubject::parse(claims.sub)
-            .map_err(|_| NativeTrustFailureKind::InvalidClaims)?;
+        let subject =
+            RpcCallerSubject::parse(claims.sub).map_err(|_| RpcTrustFailureKind::InvalidClaims)?;
         if claims.aud != self.inner.deployment_id.as_str() {
-            return Err(NativeTrustFailureKind::InvalidClaims);
+            return Err(RpcTrustFailureKind::InvalidClaims);
         }
 
         let signature = decode_base64url(signature)?;
         let signing_input = format!("{header}.{claims_segment}");
         let mut verifier = HmacSha256::new_from_slice(&self.inner.jwt_hmac_key)
-            .map_err(|_| NativeTrustFailureKind::InvalidSignature)?;
+            .map_err(|_| RpcTrustFailureKind::InvalidSignature)?;
         verifier.update(signing_input.as_bytes());
         verifier
             .verify_slice(&signature)
-            .map_err(|_| NativeTrustFailureKind::InvalidSignature)?;
+            .map_err(|_| RpcTrustFailureKind::InvalidSignature)?;
 
         let lifetime = claims
             .exp
             .checked_sub(claims.iat)
-            .ok_or(NativeTrustFailureKind::InvalidTokenTime)?;
+            .ok_or(RpcTrustFailureKind::InvalidTokenTime)?;
         let now = self.inner.clock.unix_seconds();
         if !(1..=TOKEN_LIFETIME_SECONDS).contains(&lifetime)
             || claims.iat > now.saturating_add(MAX_CLOCK_SKEW_SECONDS)
         {
-            return Err(NativeTrustFailureKind::InvalidTokenTime);
+            return Err(RpcTrustFailureKind::InvalidTokenTime);
         }
         if now >= claims.exp {
-            return Err(NativeTrustFailureKind::ExpiredToken);
+            return Err(RpcTrustFailureKind::ExpiredToken);
         }
-        Ok(AuthenticatedNativeCaller {
+        Ok(AuthenticatedRpcCaller {
             subject,
             process_identity,
         })
@@ -504,23 +504,23 @@ impl NativeTrust {
 }
 
 /// Tonic interceptor that obtains a fresh metadata value per RPC. It is safe
-/// to clone with a role-scoped `NativeTrust` and has no option to omit auth.
+/// to clone with a role-scoped `RpcTrust` and has no option to omit auth.
 #[derive(Clone, Debug)]
-pub struct NativeClientAuthInterceptor {
-    trust: NativeTrust,
+pub struct RpcClientAuthInterceptor {
+    trust: RpcTrust,
 }
 
-impl NativeClientAuthInterceptor {
-    pub fn new(trust: NativeTrust) -> Self {
+impl RpcClientAuthInterceptor {
+    pub fn new(trust: RpcTrust) -> Self {
         Self { trust }
     }
 }
 
-impl Interceptor for NativeClientAuthInterceptor {
+impl Interceptor for RpcClientAuthInterceptor {
     fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
         self.trust
             .apply_client_authorization(request.metadata_mut())
-            .map_err(|_| Status::unauthenticated("native caller authentication failed"))?;
+            .map_err(|_| Status::unauthenticated("caller authentication failed"))?;
         Ok(request)
     }
 }
@@ -529,51 +529,47 @@ impl Interceptor for NativeClientAuthInterceptor {
 /// information remote status for every authentication failure; listener owners
 /// retain route composition and bounded role-local observability.
 #[derive(Clone, Debug)]
-pub struct NativeServerAdmission {
-    trust: NativeTrust,
+pub struct RpcServerAdmission {
+    trust: RpcTrust,
 }
 
-impl NativeServerAdmission {
-    pub fn new(trust: NativeTrust) -> Self {
+impl RpcServerAdmission {
+    pub fn new(trust: RpcTrust) -> Self {
         Self { trust }
     }
 
     pub fn admit_headers(
         &self,
         headers: &HeaderMap,
-    ) -> Result<AuthenticatedNativeCaller, Box<Status>> {
-        self.trust.verify_headers(headers).map_err(|_| {
-            Box::new(Status::unauthenticated(
-                "native caller authentication failed",
-            ))
-        })
+    ) -> Result<AuthenticatedRpcCaller, Box<Status>> {
+        self.trust
+            .verify_headers(headers)
+            .map_err(|_| Box::new(Status::unauthenticated("caller authentication failed")))
     }
 
     pub fn admit_metadata(
         &self,
         metadata: &tonic::metadata::MetadataMap,
-    ) -> Result<AuthenticatedNativeCaller, Box<Status>> {
-        self.trust.verify_metadata(metadata).map_err(|_| {
-            Box::new(Status::unauthenticated(
-                "native caller authentication failed",
-            ))
-        })
+    ) -> Result<AuthenticatedRpcCaller, Box<Status>> {
+        self.trust
+            .verify_metadata(metadata)
+            .map_err(|_| Box::new(Status::unauthenticated("caller authentication failed")))
     }
 
-    pub fn listener_layer(&self) -> NativeListenerAuthLayer {
-        NativeListenerAuthLayer {
+    pub fn listener_layer(&self) -> RpcListenerAuthLayer {
+        RpcListenerAuthLayer {
             admission: self.clone(),
             on_authentication_failure: None,
         }
     }
 }
 
-/// Tower layer for installation around the complete Native route set. It
+/// Tower layer for installation around the complete RPC route set. It
 /// authenticates before the generated service or unknown-path fallback sees a
 /// request; every rejection has the same public gRPC status.
 #[derive(Clone, Debug)]
-pub struct NativeListenerAuthLayer {
-    admission: NativeServerAdmission,
+pub struct RpcListenerAuthLayer {
+    admission: RpcServerAdmission,
     on_authentication_failure: Option<AuthenticationFailureObserver>,
 }
 
@@ -588,7 +584,7 @@ impl std::fmt::Debug for AuthenticationFailureObserver {
     }
 }
 
-impl NativeListenerAuthLayer {
+impl RpcListenerAuthLayer {
     /// The listener contributes metrics without reimplementing authentication
     /// or deciding what authenticated process claim reaches the application.
     pub fn with_authentication_failure_observer(
@@ -600,11 +596,11 @@ impl NativeListenerAuthLayer {
     }
 }
 
-impl<S> Layer<S> for NativeListenerAuthLayer {
-    type Service = NativeListenerAuthService<S>;
+impl<S> Layer<S> for RpcListenerAuthLayer {
+    type Service = RpcListenerAuthService<S>;
 
     fn layer(&self, inner: S) -> Self::Service {
-        NativeListenerAuthService {
+        RpcListenerAuthService {
             admission: self.admission.clone(),
             on_authentication_failure: self.on_authentication_failure.clone(),
             inner,
@@ -613,13 +609,13 @@ impl<S> Layer<S> for NativeListenerAuthLayer {
 }
 
 #[derive(Clone, Debug)]
-pub struct NativeListenerAuthService<S> {
-    admission: NativeServerAdmission,
+pub struct RpcListenerAuthService<S> {
+    admission: RpcServerAdmission,
     on_authentication_failure: Option<AuthenticationFailureObserver>,
     inner: S,
 }
 
-impl<S, Body> Service<http::Request<Body>> for NativeListenerAuthService<S>
+impl<S, Body> Service<http::Request<Body>> for RpcListenerAuthService<S>
 where
     S: Service<http::Request<Body>, Response = http::Response<tonic::body::BoxBody>> + Send,
     S::Future: Send + 'static,
@@ -644,7 +640,7 @@ where
                     (observer.0)();
                 }
                 return Box::pin(async {
-                    Ok(Status::unauthenticated("native caller authentication failed").into_http())
+                    Ok(Status::unauthenticated("caller authentication failed").into_http())
                 });
             }
         };
@@ -692,34 +688,34 @@ impl<'de> Deserialize<'de> for ProcessStringClaim {
 }
 
 impl JwtClaims {
-    fn process_identity(&self) -> Result<Option<NativeProcessIdentity>, NativeTrustFailureKind> {
+    fn process_identity(&self) -> Result<Option<RpcProcessIdentity>, RpcTrustFailureKind> {
         match (&self.role, &self.process_id) {
             (ProcessStringClaim::Missing, ProcessStringClaim::Missing) => Ok(None),
             (ProcessStringClaim::Present(role), ProcessStringClaim::Present(process)) => {
                 let identity = match role.as_str() {
-                    "frontend" => NativeProcessIdentity::Frontend(
+                    "frontend" => RpcProcessIdentity::Frontend(
                         process
                             .parse()
-                            .map_err(|_| NativeTrustFailureKind::InvalidClaims)?,
+                            .map_err(|_| RpcTrustFailureKind::InvalidClaims)?,
                     ),
-                    "backend" => NativeProcessIdentity::Backend(
+                    "backend" => RpcProcessIdentity::Backend(
                         process
                             .parse()
-                            .map_err(|_| NativeTrustFailureKind::InvalidClaims)?,
+                            .map_err(|_| RpcTrustFailureKind::InvalidClaims)?,
                     ),
-                    _ => return Err(NativeTrustFailureKind::InvalidClaims),
+                    _ => return Err(RpcTrustFailureKind::InvalidClaims),
                 };
                 Ok(Some(identity))
             }
-            _ => Err(NativeTrustFailureKind::InvalidClaims),
+            _ => Err(RpcTrustFailureKind::InvalidClaims),
         }
     }
 }
 
-fn decode_base64url(value: &str) -> Result<Vec<u8>, NativeTrustFailureKind> {
+fn decode_base64url(value: &str) -> Result<Vec<u8>, RpcTrustFailureKind> {
     URL_SAFE_NO_PAD
         .decode(value)
-        .map_err(|_| NativeTrustFailureKind::MalformedToken)
+        .map_err(|_| RpcTrustFailureKind::MalformedToken)
 }
 
 fn is_unpadded_base64url_byte(byte: u8) -> bool {
@@ -753,19 +749,19 @@ mod tests {
     use novarocks_secret::SecretValue;
 
     use super::{
-        DeploymentId, ManualClock, NativeCallerSubject, NativeProcessIdentity, NativeTransportMode,
-        NativeTrust, NativeTrustFailureKind, TOKEN_LIFETIME_SECONDS, ValidatedSharedSecret,
+        DeploymentId, ManualClock, RpcCallerSubject, RpcProcessIdentity, RpcTransportMode,
+        RpcTrust, RpcTrustFailureKind, TOKEN_LIFETIME_SECONDS, ValidatedSharedSecret,
     };
 
     const REFERENCE_TOKEN: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJhbmFseXRpY3MtcHJvZCIsInN1YiI6ImZlQDEyNy4wLjAuMTo5MDgwIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjE3MDAwMDAzNjB9.PFzl2xOOm_UE6NWzXZCdz8-OuujaqQY1CeC5B5K-1YM";
 
-    fn trust(clock: Arc<ManualClock>) -> NativeTrust {
-        NativeTrust::new_with_clock(
+    fn trust(clock: Arc<ManualClock>) -> RpcTrust {
+        RpcTrust::new_with_clock(
             DeploymentId::parse("analytics-prod").unwrap(),
             ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
                 .unwrap(),
-            NativeCallerSubject::parse("fe@127.0.0.1:9080").unwrap(),
-            NativeTransportMode::Disabled,
+            RpcCallerSubject::parse("fe@127.0.0.1:9080").unwrap(),
+            RpcTransportMode::Disabled,
             clock,
         )
     }
@@ -779,23 +775,23 @@ mod tests {
         headers
     }
 
-    fn frontend_identity() -> NativeProcessIdentity {
-        NativeProcessIdentity::Frontend(
+    fn frontend_identity() -> RpcProcessIdentity {
+        RpcProcessIdentity::Frontend(
             "018bcfe5-6800-7000-8000-000000000001"
                 .parse()
                 .expect("explicit UUIDv7 frontend fixture"),
         )
     }
 
-    fn backend_identity() -> NativeProcessIdentity {
-        NativeProcessIdentity::Backend(
+    fn backend_identity() -> RpcProcessIdentity {
+        RpcProcessIdentity::Backend(
             "018bcfe5-6800-7000-8000-000000000002"
                 .parse()
                 .expect("explicit UUIDv7 backend fixture"),
         )
     }
 
-    fn signed_claims(trust: &NativeTrust, claims: &str) -> String {
+    fn signed_claims(trust: &RpcTrust, claims: &str) -> String {
         let header = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
         let claims = URL_SAFE_NO_PAD.encode(claims.as_bytes());
         let signing_input = format!("{header}.{claims}");
@@ -805,7 +801,7 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct CaptureCaller(Arc<std::sync::Mutex<Vec<super::AuthenticatedNativeCaller>>>);
+    struct CaptureCaller(Arc<std::sync::Mutex<Vec<super::AuthenticatedRpcCaller>>>);
 
     impl tower::Service<http::Request<()>> for CaptureCaller {
         type Response = http::Response<tonic::body::BoxBody>;
@@ -825,7 +821,7 @@ mod tests {
             self.0.lock().unwrap().push(
                 request
                     .extensions()
-                    .get::<super::AuthenticatedNativeCaller>()
+                    .get::<super::AuthenticatedRpcCaller>()
                     .unwrap()
                     .clone(),
             );
@@ -854,8 +850,8 @@ mod tests {
             // A stale local extension cannot override the authenticated headers.
             request
                 .extensions_mut()
-                .insert(super::AuthenticatedNativeCaller {
-                    subject: NativeCallerSubject::parse("stale-local-value").unwrap(),
+                .insert(super::AuthenticatedRpcCaller {
+                    subject: RpcCallerSubject::parse("stale-local-value").unwrap(),
                     process_identity: Some(frontend_identity()),
                 });
             service.call(request).await.unwrap();
@@ -912,14 +908,13 @@ mod tests {
         assert_eq!(clone.current_token().unwrap(), bound);
         assert_eq!(
             clone.bind_process_identity(backend_identity()),
-            Err(NativeTrustFailureKind::ProcessIdentityConflict)
+            Err(RpcTrustFailureKind::ProcessIdentityConflict)
         );
-        let another_frontend = NativeProcessIdentity::Frontend(
-            "018bcfe5-6800-7000-8000-000000000003".parse().unwrap(),
-        );
+        let another_frontend =
+            RpcProcessIdentity::Frontend("018bcfe5-6800-7000-8000-000000000003".parse().unwrap());
         assert_eq!(
             trust.bind_process_identity(another_frontend),
-            Err(NativeTrustFailureKind::ProcessIdentityConflict)
+            Err(RpcTrustFailureKind::ProcessIdentityConflict)
         );
         assert_eq!(clone.local_process_identity(), Some(frontend_identity()));
         assert_eq!(trust.current_token().unwrap(), bound);
@@ -953,7 +948,7 @@ mod tests {
         clock.set_unix_seconds(1_700_000_000 + TOKEN_LIFETIME_SECONDS);
         assert_eq!(
             verifier.verify_headers(&authorization(&first)),
-            Err(NativeTrustFailureKind::ExpiredToken)
+            Err(RpcTrustFailureKind::ExpiredToken)
         );
         assert_eq!(
             verifier
@@ -993,7 +988,7 @@ mod tests {
             let token = signed_claims(&trust, &claims);
             assert_eq!(
                 trust.verify_headers(&authorization(&token)),
-                Err(NativeTrustFailureKind::InvalidClaims),
+                Err(RpcTrustFailureKind::InvalidClaims),
                 "signed malformed claim suffix: {extra}"
             );
         }
@@ -1018,7 +1013,7 @@ mod tests {
         );
         assert_eq!(
             trust.verify_headers(&authorization(&tampered)),
-            Err(NativeTrustFailureKind::InvalidSignature)
+            Err(RpcTrustFailureKind::InvalidSignature)
         );
         let signed = signed_claims(&trust, &changed);
         assert_eq!(
@@ -1026,7 +1021,7 @@ mod tests {
                 .verify_headers(&authorization(&signed))
                 .unwrap()
                 .process_identity(),
-            Some(NativeProcessIdentity::Frontend(
+            Some(RpcProcessIdentity::Frontend(
                 "018bcfe5-6800-7000-8000-000000000003".parse().unwrap()
             ))
         );
@@ -1058,9 +1053,7 @@ mod tests {
         assert_eq!(
             outcomes
                 .iter()
-                .filter(
-                    |(_, result)| *result == Err(NativeTrustFailureKind::ProcessIdentityConflict)
-                )
+                .filter(|(_, result)| *result == Err(RpcTrustFailureKind::ProcessIdentityConflict))
                 .count(),
             1
         );
@@ -1114,7 +1107,7 @@ mod tests {
         duplicate.append(AUTHORIZATION, HeaderValue::from_static("Bearer x"));
         assert_eq!(
             trust.verify_headers(&duplicate),
-            Err(NativeTrustFailureKind::DuplicateAuthorization)
+            Err(RpcTrustFailureKind::DuplicateAuthorization)
         );
 
         let unknown_claim = REFERENCE_TOKEN.replacen(
@@ -1124,7 +1117,7 @@ mod tests {
         );
         assert!(matches!(
             trust.verify_headers(&authorization(&unknown_claim)),
-            Err(NativeTrustFailureKind::InvalidSignature | NativeTrustFailureKind::InvalidClaims)
+            Err(RpcTrustFailureKind::InvalidSignature | RpcTrustFailureKind::InvalidClaims)
         ));
 
         let duplicate_claims = URL_SAFE_NO_PAD.encode(
@@ -1134,7 +1127,7 @@ mod tests {
             format!("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.{duplicate_claims}.invalid");
         assert_eq!(
             trust.verify_headers(&authorization(&duplicate_token)),
-            Err(NativeTrustFailureKind::InvalidClaims)
+            Err(RpcTrustFailureKind::InvalidClaims)
         );
     }
 
@@ -1150,7 +1143,7 @@ mod tests {
         clock.set_unix_seconds(1_700_000_000 + TOKEN_LIFETIME_SECONDS);
         assert_eq!(
             trust.verify_headers(&authorization(REFERENCE_TOKEN)),
-            Err(NativeTrustFailureKind::ExpiredToken)
+            Err(RpcTrustFailureKind::ExpiredToken)
         );
     }
 
@@ -1181,11 +1174,11 @@ mod tests {
     fn environment_and_exact_utf8_material_define_the_trust_domain() {
         let clock = Arc::new(ManualClock::new(1_700_000_000));
         let trust_for = |name: &str, input: &str| {
-            NativeTrust::new_with_clock(
+            RpcTrust::new_with_clock(
                 DeploymentId::from_node_environment(name).unwrap(),
                 ValidatedSharedSecret::new(SecretValue::new(input)).unwrap(),
-                NativeCallerSubject::parse("be").unwrap(),
-                NativeTransportMode::Disabled,
+                RpcCallerSubject::parse("be").unwrap(),
+                RpcTransportMode::Disabled,
                 clock.clone(),
             )
         };
@@ -1210,6 +1203,6 @@ mod tests {
             .admit_headers(&HeaderMap::new())
             .unwrap_err();
         assert_eq!(error.code(), tonic::Code::Unauthenticated);
-        assert_eq!(error.message(), "native caller authentication failed");
+        assert_eq!(error.message(), "caller authentication failed");
     }
 }

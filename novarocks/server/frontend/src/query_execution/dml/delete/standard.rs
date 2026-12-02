@@ -43,7 +43,6 @@ use chrono::NaiveDateTime;
 use novarocks_sql_parser::ast::{Expr, FunctionCall, LiteralKind, Predicate, Query, UnaryOperator};
 
 use super::PreparedPredicateDelete;
-use novarocks_sql_parser::{SYNTHETIC, ast, build};
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorRowMutationIntent,
@@ -52,6 +51,7 @@ use novarocks_spi::connector::{
 use novarocks_sql::compiler::SqlPreparedParameters;
 use novarocks_sql::planning::dml::DmlWriteSinkMode;
 use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
+use novarocks_sql_parser::{SYNTHETIC, ast, build};
 use novarocks_type_contract::TemporalType;
 use novarocks_types::schema::{ColumnDef, SqlType};
 
@@ -1054,7 +1054,8 @@ mod tests {
         let Expr::Predicated(expression) = &mut predicate else {
             panic!("IN predicate");
         };
-        let novarocks_sql_parser::ast::Predicate::In(in_predicate) = &mut expression.predicate else {
+        let novarocks_sql_parser::ast::Predicate::In(in_predicate) = &mut expression.predicate
+        else {
             panic!("IN payload");
         };
         let bare_list = in_predicate.value_list.clone();
@@ -1067,7 +1068,8 @@ mod tests {
         let Expr::Predicated(expression) = &mut predicate else {
             unreachable!();
         };
-        let novarocks_sql_parser::ast::Predicate::In(in_predicate) = &mut expression.predicate else {
+        let novarocks_sql_parser::ast::Predicate::In(in_predicate) = &mut expression.predicate
+        else {
             unreachable!();
         };
         in_predicate.value_list = novarocks_sql_parser::build::string("not a value list");

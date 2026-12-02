@@ -294,7 +294,9 @@ pub fn cast_output_observed(
 pub struct NumericArrayFailure(novarocks_failure_types::BoundedDetail);
 impl NumericArrayFailure {
     pub fn new(detail: impl std::fmt::Display) -> Self {
-        Self(novarocks_failure_types::BoundedDetail::truncating_display(detail))
+        Self(novarocks_failure_types::BoundedDetail::truncating_display(
+            detail,
+        ))
     }
 }
 impl std::fmt::Display for NumericArrayFailure {

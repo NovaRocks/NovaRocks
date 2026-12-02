@@ -17,7 +17,7 @@
 
 use super::{CustodyError, TransportJoinRegistration, TransportRegistrationState};
 use crate::{
-    native::transport_capacity::{NativeTransportCapacity, TransportCapacityLane},
+    rpc::transport_capacity::{RpcTransportCapacity, TransportCapacityLane},
     task_execution::host::transport::EncodingWindow,
 };
 use novarocks_control_runtime::{
@@ -77,13 +77,13 @@ pub(crate) struct EncodingJob {
     pub(crate) returned: OwnedReturnSender<ReservationObligation>,
 }
 pub(crate) struct EncodingBinding {
-    pub(crate) layout: NativeTransportCapacity,
+    pub(crate) layout: RpcTransportCapacity,
     pub(crate) backend: BackendProcessId,
     pub(crate) lane: TransportCapacityLane,
     pub(crate) quoted_bytes: usize,
 }
 impl TransportJoinRegistration {
-    /// Bind the same unbound child retained by the accepted Native row. The
+    /// Bind the same unbound child retained by the accepted Backend row. The
     /// body runs inline inside the parent Join. Only the Source owns the
     /// child's report consumer and original return reader.
     pub(crate) fn bind_encoding(

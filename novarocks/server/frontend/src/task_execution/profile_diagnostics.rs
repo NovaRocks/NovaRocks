@@ -24,7 +24,7 @@ use std::sync::Arc;
 use novarocks_spi::connector::read_stack::SplitSourceProfile;
 
 use super::graph::{TaskGraph, TaskNode};
-use crate::native::task_result_transport::TaskResultTransport;
+use crate::rpc::task_result_transport::TaskResultTransport;
 use crate::wake::StatusIntakeWake;
 use novarocks_coordination_types::MonotonicInstant;
 use novarocks_execution_contract::{FinalTaskInfo, OperationOutcome, TaskIdentity};

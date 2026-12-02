@@ -100,7 +100,7 @@ pub fn grouped_state_topn_key_supported(
     ty: &FunctionValueType,
 ) -> bool {
     comparator.supports_value_type(ty)
-        && PartitionHashAlgorithm::NativeExchangeV1.supports_partition_value_type(ty)
+        && PartitionHashAlgorithm::ExchangeV1.supports_partition_value_type(ty)
 }
 
 /// Data layouts accepted for exact content identity, including nested values.
@@ -163,10 +163,10 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
 /// Revision 43 freezes MAP-key exchange, ordered NULL argument demand and
 /// exact named and anonymous ROW calls.
 /// Revision 44 admits CTE multicast packages and binds their ordered physical
-/// edges to the original native exchange identities.
+/// edges to the original exchange identities.
 /// Revision 45 executes collection lambda claims and requires the original
 /// higher-order overload to own NULL control.
-/// Revision 46 replaces the SQL JSON UTF-8 carrier with native JSON v1.
+/// Revision 46 replaces the SQL JSON UTF-8 carrier with JSON value v1.
 /// Revision 47 retires package and call-request constant quota fields.
 /// Revision 48 installs content application and its demand filter placement
 /// on main. The earlier F9 branch used revisions 48 and 49 for its own formats.
@@ -175,9 +175,9 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
 /// Revision 51 freezes positioned argument demand, lexical Let and ordered
 /// candidate groups, and reserves the six retired expression kinds.
 /// Revision 52 publishes ordinary strings and binary values as views in the
-/// native plan, with exact public scan layouts and matching Root contracts.
+/// plan, with exact public scan layouts and matching Root contracts.
 /// Revision 53 freezes retained CTE multicast delivery on main.
-/// Revision 54 combines retained CTE multicast with native JSON v2, Variant
+/// Revision 54 combines retained CTE multicast with JSON value v2, Variant
 /// join, partition and DISTINCT keys, and the retirement of derived Scan values.
 /// Revision 55 freezes canonical JSON join placement and admits checked
 /// group representatives over independently declared JSON comparison keys.

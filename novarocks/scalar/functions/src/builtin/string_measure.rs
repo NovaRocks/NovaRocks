@@ -454,8 +454,13 @@ fn evaluate_trino_measurement<'a>(
                         errors
                             .try_reserve(1)
                             .map_err(|_| KernelFailure::ResourceExhausted)?;
-                        errors.push(crate::RowDataError::with_reason(ordinal,
-                        crate::DataFailureReason::Domain(novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT), "Input string must be a single character string"));
+                        errors.push(crate::RowDataError::with_reason(
+                            ordinal,
+                            crate::DataFailureReason::Domain(
+                                novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT,
+                            ),
+                            "Input string must be a single character string",
+                        ));
                         values.append_null();
                     }
                     work.step()?;
@@ -578,9 +583,7 @@ pub fn evaluate_required_length(
         DataType::Int32 => length_int32(rows),
         DataType::Int64 => Ok(Arc::new(arrow_array::Int64Array::from(rows))),
         other => Err(KernelFailure::from_domain(MeasureFailure::ReturnType(
-            novarocks_failure_types::BoundedDetail::truncating_display(format_args!(
-                "{other:?}"
-            )),
+            novarocks_failure_types::BoundedDetail::truncating_display(format_args!("{other:?}")),
         ))),
     }
 }

@@ -136,8 +136,7 @@ impl PendingFence {
             .current_records
             .iter()
             .find(|record| {
-                record.owner
-                    == novarocks_mv::persistence::keyed_documents::MV_DOCUMENT_OWNER
+                record.owner == novarocks_mv::persistence::keyed_documents::MV_DOCUMENT_OWNER
                     && record.name == "publication"
             })
             .ok_or("MV content fence has no exact current publication record")?

@@ -18,6 +18,9 @@
 use std::sync::Arc;
 
 use arrow::datatypes::DataType;
+use novarocks_fs::{
+    FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner, TokioRefreshExecutor,
+};
 use novarocks_iceberg::access_binding::IcebergReadBinding;
 use novarocks_iceberg::catalog_config::parse_catalog_configuration;
 use novarocks_iceberg::catalog_control::IcebergCatalogControlState;
@@ -28,9 +31,6 @@ use novarocks_iceberg::typed_boundary::IcebergTypedBoundary;
 use novarocks_iceberg::typed_read::{
     HiveTransactionHandle, IcebergColumnHandle, IcebergRuntimeRelation, IcebergTableHandle,
     IcebergTableHandleParams,
-};
-use novarocks_fs::{
-    FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner, TokioRefreshExecutor,
 };
 use novarocks_spi::connector::read_stack::{
     ConnectorReadMetadata, ConnectorReadSchemaCreation, ConnectorSession, SchemaTableName,
@@ -75,8 +75,7 @@ fn fixed_and_uuid_keep_distinct_public_read_types_and_source_identity() {
     let adapter = Arc::new(IcebergTypedBoundary::new(
         ConnectorInstanceDescriptor {
             instance_id: instance_id.clone(),
-            provider_id: ConnectorProviderId::parse(novarocks_iceberg::PROVIDER_ID)
-                .unwrap(),
+            provider_id: ConnectorProviderId::parse(novarocks_iceberg::PROVIDER_ID).unwrap(),
         },
         ProviderBindingEpoch::new(),
         CatalogHandle::new(instance_id, CatalogVersion::from_bytes([1; 32])),

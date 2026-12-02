@@ -306,9 +306,9 @@ impl BoundedRecordRange {
         self.continuation = page
             .continuation
             .map(|token| {
-                novarocks_state_store::ContinuationToken::try_from(
-                    bytes::Bytes::copy_from_slice(token.as_bytes()),
-                )
+                novarocks_state_store::ContinuationToken::try_from(bytes::Bytes::copy_from_slice(
+                    token.as_bytes(),
+                ))
             })
             .transpose()
             .map_err(operation::state_store_error)?;

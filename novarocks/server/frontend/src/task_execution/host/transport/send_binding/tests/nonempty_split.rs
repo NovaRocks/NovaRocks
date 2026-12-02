@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original nonempty split records and Native payload storage. This is the
+//! Original nonempty split records and Backend payload storage. This is the
 //! same component tier as the retired graph/retry test, not a BE execution.
 
 use super::*;
@@ -204,7 +204,7 @@ fn original_graph(node: PlanNodeId) -> TaskGraph {
 }
 
 #[test]
-fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_native_request_on_unknown()
+fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_request_on_unknown()
 {
     let ledger = RuntimeLedger::new(ResourceVector::default());
     let generation = Generation::new(1).unwrap();
@@ -277,7 +277,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_native_r
             let canonical = row.assignment.payload().clone();
             let canonical_exit = Arc::downgrade(&canonical);
             assert!(canonical.encoded_len() > 0);
-            let mut store = NativeSplitPayloadStore {
+            let mut store = BackendSplitPayloadStore {
                 requests: &mut requests,
                 admission: &mut admission,
                 next: &mut next,
@@ -474,7 +474,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_native_r
             );
             assert!(
                 request_exit.upgrade().is_none(),
-                "the SAME resolved Native request actually exited"
+                "the SAME resolved Request actually exited"
             );
         }
         assert!(
@@ -489,7 +489,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_native_r
     // No actor, runner or RPC was issued by this storage component. Any
     // remaining canonical row is disposed after all closure aliases exited.
     while let Some(payload) = requests.split_payloads.keys().next().copied() {
-        let mut store = NativeSplitPayloadStore {
+        let mut store = BackendSplitPayloadStore {
             requests: &mut requests,
             admission: &mut admission,
             next: &mut next,

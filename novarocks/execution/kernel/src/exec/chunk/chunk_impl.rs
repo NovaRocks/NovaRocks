@@ -1050,7 +1050,7 @@ impl Chunk {
     pub(crate) fn memory_lease(&self) -> Option<ChunkMemoryCharge> {
         match self.accounting.as_ref()? {
             ChunkAccountingCharge::WholeBatch(accounting) => {
-                Some(ChunkMemoryCharge::native(Arc::clone(accounting)))
+                Some(ChunkMemoryCharge::accounted(Arc::clone(accounting)))
             }
             ChunkAccountingCharge::AdditionalBuffers(_) => None,
         }
@@ -1073,7 +1073,7 @@ impl Chunk {
             return None;
         }
         if let Some(ChunkAccountingCharge::WholeBatch(accounting)) = self.accounting.take() {
-            return Some(ChunkMemoryCharge::native(accounting));
+            return Some(ChunkMemoryCharge::accounted(accounting));
         }
         if let Some(holds) = &self.connector_source_holds {
             return Some(ChunkMemoryCharge::shared_connector(

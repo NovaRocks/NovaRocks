@@ -692,8 +692,7 @@ fn run(
     })
 }
 #[test]
-fn relation_namespace_success_ordinary_and_native_kind_failure_every_actual_callback_three_causes()
-{
+fn relation_namespace_success_ordinary_and_kind_failure_every_actual_callback_three_causes() {
     for decode in [false, true] {
         for bad in [false, true] {
             let c = Control::default();

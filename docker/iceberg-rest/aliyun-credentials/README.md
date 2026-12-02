@@ -49,7 +49,7 @@ pagination, response/resource close and safe errors using an isolated fake
 transport. They neither contact metadata/OSS nor create persistent resources.
 Run them when the adapters, package inputs or operation contract change. The
 fixture owner maintains these correctness checks; they do not establish live
-OSS, REST/Spark or native 1FE+3BE acceptance.
+OSS, REST/Spark or 1FE+3BE acceptance.
 
 The Docker wrapper accepts `BUILDER`, `SERVICE_BASE`, `SERVICE_KIND` (`rest` or
 `spark`) and `SERVICE_USER`. Its base is an exact already provisioned service

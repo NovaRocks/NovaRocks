@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! SQL admission helpers over native typed parser nodes.
+//! SQL admission helpers over typed parser nodes.
 
 /// Returns a positive literal memory override from the root query's facts.
 pub fn query_mem_limit_hint(query: &novarocks_sql_parser::ast::Query) -> Option<i64> {
@@ -47,9 +47,10 @@ mod tests {
 
     #[test]
     fn query_memory_limit_uses_root_session_properties() {
-        let query =
-            &mut novarocks_sql_parser::parser::parse_query("WITH SESSION query_mem_limit = 1 SELECT 1")
-                .expect("typed session fixture parses");
+        let query = &mut novarocks_sql_parser::parser::parse_query(
+            "WITH SESSION query_mem_limit = 1 SELECT 1",
+        )
+        .expect("typed session fixture parses");
         assert_eq!(query_mem_limit_hint(query), Some(1));
     }
 }

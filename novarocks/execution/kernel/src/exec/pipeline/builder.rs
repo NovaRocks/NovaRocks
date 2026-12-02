@@ -22,7 +22,7 @@
 //!
 //! Key exported interfaces:
 //! - Types: `PipelinePlan`, `PipelineGraph`.
-//! - Functions: fixed native and compat pipeline graph builders.
+//! - Functions: fixed and compat pipeline graph builders.
 //!
 //! Current limitations:
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
@@ -438,7 +438,7 @@ fn runtime_filter_session(
             session: Some(session),
         } => Ok(session),
         PipelineRuntimeFilterExecution { session: None } => Err(crate::runtime_filter::RuntimeFilterContractViolation::new(crate::runtime_filter::RuntimeFilterContractViolationKind::MissingSession, format!(
-            "native runtime-filter binding_id={binding_id} requires an execution runtime-filter session"
+            "runtime filter binding_id={binding_id} requires an execution runtime-filter session"
         )).into()),
     }
 }

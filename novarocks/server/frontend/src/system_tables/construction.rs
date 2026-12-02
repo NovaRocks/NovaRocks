@@ -707,8 +707,8 @@ mod tests {
             crate::system_tables::materialized_view_states_registration(),
         ])
         .unwrap();
-        let novarocks_query::system_tables::SystemTableLookup::Declared(declaration) =
-            registry.declare(
+        let novarocks_query::system_tables::SystemTableLookup::Declared(declaration) = registry
+            .declare(
                 &novarocks_sql::system_table::SystemTableBinding::System,
                 "runtime",
                 "materialized_view_states",

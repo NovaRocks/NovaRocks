@@ -342,7 +342,7 @@ mod validation_error_tests {
                     requires_power_of_two: true,
                 },
             },
-            definition: crate::HashDefinition::native_exchange(),
+            definition: crate::HashDefinition::exchange(),
         };
         let partitioning = crate::EdgePartitioning {
             source: Distribution::Hash {

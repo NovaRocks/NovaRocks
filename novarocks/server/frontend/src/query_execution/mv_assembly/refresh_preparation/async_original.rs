@@ -353,13 +353,13 @@ impl MvRefreshPreparationOriginal {
 
     pub(crate) fn local_health_failure(
         &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.io.local_health_failure()
     }
     pub(crate) fn poll_closed(
         &self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), novarocks_query::api::StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), novarocks_query::api::StatementBackendHealthFailure>> {
         if self.poisoned.load(Ordering::Acquire) {
             return Poll::Pending;
         }

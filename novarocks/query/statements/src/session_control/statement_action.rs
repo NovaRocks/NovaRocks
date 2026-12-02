@@ -84,7 +84,7 @@ pub trait GovernedStatementResidual: Send + 'static {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), crate::api::StatementNativeHealthFailure>>;
+    ) -> Poll<Result<(), crate::api::StatementBackendHealthFailure>>;
 }
 
 /// FA implements the business state machine. Polling may only borrow its same
@@ -100,7 +100,7 @@ pub trait GovernedStatementAction: Send + 'static {
 
     /// A stable local source could not prove actual exit. This is independent
     /// of a query-domain error and retains this same action without repolling.
-    fn local_health_failure(&self) -> Option<crate::api::StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<crate::api::StatementBackendHealthFailure> {
         None
     }
 
@@ -110,7 +110,7 @@ pub trait GovernedStatementAction: Send + 'static {
     fn handoff_residual_in(
         &mut self,
         _target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), crate::api::StatementNativeHealthFailure> {
+    ) -> Result<(), crate::api::StatementBackendHealthFailure> {
         Ok(())
     }
 
@@ -123,7 +123,7 @@ pub trait GovernedStatementAction: Send + 'static {
 
 enum StatementActionFailureCause {
     Panic(Mutex<Box<dyn Any + Send>>),
-    LocalHealth(crate::api::StatementNativeHealthFailure),
+    LocalHealth(crate::api::StatementBackendHealthFailure),
 }
 
 pub struct StatementActionFailure {
@@ -149,7 +149,7 @@ impl StatementActionFailure {
             StatementActionFailureCause::LocalHealth(_) => None,
         }
     }
-    pub fn health(&self) -> Option<&crate::api::StatementNativeHealthFailure> {
+    pub fn health(&self) -> Option<&crate::api::StatementBackendHealthFailure> {
         match &self.primary {
             StatementActionFailureCause::Panic(_) => None,
             StatementActionFailureCause::LocalHealth(health) => Some(health),
@@ -551,7 +551,7 @@ impl ActionBody {
             Self::Background(a) => a.external_effect_disposition(),
         }
     }
-    fn local_health_failure(&self) -> Option<crate::api::StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<crate::api::StatementBackendHealthFailure> {
         match self {
             Self::Sql(a) => a.local_health_failure(),
             Self::Background(a) => a.local_health_failure(),
@@ -560,7 +560,7 @@ impl ActionBody {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), crate::api::StatementNativeHealthFailure> {
+    ) -> Result<(), crate::api::StatementBackendHealthFailure> {
         match self {
             Self::Sql(a) => a.handoff_residual_in(target),
             Self::Background(a) => a.handoff_residual_in(target),
@@ -995,7 +995,7 @@ impl StatementActionSource {
                         .execution_owner_slot();
                     let Some(original) = work.take() else {
                         self.record_cause(StatementActionFailureCause::LocalHealth(
-                            crate::api::StatementNativeHealthFailure::actual_exit_unproven(
+                            crate::api::StatementBackendHealthFailure::actual_exit_unproven(
                                 "statement residual has no original execution owner",
                                 Arc::new(WorkError::Conflict),
                             ),

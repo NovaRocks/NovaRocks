@@ -117,11 +117,11 @@ fn g9b3_1076_terminal_cleanup_keeps_abort_issuance_and_exact_bounded_replay() {
     }
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(
-            NativeEffect::ActivateAttempt { .. }
-                | NativeEffect::RunAttempt { .. }
-                | NativeEffect::PrepareSuccessor { .. }
-                | NativeEffect::DispatchQualification { .. }
+        LogicalEffectBody::Backend(
+            BackendEffect::ActivateAttempt { .. }
+                | BackendEffect::RunAttempt { .. }
+                | BackendEffect::PrepareSuccessor { .. }
+                | BackendEffect::DispatchQualification { .. }
         ) | LogicalEffectBody::Relay(RelayEffect::Start { .. })
     )));
     no_finish(&f);
@@ -243,8 +243,8 @@ fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
     }
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(
-            NativeEffect::ActivateAttempt { .. } | NativeEffect::RunAttempt { .. }
+        LogicalEffectBody::Backend(
+            BackendEffect::ActivateAttempt { .. } | BackendEffect::RunAttempt { .. }
         )
     )));
     assert!(aborts(&mut f).is_empty());
@@ -264,13 +264,13 @@ fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
     let resources = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::FinishResources { .. })
+            LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
         )
     });
     assert!(!f.core.facts().attempts().next().unwrap().cleanup_complete);
     f.result(
         resources.action,
-        ActionResult::Native(NativeFact::DormantConverged {
+        ActionResult::Backend(BackendFact::DormantConverged {
             execution: activation(1).execution(),
         }),
     );
@@ -334,14 +334,14 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         if !exit_first {
             assert!(!f.effects.iter().any(|e| matches!(
                 e.body,
-                LogicalEffectBody::Native(NativeEffect::AbandonResources { .. })
+                LogicalEffectBody::Backend(BackendEffect::AbandonResources { .. })
             )));
             f.exit(ending.action);
         }
         let resources = f.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Native(NativeEffect::AbandonResources { .. })
+                LogicalEffectBody::Backend(BackendEffect::AbandonResources { .. })
             )
         });
         // Positive evidence arriving later refines the physical fact, but it
@@ -366,7 +366,10 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         if exit_first {
             f.exit(resources.action);
         }
-        f.result(resources.action, ActionResult::Native(NativeFact::Applied));
+        f.result(
+            resources.action,
+            ActionResult::Backend(BackendFact::Applied),
+        );
         f.port(AttemptToLogicalBody::ConvergenceProgress {
             local_exited: true,
             closure: None,
@@ -379,12 +382,12 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         assert!(f.core.facts().attempts().next().unwrap().cleanup_complete);
         assert!(!f.effects.iter().any(|e| matches!(
             e.body,
-            LogicalEffectBody::Native(NativeEffect::FinishResources { .. })
+            LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
                 | LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
         )));
         assert!(
             !f.core.facts().protocol_join_ready(),
-            "the original Native run action is still held"
+            "the original backend run action is still held"
         );
         ack_housekeeping(&mut f);
     }
@@ -592,14 +595,12 @@ fn late_abort_facts_for_residual_a_cannot_revoke_or_settle_running_successor_b()
     assert_eq!(r.f.core.facts().current_activation(), Some(b));
     assert_eq!(r.f.core.facts().conclusion(), None);
     assert!(!r.f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(m)if m.activation==b&&matches!(m.body,LogicalToAttemptBody::Abort{..}|LogicalToAttemptBody::Stop{..}))));
-    assert!(!r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Native(NativeEffect::PrepareSuccessor{failed,..})if failed==b.execution())));
+    assert!(!r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor{failed,..})if failed==b.execution())));
 }
 
 #[test]
 fn frontend_drain_stop_carries_the_same_core_authored_typed_cancellation() {
-    use novarocks_logical_execution::cancel::{
-        LogicalCancellationReason, cancellation_decision,
-    };
+    use novarocks_logical_execution::cancel::{LogicalCancellationReason, cancellation_decision};
     let (mut f, _) = with_roster(1);
     let expected = cancellation_decision(LogicalCancellationReason::FrontendDrainDeadlineExceeded);
     f.send(LogicalInput::Cancelled(

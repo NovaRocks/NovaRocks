@@ -148,7 +148,7 @@ fn visit_path<'a, E>(
             visit(Number(*on_error as u128))?;
             visit(Number(*wrapper as u128))?;
             match output {
-                JsonPathOutput::Native => visit(Number(0))?,
+                JsonPathOutput::JsonValue => visit(Number(0))?,
                 JsonPathOutput::Text { omit_quotes } => {
                     visit(Number(1))?;
                     visit(Number(u128::from(*omit_quotes)))?;
@@ -167,7 +167,7 @@ fn visit_path<'a, E>(
     visit(Number(path.inputs.len() as u128))?;
     for input in &path.inputs {
         match input.format {
-            JsonPathInputFormat::Native => visit(Number(0))?,
+            JsonPathInputFormat::JsonValue => visit(Number(0))?,
             JsonPathInputFormat::Text => visit(Number(1))?,
             JsonPathInputFormat::Binary(encoding) => {
                 visit(Number(2))?;

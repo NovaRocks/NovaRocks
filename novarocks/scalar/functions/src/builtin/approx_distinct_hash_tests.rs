@@ -284,7 +284,7 @@ fn approx_distinct_hash_matches_trino_484_uuid_and_temporal_vectors() {
 }
 
 #[test]
-fn approx_distinct_hash_uses_trino_484_native_json_semantics() {
+fn approx_distinct_hash_uses_trino_484_json_semantics() {
     let json = crate::json_value::test_array(&[
         Some("2.0"),
         Some("2"),
@@ -326,7 +326,7 @@ fn approx_distinct_hash_uses_trino_484_native_json_semantics() {
 }
 
 #[test]
-fn approx_distinct_hash_accepts_the_native_json_depth_boundary() {
+fn approx_distinct_hash_accepts_the_json_depth_boundary() {
     let depth = crate::json_value::MAX_DEPTH;
     let text = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
     let json = crate::json_value::test_array(&[Some(&text)]);

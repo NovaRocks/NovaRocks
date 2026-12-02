@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Budgeted selection of the next exact original Native batch.
+//! Budgeted selection of the next exact original Backend batch.
 
 use super::{LANES, OperationDispatcher, batch_allowance, lane_index};
 use crate::capacity::{QueueStage, StepContext};

@@ -959,11 +959,9 @@ mod tests {
             let service = crate::catalog_application::query_catalog::new_query_catalog_service();
             let calls = Arc::new(AtomicUsize::new(0));
             let application = ObservedCatalogAdmission {
-                answers: vec![
-                    novarocks_catalog::CatalogAdmission::Unavailable {
-                        reason: "original unavailable projection".into(),
-                    },
-                ],
+                answers: vec![novarocks_catalog::CatalogAdmission::Unavailable {
+                    reason: "original unavailable projection".into(),
+                }],
                 calls: AtomicUsize::new(0),
             };
             let materializer = CatalogServiceMaterializer::new(

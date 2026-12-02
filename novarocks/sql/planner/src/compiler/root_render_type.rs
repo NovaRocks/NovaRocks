@@ -21,8 +21,8 @@
 use arrow::datatypes::{DataType as D, Field, TimeUnit};
 use novarocks_physical_plan::{PhysicalPlan, ResultField, ResultValueDomain as Domain};
 use novarocks_result_types::{
-    ClientRenderSchema, NamedRenderField, NativeRenderType as N, OpaqueRenderType as O,
-    RenderColumn, RenderField, RenderPresentation as R, RenderTimeUnit as U, RootProfileV1 as P,
+    ClientRenderSchema, NamedRenderField, OpaqueRenderType as O, RenderColumn, RenderField,
+    RenderPresentation as R, RenderTimeUnit as U, RenderType as N, RootProfileV1 as P,
 };
 use novarocks_type_contract::{ValueKind, ValueLogicalType as V, ValueTypeRef};
 use std::mem::size_of;
@@ -37,7 +37,7 @@ pub enum RenderFamilyRequest<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ClientRenderSchemaError {
     Invalid(String),
-    UnsupportedClientType { column: String, native_type: N },
+    UnsupportedClientType { column: String, render_type: N },
 }
 impl From<String> for ClientRenderSchemaError {
     fn from(message: String) -> Self {
@@ -50,10 +50,10 @@ impl std::fmt::Display for ClientRenderSchemaError {
             Self::Invalid(message) => f.write_str(message),
             Self::UnsupportedClientType {
                 column,
-                native_type,
+                render_type,
             } => write!(
                 f,
-                "column '{column}' has type {native_type:?}, which is unsupported by the Trino client protocol"
+                "column '{column}' has type {render_type:?}, which is unsupported by the Trino client protocol"
             ),
         }
     }
@@ -385,15 +385,15 @@ fn validate_trino_type(
     column: &str,
 ) -> Result<(), ClientRenderSchemaError> {
     match kind(value, layout)? {
-        Kind::Leaf(native_type) => {
+        Kind::Leaf(render_type) => {
             if matches!(
-                native_type,
+                render_type,
                 N::LargeInt | N::UnsignedInteger(_) | N::Opaque(_)
-            ) || matches!(native_type, N::Decimal { precision, .. } if precision > 38)
+            ) || matches!(render_type, N::Decimal { precision, .. } if precision > 38)
             {
                 return Err(ClientRenderSchemaError::UnsupportedClientType {
                     column: column.to_owned(),
-                    native_type,
+                    render_type,
                 });
             }
         }
@@ -447,7 +447,7 @@ pub fn render_field_for_declaration(
 }
 
 fn build(value: &ValueTypeRef, layout: &D) -> Result<RenderField, String> {
-    let native_type = match kind(value, layout)? {
+    let render_type = match kind(value, layout)? {
         Kind::Leaf(value) => value,
         Kind::Timestamp(unit) => {
             let D::Timestamp(_, zone) = layout else {
@@ -492,7 +492,7 @@ fn build(value: &ValueTypeRef, layout: &D) -> Result<RenderField, String> {
     Ok(RenderField {
         nullable: value.nullable(),
         presentation: R::TrinoValue,
-        native_type,
+        render_type,
     })
 }
 #[cfg(test)]
@@ -601,7 +601,7 @@ mod tests {
             schema(&fields),
             Err(ClientRenderSchemaError::UnsupportedClientType {
                 column: "display".into(),
-                native_type: N::Opaque(O::Bitmap),
+                render_type: N::Opaque(O::Bitmap),
             })
         );
         fields[1] = output("same", D::Binary, Domain::Plain);
@@ -616,8 +616,8 @@ mod tests {
             vec![0, 1, 2]
         );
         assert!(actual.columns().iter().all(|c| c.source_slot.is_none()));
-        assert_eq!(actual.columns()[0].field.native_type, N::Binary);
-        assert_eq!(actual.columns()[1].field.native_type, N::Binary);
+        assert_eq!(actual.columns()[0].field.render_type, N::Binary);
+        assert_eq!(actual.columns()[1].field.render_type, N::Binary);
         assert_eq!(actual.columns()[1].name, "display");
         assert_eq!(actual.columns()[2].field.presentation, R::TrinoValue);
     }
@@ -650,12 +650,12 @@ mod tests {
         let actual = schema(&fields).unwrap();
         assert_eq!(actual.columns()[0].field.presentation, R::TrinoValue);
         assert_eq!(actual.columns()[2].field.presentation, R::TrinoValue);
-        let N::Struct(children) = &actual.columns()[1].field.native_type else {
+        let N::Struct(children) = &actual.columns()[1].field.render_type else {
             panic!("struct")
         };
-        assert_eq!(children[0].field.native_type, N::Json);
+        assert_eq!(children[0].field.render_type, N::Json);
         assert!(!children[0].field.nullable);
-        assert_eq!(children[1].field.native_type, N::Binary);
+        assert_eq!(children[1].field.render_type, N::Binary);
         assert_eq!(children[2].field.presentation, R::TrinoValue);
         assert_eq!(children[3].field.presentation, R::TrinoValue);
     }
@@ -696,8 +696,8 @@ mod tests {
             output("bytes", D::BinaryView, Domain::Plain),
         ])
         .unwrap();
-        assert_eq!(schema.columns()[0].field.native_type, N::String);
-        assert_eq!(schema.columns()[1].field.native_type, N::Binary);
+        assert_eq!(schema.columns()[0].field.render_type, N::String);
+        assert_eq!(schema.columns()[1].field.render_type, N::Binary);
     }
 
     #[test]
@@ -711,7 +711,7 @@ mod tests {
             schema(&[output_type("integer", integer, Domain::Plain)]),
             Err(ClientRenderSchemaError::UnsupportedClientType {
                 column: "integer".into(),
-                native_type: N::LargeInt,
+                render_type: N::LargeInt,
             })
         );
         assert_eq!(
@@ -719,7 +719,7 @@ mod tests {
                 .unwrap()
                 .columns()[0]
                 .field
-                .native_type,
+                .render_type,
             N::Binary
         );
         assert_eq!(
@@ -727,7 +727,7 @@ mod tests {
                 .unwrap()
                 .columns()[0]
                 .field
-                .native_type,
+                .render_type,
             N::Variant
         );
         let marked =
@@ -739,10 +739,10 @@ mod tests {
                 "unknown-source-attribute".into(),
             )]));
         let actual = schema(&[output("source", D::List(Arc::new(marked)), Domain::Plain)]).unwrap();
-        let N::List(child) = &actual.columns()[0].field.native_type else {
+        let N::List(child) = &actual.columns()[0].field.render_type else {
             panic!("list")
         };
-        assert_eq!(child.native_type, N::Binary);
+        assert_eq!(child.render_type, N::Binary);
     }
     #[test]
     fn metadata_free_struct_map_list_children_keep_domains_and_null_contracts() {
@@ -800,18 +800,18 @@ mod tests {
         let nominal = field(nested);
         let physical = field(plain);
         assert_ne!(nominal, physical);
-        let N::Struct(fields) = nominal.native_type else {
+        let N::Struct(fields) = nominal.render_type else {
             panic!("struct")
         };
-        let N::Map { key, value } = &fields[0].field.native_type else {
+        let N::Map { key, value } = &fields[0].field.render_type else {
             panic!("map")
         };
-        assert_eq!(key.native_type, N::String);
+        assert_eq!(key.render_type, N::String);
         assert!(!key.nullable);
-        let N::List(child) = &value.native_type else {
+        let N::List(child) = &value.render_type else {
             panic!("list")
         };
-        assert_eq!(child.native_type, N::Json);
+        assert_eq!(child.render_type, N::Json);
         assert!(!child.nullable);
         assert!(value.nullable);
     }
@@ -919,7 +919,7 @@ mod tests {
         assert_eq!(trino.columns()[1].source_ordinal, 1);
         fn assert_trino(field: &RenderField) {
             assert_eq!(field.presentation, R::TrinoValue);
-            match &field.native_type {
+            match &field.render_type {
                 N::List(child) => assert_trino(child),
                 N::Map { key, value } => {
                     assert_trino(key);
@@ -932,18 +932,18 @@ mod tests {
         for column in trino.columns() {
             assert_trino(&column.field);
         }
-        let N::Struct(fields) = &trino.columns()[1].field.native_type else {
+        let N::Struct(fields) = &trino.columns()[1].field.render_type else {
             panic!("struct")
         };
-        assert_eq!(fields[0].field.native_type, N::Json);
+        assert_eq!(fields[0].field.render_type, N::Json);
         assert!(!fields[0].field.nullable);
-        assert_eq!(fields[1].field.native_type, N::Variant);
-        let N::List(child) = &fields[2].field.native_type else {
+        assert_eq!(fields[1].field.render_type, N::Variant);
+        let N::List(child) = &fields[2].field.render_type else {
             panic!("list")
         };
         assert!(!child.nullable);
         assert_eq!(
-            child.native_type,
+            child.render_type,
             N::Timestamp {
                 unit: U::Nanosecond,
                 timezone: Some("UTC".into())
@@ -952,7 +952,7 @@ mod tests {
     }
 
     #[test]
-    fn trino_d13_rejections_keep_native_type_and_aliased_output_column() {
+    fn trino_d13_rejections_keep_type_and_aliased_output_column() {
         let mut cases = vec![
             (
                 ValueType::try_with_logical_type(D::FixedSizeBinary(16), true, V::LargeInt)
@@ -1028,7 +1028,7 @@ mod tests {
                     error,
                     ClientRenderSchemaError::UnsupportedClientType {
                         column: "displayed_alias".into(),
-                        native_type: expected.clone(),
+                        render_type: expected.clone(),
                     }
                 );
                 let message = error.to_string();
@@ -1056,11 +1056,11 @@ mod tests {
             let schema =
                 client_render_schema_from_port(Some(&port), RenderFamilyRequest::TrinoJson(&facts))
                     .unwrap();
-            let N::List(child) = &schema.columns()[0].field.native_type else {
+            let N::List(child) = &schema.columns()[0].field.render_type else {
                 panic!("list")
             };
             assert_eq!(
-                child.native_type,
+                child.render_type,
                 N::Decimal {
                     bits,
                     precision: 38,

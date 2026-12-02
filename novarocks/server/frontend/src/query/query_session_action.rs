@@ -27,7 +27,7 @@ use novarocks_query::session_control::{
     QuerySessionDeadline, StatementActionValue,
 };
 use novarocks_query::{
-    api::StatementNativeHealthFailure, sql::trino_admission::TrinoStatementSource,
+    api::StatementBackendHealthFailure, sql::trino_admission::TrinoStatementSource,
 };
 use novarocks_sql::compiler::SqlPreparedParameters;
 use std::task::{Context, Poll};
@@ -47,9 +47,7 @@ impl QueryFamily {
         }
     }
 
-    fn from_trino(
-        action: novarocks_query::sql::trino_admission::TrinoQueryAction,
-    ) -> Self {
+    fn from_trino(action: novarocks_query::sql::trino_admission::TrinoQueryAction) -> Self {
         use novarocks_query::sql::trino_admission::TrinoQueryAction;
         match action {
             TrinoQueryAction::Read(query) => Self::Read(Box::new(query)),
@@ -148,7 +146,7 @@ impl GovernedStatementAction for ScopedQueryAction {
             .and_then(|action| action.external_effect_disposition())
     }
 
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         let preparation = match &self.preparation {
             QueryFamilyPreparation::Ready { .. } => None,
             QueryFamilyPreparation::Declared(preparation) => preparation.local_health_failure(),
@@ -163,7 +161,7 @@ impl GovernedStatementAction for ScopedQueryAction {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if let Some(action) = self.action.as_mut() {
             return action.handoff_residual_in(target);
         }
@@ -424,10 +422,8 @@ mod tests {
 
     #[test]
     fn typed_query_admission_moves_the_same_query_through_the_existing_window_classes() {
+        use novarocks_query::sql::trino_admission::{TrinoStatementAction, admit_trino_statement};
         use novarocks_sql_parser::ast::SyntaxEq;
-        use novarocks_query::sql::trino_admission::{
-            TrinoStatementAction, admit_trino_statement,
-        };
         for (sql, query_sql, expected) in [
             ("SELECT 1", "SELECT 1", ResultWindowClass::Client),
             (

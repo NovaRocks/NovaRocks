@@ -53,10 +53,8 @@ impl CatalogInstallation {
             return crate::task_shared_facts::catalog_bindings(payload).map(Self::Fixture);
         }
         let raw =
-            stored_message::<novarocks_proto::catalog::ParticipationCatalogAssignment>(
-                payload,
-            )
-            .ok_or_else(|| rejection(CatalogAuthorityFailure::Carrier))?;
+            stored_message::<novarocks_proto::catalog::ParticipationCatalogAssignment>(payload)
+                .ok_or_else(|| rejection(CatalogAuthorityFailure::Carrier))?;
         let local_mode = local_mode.ok_or_else(|| rejection(CatalogAuthorityFailure::Mode))?;
         let assigned =
             ParticipationCatalogAssignment::from_proto(raw, FieldPath::root("catalog_assignment"))
@@ -172,7 +170,7 @@ impl FailureProjection for CatalogAuthorityFailure {
         };
         FailureFact::new(
             FailureClass::Invariant,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         )
     }
 }

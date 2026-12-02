@@ -17,7 +17,7 @@
 
 //! Bounded process executor for synchronous application work.
 //!
-//! The executor knows nothing about Native packets or Arrow. A move-only job
+//! The executor knows nothing about packets or Arrow. A move-only job
 //! closure retains its application input and capacity owner, keeping that
 //! ownership together from admission through synchronous execution.
 

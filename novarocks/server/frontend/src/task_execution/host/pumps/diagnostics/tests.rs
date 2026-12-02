@@ -612,7 +612,7 @@ async fn drive_original_diagnostic_fixture<F: std::future::Future>(
     let mut original = Box::pin(original);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        crate::query_execution::native_execution_adapter::source_cohort::tests::drive(joint);
+        crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(joint);
         if let std::task::Poll::Ready(value) = futures::poll!(original.as_mut()) {
             return value;
         }
@@ -643,12 +643,12 @@ async fn drive_original_diagnostic_fixture<F: std::future::Future>(
 #[cfg(novarocks_dev_controls)]
 #[tokio::test(flavor = "current_thread")]
 async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is_held() {
-    use crate::fixtures::native_recipe::{
+    use crate::fixtures::recipe::{
         OriginalRecipeContext, OriginalRecipeOperands, PreparedOriginalRecipeProcess, RecipeRoot,
         count_description, install_original_recipe, prepare_original_recipe_process_with_budgets,
     };
-    use crate::native::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
     use crate::query_execution::internal_consumer::profile::profile_computation_consumer;
+    use crate::rpc::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
     use crate::{
         control_runtime::transport_withdrawal::AttemptEffectEnvelope,
         task_execution::{
@@ -887,7 +887,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         original_cut.saturating_add(remote_budget)
     );
     // These are passive operands of the independent AP decision component,
-    // not additional Worker observations or another live Native attempt.
+    // not additional Worker observations or another live attempt.
     let statuses = graph
         .tasks
         .iter()
@@ -1019,7 +1019,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         Some(AttemptDiagnosticSources::new(&start, None)),
     );
     // Bind only passive metadata here; the real Source/HostExit composition is
-    // tested separately. Deliberately never poll Native RecordReady before the
+    // tested separately. Deliberately never poll Backend RecordReady before the
     // Core's actual profile publication below.
     use crate::query_execution::logical_binding::{
         OriginalAttemptObservation, OriginalComputationCutPublisher,
@@ -1062,8 +1062,8 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
             AttemptInputClaim {
                 source,
                 input: input_id,
-                native_cut: Some(AttemptSourceCut {
-                    source: sources.native,
+                backend_cut: Some(AttemptSourceCut {
+                    source: sources.backend_source,
                     tail: None,
                 }),
                 selected_cut: Some(AttemptSourceCut {
@@ -1082,7 +1082,10 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         sources.actor,
         AttemptInput::Bootstrap,
     );
-    assert_eq!(started.selection, InputSelection::Prefer(sources.native));
+    assert_eq!(
+        started.selection,
+        InputSelection::Prefer(sources.backend_source)
+    );
     let mut observed = step(
         &mut core,
         clock.now(),
@@ -1156,14 +1159,17 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                 other => panic!("unexpected startup effect {other:?}"),
             }
         }
-        if observed.selection == InputSelection::Prefer(sources.native) {
+        if observed.selection == InputSelection::Prefer(sources.backend_source) {
             break;
         }
         assert!(matches!(observed.selection, InputSelection::Only(source)
             if source == sources.actor || source == sources.observation));
         observed = step(&mut core, clock.now(), sources.actor, AttemptInput::Timer);
     }
-    assert_eq!(observed.selection, InputSelection::Prefer(sources.native));
+    assert_eq!(
+        observed.selection,
+        InputSelection::Prefer(sources.backend_source)
+    );
 
     let ready_projection = AttemptComputationCut {
         activation: ready.activation(),
@@ -1331,20 +1337,19 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     let original_publisher = Arc::downgrade(&publication);
     drop(publication);
     assert!(original_publisher.upgrade().is_none());
-    // First-poll the late Native confirmation only after actual profile
+    // First-poll the late Backend confirmation only after actual profile
     // publication and the original rich publisher's destruction.
     observation.register_cut(ready).unwrap();
     assert!(unregistered.register_cut(ready).is_err());
-    let foreign = novarocks_query::api::ComputationReadyToken::from_runtime_cut(
-        AttemptComputationCut {
+    let foreign =
+        novarocks_query::api::ComputationReadyToken::from_runtime_cut(AttemptComputationCut {
             activation: ready.activation(),
             root: ready.root(),
             cut: ready.cut().saturating_add(Duration::from_nanos(1)),
             diagnostic_deadline: ready.diagnostic_deadline(),
             convergence_deadline: ready.convergence_deadline(),
             end: ready.end(),
-        },
-    );
+        });
     assert!(observation.register_cut(foreign).is_err());
     assert_eq!(observation.original_registered_cut(), Some(ready));
     let after_publication = step(&mut core, clock.now(), sources.publication, published);
@@ -1411,13 +1416,16 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
             ));
             remote_reported = true;
         }
-        if remote.selection == InputSelection::Prefer(sources.native) {
+        if remote.selection == InputSelection::Prefer(sources.backend_source) {
             break;
         }
         remote = step(&mut core, clock.now(), sources.actor, AttemptInput::Timer);
     }
     assert!(remote_reported);
-    assert_eq!(remote.selection, InputSelection::Prefer(sources.native));
+    assert_eq!(
+        remote.selection,
+        InputSelection::Prefer(sources.backend_source)
+    );
     assert_eq!(exited.load(Ordering::SeqCst), 0);
 
     let status = statuses
@@ -1553,17 +1561,17 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     fixture.finish().await;
     drop(fixture);
     original_business.release();
-    crate::query_execution::native_execution_adapter::source_cohort::tests::drive(&mut joint);
+    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(&mut joint);
     tokio::time::timeout(Duration::from_secs(5), original_scope.wait_released())
         .await
         .unwrap();
     drop(original_scope);
     workload.close_admission();
-    crate::query_execution::native_execution_adapter::source_cohort::tests::drive(&mut joint);
+    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(&mut joint);
     assert!(workload.shutdown().is_ok());
     let until = Instant::now() + Duration::from_secs(5);
     data.drain_original_apply_until(until).await.unwrap();
-    data.drain_native_outgoing_until(until).await.unwrap();
+    data.drain_rpc_outgoing_until(until).await.unwrap();
     assert!(peer.settle().await);
     assert!(process.original_registries_empty_for_fixture());
 }

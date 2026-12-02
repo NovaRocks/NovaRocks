@@ -72,7 +72,7 @@ fn hooks_make_no_nested_metadata_allocations_including_first_tls_access() {
 
     // Process composition and labels may allocate or lock; finish them before
     // arming the hook probe. The new role branches consume only the TLS number.
-    let role = register_thread_role("native_handler").unwrap();
+    let role = register_thread_role("handler").unwrap();
     freeze_thread_roles();
     set_current_thread_role(role).unwrap();
     let authority = common::authority(64 * 1024);

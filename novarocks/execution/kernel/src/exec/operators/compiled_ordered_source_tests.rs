@@ -17,7 +17,7 @@
 
 //! Actual driver-polled source composition using the ancestor's checked Scan
 //! and real typed input. The scripted connector owns one stream and the
-//! original operation-exit fence. This component is not Native qualification.
+//! original operation-exit fence. This component is not distributed qualification.
 use super::*;
 use crate::exec::node::scan::{ScanChunkStream, ScanOp, ScanOutputStream, ScanStreamSource};
 use crate::exec::operators::scan::StreamScanSourceFactory;

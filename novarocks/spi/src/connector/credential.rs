@@ -18,7 +18,7 @@
 //! Secret-free catalog credential identity and storage authorization domains.
 //!
 //! Credential values are deliberately absent from this module. Catalog desired
-//! state and native wire contracts may carry these bounded identities, while
+//! state and RPC wire contracts may carry these bounded identities, while
 //! role-local composition remains the only owner of long-lived secret material.
 
 use std::sync::Arc;

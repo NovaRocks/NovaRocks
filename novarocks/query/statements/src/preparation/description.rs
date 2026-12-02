@@ -355,8 +355,7 @@ impl FrozenExecutionDescription {
                     })
                     .map(|node| {
                         let node_id = i32::try_from(node.id.get()).map_err(|_| {
-                            "completed plan scan node id exceeds native scheduling range"
-                                .to_string()
+                            "completed plan scan node id exceeds scheduling range".to_string()
                         })?;
                         Ok(crate::api::PlanScanIdentity::new(
                             crate::api::PlanSeal::Version(plan),
@@ -631,9 +630,7 @@ mod tests {
         )
         .unwrap();
         let candidate = candidate
-            .freeze_root_output(novarocks_result_types::FrozenRootOutput::ClientRows(
-                render,
-            ))
+            .freeze_root_output(novarocks_result_types::FrozenRootOutput::ClientRows(render))
             .unwrap();
         let output =
             OutputContract::from_completed_plan(QueryExecutionKind::Read, candidate.plan())

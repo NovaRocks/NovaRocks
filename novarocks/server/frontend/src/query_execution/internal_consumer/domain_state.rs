@@ -214,11 +214,9 @@ impl InternalDomainSlot {
             }
             InternalDomainState::DeleteVerification(receipt) => {
                 let receipt = receipt.filter(|_| end.output_rows == 1).ok_or_else(|| {
-                    InternalDomainFailure::Source(
-                        novarocks_failure_types::SharedFailureCause::new(
-                            RootContractError::InvalidPayload,
-                        ),
-                    )
+                    InternalDomainFailure::Source(novarocks_failure_types::SharedFailureCause::new(
+                        RootContractError::InvalidPayload,
+                    ))
                 })?;
                 InternalDomainCompletion::DeleteVerification(receipt)
             }
@@ -296,10 +294,10 @@ impl InternalDomainSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::data_runtime::FrontendDataRuntime;
     use crate::query_execution::internal_result_cpu::{
         InternalResultCpuOwner, InternalResultValue, admitted_internal_fixture,
     };
+    use crate::rpc::data_runtime::FrontendDataRuntime;
     use crate::wake::TestIntakeWake;
     use novarocks_query::cancellation::QueryCancellationSource;
     use std::{

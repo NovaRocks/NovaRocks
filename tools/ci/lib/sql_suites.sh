@@ -39,17 +39,17 @@ ci_tier_suites() {
   esac
 }
 
-ci_native_cross_process_core_suites() {
+ci_cross_process_core_suites() {
   printf "%s\n" join filter sort aggregate cte subquery iceberg-rest runtime-filter-distributed
 }
 
-ci_native_cross_process_suites() {
+ci_cross_process_suites() {
   if [ "${NOVA_CI_NATIVE_CROSS_PROCESS_FULL:-0}" = "1" ]; then
     ci_tier_suites full "$REPO_ROOT"
     return $?
   fi
 
-  ci_native_cross_process_core_suites
+  ci_cross_process_core_suites
 }
 
 ci_discover_sql_suites() {

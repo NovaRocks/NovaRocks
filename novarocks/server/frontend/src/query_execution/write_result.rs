@@ -81,11 +81,7 @@ pub(crate) struct RootWriteDecodeFailure {
 impl RootWriteDecodeFailure {
     pub(crate) fn source<E>(error: E) -> Self
     where
-        E: std::error::Error
-            + novarocks_failure_types::FailureProjection
-            + Send
-            + Sync
-            + 'static,
+        E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
     {
         let source = novarocks_failure_types::SharedFailureCause::new(error);
         Self {
@@ -162,10 +158,7 @@ impl std::error::Error for RootWriteDecodeFailure {
 impl RootWriteDecodeFailure {
     pub(crate) fn into_parts(
         self,
-    ) -> (
-        String,
-        Option<novarocks_failure_types::SharedFailureCause>,
-    ) {
+    ) -> (String, Option<novarocks_failure_types::SharedFailureCause>) {
         (self.message, self.source)
     }
     #[cfg(test)]
@@ -315,7 +308,7 @@ fn fragment_decode_author(
 }
 
 /// FE-only expectations frozen from this query's TableFinish and the exact
-/// write session generation. It is never reconstructed from native wire data.
+/// write session generation. It is never reconstructed from RPC wire data.
 #[derive(Clone, Debug)]
 pub(crate) struct RootWriteDecodeContract {
     expected_targets: BTreeSet<WriteTargetOrdinal>,

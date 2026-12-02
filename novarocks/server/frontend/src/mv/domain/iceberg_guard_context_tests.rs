@@ -131,8 +131,7 @@ fn refusal_fixture(
     refusal: ConnectorError,
 ) -> (ConnectorControlPlanningPin, Arc<RecordingMetadata>) {
     let instance = ConnectorInstanceId::parse("guard_catalog").unwrap();
-    let original =
-        novarocks_catalog::test_support::test_control_binding_for(instance.clone(), 8);
+    let original = novarocks_catalog::test_support::test_control_binding_for(instance.clone(), 8);
     let metadata = Arc::new(RecordingMetadata {
         instance: instance.clone(),
         captured: Mutex::new(None),
@@ -572,31 +571,23 @@ impl novarocks_state_store::StateStore for UnavailableGuardStore {
     }
     async fn identity(
         &self,
-    ) -> Result<novarocks_state_store::StoreIdentity, novarocks_state_store::StateStoreError>
-    {
+    ) -> Result<novarocks_state_store::StoreIdentity, novarocks_state_store::StateStoreError> {
         novarocks_state_store::StateStore::identity(&self.inner).await
     }
 }
 
 fn observed_guard_fixture() -> (ConnectorControlBinding, KeyedDocumentView) {
-    use novarocks_mv::persistence::test_support::{
-        KeyedProjectionFixture, observed_current_keyed,
-    };
+    use novarocks_mv::persistence::test_support::{KeyedProjectionFixture, observed_current_keyed};
     let instance = ConnectorInstanceId::parse("guard_catalog").unwrap();
     let properties = super::super::test_admission::catalog_properties(&instance);
     let projection = KeyedProjectionFixture::new(
-        novarocks_mv::product::MvTarget::from_parts(
-            Some("guard_catalog"),
-            "db",
-            "table",
-        ),
+        novarocks_mv::product::MvTarget::from_parts(Some("guard_catalog"), "db", "table"),
         Some(2),
     )
     .build()
     .unwrap();
     let mut view = observed_current_keyed(&projection, properties.handle().clone()).view;
-    let original =
-        novarocks_catalog::test_support::test_control_binding_for(instance.clone(), 8);
+    let original = novarocks_catalog::test_support::test_control_binding_for(instance.clone(), 8);
     view.owner = ConnectorProviderBindingKey {
         instance_id: instance.clone(),
         incarnation: original.incarnation(),
@@ -671,13 +662,12 @@ async fn unavailable_guard_readiness() -> (
         inner: novarocks_state_store_testkit::testing::InMemoryStateStore::new("guard-unavailable"),
         transactions: std::sync::atomic::AtomicUsize::new(0),
     });
-    let repository =
-        novarocks_mv::state_store_repository::StateStoreMvRepository::open(
-            store.clone(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let repository = novarocks_mv::state_store_repository::StateStoreMvRepository::open(
+        store.clone(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
     assert!(
         repository.list_keyed_projections().await.is_err(),
         "the same actual repository really refuses reads"
@@ -685,10 +675,7 @@ async fn unavailable_guard_readiness() -> (
     store
         .transactions
         .store(0, std::sync::atomic::Ordering::SeqCst);
-    let service = novarocks_mv::readiness::MvKeyedReadinessService::new(
-        repository,
-        Arc::default(),
-    );
+    let service = novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default());
     (
         crate::mv::domain::readiness::MvReadinessPort::from_product(
             service,

@@ -119,18 +119,22 @@ impl TransportJoinRegistration {
 }
 impl OriginalTransportJoinObligation {
     /// For a send, this is after the final original WC queue exit. An input
-    /// admission without a Native row uses its own actual Join and report.
+    /// admission without a Backend row uses its own actual Join and report.
     /// Positive unused evidence is published here using the same original
     /// position. A missing outcome or raw failure never certifies withdrawal.
     pub(crate) fn take_actor_result(&self) -> Option<ReturnedActorTransportResult> {
         if !matches!(
-            *self.native.state.lock().unwrap_or_else(|e| e.into_inner()),
+            *self
+                .transport_registration
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
             TransportRegistrationState::Issued
         ) {
             return None;
         }
         let mut state = self
-            .native
+            .transport_registration
             .actor_result
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -151,7 +155,7 @@ impl OriginalTransportJoinObligation {
     pub(super) fn actor_result_held(&self) -> bool {
         matches!(
             *self
-                .native
+                .transport_registration
                 .actor_result
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()),

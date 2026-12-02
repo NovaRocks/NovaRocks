@@ -43,7 +43,7 @@ pub struct InsertStatementInput {
     pub(crate) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 
-/// Iceberg write port used by frontend-owned native INSERT orchestration.
+/// Iceberg write port used by frontend-owned INSERT orchestration.
 // Design: ADR-0021 (docs/adr/ADR-0021-native-frontend-insert-is-iceberg-only.md)
 pub struct InsertDescriptionInput {
     pub command: crate::dml::insert::command::InsertCommand,
@@ -65,10 +65,7 @@ pub trait InsertEngine: Send + Sync {
     async fn describe_insert(
         &self,
         input: InsertDescriptionInput,
-    ) -> Result<
-        PreparedInsertDescription,
-        novarocks_query::session_error::QueryServiceError,
-    >;
+    ) -> Result<PreparedInsertDescription, novarocks_query::session_error::QueryServiceError>;
 
     fn prepare_statement_action(
         &self,
@@ -84,10 +81,7 @@ impl InsertEngine for DmlExecutionKernel {
     async fn describe_insert(
         &self,
         input: InsertDescriptionInput,
-    ) -> Result<
-        PreparedInsertDescription,
-        novarocks_query::session_error::QueryServiceError,
-    > {
+    ) -> Result<PreparedInsertDescription, novarocks_query::session_error::QueryServiceError> {
         crate::query::insert_action::describe(self, input).await
     }
 

@@ -147,11 +147,12 @@ fn profile<'a>(
     }
     work.flush()?;
     let (result_nullable, comparison) =
-        crate::native_inlist::candidate_group_profile(probe, element_type, work.control())
-            .map_err(|error| match error.control_error() {
+        crate::inlist::candidate_group_profile(probe, element_type, work.control()).map_err(
+            |error| match error.control_error() {
                 Some(error) => FunctionBindingError::Control(error),
                 None => FunctionBindingError::NoMatchingOverload,
-            })?;
+            },
+        )?;
     if let Some(expected) = request.expected_result_type
         && !boolean_result(expected, result_nullable)
     {
@@ -297,13 +298,11 @@ impl PureFunctionMetadataOwner for InListOwner {
         else {
             return Err(FunctionBindingError::NoMatchingOverload);
         };
-        let (_, effects) =
-            crate::native_inlist::candidate_group_profile(probe, element_type, control).map_err(
-                |error| match error.control_error() {
-                    Some(error) => FunctionBindingError::Control(error),
-                    None => FunctionBindingError::NoMatchingOverload,
-                },
-            )?;
+        let (_, effects) = crate::inlist::candidate_group_profile(probe, element_type, control)
+            .map_err(|error| match error.control_error() {
+                Some(error) => FunctionBindingError::Control(error),
+                None => FunctionBindingError::NoMatchingOverload,
+            })?;
         let row_error = if effects.may_raise_row_error {
             FunctionIntrinsicRowError::MayRaise
         } else {

@@ -86,8 +86,8 @@ fn cte_multicast_admits_both_variant_hash_contracts() {
     use novarocks_type_contract::PartitionHashAlgorithm;
 
     for algorithm in [
-        PartitionHashAlgorithm::NativeVariantV1,
-        PartitionHashAlgorithm::NativeVariantGroupingV1,
+        PartitionHashAlgorithm::VariantV1,
+        PartitionHashAlgorithm::VariantGroupingV1,
     ] {
         let mut scheme = hash_scheme(1);
         scheme.definition.algorithm = algorithm;
@@ -160,7 +160,7 @@ fn hash_scheme(seed: u8) -> HashPartitionScheme {
                 requires_power_of_two: true,
             },
         },
-        definition: HashDefinition::native_exchange(),
+        definition: HashDefinition::exchange(),
     }
 }
 

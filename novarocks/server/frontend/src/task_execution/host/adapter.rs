@@ -32,17 +32,17 @@ use super::observations::{
 use super::pumps::{AttemptPumpSource, DiagnosticRecords, DynamicFilterRecords, split::SplitPump};
 use super::startup::{AttemptStartup, AttemptStartupSource, StartupInput};
 #[cfg(test)]
-use super::transport::{NativeReceiptInput, SendKey};
+use super::transport::{BackendReceiptInput, SendKey};
 use crate::{
     control_runtime::{
         actor::{FrontendActor, FrontendActorKind, FrontendEffect, FrontendInput},
         host::{EffectExecutor, EffectSource, FrontendLanePolicy, HostBinding},
         membership::{FrozenMember, MembershipRegistration, MembershipTarget, membership_input},
     },
-    native::{
+    rpc::{
         data_runtime::FrontendDataRuntime,
         transport_capacity::{
-            NativeTransportCapacity, TransportCapacityLane, TransportCapacityRefusal,
+            RpcTransportCapacity, TransportCapacityLane, TransportCapacityRefusal,
         },
     },
     task_execution::host::custody::TransportRetirements,
@@ -83,7 +83,7 @@ use novarocks_control_runtime_core::{
 use novarocks_coordination_types::{LogicalToAttemptBody, MonotonicClock, MonotonicInstant};
 use novarocks_execution_contract::{ParticipationRef, TaskOperationId};
 use novarocks_types::BackendProcessId;
-use novarocks_workload_control::joint_admission::NativeAsyncActionAuthority;
+use novarocks_workload_control::joint_admission::RpcAsyncActionAuthority;
 use std::{
     collections::{BTreeMap, VecDeque},
     num::NonZeroU64,
@@ -101,15 +101,15 @@ pub(crate) struct AttemptActor {
     owner: ActorId,
     core: Core,
     scope: ScopeHandle,
-    capacity: NativeTransportCapacity,
+    capacity: RpcTransportCapacity,
     binding: Arc<OnceLock<AttemptBinding>>,
 }
 
 pub(crate) struct AttemptActorRegistration {
     pub(crate) original: ActorRegistration,
     scope: ScopeHandle,
-    transport_capacity: NativeTransportCapacity,
-    native_source: ActorId,
+    transport_capacity: RpcTransportCapacity,
+    backend_source: ActorId,
     transport_source: ActorId,
     subscription_source: ActorId,
     qa_source: ActorId,
@@ -205,7 +205,7 @@ pub(crate) struct AttemptTransportBinding {
 /// Original owned endpoint/custody objects consumed by the one AP Source.
 /// The LP inventory and activation link are borrowed separately at assembly;
 /// a typed refusal therefore returns every owned object without retaining a
-/// borrowed constructor frame or losing the Native pending originals.
+/// borrowed constructor frame or losing the Backend pending originals.
 pub(crate) struct AttemptPortSourceBinding {
     pub(crate) endpoints: Arc<super::port::AttemptPortEndpoints>,
     pub(crate) establish: Arc<super::transport::AttemptEstablishMaterial>,
@@ -222,10 +222,10 @@ pub(crate) struct AttemptPortSourceBinding {
 pub(crate) struct AttemptHostOriginals<'a> {
     pub(crate) logical: &'a crate::query_execution::logical_binding::BoundLogicalPorts,
     pub(crate) link: &'a crate::control_runtime::logical::links::AttemptActivationLinkLoan,
-    pub(crate) inputs: crate::query_execution::native_execution_adapter::AttemptSourceInputs<'a>,
+    pub(crate) inputs: crate::query_execution::backend_execution_adapter::AttemptSourceInputs<'a>,
 }
 
-pub(crate) struct PreparedNativeSubscriptions {
+pub(crate) struct PreparedBackendSubscriptions {
     pub(crate) original: super::transport::AttemptSubscriptions,
     pub(crate) control: super::transport::AttemptCallSource,
     pub(crate) endpoints: Arc<super::transport::SubscriptionEndpoints>,
@@ -234,7 +234,7 @@ pub(crate) struct PreparedNativeSubscriptions {
 
 pub(crate) struct AttemptSendInputs<'a> {
     pub(crate) ledger: &'a RuntimeLedger,
-    pub(crate) authority: NativeAsyncActionAuthority,
+    pub(crate) authority: RpcAsyncActionAuthority,
     pub(crate) clock: Arc<dyn MonotonicClock>,
     pub(crate) observer: ConsumerId,
     pub(crate) result_counts: [usize; 2],
@@ -434,7 +434,7 @@ impl AttemptActorRegistration {
         AttemptPumpSource::bind(
             runtime,
             &self.original,
-            // Pump callbacks are independent facts, outside the Native ACK prefix.
+            // Pump callbacks are independent facts, outside the Backend ACK prefix.
             self.transport_source,
             parent,
             payer,
@@ -703,7 +703,7 @@ impl AttemptActorRegistration {
         observer: novarocks_control_runtime_core::identity::ConsumerId,
         staged: super::transport::StagedSubscriptionEndpoints,
         ingress: &OrderedObservationInput<FrontendActor>,
-    ) -> Result<PreparedNativeSubscriptions, AttemptRegistrationError> {
+    ) -> Result<PreparedBackendSubscriptions, AttemptRegistrationError> {
         if !ingress.root_binding().same_original(&self.root_control)
             || !self.scope.same_scope(parent.scope())
             || !payer.belongs_to_bound_work(&self.scope, parent.id())
@@ -740,7 +740,7 @@ impl AttemptActorRegistration {
             observer,
             endpoints.clone(),
         ) {
-            Ok(original) => Ok(PreparedNativeSubscriptions {
+            Ok(original) => Ok(PreparedBackendSubscriptions {
                 original,
                 control,
                 endpoints,
@@ -764,7 +764,7 @@ impl AttemptActorRegistration {
         &self,
         runtime: &ActorRuntime<FrontendActor>,
         parent: &WorkObligation,
-        subscriptions: &PreparedNativeSubscriptions,
+        subscriptions: &PreparedBackendSubscriptions,
         inputs: AttemptSendInputs<'_>,
     ) -> Result<
         (
@@ -863,7 +863,7 @@ impl AttemptActorRegistration {
     }
 
     /// Pay the two independent admission result inventories against the
-    /// original Native mailbox before opening the attempt. The Source may
+    /// original Backend mailbox before opening the attempt. The Source may
     /// later derive fresh per-generation Work from the same bound payer.
     pub(crate) fn prepare_admission_source(
         &self,
@@ -871,7 +871,7 @@ impl AttemptActorRegistration {
         parent: &WorkObligation,
         payer: &ReservationObligation,
         observer: novarocks_control_runtime_core::identity::ConsumerId,
-        authority: novarocks_workload_control::joint_admission::NativeAsyncActionAuthority,
+        authority: novarocks_workload_control::joint_admission::RpcAsyncActionAuthority,
         counts: [usize; 2],
     ) -> Result<super::transport::AdmissionSource, AttemptRegistrationError> {
         let binding = self
@@ -1069,7 +1069,7 @@ impl AttemptActorRegistration {
             pumps,
             diagnostics,
             next_payload,
-            executor: native,
+            executor: actor_transport,
             failure,
         } = transport;
         let AttemptPortSourceBinding {
@@ -1081,10 +1081,10 @@ impl AttemptActorRegistration {
             residual_sink,
             observation,
         } = port_binding;
-        let cleanup = super::transport::NativeFailureCleanup::new(
+        let cleanup = super::transport::BackendFailureCleanup::new(
             send.contexts.clone(),
             failure.reservation_id(),
-            native.0.clone(),
+            actor_transport.0.clone(),
             residual_sink,
         );
         let ordered_host = self
@@ -1104,7 +1104,7 @@ impl AttemptActorRegistration {
         let source = super::transport::AttemptTransportSource::new(
             runtime.clone(),
             self.original.clone(),
-            self.native_source,
+            self.backend_source,
             self.scope.clone(),
             admission,
             [
@@ -1134,13 +1134,13 @@ impl AttemptActorRegistration {
             ),
             source,
         )
-        .with_releases(native.0.clone(), retirement.host_waker())
+        .with_releases(actor_transport.0.clone(), retirement.host_waker())
         .with_pumps(pumps, diagnostics, next_payload)
         .with_failure_residual(residual, self.root_control.activation())
         .with_ports(endpoints, establish, receipts, reader, logical, link)
         .with_original_observation(observation);
         let source = match originals {
-            Some(originals) => source.with_native_originals(originals),
+            Some(originals) => source.with_backend_originals(originals),
             None => source,
         };
         Ok(PreparedAttemptHost {
@@ -1158,7 +1158,7 @@ impl AttemptActorRegistration {
                 ordered_observations: Some(ordered_host),
                 source: Box::new(source),
                 executor: Arc::new(super::transport::AttemptTransportExecutor {
-                    native,
+                    actor_transport,
                     other: executor.clone(),
                 }),
                 transport: Some(retirement),
@@ -1435,19 +1435,19 @@ impl AttemptActorRegistration {
     }
 
     #[cfg(test)]
-    pub(crate) fn reserve_native_receipt(
+    pub(crate) fn reserve_backend_receipt(
         &self,
         runtime: &ActorRuntime<FrontendActor>,
         work: &WorkObligation,
         key: SendKey,
         kind: novarocks_execution_contract::OperationKind,
-    ) -> Result<NativeReceiptInput, ActorTurnError> {
+    ) -> Result<BackendReceiptInput, ActorTurnError> {
         if !self.scope.same_scope(work.scope()) {
             return Err(ActorTurnError::InputAuthorMismatch);
         }
         let position =
-            self.reserve_standing(runtime, self.native_source, InputClass::Lifecycle, work)?;
-        Ok(NativeReceiptInput::new(key, kind, position))
+            self.reserve_standing(runtime, self.backend_source, InputClass::Lifecycle, work)?;
+        Ok(BackendReceiptInput::new(key, kind, position))
     }
 
     fn reserve_standing(
@@ -1555,7 +1555,7 @@ impl AttemptActorRegistration {
         let original = runtime
             .reserve_admitted_input_for(
                 &self.original,
-                self.native_source,
+                self.backend_source,
                 InputClass::Lifecycle,
                 work,
             )
@@ -1586,7 +1586,7 @@ impl AttemptActor {
         start: AttemptStart,
         members: &Arc<[FrozenMember]>,
         scope: ScopeHandle,
-        capacity: NativeTransportCapacity,
+        capacity: RpcTransportCapacity,
         config: ActorConfig,
         failure_work: &WorkObligation,
     ) -> Result<AttemptActorRegistration, AttemptRegistrationError> {
@@ -1609,7 +1609,7 @@ impl AttemptActor {
         }
         let actor = runtime_source(start.sources.actor);
         let owner = runtime_source(start.sources.owner);
-        let native = runtime_source(start.sources.native);
+        let backend_source = runtime_source(start.sources.backend_source);
         let transport_source = runtime_source(start.sources.transport);
         let subscription_source = runtime_source(start.sources.subscription);
         let qa_source = runtime_source(start.sources.qa);
@@ -1662,7 +1662,7 @@ impl AttemptActor {
                 FrontendActor::Attempt(Box::new(adapter)),
                 config,
                 failure_work,
-                native,
+                backend_source,
             )
             .map_err(|(error, _)| AttemptRegistrationError::Runtime(error))?;
         let root_control =
@@ -1677,7 +1677,7 @@ impl AttemptActor {
             original,
             scope,
             transport_capacity: capacity,
-            native_source: native,
+            backend_source,
             transport_source,
             subscription_source,
             qa_source,
@@ -1721,7 +1721,7 @@ impl AttemptActor {
         let claim = AttemptInputClaim {
             source: attempt_source(input.source),
             input: AttemptInputId(positive(input.input.get())),
-            native_cut: step.input_source_cut().map(project_cut),
+            backend_cut: step.input_source_cut().map(project_cut),
             selected_cut: step.selected_source_cut().map(project_cut),
         };
         let class = input.class;
@@ -1918,7 +1918,7 @@ pub(crate) fn input_class(input: &AttemptInput) -> InputClass {
 struct TurnContext<'step, 'runtime> {
     step: &'step mut ActorStep<'runtime, FrontendEffect>,
     scope: &'step ScopeHandle,
-    capacity: &'step NativeTransportCapacity,
+    capacity: &'step RpcTransportCapacity,
     binding: Option<&'step AttemptBinding>,
     queue_work: Option<(ReservationToken, ScopedWorkRef)>,
 }
@@ -1971,7 +1971,7 @@ impl AttemptBinding {
     fn reserve_queue(
         &self,
         scope: &ScopeHandle,
-        capacity: &NativeTransportCapacity,
+        capacity: &RpcTransportCapacity,
         control_progress: bool,
         target: BackendProcessId,
         records: usize,
@@ -1984,7 +1984,7 @@ impl AttemptBinding {
         };
         let resources =
             super::transport::send_queue_resources(capacity, target, lane, records, queued_bytes)
-                .expect("Core queues only validated Native resources");
+                .expect("Core queues only validated backend resources");
         match scope.reserve_child_next_or_wait(
             self.generation,
             self.queue_parent,
@@ -1994,7 +1994,7 @@ impl AttemptBinding {
         ) {
             Ok(guard) => Ok(guard),
             Err(RuntimeError::CapacityDenied(denial)) => Err(
-                match NativeTransportCapacity::classify_denial(denial)
+                match RpcTransportCapacity::classify_denial(denial)
                     .expect("queue denial belongs to the original transport dimensions")
                 {
                     TransportCapacityRefusal::ProcessFull => QueueStage::ProcessFull,

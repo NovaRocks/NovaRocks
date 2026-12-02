@@ -34,15 +34,15 @@ pub(super) enum ClaimCustody {
         epoch: u64,
         pins: usize,
     },
-    NativeReply {
+    RpcReply {
         epoch: u64,
         pins: usize,
     },
-    NativeAction {
+    BackendAction {
         epoch: u64,
         pins: usize,
     },
-    NativeInput {
+    RpcInput {
         epoch: u64,
         pins: usize,
         queued: bool,
@@ -58,9 +58,9 @@ impl ClaimCustody {
             Self::Raw
                 | Self::Payload { pins: 0, .. }
                 | Self::Computation { pins: 0, .. }
-                | Self::NativeReply { pins: 0, .. }
-                | Self::NativeAction { pins: 0, .. }
-                | Self::NativeInput {
+                | Self::RpcReply { pins: 0, .. }
+                | Self::BackendAction { pins: 0, .. }
+                | Self::RpcInput {
                     pins: 0,
                     queued: false,
                     ..
@@ -72,14 +72,14 @@ impl ClaimCustody {
 enum Kind {
     Payload,
     Computation,
-    NativeReply,
-    NativeAction,
-    NativeInput,
+    RpcReply,
+    BackendAction,
+    RpcInput,
 }
 impl Kind {
     fn resource(self) -> JointResource {
         match self {
-            Self::Payload | Self::NativeReply | Self::NativeInput | Self::NativeAction => {
+            Self::Payload | Self::RpcReply | Self::RpcInput | Self::BackendAction => {
                 JointResource::PayloadBytes
             }
             Self::Computation => JointResource::Computations,
@@ -89,9 +89,9 @@ impl Kind {
         match self {
             Self::Payload => ClaimCustody::Payload { epoch, pins: 1 },
             Self::Computation => ClaimCustody::Computation { epoch, pins: 1 },
-            Self::NativeReply => ClaimCustody::NativeReply { epoch, pins: 1 },
-            Self::NativeAction => ClaimCustody::NativeAction { epoch, pins: 1 },
-            Self::NativeInput => ClaimCustody::NativeInput {
+            Self::RpcReply => ClaimCustody::RpcReply { epoch, pins: 1 },
+            Self::BackendAction => ClaimCustody::BackendAction { epoch, pins: 1 },
+            Self::RpcInput => ClaimCustody::RpcInput {
                 epoch,
                 pins: 1,
                 queued: true,
@@ -120,32 +120,32 @@ impl Kind {
                     Err(RetentionPinError::Conflict)
                 }
             }
-            ClaimCustody::NativeReply {
+            ClaimCustody::RpcReply {
                 epoch: original,
                 pins,
             } => {
-                if matches!(self, Self::NativeReply) && *original == epoch {
+                if matches!(self, Self::RpcReply) && *original == epoch {
                     Ok(pins)
                 } else {
                     Err(RetentionPinError::Conflict)
                 }
             }
-            ClaimCustody::NativeAction {
+            ClaimCustody::BackendAction {
                 epoch: original,
                 pins,
             } => {
-                if matches!(self, Self::NativeAction) && *original == epoch {
+                if matches!(self, Self::BackendAction) && *original == epoch {
                     Ok(pins)
                 } else {
                     Err(RetentionPinError::Conflict)
                 }
             }
-            ClaimCustody::NativeInput {
+            ClaimCustody::RpcInput {
                 epoch: original,
                 pins,
                 ..
             } => {
-                if matches!(self, Self::NativeInput) && *original == epoch {
+                if matches!(self, Self::RpcInput) && *original == epoch {
                     Ok(pins)
                 } else {
                     Err(RetentionPinError::Conflict)
@@ -214,9 +214,9 @@ fn payload_resource(
         .ok_or(RetentionPinError::Released)?;
     match row.custody {
         ClaimCustody::Payload { epoch, pins }
-        | ClaimCustody::NativeReply { epoch, pins }
-        | ClaimCustody::NativeAction { epoch, pins }
-        | ClaimCustody::NativeInput { epoch, pins, .. }
+        | ClaimCustody::RpcReply { epoch, pins }
+        | ClaimCustody::BackendAction { epoch, pins }
+        | ClaimCustody::RpcInput { epoch, pins, .. }
             if epoch == key[1] && pins != 0 =>
         {
             Ok(row.active_amounts.get(resource))
@@ -233,14 +233,14 @@ fn retention_kind(inner: &Inner, key: [u64; 2]) -> Result<Kind, RetentionPinErro
         .ok_or(RetentionPinError::Released)?;
     match row.custody {
         ClaimCustody::Payload { epoch, pins } if epoch == key[1] && pins != 0 => Ok(Kind::Payload),
-        ClaimCustody::NativeReply { epoch, pins } if epoch == key[1] && pins != 0 => {
-            Ok(Kind::NativeReply)
+        ClaimCustody::RpcReply { epoch, pins } if epoch == key[1] && pins != 0 => {
+            Ok(Kind::RpcReply)
         }
-        ClaimCustody::NativeAction { epoch, pins } if epoch == key[1] && pins != 0 => {
-            Ok(Kind::NativeAction)
+        ClaimCustody::BackendAction { epoch, pins } if epoch == key[1] && pins != 0 => {
+            Ok(Kind::BackendAction)
         }
-        ClaimCustody::NativeInput { epoch, pins, .. } if epoch == key[1] && pins != 0 => {
-            Ok(Kind::NativeInput)
+        ClaimCustody::RpcInput { epoch, pins, .. } if epoch == key[1] && pins != 0 => {
+            Ok(Kind::RpcInput)
         }
         _ => Err(RetentionPinError::Conflict),
     }
@@ -295,7 +295,7 @@ impl OriginalPin {
                     && match (self.kind, row.custody) {
                         (Kind::Payload, ClaimCustody::Payload { epoch, pins })
                         | (Kind::Computation, ClaimCustody::Computation { epoch, pins })
-                        | (Kind::NativeReply, ClaimCustody::NativeReply { epoch, pins }) => {
+                        | (Kind::RpcReply, ClaimCustody::RpcReply { epoch, pins }) => {
                             epoch == key[1] && pins != 0
                         }
                         _ => false,
@@ -313,33 +313,27 @@ impl Drop for OriginalPin {
 enum Target<'a> {
     Payload(&'a mut Option<RetainedPayloadGrant>),
     Computation(&'a mut Option<InternalComputationGrant>),
-    NativeReply(&'a mut Option<NativeReplyGrant>, &'a NativeActionFence),
-    NativeAction(
-        &'a mut Option<NativeAsyncActionGrant>,
-        &'a NativeActionFence,
-    ),
-    NativeInput(
-        &'a mut Option<NativeQueuedInputGrant>,
-        &'a NativeActionFence,
-    ),
+    RpcReply(&'a mut Option<RpcReplyGrant>, &'a BackendActionFence),
+    BackendAction(&'a mut Option<RpcAsyncActionGrant>, &'a BackendActionFence),
+    RpcInput(&'a mut Option<RpcQueuedInputGrant>, &'a BackendActionFence),
 }
 impl Target<'_> {
     fn kind(&self) -> Kind {
         match self {
             Self::Payload(_) => Kind::Payload,
             Self::Computation(_) => Kind::Computation,
-            Self::NativeReply(_, _) => Kind::NativeReply,
-            Self::NativeAction(_, _) => Kind::NativeAction,
-            Self::NativeInput(_, _) => Kind::NativeInput,
+            Self::RpcReply(_, _) => Kind::RpcReply,
+            Self::BackendAction(_, _) => Kind::BackendAction,
+            Self::RpcInput(_, _) => Kind::RpcInput,
         }
     }
     fn is_empty(&self) -> bool {
         match self {
             Self::Payload(slot) => slot.is_none(),
             Self::Computation(slot) => slot.is_none(),
-            Self::NativeReply(slot, _) => slot.is_none(),
-            Self::NativeAction(slot, _) => slot.is_none(),
-            Self::NativeInput(slot, _) => slot.is_none(),
+            Self::RpcReply(slot, _) => slot.is_none(),
+            Self::BackendAction(slot, _) => slot.is_none(),
+            Self::RpcInput(slot, _) => slot.is_none(),
         }
     }
 }
@@ -349,10 +343,7 @@ fn validate_adoption(
     original: &JointClaim,
     kind: Kind,
 ) -> Result<(u64, WorkClass, JointLane), WorkError> {
-    if matches!(
-        kind,
-        Kind::NativeReply | Kind::NativeInput | Kind::NativeAction
-    ) {
+    if matches!(kind, Kind::RpcReply | Kind::RpcInput | Kind::BackendAction) {
         // An already granted reply remains a custody obligation after business
         // cancellation. Its original Root owner and fixed control must survive.
         let node = state.nodes.get(&scope.id).ok_or(WorkError::Released)?;
@@ -391,10 +382,8 @@ fn validate_adoption(
         || record.amounts != record.active_amounts
         || record.facts.key != record.active_facts.key
         || record.active_facts.class != node.class
-        || (!matches!(
-            kind,
-            Kind::NativeAction | Kind::NativeReply | Kind::NativeInput
-        ) && record.active_facts.key.dependencies != control.active_facts.key.dependencies)
+        || (!matches!(kind, Kind::BackendAction | Kind::RpcReply | Kind::RpcInput)
+            && record.active_facts.key.dependencies != control.active_facts.key.dependencies)
     {
         return Err(WorkError::Conflict);
     }
@@ -403,11 +392,11 @@ fn validate_adoption(
     }
     let capacity = record.active_amounts.get(kind.resource());
     let valid = match kind {
-        Kind::Payload | Kind::NativeReply => {
+        Kind::Payload | Kind::RpcReply => {
             capacity != 0 && record.active_facts.lane == JointLane::Custody
         }
-        Kind::NativeInput => record.active_facts.lane == JointLane::Custody,
-        Kind::NativeAction => {
+        Kind::RpcInput => record.active_facts.lane == JointLane::Custody,
+        Kind::BackendAction => {
             capacity != 0
                 && matches!(
                     record.active_facts.lane,
@@ -430,7 +419,7 @@ fn validate_adoption(
         .with(JointResource::ClaimRecords, 1)
         .with(JointResource::MetadataBytes, metadata)
         .with(kind.resource(), capacity);
-    if matches!(kind, Kind::NativeAction) {
+    if matches!(kind, Kind::BackendAction) {
         let physical_bytes = record.active_amounts.get(JointResource::PhysicalQueueBytes);
         if metadata == 0 || physical_bytes == 0 {
             return Err(WorkError::Conflict);
@@ -440,14 +429,14 @@ fn validate_adoption(
             .with(JointResource::PhysicalQueueRecords, 1)
             .with(JointResource::PhysicalQueueBytes, physical_bytes);
     }
-    if matches!(kind, Kind::NativeReply) {
+    if matches!(kind, Kind::RpcReply) {
         let replies = record.active_amounts.get(JointResource::ReplyRecords);
         if replies == 0 {
             return Err(WorkError::Conflict);
         }
         expected = expected.with(JointResource::ReplyRecords, replies);
     }
-    if matches!(kind, Kind::NativeInput) {
+    if matches!(kind, Kind::RpcInput) {
         if record.active_amounts.get(JointResource::QueueRecords) != 1 {
             return Err(WorkError::Conflict);
         }
@@ -483,16 +472,16 @@ fn adopt_in(
     let retired = {
         let mut state = inner.state.lock().unwrap();
         let original = source.as_mut().ok_or(WorkError::Released)?;
-        if let Target::NativeInput(_, fence) = &target {
-            paid_proposal::native_action::validate_native_fence(&state, scope, fence)?;
+        if let Target::RpcInput(_, fence) = &target {
+            paid_proposal::backend_action::validate_rpc_fence(&state, scope, fence)?;
         }
-        if let Target::NativeAction(_, fence) = &target {
-            paid_proposal::native_action::validate_native_action_claim(
+        if let Target::BackendAction(_, fence) = &target {
+            paid_proposal::backend_action::validate_backend_action_claim(
                 &state, scope, fence, original, false,
             )?;
         }
-        if let Target::NativeReply(_, fence) = &target {
-            paid_proposal::native_action::validate_native_action_claim(
+        if let Target::RpcReply(_, fence) = &target {
+            paid_proposal::backend_action::validate_backend_action_claim(
                 &state, scope, fence, original, true,
             )?;
         }
@@ -531,9 +520,9 @@ fn adopt_in(
         match &mut target {
             Target::Payload(slot) => **slot = Some(RetainedPayloadGrant { pin }),
             Target::Computation(slot) => **slot = Some(InternalComputationGrant { pin }),
-            Target::NativeReply(slot, _) => **slot = Some(NativeReplyGrant { pin }),
-            Target::NativeAction(slot, _) => **slot = Some(NativeAsyncActionGrant { pin }),
-            Target::NativeInput(slot, _) => **slot = Some(NativeQueuedInputGrant { pin }),
+            Target::RpcReply(slot, _) => **slot = Some(RpcReplyGrant { pin }),
+            Target::BackendAction(slot, _) => **slot = Some(RpcAsyncActionGrant { pin }),
+            Target::RpcInput(slot, _) => **slot = Some(RpcQueuedInputGrant { pin }),
         }
         state.advance_progress_revision();
         source.take()
@@ -546,10 +535,10 @@ fn adopt_in(
 /// vector through the actual source/body/upload-frame exit; reply aliases do
 /// not retain this position. No alias can release individual coordinates.
 #[must_use]
-pub struct NativeAsyncActionGrant {
+pub struct RpcAsyncActionGrant {
     pin: OriginalPin,
 }
-impl NativeAsyncActionGrant {
+impl RpcAsyncActionGrant {
     pub fn retain_protocol_tail(&self) -> Result<ExistingOwnerRetentionPin, RetentionPinError> {
         let mut pin = self.pin.try_clone()?;
         let key = pin.key.take().ok_or(RetentionPinError::Released)?;
@@ -559,23 +548,23 @@ impl NativeAsyncActionGrant {
         ))
     }
 }
-pub(super) fn adopt_native_action_in(
+pub(super) fn adopt_backend_action_in(
     scope: &WorkScope,
-    fence: &NativeActionFence,
+    fence: &BackendActionFence,
     source: &mut Option<JointClaim>,
-    target: &mut Option<NativeAsyncActionGrant>,
+    target: &mut Option<RpcAsyncActionGrant>,
 ) -> Result<WorkloadProgressNotification, WorkError> {
-    adopt_in(scope, source, Target::NativeAction(target, fence))
+    adopt_in(scope, source, Target::BackendAction(target, fence))
 }
 
-/// Closed Native response custody, distinct from generic retained payload.
+/// Closed RPC response custody, distinct from generic retained payload.
 /// The same original record pays the canonical receipt cells until their final
 /// actual backing alias exits; no CPU, I/O or physical queue survives here.
 #[must_use = "Keep this original pin in the canonical reply backing"]
-pub struct NativeReplyGrant {
+pub struct RpcReplyGrant {
     pin: OriginalPin,
 }
-impl NativeReplyGrant {
+impl RpcReplyGrant {
     pub fn reply_records(&self) -> Result<u64, WorkError> {
         let key = self.pin.key.ok_or(WorkError::Released)?;
         let state = self.pin.inner.state.lock().unwrap();
@@ -584,7 +573,7 @@ impl NativeReplyGrant {
             .as_ref()
             .and_then(|ledger| ledger.claims.get(&key[0]))
             .ok_or(WorkError::Released)?;
-        if !matches!(row.custody, ClaimCustody::NativeReply { epoch, pins } if epoch == key[1] && pins != 0)
+        if !matches!(row.custody, ClaimCustody::RpcReply { epoch, pins } if epoch == key[1] && pins != 0)
         {
             return Err(WorkError::Conflict);
         }
@@ -599,31 +588,31 @@ impl NativeReplyGrant {
     }
 }
 
-pub(super) fn adopt_native_reply_in(
+pub(super) fn adopt_rpc_reply_in(
     scope: &WorkScope,
-    fence: &NativeActionFence,
+    fence: &BackendActionFence,
     source: &mut Option<JointClaim>,
-    target: &mut Option<NativeReplyGrant>,
+    target: &mut Option<RpcReplyGrant>,
 ) -> Result<WorkloadProgressNotification, WorkError> {
-    adopt_in(scope, source, Target::NativeReply(target, fence))
+    adopt_in(scope, source, Target::RpcReply(target, fence))
 }
-pub(super) fn adopt_native_input_in(
+pub(super) fn adopt_rpc_input_in(
     scope: &WorkScope,
-    fence: &NativeActionFence,
+    fence: &BackendActionFence,
     source: &mut Option<JointClaim>,
-    target: &mut Option<NativeQueuedInputGrant>,
+    target: &mut Option<RpcQueuedInputGrant>,
 ) -> Result<WorkloadProgressNotification, WorkError> {
-    adopt_in(scope, source, Target::NativeInput(target, fence))
+    adopt_in(scope, source, Target::RpcInput(target, fence))
 }
-/// One original Native input, before dispatcher/physical publication.
+/// One original Backend input, before dispatcher/physical publication.
 /// The unique queue holder explicitly retires its one queue record only after
 /// actual removal/transport exit. Independent immutable payload aliases retain
 /// the original paid bytes; they cannot release the queue or mint another job.
 #[must_use]
-pub struct NativeQueuedInputGrant {
+pub struct RpcQueuedInputGrant {
     pin: OriginalPin,
 }
-impl NativeQueuedInputGrant {
+impl RpcQueuedInputGrant {
     pub fn retain_payload(&self) -> Result<ExistingOwnerRetentionPin, RetentionPinError> {
         let mut pin = self.pin.try_clone()?;
         let key = pin.key.take().ok_or(RetentionPinError::Released)?;
@@ -632,7 +621,7 @@ impl NativeQueuedInputGrant {
             key,
         ))
     }
-    /// Original Native queue author only, after the same process permit and
+    /// Original Backend queue author only, after the same process permit and
     /// queued/actual send input have genuinely exited. This does not release
     /// payload aliases and does not certify remote mutation settlement.
     pub fn queue_exited_in(&self) -> Result<WorkloadProgressNotification, WorkError> {
@@ -640,7 +629,7 @@ impl NativeQueuedInputGrant {
         self.pin.inner.update_facts_silent(|state|{
             let ledger=state.joint.as_mut().ok_or(WorkError::NotReady)?;
             let row=ledger.claims.get_mut(&key[0]).ok_or(WorkError::Released)?;
-            if !matches!(row.custody,ClaimCustody::NativeInput{epoch,pins,queued:true} if epoch==key[1]&&pins!=0)
+            if !matches!(row.custody,ClaimCustody::RpcInput{epoch,pins,queued:true} if epoch==key[1]&&pins!=0)
                 ||row.pending.is_some()||row.amounts!=row.active_amounts||row.facts.key!=row.active_facts.key{
                 return Err(WorkError::Conflict)
             }
@@ -649,7 +638,7 @@ impl NativeQueuedInputGrant {
             let charged=row.amounts.checked_sub(released)?;
             let active=row.active_amounts.checked_sub(released)?;
 row.amounts=charged;row.active_amounts=active;row.release_revision=revision;
-            let ClaimCustody::NativeInput{queued,..}=&mut row.custody else{unreachable!()};*queued=false;
+            let ClaimCustody::RpcInput{queued,..}=&mut row.custody else{unreachable!()};*queued=false;
             ledger.released();Ok(())
         })?;
         Ok(WorkloadProgressNotification::new(Arc::clone(
@@ -753,7 +742,7 @@ pub struct RetainedPayloadAlias {
     pin: OriginalPin,
 }
 impl RetainedPayloadAlias {
-    pub(crate) fn native_source_key(&self) -> Result<[u64; 2], WorkError> {
+    pub(crate) fn rpc_source_key(&self) -> Result<[u64; 2], WorkError> {
         self.pin.key.ok_or(WorkError::Released)
     }
     pub fn try_clone(&self) -> Result<Self, RetentionPinError> {
@@ -1063,7 +1052,7 @@ pub use unreceived::{
     UnreceivedProductionQuote, UnreceivedProductionReady,
 };
 
-pub(crate) fn validate_native_payload_fence(
+pub(crate) fn validate_rpc_payload_fence(
     state: &State,
     root: WorkId,
     key: [u64; 2],
@@ -1085,9 +1074,9 @@ pub(crate) fn validate_native_payload_fence(
     Ok(())
 }
 
-/// Foreground Native production under a governed Client window still needs
+/// Foreground production under a governed Client window still needs
 /// the same positive stage computation. Settlement never uses this gate.
-pub(crate) fn validate_native_computation_fence(
+pub(crate) fn validate_rpc_computation_fence(
     state: &State,
     root: WorkId,
     stage: WorkId,
@@ -1171,6 +1160,6 @@ pub(super) fn adopt_initial_root_in(
     Ok(WorkloadProgressNotification::new(inner))
 }
 
-mod native_dispatch;
-pub use native_dispatch::{NativeDispatchFrozen, NativeDispatchSource};
-pub(super) use native_dispatch::{NativeDispatchKind, NativeDispatchOrigin};
+mod rpc_dispatch;
+pub use rpc_dispatch::{RpcDispatchFrozen, RpcDispatchSource};
+pub(super) use rpc_dispatch::{RpcDispatchKind, RpcDispatchOrigin};

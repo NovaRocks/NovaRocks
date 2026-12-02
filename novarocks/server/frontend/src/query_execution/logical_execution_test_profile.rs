@@ -17,10 +17,10 @@
 
 //! Explicit fixed unit inventory for FE component tests.
 //! Identity tests create no Work; statement tests use the SAME supervisor and
-//! original Root/FirstBind. Neither form is a production Native profile.
+//! original Root/FirstBind. Neither form is a production profile.
 
 use novarocks_query::{
-    api::{LogicalExecutionNativePort, QueryExecutionClient},
+    api::{LogicalExecutionBackendPort, QueryExecutionClient},
     coordination::{
         LogicalExecutionSupervisor, LogicalExecutionSupervisorConfig,
         LogicalExecutionSupervisorShutdownError,
@@ -42,29 +42,29 @@ pub(crate) struct IdentityTestOwner {
 }
 pub(crate) fn process(
     runtime: tokio::runtime::Handle,
-    native: Arc<dyn LogicalExecutionNativePort>,
+    backend: Arc<dyn LogicalExecutionBackendPort>,
     namespace: QueryProcessNamespace,
     frontend: FrontendProcessId,
     config: LogicalExecutionSupervisorConfig,
 ) -> (IdentityTestOwner, QueryExecutionClient) {
-    process_inner(runtime, native, namespace, frontend, config, None)
+    process_inner(runtime, backend, namespace, frontend, config, None)
 }
 
 /// Install the original statement source and result-window author before Ready.
 pub(crate) fn process_with_statement_control(
     runtime: tokio::runtime::Handle,
-    native: Arc<dyn LogicalExecutionNativePort>,
+    backend: Arc<dyn LogicalExecutionBackendPort>,
     namespace: QueryProcessNamespace,
     frontend: FrontendProcessId,
     config: LogicalExecutionSupervisorConfig,
     service: novarocks_query::session_control::QueryControlService,
 ) -> (IdentityTestOwner, QueryExecutionClient) {
-    process_inner(runtime, native, namespace, frontend, config, Some(service))
+    process_inner(runtime, backend, namespace, frontend, config, Some(service))
 }
 
 fn process_inner(
     runtime: tokio::runtime::Handle,
-    native: Arc<dyn LogicalExecutionNativePort>,
+    backend: Arc<dyn LogicalExecutionBackendPort>,
     namespace: QueryProcessNamespace,
     frontend: FrontendProcessId,
     config: LogicalExecutionSupervisorConfig,
@@ -74,7 +74,8 @@ fn process_inner(
     let count = 4;
     let mut storage = ControlStorageConfig::new(count, &roles);
     if statements.is_some() {
-        let source = novarocks_query::session_control::QueryControlService::statement_action_geometry();
+        let source =
+            novarocks_query::session_control::QueryControlService::statement_action_geometry();
         storage = storage.with_process_source_backing(
             novarocks_workload_control::PollRoleSourceBacking::from_layouts(
                 &[
@@ -118,7 +119,7 @@ fn process_inner(
         0,
         NonZeroUsize::new(7).unwrap(),
         runtime,
-        native,
+        backend,
         namespace,
         frontend,
         config,

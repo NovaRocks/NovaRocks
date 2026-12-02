@@ -273,7 +273,7 @@ impl<H, W: FnMut(bool) -> Result<(), H>> Walk<'_, '_, H, W> {
         ];
         let mut payload = [Layout::new::<()>(); 8];
         let payload_len = if array.data_type().is_primitive() {
-            // ord.rs119: two cloned ScalarBuffers. Native T does not add
+            // ord.rs119: two cloned ScalarBuffers. T does not add
             // storage to ScalarBuffer; PhantomData is zero sized.
             payload[..2].copy_from_slice(&[
                 Layout::new::<ScalarBuffer<u8>>(),

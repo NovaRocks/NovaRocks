@@ -29,7 +29,7 @@ use novarocks_type_contract::{
 };
 use std::{fmt::Display, sync::Arc};
 
-/// Immutable identities used by native plans. All corresponding definitions
+/// Immutable identities used by plans. All corresponding definitions
 /// use the standard checked installation and have hidden SQL visibility.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MvNumericKernel {

@@ -485,7 +485,9 @@ mod tests {
             )),
             Err(TypeSyntaxError::EmptyStruct)
         );
-        assert!(novarocks_sql_parser::parser::parse_query("SELECT CAST(NULL AS STRUCT<>)").is_err());
+        assert!(
+            novarocks_sql_parser::parser::parse_query("SELECT CAST(NULL AS STRUCT<>)").is_err()
+        );
     }
 
     #[test]

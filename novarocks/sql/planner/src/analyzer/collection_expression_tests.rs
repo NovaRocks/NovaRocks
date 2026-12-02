@@ -755,7 +755,11 @@ fn row_syntax_preserves_original_arguments_and_declared_field_names() {
         };
         let ordinary = build::function(
             ast::ObjectName {
-                parts: vec![build::ident_at("row", false, novarocks_sql_parser::SYNTHETIC)],
+                parts: vec![build::ident_at(
+                    "row",
+                    false,
+                    novarocks_sql_parser::SYNTHETIC,
+                )],
                 span: novarocks_sql_parser::SYNTHETIC,
             },
             row.fields

@@ -763,7 +763,7 @@ impl AttemptPumpSource {
             ));
             return Ok(true);
         }
-        // The original control effect can still have the Native delivery
+        // The original control effect can still have the Backend delivery
         // as a capture even after the provider runner itself has returned.
         let controls_exited = self
             .lanes
@@ -974,13 +974,13 @@ fn executor_input(fact: ExecutorFact) -> FrontendInput {
 mod tests {
     use super::*;
     use crate::{
-        native::data_runtime::FrontendDataRuntime,
         query_execution::{
             split_assignment::SplitAssignmentDriverError,
             split_assignment_round::{
                 failure_observation_plan, failure_observation_plan_with_close,
             },
         },
+        rpc::data_runtime::FrontendDataRuntime,
         task_execution::{
             blocking_io::tests::{OriginalExecutorsFixture, until},
             error::TaskExecutionError,
@@ -1203,7 +1203,7 @@ mod tests {
         use novarocks_coordination_types::{AttemptFailureClass, MonotonicInstant};
         use novarocks_execution_contract::OperationKind;
         use novarocks_query::{
-            api::NativeAttemptTopologyRequirement,
+            api::AttemptTopologyRequirement,
             execution_error::{ExecutionFailurePresentation, QueryFailureReason},
         };
         use novarocks_types::BackendProcessId;
@@ -1221,7 +1221,7 @@ mod tests {
                 _: usize,
                 _: usize,
             ) -> QueueStage {
-                panic!("the ordinary failure occurs before Native Admission dispatch")
+                panic!("the ordinary failure occurs before backend Admission dispatch")
             }
         }
 
@@ -1262,8 +1262,8 @@ mod tests {
                 AttemptInputClaim {
                     source,
                     input: input_id,
-                    native_cut: Some(AttemptSourceCut {
-                        source: sources.native,
+                    backend_cut: Some(AttemptSourceCut {
+                        source: sources.backend_source,
                         tail: None,
                     }),
                     selected_cut: Some(AttemptSourceCut {
@@ -1297,7 +1297,7 @@ mod tests {
                     return turn;
                 }
                 if turn.round_result.as_ref().is_some_and(Result::is_err)
-                    || turn.selection == InputSelection::Prefer(sources.native)
+                    || turn.selection == InputSelection::Prefer(sources.backend_source)
                 {
                     return turn;
                 }
@@ -1396,12 +1396,11 @@ mod tests {
         let step_after_start = step(sources.actor, AttemptInput::Timer, None);
         let authorized = next(&mut step, step_after_start).effect.unwrap();
         let EffectBody::Port(authorization) = authorized.body else {
-            panic!("the first Native candidate must ask original QA");
+            panic!("the first backend candidate must ask original QA");
         };
         let AttemptToLogicalBody::AuthorizationRequest {
             token,
-            request:
-                novarocks_attempt::port_output::AttemptAuthorization::BeginAdmission(request),
+            request: novarocks_attempt::port_output::AttemptAuthorization::BeginAdmission(request),
         } = authorization.body
         else {
             panic!("the original admission request")
@@ -1414,9 +1413,7 @@ mod tests {
                 token,
                 decision: Ok(
                     novarocks_coordination_types::AttemptAuthorizationDecision::AdmissionStarted(
-                        novarocks_coordination_types::AttemptAuthorizationRef::new(
-                            NonZeroU64::MIN,
-                        ),
+                        novarocks_coordination_types::AttemptAuthorizationRef::new(NonZeroU64::MIN),
                     ),
                 ),
             },
@@ -1424,7 +1421,7 @@ mod tests {
         let applied = step(sources.qa, AttemptInput::Port(reply), None);
         let queued = next(&mut step, applied).effect.unwrap();
         let EffectBody::AdmitQueuedInput { operation, .. } = queued.body else {
-            panic!("the original Native Admission remains queued");
+            panic!("the original backend Admission remains queued");
         };
         assert_eq!(
             operation.kind(),
@@ -1433,7 +1430,10 @@ mod tests {
         let parked = step(sources.actor, AttemptInput::Timer, None);
         let parked = next(&mut step, parked);
         assert!(parked.effect.is_none());
-        assert_eq!(parked.selection, InputSelection::Prefer(sources.native));
+        assert_eq!(
+            parked.selection,
+            InputSelection::Prefer(sources.backend_source)
+        );
 
         let (failed_input, observed) = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
@@ -1547,7 +1547,7 @@ mod tests {
         assert_eq!(terminal.class(), AttemptFailureClass::ResourceGovernance);
         assert_eq!(
             terminal.input().topology_requirement(),
-            NativeAttemptTopologyRequirement::LiveSnapshot
+            AttemptTopologyRequirement::LiveSnapshot
         );
         assert!(terminal.pre_ready_replacement().is_none());
         assert!(!retirement.is_empty());

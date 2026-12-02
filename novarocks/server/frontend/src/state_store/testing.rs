@@ -103,9 +103,7 @@ impl novarocks_state_store::StateStoreProviderFactory for FrontendMemoryFactory 
         &self.descriptor
     }
 
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store::SharedDependency>> {
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
         // This fixture performs no external physical work.
         Some(Vec::new())
     }
@@ -198,9 +196,7 @@ impl StateStoreProviderInstance for FrontendMemoryInstance {
         &self.descriptor
     }
 
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store::SharedDependency>> {
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
         // This fixture performs no external physical work.
         Some(Vec::new())
     }

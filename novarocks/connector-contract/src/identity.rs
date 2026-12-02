@@ -75,7 +75,7 @@ impl ConnectorInstanceId {
         Ok(value.to_lowercase())
     }
 
-    /// Deployment files and native wire ingress carry the exact canonical name.
+    /// Deployment files and RPC wire ingress carry the exact canonical name.
     pub fn try_from_canonical(value: &str) -> Result<Self, ConnectorIdentityError> {
         if value.is_empty() || value.chars().any(|ch| !ch.to_lowercase().eq([ch])) {
             return Err(ConnectorIdentityError::InvalidCanonicalInstanceId);

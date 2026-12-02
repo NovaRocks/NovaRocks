@@ -30,15 +30,15 @@
 //! semantics and every compile refusal stay with the winner's interpreter, so
 //! a carrier without a package passes here and is refused there. Task codec
 //! keeps no plan-codec dependency: the generated model is consulted only by
-//! this Native adapter module. A plan-tree process composes no gate.
+//! this RPC adapter module. A plan-tree process composes no gate.
 
 use std::sync::Arc;
 
 use novarocks_plan_codec::resource_preflight_v2::{
     DecodeProjectionLimits, FragmentDecodeResourceModel, ResourceModelError,
 };
-use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
 use novarocks_proto::novarocks as proto;
+use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
 use novarocks_task_codec::operation::{DecodedCreateTask, DecodedOperation};
 use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 use prost::Message;

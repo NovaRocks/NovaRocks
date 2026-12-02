@@ -73,8 +73,8 @@ fn bit_batch(program: &CompiledFixture, source: &DataType, values: &[Option<u64>
 
 // Literal IEEE payloads include quiet/signaling NaNs. Same-width identity must
 // not round-trip through another float width. Cross-width expectations are the
-// native conversion on this platform. Finite answers are fixed independent bit
-// tables; cross-width NaN payloads follow native as rather than a portable rule.
+// conversion on this platform. Finite answers are fixed independent bit
+// tables; cross-width NaN payloads follow as rather than a portable rule.
 fn payloads(source: &DataType, target: &DataType) -> (Vec<Option<u64>>, Vec<Option<u64>>) {
     let source_bits = if source == &DataType::Float32 {
         vec![
@@ -103,7 +103,7 @@ fn payloads(source: &DataType, target: &DataType) -> (Vec<Option<u64>>, Vec<Opti
         vec![
             0,
             0x8000000000000000,
-            0, // NaN payloads are filled from native conversion below.
+            0, // NaN payloads are filled from conversion below.
             0,
             0,
             0x7ff0000000000000,
@@ -122,8 +122,8 @@ fn payloads(source: &DataType, target: &DataType) -> (Vec<Option<u64>>, Vec<Opti
     };
     if source != target {
         for (row, original) in source_bits.iter().enumerate() {
-            if let Some(native) = native_cross_nan_bits(source, *original) {
-                expected_bits[row] = native;
+            if let Some(converted_bits) = cross_nan_bits(source, *original) {
+                expected_bits[row] = converted_bits;
             }
         }
     }
@@ -134,7 +134,7 @@ fn payloads(source: &DataType, target: &DataType) -> (Vec<Option<u64>>, Vec<Opti
     (source, expected)
 }
 
-fn native_cross_nan_bits(source: &DataType, bits: u64) -> Option<u64> {
+fn cross_nan_bits(source: &DataType, bits: u64) -> Option<u64> {
     match source {
         DataType::Float32 => {
             let value = f32::from_bits(u32::try_from(bits).unwrap());
@@ -228,13 +228,13 @@ fn float_identity_actual_nonnullable_float_sources_and_constant_broadcast_keep_s
                         } else if target == DataType::Float32 {
                             vec![
                                 Some(0x80000000),
-                                native_cross_nan_bits(&source, values[2].unwrap()),
+                                cross_nan_bits(&source, values[2].unwrap()),
                                 Some(0x40600000),
                             ]
                         } else {
                             vec![
                                 Some(0x8000000000000000),
-                                native_cross_nan_bits(&source, values[2].unwrap()),
+                                cross_nan_bits(&source, values[2].unwrap()),
                                 Some(0x400c000000000000),
                             ]
                         };

@@ -307,9 +307,9 @@ pub(crate) fn suite_inputs(suite: &SuiteConfig) -> Result<Value> {
     Ok(value)
 }
 
-/// Every native SQL suite consumes this runner and its shared launch/control
+/// Every SQL suite consumes this runner and its shared launch/control
 /// mechanics, independently of the suite's engine-specific assertions.
-fn native_suite_impact(manifest: &SuiteManifest) -> crate::suite_manifest::ImpactDeclaration {
+fn suite_impact(manifest: &SuiteManifest) -> crate::suite_manifest::ImpactDeclaration {
     let mut impact = manifest.impact.clone();
     for path in [
         "tests/sql/runner/**",
@@ -343,7 +343,7 @@ pub(crate) fn declarations(suites: &BTreeMap<String, SuiteConfig>) -> Result<Val
             } else {
                 "admission"
             });
-            facts["impact"] = json!(native_suite_impact(&suite.manifest));
+            facts["impact"] = json!(suite_impact(&suite.manifest));
             facts["reuse"] = json!(suite.manifest.reuse);
             Ok(facts)
         })
@@ -852,7 +852,7 @@ mod tests {
             sql: "select rejected".into(),
             meta: crate::types::QueryMeta {
                 expect_error: Some("planned rejection".into()),
-                be_log_contains: vec!["native boundary".into()],
+                be_log_contains: vec!["boundary".into()],
                 ..Default::default()
             },
         };
@@ -1164,7 +1164,7 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn declared_session_defaults_are_explicit_native_inputs() {
+    fn declared_session_defaults_are_explicit_inputs() {
         let dir = tempfile::tempdir().unwrap();
         let (prepared, _) = prepared(dir.path());
         let mut suite = prepared.ctx.results.as_ref().unwrap().config.clone();
@@ -1181,7 +1181,7 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn native_declarations_keep_suite_facts_and_cover_shared_sql_launch_owners() {
+    fn declarations_keep_suite_facts_and_cover_shared_sql_launch_owners() {
         let dir = tempfile::tempdir().unwrap();
         let (prepared, _) = prepared(dir.path());
         let original = prepared.ctx.results.as_ref().unwrap().config.clone();

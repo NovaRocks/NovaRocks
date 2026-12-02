@@ -101,7 +101,7 @@ fn hash(keys: [novarocks_physical_plan::ValueId; 2]) -> Distribution {
                     requires_power_of_two: true,
                 },
             },
-            definition: HashDefinition::native_exchange(),
+            definition: HashDefinition::exchange(),
         },
     }
 }
@@ -289,7 +289,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
                     unreachable!("hash fixture")
                 };
                 scheme.definition.algorithm =
-                    novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV2;
+                    novarocks_type_contract::PartitionHashAlgorithm::ExchangeV2;
             }
             (source, destination)
         }
@@ -300,7 +300,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
                     unreachable!()
                 };
                 scheme.definition.algorithm =
-                    novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1;
+                    novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1;
                 Distribution::Hash { keys, scheme }
             };
             (hierarchical([b, a]), hierarchical([ib, ia]))
@@ -311,7 +311,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
                     unreachable!()
                 };
                 scheme.definition.algorithm =
-                    novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1;
+                    novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1;
                 Distribution::ConditionalKey {
                     keys: if repeated { keys } else { Box::from([keys[1]]) },
                     applies,
@@ -798,11 +798,8 @@ fn ordinary_exchange_freezes_the_same_algorithm_at_both_endpoints() {
     use novarocks_type_contract::PartitionHashAlgorithm;
 
     for (shape, algorithm) in [
-        (
-            Shape::RepeatedHash,
-            PartitionHashAlgorithm::NativeExchangeV1,
-        ),
-        (Shape::HashV2, PartitionHashAlgorithm::NativeExchangeV2),
+        (Shape::RepeatedHash, PartitionHashAlgorithm::ExchangeV1),
+        (Shape::HashV2, PartitionHashAlgorithm::ExchangeV2),
     ] {
         let mut packages = packages(shape);
         let producer = compile(packages.remove(&PRODUCER).unwrap(), None).unwrap();
@@ -950,7 +947,7 @@ fn hierarchical_conditional_and_round_robin_keep_their_exact_sender_and_receiver
                 assert_eq!(
                     facts.routing,
                     CompiledExchangeRouting::Hash {
-                        algorithm: PartitionHashAlgorithm::NativeHierarchicalV1
+                        algorithm: PartitionHashAlgorithm::HierarchicalV1
                     }
                 );
                 assert_eq!(facts.hash_partition_slots.as_ref(), slots);
@@ -973,7 +970,7 @@ fn hierarchical_conditional_and_round_robin_keep_their_exact_sender_and_receiver
                     facts.routing,
                     CompiledExchangeRouting::ConditionalKey {
                         applies: slots[0],
-                        algorithm: PartitionHashAlgorithm::NativeHierarchicalV1
+                        algorithm: PartitionHashAlgorithm::HierarchicalV1
                     }
                 );
                 assert_eq!(facts.hash_partition_slots.as_ref(), &slots[1..]);
@@ -1038,7 +1035,7 @@ fn repeated_conditional_imports_use_the_same_first_mask_and_hash_key_occurrence(
         input.routing,
         CompiledExchangeRouting::ConditionalKey {
             applies: slots[0],
-            algorithm: PartitionHashAlgorithm::NativeHierarchicalV1,
+            algorithm: PartitionHashAlgorithm::HierarchicalV1,
         }
     );
     assert_eq!(input.hash_partition_slots.as_ref(), &[slots[0], slots[1]]);

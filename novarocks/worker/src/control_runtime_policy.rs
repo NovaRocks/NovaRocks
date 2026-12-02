@@ -16,7 +16,7 @@
 // under the License.
 
 //! Storage is prepaid by admitted roles, never by the number of notifications.
-//! Native composition supplies its real ingress and batch limits. Worker does
+//! Runtime composition supplies its real ingress and batch limits. Worker does
 //! not import transport defaults or assume a single-node deployment.
 
 use novarocks_control_runtime::actor::ActorConfig;

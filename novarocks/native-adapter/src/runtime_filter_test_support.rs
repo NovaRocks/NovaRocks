@@ -1,4 +1,4 @@
-//! Native runtime-filter test helpers.
+//! RPC runtime-filter test helpers.
 //!
 //! These helpers construct adapter-owned participants and envelopes. Pure
 //! contract fixtures are Worker-owned in `runtime_filter::fixture`.
@@ -18,7 +18,7 @@ use novarocks_worker::runtime_filter::domain::BackendParticipantIdentity;
 pub fn participant_for_test(
     owner: &mut novarocks_worker::ParticipationWorkTestOwner,
 ) -> std::sync::Arc<crate::runtime_filter_participant::RuntimeFilterParticipant> {
-    use crate::runtime_filter_participant::NativeRuntimeFilterParticipantFactory;
+    use crate::runtime_filter_participant::BackendRuntimeFilterParticipantFactory;
 
     let contribution = novarocks_proto_codec::lifecycle::RuntimeFilterContribution::parse(
         novarocks_proto::novarocks::RuntimeFilterContribution {
@@ -34,9 +34,7 @@ pub fn participant_for_test(
                     transport_max_pending_bytes: 1,
                 },
             ),
-            install: Some(
-                novarocks_proto::filter::RuntimeFilterParticipantInstall::default(),
-            ),
+            install: Some(novarocks_proto::filter::RuntimeFilterParticipantInstall::default()),
         },
     )
     .expect("a channel-less contribution is legal");
@@ -45,7 +43,7 @@ pub fn participant_for_test(
         &contribution,
     )
     .expect("a channel-less contribution decodes");
-    NativeRuntimeFilterParticipantFactory::new(
+    BackendRuntimeFilterParticipantFactory::new(
         crate::backend_test_support::test_backend_data_runtime(),
     )
     .install(
@@ -70,15 +68,13 @@ pub fn participant_execution_id() -> novarocks_proto_codec::lifecycle::QueryExec
 /// One delivery envelope addressed to `participant_for_test`'s attempt.
 pub fn delivery_envelope_for_test(
     kind: novarocks_worker::runtime_filter::domain::BackendEnvelopeKind,
-) -> crate::runtime_filter_rpc::BackendNativeRuntimeFilterEnvelope {
-    use crate::runtime_filter_rpc::{
-        BackendNativeDeliveryRouteIdentity, BackendNativeRouteIdentity,
-    };
+) -> crate::runtime_filter_rpc::BackendRuntimeFilterEnvelope {
+    use crate::runtime_filter_rpc::{BackendRpcDeliveryRouteIdentity, BackendRpcRouteIdentity};
     use novarocks_execution::runtime_filter::RuntimeFilterChannelId;
     use novarocks_worker::runtime_filter::domain::{BackendRouteEdgeId, BackendTransportSequence};
 
     let execution_id = participant_execution_id();
-    crate::runtime_filter_rpc::BackendNativeRuntimeFilterEnvelope::new(
+    crate::runtime_filter_rpc::BackendRuntimeFilterEnvelope::new(
         kind,
         BackendParticipantIdentity::new(
             UniqueId::new(
@@ -88,7 +84,7 @@ pub fn delivery_envelope_for_test(
             execution_id.attempt_id().get(),
         ),
         RuntimeFilterChannelId::new(3),
-        BackendNativeRouteIdentity::delivery(BackendNativeDeliveryRouteIdentity::new(
+        BackendRpcRouteIdentity::delivery(BackendRpcDeliveryRouteIdentity::new(
             BackendRouteEdgeId::new(5),
             BackendTransportSequence::new(1),
         )),

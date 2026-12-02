@@ -135,7 +135,7 @@ pub enum WindowPartitionRetention {
 }
 
 pub trait PreparedWindowKernel: Send + Sync + fmt::Debug + 'static {
-    /// Original analytic native family fact. Existing nonaggregate window
+    /// Original analytic family fact. Existing nonaggregate window
     /// owners do not authorize partition-only regrouping. Aggregate wrappers
     /// must author this from their actual original family, never from names.
     fn original_partition_regroup_eligible(&self) -> bool {

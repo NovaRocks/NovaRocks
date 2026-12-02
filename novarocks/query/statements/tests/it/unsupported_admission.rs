@@ -2,7 +2,6 @@
 
 //! The P09 statement gate uses the grammar coverage author's original samples.
 
-use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 use novarocks_query::{
     session_error::QueryServiceError,
     sql::{
@@ -16,6 +15,7 @@ use novarocks_query::{
     view::ViewCommand,
 };
 use novarocks_sql::compiler::SqlCompileControl;
+use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
 const COVERAGE: &str = include_str!("../../../../sql/parser/tests/it/grammar-coverage.tsv");
 const UNSUPPORTED: &str = "sql.admit.unsupported_statement";

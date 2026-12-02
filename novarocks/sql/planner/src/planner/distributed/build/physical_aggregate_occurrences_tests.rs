@@ -1418,7 +1418,7 @@ fn merge_fixture(phase: AggregatePhase, topn: bool) -> Fixture {
                 reduction: TopNReduction::GroupedStates {
                     group_by: Box::from([(key_root, key)]),
                     calls: Box::from([call]),
-                    comparator: OrderedComparisonAlgorithm::NativeScalarOrderV1,
+                    comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
                 },
                 order_by: Box::from([SortExpr {
                     expr: order_root,

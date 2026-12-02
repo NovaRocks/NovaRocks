@@ -1466,12 +1466,12 @@ fn frozen_provider_nominal_properties_distinguish_supported_and_retired_read_dom
         .with_fields(vec![
             Arc::new(NestedField::optional(
                 1,
-                "native_hll",
+                "hll",
                 Type::Primitive(PrimitiveType::Binary),
             )),
             Arc::new(NestedField::required(
                 2,
-                "native_bitmap",
+                "bitmap",
                 Type::Primitive(PrimitiveType::Binary),
             )),
             Arc::new(NestedField::required(

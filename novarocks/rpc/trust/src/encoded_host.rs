@@ -18,7 +18,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Encode an address with Airlift's `IP_ENCODED_AS_HOSTNAME` convention.
-/// Callers still have to validate the result for use as a Native reference.
+/// Callers still have to validate the result for use as a RPC reference.
 pub fn encode_ip_as_hostname(address: IpAddr) -> String {
     let label = match address {
         IpAddr::V4(address) => address.to_string().replace('.', "-"),

@@ -206,16 +206,19 @@ impl ScalarOutputResources {
         // Struct NULL rows materialize one child slot per exact target field;
         // recursive List/Map moves and Struct scratch can coexist with input.
         let scratch = mul(expanded_slots, mul(size_of::<Option<V>>(), 4)?)?;
-        // Native output width is at most Decimal256's 32 bytes. Four copies
+        // Output width is at most Decimal256's 32 bytes. Four copies
         // cover Vec capacity growth, old+new realloc peak and Arrow conversion.
-        let native = mul(expanded_slots, 4 * size_of::<arrow_buffer::i256>())?;
+        let fixed_width_values = mul(expanded_slots, 4 * size_of::<arrow_buffer::i256>())?;
         let default_buffers = mul(self.type_nodes, 4 * 1024 * size_of::<arrow_buffer::i256>())?;
         let variable = mul(self.heap_bytes, 4)?;
         let metadata =
             crate::arrow_result_custody::custody_type_metadata_upper_bound(self.type_nodes)?;
 
         add(
-            add(add(scratch, native)?, add(default_buffers, variable)?)?,
+            add(
+                add(scratch, fixed_width_values)?,
+                add(default_buffers, variable)?,
+            )?,
             add(metadata, mul(self.type_metadata_bytes, 4)?)?,
         )
     }

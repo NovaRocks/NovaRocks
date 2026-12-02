@@ -48,7 +48,7 @@ pub(super) fn convert_path_value<W: JsonWork>(
         PathItem::Char { text, .. } => Scalar::String(text),
         PathItem::Number(number) => Scalar::Number(number.as_number()),
         PathItem::GeneratedObject(_) => return Err(value_error()),
-        PathItem::Native(node) => {
+        PathItem::JsonValue(node) => {
             match node
                 .kind_observed(|| work.step())
                 .map_err(|error| match error {

@@ -134,14 +134,13 @@ impl FailureContext {
         let message = novarocks_coordination_types::logical_port::AttemptToLogical {
             activation: ports.activation(),
             action: AttemptActionId::new(NonZeroU64::new(ticket.descriptor.id.get()).unwrap()),
-            body:
-                novarocks_coordination_types::logical_port::AttemptToLogicalBody::AttemptLost {
-                    failure: novarocks_coordination_types::ExecutionFailure::from_input(
-                        novarocks_attempt::port_projection::owner_failure(),
-                    ),
-                    unknown_participations: self.lifecycle.started_participations(),
-                    unresolved_actions,
-                },
+            body: novarocks_coordination_types::logical_port::AttemptToLogicalBody::AttemptLost {
+                failure: novarocks_coordination_types::ExecutionFailure::from_input(
+                    novarocks_attempt::port_projection::owner_failure(),
+                ),
+                unknown_participations: self.lifecycle.started_participations(),
+                unresolved_actions,
+            },
         };
         let result = ports
             .facts

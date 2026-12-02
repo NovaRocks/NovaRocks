@@ -357,7 +357,7 @@ async fn service_with_refresh_readiness() -> MvKeyedProductService {
 }
 
 // Product effect-order tests use the port's generic witness, never forge
-// a native readiness/CAS guard. Real keyed guards are tested by readiness.
+// a readiness/CAS guard. Real keyed guards are tested by readiness.
 struct EffectOrderDropGuard(MvTarget);
 
 fn create_command() -> MvCreateCommand {

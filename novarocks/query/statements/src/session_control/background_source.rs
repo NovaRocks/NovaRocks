@@ -34,13 +34,13 @@ pub trait GovernedBackgroundAction: Send + 'static {
     fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
         None
     }
-    fn local_health_failure(&self) -> Option<crate::api::StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<crate::api::StatementBackendHealthFailure> {
         None
     }
     fn handoff_residual_in(
         &mut self,
         _target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), crate::api::StatementNativeHealthFailure> {
+    ) -> Result<(), crate::api::StatementBackendHealthFailure> {
         Ok(())
     }
     fn poll_action(

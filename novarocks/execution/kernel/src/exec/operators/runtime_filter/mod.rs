@@ -177,18 +177,18 @@ pub(crate) enum RuntimeFilterApplication {
 /// through its observable and deadline.
 #[derive(Clone)]
 pub(crate) struct RuntimeFilterConsumerState {
-    inner: Arc<NativeConsumerInner>,
+    inner: Arc<ConsumerInner>,
 }
 
-struct NativeConsumerInner {
-    bindings: Mutex<Vec<NativeConsumerBinding>>,
-    gate: Mutex<NativeConsumerGate>,
+struct ConsumerInner {
+    bindings: Mutex<Vec<ConsumerBinding>>,
+    gate: Mutex<ConsumerGate>,
     /// Notified when a blocking binding's outcome is published.
     gate_observable: Arc<Observable>,
     wait_timeout: Mutex<Duration>,
 }
 
-enum NativeConsumerGate {
+enum ConsumerGate {
     /// No input reached the gate yet; its wait has not started.
     Idle,
     /// Input is held back until every blocking binding settles, at most
@@ -198,36 +198,34 @@ enum NativeConsumerGate {
     Open,
 }
 
-struct NativeConsumerBinding {
+struct ConsumerBinding {
     contract: execution::RuntimeFilterConsumerContract,
-    state: NativeConsumerBindingState,
+    state: ConsumerBindingState,
 }
 
-enum NativeConsumerBindingState {
+enum ConsumerBindingState {
     Unbound,
     BoundBlocking(Arc<dyn execution::BlockingSnapshotSubscription>),
     BoundLive {
         subscription: Arc<dyn execution::NonBlockingLiveSubscription>,
         observed: Option<execution::LogicalVersion>,
     },
-    Active(NativeConsumerPredicate),
+    Active(ConsumerPredicate),
     PassThrough,
 }
 
-enum NativeConsumerPredicate {
+enum ConsumerPredicate {
     Execution(Arc<execution::RuntimeFilterSnapshot>),
 }
 
-enum NativeConsumerPredicateForApply {
+enum ConsumerPredicateForApply {
     Execution(Arc<execution::RuntimeFilterSnapshot>),
 }
 
-impl NativeConsumerPredicate {
-    fn clone_for_apply(&self) -> NativeConsumerPredicateForApply {
+impl ConsumerPredicate {
+    fn clone_for_apply(&self) -> ConsumerPredicateForApply {
         match self {
-            Self::Execution(snapshot) => {
-                NativeConsumerPredicateForApply::Execution(Arc::clone(snapshot))
-            }
+            Self::Execution(snapshot) => ConsumerPredicateForApply::Execution(Arc::clone(snapshot)),
         }
     }
 }
@@ -246,17 +244,17 @@ impl RuntimeFilterConsumerState {
     ) -> ExecutionResult<Self> {
         validate_membership_consumer_contracts(owner, &contracts, validate_key)?;
         Ok(Self {
-            inner: Arc::new(NativeConsumerInner {
+            inner: Arc::new(ConsumerInner {
                 bindings: Mutex::new(
                     contracts
                         .into_iter()
-                        .map(|contract| NativeConsumerBinding {
+                        .map(|contract| ConsumerBinding {
                             contract,
-                            state: NativeConsumerBindingState::Unbound,
+                            state: ConsumerBindingState::Unbound,
                         })
                         .collect(),
                 ),
-                gate: Mutex::new(NativeConsumerGate::Idle),
+                gate: Mutex::new(ConsumerGate::Idle),
                 gate_observable: Arc::new(Observable::new()),
                 wait_timeout: Mutex::new(Duration::from_secs(1)),
             }),
@@ -268,13 +266,17 @@ impl RuntimeFilterConsumerState {
             .inner
             .wait_timeout
             .lock()
-            .expect("native RF timeout lock") = state
+            .expect("runtime filter timeout lock") = state
             .runtime_filter_wait_timeout()
             .unwrap_or(Duration::from_secs(1));
-        let mut bindings = self.inner.bindings.lock().expect("native RF consumer lock");
+        let mut bindings = self
+            .inner
+            .bindings
+            .lock()
+            .expect("runtime filter consumer lock");
         if bindings
             .iter()
-            .all(|binding| !matches!(binding.state, NativeConsumerBindingState::Unbound))
+            .all(|binding| !matches!(binding.state, ConsumerBindingState::Unbound))
         {
             return Ok(());
         }
@@ -284,12 +286,12 @@ impl RuntimeFilterConsumerState {
             }
             return Err(execution::RuntimeFilterContractViolation::new(
                 execution::RuntimeFilterContractViolationKind::MissingSession,
-                "native runtime-filter consumers require an installed execution context",
+                "runtime filter consumers require an installed execution context",
             )
             .into());
         };
         for binding in bindings.iter_mut() {
-            if !matches!(binding.state, NativeConsumerBindingState::Unbound) {
+            if !matches!(binding.state, ConsumerBindingState::Unbound) {
                 continue;
             }
             let request = execution::RuntimeFilterSubscriptionRequest::new(
@@ -307,7 +309,7 @@ impl RuntimeFilterConsumerState {
                         &subscription.outcome_observable(),
                         &self.inner.gate_observable,
                     );
-                    binding.state = NativeConsumerBindingState::BoundBlocking(subscription);
+                    binding.state = ConsumerBindingState::BoundBlocking(subscription);
                 }
                 Ok(execution::RuntimeFilterBindOutcome::Bound(
                     execution::RuntimeFilterSubscriptionPin::Live(subscription),
@@ -318,17 +320,17 @@ impl RuntimeFilterConsumerState {
                     }
                 ) =>
                 {
-                    binding.state = NativeConsumerBindingState::BoundLive {
+                    binding.state = ConsumerBindingState::BoundLive {
                         subscription,
                         observed: None,
                     };
                 }
                 Ok(execution::RuntimeFilterBindOutcome::Unavailable(_)) => {
-                    binding.state = NativeConsumerBindingState::PassThrough;
+                    binding.state = ConsumerBindingState::PassThrough;
                 }
                 Ok(_) => {
                     return Err(contract_failure(format!(
-                        "native Join runtime-filter binding_id={} session returned an activation-mismatched subscription",
+                        "Join runtime-filter binding_id={} session returned an activation-mismatched subscription",
                         binding.contract.binding_id().get()
                     )));
                 }
@@ -336,7 +338,7 @@ impl RuntimeFilterConsumerState {
                     if error.kind()
                         == execution::RuntimeFilterContractViolationKind::SessionClosed =>
                 {
-                    binding.state = NativeConsumerBindingState::PassThrough;
+                    binding.state = ConsumerBindingState::PassThrough;
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -347,7 +349,7 @@ impl RuntimeFilterConsumerState {
                 } => {}
                 execution::ConsumerActivation::NonBlockingLive { .. } => {
                     return Err(contract_failure(format!(
-                        "native Join runtime-filter binding_id={} has unsupported activation",
+                        "Join runtime-filter binding_id={} has unsupported activation",
                         binding.contract.binding_id().get()
                     )));
                 }
@@ -360,26 +362,26 @@ impl RuntimeFilterConsumerState {
     /// starts its one total wait. Never blocks.
     pub(crate) fn poll_gate(&self) -> RuntimeFilterGate {
         let (gate, settled) = {
-            let mut gate = self.inner.gate.lock().expect("native RF gate lock");
+            let mut gate = self.inner.gate.lock().expect("runtime filter gate lock");
             let deadline = match *gate {
-                NativeConsumerGate::Open => return RuntimeFilterGate::Open,
-                NativeConsumerGate::Idle => {
+                ConsumerGate::Open => return RuntimeFilterGate::Open,
+                ConsumerGate::Idle => {
                     let timeout = *self
                         .inner
                         .wait_timeout
                         .lock()
-                        .expect("native RF timeout lock");
+                        .expect("runtime filter timeout lock");
                     let deadline = Instant::now()
                         .checked_add(timeout)
                         .unwrap_or_else(Instant::now);
-                    *gate = NativeConsumerGate::Waiting { deadline };
+                    *gate = ConsumerGate::Waiting { deadline };
                     deadline
                 }
-                NativeConsumerGate::Waiting { deadline } => deadline,
+                ConsumerGate::Waiting { deadline } => deadline,
             };
             let (open, settled) = self.settle_blocking_bindings(Instant::now() >= deadline);
             if open {
-                *gate = NativeConsumerGate::Open;
+                *gate = ConsumerGate::Open;
                 (RuntimeFilterGate::Open, settled)
             } else {
                 (RuntimeFilterGate::Pending, settled)
@@ -410,9 +412,13 @@ impl RuntimeFilterConsumerState {
         )>,
     ) {
         let mut settled = Vec::new();
-        let mut bindings = self.inner.bindings.lock().expect("native RF consumer lock");
+        let mut bindings = self
+            .inner
+            .bindings
+            .lock()
+            .expect("runtime filter consumer lock");
         for binding in bindings.iter_mut() {
-            let NativeConsumerBindingState::BoundBlocking(subscription) = &binding.state else {
+            let ConsumerBindingState::BoundBlocking(subscription) = &binding.state else {
                 continue;
             };
             let outcome = match subscription.try_outcome() {
@@ -423,16 +429,12 @@ impl RuntimeFilterConsumerState {
             let subscription = Arc::clone(subscription);
             binding.state = match &outcome {
                 execution::SnapshotAcquireOutcome::Published(snapshot) => {
-                    NativeConsumerBindingState::Active(NativeConsumerPredicate::Execution(
-                        Arc::clone(snapshot),
-                    ))
+                    ConsumerBindingState::Active(ConsumerPredicate::Execution(Arc::clone(snapshot)))
                 }
                 execution::SnapshotAcquireOutcome::Unsupported(_)
                 | execution::SnapshotAcquireOutcome::Unavailable(_)
                 | execution::SnapshotAcquireOutcome::Cancelled
-                | execution::SnapshotAcquireOutcome::TimedOut => {
-                    NativeConsumerBindingState::PassThrough
-                }
+                | execution::SnapshotAcquireOutcome::TimedOut => ConsumerBindingState::PassThrough,
             };
             settled.push((subscription, outcome));
         }
@@ -445,20 +447,20 @@ impl RuntimeFilterConsumerState {
     #[cfg(test)]
     pub(crate) fn gate_holds_input(&self) -> bool {
         let waiting = matches!(
-            *self.inner.gate.lock().expect("native RF gate lock"),
-            NativeConsumerGate::Waiting { .. }
+            *self.inner.gate.lock().expect("runtime filter gate lock"),
+            ConsumerGate::Waiting { .. }
         );
         waiting && matches!(self.poll_gate(), RuntimeFilterGate::Pending)
     }
 
     /// The deadline of a gate that holds input back.
     pub(crate) fn gate_deadline(&self) -> Option<DriverBlockDeadline> {
-        match *self.inner.gate.lock().expect("native RF gate lock") {
-            NativeConsumerGate::Waiting { deadline } => Some(DriverBlockDeadline::new(
+        match *self.inner.gate.lock().expect("runtime filter gate lock") {
+            ConsumerGate::Waiting { deadline } => Some(DriverBlockDeadline::new(
                 deadline,
                 RUNTIME_FILTER_GATE_DEADLINE_TOKEN,
             )),
-            NativeConsumerGate::Idle | NativeConsumerGate::Open => None,
+            ConsumerGate::Idle | ConsumerGate::Open => None,
         }
     }
 
@@ -473,7 +475,7 @@ impl RuntimeFilterConsumerState {
             .inner
             .wait_timeout
             .lock()
-            .expect("native RF timeout lock") = timeout;
+            .expect("runtime filter timeout lock") = timeout;
     }
 
     /// Applies every active binding to `chunk` in binding order, with keys
@@ -501,23 +503,26 @@ impl RuntimeFilterConsumerState {
     ) -> ExecutionResult<(Option<Chunk>, Vec<execution::RuntimeFilterRowEffect>)> {
         self.poll_live_bindings()?;
         let active = {
-            let bindings = self.inner.bindings.lock().expect("native RF consumer lock");
+            let bindings = self
+                .inner
+                .bindings
+                .lock()
+                .expect("runtime filter consumer lock");
             if bindings.iter().any(|binding| {
                 matches!(
                     binding.state,
-                    NativeConsumerBindingState::Unbound
-                        | NativeConsumerBindingState::BoundBlocking(_)
+                    ConsumerBindingState::Unbound | ConsumerBindingState::BoundBlocking(_)
                 )
             }) {
                 return Err(contract_failure(
-                    "native runtime-filter consumers must pass their gate before apply",
+                    "runtime filter consumers must pass their gate before apply",
                 ));
             }
             bindings
                 .iter()
                 .enumerate()
                 .filter_map(|(index, binding)| match &binding.state {
-                    NativeConsumerBindingState::Active(predicate) => {
+                    ConsumerBindingState::Active(predicate) => {
                         Some((index, predicate.clone_for_apply()))
                     }
                     _ => None,
@@ -536,14 +541,17 @@ impl RuntimeFilterConsumerState {
             };
             let array = keys.evaluate_key(index, &input)?;
             let applied = match predicate {
-                NativeConsumerPredicateForApply::Execution(snapshot) => {
+                ConsumerPredicateForApply::Execution(snapshot) => {
                     keys.apply_snapshot(input, &array, &snapshot)?
                 }
             };
             match applied {
                 RuntimeFilterApplication::NotEvaluated(input) => {
-                    self.inner.bindings.lock().expect("native RF consumer lock")[index].state =
-                        NativeConsumerBindingState::PassThrough;
+                    self.inner
+                        .bindings
+                        .lock()
+                        .expect("runtime filter consumer lock")[index]
+                        .state = ConsumerBindingState::PassThrough;
                     current = Some(input);
                 }
                 RuntimeFilterApplication::Evaluated { output, effect } => {
@@ -557,12 +565,16 @@ impl RuntimeFilterConsumerState {
 
     fn poll_live_bindings(&self) -> ExecutionResult<()> {
         let pending = {
-            let bindings = self.inner.bindings.lock().expect("native RF consumer lock");
+            let bindings = self
+                .inner
+                .bindings
+                .lock()
+                .expect("runtime filter consumer lock");
             bindings
                 .iter()
                 .enumerate()
                 .filter_map(|(index, binding)| match &binding.state {
-                    NativeConsumerBindingState::BoundLive {
+                    ConsumerBindingState::BoundLive {
                         subscription,
                         observed,
                     } => Some((
@@ -588,13 +600,17 @@ impl RuntimeFilterConsumerState {
         binding_id: u32,
         outcome: execution::LivePollOutcome,
     ) -> ExecutionResult<()> {
-        let mut bindings = self.inner.bindings.lock().expect("native RF consumer lock");
+        let mut bindings = self
+            .inner
+            .bindings
+            .lock()
+            .expect("runtime filter consumer lock");
         let Some(binding) = bindings.get_mut(index) else {
             return Err(contract_failure(
-                "native Join runtime-filter binding index drifted",
+                "Join runtime-filter binding index drifted",
             ));
         };
-        let NativeConsumerBindingState::BoundLive { observed, .. } = &mut binding.state else {
+        let ConsumerBindingState::BoundLive { observed, .. } = &mut binding.state else {
             return Ok(());
         };
         let observed_version = *observed;
@@ -602,24 +618,23 @@ impl RuntimeFilterConsumerState {
             && version != execution::LogicalVersion::FIRST
         {
             return Err(contract_failure(format!(
-                "native Join CompleteOnce runtime-filter binding_id={binding_id} private cursor must use LogicalVersion::FIRST, got {version:?}"
+                "Join CompleteOnce runtime-filter binding_id={binding_id} private cursor must use LogicalVersion::FIRST, got {version:?}"
             )));
         }
         match outcome {
             execution::LivePollOutcome::Updated { snapshot, terminal } => {
                 if snapshot.logical_version() != execution::LogicalVersion::FIRST {
                     return Err(contract_failure(format!(
-                        "native Join CompleteOnce runtime-filter binding_id={binding_id} Updated artifact must use LogicalVersion::FIRST"
+                        "Join CompleteOnce runtime-filter binding_id={binding_id} Updated artifact must use LogicalVersion::FIRST"
                     )));
                 }
                 if terminal != Some(execution::LiveTerminal::Completed) {
                     return Err(contract_failure(format!(
-                        "native Join CompleteOnce runtime-filter binding_id={binding_id} Updated artifact requires terminal Completed, got {terminal:?}"
+                        "Join CompleteOnce runtime-filter binding_id={binding_id} Updated artifact requires terminal Completed, got {terminal:?}"
                     )));
                 }
-                binding.state = NativeConsumerBindingState::Active(
-                    NativeConsumerPredicate::Execution(snapshot),
-                );
+                binding.state =
+                    ConsumerBindingState::Active(ConsumerPredicate::Execution(snapshot));
             }
             execution::LivePollOutcome::Idle {
                 latest_version,
@@ -629,23 +644,23 @@ impl RuntimeFilterConsumerState {
                     && version != execution::LogicalVersion::FIRST
                 {
                     return Err(contract_failure(format!(
-                        "native Join CompleteOnce runtime-filter binding_id={binding_id} Idle latest version must use LogicalVersion::FIRST, got {version:?}"
+                        "Join CompleteOnce runtime-filter binding_id={binding_id} Idle latest version must use LogicalVersion::FIRST, got {version:?}"
                     )));
                 }
                 if terminal == Some(execution::LiveTerminal::Completed) {
                     return Err(contract_failure(format!(
-                        "native Join CompleteOnce runtime-filter binding_id={binding_id} reported Completed without the final artifact"
+                        "Join CompleteOnce runtime-filter binding_id={binding_id} reported Completed without the final artifact"
                     )));
                 }
                 match (observed_version, latest_version) {
                     (None, Some(_)) => {
                         return Err(contract_failure(format!(
-                            "native Join CompleteOnce runtime-filter binding_id={binding_id} Idle cursor advanced without returning an artifact"
+                            "Join CompleteOnce runtime-filter binding_id={binding_id} Idle cursor advanced without returning an artifact"
                         )));
                     }
                     (Some(_), None) => {
                         return Err(contract_failure(format!(
-                            "native Join CompleteOnce runtime-filter binding_id={binding_id} Idle cursor regressed from LogicalVersion::FIRST"
+                            "Join CompleteOnce runtime-filter binding_id={binding_id} Idle cursor regressed from LogicalVersion::FIRST"
                         )));
                     }
                     _ => {}
@@ -657,7 +672,7 @@ impl RuntimeFilterConsumerState {
                         | execution::LiveTerminal::Unavailable(_)
                         | execution::LiveTerminal::Cancelled,
                     ) => {
-                        binding.state = NativeConsumerBindingState::PassThrough;
+                        binding.state = ConsumerBindingState::PassThrough;
                     }
                     Some(execution::LiveTerminal::Completed) => unreachable!("handled above"),
                 }
@@ -675,7 +690,7 @@ fn execution_membership_consumer_contract(
         RuntimeFilterExecutionContract::Membership(_)
     ) {
         return Err(contract_failure(format!(
-            "native Join runtime-filter binding_id={} requires a Membership contract",
+            "Join runtime-filter binding_id={} requires a Membership contract",
             contract.binding_id().get()
         )));
     }
@@ -689,7 +704,7 @@ fn validate_unique_consumer_bindings(
     for binding_id in binding_ids {
         if !bindings.insert(binding_id) {
             return Err(contract_failure(format!(
-                "duplicate native runtime-filter consumer binding_id={binding_id}"
+                "duplicate runtime filter consumer binding_id={binding_id}"
             )));
         }
     }
@@ -720,7 +735,7 @@ fn validate_membership_consumer_contracts(
                 }
         ) {
             return Err(contract_failure(format!(
-                "native {owner} runtime-filter binding_id={} requires BlockingSnapshot or Batch NonBlockingLive",
+                "{owner} runtime-filter binding_id={} requires BlockingSnapshot or Batch NonBlockingLive",
                 contract.binding_id().get()
             )));
         }
@@ -730,7 +745,7 @@ fn validate_membership_consumer_contracts(
         ) || contract.reduction() != execution::RuntimeFilterReduction::SetUnion
         {
             return Err(contract_failure(format!(
-                "native {owner} runtime-filter binding_id={} requires a membership SetUnion contract",
+                "{owner} runtime-filter binding_id={} requires a membership SetUnion contract",
                 contract.binding_id().get()
             )));
         }
@@ -763,12 +778,12 @@ impl RuntimeFilterProcessorConsumers {
     }
 }
 
-pub(crate) struct NativeRuntimeFilterProcessorFactory {
+pub(crate) struct BackendRuntimeFilterProcessorFactory {
     name: String,
     consumers: Arc<CompiledRuntimeFilterConsumers>,
 }
 
-impl NativeRuntimeFilterProcessorFactory {
+impl BackendRuntimeFilterProcessorFactory {
     pub(crate) fn new_compiled(
         owner_node_id: i32,
         consumers: Arc<CompiledRuntimeFilterConsumers>,
@@ -780,14 +795,14 @@ impl NativeRuntimeFilterProcessorFactory {
     }
 }
 
-impl OperatorFactory for NativeRuntimeFilterProcessorFactory {
+impl OperatorFactory for BackendRuntimeFilterProcessorFactory {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
         Box::new(crate::exec::pipeline::shape::Transform::hydrating(
-            NativeRuntimeFilterProcessor {
+            BackendRuntimeFilterProcessor {
                 name: self.name.clone(),
                 consumers: RuntimeFilterProcessorConsumers {
                     state: self.consumers.state().clone(),
@@ -800,14 +815,14 @@ impl OperatorFactory for NativeRuntimeFilterProcessorFactory {
     }
 }
 
-struct NativeRuntimeFilterProcessor {
+struct BackendRuntimeFilterProcessor {
     name: String,
     consumers: RuntimeFilterProcessorConsumers,
     event_sink: Arc<dyn TaskEventSink>,
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
 }
 
-impl OperatorLifecycle for NativeRuntimeFilterProcessor {
+impl OperatorLifecycle for BackendRuntimeFilterProcessor {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -841,8 +856,8 @@ impl OperatorLifecycle for NativeRuntimeFilterProcessor {
         self.consumers.state().bind(state)
     }
 }
-impl crate::exec::pipeline::operator::InputEncodingPolicy for NativeRuntimeFilterProcessor {}
-impl crate::exec::pipeline::shape::TransformKernel for NativeRuntimeFilterProcessor {
+impl crate::exec::pipeline::operator::InputEncodingPolicy for BackendRuntimeFilterProcessor {}
+impl crate::exec::pipeline::shape::TransformKernel for BackendRuntimeFilterProcessor {
     fn admission(
         &self,
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
@@ -1417,7 +1432,7 @@ mod tests {
     #[test]
     fn processor_defers_subscription_until_activation() {
         let error = RuntimeState::default().error_state();
-        let factory = NativeRuntimeFilterProcessorFactory::new_compiled(
+        let factory = BackendRuntimeFilterProcessorFactory::new_compiled(
             7,
             compiled_consumers(error).consumers,
         );
@@ -1929,7 +1944,7 @@ mod tests {
             .with_runtime_filter_session(session),
         );
         let fixture = compiled_consumers(state.error_state());
-        let factory = NativeRuntimeFilterProcessorFactory::new_compiled(5, fixture.consumers);
+        let factory = BackendRuntimeFilterProcessorFactory::new_compiled(5, fixture.consumers);
         let mut processor = factory.create(1, 0);
         processor.set_construction_factory(actual_evaluation_factory(&state));
         processor

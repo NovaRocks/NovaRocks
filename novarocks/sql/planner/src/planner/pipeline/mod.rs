@@ -39,7 +39,7 @@ pub(crate) fn insert_pre_expand_keyed_assert(
     )?;
     if expand_count != 1 {
         return Err(format!(
-            "DML change-stream keyed assert requires exactly one native ChangeEventExpand node, found {expand_count}"
+            "DML change-stream keyed assert requires exactly one ChangeEventExpand node, found {expand_count}"
         ));
     }
     let key_column_ids = key_column_ids.expect("one validated ChangeEventExpand has keys");
@@ -75,7 +75,7 @@ fn validate_pre_expand_keyed_assert_in_node(
     *expand_count += 1;
     let [child] = node.children.as_slice() else {
         return Err(format!(
-            "DML change-stream native ChangeEventExpand expected one child, got {}",
+            "DML change-stream ChangeEventExpand expected one child, got {}",
             node.children.len()
         ));
     };
@@ -86,15 +86,18 @@ fn validate_pre_expand_keyed_assert_in_node(
             .map(|(name, label)| find_pre_expand_key_column_id(child, expand, name, label))
             .collect::<Result<Vec<_>, _>>()?,
     );
-    *applicability_column_id = keyed_assert.applicability_output_ordinal.map(|ordinal| {
-        let column = effective_physical_output_columns(child).get(ordinal).ok_or_else(|| {
-            format!("DML change-stream applicability output ordinal {ordinal} is outside the native child")
+    *applicability_column_id = keyed_assert
+        .applicability_output_ordinal
+        .map(|ordinal| {
+            let column = effective_physical_output_columns(child).get(ordinal).ok_or_else(|| {
+            format!("DML change-stream applicability output ordinal {ordinal} is outside the child")
         })?;
-        if column.value_type.data_type() != &arrow::datatypes::DataType::Boolean {
-            return Err("DML change-stream applicability output must be Boolean".to_string());
-        }
-        Ok(column.column_id)
-    }).transpose()?;
+            if column.value_type.data_type() != &arrow::datatypes::DataType::Boolean {
+                return Err("DML change-stream applicability output must be Boolean".to_string());
+            }
+            Ok(column.column_id)
+        })
+        .transpose()?;
     Ok(())
 }
 
@@ -167,11 +170,11 @@ fn unique_output_column_id_by_name(
         .iter()
         .filter(|column| column.name.eq_ignore_ascii_case(column_name));
     let column = matches.next().ok_or_else(|| {
-        format!("DML change-stream keyed assert column `{column_name}` not found in native child")
+        format!("DML change-stream keyed assert column `{column_name}` not found in child")
     })?;
     if matches.next().is_some() {
         return Err(format!(
-            "DML change-stream keyed assert column `{column_name}` is ambiguous in native child"
+            "DML change-stream keyed assert column `{column_name}` is ambiguous in child"
         ));
     }
     Ok(column.column_id)
@@ -203,7 +206,7 @@ fn find_pre_expand_key_column_id_from_assignment(
     };
     if output_columns.next().is_some() {
         return Err(format!(
-            "DML change-stream native keyed assert output column `{key_label}` is ambiguous"
+            "DML change-stream keyed assert output column `{key_label}` is ambiguous"
         ));
     }
 
@@ -223,7 +226,7 @@ fn find_pre_expand_key_column_id_from_assignment(
             if let Some(previous) = key_column_id {
                 if previous != column_id {
                     return Err(format!(
-                        "DML change-stream native keyed assert output `{key_label}` is assigned from multiple child columns: {previous:?} and {column_id:?}"
+                        "DML change-stream keyed assert output `{key_label}` is assigned from multiple child columns: {previous:?} and {column_id:?}"
                     ));
                 }
             } else {
@@ -245,11 +248,11 @@ fn validate_unique_column_in_output_scope(
     {
         1 => Ok(()),
         0 => Err(format!(
-            "DML change-stream native keyed assert assignment ColumnId({}) is not in direct child output scope",
+            "DML change-stream keyed assert assignment ColumnId({}) is not in direct child output scope",
             column_id.0
         )),
         count => Err(format!(
-            "DML change-stream native keyed assert assignment ColumnId({}) is ambiguous in direct child output scope ({count} bindings)",
+            "DML change-stream keyed assert assignment ColumnId({}) is ambiguous in direct child output scope ({count} bindings)",
             column_id.0
         )),
     }
@@ -258,7 +261,7 @@ fn validate_unique_column_in_output_scope(
 fn effective_physical_output_columns(node: &PhysicalPlanNode) -> &[crate::analysis::OutputColumn] {
     // Bridge 2a intentionally keeps Sort's materialized child contract on the
     // generic node while the payload carries its visible reordered/pruned
-    // output. The native Sort lowering follows the payload when it is non-empty
+    // Output. The Sort lowering follows the payload when it is non-empty
     // and treats an empty payload as passthrough. Other physical payload output
     // fields currently mirror the generic node contract at this boundary.
     match &node.kind {

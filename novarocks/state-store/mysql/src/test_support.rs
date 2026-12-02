@@ -474,14 +474,11 @@ impl MysqlCommitTestApi {
         .await
     }
 
-    pub async fn auxiliary_native_error_rolls_back(
+    pub async fn auxiliary_error_rolls_back(
         runtime: &MysqlProviderTestHarness,
         database: &str,
     ) -> Result<(), StateStoreError> {
-        super::commit::auxiliary_native_error_rolls_back_for_test(
-            runtime.mysql_test_pool(database)?,
-        )
-        .await
+        super::commit::auxiliary_error_rolls_back_for_test(runtime.mysql_test_pool(database)?).await
     }
 
     pub fn arm_shared_post_dispatch(response_loss: bool) -> MysqlPostDispatchTestControl {

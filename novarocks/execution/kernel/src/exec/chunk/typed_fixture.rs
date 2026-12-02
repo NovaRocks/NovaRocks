@@ -62,7 +62,7 @@ pub(crate) fn layout(
 
 pub(crate) fn chunk(batch: RecordBatch, slots: &[SlotId], types: &[FunctionValueType]) -> Chunk {
     let declared = layout(batch.schema(), slots, types);
-    let tracker = MemTracker::new_root("explicit native fixture construction");
+    let tracker = MemTracker::new_root("explicit fixture construction");
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker,
@@ -166,7 +166,7 @@ pub(crate) fn reordered_map_keys() -> (Chunk, FunctionValueType) {
     )
 }
 
-/// Encode selected fixture documents with the production native JSON value author.
+/// Encode selected fixture documents with the production JSON value author.
 pub(crate) fn json_array(documents: &[Option<&str>]) -> arrow::array::LargeBinaryArray {
     use novarocks_functions::{
         KernelFailure,

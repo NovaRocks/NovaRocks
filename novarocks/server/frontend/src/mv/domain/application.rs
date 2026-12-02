@@ -22,8 +22,8 @@ use std::{fmt, sync::Arc};
 use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
 use novarocks_mv::persistence::dependency::CreateMvDependencyRequest;
 use novarocks_mv::repository::InitialMvRefreshConfiguration;
-use novarocks_sql_parser::ast::Query;
 use novarocks_spi::connector::{ConnectorProviderBindingKey, DdlPropertyChange, DdlPropertyValue};
+use novarocks_sql_parser::ast::Query;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MvDropStatement {
@@ -142,9 +142,7 @@ impl MvApplicationError {
     }
 
     /// Preserve the refresh product's original scheduler classification.
-    pub(crate) fn from_refresh_product(
-        error: &novarocks_mv::product::MvProductError,
-    ) -> Self {
+    pub(crate) fn from_refresh_product(error: &novarocks_mv::product::MvProductError) -> Self {
         use novarocks_mv::product::MvProductErrorKind as Kind;
         let kind = match error.kind() {
             Kind::KnownCommittedFinalizeFailed => {
@@ -176,9 +174,7 @@ impl MvApplicationError {
     ) -> Self {
         let message = error.to_string();
         let original = std::error::Error::source(&error)
-            .and_then(|source| {
-                source.downcast_ref::<novarocks_failure_types::SharedFailureCause>()
-            })
+            .and_then(|source| source.downcast_ref::<novarocks_failure_types::SharedFailureCause>())
             .cloned()
             .unwrap_or_else(|| novarocks_failure_types::SharedFailureCause::new(error));
         Self::new(kind, message).with_original_failure(original)

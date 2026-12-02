@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Connector-owned stable reasons projected across the native boundary.
+//! Connector-owned stable reasons projected across the boundary.
 
 use crate::{FailureClass, FailureFact, FailureProjection, FailureReason, domain};
 use std::num::NonZeroU16;

@@ -1,4 +1,4 @@
-//! Validated, role-neutral native query values.
+//! Validated, role-neutral query values.
 //!
 //! What is left here after the fragment query lifecycle was retired is the
 //! vocabulary the task protocol still shares with both roles: query-attempt

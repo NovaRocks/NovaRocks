@@ -255,7 +255,7 @@ async fn propagation_unwind_remains_retryable_after_completion_and_does_not_requ
         root.owner.cancel(CancellationReason::Requested);
         assert_eq!(view.reason(), Some(CancellationReason::DeadlineExceeded));
         if terminal_settled {
-            // No Native/output/action exists in this local fixture.
+            // No output/action exists in this local fixture.
             root.business.release();
             root.owner.complete_after_terminal_cancel_settled();
         } else {

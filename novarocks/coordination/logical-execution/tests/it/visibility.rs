@@ -587,13 +587,13 @@ fn original_schema_failure_closes_recovery_and_rejects_pending_visibility() {
         }) if *token == request && original == &error
     )));
     f.port(AttemptToLogicalBody::AttemptTerminal(
-        AttemptTerminal::Failed(
-            novarocks_coordination_types::ExecutionFailure::from_input(input),
-        ),
+        AttemptTerminal::Failed(novarocks_coordination_types::ExecutionFailure::from_input(
+            input,
+        )),
     ));
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+        LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
             | LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
     )));
 }
@@ -705,11 +705,11 @@ fn final_ack_frontier_mismatches_fail_before_end_position_or_visibility() {
     }
 }
 
-fn original_native_run_panic() -> FailureReport {
+fn original_backend_run_panic() -> FailureReport {
     FailureReport {
         error: novarocks_logical_execution::failure::query_failure(
-            novarocks_coordination_types::QueryFailureReason::NativeFuturePanicked,
-            "original Native run poll panic",
+            novarocks_coordination_types::QueryFailureReason::BackendFuturePanicked,
+            "original backend run poll panic",
         ),
         original_attempt_failure: None,
         pre_ready_replacement: None,
@@ -717,7 +717,7 @@ fn original_native_run_panic() -> FailureReport {
 }
 
 #[test]
-fn committed_success_before_end_reply_survives_residual_native_run_failure() {
+fn committed_success_before_end_reply_survives_residual_backend_run_failure() {
     let mut f = stream_at_end_slot();
     let slot = f.take(|b| {
         matches!(
@@ -735,11 +735,11 @@ fn committed_success_before_end_reply_survives_residual_native_run_failure() {
             LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
         )
     });
-    let failure = original_native_run_panic();
+    let failure = original_backend_run_panic();
     let run = f.run.take().unwrap();
     f.result(
         run,
-        ActionResult::Native(NativeFact::NativeRunFailed {
+        ActionResult::Backend(BackendFact::RunFailed {
             activation: activation(1),
             failure: failure.clone(),
         }),
@@ -750,9 +750,9 @@ fn committed_success_before_end_reply_survives_residual_native_run_failure() {
     );
     assert!(f.core.facts().failure().is_none());
     let attempt = f.core.facts().attempts().next().unwrap();
-    assert_eq!(attempt.native_run_failure, Some(&failure));
+    assert_eq!(attempt.backend_run_failure, Some(&failure));
     assert!(attempt.accepted_failure.is_none());
-    // The original End result has not been consumed, and no actual Native
+    // The original End result has not been consumed, and no actual Backend
     // action-exit fact was supplied. Neither can reauthor the accepted result.
     assert!(!f.core.facts().protocol_join_ready());
     f.result(
@@ -767,7 +767,7 @@ fn committed_success_before_end_reply_survives_residual_native_run_failure() {
 }
 
 #[test]
-fn native_run_failure_before_success_seal_prevents_end_authorization() {
+fn backend_run_failure_before_success_seal_prevents_end_authorization() {
     let mut f = Fixture::new(LogicalOutputMode::ResultStream);
     f.begin();
     f.finished_root();
@@ -792,11 +792,11 @@ fn native_run_failure_before_success_seal_prevents_end_authorization() {
         unreachable!()
     };
     assert_eq!(f.core.facts().conclusion(), None);
-    let failure = original_native_run_panic();
+    let failure = original_backend_run_panic();
     let run = f.run.take().unwrap();
     f.result(
         run,
-        ActionResult::Native(NativeFact::NativeRunFailed {
+        ActionResult::Backend(BackendFact::RunFailed {
             activation: activation(1),
             failure: failure.clone(),
         }),
@@ -808,7 +808,12 @@ fn native_run_failure_before_success_seal_prevents_end_authorization() {
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
     assert_eq!(f.core.facts().failure(), Some(&failure.error));
     assert_eq!(
-        f.core.facts().attempts().next().unwrap().native_run_failure,
+        f.core
+            .facts()
+            .attempts()
+            .next()
+            .unwrap()
+            .backend_run_failure,
         Some(&failure)
     );
     assert!(!f.effects.iter().any(|e| matches!(

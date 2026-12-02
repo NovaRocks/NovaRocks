@@ -32,8 +32,8 @@ use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{
-        CommandContext, CommandError, CommandErrorKind,
-        StatementExternalEffectDisposition as Effect, StatementNativeHealthFailure,
+        CommandContext, CommandError, CommandErrorKind, StatementBackendHealthFailure,
+        StatementExternalEffectDisposition as Effect,
     },
     cancellation::QueryCancellationView,
     session_control::{
@@ -215,7 +215,7 @@ struct State {
     future: Option<Business>,
     outcome: Option<Result<(), CommandError>>,
     progress_failure: Option<QueryServiceError>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
     effects: Arc<Mutex<Effects>>,
 }
 
@@ -226,8 +226,8 @@ fn work_error(error: WorkError) -> QueryServiceError {
     QueryServiceError::from_failure_cause(SharedFailureCause::new(error))
 }
 
-fn health(cause: SharedFailureCause) -> StatementNativeHealthFailure {
-    StatementNativeHealthFailure::actual_exit_unproven(
+fn health(cause: SharedFailureCause) -> StatementBackendHealthFailure {
+    StatementBackendHealthFailure::actual_exit_unproven(
         "Iceberg DROP original exit is unproven",
         Arc::new(cause),
     )
@@ -265,7 +265,7 @@ impl State {
     fn poll_close(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.poll_body(cx);
         if self.future.is_some() {
             return Poll::Pending;
@@ -369,7 +369,7 @@ impl GovernedStatementAction for Action {
         self.0.as_ref().and_then(State::disposition)
     }
 
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         let state = self.0.as_ref()?;
         state
             .health
@@ -415,7 +415,7 @@ impl GovernedStatementAction for Action {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() {
             return Err(health(SharedFailureCause::new(WorkError::Conflict)));
         }
@@ -430,7 +430,7 @@ impl GovernedStatementResidual for Residual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.0.poll_close(cx)
     }
 }

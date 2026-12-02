@@ -31,12 +31,7 @@ use novarocks_state_store::{
 };
 
 const TEST_CAPACITY: novarocks_state_store::StateStoreCapacity =
-    novarocks_state_store::StateStoreCapacity::new(
-        8 * 1024,
-        64 * 1024,
-        4 * 1024 * 1024,
-        10_000,
-    );
+    novarocks_state_store::StateStoreCapacity::new(8 * 1024, 64 * 1024, 4 * 1024 * 1024, 10_000);
 
 const TEST_PROVIDER_ID: StateStoreProviderId = StateStoreProviderId::new("test-provider");
 const TEST_DESCRIPTOR: StateStoreProviderDescriptor =

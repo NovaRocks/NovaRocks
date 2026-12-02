@@ -257,7 +257,7 @@ async fn create_refusal(
     let OperationIntent::AcquireParticipationAdmissionTicket(admission) = operation else {
         panic!("the original admission must precede Establish");
     };
-    let started = cut.native(ExecutorFact::SendStarted {
+    let started = cut.backend(ExecutorFact::SendStarted {
         effect: sent,
         started_at: cut.clock.instant(),
     });
@@ -276,7 +276,7 @@ async fn create_refusal(
     )
     .attempt_observation(admission_id, generation, None, None)
     .unwrap();
-    let got_ticket = cut.native(ExecutorFact::Operation(admitted));
+    let got_ticket = cut.backend(ExecutorFact::Operation(admitted));
     let establish = cut.advance(got_ticket).await.unwrap();
     let (operation, establish_generation, establish_send) = cut.send(establish).await;
     let establish_id = operation.operation_id();
@@ -285,7 +285,7 @@ async fn create_refusal(
         if exact == participation && original == ticket.ticket_id())
     );
 
-    let started = cut.native(ExecutorFact::EstablishRpcStarted {
+    let started = cut.backend(ExecutorFact::EstablishRpcStarted {
         effect: establish_send,
         operation: establish_id,
         participation,
@@ -298,7 +298,7 @@ async fn create_refusal(
     let (create, create_generation, create_send) = cut.send(create).await;
     assert!(matches!(create, OperationIntent::CreateTask { identity, .. } if identity == task));
     let create_id = create.operation_id();
-    let started = cut.native(ExecutorFact::SendStarted {
+    let started = cut.backend(ExecutorFact::SendStarted {
         effect: create_send,
         started_at: cut.clock.instant(),
     });
@@ -339,12 +339,15 @@ async fn create_refusal(
         .attempt_observation(create_id, create_generation, None, None)
         .unwrap();
 
-    // Both replies belong to the selected original Native FIFO prefix. The
+    // Both replies belong to the selected original Backend FIFO prefix. The
     // observer debt must settle the first Unknown in QA before permission.
-    let held = cut.native_before_queued_reply(ExecutorFact::Operation(unknown));
+    let held = cut.backend_before_queued_reply(ExecutorFact::Operation(unknown));
     assert!(held.effect.is_none() && held.round_result.is_none());
-    assert_eq!(held.selection, InputSelection::Only(cut.sources.native));
-    let decided = cut.native(ExecutorFact::Operation(refused));
+    assert_eq!(
+        held.selection,
+        InputSelection::Only(cut.sources.backend_source)
+    );
+    let decided = cut.backend(ExecutorFact::Operation(refused));
     let query = cut.advance(decided).await.unwrap();
     assert_eq!(cut.round_failure, Some(original.clone()));
     let port = exact_permission_query(query, cut.owner.activation(), &original);

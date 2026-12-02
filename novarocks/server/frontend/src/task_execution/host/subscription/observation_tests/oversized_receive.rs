@@ -100,8 +100,7 @@ fn oversized_received_frame_keeps_its_original_cut_until_failure_retires_and_cre
     );
     let failure = failures.ingress_rejected(f.key, error);
     let reference = failure.cause.original;
-    let typed = failure.kind
-        == novarocks_attempt::input::ObservationFailureKind::ProtocolViolation;
+    let typed = failure.kind == novarocks_attempt::input::ObservationFailureKind::ProtocolViolation;
     f.input
         .complete_receive(&receipt, ObservationEvent::Failed(failure), 0)
         .unwrap();

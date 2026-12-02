@@ -24,7 +24,7 @@ use bytes::Bytes;
 use crate::runtime::mem_tracker::{MemTracker, TrackedBytes};
 
 /// One driver-owned publication. Cloning its bytes neither copies the encoded
-/// allocation nor creates another accounting charge. Native request aliases
+/// allocation nor creates another accounting charge. RPC request aliases
 /// retain the same backing owner after local custody or Task cancellation.
 pub(crate) struct ExchangeRetainedPayload {
     bytes: Bytes,

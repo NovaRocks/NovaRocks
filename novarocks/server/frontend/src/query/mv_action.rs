@@ -16,7 +16,7 @@
 // under the License.
 
 //! The original SQL Root owns the entire serial MV command and every tail.
-//! A data-producing step alone borrows the common Native stage author.
+//! A data-producing step alone borrows the common stage author.
 
 mod control;
 pub(crate) use control::{
@@ -24,14 +24,14 @@ pub(crate) use control::{
 };
 mod control_create;
 pub(crate) use control::{MvControlRequest, PublicMvDdl};
-mod native;
+mod rpc;
 mod step;
 
 use crate::mv::domain::application::MvRepartitionFields;
 use crate::mv::domain::{application::MvRefreshRequest, iceberg_refresh::IcebergMvCorePorts};
 use crate::query_execution::{
     completion_facts::CompletionFactOwners, logical_execution::LogicalExecutionLauncher,
-    maintenance::io_admission::MetadataIoAdmission, mv_native_write::MvRefreshProviderActivation,
+    maintenance::io_admission::MetadataIoAdmission, mv_write::MvRefreshProviderActivation,
 };
 use crate::state_store::execution::{StateStoreOriginalBinding, StateStoreOriginalOwner};
 use novarocks_mv::{
@@ -41,8 +41,8 @@ use novarocks_mv::{
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::{
-        CommandError, CommandErrorKind, StatementExternalEffectDisposition,
-        StatementNativeHealthFailure,
+        CommandError, CommandErrorKind, StatementBackendHealthFailure,
+        StatementExternalEffectDisposition,
     },
     cancellation::QueryCancellationView,
     session_control::{
@@ -72,7 +72,7 @@ pub(crate) struct MvExecutionServices {
     pub(crate) completion: CompletionFactOwners,
     pub(crate) connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
     pub(crate) blocking: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-    pub(crate) data: crate::native::data_runtime::FrontendDataRuntime,
+    pub(crate) data: crate::rpc::data_runtime::FrontendDataRuntime,
     pub(crate) state_store: Option<StateStoreOriginalBinding>,
 }
 
@@ -110,7 +110,7 @@ impl MvCommandCompletionReceiving {
 }
 
 /// A phase business result keeps the original domain policy next to its
-/// service projection. Native/control failures without a domain remain None.
+/// service projection. control failures without a domain remain None.
 #[derive(Clone, Debug)]
 pub(super) struct MvPhaseFailure {
     service: QueryServiceError,
@@ -182,8 +182,7 @@ pub(crate) enum MvCommandRequest {
     Refresh {
         statement: MvRefreshRequest,
         requested: SqlMvTarget,
-        session_properties:
-            Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
+        session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
         procedure_presentation: Option<novarocks_result_types::ClientPresentationFamily>,
     },
     Repartition {
@@ -252,7 +251,7 @@ struct MvCommandOriginal {
     input: Arc<CommandInput>,
     root: WorkScope,
     origin: novarocks_workload_control::ResultWindowAlias,
-    retained_health: StatementNativeHealthFailure,
+    retained_health: StatementBackendHealthFailure,
     wake: Arc<MvWake>,
     io: Option<Arc<MetadataIoAdmission>>,
     store: Option<StateStoreOriginalOwner>,
@@ -265,7 +264,7 @@ struct MvCommandOriginal {
     progress_refusal: Option<WorkError>,
     initialized: bool,
     selected: Option<Result<(), MvPhaseFailure>>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
     completion: MvCommandCompletionReceiving,
     performed_publication: bool,
     refresh_proved_no_change: bool,
@@ -344,8 +343,8 @@ pub(crate) fn prepare_in(
     let origin = capacity.try_window_alias().map_err(|error| {
         CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
     })?;
-    // This is only a borrowed original identity. No Native window/position is
-    // acquired until a real data assembly reaches MvNativePhase.
+    // This is only a borrowed original identity. No window/position is
+    // acquired until a real data assembly reaches MvPhase.
     let context_for_next = context;
     #[cfg(novarocks_dev_controls)]
     let exit_observation = if matches!(&request, MvCommandRequest::Refresh { .. }) {
@@ -371,7 +370,7 @@ pub(crate) fn prepare_in(
             input,
             root,
             origin,
-            retained_health: StatementNativeHealthFailure::actual_exit_unproven(
+            retained_health: StatementBackendHealthFailure::actual_exit_unproven(
                 "MV original action exit is unproven",
                 Arc::new(MvActionExitUnproven),
             ),
@@ -400,15 +399,9 @@ fn service(message: impl ToString) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, message.to_string())
 }
 fn original_error(
-    error: impl novarocks_failure_types::FailureProjection
-    + std::error::Error
-    + Send
-    + Sync
-    + 'static,
+    error: impl novarocks_failure_types::FailureProjection + std::error::Error + Send + Sync + 'static,
 ) -> QueryServiceError {
-    QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
-        error,
-    ))
+    QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
 }
 impl MvCommandOriginal {
     fn selected_value(&self) -> Option<Result<StatementActionValue, QueryServiceError>> {
@@ -437,13 +430,12 @@ impl MvCommandOriginal {
                             procedure_presentation: Some(family),
                             ..
                         } => {
-                            let producer =
-                                novarocks_query::api::LocalResultProducer::try_new(
-                                    &self.root,
-                                    self.origin.clone(),
-                                    *family,
-                                )
-                                .map_err(service)?;
+                            let producer = novarocks_query::api::LocalResultProducer::try_new(
+                                &self.root,
+                                self.origin.clone(),
+                                *family,
+                            )
+                            .map_err(service)?;
                             let local = producer
                                 .produce(|| {
                                     crate::table_maintenance::result::procedure_metrics_result(None)
@@ -484,7 +476,7 @@ impl MvCommandOriginal {
         }
         observed
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.io.as_ref().and_then(|io| io.health_failure()))
@@ -609,7 +601,7 @@ impl MvCommandOriginal {
             return Poll::Pending;
         }
         loop {
-            // Prior business Ready does not drive its Provider or Native tail.
+            // Prior business Ready does not drive its Provider or tail.
             // Poll each original here even while the next serial step waits;
             // ordinary Pending never gates that next step's business work.
             self.poll_retired_progress(cx);
@@ -683,8 +675,10 @@ impl MvCommandOriginal {
                     }
                     let request = result.as_ref().err().and_then(|failure| {
                         use novarocks_mv::refresh_failure::MvRefreshFailureClass as Class;
-                        (classify_refresh_execution_failure(&failure.service) == Class::TemporaryShortage)
-                            .then(|| active.strict_retry_request()).flatten()
+                        (classify_refresh_execution_failure(&failure.service)
+                            == Class::TemporaryShortage)
+                            .then(|| active.strict_retry_request())
+                            .flatten()
                     });
                     self.retired.push(active);
                     if let (Some(request), Err(failure)) = (request, &result) {
@@ -740,7 +734,7 @@ impl MvCommandOriginal {
             && let Err(cause) = store.poll_progress(cx)
         {
             self.health.get_or_insert_with(|| {
-                StatementNativeHealthFailure::actual_exit_unproven(
+                StatementBackendHealthFailure::actual_exit_unproven(
                     "MV original StateStore progress is unproven",
                     Arc::new(cause),
                 )
@@ -750,7 +744,7 @@ impl MvCommandOriginal {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.wake.0.register(cx.waker());
         self.poll_original_progress(cx);
         if self.local_health_failure().is_some() {
@@ -798,7 +792,7 @@ impl MvCommandOriginal {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    self.health = Some(StatementNativeHealthFailure::actual_exit_unproven(
+                    self.health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                         "MV unstarted original withdrawal is unproven",
                         Arc::new(error),
                     ));
@@ -812,7 +806,7 @@ impl MvCommandOriginal {
             match store.poll_closed(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(cause)) => {
-                    self.health = Some(StatementNativeHealthFailure::actual_exit_unproven(
+                    self.health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                         "MV original StateStore close is unproven",
                         Arc::new(cause),
                     ));
@@ -848,7 +842,7 @@ impl GovernedStatementAction for MvAction {
             .as_ref()
             .and_then(MvCommandOriginal::observed_effect)
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.original
             .as_ref()
             .and_then(MvCommandOriginal::local_health_failure)
@@ -856,7 +850,7 @@ impl GovernedStatementAction for MvAction {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         // The receiving slot is checked before the unique original is moved.
         if target.is_some() {
             return Err(self
@@ -886,7 +880,7 @@ impl GovernedStatementResidual for MvResidual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.original.poll_retirement(cx)
     }
 }

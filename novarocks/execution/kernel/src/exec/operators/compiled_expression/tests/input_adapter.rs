@@ -551,7 +551,7 @@ fn input_source_additional_buffer_ledger_survives_actual_frame_and_last_alias() 
     drop((filtered, result, instance, construction, factory));
     assert!(
         tracker.current() > 0,
-        "whole additional ledger must follow the real alias, not only native source authority"
+        "whole additional ledger must follow the real alias, not only backend source authority"
     );
     std::thread::spawn(move || drop(alias)).join().unwrap();
     assert_eq!(tracker.current(), 0);

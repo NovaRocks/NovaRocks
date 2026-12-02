@@ -76,7 +76,7 @@ pub struct ReplacementQualificationRequest {
     issued_at: MonotonicInstant,
     conservative_expiry: MonotonicInstant,
     absolute_expiry: std::time::Instant,
-    native_actions: Option<novarocks_workload_control::joint_admission::NativeAsyncActionAuthority>,
+    backend_actions: Option<novarocks_workload_control::joint_admission::RpcAsyncActionAuthority>,
 }
 
 impl ReplacementQualificationRequest {
@@ -90,8 +90,8 @@ impl ReplacementQualificationRequest {
         issued_at: MonotonicInstant,
         conservative_expiry: MonotonicInstant,
         absolute_expiry: std::time::Instant,
-        native_actions: Option<
-            novarocks_workload_control::joint_admission::NativeAsyncActionAuthority,
+        backend_actions: Option<
+            novarocks_workload_control::joint_admission::RpcAsyncActionAuthority,
         >,
     ) -> Self {
         Self {
@@ -102,17 +102,17 @@ impl ReplacementQualificationRequest {
             issued_at,
             conservative_expiry,
             absolute_expiry,
-            native_actions,
+            backend_actions,
         }
     }
 
-    pub fn native_action_authority(
+    pub fn backend_action_authority(
         &self,
     ) -> Result<
-        &novarocks_workload_control::joint_admission::NativeAsyncActionAuthority,
+        &novarocks_workload_control::joint_admission::RpcAsyncActionAuthority,
         novarocks_workload_control::WorkError,
     > {
-        self.native_actions
+        self.backend_actions
             .as_ref()
             .ok_or(novarocks_workload_control::WorkError::NotReady)
     }
@@ -629,7 +629,7 @@ mod failure_projection_tests {
     #[test]
     fn qualification_outcome_cannot_claim_backend_loss_or_accepted_cancellation() {
         use super::ReplacementQualificationFailure;
-        use crate::api::NativeAttemptTopologyRequirement;
+        use crate::api::AttemptTopologyRequirement;
         use novarocks_coordination_types::AttemptFailureClass;
         use novarocks_execution_contract::failure::{
             FailureClass, FailureEvidence, FailureProjection,
@@ -643,7 +643,7 @@ mod failure_projection_tests {
         assert_eq!(input.attempt_class(), AttemptFailureClass::ExecutionFailure);
         assert_eq!(
             input.topology_requirement(),
-            NativeAttemptTopologyRequirement::LiveSnapshot
+            AttemptTopologyRequirement::LiveSnapshot
         );
         let source = ReplacementQualificationFailure::EffectOwnerClosed;
         let original = source.error();

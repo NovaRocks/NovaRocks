@@ -13,7 +13,7 @@ type ObserverOwner = Arc<dyn Any + Send + Sync>;
 
 // A root admits at most 64 drivers, each with distinct sink and finish
 // registrations, plus one owner/observation slot. This is a local capacity
-// bound, not a Native protocol or general scheduler limit.
+// bound, not a protocol or general scheduler limit.
 const MAX_BOUNDED_OBSERVERS: usize = 129;
 
 #[derive(Clone, Debug, Eq, PartialEq)]

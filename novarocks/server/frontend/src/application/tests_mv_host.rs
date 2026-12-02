@@ -20,22 +20,22 @@ use super::{
     FrontendExecutionConfig,
 };
 use crate::{state_store::testing as state_store_fixture, topology::ClusterBackendOpenConfig};
-use novarocks_native_adapter::FrontendNativeTransport;
+use novarocks_native_adapter::FrontendRpcTransport;
 use novarocks_rpc_trust::{
-    DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust, ValidatedSharedSecret,
+    DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
 use novarocks_state_store_runtime::StateStoreHostInput;
 use std::time::Duration;
 use uuid::Uuid;
 
-fn test_native_trust() -> std::sync::Arc<NativeTrust> {
-    std::sync::Arc::new(NativeTrust::new(
+fn test_rpc_trust() -> std::sync::Arc<RpcTrust> {
+    std::sync::Arc::new(RpcTrust::new(
         DeploymentId::parse("frontend-mv-integration-test").expect("deployment"),
         ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
             .expect("secret"),
-        NativeCallerSubject::parse("fe@127.0.0.1:19040").expect("subject"),
-        NativeTransportMode::Disabled,
+        RpcCallerSubject::parse("fe@127.0.0.1:19040").expect("subject"),
+        RpcTransportMode::Disabled,
     ))
 }
 
@@ -67,8 +67,8 @@ async fn open_host(
         backend_config(),
         Vec::new(),
         tokio::runtime::Handle::current(),
-        test_native_trust(),
-        FrontendNativeTransport::plaintext(),
+        test_rpc_trust(),
+        FrontendRpcTransport::plaintext(),
     )
     .await
 }

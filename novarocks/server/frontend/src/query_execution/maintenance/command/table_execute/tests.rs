@@ -26,13 +26,13 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use novarocks_functions::{ConstantPool, ConstantValue};
+use novarocks_query::sql::property_evaluation::DdlPropertyConstantError;
+use novarocks_spi::connector::{ConnectorColumnPath, ConnectorProviderId};
+use novarocks_sql::compiler::{RequiredConstantTarget, SqlCompileControl};
 use novarocks_sql_parser::{
     ast::{Expr, LiteralKind, TrinoStatement},
     parser::parse_statement,
 };
-use novarocks_query::sql::property_evaluation::DdlPropertyConstantError;
-use novarocks_spi::connector::{ConnectorColumnPath, ConnectorProviderId};
-use novarocks_sql::compiler::{RequiredConstantTarget, SqlCompileControl};
 use novarocks_type_contract::{CompilePhase, FunctionValueType};
 
 struct LiteralValues;

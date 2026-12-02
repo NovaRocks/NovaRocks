@@ -23,7 +23,7 @@ use novarocks_execution_contract::{
     CatalogManagementMode, CatalogManifestCommitment, RuntimeEndpoint,
 };
 use novarocks_rpc_trust::{
-    DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust, ValidatedSharedSecret,
+    DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
 use novarocks_types::FrontendProcessId;
@@ -67,13 +67,13 @@ fn descriptor(process_id: BackendProcessId) -> BackendProcessDescriptor {
 }
 
 fn authenticated_request(
-    identity: Option<NativeProcessIdentity>,
+    identity: Option<RpcProcessIdentity>,
 ) -> Request<proto::FetchCatalogManifestPageRequest> {
-    let trust = NativeTrust::new(
+    let trust = RpcTrust::new(
         DeploymentId::parse("manifest-fixture").unwrap(),
         ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef")).unwrap(),
-        NativeCallerSubject::parse("catalog-manifest-fixture").unwrap(),
-        NativeTransportMode::Disabled,
+        RpcCallerSubject::parse("catalog-manifest-fixture").unwrap(),
+        RpcTransportMode::Disabled,
     );
     if let Some(identity) = identity {
         trust.bind_process_identity(identity).unwrap();
@@ -99,14 +99,14 @@ fn manifest_reads_require_the_process_role_from_signed_deployment_auth() {
         authenticate_manifest_frontend(&unbound).unwrap_err().code(),
         Code::Unauthenticated
     );
-    let backend = authenticated_request(Some(NativeProcessIdentity::Backend(
+    let backend = authenticated_request(Some(RpcProcessIdentity::Backend(
         BackendProcessId::new_v7(),
     )));
     assert_eq!(
         authenticate_manifest_frontend(&backend).unwrap_err().code(),
         Code::PermissionDenied
     );
-    let frontend = authenticated_request(Some(NativeProcessIdentity::Frontend(
+    let frontend = authenticated_request(Some(RpcProcessIdentity::Frontend(
         FrontendProcessId::new_v7(),
     )));
     assert!(authenticate_manifest_frontend(&frontend).is_ok());

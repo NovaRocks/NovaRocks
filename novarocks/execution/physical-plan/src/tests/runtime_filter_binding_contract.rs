@@ -75,7 +75,7 @@ pub(super) fn numbered_plan() -> PhysicalPlan {
     crate::tests::constant_fixture::publish_plan(builder, &fixture_constants).unwrap()
 }
 
-/// The numbering the native v1 encoder minted before the physical plan
+/// The numbering the v1 encoder minted before the physical plan
 /// owned it, transcribed verbatim as an independent oracle.
 fn legacy_v1_numbering(physical: &PhysicalPlan) -> Result<Vec<RuntimeFilterBinding>, String> {
     let mut bindings = Vec::new();
@@ -87,7 +87,7 @@ fn legacy_v1_numbering(physical: &PhysicalPlan) -> Result<Vec<RuntimeFilterBindi
      -> Result<(), String> {
         let binding_id = next_binding;
         next_binding = next_binding.checked_add(1).ok_or_else(|| {
-            "native wire v1 runtime-filter binding identity space exhausted".to_string()
+            "RPC wire v1 runtime-filter binding identity space exhausted".to_string()
         })?;
         bindings.push(RuntimeFilterBinding {
             binding_id,
@@ -167,7 +167,7 @@ fn cut(binding_id: u32, filter: u32, role: RuntimeFilterBindingRole) -> RuntimeF
 }
 
 #[test]
-fn plan_numbering_crosses_fragments_in_id_order_like_native_v1() {
+fn plan_numbering_crosses_fragments_in_id_order_like_v1() {
     use RuntimeFilterBindingRole::{Consumer, Producer};
     let plan = numbered_plan();
     let fragment = |id: u32| &plan.fragments()[&FragmentId::new(id)];

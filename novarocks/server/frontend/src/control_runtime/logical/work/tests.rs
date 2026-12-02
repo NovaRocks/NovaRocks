@@ -36,8 +36,8 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_logical_execution::{
-    effect::{LogicalEffect, LogicalEffectBody, NativeEffect},
-    input::NativeFact,
+    effect::{BackendEffect, LogicalEffect, LogicalEffectBody},
+    input::BackendFact,
 };
 use std::{
     future::poll_fn,
@@ -109,9 +109,9 @@ impl LogicalJobExecutor for Executor {
                 Script::PollPanic => std::panic::panic_any(cause),
                 Script::Pending => {
                     release.unwrap().await.unwrap();
-                    Some(ActionResult::Native(NativeFact::Applied))
+                    Some(ActionResult::Backend(BackendFact::Applied))
                 }
-                Script::Fact => Some(ActionResult::Native(NativeFact::Applied)),
+                Script::Fact => Some(ActionResult::Backend(BackendFact::Applied)),
                 Script::FactoryPanic => unreachable!(),
             }
         })
@@ -234,7 +234,7 @@ impl Fixture {
         } else {
             LogicalHostEffect::Protocol(Box::new(LogicalEffect {
                 action: action(),
-                body: LogicalEffectBody::Native(NativeEffect::RetirePreparation),
+                body: LogicalEffectBody::Backend(BackendEffect::RetirePreparation),
             }))
         };
         let drops = Arc::new(AtomicUsize::new(0));
@@ -409,7 +409,7 @@ async fn original_action_result_and_independent_exit_retire_the_same_work_and_fu
     let received = f.received.lock().unwrap();
     assert_eq!(received.len(), 2);
     assert!(
-        matches!(&received[0].1,FrontendInput::Logical(input)if matches!(&**input,LogicalInput::ActionResult{action:a,result:ActionResult::Native(NativeFact::Applied)}if *a==action()))
+        matches!(&received[0].1,FrontendInput::Logical(input)if matches!(&**input,LogicalInput::ActionResult{action:a,result:ActionResult::Backend(BackendFact::Applied)}if *a==action()))
     );
     assert!(
         matches!(&received[1].1,FrontendInput::Logical(input)if matches!(&**input,LogicalInput::ActionExited{action:a}if *a==action()))

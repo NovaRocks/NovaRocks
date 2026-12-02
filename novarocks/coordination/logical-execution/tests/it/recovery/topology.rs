@@ -41,12 +41,12 @@ fn assert_original_recovery(
             .filter(|effect| {
                 matches!(
                     effect.body,
-                    LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+                    LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
                 )
             })
             .collect::<Vec<_>>();
     assert_eq!(prepares.len(), 1);
-    let LogicalEffectBody::Native(NativeEffect::PrepareSuccessor {
+    let LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor {
         failed,
         replacement,
         topology,
@@ -71,7 +71,7 @@ fn assert_original_recovery(
         .find(|a| a.activation == activation(1))
         .unwrap();
     assert_eq!(first.accepted_failure, Some(original.input()));
-    assert!(first.native_run_failure.is_none());
+    assert!(first.backend_run_failure.is_none());
     assert_eq!(first.participations, roster(1));
     assert!(!first.all_participations_closed);
     assert!(!first.cleanup_complete);
@@ -106,7 +106,7 @@ fn ordinary_backend_loss_excludes_the_exact_reported_process_across_all_three_fa
                 let run = r.f.run.take().unwrap();
                 r.f.result(
                     run,
-                    ActionResult::Native(NativeFact::Failed {
+                    ActionResult::Backend(BackendFact::Failed {
                         execution: activation(1).execution(),
                         failure: FailureReport::from_attempt(&original),
                     }),
@@ -155,10 +155,10 @@ fn coordinator_root_read_and_task_reports_cannot_guess_a_backend_process_or_auth
         );
         assert!(!r.f.effects.iter().any(|effect| matches!(
             effect.body,
-            LogicalEffectBody::Native(
-                NativeEffect::PrepareSuccessor { .. }
-                    | NativeEffect::DispatchQualification { .. }
-                    | NativeEffect::ActivateReservation { .. }
+            LogicalEffectBody::Backend(
+                BackendEffect::PrepareSuccessor { .. }
+                    | BackendEffect::DispatchQualification { .. }
+                    | BackendEffect::ActivateReservation { .. }
             )
         )));
     }
@@ -195,10 +195,10 @@ fn a_backend_site_does_not_make_nonrecoverable_transport_and_lease_causes_replac
         );
         assert!(!r.f.effects.iter().any(|effect| matches!(
             effect.body,
-            LogicalEffectBody::Native(
-                NativeEffect::PrepareSuccessor { .. }
-                    | NativeEffect::DispatchQualification { .. }
-                    | NativeEffect::ActivateReservation { .. }
+            LogicalEffectBody::Backend(
+                BackendEffect::PrepareSuccessor { .. }
+                    | BackendEffect::DispatchQualification { .. }
+                    | BackendEffect::ActivateReservation { .. }
             )
         )));
     }
@@ -256,7 +256,7 @@ fn excluding_a_process_for_identity_refusal_still_requires_its_original_observed
             assert_eq!(r.f.core.facts().failure(), Some(original.error()));
             assert!(!r.f.effects.iter().any(|effect| matches!(
                 effect.body,
-                LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+                LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
             )));
             assert_eq!(
                 r.f.core.facts().attempts().next().unwrap().accepted_failure,

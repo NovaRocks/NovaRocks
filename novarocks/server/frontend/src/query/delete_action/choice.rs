@@ -30,9 +30,7 @@ use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
 use crate::task_execution::blocking_io::{
     ConnectorBlockingIoAdmission, ConnectorBlockingIoResponsibility, ConnectorOperationJob,
 };
-use novarocks_query::api::{
-    StatementExternalEffectDisposition, StatementNativeHealthFailure,
-};
+use novarocks_query::api::{StatementBackendHealthFailure, StatementExternalEffectDisposition};
 use novarocks_query::session_control::{
     GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
     StatementActionValue, StatementCommandCompletion,
@@ -45,7 +43,7 @@ use std::task::{Context, Poll, ready};
 
 type ChoiceResult = Result<(ConnectorWriteTargetBinding, DeletePath), QueryServiceError>;
 type ChoiceFuture = Pin<Box<dyn Future<Output = ChoiceResult> + Send>>;
-type CloseFuture = Pin<Box<dyn Future<Output = Result<(), StatementNativeHealthFailure>> + Send>>;
+type CloseFuture = Pin<Box<dyn Future<Output = Result<(), StatementBackendHealthFailure>> + Send>>;
 type TopologyFuture =
     Pin<Box<dyn Future<Output = Result<BackendTopologySnapshot, QueryServiceError>> + Send>>;
 type Completion = Result<StatementCommandCompletion, QueryServiceError>;
@@ -109,7 +107,7 @@ struct DeleteChoice {
     job: Option<ConnectorOperationJob<Completion>>,
     attempt: Option<Arc<Mutex<DmlPublicationAttempt>>>,
     answer: Option<Completion>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
 }
 
 impl DeleteChoice {
@@ -236,7 +234,7 @@ impl DeleteChoice {
                     job.withdraw_unpublished_blocking()
                 };
                 if !closed {
-                    self.health = Some(StatementNativeHealthFailure::actual_exit_unproven(
+                    self.health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                         "metadata DELETE job actual exit is unproven",
                         cause.health_cause(),
                     ));
@@ -276,7 +274,7 @@ impl GovernedStatementAction for DeleteChoice {
         )
     }
 
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.facts.local_health_failure())
@@ -291,7 +289,7 @@ impl GovernedStatementAction for DeleteChoice {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if let Some(action) = &mut self.action {
             return action.handoff_residual_in(target);
         }
@@ -439,7 +437,7 @@ impl GovernedStatementAction for DeleteChoice {
             match self.io.withdraw_unstarted_in() {
                 Ok(observed) => exit = observed,
                 Err(error) => {
-                    self.health = Some(StatementNativeHealthFailure::actual_exit_unproven(
+                    self.health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                         "metadata DELETE bootstrap withdrawal is unproven",
                         Arc::new(error),
                     ));

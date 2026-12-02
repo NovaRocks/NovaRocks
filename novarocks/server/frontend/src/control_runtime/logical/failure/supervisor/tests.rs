@@ -16,7 +16,7 @@
 // under the License.
 
 //! Passive original-governance/deadline boundaries only. These unit probes
-//! supply no Native resource, producer, Scope or credentialed-Join exit proof.
+//! supply no Backend resource, producer, Scope or credentialed-Join exit proof.
 
 use super::*;
 use novarocks_coordination_types::{MonotonicInstant, QueryExecutionErrorKind};

@@ -177,8 +177,7 @@ fn table_property_user_error(
     detail: &str,
 ) -> Option<novarocks_user_error::UserError> {
     is_table_property_failure(cause).then(|| {
-        novarocks_query::sql::property_admit::DdlPropertyScope::Table
-            .without_location(detail)
+        novarocks_query::sql::property_admit::DdlPropertyScope::Table.without_location(detail)
     })
 }
 
@@ -199,9 +198,7 @@ fn command_failure_with_projection(
     }
 }
 
-fn connector_failure_cause(
-    error: ConnectorError,
-) -> novarocks_failure_types::SharedFailureCause {
+fn connector_failure_cause(error: ConnectorError) -> novarocks_failure_types::SharedFailureCause {
     std::error::Error::source(&error)
         .and_then(|source| source.downcast_ref::<novarocks_failure_types::SharedFailureCause>())
         .cloned()
@@ -346,11 +343,10 @@ pub(crate) fn present_catalog_mutation_command_result(
     // Classify only the real primary marker before wrapping the entire outcome.
     // The public message still includes original cleanup/publication diagnostics.
     let property = is_table_property_failure(&primary);
-    let cause =
-        novarocks_failure_types::SharedFailureCause::new(CatalogMutationCommandFailure {
-            primary,
-            outcome: result,
-        });
+    let cause = novarocks_failure_types::SharedFailureCause::new(CatalogMutationCommandFailure {
+        primary,
+        outcome: result,
+    });
     let user = property.then(|| {
         novarocks_query::sql::property_admit::DdlPropertyScope::Table
             .without_location(cause.detail())
@@ -886,9 +882,7 @@ mod tests {
 
     #[test]
     fn command_presentation_preserves_public_location_refusal() {
-        use novarocks_failure_types::{
-            FailureClass, connector_reason::ICEBERG_FILESYSTEM_ERROR,
-        };
+        use novarocks_failure_types::{FailureClass, connector_reason::ICEBERG_FILESYSTEM_ERROR};
         use novarocks_spi::connector::ConnectorErrorKind;
 
         const DETAIL: &str = "Cannot create a table on a non-empty location: s3://warehouse/table";
@@ -1120,9 +1114,7 @@ mod tests {
             }
         ));
     }
-    fn assert_original_command_reaches_product_route(
-        error: &novarocks_query::api::CommandError,
-    ) {
+    fn assert_original_command_reaches_product_route(error: &novarocks_query::api::CommandError) {
         let service = crate::query::product_command_service_error(error.clone());
         assert_eq!(service.failure_cause(), error.failure_cause());
         assert_eq!(

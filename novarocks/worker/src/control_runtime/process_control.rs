@@ -18,7 +18,7 @@
 //! Actual process Control bootstrap ownership. This pays only the fixed
 //! lifetime, timer and failure metadata roles and the actor's timer position.
 //! Request, ticket, materialization and transport inventories are independent
-//! owners; this constructor does not expose a ready Native request facade.
+//! owners; this constructor does not expose a ready RPC request facade.
 
 mod host_cell;
 mod ready_routes;

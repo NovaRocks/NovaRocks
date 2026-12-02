@@ -135,11 +135,7 @@ fn unsupported(node: NodeId, feature: &'static str) -> FragmentCompileError {
 }
 
 fn static_filter(
-    error: impl std::error::Error
-    + novarocks_failure_types::FailureProjection
-    + Send
-    + Sync
-    + 'static,
+    error: impl std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
 ) -> FragmentCompileError {
     FragmentCompileError::Owner {
         phase: "runtime filter",

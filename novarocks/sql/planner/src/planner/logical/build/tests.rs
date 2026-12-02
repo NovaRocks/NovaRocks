@@ -239,7 +239,8 @@ fn parse_analyze_and_plan(sql: &str) -> Result<LogicalPlanNode, String> {
 fn parse_analyze_query(
     sql: &str,
 ) -> Result<(ResolvedQuery, CTERegistry, ColumnRefFactory), String> {
-    let query = &novarocks_sql_parser::parser::parse_query(sql).map_err(|error| error.to_string())?;
+    let query =
+        &novarocks_sql_parser::parser::parse_query(sql).map_err(|error| error.to_string())?;
     crate::analyzer::analyze(query, &TestCatalog, "default").map_err(|error| error.to_string())
 }
 

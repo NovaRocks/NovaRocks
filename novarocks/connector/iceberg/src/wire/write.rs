@@ -2037,7 +2037,7 @@ mod compile_control_tests {
         );
     }
     #[test]
-    fn long_path_comparison_is_observed_and_matches_native_ordering() {
+    fn long_path_comparison_is_observed_and_matches_ordering() {
         let expected = header(ConnectorCodecCategory::WriteHandle);
         for cause in causes() {
             let control = Control {

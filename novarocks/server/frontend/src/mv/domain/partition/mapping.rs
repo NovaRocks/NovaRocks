@@ -20,9 +20,7 @@ use crate::mv::domain::persistence::source_bindings::MvDirectOutputSources;
 use crate::mv::domain::storage_observation::MvSourceSchemaObservation;
 use novarocks_mv::persistence::codec::TargetPartitionTransform;
 use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
-use novarocks_mv::persistence::schema::{
-    MvPartitionContract, MvPartitionTransformContract,
-};
+use novarocks_mv::persistence::schema::{MvPartitionContract, MvPartitionTransformContract};
 use novarocks_spi::connector::{
     ConnectorChangePartition, ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
 };

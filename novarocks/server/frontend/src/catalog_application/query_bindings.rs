@@ -459,7 +459,7 @@ pub struct QueryWriteTargetAdmission {
 #[derive(Clone)]
 pub struct QueryScanMaterialization {
     /// Provider-neutral scan authority. The handle is opaque to Core; the
-    /// lease keeps the exact control generation alive until native preparation.
+    /// lease keeps the exact control generation alive until preparation.
     pub table: ConnectorTableHandle,
     pub selector: ConnectorReadSelector,
     /// Provider-owned exact file selection for an affected MV target read.
@@ -902,10 +902,8 @@ impl QueryTableBindingStore {
     pub(crate) fn capture_local_views(
         &self,
         capture: impl FnOnce() -> Result<novarocks_query::view::LocalViewSnapshot, String>,
-    ) -> Result<
-        novarocks_query::view::LocalViewSnapshot,
-        novarocks_sql::compiler::SqlCompileError,
-    > {
+    ) -> Result<novarocks_query::view::LocalViewSnapshot, novarocks_sql::compiler::SqlCompileError>
+    {
         let mut original = self
             .local_views
             .lock()

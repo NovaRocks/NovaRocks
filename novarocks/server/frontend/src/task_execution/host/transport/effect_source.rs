@@ -19,12 +19,12 @@
 
 use super::{
     ActorSendReports, ActorTransportExecutor, AdmissionSource, AttemptCallSource,
-    AttemptSubscriptions, BodyOutcome, FrozenSendRequests, NativeProgressInput, NativeReceiptInput,
-    PreparedActorSend, SendContext, SendKey, SendMemberReport, SendReportRows,
+    AttemptSubscriptions, BackendProgressInput, BackendReceiptInput, BodyOutcome,
+    FrozenSendRequests, PreparedActorSend, SendContext, SendKey, SendMemberReport, SendReportRows,
     call_source::TransportRelease,
     port_jobs::{OriginalPortJobs, PortFactLoanObligation},
     releases::{ReleaseCapture, TransportReleases},
-    send_binding::NativeSplitPayloadStore,
+    send_binding::BackendSplitPayloadStore,
     send_reports::close_unlaunched,
 };
 use crate::{
@@ -137,7 +137,7 @@ pub(crate) struct FailedSendResult {
 pub(crate) struct AttemptTransportSource {
     runtime: ActorRuntime<FrontendActor>,
     registration: ActorRegistration,
-    native_source: ActorId,
+    backend_source: ActorId,
     scope: ScopeHandle,
     admission: AdmissionSource,
     calls: [Option<AttemptCallSource>; CALL_SOURCES],
@@ -169,12 +169,14 @@ pub(crate) struct AttemptTransportSource {
     supervisor_completed: Option<bool>,
     residual: Option<FailureResidualReceiveObligation>,
     residual_refusal_reported: bool,
-    native_originals: Option<
+    backend_originals: Option<
         ManuallyDrop<
-            Box<crate::query_execution::native_execution_adapter::AttemptSourceOriginalsObligation>,
+            Box<
+                crate::query_execution::backend_execution_adapter::AttemptSourceOriginalsObligation,
+            >,
         >,
     >,
-    native_observation:
+    execution_observation:
         Option<Arc<crate::query_execution::logical_binding::OriginalAttemptObservation>>,
     lifecycle_detached: bool,
     in_flight: BTreeSet<AttemptActionId>,
@@ -187,7 +189,7 @@ impl AttemptTransportSource {
     pub(crate) fn new(
         runtime: ActorRuntime<FrontendActor>,
         registration: ActorRegistration,
-        native_source: ActorId,
+        backend_source: ActorId,
         scope: ScopeHandle,
         admission: AdmissionSource,
         calls: [Option<AttemptCallSource>; CALL_SOURCES],
@@ -208,7 +210,7 @@ impl AttemptTransportSource {
         Self {
             runtime,
             registration,
-            native_source,
+            backend_source,
             scope,
             admission,
             calls,
@@ -240,8 +242,8 @@ impl AttemptTransportSource {
             supervisor_completed: None,
             residual: None,
             residual_refusal_reported: false,
-            native_originals: None,
-            native_observation: None,
+            backend_originals: None,
+            execution_observation: None,
             lifecycle_detached: true,
             in_flight: BTreeSet::new(),
             external_closed: false,
@@ -271,29 +273,29 @@ impl AttemptTransportSource {
         mut self,
         observation: Arc<crate::query_execution::logical_binding::OriginalAttemptObservation>,
     ) -> Self {
-        assert!(self.native_observation.is_none());
+        assert!(self.execution_observation.is_none());
         assert!(
             self.ports
                 .as_ref()
                 .is_some_and(|ports| ports.endpoints.activation() == observation.activation())
         );
         self.lifecycle_detached = !observation.observes_lifecycle();
-        self.native_observation = Some(observation);
+        self.execution_observation = Some(observation);
         self
     }
 
-    pub(crate) fn with_native_originals(
+    pub(crate) fn with_backend_originals(
         mut self,
-        original: crate::query_execution::native_execution_adapter::AttemptSourceOriginalsObligation,
+        original: crate::query_execution::backend_execution_adapter::AttemptSourceOriginalsObligation,
     ) -> Self {
         assert!(self.releases.is_some());
         assert!(
-            self.native_observation
+            self.execution_observation
                 .as_ref()
                 .is_some_and(|observation| observation.activation() == original.activation())
         );
         assert!(
-            self.native_originals
+            self.backend_originals
                 .replace(ManuallyDrop::new(Box::new(original)))
                 .is_none()
         );
@@ -376,7 +378,7 @@ impl AttemptTransportSource {
         })
     }
 
-    fn native_jobs_quiescent(&self) -> bool {
+    fn backend_jobs_quiescent(&self) -> bool {
         self.in_flight.is_empty()
             && self.send_live.is_empty()
             && self.failed_sends.is_empty()
@@ -396,14 +398,14 @@ impl AttemptTransportSource {
                 .is_none_or(AttemptPumpSource::local_exited)
     }
 
-    fn native_admissions_quiescent(&self) -> bool {
+    fn backend_admissions_quiescent(&self) -> bool {
         // A retired admission result can leave its original queued input here
         // until the Core dispatches it or asks this Source to release it.
         self.admission.is_quiescent() && self.admission.grants().is_empty()
     }
 
     fn transport_drained(&self) -> bool {
-        self.native_originals.is_none()
+        self.backend_originals.is_none()
             && self.ports.as_ref().is_none_or(OriginalPortJobs::is_empty)
             && self
                 .subscriptions
@@ -449,7 +451,7 @@ impl AttemptTransportSource {
                     return false;
                 }
                 // The last convergence report can race replies from already
-                // issued Native work. Keep the original Timer available to
+                // issued Backend work. Keep the original Timer available to
                 // drain those inputs before sealing both under one gate.
                 match turn.seal_drained() {
                     Ok(()) => {}
@@ -510,7 +512,7 @@ impl AttemptTransportSource {
         let reserve = || {
             let position = self.runtime.reserve_admitted_input_for(
                 &self.registration,
-                self.native_source,
+                self.backend_source,
                 InputClass::Lifecycle,
                 work,
             )?;
@@ -521,7 +523,7 @@ impl AttemptTransportSource {
                 error
             })
         };
-        let started = NativeProgressInput::new(reserve()?);
+        let started = BackendProgressInput::new(reserve()?);
         let mut members = Vec::with_capacity(batch.operations.len());
         for (operation, grant) in batch.operations.iter().zip(&batch.queued_inputs) {
             let key = SendKey {
@@ -529,12 +531,12 @@ impl AttemptTransportSource {
                 generation: grant.generation(),
             };
             let member = (|| {
-                let mut receipt = NativeReceiptInput::new(key, operation.kind(), reserve()?);
+                let mut receipt = BackendReceiptInput::new(key, operation.kind(), reserve()?);
                 let first_poll = match operation {
                     OperationIntent::EstablishParticipation { participation, .. } => {
                         match reserve() {
                             Ok(position) => {
-                                Some((*participation, NativeProgressInput::new(position)))
+                                Some((*participation, BackendProgressInput::new(position)))
                             }
                             Err(error) => {
                                 assert!(matches!(
@@ -553,11 +555,11 @@ impl AttemptTransportSource {
                 {
                     let next = next_payload
                         .as_mut()
-                        .expect("original Native payload namespace");
+                        .expect("original backend payload namespace");
                     let reference = PayloadRef(*next);
                     *next = next
                         .checked_add(1)
-                        .expect("Native payload identities exhausted");
+                        .expect("backend payload identities exhausted");
                     filter = Some(reference);
                     Some(
                         diagnostics
@@ -790,7 +792,7 @@ impl EffectSource for AttemptTransportSource {
                     let transport = self
                         .contexts
                         .get(&operation.backend_process_id())
-                        .expect("original Native backend transport context")
+                        .expect("original Backend transport context")
                         .transport;
                     let result = self
                         .admission
@@ -1279,10 +1281,7 @@ impl EffectSource for AttemptTransportSource {
         if matches!(&pending.ticket.effect, FrontendEffect::Attempt(effect) if effect.uses_join_custody())
             && pending.job.captures.is::<super::BoundActorTransport>()
         {
-            let releases = self
-                .releases
-                .as_ref()
-                .expect("original Native release executor");
+            let releases = self.releases.as_ref().expect("original Release executor");
             let PendingHandoff { ticket, job } = pending;
             match super::handoff_actor_transport(releases.executor(), job) {
                 Ok(_) => {
@@ -1377,9 +1376,9 @@ impl EffectSource for AttemptTransportSource {
 
     fn local_convergence_exited(&self) -> bool {
         self.local_pumps_closing
-            && self.native_jobs_quiescent()
-            && self.native_admissions_quiescent()
-            && self.native_originals.is_none()
+            && self.backend_jobs_quiescent()
+            && self.backend_admissions_quiescent()
+            && self.backend_originals.is_none()
             && self
                 .releases
                 .as_ref()
@@ -1587,13 +1586,13 @@ impl EffectSource for AttemptTransportSource {
                     if !pumps.has_split_work() {
                         continue;
                     }
-                    let mut payloads = NativeSplitPayloadStore {
+                    let mut payloads = BackendSplitPayloadStore {
                         requests: &mut self.requests,
                         admission: &mut self.admission,
                         next: self
                             .next_payload
                             .as_mut()
-                            .expect("original Native payload namespace"),
+                            .expect("original backend payload namespace"),
                     };
                     let executor = releases.executor().clone();
                     let wake = releases.wake().clone();
@@ -1671,10 +1670,10 @@ impl EffectSource for AttemptTransportSource {
         // Normal local convergence must dispose these originals BEFORE AP
         // closure/seal, which consumes LocalConvergenceExited. Failed cleanup
         // additionally retains them until the original residual actually exits.
-        let originals_runnable = self.native_originals.is_some()
+        let originals_runnable = self.backend_originals.is_some()
             && (failed || closing || self.local_pumps_closing)
-            && self.native_jobs_quiescent()
-            && (failed || closing || self.native_admissions_quiescent())
+            && self.backend_jobs_quiescent()
+            && (failed || closing || self.backend_admissions_quiescent())
             && (!failed || self.supervisor.is_none() && self.residual_retired())
             && self
                 .releases
@@ -1682,11 +1681,11 @@ impl EffectSource for AttemptTransportSource {
                 .is_some_and(TransportReleases::accepts_batch);
         let originals_more = originals_runnable && units == budget;
         if originals_runnable && units < budget {
-            let original = ManuallyDrop::into_inner(self.native_originals.take().unwrap());
+            let original = ManuallyDrop::into_inner(self.backend_originals.take().unwrap());
             self.releases
                 .as_mut()
                 .expect("same original disposal executor")
-                .retain(ReleaseCapture::NativeOriginals(original));
+                .retain(ReleaseCapture::BackendOriginals(original));
             units += 1;
             progressed = true;
         }
@@ -1695,15 +1694,15 @@ impl EffectSource for AttemptTransportSource {
         // Source can exit; never reconstruct selection from profile rows.
         let lifecycle_runnable = !self.lifecycle_detached
             && closing
-            && self.native_jobs_quiescent()
+            && self.backend_jobs_quiescent()
             && self.supervisor.is_none()
             && self.residual_retired();
         let lifecycle_more = lifecycle_runnable && units == budget;
         if lifecycle_runnable && units < budget {
             let observation = self
-                .native_observation
+                .execution_observation
                 .as_ref()
-                .expect("same Native observation");
+                .expect("same Execution observation");
             let selection = observation.lifecycle_selection();
             let snapshot = self
                 .diagnostics
@@ -1801,7 +1800,7 @@ impl EffectSource for AttemptTransportSource {
         {
             self.releases
                 .as_mut()
-                .expect("original Native release executor")
+                .expect("original Release executor")
                 .retain(ReleaseCapture::Transport(original));
             units += 1;
             progressed = true;
@@ -1959,7 +1958,7 @@ fn retain_release(
 }
 
 pub(crate) struct AttemptTransportExecutor {
-    pub(crate) native: ActorTransportExecutor,
+    pub(crate) actor_transport: ActorTransportExecutor,
     pub(crate) other: Arc<dyn EffectExecutor>,
 }
 impl EffectExecutor for AttemptTransportExecutor {
@@ -1968,7 +1967,7 @@ impl EffectExecutor for AttemptTransportExecutor {
             if effect.uses_join_custody()
                 && (!effect.is_pump_call() || job.captures.is::<super::BoundActorTransport>()))
         {
-            self.native.handoff(job)
+            self.actor_transport.handoff(job)
         } else {
             self.other.handoff(job)
         }

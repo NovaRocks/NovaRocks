@@ -405,8 +405,7 @@ fn prepare_decode_core<'namespace, 'loan, 'wire, 'control>(
         model.request::<p::Relation>(1, 1)?;
         model
             .request::<(p::ProviderColumnReference, p::ValueId)>(body.provider_outputs.len(), 2)?;
-        model
-            .request::<novarocks_expression_types::RootOrdinal>(body.residual_roots.len(), 2)?;
+        model.request::<novarocks_expression_types::RootOrdinal>(body.residual_roots.len(), 2)?;
         model.delegated_work = add(
             mul(relations.source_count(), 8)?,
             add(
@@ -490,8 +489,7 @@ fn prepare_decode_core<'namespace, 'loan, 'wire, 'control>(
         model.request::<p::Relation>(1, 1)?;
         model
             .request::<(p::ProviderColumnReference, p::ValueId)>(body.provider_outputs.len(), 2)?;
-        model
-            .request::<novarocks_expression_types::RootOrdinal>(body.residual_roots.len(), 2)?;
+        model.request::<novarocks_expression_types::RootOrdinal>(body.residual_roots.len(), 2)?;
     }
     for property in input
         .required_inputs

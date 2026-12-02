@@ -43,9 +43,8 @@ use crate::query_execution::maintenance::command::MaintenanceCommandExecutor;
 use crate::statistics::command::StatisticsCommandExecutor;
 use crate::view::command::ViewCommandExecutor;
 use async_trait::async_trait;
-use novarocks_sql_parser::ast;
-use novarocks_proto_codec::lifecycle::QueryOptions;
 use novarocks_proto::novarocks;
+use novarocks_proto_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
 use novarocks_query::api::{BackendTopologyService, BackendTopologySnapshot};
 use novarocks_query::api::{
@@ -61,9 +60,7 @@ use novarocks_query::protocol_delivery::{
     GovernedCompletionStatementResult, GovernedErrorStatementResult,
     GovernedImmediateStatementResult, QuerySessionOutput as StatementResult,
 };
-use novarocks_query::serving_admission::{
-    FrontendAdmissionError, FrontendServingAdmission,
-};
+use novarocks_query::serving_admission::{FrontendAdmissionError, FrontendServingAdmission};
 use novarocks_query::session::{
     QuerySession, QuerySessionFactory, QuerySessionStatement, StatementAdmission,
     StatementOutputShape, StatementSessionRequest,
@@ -80,16 +77,13 @@ use novarocks_query::session_outcome::{
     cancellation_error, cancellation_requires_statement_fence, governed_cancellation_error,
     governed_query_deadline, governed_query_execution_error, governed_statement_begin_error,
 };
-use novarocks_query::session_value::{
-    PreparedStatementSnapshot, StatementSessionError,
-};
+use novarocks_query::session_value::{PreparedStatementSnapshot, StatementSessionError};
 use novarocks_query::sql::catalog::SessionCatalogService;
 use novarocks_query::sql::session::{SessionExecutionSettings, SessionSqlState};
 use novarocks_query::sql::trino_admission::TrinoSessionAction;
-use novarocks_query::sql::{
-    PreparedMaintenanceCall, ProductCommandRouter, ProductSqlCommand,
-};
+use novarocks_query::sql::{PreparedMaintenanceCall, ProductCommandRouter, ProductSqlCommand};
 use novarocks_query::statement_kind::StatementKind;
+use novarocks_sql_parser::ast;
 use novarocks_type_contract::CompileControlError;
 use novarocks_types::ClusterRole;
 use novarocks_types::naming::normalize_identifier;
@@ -256,8 +250,7 @@ impl CatalogCommandConsumer for FrontendCatalogCommandConsumer {
         &self,
         name: &novarocks_sql::semantic::ObjectName,
         request_context: &RequestContext,
-    ) -> Result<novarocks_query::api::CatalogNamespacePropertyBinding, CommandError>
-    {
+    ) -> Result<novarocks_query::api::CatalogNamespacePropertyBinding, CommandError> {
         self.catalog
             .acquire_namespace_property_binding(name, request_context)
     }
@@ -303,10 +296,8 @@ impl CatalogCommandConsumer for FrontendCatalogCommandConsumer {
         command: novarocks_sql::semantic::CatalogSqlCommand,
         _request_context: RequestContext,
         command_context: CommandContext,
-    ) -> Result<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-        CommandError,
-    > {
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
         crate::catalog_application::statement_action::prepare(
             &self.catalog,
             self.state_store.clone(),
@@ -404,10 +395,8 @@ impl StatisticsCommandConsumer for FrontendStatisticsCommandConsumer {
         command: novarocks_sql::semantic::StatisticsSqlCommand,
         request_context: RequestContext,
         command_context: CommandContext,
-    ) -> Result<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-        CommandError,
-    > {
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
         self.statistics.prepare_statement_action(
             &command,
             request_context.session().current_catalog(),
@@ -594,7 +583,9 @@ fn routed_compiler_failure(error: FrontendQueryCompilerError, sql: &str) -> Rout
             match error.expression_source_arc() {
                 Some(source) => RoutedExecutionError::Application(
                     QueryServiceError::from_user_error(user).with_trino_statement_source(
-                        novarocks_query::sql::trino_admission::TrinoStatementSource::request(source.clone()),
+                        novarocks_query::sql::trino_admission::TrinoStatementSource::request(
+                            source.clone(),
+                        ),
                     ),
                 ),
                 None => RoutedExecutionError::User(user),
@@ -942,8 +933,7 @@ pub struct FrontendQueryService {
     #[cfg(novarocks_dev_controls)]
     result_handoff: Option<Arc<crate::test_session::result_handoff::ResultHandoffControl>>,
     session_catalog_resolver: SessionCatalogService,
-    session_properties:
-        Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
+    session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
     required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
     query_compiler: FrontendQueryCompiler,
     command_executor: Arc<TypedCommandRoute>,
@@ -1005,9 +995,7 @@ impl FrontendQueryService {
     )]
     pub(crate) fn new(
         session_catalog_resolver: SessionCatalogService,
-        session_properties: Arc<
-            novarocks_query::sql::session::registry::SessionPropertyRegistry,
-        >,
+        session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
         required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
         query_compiler: FrontendQueryCompiler,
         product_command_router: ProductCommandRouter,
@@ -1102,9 +1090,7 @@ impl FrontendQueryService {
             })?;
         Ok(Arc::new(FrontendQuerySession {
             service: self.clone(),
-            origin: novarocks_query::session_control::SessionOrigin::ClientStatement(
-                query_id,
-            ),
+            origin: novarocks_query::session_control::SessionOrigin::ClientStatement(query_id),
             lease: Mutex::new(Some(lease)),
             state: Arc::new(Mutex::new(state)),
             prepared_statements: Mutex::new(prepared_statements),
@@ -1162,8 +1148,7 @@ fn statement_execution_source(original: &str) -> &str {
 
 impl FrontendQuerySession {
     fn statement_logical_execution_launcher(&self) -> Arc<dyn LogicalExecutionLauncher> {
-        let novarocks_query::session_control::SessionOrigin::ClientStatement(id) =
-            &self.origin;
+        let novarocks_query::session_control::SessionOrigin::ClientStatement(id) = &self.origin;
         crate::query_execution::logical_execution::trace_client_statement(
             Arc::clone(&self.service.logical_execution_launcher),
             id.clone(),
@@ -1321,12 +1306,14 @@ impl FrontendQuerySession {
         cancellation: QueryCancellationView,
         statement: &GovernedQueryStatementOwner,
     ) -> Result<SessionEffects, QueryServiceError> {
-        let capacity = novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
-            statement.scope(),
-            statement.result_window_alias().ok_or_else(|| {
-                internal_error("session namespace lookup requires its admitted result window")
-            })?,
-        ).map_err(|error| internal_error(error.to_string()))?;
+        let capacity =
+            novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
+                statement.scope(),
+                statement.result_window_alias().ok_or_else(|| {
+                    internal_error("session namespace lookup requires its admitted result window")
+                })?,
+            )
+            .map_err(|error| internal_error(error.to_string()))?;
         let current_catalog = self
             .state
             .lock()
@@ -1464,8 +1451,7 @@ impl FrontendQuerySession {
             }
             Ok(StatementResult::Ok) => Ok(StatementResult::GovernedCompletion(
                 GovernedCompletionStatementResult::new(
-                    novarocks_query::session_control::StatementCommandCompletion::empty(
-                    ),
+                    novarocks_query::session_control::StatementCommandCompletion::empty(),
                     statement,
                 ),
             )),
@@ -1498,8 +1484,7 @@ impl QuerySession for FrontendQuerySession {
     async fn execute_statement(
         &self,
         statement: &str,
-    ) -> Result<novarocks_query::session::QuerySessionStatement, QueryServiceError>
-    {
+    ) -> Result<novarocks_query::session::QuerySessionStatement, QueryServiceError> {
         self.execute_trino_one_statement(Arc::from(statement_execution_source(statement)))
             .await
     }
@@ -1769,7 +1754,7 @@ async fn wait_for_eligible_query_topology_after(
 }
 
 /// Frontend's one-way projection from Query Application session state into
-/// the native query-options DTO consumed at the execution boundary.
+/// the query-options DTO consumed at the execution boundary.
 fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> QueryOptions {
     QueryOptions::from_proto(novarocks::QueryOptions {
         query_mem_limit: settings.query_mem_limit_bytes().unwrap_or_default(),
@@ -1858,7 +1843,11 @@ mod tests {
                     ),
                 ),
             );
-            let input = novarocks_query::execution_error::ExecutionFailureInput::from_selected_task(&selected).unwrap();
+            let input =
+                novarocks_query::execution_error::ExecutionFailureInput::from_selected_task(
+                    &selected,
+                )
+                .unwrap();
             let error = crate::query_execution::contract::DistributedQueryError::from_execution(
                 input.clone(),
             );
@@ -1940,7 +1929,7 @@ mod tests {
     };
 
     #[test]
-    fn frontend_projects_query_application_session_settings_to_native_options() {
+    fn frontend_projects_query_application_session_settings_to_options() {
         let mut settings = SessionExecutionSettings::default();
         assert_eq!(
             query_options_from_session_settings(&settings)
@@ -1998,8 +1987,7 @@ mod tests {
     impl novarocks_query::api::BackendTopologyPort for ChangingTopology {
         fn snapshot(
             &self,
-        ) -> Result<BackendTopologySnapshot, novarocks_query::api::BackendTopologyError>
-        {
+        ) -> Result<BackendTopologySnapshot, novarocks_query::api::BackendTopologyError> {
             Ok(self.snapshot.lock().expect("test topology lock").clone())
         }
 
@@ -2011,9 +1999,10 @@ mod tests {
             &self,
             expected: &BackendTopologySnapshot,
         ) -> Result<(), novarocks_query::api::BackendTopologyValidationError> {
-            if &self.snapshot().map_err(
-                novarocks_query::api::BackendTopologyValidationError::Unavailable,
-            )? == expected
+            if &self
+                .snapshot()
+                .map_err(novarocks_query::api::BackendTopologyValidationError::Unavailable)?
+                == expected
             {
                 Ok(())
             } else {
@@ -2027,8 +2016,7 @@ mod tests {
             &self,
             _revision: u64,
             _deadline: Instant,
-        ) -> Result<BackendTopologySnapshot, novarocks_query::api::BackendTopologyError>
-        {
+        ) -> Result<BackendTopologySnapshot, novarocks_query::api::BackendTopologyError> {
             unreachable!("governed planning uses the event-driven subscription")
         }
 
@@ -2081,7 +2069,7 @@ mod tests {
         let task_input = ExecutionFailureInput::new(
             ConnectorError::new(ConnectorErrorKind::Internal, "private selected Task cause")
                 .failure_fact(),
-            SafeDetail::new("native operation failed").unwrap(),
+            SafeDetail::new("backend operation failed").unwrap(),
             ExecutionFailureSite::Task {
                 identity,
                 phase: TaskFailurePhase::Execution,
@@ -2103,14 +2091,13 @@ mod tests {
             ),
         ] {
             // Exercise the existing typed carrier's service projection and
-            // caller fallback, without driving a Native attempt.
+            // caller fallback, without driving an attempt.
             let routed = routed_distributed_query_failure(error);
             let service = selected_execution_or_worker_fallback(
                 Err(routed),
                 cancellation_error(QueryCancellationReason::ExplicitKill {
-                    requester_session:
-                        novarocks_query::session_control::ClientSessionKey::new(7)
-                            .expect("nonzero fixture requester"),
+                    requester_session: novarocks_query::session_control::ClientSessionKey::new(7)
+                        .expect("nonzero fixture requester"),
                 }),
             );
             assert_eq!(service.execution_failure(), Some(&expected));
@@ -2124,9 +2111,7 @@ mod tests {
     fn prepared_distributed_failure_route_uses_original_domain_and_control_projection() {
         use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-        use novarocks_query::execution_error::{
-            ExecutionFailureSite, QueryFailureReason,
-        };
+        use novarocks_query::execution_error::{ExecutionFailureSite, QueryFailureReason};
         use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
         use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
 
@@ -2187,9 +2172,8 @@ mod tests {
         for reason in [
             QueryCancellationReason::DeadlineExceeded { timeout_ms: 1 },
             QueryCancellationReason::ExplicitKill {
-                requester_session:
-                    novarocks_query::session_control::ClientSessionKey::new(7)
-                        .expect("nonzero fixture requester"),
+                requester_session: novarocks_query::session_control::ClientSessionKey::new(7)
+                    .expect("nonzero fixture requester"),
             },
         ] {
             for disposition in [
@@ -2254,9 +2238,7 @@ mod tests {
     fn selected_task_execution_survives_dml_publication_and_sql_descriptor() {
         use novarocks_execution_contract::{SafeDetail, TaskFailurePhase, identity::TaskIdentity};
         use novarocks_failure_types::FailureProjection;
-        use novarocks_query::execution_error::{
-            ExecutionFailureInput, ExecutionFailureSite,
-        };
+        use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
         use novarocks_spi::connector::{
             ConnectorError, ConnectorErrorKind, LakePublicationFamily, LakePublicationId,
             LakePublicationTarget,
@@ -2451,9 +2433,7 @@ mod tests {
     }
 
     async fn assert_abandoned_synchronous_window() {
-        use novarocks_query::cpu::{
-            QueryBlockingExecutorConfig, QueryBlockingExecutorOwner,
-        };
+        use novarocks_query::cpu::{QueryBlockingExecutorConfig, QueryBlockingExecutorOwner};
         use novarocks_workload_control::{ResultCapacityConfig, WorkloadConfig, WorkloadControl};
 
         let workload = WorkloadControl::try_new(
@@ -2708,9 +2688,8 @@ mod tests {
         );
         assert_eq!(
             cancellation_error(QueryCancellationReason::ExplicitKillConnection {
-                requester_session:
-                    novarocks_query::session_control::ClientSessionKey::new(8)
-                        .expect("nonzero fixture requester")
+                requester_session: novarocks_query::session_control::ClientSessionKey::new(8)
+                    .expect("nonzero fixture requester")
             })
             .kind(),
             QueryServiceErrorKind::Interrupted
@@ -2719,8 +2698,7 @@ mod tests {
 
     #[test]
     fn preparation_errors_keep_timeout_distinct_from_unavailability() {
-        let cancellation =
-            novarocks_query::cancellation::QueryCancellationSource::new().view();
+        let cancellation = novarocks_query::cancellation::QueryCancellationSource::new().view();
         assert_eq!(
             QueryServiceError::new(QueryServiceErrorKind::Timeout, "deadline elapsed")
                 .reconcile_local_stop_observation(&cancellation)
@@ -2739,16 +2717,14 @@ mod tests {
     fn only_kill_query_fences_the_successor_statement() {
         assert!(cancellation_requires_statement_fence(
             &QueryCancellationReason::ExplicitKill {
-                requester_session:
-                    novarocks_query::session_control::ClientSessionKey::new(8)
-                        .expect("nonzero fixture requester"),
+                requester_session: novarocks_query::session_control::ClientSessionKey::new(8)
+                    .expect("nonzero fixture requester"),
             }
         ));
         for reason in [
             QueryCancellationReason::ExplicitKillConnection {
-                requester_session:
-                    novarocks_query::session_control::ClientSessionKey::new(8)
-                        .expect("nonzero fixture requester"),
+                requester_session: novarocks_query::session_control::ClientSessionKey::new(8)
+                    .expect("nonzero fixture requester"),
             },
             QueryCancellationReason::ClientDisconnected,
             QueryCancellationReason::FrontendDrainDeadlineExceeded { timeout_ms: 10 },
@@ -2784,9 +2760,7 @@ mod maintenance_selected_failure_tests {
     use novarocks_execution_contract::{SafeDetail, TaskFailurePhase, TaskIdentity};
     use novarocks_failure_types::FailureProjection;
     use novarocks_query::api::ExecutionFailurePresentation;
-    use novarocks_query::execution_error::{
-        ExecutionFailureInput, ExecutionFailureSite,
-    };
+    use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
     use novarocks_table_maintenance::runtime::{MaintenanceJobState, TerminalError};
     use novarocks_types::{
         AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
@@ -2814,9 +2788,9 @@ mod maintenance_selected_failure_tests {
     }
 
     #[test]
-    fn maintenance_native_selected_input_reaches_sql_without_text_reclassification() {
+    fn maintenance_selected_input_reaches_sql_without_text_reclassification() {
         let input = selected_input();
-        let terminal = TerminalError::known_uncommitted("private native diagnostic")
+        let terminal = TerminalError::known_uncommitted("private backend diagnostic")
             .with_execution_failure(Some(input.clone()));
         let service = routed_execution_service_error(product_command_error(
             maintenance_command_error(terminal),
@@ -2827,7 +2801,7 @@ mod maintenance_selected_failure_tests {
             input.user_error().code()
         );
         assert!(service.message().starts_with("[UnsupportedCompiledShape]"));
-        assert!(!service.message().contains("private native diagnostic"));
+        assert!(!service.message().contains("private backend diagnostic"));
         // The same text without the selected input is not evidence.
         let text = maintenance_command_error(TerminalError::known_uncommitted(
             input.user_error().to_string(),
@@ -2989,9 +2963,7 @@ mod maintenance_failure_cause_tests {
         assert_eq!(service.execution_failure().unwrap().fact(), fact);
         assert_eq!(
             service.external_effect_disposition(),
-            Some(
-                novarocks_query::api::StatementExternalEffectDisposition::CommitUnknown
-            )
+            Some(novarocks_query::api::StatementExternalEffectDisposition::CommitUnknown)
         );
         assert!(service.compile_control_error().is_none());
         assert_eq!(
@@ -3067,7 +3039,10 @@ mod product_user_error_projection_tests {
             panic!("the actual analyzer authors the descriptor")
         };
         let original = analyze.to_user_error(None);
-        for effect in [None, Some(novarocks_query::api::StatementExternalEffectDisposition::KnownCommitted)] {
+        for effect in [
+            None,
+            Some(novarocks_query::api::StatementExternalEffectDisposition::KnownCommitted),
+        ] {
             let command = CommandError::from_user_error(original.clone())
                 .with_external_effect_disposition(effect);
             let selected = routed_execution_service_error(product_command_error(command));

@@ -31,10 +31,8 @@ use crate::planner::physical::{
     DistributedChangeEventExpandNode, DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
 };
 use arrow::datatypes::{Field, Schema};
-use novarocks_iceberg_functions::{
-    ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration,
-};
 use novarocks_functions::{EngineFunctionCatalogBuilder, FunctionArgument};
+use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration};
 use novarocks_physical_plan::{PhysicalCallSite, PhysicalNode, WriterAggregateCall};
 use novarocks_spi::connector::{
     ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteFieldToken,

@@ -908,10 +908,9 @@ async fn large_mv_projection_survives_sqlite_shutdown_and_reopen() {
 
     // Read the actual root through the repository's key author; source length
     // alone does not measure the persisted StateStore value.
-    let root_key = novarocks_mv::state_store_repository::key::projection_by_id_key(
-        installed.projection.mv_id,
-    )
-    .unwrap();
+    let root_key =
+        novarocks_mv::state_store_repository::key::projection_by_id_key(installed.projection.mv_id)
+            .unwrap();
     let mut transaction = store.begin_read().await.expect("read persisted root");
     let root = transaction
         .get(&root_key)

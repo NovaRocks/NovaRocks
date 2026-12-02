@@ -75,8 +75,8 @@ enum Phase {
     #[default]
     Bootstrap,
     Idle,
-    Native,
-    NativeQuiesce,
+    Backend,
+    BackendQuiesce,
     Observations,
     Common {
         source_ready: bool,
@@ -168,7 +168,7 @@ impl AttemptCore for Core {
         self.turn.latest_input_time = Some(now);
         // A derived continuation keeps the time of its original primary
         // input, including the following prepaid frames in the same batch.
-        let now = if matches!(self.turn.phase, Phase::NativeQuiesce | Phase::Observations) {
+        let now = if matches!(self.turn.phase, Phase::BackendQuiesce | Phase::Observations) {
             self.execution.monotonic_now()
         } else {
             self.execution.set_now(now)?;
@@ -251,7 +251,7 @@ impl AttemptCore for Core {
         }
         match self.turn.phase {
             Phase::Bootstrap
-            | Phase::Native
+            | Phase::Backend
             | Phase::AwaitRoot(..)
             | Phase::AwaitSeal { .. }
             | Phase::Common { source_ready: true } => None,
@@ -263,7 +263,7 @@ impl AttemptCore for Core {
             }
             Phase::Terminal(_)
             | Phase::PublishTerminal
-            | Phase::NativeQuiesce
+            | Phase::BackendQuiesce
             | Phase::Observations => Some(self.execution.monotonic_now()),
             Phase::Idle if self.stop.pending() && !self.authorizations.waiting_for_reply() => {
                 Some(self.execution.monotonic_now())
@@ -281,7 +281,7 @@ impl AttemptCore for Core {
                 if self.execution.has_pending_terminal_cleanup()
                     || self.execution.has_pending_normal_drain()
                     || self.execution.has_task_input_cleanup()
-                    || self.execution.has_released_native_input()
+                    || self.execution.has_released_input()
                     || (self.stop.business_closed()
                         && self.candidates.enabled
                         && (self.execution.split_pump_lifecycle_due(false)
@@ -361,10 +361,10 @@ impl Core {
             return Only(self.sources.publication);
         }
         match self.turn.phase {
-            Phase::Bootstrap | Phase::Root | Phase::NativeQuiesce | Phase::Observations => {
+            Phase::Bootstrap | Phase::Root | Phase::BackendQuiesce | Phase::Observations => {
                 Only(self.sources.actor)
             }
-            Phase::Native => Only(self.sources.native),
+            Phase::Backend => Only(self.sources.backend_source),
             Phase::Common { .. } => Only(self.sources.observation),
             Phase::AwaitRoot(..) | Phase::AwaitSeal { .. } => Only(self.sources.publication),
             Phase::Terminal(_) if self.terminal.waiting_for_permission() => Only(self.sources.qa),
@@ -385,7 +385,7 @@ impl Core {
             Phase::Converge if self.convergence.waiting_for_process() => Only(self.sources.process),
             Phase::Converge => Only(self.sources.actor),
             Phase::Idle if self.stop.pending() => Only(self.sources.actor),
-            Phase::Idle => Prefer(self.sources.native),
+            Phase::Idle => Prefer(self.sources.backend_source),
         }
     }
 
@@ -457,17 +457,19 @@ impl Core {
                     return self.drive_convergence(now, true, context, result);
                 }
                 let cut = claim
-                    .native_cut
-                    .filter(|cut| cut.source == self.sources.native)
-                    .ok_or_else(|| schedule("claim lacks its original Native pre-pop cut"))?;
+                    .backend_cut
+                    .filter(|cut| cut.source == self.sources.backend_source)
+                    .ok_or_else(|| schedule("claim lacks its original Backend pre-pop cut"))?;
                 if cut.tail.is_some() {
-                    if !timer && claim.source != self.sources.native {
-                        return Err(schedule("primary input crossed the original Native prefix"));
+                    if !timer && claim.source != self.sources.backend_source {
+                        return Err(schedule(
+                            "primary input crossed the original Backend prefix",
+                        ));
                     }
-                    self.begin_native_prefix(now, cut)?;
-                    self.turn.phase = Phase::Native;
+                    self.begin_prefix(now, cut)?;
+                    self.turn.phase = Phase::Backend;
                     if !timer {
-                        self.consume_native(now, claim, input, context, result)?;
+                        self.consume_backend(now, claim, input, context, result)?;
                     }
                     return Ok(());
                 }
@@ -501,7 +503,7 @@ impl Core {
                         result,
                     );
                 }
-                self.begin_native_prefix(now, cut)?;
+                self.begin_prefix(now, cut)?;
                 self.enter_common_or_skip()?;
                 if self.turn.phase == Phase::Tail {
                     return Ok(());
@@ -512,7 +514,7 @@ impl Core {
                     self.consume_independent(now, claim, input, result)?;
                 }
             }
-            Phase::NativeQuiesce if timer => self.drive_native_quiesce(context)?,
+            Phase::BackendQuiesce if timer => self.drive_backend_quiesce(context)?,
             Phase::Observations if timer => {
                 let pass = self
                     .turn
@@ -521,11 +523,11 @@ impl Core {
                     .expect("selected observation continuation");
                 self.drive_observation_pass(now, pass, context)?;
             }
-            Phase::NativeQuiesce | Phase::Observations => {
+            Phase::BackendQuiesce | Phase::Observations => {
                 return Err(schedule("input crossed its original Quiesce continuation"));
             }
-            Phase::Native if timer => {}
-            Phase::Native => self.consume_native(now, claim, input, context, result)?,
+            Phase::Backend if timer => {}
+            Phase::Backend => self.consume_backend(now, claim, input, context, result)?,
             Phase::Common { .. } if timer => {
                 let cut = claim
                     .selected_cut
@@ -990,7 +992,7 @@ impl Core {
                     && !self.authorizations.close_needs_drive()
                     && !self.execution.has_pending_terminal_cleanup()
                     && !self.execution.has_task_input_cleanup()
-                    && !self.execution.has_released_native_input()
+                    && !self.execution.has_released_input()
                     && self.execution.split_local_close_ready()
                     && !self.execution.has_dynamic_feedback_work(false)))
     }
@@ -1098,7 +1100,7 @@ impl Core {
         Ok(())
     }
 
-    fn consume_native(
+    fn consume_backend(
         &mut self,
         now: MonotonicInstant,
         claim: AttemptInputClaim,
@@ -1107,9 +1109,9 @@ impl Core {
         result: &mut AttemptStep,
     ) -> Result<(), TaskExecutionError> {
         let AttemptInput::Executor(fact) = input else {
-            return Err(schedule("Native Source supplied an unrelated input"));
+            return Err(schedule("Backend Source supplied an unrelated input"));
         };
-        self.verify_source(claim.source, self.sources.native)?;
+        self.verify_source(claim.source, self.sources.backend_source)?;
         let action = if matches!(&fact, ExecutorFact::Operation(observation)
             if observation.reply.kind() == novarocks_execution_contract::OperationKind::AbortParticipation)
         {
@@ -1132,7 +1134,7 @@ impl Core {
                         resolved.domain
                     },
                 )
-                .map_err(|_| schedule("invalid actor Abort fact in Native prefix"))?;
+                .map_err(|_| schedule("invalid actor Abort fact in Backend prefix"))?;
             if let Some(body) = settlement {
                 result.abort_settlement = Some(self.abort_effect(body)?);
             }
@@ -1142,7 +1144,7 @@ impl Core {
             debug_assert!(cleanup.is_none() || dispatch_action.is_none());
             cleanup.or(dispatch_action)
         } else {
-            self.apply_native(now, claim.source, claim.input, &fact, |_, _| {
+            self.apply_backend(now, claim.source, claim.input, &fact, |_, _| {
                 unreachable!("Abort is handled by its original Core owner")
             })?
         };
@@ -1155,24 +1157,24 @@ impl Core {
             });
         }
         if self.execution.has_pending_quiesce() {
-            self.turn.phase = Phase::NativeQuiesce;
-            self.drive_native_quiesce(context)?;
+            self.turn.phase = Phase::BackendQuiesce;
+            self.drive_backend_quiesce(context)?;
         } else if self.acknowledgements.selected_source().is_none() {
             self.enter_common_or_skip()?;
         }
         Ok(())
     }
 
-    fn drive_native_quiesce(
+    fn drive_backend_quiesce(
         &mut self,
         context: &mut dyn StepContext,
     ) -> Result<(), TaskExecutionError> {
         if let Some(result) = self.execution.advance_quiesce(context) {
             self.acknowledgements
                 .complete_deferred_ack(result)
-                .map_err(|_| schedule("Quiesce lost its original Native prefix"))?;
+                .map_err(|_| schedule("Quiesce lost its original Backend prefix"))?;
             if self.acknowledgements.selected_source().is_some() {
-                self.turn.phase = Phase::Native;
+                self.turn.phase = Phase::Backend;
             } else {
                 self.enter_common_or_skip()?;
             }
@@ -1289,7 +1291,7 @@ impl Core {
                         // has at most one logical actor Abort owner.
                         if abort.replace(operation).is_some() {
                             return Err(schedule(
-                                "one Native batch contained multiple actor Aborts",
+                                "one Backend batch contained multiple actor Aborts",
                             ));
                         }
                         Ok(())
@@ -1479,7 +1481,7 @@ impl Core {
     }
 
     fn select_root(&mut self, cut: Option<SealedRootCut>) -> Result<(), TaskExecutionError> {
-        // Decide after the selected Native and ordered observation inputs.
+        // Decide after the selected Backend and ordered observation inputs.
         // If they selected a seal reply, deliver it at its original position.
         if cut.is_none()
             && let Some(failure) = self.observation_recovery_failure()

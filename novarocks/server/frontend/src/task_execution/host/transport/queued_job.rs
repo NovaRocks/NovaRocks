@@ -27,9 +27,7 @@ use crate::task_execution::{
 use novarocks_control_runtime::exit_work::{GatedOutcome, GatedWork};
 use novarocks_control_runtime_core::identity::Generation;
 use novarocks_execution_contract::OperationEnvelope;
-use novarocks_workload_control::joint_admission::{
-    NativeAsyncActionAuthority, NativeQueuedInputQuote,
-};
+use novarocks_workload_control::joint_admission::{RpcAsyncActionAuthority, RpcQueuedInputQuote};
 use std::sync::{Arc, Mutex};
 
 pub(super) type CreationSeed = Arc<Mutex<Option<PricedTaskCreation>>>;
@@ -44,9 +42,9 @@ pub(crate) struct BoundQueue {
     pub(crate) key: SendKey,
     pub(crate) scope_generation: Generation,
     pub(crate) control: bool,
-    pub(crate) quote: NativeQueuedInputQuote,
+    pub(crate) quote: RpcQueuedInputQuote,
     pub(crate) preflight: Result<usize, TaskExecutionError>,
-    pub(crate) authority: NativeAsyncActionAuthority,
+    pub(crate) authority: RpcAsyncActionAuthority,
     pub(super) creation: Option<CreationAdmission>,
 }
 pub(crate) struct QueueJob {
@@ -65,9 +63,9 @@ pub(crate) fn owned_preparation_layouts() -> [std::alloc::Layout; 5] {
     fn of<P, F>(
         _: fn(
             SendKey,
-            NativeAsyncActionAuthority,
+            RpcAsyncActionAuthority,
             bool,
-            NativeQueuedInputQuote,
+            RpcQueuedInputQuote,
             Result<usize, TaskExecutionError>,
         ) -> P,
         body: fn(Option<CreationAdmission>, P::Output) -> F,
@@ -89,9 +87,9 @@ pub(crate) fn owned_preparation_layouts() -> [std::alloc::Layout; 5] {
 }
 async fn prepare_input(
     key: SendKey,
-    authority: NativeAsyncActionAuthority,
+    authority: RpcAsyncActionAuthority,
     control: bool,
-    quote: NativeQueuedInputQuote,
+    quote: RpcQueuedInputQuote,
     preflight: Result<usize, TaskExecutionError>,
 ) -> Result<OriginalQueuedInput, TaskExecutionError> {
     preflight?;

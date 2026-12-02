@@ -142,8 +142,8 @@ pub(super) fn verify(
 
         let mut launch =
             fixture.static_launch_at(&artifacts.join("peer-catalogs.toml"), CATALOG, rest)?;
-        launch.native_trust_fixture = launch
-            .native_trust_fixture
+        launch.rpc_trust_fixture = launch
+            .rpc_trust_fixture
             .with_deployment_id("mv_hash_peer")?;
         let mut peer = context.launch_peer_cluster("mv-hash-peer", launch)?;
         let peer_result = (|| {
@@ -157,7 +157,7 @@ pub(super) fn verify(
                         .backend_process_ids
                         .iter()
                         .all(|id| !peer_processes.backend_process_ids.contains(id)),
-                "persistent hash writers did not use two distinct native process sets"
+                "persistent hash writers did not use two distinct process sets"
             );
             let mut session = SqlSession::new(
                 peer.sql_user(),
@@ -227,7 +227,7 @@ fn publish_cases(
             execute(
                 context,
                 sql,
-                "declare the native hash ownership fixture",
+                "declare the hash ownership fixture",
                 &format!("CREATE MATERIALIZED VIEW {result_table} AS {query}"),
             )?;
             created.push(CreatedView {
@@ -249,7 +249,7 @@ fn publish_cases(
             ensure!(empty["snapshots"].as_array().is_some_and(Vec::is_empty));
             ensure!(empty["table-uuid"].as_str() == Some(state_uuid.as_str()));
             let before = tasks(peer.unwrap_or_else(|| context.handle()))?;
-            context.action("publish typed group hashes through native aggregate MV refresh");
+            context.action("publish typed group hashes through aggregate MV refresh");
             let terminal = sql.execute(format!("REFRESH MATERIALIZED VIEW {result_table}"))?;
             let after = tasks(peer.unwrap_or_else(|| context.handle()))?;
             let backend_task_deltas: Vec<_> = after
@@ -260,7 +260,7 @@ fn publish_cases(
             ensure!(
                 backend_task_deltas.iter().all(|delta| *delta >= 0.0)
                     && backend_task_deltas.iter().any(|delta| *delta > 0.0),
-                "native refresh did not create BE Tasks for {result_table}"
+                "refresh did not create BE Tasks for {result_table}"
             );
             let state = load_metadata(context, rest, NAMESPACE, &state_table)?;
             ensure!(state["table-uuid"].as_str() == Some(state_uuid.as_str()));
@@ -274,7 +274,7 @@ fn publish_cases(
             let layout_revision = require_frozen_hash_layout(&state, state_summary)?;
             let writer = state_summary[WRITE_SESSION_MARKER]
                 .as_str()
-                .context("state snapshot lacks its original native writer")?
+                .context("state snapshot lacks its original writer")?
                 .to_owned();
             let publication = load_metadata(context, rest, NAMESPACE, &storage)?;
             ensure!(state_binding(&publication)? == (state_table.clone(), state_uuid.clone()));
@@ -379,7 +379,7 @@ fn tasks(cluster: &CrossProcessCluster) -> Result<Vec<f64>> {
 fn snapshot(metadata: &serde_json::Value) -> Result<i64> {
     metadata["current-snapshot-id"]
         .as_i64()
-        .context("native hash fixture has no committed snapshot")
+        .context("hash fixture has no committed snapshot")
 }
 
 fn write_json(artifacts: &Path, file: &str, value: &serde_json::Value) -> Result<()> {
@@ -540,7 +540,7 @@ fn spark_oracle(
             && out.group_exit_observed()
             && actual_receipt_keys == expected_receipt_keys
             && receipts.len() == writes.len(),
-        "Spark did not read and verify every exact native hash snapshot"
+        "Spark did not read and verify every exact hash snapshot"
     );
     out.release_diagnostics()?;
     Ok(())

@@ -19,7 +19,6 @@
 
 use super::*;
 use crate::{
-    native::data_runtime::FrontendDataRuntime,
     query_execution::{
         internal_consumer::test_fixture::offer_original_credentials,
         internal_result_cpu::InternalResultCpuOwner,
@@ -27,6 +26,7 @@ use crate::{
             commit_fragment_bytes, fixture_with_outcome, known_committed, request_context,
         },
     },
+    rpc::data_runtime::FrontendDataRuntime,
 };
 use bytes::Bytes;
 use novarocks_execution_contract::{
@@ -35,7 +35,7 @@ use novarocks_execution_contract::{
 };
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
-    api::{LogicalExecutionNativePort, LogicalNativeOpenRequest},
+    api::{LogicalBackendOpenRequest, LogicalExecutionBackendPort},
     coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
     execution_error::ExecutionFailureInput,
 };
@@ -54,13 +54,13 @@ async fn watchdog<T>(stage: &'static str, future: impl Future<Output = T>) -> T 
 }
 #[derive(Debug)]
 struct ReservationOnly;
-impl LogicalExecutionNativePort for ReservationOnly {
+impl LogicalExecutionBackendPort for ReservationOnly {
     fn bind_in(
         &self,
-        _source: &mut Option<LogicalNativeOpenRequest>,
-        _target: &mut Option<novarocks_query::api::LogicalNativeSession>,
-    ) -> Result<(), novarocks_query::api::LogicalNativeOpenError> {
-        panic!("reserving an identity cannot bind Native work")
+        _source: &mut Option<LogicalBackendOpenRequest>,
+        _target: &mut Option<novarocks_query::api::LogicalBackendSession>,
+    ) -> Result<(), novarocks_query::api::LogicalBackendOpenError> {
+        panic!("reserving an identity cannot bind Work")
     }
 }
 fn original_failure() -> TaskFailure {
@@ -197,7 +197,7 @@ impl Drop for OriginalPreUnionRelease {
 }
 struct ActualWriteRun {
     fixture: Option<crate::fixtures::FrontendFixture>,
-    logical: Option<crate::fixtures::native_recipe::ActualLogicalCase>,
+    logical: Option<crate::fixtures::recipe::ActualLogicalCase>,
     process: Arc<crate::control_runtime::FrontendAttemptRuntime>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
     typed: Option<TypedWriteCustody>,
@@ -205,8 +205,9 @@ struct ActualWriteRun {
     workload: Option<novarocks_workload_control::WorkloadControl>,
     supervisor: Option<novarocks_query::coordination::LogicalExecutionSupervisor>,
     capacity: novarocks_workload_control::ResultCapacityHandle,
-    cohort:
-        Option<crate::query_execution::native_execution_adapter::source_cohort::NativeSourceCohort>,
+    cohort: Option<
+        crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
+    >,
     output: Option<WriteComputationOutput>,
     custody: Option<Arc<DomainCpuCustody>>,
     binding: Option<QueryResultCapacityBinding>,
@@ -222,12 +223,12 @@ struct ActualWriteRun {
     installed: Option<Arc<crate::task_execution::host::install::InstalledAttemptHost>>,
     cpu_owner: InternalResultCpuOwner,
     data: FrontendDataRuntime,
-    peer: Option<crate::native::task_transport::tests::Loopback>,
+    peer: Option<crate::rpc::task_transport::tests::Loopback>,
     history: novarocks_control_runtime::history::HistoryCapture,
     session_fixture: Option<crate::query_execution::write_session::tests::Fixture>,
     session: Option<Arc<ConnectorWriteSession>>,
     credentials: Option<Arc<InitialComputationCredentials>>,
-    native_storage: Option<Arc<AttemptCredentialStorage>>,
+    storage: Option<Arc<AttemptCredentialStorage>>,
     credential_context: Option<novarocks_spi::connector::ConnectorRequestContext>,
     publication_context: Option<novarocks_spi::connector::ConnectorRequestContext>,
     publication_stop: novarocks_spi::connector::ConnectorStopOwner,
@@ -247,7 +248,7 @@ enum OriginalWriteReceipt {
 }
 impl ActualWriteRun {
     async fn round(&mut self) {
-        crate::fixtures::native_recipe::drive_typed(&mut self.typed.as_mut().unwrap().driver);
+        crate::fixtures::recipe::drive_typed(&mut self.typed.as_mut().unwrap().driver);
         self.fixture
             .as_mut()
             .unwrap()
@@ -438,19 +439,32 @@ impl ActualWriteRun {
             .await;
         if self.result.is_none() {
             // A protocol snapshot cannot stand in for actual Create RPCs.
-            let created = self.peer.as_ref().unwrap().applied_requests().into_iter()
+            let created = self
+                .peer
+                .as_ref()
+                .unwrap()
+                .applied_requests()
+                .into_iter()
                 .flat_map(|batch| batch.operations)
-                .filter(|wire| matches!(&wire.operation,
-                    Some(novarocks_proto::novarocks::task_operation::Operation::CreateTask(_))))
+                .filter(|wire| {
+                    matches!(
+                        &wire.operation,
+                        Some(novarocks_proto::novarocks::task_operation::Operation::CreateTask(_))
+                    )
+                })
                 .map(|wire| {
                     let novarocks_task_codec::operation::DecodedOperation::CreateTask(original) =
-                        novarocks_task_codec::operation::decode_operation(&wire,
-                            novarocks_proto_codec::FieldPath::root("same_original_write_create"))
-                            .expect("the same accepted Create decodes") else {
-                                unreachable!("filtered original Create");
-                            };
+                        novarocks_task_codec::operation::decode_operation(
+                            &wire,
+                            novarocks_proto_codec::FieldPath::root("same_original_write_create"),
+                        )
+                        .expect("the same accepted Create decodes")
+                    else {
+                        unreachable!("filtered original Create");
+                    };
                     original.request().identity()
-                }).collect::<std::collections::BTreeSet<_>>();
+                })
+                .collect::<std::collections::BTreeSet<_>>();
             assert_eq!(
                 created,
                 all.into_iter().collect(),
@@ -490,13 +504,13 @@ impl ActualWriteRun {
                 .flat_map(|batch| batch.operations)
                 .filter(|wire| matches!(
                     &wire.operation,
-                    Some(
-                        novarocks_proto::novarocks::task_operation::Operation::CreateTask(_)
-                    ) | Some(
-                        novarocks_proto::novarocks::task_operation::Operation::UpdateTask(_)
-                    ) | Some(
-                        novarocks_proto::novarocks::task_operation::Operation::CancelTask(_)
-                    )
+                    Some(novarocks_proto::novarocks::task_operation::Operation::CreateTask(_))
+                        | Some(
+                            novarocks_proto::novarocks::task_operation::Operation::UpdateTask(_)
+                        )
+                        | Some(
+                            novarocks_proto::novarocks::task_operation::Operation::CancelTask(_)
+                        )
                 ))
                 .map(|wire| {
                     use novarocks_task_codec::operation::{
@@ -840,7 +854,7 @@ impl ActualWriteRun {
                 assert!(Arc::ptr_eq(&ready.session, self.session.as_ref().unwrap()));
                 assert!(Arc::ptr_eq(
                     &ready._credentials,
-                    self.native_storage.as_ref().unwrap()
+                    self.storage.as_ref().unwrap()
                 ));
                 assert_eq!(
                     self.session
@@ -902,7 +916,7 @@ impl ActualWriteRun {
                 assert!(Arc::ptr_eq(&ready.session, session));
                 assert!(Arc::ptr_eq(
                     &ready._credentials,
-                    self.native_storage.as_ref().unwrap()
+                    self.storage.as_ref().unwrap()
                 ));
             }
             let mut call = call.unwrap();
@@ -1149,9 +1163,9 @@ impl ActualWriteRun {
         drop(self.session.take());
         drop(self.session_fixture.take());
         drop(self.credential_context.take());
-        drop(self.native_storage.take());
+        drop(self.storage.take());
         drop(self.credentials.take());
-        crate::fixtures::native_recipe::drive_typed(&mut self.typed.as_mut().unwrap().driver);
+        crate::fixtures::recipe::drive_typed(&mut self.typed.as_mut().unwrap().driver);
         assert!(self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
         self.cpu_owner
             .shutdown_until(Instant::now() + wait)
@@ -1184,7 +1198,7 @@ impl ActualWriteRun {
         let scope = root.owner.scope();
         root.owner.complete();
         root.business.release();
-        crate::fixtures::native_recipe::drive_typed(self.final_driver.as_mut().unwrap());
+        crate::fixtures::recipe::drive_typed(self.final_driver.as_mut().unwrap());
         tokio::time::timeout(wait, async {
             let released = scope.wait_released();
             tokio::pin!(released);
@@ -1209,7 +1223,7 @@ impl ActualWriteRun {
         .unwrap();
         drop(scope);
         self.workload.as_ref().unwrap().close_admission();
-        crate::fixtures::native_recipe::drive_typed(self.final_driver.as_mut().unwrap());
+        crate::fixtures::recipe::drive_typed(self.final_driver.as_mut().unwrap());
         if let Err(failure) = self.workload.take().unwrap().shutdown() {
             let (error, owner) = failure.into_parts();
             self.workload = Some(owner);
@@ -1220,7 +1234,7 @@ impl ActualWriteRun {
             .await
             .unwrap();
         self.data
-            .drain_native_outgoing_until(Instant::now() + wait)
+            .drain_rpc_outgoing_until(Instant::now() + wait)
             .await
             .unwrap();
         assert!(self.peer.take().unwrap().settle().await);
@@ -1230,7 +1244,7 @@ impl ActualWriteRun {
             .unwrap();
     }
     async fn drive_retirement_round(&mut self) -> crate::fixtures::ProgressObservation {
-        crate::fixtures::native_recipe::drive_typed(&mut self.typed.as_mut().unwrap().driver);
+        crate::fixtures::recipe::drive_typed(&mut self.typed.as_mut().unwrap().driver);
         let actual = self
             .fixture
             .as_mut()
@@ -1259,14 +1273,14 @@ async fn run_arrival_order_with_summary_source(
     cut: ControlCut,
     independent_summary_source: bool,
 ) {
-    use crate::fixtures::native_recipe::{
+    use crate::fixtures::recipe::{
         OriginalRecipeContext, OriginalRecipeOperands, PreparedOriginalRecipeProcess,
         RecipeWriteProtocolRoles, install_original_recipe_with_initial,
         prepare_original_recipe_process_with_budgets,
     };
     let mut cpu_owner = InternalResultCpuOwner::try_new_for_test().unwrap();
     let data = FrontendDataRuntime::new(tokio::runtime::Handle::current());
-    let peer = crate::native::task_transport::tests::Loopback::start().await;
+    let peer = crate::rpc::task_transport::tests::Loopback::start().await;
     let descriptor = peer.bounded_root_descriptor(novarocks_types::BackendProcessId::new_v7());
     let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);
     let mut result_config = novarocks_workload_control::ResultCapacityConfig::V1;
@@ -1321,8 +1335,8 @@ async fn run_arrival_order_with_summary_source(
     let source = credentials.take_source(credentials.execution()).unwrap();
     let leases = source.test_into_credential_leases().unwrap();
     assert!(!leases.leases().is_empty());
-    let native_storage = leases.into_storage();
-    credentials.verify_native_storage(&native_storage).unwrap();
+    let storage = leases.into_storage();
+    credentials.verify_storage(&storage).unwrap();
     assert!(credentials.take_source(credentials.execution()).is_err());
     let session_fixture = fixture_with_outcome(1, 1, known_committed());
     if order.contains(&CompletionEvent::ArrivalRefusal) {
@@ -1415,7 +1429,7 @@ async fn run_arrival_order_with_summary_source(
             output,
         },
         initial,
-        native_storage.clone(),
+        storage.clone(),
     );
     let mut original = RetainedWriteRun(Some(Box::new(ActualWriteRun {
         fixture: Some(fixture),
@@ -1443,7 +1457,7 @@ async fn run_arrival_order_with_summary_source(
         session_fixture: Some(session_fixture),
         session: Some(session),
         credentials: Some(credentials),
-        native_storage: Some(native_storage),
+        storage: Some(storage),
         credential_context: Some(context),
         publication_context: Some(publication_context),
         publication_stop,
@@ -1496,7 +1510,7 @@ fn admit_write_originals(
         .push_dependency(&novarocks_resource_contract::SharedDependency::LocalHost)
         .unwrap();
     let mut initial = proposal.submit().unwrap();
-    crate::fixtures::native_recipe::drive_typed(driver);
+    crate::fixtures::recipe::drive_typed(driver);
     let mut payload = None;
     match initial.poll_install_in(
         &mut std::task::Context::from_waker(std::task::Waker::noop()),
@@ -1507,10 +1521,10 @@ fn admit_write_originals(
         _ => panic!("same original write Root source must install"),
     }
     drop(initial);
-    crate::fixtures::native_recipe::drive_typed(driver);
+    crate::fixtures::recipe::drive_typed(driver);
     let payload = payload.unwrap();
     let mut pending = scope.request_joint_child().unwrap();
-    crate::fixtures::native_recipe::drive_typed(driver);
+    crate::fixtures::recipe::drive_typed(driver);
     let mut ready = match std::pin::Pin::new(&mut pending)
         .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
     {
@@ -1526,7 +1540,7 @@ fn admit_write_originals(
         .unwrap()
         .notify();
     drop((ready, pending));
-    crate::fixtures::native_recipe::drive_typed(driver);
+    crate::fixtures::recipe::drive_typed(driver);
     let stage = stage.unwrap();
     let retired = stage.retirement_observer().unwrap();
     let mut proposal = payload
@@ -1537,7 +1551,7 @@ fn admit_write_originals(
     proposal.end_payload().unwrap();
     proposal.end_stage().unwrap();
     let mut admission = proposal.submit().unwrap();
-    crate::fixtures::native_recipe::drive_typed(driver);
+    crate::fixtures::recipe::drive_typed(driver);
     let mut ready = match std::pin::Pin::new(&mut admission)
         .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
     {
@@ -1550,7 +1564,7 @@ fn admit_write_originals(
         .unwrap()
         .notify();
     drop((ready, admission));
-    crate::fixtures::native_recipe::drive_typed(driver);
+    crate::fixtures::recipe::drive_typed(driver);
     (root, payload, stage, computation.unwrap(), retired)
 }
 
@@ -1841,9 +1855,9 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
             originals.push(Arc::downgrade(&terminal));
             let source = credentials.take_source(credentials.execution()).unwrap();
             let storage = source.test_into_credential_leases().unwrap().into_storage();
-            credentials.verify_native_storage(&storage).unwrap();
+            credentials.verify_storage(&storage).unwrap();
             // Real Session decode/accept/union, with unique canonical fragments.
-            // This finite relation fixture does not claim Native execution.
+            // This finite relation fixture does not claim execution.
             let decoded = session
                 .computation_decode(&[target])
                 .unwrap()

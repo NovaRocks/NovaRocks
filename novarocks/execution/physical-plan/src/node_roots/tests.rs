@@ -227,7 +227,7 @@ fn aggregate_and_grouped_topn_keep_group_argument_and_order_fields() {
             reduction: TopNReduction::GroupedStates {
                 group_by: Box::new([(r(0), v(0)), (r(1), v(1))]),
                 calls: Box::new([aggregate()]),
-                comparator: OrderedComparisonAlgorithm::NativeScalarOrderV1,
+                comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
             },
         },
         1,

@@ -18,7 +18,7 @@
 //! Exact opaque panic boxes and original Source responsibility during disposal.
 //! Local exit, retained cause disposal and unresolved destruction are distinct.
 use super::*;
-use crate::query_execution::native_execution_adapter::source_cohort::tests as wc;
+use crate::query_execution::backend_execution_adapter::source_cohort::tests as wc;
 use crate::task_execution::host::{
     custody::{CustodyError, HostDisposal, OriginalTransportJoinObligation},
     subscriptions::{
@@ -155,7 +155,7 @@ impl SubscriptionFailureCustody for NoFrames {
     fn conflicting(
         &self,
         _: StreamKey,
-        _: crate::native::task_transport::wire::CoveredEventValidationError,
+        _: crate::rpc::task_transport::wire::CoveredEventValidationError,
     ) -> ObservationFailure {
         panic!("no conflicting frame")
     }
@@ -425,7 +425,7 @@ fn future_destructor_panic_cannot_destroy_second_original_raw_cause() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cleanup_only_panic_rejects_same_state_while_successor_still_held() {
     // The original named row had one cleanup-only F and no successor. Its
-    // retired Native Live/Rejected projection is not a second AP author.
+    // retired Backend Live/Rejected projection is not a second AP author.
     source_cleanup_only().await;
 }
 #[test]

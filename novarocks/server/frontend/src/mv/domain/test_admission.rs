@@ -100,13 +100,10 @@ pub(crate) fn publication_admission(
         })),
     )
     .expect("test document storage binding");
-    let binding = novarocks_catalog::test_support::test_control_binding_for(
-        instance_id.clone(),
-        8,
-    )
-    .with_catalog_properties(catalog_properties(&instance_id))
-    .and_then(|binding| binding.try_with_document_storage(Some(documents)))
-    .expect("test control binding");
+    let binding = novarocks_catalog::test_support::test_control_binding_for(instance_id.clone(), 8)
+        .with_catalog_properties(catalog_properties(&instance_id))
+        .and_then(|binding| binding.try_with_document_storage(Some(documents)))
+        .expect("test control binding");
     let lease = ConnectorControlPlanningPin::new(Arc::new(binding), || {})
         .derive_document_storage_lease()
         .expect("test document storage lease");
@@ -150,23 +147,24 @@ pub(crate) async fn keyed_repository()
     .await
     .expect("test keyed repository")
 }
-pub(crate) fn management_entrance() -> Arc<novarocks_mv::management::ManagementEntrance>
-{
-    Arc::new(
-        novarocks_mv::management::ManagementEntrance::new(
-            novarocks_mv::management::DeploymentOwner::parse("test-deployment")
-                .unwrap(),
-            novarocks_mv::management::ProcessIncarnation::parse("test-process")
-                .unwrap(),
-        ),
-    )
+pub(crate) fn management_entrance() -> Arc<novarocks_mv::management::ManagementEntrance> {
+    Arc::new(novarocks_mv::management::ManagementEntrance::new(
+        novarocks_mv::management::DeploymentOwner::parse("test-deployment").unwrap(),
+        novarocks_mv::management::ProcessIncarnation::parse("test-process").unwrap(),
+    ))
 }
 pub(crate) async fn keyed_product() -> (
     novarocks_mv::service::MvKeyedProductService,
     Arc<novarocks_mv::state_store_repository::StateStoreMvRepository>,
 ) {
     let repository = keyed_repository().await;
-    let product=novarocks_mv::service::MvKeyedProductService::new_with_keyed_management_continuation(repository.clone(),Default::default(),management_entrance(),Default::default());
+    let product =
+        novarocks_mv::service::MvKeyedProductService::new_with_keyed_management_continuation(
+            repository.clone(),
+            Default::default(),
+            management_entrance(),
+            Default::default(),
+        );
     (product, repository)
 }
 

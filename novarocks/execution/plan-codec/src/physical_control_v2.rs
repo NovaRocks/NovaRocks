@@ -966,7 +966,7 @@ impl<H> ControlPartsProjection for CreatedControlProjection<'_, H> {
 }
 
 /// Projected grammar facts, not a validated expression graph or root attachment.
-/// Native must map these exact definitions and run its full ProgramControlFlow
+/// The runtime must map these exact definitions and run its full ProgramControlFlow
 /// and RootAttachment checks before publishing a LocalProgram.
 pub type ExpressionControlParts = (
     Vec<ExpressionEvaluationRegion>,

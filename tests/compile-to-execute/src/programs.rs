@@ -202,7 +202,7 @@ pub fn frozen_reads_with_explicit_source_shape(
                     DataType::Decimal128(..) => connector_type_for_value_type(&field.ty).expect(
                         "actual Decimal128 source must have its exact connector projection",
                     ),
-                    _ => panic!("closed native nonnull test source has an unexpected carrier"),
+                    _ => panic!("closed nonnull test source has an unexpected carrier"),
                 };
                 let read = relation.read();
                 let recipe = ConnectorReadRelationRecipeDraft::try_new(

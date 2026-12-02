@@ -120,9 +120,8 @@ impl QueryEntry {
             .external_effect
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        *retained = novarocks_query::api::StatementExternalEffectDisposition::combine(
-            *retained, effect,
-        );
+        *retained =
+            novarocks_query::api::StatementExternalEffectDisposition::combine(*retained, effect);
     }
     pub(crate) fn external_effect_disposition(
         &self,

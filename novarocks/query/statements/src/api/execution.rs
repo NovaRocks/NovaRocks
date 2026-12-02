@@ -20,10 +20,10 @@ use std::{fmt, future::Future, pin::Pin, sync::Arc};
 use novarocks_workload_control::{CancellationReason, WorkCancellationRequester, WorkOwner};
 
 #[cfg(test)]
-use super::NativeExecutionContractError;
+use super::BackendExecutionContractError;
 use super::{
-    ComputationReadyToken, InternalComputationConsumer, NativeAttemptPreparationPort,
-    NativeLogicalExecutionSeed,
+    AttemptPreparationPort, BackendLogicalExecutionSeed, ComputationReadyToken,
+    InternalComputationConsumer,
 };
 use crate::admitted_query_context::QueryResultCapacityBinding;
 use crate::coordination::ReplacementQualificationEffectPort;
@@ -36,16 +36,16 @@ use crate::preparation::{ExecutionFinishBoundary, FrozenExecutionDescription};
 /// serialization or decoding layer.
 pub struct QueryExecutionRequest {
     description: FrozenExecutionDescription,
-    native_seed: NativeLogicalExecutionSeed,
+    seed: BackendLogicalExecutionSeed,
     internal_consumer: Option<Arc<dyn InternalComputationConsumer>>,
     result_capacity: Option<QueryResultCapacityBinding>,
 }
 
 impl QueryExecutionRequest {
     /// Bind the SAME per-request FE installer and original observation owner.
-    /// This does not install an actor or admit any Native work.
+    /// This does not install an actor or admit any Backend work.
     pub fn with_logical_runtime(mut self, runtime: crate::api::LogicalRuntimeComposition) -> Self {
-        self.native_seed.bind_runtime(runtime);
+        self.seed.bind_runtime(runtime);
         self
     }
 
@@ -53,7 +53,7 @@ impl QueryExecutionRequest {
         self.description.kind()
     }
 
-    /// Atomically bind the semantic description to its role-local Native
+    /// Atomically bind the semantic description to its role-local Backend
     /// capabilities.
     ///
     /// The opaque seed has no public constructor and cannot be detached from
@@ -61,22 +61,22 @@ impl QueryExecutionRequest {
     /// description here, including for plans that contain no scans. A rejected
     /// request drops the exact seed; an accepted request can bind it to only
     /// the open ticket minted for that logical execution.
-    pub fn bind_native(
+    pub fn bind(
         description: FrozenExecutionDescription,
         replacements: Option<Arc<dyn ReplacementQualificationEffectPort>>,
-        attempts: impl NativeAttemptPreparationPort,
+        attempts: impl AttemptPreparationPort,
     ) -> Self {
-        let native_seed =
-            NativeLogicalExecutionSeed::issue(description.plan_identity(), replacements, attempts);
+        let seed =
+            BackendLogicalExecutionSeed::issue(description.plan_identity(), replacements, attempts);
         Self {
             description,
-            native_seed,
+            seed,
             internal_consumer: None,
             result_capacity: None,
         }
     }
 
-    /// Retains the original admitted runtime binding outside the Native seed.
+    /// Retains the original admitted runtime binding outside the Backend seed.
     /// Cloning this binding preserves its original result-activity authority.
     pub fn with_result_capacity(
         mut self,
@@ -132,7 +132,7 @@ impl QueryExecutionRequest {
         Ok(self)
     }
 
-    /// Checks registration before the supervisor may open Native resources.
+    /// Checks registration before the supervisor may open Backend resources.
     pub(crate) fn validate_internal_consumer(&self) -> Result<(), QueryExecutionError> {
         let internal =
             self.description.finish_boundary() == ExecutionFinishBoundary::ComputationReady;
@@ -154,14 +154,14 @@ impl QueryExecutionRequest {
     #[cfg(test)]
     pub(crate) fn try_from_parts(
         description: FrozenExecutionDescription,
-        native_seed: NativeLogicalExecutionSeed,
-    ) -> Result<Self, NativeExecutionContractError> {
-        if description.plan_identity() != native_seed.plan() {
-            return Err(NativeExecutionContractError::ForeignLogicalSeedPlan);
+        seed: BackendLogicalExecutionSeed,
+    ) -> Result<Self, BackendExecutionContractError> {
+        if description.plan_identity() != seed.plan() {
+            return Err(BackendExecutionContractError::ForeignLogicalSeedPlan);
         }
         Ok(Self {
             description,
-            native_seed,
+            seed,
             internal_consumer: None,
             result_capacity: None,
         })
@@ -171,26 +171,26 @@ impl QueryExecutionRequest {
         &self.description
     }
 
-    pub(crate) fn native_parts_match(&self) -> bool {
-        self.description.plan_identity() == self.native_seed.plan()
+    pub(crate) fn parts_match(&self) -> bool {
+        self.description.plan_identity() == self.seed.plan()
     }
 
     pub(crate) fn into_parts(
         self,
     ) -> (
         FrozenExecutionDescription,
-        NativeLogicalExecutionSeed,
+        BackendLogicalExecutionSeed,
         Option<Arc<dyn InternalComputationConsumer>>,
         Option<QueryResultCapacityBinding>,
     ) {
         assert_eq!(
             self.description.plan_identity(),
-            self.native_seed.plan(),
-            "executable request must retain its atomically issued Native seed"
+            self.seed.plan(),
+            "executable request must retain its atomically issued backend seed"
         );
         (
             self.description,
-            self.native_seed,
+            self.seed,
             self.internal_consumer,
             self.result_capacity,
         )
@@ -271,7 +271,7 @@ impl ReservedExecutionIdentity {
 
 /// Crate-private process driver behind the bounded client capability.
 pub(crate) trait QueryExecutionDriver: Send + Sync + 'static {
-    fn report_process_failure(&self, failure: crate::api::StatementNativeHealthFailure);
+    fn report_process_failure(&self, failure: crate::api::StatementBackendHealthFailure);
     fn reserve_identity(&self) -> Result<ReservedExecutionIdentity, QueryExecutionError>;
     fn prepare_observed_start(
         &self,
@@ -368,7 +368,7 @@ impl QueryExecutionClient {
 
     /// Report an original process-owned source whose local exit is unproven.
     /// This neither creates a logical execution nor disposes the source.
-    pub fn report_process_failure(&self, failure: crate::api::StatementNativeHealthFailure) {
+    pub fn report_process_failure(&self, failure: crate::api::StatementBackendHealthFailure) {
         self.driver.report_process_failure(failure);
     }
 

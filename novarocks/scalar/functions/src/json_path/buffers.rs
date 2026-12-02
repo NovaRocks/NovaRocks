@@ -86,9 +86,9 @@ pub fn prepare_path_input<'a, W: JsonWork>(
         value.ok_or_else(wrong_carrier)
     };
     match input.format {
-        JsonPathInputFormat::Native => {
+        JsonPathInputFormat::JsonValue => {
             let node = json_value::Node::from_root(binary()?)?;
-            Ok(PathInput::Borrowed(PathItem::Native(node)))
+            Ok(PathInput::Borrowed(PathItem::JsonValue(node)))
         }
         JsonPathInputFormat::SqlValue => {
             let scalar = crate::builtin::json_sql::read_scalar(array, &input.value_type, row)?

@@ -19,9 +19,7 @@
 use arrow::record_batch::RecordBatch;
 use async_trait::async_trait;
 use novarocks_mv::freshness::MvSourceObservation;
-use novarocks_mv::persistence::codec::{
-    BindingDocument, BindingOccurrence, PublicationInput,
-};
+use novarocks_mv::persistence::codec::{BindingDocument, BindingOccurrence, PublicationInput};
 use novarocks_mv::readiness::MvListedManageability;
 use novarocks_query::system_tables::{SystemTableError, SystemTableSnapshot};
 use novarocks_query::view::LocalViewSnapshot;
@@ -106,8 +104,7 @@ pub(crate) struct MaterializedViewFacts {
 }
 #[derive(Clone)]
 pub(crate) struct MaterializedViewStateFacts {
-    pub projection:
-        novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
+    pub projection: novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
     pub manageability: MvListedManageability,
     pub phase: novarocks_mv::management::MvManagementPhase,
     pub unsettled_effects: Option<i64>,
@@ -224,8 +221,7 @@ impl<'a> IntoIterator for &'a MetadataNames {
 
 pub(crate) struct RuntimeMetadataObservation<'a> {
     pub(crate) metadata: &'a super::runtime::FrontendRuntimeMetadata,
-    pub(crate) capacity:
-        &'a novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+    pub(crate) capacity: &'a novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     pub(crate) principal: Option<&'a str>,
 }
 

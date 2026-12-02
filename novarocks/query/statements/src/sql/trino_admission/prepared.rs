@@ -2,8 +2,8 @@
 
 use std::{fmt, sync::Arc};
 
-use novarocks_sql_parser::{Span, ast};
 use novarocks_sql::compiler::{PreparedParameterError, SqlPreparedParameters};
+use novarocks_sql_parser::{Span, ast};
 use novarocks_user_error::{
     ErrorCodeDescriptor, ErrorCodeId, ErrorCodeStatus, ErrorPhase, RetryClass, UserError,
 };

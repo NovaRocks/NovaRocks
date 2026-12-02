@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Apply the original finite Native ACK prefix before the rest of the round.
+//! Apply the original finite Backend ACK prefix before the rest of the round.
 //! QA sees only the recorded settlement debts, after the round tail or its
 //! early error. Raw inputs stay with their original mailbox and Source.
 
@@ -53,14 +53,14 @@ impl From<JournalError> for AckPhaseError {
 }
 
 #[derive(Debug)]
-pub(crate) struct NativeAckPhase {
+pub(crate) struct AckPhase {
     source: AttemptSourceId,
     phase: Phase,
     observer: ObserverJournal,
     first_error: Option<TaskExecutionError>,
 }
 
-impl NativeAckPhase {
+impl AckPhase {
     pub(crate) fn new(source: AttemptSourceId, mailbox: [usize; 4]) -> Result<Self, AckPhaseError> {
         Ok(Self {
             source,
@@ -70,7 +70,7 @@ impl NativeAckPhase {
         })
     }
 
-    /// Called once at the Native drain boundary with the original pre-pop
+    /// Called once at the Backend drain boundary with the original pre-pop
     /// sample. Further samples while processing this prefix cannot extend it.
     pub(crate) fn begin(&mut self, cut: AttemptSourceCut) -> Result<(), AckPhaseError> {
         if cut.source != self.source {
@@ -456,7 +456,7 @@ mod tests {
         let first = AttemptInputId(id(49));
         let tail = AttemptInputId(id(12));
         let later = AttemptInputId(id(100));
-        let mut phase = NativeAckPhase::new(source, [1, 1, 2, 1]).unwrap();
+        let mut phase = AckPhase::new(source, [1, 1, 2, 1]).unwrap();
 
         phase
             .begin(AttemptSourceCut {
@@ -637,7 +637,7 @@ mod tests {
             let source = AttemptSourceId(id(7));
             let tail = AttemptInputId(id(4));
             let now = execution.now;
-            let mut phase = NativeAckPhase::new(source, [1, 1, 3, 1]).unwrap();
+            let mut phase = AckPhase::new(source, [1, 1, 3, 1]).unwrap();
             phase
                 .begin(AttemptSourceCut {
                     source,
@@ -793,7 +793,7 @@ mod tests {
 
         let source = AttemptSourceId(id(7));
         let tail = AttemptInputId(id(3));
-        let mut phase = NativeAckPhase::new(source, [1, 1, 1, 1]).unwrap();
+        let mut phase = AckPhase::new(source, [1, 1, 1, 1]).unwrap();
         phase
             .begin(AttemptSourceCut {
                 source,
@@ -847,7 +847,7 @@ mod tests {
     #[test]
     fn empty_cut_requires_original_source_and_round_tail_before_settlement() {
         let source = AttemptSourceId(id(7));
-        let mut phase = NativeAckPhase::new(source, [1, 1, 1, 1]).unwrap();
+        let mut phase = AckPhase::new(source, [1, 1, 1, 1]).unwrap();
         assert_eq!(
             phase.begin(AttemptSourceCut {
                 source: AttemptSourceId(id(8)),

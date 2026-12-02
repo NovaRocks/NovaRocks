@@ -23,7 +23,7 @@ use novarocks_types::SlotId;
 
 /// The stable output-slot order for one lowered execution subtree.
 ///
-/// The layout carries no wire, connector, or role-local state. Native adapters
+/// The layout carries no wire, connector, or role-local state. RPC adapters
 /// map wire column IDs into this vocabulary at their boundary.
 #[derive(Clone, Debug, Default)]
 pub struct SlotLayout {

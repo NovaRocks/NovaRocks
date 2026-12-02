@@ -25,9 +25,7 @@ use arrow_array::{
     types::{Decimal128Type, DecimalType},
 };
 use arrow_schema::DataType;
-use novarocks_function_types::kernel_failure::{
-    INVALID_FUNCTION_ARGUMENT, NUMERIC_OUT_OF_RANGE,
-};
+use novarocks_function_types::kernel_failure::{INVALID_FUNCTION_ARGUMENT, NUMERIC_OUT_OF_RANGE};
 use novarocks_type_contract::{CharacterKind, ValueKind};
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 

@@ -1,4 +1,4 @@
-//! Native decoding for the membership portion of a runtime-filter wire contract.
+//! RPC decoding for the membership portion of a runtime-filter wire contract.
 
 use std::fmt;
 

@@ -29,7 +29,7 @@ use io_source::ReadMetadataIoSource;
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::api::{
     ExecutionOutputObligation, LogicalExecutionExitObserver, LogicalExecutionExitReceipt,
-    StatementNativeHealthFailure,
+    StatementBackendHealthFailure,
 };
 use novarocks_query::session_control::{
     ClientQueryTiming, GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
@@ -78,7 +78,7 @@ pub(super) struct ReadPreparationInput {
 }
 pub(super) async fn prepare_read(
     input: ReadPreparationInput,
-) -> Result<Result<PreparedQueryOperation, QueryServiceError>, StatementNativeHealthFailure> {
+) -> Result<Result<PreparedQueryOperation, QueryServiceError>, StatementBackendHealthFailure> {
     let prepared: Result<_, QueryServiceError> = async {
         let query = match input.query {
             ReadQueryInput::Query(query) => compiler::ReadCompilerInput::Query(query),
@@ -183,17 +183,17 @@ pub(super) async fn prepare_read(
 pub(super) async fn close_provider(
     source: Arc<FrontendCompletionCustody>,
     planning_cpu: Arc<FrontendPlanningCpuSource>,
-) -> Result<(), StatementNativeHealthFailure> {
+) -> Result<(), StatementBackendHealthFailure> {
     source.close().await?;
     planning_cpu.close().await
 }
 pub(super) type ProviderClose =
-    Pin<Box<dyn Future<Output = Result<(), StatementNativeHealthFailure>> + Send>>;
+    Pin<Box<dyn Future<Output = Result<(), StatementBackendHealthFailure>> + Send>>;
 pub(super) fn poll_provider_close(
     future: &mut Option<ProviderClose>,
-    result: &mut Option<Result<(), StatementNativeHealthFailure>>,
+    result: &mut Option<Result<(), StatementBackendHealthFailure>>,
     cx: &mut Context<'_>,
-) -> Poll<Result<(), StatementNativeHealthFailure>> {
+) -> Poll<Result<(), StatementBackendHealthFailure>> {
     if let Some(future) = future.as_mut() {
         match future.as_mut().poll(cx) {
             Poll::Pending => return Poll::Pending,
@@ -202,7 +202,7 @@ pub(super) fn poll_provider_close(
         // The result is in the original receiving field before completed F Drop.
     }
     if result.is_none() {
-        *result = Some(Err(StatementNativeHealthFailure::actual_exit_unproven(
+        *result = Some(Err(StatementBackendHealthFailure::actual_exit_unproven(
             "Read Provider close has no original result",
             Arc::new(WorkError::Conflict),
         )));
@@ -215,7 +215,7 @@ type Preparation = Pin<
         dyn Future<
                 Output = Result<
                     Result<PreparedQueryOperation, QueryServiceError>,
-                    StatementNativeHealthFailure,
+                    StatementBackendHealthFailure,
                 >,
             > + Send,
     >,
@@ -223,11 +223,11 @@ type Preparation = Pin<
 
 /// The original statement's shared metadata/StateStore ports. A multi-stage
 /// SET retains this same packet; a scalar stage never closes these ports.
-pub(super) struct ReadNativeServices {
+pub(super) struct ReadServices {
     state_store: Option<StateStoreOriginalOwner>,
     io: Arc<ReadMetadataIoSource>,
 }
-impl ReadNativeServices {
+impl ReadServices {
     pub(super) fn new(
         state_store: Option<StateStoreOriginalOwner>,
         io: Arc<ReadMetadataIoSource>,
@@ -238,11 +238,11 @@ impl ReadNativeServices {
         &self.io
     }
     fn retain_state_store_health(
-        health: &mut Option<StatementNativeHealthFailure>,
+        health: &mut Option<StatementBackendHealthFailure>,
         cause: novarocks_state_store::StateStoreExecutionFailure,
     ) {
         if health.is_none() {
-            *health = Some(StatementNativeHealthFailure::actual_exit_unproven(
+            *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                 "Read StateStore original custody failed",
                 Arc::new(cause),
             ));
@@ -251,7 +251,7 @@ impl ReadNativeServices {
     pub(super) fn poll_state_store(
         &self,
         cx: &mut Context<'_>,
-        health: &mut Option<StatementNativeHealthFailure>,
+        health: &mut Option<StatementBackendHealthFailure>,
     ) {
         if let Some(source) = self.state_store.as_ref()
             && let Err(cause) = source.poll_progress(cx)
@@ -262,7 +262,7 @@ impl ReadNativeServices {
     pub(super) fn state_store_quiescent(
         &self,
         cx: &mut Context<'_>,
-        health: &mut Option<StatementNativeHealthFailure>,
+        health: &mut Option<StatementBackendHealthFailure>,
     ) -> bool {
         match self
             .state_store
@@ -280,8 +280,8 @@ impl ReadNativeServices {
     pub(super) fn poll_state_store_closed(
         &mut self,
         cx: &mut Context<'_>,
-        health: &mut Option<StatementNativeHealthFailure>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+        health: &mut Option<StatementBackendHealthFailure>,
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(health) = health.as_ref() {
             return Poll::Ready(Err(health.clone()));
         }
@@ -302,8 +302,8 @@ impl ReadNativeServices {
     /// Call at the whole-statement unstarted cut, never between scalar stages.
     pub(super) fn withdraw_unstarted_io(
         &self,
-        health: &mut Option<StatementNativeHealthFailure>,
-    ) -> Result<bool, StatementNativeHealthFailure> {
+        health: &mut Option<StatementBackendHealthFailure>,
+    ) -> Result<bool, StatementBackendHealthFailure> {
         if let Some(health) = health.as_ref() {
             return Err(health.clone());
         }
@@ -319,7 +319,7 @@ impl ReadNativeServices {
                 }
                 Ok(None) => Ok(false),
                 Err(error) => {
-                    *health = Some(StatementNativeHealthFailure::actual_exit_unproven(
+                    *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                         "Read initial I/O withdrawal failed",
                         Arc::new(error),
                     ));
@@ -331,14 +331,14 @@ impl ReadNativeServices {
     pub(super) fn poll_io_progress(
         &self,
         cx: &mut Context<'_>,
-        health: &mut Option<StatementNativeHealthFailure>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+        health: &mut Option<StatementBackendHealthFailure>,
+    ) -> Result<(), StatementBackendHealthFailure> {
         if let Some(health) = health.as_ref() {
             return Err(health.clone());
         }
         if let Some(io) = self.io.original() {
             if let Err(error) = io.poll_actual_progress_continuing(cx) {
-                *health = Some(StatementNativeHealthFailure::actual_exit_unproven(
+                *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                     "Read I/O continuation failed before actual exit",
                     Arc::new(error),
                 ));
@@ -354,8 +354,8 @@ impl ReadNativeServices {
     pub(super) fn poll_io_quiescent(
         &self,
         cx: &mut Context<'_>,
-        health: &mut Option<StatementNativeHealthFailure>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+        health: &mut Option<StatementBackendHealthFailure>,
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(health) = health.as_ref() {
             return Poll::Ready(Err(health.clone()));
         }
@@ -375,15 +375,15 @@ impl ReadNativeServices {
     }
 }
 
-/// This stage's original admission and independent Native exit observation.
+/// This stage's original admission and independent exit observation.
 /// Its owned read position retires through the pump cut, not through this tail.
-pub(super) struct ReadNativeStageTail {
+pub(super) struct ReadStageTail {
     pub(super) stage: StatementStageAdmission,
     exit: Option<LogicalExecutionExitObserver>,
     receipt: Option<Result<LogicalExecutionExitReceipt, QueryExecutionError>>,
     launched: bool,
 }
-impl ReadNativeStageTail {
+impl ReadStageTail {
     pub(super) fn new(stage: StatementStageAdmission) -> Self {
         Self {
             stage,
@@ -400,33 +400,33 @@ impl ReadNativeStageTail {
         &mut self,
         attempt: &novarocks_query::api::LogicalExecutionStartAttempt,
         original_exit: &mut Option<LogicalExecutionExitObserver>,
-        health: &mut Option<StatementNativeHealthFailure>,
+        health: &mut Option<StatementBackendHealthFailure>,
     ) {
         if attempt.result().is_ok() {
             self.launched = true;
             self.exit = original_exit.take();
             if self.exit.is_none() {
-                *health = Some(StatementNativeHealthFailure::actual_exit_unproven(
-                    "accepted Read has no original Native observer",
+                *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
+                    "accepted Read has no original backend observer",
                     Arc::new(WorkError::Conflict),
                 ));
             }
         }
     }
-    /// Observe only the original Native stage. This neither closes shared
+    /// Observe only the original stage. This neither closes shared
     /// ports nor retires its stage owner or proves another input's exit.
     pub(super) fn poll_stage_exit(
         &mut self,
         cx: &mut Context<'_>,
-        health: &mut Option<StatementNativeHealthFailure>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+        health: &mut Option<StatementBackendHealthFailure>,
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(health) = health.as_ref() {
             return Poll::Ready(Err(health.clone()));
         }
         if self.launched {
             if self.exit.is_none() && self.receipt.is_none() {
-                *health = Some(StatementNativeHealthFailure::actual_exit_unproven(
-                    "Read start has no original Native exit observer",
+                *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
+                    "Read start has no original Exit observer",
                     Arc::new(WorkError::Conflict),
                 ));
                 return Poll::Ready(Err(health.as_ref().unwrap().clone()));
@@ -439,8 +439,8 @@ impl ReadNativeStageTail {
                 drop(self.exit.take());
             }
             if self.receipt.as_ref().is_some_and(Result::is_err) {
-                *health = Some(StatementNativeHealthFailure::actual_exit_unproven(
-                    "Read original Native exit was refused",
+                *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
+                    "Read original Exit was refused",
                     Arc::new(WorkError::Conflict),
                 ));
                 return Poll::Ready(Err(health.as_ref().unwrap().clone()));
@@ -452,21 +452,21 @@ impl ReadNativeStageTail {
 
 /// The single Read composes these same packets; their declaration order keeps
 /// the original StateStore/I/O/stage/observer/receipt/health Drop sequence.
-pub(super) struct ReadNativeTail {
-    pub(super) services: ReadNativeServices,
-    pub(super) native: ReadNativeStageTail,
-    pub(super) health: Option<StatementNativeHealthFailure>,
+pub(super) struct ReadTail {
+    pub(super) services: ReadServices,
+    pub(super) read_stage: ReadStageTail,
+    pub(super) health: Option<StatementBackendHealthFailure>,
 }
-impl ReadNativeTail {
-    // Native and MIO retain the same actual-exit order at both original cuts.
+impl ReadTail {
+    // and MIO retain the same actual-exit order at both original cuts.
     fn poll_required_exit(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(health) = &self.health {
             return Poll::Ready(Err(health.clone()));
         }
-        let io_withdrawn = if !self.native.is_launched() {
+        let io_withdrawn = if !self.read_stage.is_launched() {
             self.services.withdraw_unstarted_io(&mut self.health)?
         } else {
             false
@@ -474,7 +474,7 @@ impl ReadNativeTail {
         if !io_withdrawn {
             self.services.poll_io_progress(cx, &mut self.health)?;
         }
-        match self.native.poll_stage_exit(cx, &mut self.health) {
+        match self.read_stage.poll_stage_exit(cx, &mut self.health) {
             Poll::Ready(Ok(())) => {}
             result => return result,
         }
@@ -489,11 +489,11 @@ impl ReadNativeTail {
     pub(super) fn poll_business_exit(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         let state_store_quiescent = self.services.state_store_quiescent(cx, &mut self.health);
         match self.poll_required_exit(cx) {
             Poll::Ready(Ok(())) if state_store_quiescent => {
-                self.native.stage.retire_unlaunched();
+                self.read_stage.stage.retire_unlaunched();
                 Poll::Ready(Ok(()))
             }
             Poll::Ready(Ok(())) => Poll::Pending,
@@ -503,16 +503,16 @@ impl ReadNativeTail {
     fn poll_exit(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         let state_store_closed = match self.services.poll_state_store_closed(cx, &mut self.health) {
             Poll::Ready(Ok(())) => true,
             Poll::Pending => false,
             Poll::Ready(Err(health)) => return Poll::Ready(Err(health)),
         };
-        // Native/MIO still advance while StateStore close is Pending.
+        // MIO still advance while StateStore close is Pending.
         match self.poll_required_exit(cx) {
             Poll::Ready(Ok(())) if state_store_closed => {
-                self.native.stage.retire_unlaunched();
+                self.read_stage.stage.retire_unlaunched();
                 Poll::Ready(Ok(()))
             }
             Poll::Ready(Ok(())) => Poll::Pending,
@@ -520,21 +520,21 @@ impl ReadNativeTail {
         }
     }
 }
-impl GovernedStatementResidual for ReadNativeTail {
+impl GovernedStatementResidual for ReadTail {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.poll_exit(cx)
     }
 }
 struct ReadStatementAction {
     planning_cpu: Arc<FrontendPlanningCpuSource>,
-    preparation_health: Option<StatementNativeHealthFailure>,
+    preparation_health: Option<StatementBackendHealthFailure>,
     provider: Arc<FrontendCompletionCustody>,
     provider_close: Option<ProviderClose>,
-    provider_close_result: Option<Result<(), StatementNativeHealthFailure>>,
-    tail: Option<Box<ReadNativeTail>>,
+    provider_close_result: Option<Result<(), StatementBackendHealthFailure>>,
+    tail: Option<Box<ReadTail>>,
     preparation: Option<Preparation>,
     prepared: Option<Result<PreparedQueryOperation, QueryServiceError>>,
     read: Option<crate::query_execution::completion::PreparedLogicalRead>,
@@ -626,7 +626,7 @@ impl ReadStatementAction {
 
         if self.error.is_none() && self.read.is_some() {
             // Actual physical footer, not an idle projection's final settlement,
-            // is the preparation-to-Native cut. Unknown remains in the tail.
+            // is the preparation-to cut. Unknown remains in the tail.
             if !tail.services.state_store_quiescent(cx, &mut tail.health) {
                 return Poll::Pending;
             }
@@ -639,13 +639,13 @@ impl ReadStatementAction {
                 .execution_owner_slot()
                 .as_ref()
                 .expect("original Root");
-            match tail.native.stage.poll_admit(&io, work, cx) {
+            match tail.read_stage.stage.poll_admit(&io, work, cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(e)) => self.error = Some(e),
                 Poll::Ready(Ok(())) => {}
             }
             if self.error.is_none() && self.capacity.is_none() {
-                match tail.native.stage.install_client_capacity_in(
+                match tail.read_stage.stage.install_client_capacity_in(
                     &io,
                     &owner.result_window_alias().expect("admitted Client window"),
                     &mut self.capacity,
@@ -657,7 +657,7 @@ impl ReadStatementAction {
             if self.error.is_none() {
                 match self.launcher.start_read_in(
                     &mut self.read,
-                    tail.native.stage.owner_slot(),
+                    tail.read_stage.stage.owner_slot(),
                     self.capacity.as_ref().unwrap(),
                     tail.services.io(),
                     &mut self.original,
@@ -666,7 +666,7 @@ impl ReadStatementAction {
                 ) {
                     Err(e) => self.error = Some(governed_query_execution_error(e)),
                     Ok(notification) => {
-                        tail.native.observe_start_in(
+                        tail.read_stage.observe_start_in(
                             &notification,
                             &mut self.original.exit,
                             &mut tail.health,
@@ -725,7 +725,7 @@ impl ReadStatementAction {
                 Poll::Ready(Err(_)) => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
             }
-            if !tail.native.is_launched() {
+            if !tail.read_stage.is_launched() {
                 // A refused mount left every original input in this action.
                 // Dispose those inputs before retiring its unlaunched stage.
                 drop(self.original.input.take());
@@ -747,7 +747,7 @@ impl ReadStatementAction {
     }
 }
 impl GovernedStatementAction for ReadStatementAction {
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.preparation_health
             .clone()
             .or_else(|| self.planning_cpu.local_health_failure())
@@ -762,7 +762,7 @@ impl GovernedStatementAction for ReadStatementAction {
                     t.services
                         .io()
                         .health_failure()
-                        .or_else(|| t.native.stage.local_health_failure())
+                        .or_else(|| t.read_stage.stage.local_health_failure())
                         .or_else(|| t.health.clone())
                 })
             })
@@ -770,10 +770,10 @@ impl GovernedStatementAction for ReadStatementAction {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if self.result_transferred {
             if target.is_some() {
-                return Err(StatementNativeHealthFailure::actual_exit_unproven(
+                return Err(StatementBackendHealthFailure::actual_exit_unproven(
                     "Read residual receiver is occupied",
                     Arc::new(WorkError::Conflict),
                 ));
@@ -932,9 +932,9 @@ pub(super) fn build_read_action(
         provider,
         provider_close,
         provider_close_result: None,
-        tail: Some(Box::new(ReadNativeTail {
-            services: ReadNativeServices::new(state_store_owner, io),
-            native: ReadNativeStageTail::new(stage),
+        tail: Some(Box::new(ReadTail {
+            services: ReadServices::new(state_store_owner, io),
+            read_stage: ReadStageTail::new(stage),
             health: None,
         })),
         preparation: Some(Box::pin(prepare_read(input))),
@@ -981,7 +981,9 @@ pub(super) fn local_preparation_profile_with_dependencies(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::query_execution::native_execution_adapter::source_cohort::tests::{finish, fixture};
+    use crate::query_execution::backend_execution_adapter::source_cohort::tests::{
+        finish, fixture,
+    };
     use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::{
         num::{NonZeroU64, NonZeroUsize},
@@ -1107,7 +1109,7 @@ mod tests {
             }
             Poll::Pending | Poll::Ready(Ok(())) => None,
         };
-        // No Native work is launched. Retire the real stage inputs and MIO
+        // No work is launched. Retire the real stage inputs and MIO
         // before reporting any contract assertion.
         stage.retire_unlaunched();
         stage.release_capacity_alias();
@@ -1196,9 +1198,9 @@ mod tests {
             WorkError::Cancelled(novarocks_workload_control::CancellationReason::DeadlineExceeded)
         );
         let original = io.original().unwrap();
-        let mut tail = ReadNativeTail {
-            services: ReadNativeServices::new(None, io),
-            native: ReadNativeStageTail::new(StatementStageAdmission::new(scope, 0)),
+        let mut tail = ReadTail {
+            services: ReadServices::new(None, io),
+            read_stage: ReadStageTail::new(StatementStageAdmission::new(scope, 0)),
             health: None,
         };
         assert!(matches!(
@@ -1208,8 +1210,8 @@ mod tests {
         assert_eq!(original.failure(), Some(refused));
         assert!(tail.health.is_none());
         assert!(
-            tail.native.receipt.is_none(),
-            "an unlaunched Read has no Native footer"
+            tail.read_stage.receipt.is_none(),
+            "an unlaunched Read has no backend footer"
         );
         assert!(matches!(tail.poll_exit(&mut cx), Poll::Ready(Ok(()))));
         assert_eq!(control.snapshot().root_responsibilities, 1);
@@ -1219,7 +1221,7 @@ mod tests {
 
     #[test]
     fn stopped_read_keeps_real_request_alias_until_actual_quiescence_without_health() {
-        use crate::query_execution::native_execution_adapter::source_cohort::tests::drive;
+        use crate::query_execution::backend_execution_adapter::source_cohort::tests::drive;
         let (control, mut driver, _) = fixture();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -1268,9 +1270,9 @@ mod tests {
             permit.is_none(),
             "the refused request never acquires a physical permit"
         );
-        let mut tail = ReadNativeTail {
-            services: ReadNativeServices::new(None, io),
-            native: ReadNativeStageTail::new(StatementStageAdmission::new(scope, 0)),
+        let mut tail = ReadTail {
+            services: ReadServices::new(None, io),
+            read_stage: ReadStageTail::new(StatementStageAdmission::new(scope, 0)),
             health: None,
         };
         assert!(tail.poll_business_exit(&mut cx).is_pending());
@@ -1289,17 +1291,17 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_read_tail_cannot_treat_absent_native_observer_as_actual_exit() {
+    fn ordinary_read_tail_cannot_treat_absent_rpc_observer_as_actual_exit() {
         let (control, driver, _) = fixture();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
-        let mut tail = ReadNativeTail {
-            services: ReadNativeServices::new(
+        let mut tail = ReadTail {
+            services: ReadServices::new(
                 None,
                 ReadMetadataIoSource::new(root.owner.scope(), local_preparation_profile().unwrap()),
             ),
-            native: ReadNativeStageTail {
+            read_stage: ReadStageTail {
                 stage: StatementStageAdmission::new(root.owner.scope(), 1),
                 exit: None,
                 receipt: None,
@@ -1310,7 +1312,7 @@ mod tests {
         let result = tail.poll_exit(&mut Context::from_waker(Waker::noop()));
         assert!(matches!(result, Poll::Ready(Err(_))));
         assert!(tail.health.is_some());
-        assert!(tail.native.receipt.is_none());
+        assert!(tail.read_stage.receipt.is_none());
         drop(tail);
         finish(control, root, driver);
     }

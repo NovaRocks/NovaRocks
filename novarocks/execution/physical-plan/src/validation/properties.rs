@@ -540,11 +540,11 @@ pub(crate) fn validate_distribution(
         Distribution::Hash { keys, scheme } => {
             if !matches!(
                 scheme.definition.algorithm,
-                novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV1
-                    | novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV2
-                    | novarocks_type_contract::PartitionHashAlgorithm::NativeVariantV1
-                    | novarocks_type_contract::PartitionHashAlgorithm::NativeVariantGroupingV1
-                    | novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1
+                novarocks_type_contract::PartitionHashAlgorithm::ExchangeV1
+                    | novarocks_type_contract::PartitionHashAlgorithm::ExchangeV2
+                    | novarocks_type_contract::PartitionHashAlgorithm::VariantV1
+                    | novarocks_type_contract::PartitionHashAlgorithm::VariantGroupingV1
+                    | novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
             ) {
                 errors.push(ValidationError::new(
                     &path,
@@ -571,7 +571,7 @@ pub(crate) fn validate_distribution(
                 ));
             }
             if scheme.definition.algorithm
-                != novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1
+                != novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
             {
                 errors.push(ValidationError::new(
                     &path,
@@ -588,7 +588,7 @@ pub(crate) fn validate_distribution(
                     "bucket partition count must be within the supported bound",
                 ));
             }
-            if scheme.hash != novarocks_type_contract::PartitionHashAlgorithm::NativeBucketCrc32V1 {
+            if scheme.hash != novarocks_type_contract::PartitionHashAlgorithm::BucketCrc32V1 {
                 errors.push(ValidationError::new(
                     &path,
                     "bucket partitioning uses the wrong hash algorithm",
@@ -1754,7 +1754,7 @@ fn derive_node_output_properties_from(
                 .map(|input| match &input.distribution {
                     Distribution::Singleton => Distribution::Singleton,
                     Distribution::Hash { scheme, .. }
-                        if scheme.definition.algorithm == novarocks_type_contract::PartitionHashAlgorithm::NativeVariantGroupingV1 =>
+                        if scheme.definition.algorithm == novarocks_type_contract::PartitionHashAlgorithm::VariantGroupingV1 =>
                     {
                         Distribution::Unconstrained
                     }
@@ -2079,7 +2079,7 @@ fn derive_node_output_properties_from(
             if !super::content_apply::routes_agree(spec, weighted, target_input) {
                 errors.push(ValidationError::new(
                     path,
-                    "content application requires one shared native exchange hash partition space",
+                    "content application requires one shared exchange hash partition space",
                 ));
             }
             Some(empty)
@@ -2206,8 +2206,8 @@ fn supports_grouping_hash_identity(
             .filter_map(|key| fragment.values().get(key).map(|value| value.ty.data_type())),
     );
     !scheme.definition.algorithm.is_variant()
-        && (expected != PartitionHashAlgorithm::NativeExchangeV2
-            || scheme.definition.algorithm == PartitionHashAlgorithm::NativeExchangeV2)
+        && (expected != PartitionHashAlgorithm::ExchangeV2
+            || scheme.definition.algorithm == PartitionHashAlgorithm::ExchangeV2)
 }
 
 fn grouping_distribution_colocates(
@@ -2224,14 +2224,14 @@ fn grouping_distribution_colocates(
     };
     match (distribution, algorithm(grouping)) {
         (Distribution::Singleton, _) => true,
-        (Distribution::Hash { keys, scheme }, PartitionHashAlgorithm::NativeVariantGroupingV1) => {
+        (Distribution::Hash { keys, scheme }, PartitionHashAlgorithm::VariantGroupingV1) => {
             keys.as_ref() == grouping
-                && scheme.definition.algorithm == PartitionHashAlgorithm::NativeVariantGroupingV1
+                && scheme.definition.algorithm == PartitionHashAlgorithm::VariantGroupingV1
         }
-        (_, PartitionHashAlgorithm::NativeVariantGroupingV1) => false,
+        (_, PartitionHashAlgorithm::VariantGroupingV1) => false,
         (Distribution::Hash { keys, scheme }, _) => {
-            (algorithm(keys) != PartitionHashAlgorithm::NativeExchangeV2
-                || scheme.definition.algorithm == PartitionHashAlgorithm::NativeExchangeV2)
+            (algorithm(keys) != PartitionHashAlgorithm::ExchangeV2
+                || scheme.definition.algorithm == PartitionHashAlgorithm::ExchangeV2)
                 && distribution_colocates_by(distribution, grouping)
         }
         _ => distribution_colocates_by(distribution, grouping),
@@ -2244,7 +2244,7 @@ pub(crate) fn distribution_colocates_by(distribution: &Distribution, keys: &[Val
         Distribution::Singleton => true,
         Distribution::Hash { scheme, .. }
             if scheme.definition.algorithm
-                == novarocks_type_contract::PartitionHashAlgorithm::NativeVariantGroupingV1 =>
+                == novarocks_type_contract::PartitionHashAlgorithm::VariantGroupingV1 =>
         {
             false
         }
@@ -2551,8 +2551,7 @@ mod conditional_requirement_tests {
                         },
                     },
                     definition: crate::HashDefinition {
-                        algorithm:
-                            novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1,
+                        algorithm: novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1,
                     },
                 },
             },

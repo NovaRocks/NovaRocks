@@ -261,7 +261,7 @@ struct State {
     r: Call,
     h: Call,
     rich: Rich,
-    // Same original release fact, already frozen by the Native owner. It
+    // Same original release fact, already frozen by the runtime owner. It
     // survives H without retaining any foreign host or destructor.
     evidence: Option<ReleasedParticipationEvidence>,
     m_issued: bool,
@@ -1748,7 +1748,8 @@ impl ParticipationDomainInstance {
         &mut self,
         update: &CredentialUpdate,
         replacement_resource: u64,
-    ) -> Result<novarocks_worker_decisions::domain::CredentialInput, ParticipationHostJobError> {
+    ) -> Result<novarocks_worker_decisions::domain::CredentialInput, ParticipationHostJobError>
+    {
         let resource = self.capture_credential_on_host()?;
         let canonical = self
             .comparison

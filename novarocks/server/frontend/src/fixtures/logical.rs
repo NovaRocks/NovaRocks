@@ -19,10 +19,10 @@
 //! this single construction path; backends supply work, never LP decisions.
 #[path = "attempt.rs"]
 mod attempt;
-#[path = "native_recipe.rs"]
-pub(crate) mod native_recipe;
 #[path = "process.rs"]
 mod process;
+#[path = "recipe.rs"]
+pub(crate) mod recipe;
 #[path = "scripts.rs"]
 mod scripts;
 use super::{
@@ -56,9 +56,7 @@ use novarocks_coordination_types::{
     AttemptActivationIdentity, LogicalExecutionActorId, QueryExecutionError,
 };
 use novarocks_logical_execution::{effect::LogicalEffectBody, start::LogicalStart};
-use novarocks_query::coordination::executor::{
-    GovernanceExecutor, GovernanceObligationSnapshot,
-};
+use novarocks_query::coordination::executor::{GovernanceExecutor, GovernanceObligationSnapshot};
 pub(crate) use scripts::{LogicalScript, SuccessorScript, participations};
 use std::{
     sync::{
@@ -139,7 +137,7 @@ pub(crate) struct LogicalObservation {
     pub(crate) scope: ScopeId,
     pub(crate) request_occupied: bool,
     pub(crate) fact_occupied: bool,
-    pub(crate) native_cleanup: Vec<novarocks_logical_execution::effect::NativeEffect>,
+    pub(crate) cleanup: Vec<novarocks_logical_execution::effect::BackendEffect>,
 }
 struct FixtureState {
     process: process::Process,
@@ -327,7 +325,7 @@ impl FrontendFixture {
             self.progress(ProgressSelection::All, ProgressBudget::default())
                 .await;
             if logical.script.effects().iter().any(|effect|matches!(effect,
-                LogicalEffectBody::Native(novarocks_logical_execution::effect::NativeEffect::RunAttempt { activation:actual }) if *actual==activation)) {
+                LogicalEffectBody::Backend(novarocks_logical_execution::effect::BackendEffect::RunAttempt { activation:actual }) if *actual==activation)) {
                 return case;
             }
         }
@@ -474,7 +472,7 @@ impl FrontendFixture {
             scope: logical.parts.scope.id(),
             request_occupied,
             fact_occupied,
-            native_cleanup: script.native_cleanup(),
+            cleanup: script.cleanup(),
         }
     }
     pub(crate) async fn finish(&mut self) {
@@ -529,7 +527,7 @@ impl FrontendFixture {
                     result.expect("same healthy original Registry close reply");
                     // The real close reply certifies the Core's remaining
                     // port deliveries have settled. Only now may this test
-                    // Native backend stop its original AP producer.
+                    // backend stop its original AP producer.
                     for attempt in &self.state().attempts {
                         if attempt.activation.actor() == *actor {
                             attempt.close();

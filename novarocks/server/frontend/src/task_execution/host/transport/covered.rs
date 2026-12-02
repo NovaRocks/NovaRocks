@@ -32,8 +32,8 @@ use crate::{
         membership::FrozenMember,
         transport_withdrawal::AttemptEffectEnvelope,
     },
-    native::{data_runtime::FrontendDataRuntime, transport::Client},
-    query_execution::native_execution_adapter::source_cohort::NativeSourceCohort,
+    query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
+    rpc::{data_runtime::FrontendDataRuntime, transport::Client},
     task_execution::host::{
         RetirementScan,
         custody::ReturnedActorTransportResult,
@@ -41,7 +41,7 @@ use crate::{
         subscriptions::{
             SubscriptionFailureRecord, SubscriptionGeneration, SubscriptionPhasePublisher,
             SubscriptionRunError, SubscriptionSource, SubscriptionSourceError,
-            native_subscription_io_backing_bytes,
+            backend_subscription_io_backing_bytes,
         },
     },
 };
@@ -85,7 +85,7 @@ pub(crate) struct FrozenSubscriptionStageInputs<'a> {
     pub(crate) backends: &'a Arc<[BackendProcessDescriptor]>,
     pub(crate) data: &'a FrontendDataRuntime,
     pub(crate) scope: &'a WorkScope,
-    pub(crate) cohort: &'a NativeSourceCohort,
+    pub(crate) cohort: &'a BackendSourceCohort,
     pub(crate) execution: QueryExecutionId,
 }
 
@@ -291,7 +291,7 @@ impl BoundSubscription {
 
     pub(super) async fn run(self) -> Result<(), SubscriptionRunError> {
         if let Some(original) = self.original {
-            original.run_native(self.client, self.failure).await?;
+            original.run_backend(self.client, self.failure).await?;
         }
         Ok(())
     }
@@ -472,7 +472,7 @@ impl AttemptSubscriptions {
             // records for older generations still await metadata retirement.
             sized(
                 backing::sum([
-                    native_subscription_io_backing_bytes()?,
+                    backend_subscription_io_backing_bytes()?,
                     covered_open_job_backing_bytes()?,
                 ])?,
                 participants.min(generations),

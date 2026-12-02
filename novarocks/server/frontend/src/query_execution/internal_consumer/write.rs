@@ -70,14 +70,14 @@ impl WriteComputationSeed {
         initial: Arc<InitialComputationCredentials>,
     ) -> Result<Self, QueryExecutionError> {
         let targets = template
-            .native_manifest_template()
+            .manifest_template()
             .plan_facts()
             .write_root_targets()
             .ok_or_else(|| {
                 domain_error("write computation has no original frozen TableFinish targets")
             })?;
         let summary_kinds = *template
-            .native_manifest_template()
+            .manifest_template()
             .plan_facts()
             .write_root_summary_kinds()
             .ok_or_else(|| {
@@ -90,7 +90,7 @@ impl WriteComputationSeed {
         let decode = session
             .computation_decode(targets)
             .map_err(domain_error_with_source)?;
-        // Install before Native effects or consumer scheduling. A failed or
+        // Install before effects or consumer scheduling. A failed or
         // never-claimed attempt still has its original terminal capability.
         initial
             .bind_write_production_session(&session)
@@ -98,10 +98,7 @@ impl WriteComputationSeed {
         session
             .retain_computation_credentials(&initial)
             .map_err(domain_error_with_source)?;
-        let production_execution = Some((
-            initial.execution(),
-            template.native_manifest_template().plan(),
-        ));
+        let production_execution = Some((initial.execution(), template.manifest_template().plan()));
         Ok(Self {
             session,
             initial,
@@ -117,9 +114,7 @@ where
     E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
 {
     use novarocks_execution_contract::SafeDetail;
-    use novarocks_query::execution_error::{
-        ExecutionFailureInput, ExecutionFailureSite,
-    };
+    use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
     QueryExecutionError::from_execution(ExecutionFailureInput::new(
         source.failure_fact(),
         SafeDetail::truncating("write computation rejected its original input"),
@@ -342,7 +337,7 @@ pub(crate) fn prepare_write_computation(
     let seed = WriteComputationSeed::from_frozen(&template, session, initial.credentials())?;
     let (consumer, offers, output) = write_computation_consumer(
         &description,
-        template.native_manifest_template().plan(),
+        template.manifest_template().plan(),
         seed,
         runtime,
     )?;
@@ -354,7 +349,7 @@ pub(crate) fn prepare_write_computation(
         offers,
         crate::query_execution::logical_execution::ComputationDiagnostics::None,
     )
-    .map_err(|_| domain_error("write preparation differs from its original Native template"))?;
+    .map_err(|_| domain_error("write preparation differs from its original Template"))?;
     let (prepared, reservation) = prepared
         .with_initial_reservation(initial)
         .map_err(|error| {
@@ -371,11 +366,10 @@ impl InternalComputationConsumer for WriteComputationConsumer {
     fn poll_local_closed(
         &self,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), novarocks_query::api::StatementNativeHealthFailure>>
-    {
+    ) -> std::task::Poll<Result<(), novarocks_query::api::StatementBackendHealthFailure>> {
         self.holder.cpu.poll_join_closed(cx).map(|result| {
             result.map_err(|original| {
-                novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
+                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
                     "Original Internal CPU failure remains in custody",
                     original,
                 )
@@ -383,11 +377,9 @@ impl InternalComputationConsumer for WriteComputationConsumer {
         })
     }
 
-    fn local_health_failure(
-        &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.holder.cpu.health_failure().map(|original| {
-            novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
+            novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
                 "Original Internal CPU failure remains in custody",
                 original,
             )
@@ -438,7 +430,7 @@ impl InternalComputationConsumer for WriteComputationConsumer {
                 })?;
                 holder
                     .initial
-                    .verify_native_storage(&credentials)
+                    .verify_storage(&credentials)
                     .map_err(|error| {
                         QueryExecutionError::from_execution(error.into_execution_failure_input())
                     })?;

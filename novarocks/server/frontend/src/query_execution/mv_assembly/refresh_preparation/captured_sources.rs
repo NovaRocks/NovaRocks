@@ -376,12 +376,10 @@ mod tests {
     }
     fn planning_pin(epoch: u8) -> ConnectorControlPlanningPin {
         ConnectorControlPlanningPin::new(
-            Arc::new(
-                novarocks_catalog::test_support::test_control_binding_for(
-                    ConnectorInstanceId::parse("ice").unwrap(),
-                    epoch,
-                ),
-            ),
+            Arc::new(novarocks_catalog::test_support::test_control_binding_for(
+                ConnectorInstanceId::parse("ice").unwrap(),
+                epoch,
+            )),
             || {},
         )
     }

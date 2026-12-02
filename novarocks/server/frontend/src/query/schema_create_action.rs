@@ -32,12 +32,11 @@ use crate::{
         required_constant_eval::RequiredConstantInterpreter,
     },
 };
-use novarocks_sql_parser::{Span, ast::TrinoCreateSchema};
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{
-        CatalogNamespacePropertyBinding, CommandContext, StatementExternalEffectDisposition,
-        StatementNativeHealthFailure,
+        CatalogNamespacePropertyBinding, CommandContext, StatementBackendHealthFailure,
+        StatementExternalEffectDisposition,
     },
     session_control::{
         GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
@@ -54,6 +53,7 @@ use novarocks_spi::connector::{
     ConnectorMutationOperationId, ConnectorProviderBindingKey, CreatePolicy,
 };
 use novarocks_sql::{compiler::SqlCompileControl, semantic::CatalogSqlCommand};
+use novarocks_sql_parser::{Span, ast::TrinoCreateSchema};
 use novarocks_workload_control::WorkError;
 use std::{
     future::Future,
@@ -226,7 +226,7 @@ type Preparation = Pin<
         dyn Future<
                 Output = Result<
                     Result<PreparedTableMutationInput, QueryServiceError>,
-                    StatementNativeHealthFailure,
+                    StatementBackendHealthFailure,
                 >,
             > + Send,
     >,
@@ -241,7 +241,7 @@ struct Action {
     command: Option<CommandContext>,
     cancellation: QueryCancellationView,
     inner: Option<Box<dyn GovernedStatementAction>>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
     in_foreign: bool,
 }
 
@@ -269,13 +269,13 @@ impl Action {
 }
 
 impl GovernedStatementAction for Action {
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.cpu.local_health_failure())
             .or_else(|| {
                 self.in_foreign.then(|| {
-                    StatementNativeHealthFailure::actual_exit_unproven(
+                    StatementBackendHealthFailure::actual_exit_unproven(
                         "schema property preparation exit is unproven",
                         Arc::new(WorkError::Conflict),
                     )
@@ -297,7 +297,7 @@ impl GovernedStatementAction for Action {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if let Some(inner) = self.inner.as_mut() {
             inner.handoff_residual_in(target)?;
         }

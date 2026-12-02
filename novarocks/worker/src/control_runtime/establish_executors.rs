@@ -149,7 +149,7 @@ impl EstablishExecutors {
             limits(ready.limit(), getter_workers, 1),
             // Original source disposal, reply notification and protocol
             // observation retain their R. Pre-R disposal retains its actual
-            // Native batch/window backing, bounded by the same ingress R
+            // Runtime batch/window backing, bounded by the same ingress R
             // geometry, without charging or constructing another Worker R.
             limits(ready.limit(), cleanup_workers, 4),
         ) else {

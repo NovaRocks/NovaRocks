@@ -60,8 +60,7 @@ pub(crate) struct PlannedRequestedRefresh {
     pub(crate) target_binding: ConnectorProviderBindingKey,
     pub(crate) storage_target: MvTargetBinding,
     pub(crate) full_overwrite: bool,
-    pub(crate) explicit_recovery:
-        Option<Vec<novarocks_mv::persistence::codec::RecoverySource>>,
+    pub(crate) explicit_recovery: Option<Vec<novarocks_mv::persistence::codec::RecoverySource>>,
 
     pub(crate) can_incrementally_refresh: bool,
     pub(crate) replay: Option<Arc<crate::mv::domain::refresh::pending_fence::PendingFence>>,
@@ -79,17 +78,14 @@ pub(crate) struct PlannedPrivateAggregateRefresh {
     pub(crate) result: StoredKeyedMvProjection,
     pub(crate) definition_markers_remove: BTreeSet<novarocks_spi::connector::ConnectorMarkerKey>,
     pub(crate) result_target: MvTargetBinding,
-    pub(crate) result_schema:
-        novarocks_mv::persistence::runtime_bindings::MvExactTargetSchemaFacts,
+    pub(crate) result_schema: novarocks_mv::persistence::runtime_bindings::MvExactTargetSchemaFacts,
     pub(crate) state_target: Option<MvTargetBinding>,
-    pub(crate) binding:
-        novarocks_mv::persistence::aggregate_state::AggregateStateBinding,
+    pub(crate) binding: novarocks_mv::persistence::aggregate_state::AggregateStateBinding,
     pub(crate) observation: Option<novarocks_spi::connector::ConnectorAggregateStateObservation>,
     pub(crate) baseline: novarocks_mv::aggregate_refresh::AggregateRefreshBaseline,
     pub(crate) replace_state_layout: bool,
     pub(crate) candidate: RefreshBindingCandidate,
-    pub(crate) inputs:
-        novarocks_mv::persistence::publication_facts::MvPublicationInputs,
+    pub(crate) inputs: novarocks_mv::persistence::publication_facts::MvPublicationInputs,
     pub(crate) source_baseline: RefreshStateBaseline,
     pub(crate) write: novarocks_mv::aggregate_refresh::AggregateStateWrite,
     pub(crate) effects: novarocks_mv::aggregate_refresh::AggregateRefreshEffects,
@@ -114,9 +110,7 @@ pub(crate) struct PlannedPrivateAggregateRefresh {
 
 impl PlannedPrivateAggregateRefresh {
     pub(crate) fn strategy_label(&self) -> &'static str {
-        use novarocks_mv::aggregate_refresh::{
-            AggregateResultPublication, AggregateStateWrite,
-        };
+        use novarocks_mv::aggregate_refresh::{AggregateResultPublication, AggregateStateWrite};
         match self.effects.publication {
             AggregateResultPublication::NoChange => "NoChange",
             AggregateResultPublication::AdvanceProgress { .. } => "MetadataOnly",
@@ -788,10 +782,13 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 _ => None,
             })
             .collect::<BTreeSet<_>>();
-        if let novarocks_mv::persistence::resolution::ApplicablePublication::RetiredPublication(retired) =
-            observed_current.applicable_publication()
+        if let novarocks_mv::persistence::resolution::ApplicablePublication::RetiredPublication(
+            retired,
+        ) = observed_current.applicable_publication()
         {
-            recovered_from.insert(RecoverySource::Invalid { publication: retired.retired_publication.clone() });
+            recovered_from.insert(RecoverySource::Invalid {
+                publication: retired.retired_publication.clone(),
+            });
         }
         if recovered_from.is_empty() {
             return Err(RefreshError::user(
@@ -986,22 +983,33 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     let stmt = visibility_full_statement.as_ref().unwrap_or(stmt);
     let full_overwrite = full_overwrite || visibility_requires_full;
     let can_incrementally_refresh = can_incrementally_refresh && !visibility_requires_full;
-    let no_change = !needs_rebuild && !visibility_requires_full
+    let no_change = !needs_rebuild
+        && !visibility_requires_full
         && ordinary_refresh
         && !observed_current.interpretation.is_aggregate()
         && eligibility.active.is_empty()
-        && observed_current.servable_publication().is_some_and(|publication| {
-            publication.inputs.len() == candidate.observed.revisions.len()
-                && publication.inputs.iter().all(|input| {
-                    use novarocks_mv::persistence::exact_revision::restore_exact_query_revision;
-                    let published =
-                        restore_exact_query_revision(&input.object_id, &input.native_data_version);
-                    match (published, candidate.observed.revisions.get(&input.relation_occurrence_id)) {
-                        (Ok(published), Some(current)) => &published == current,
-                        _ => false,
-                    }
-                })
-        });
+        && observed_current
+            .servable_publication()
+            .is_some_and(|publication| {
+                publication.inputs.len() == candidate.observed.revisions.len()
+                    && publication.inputs.iter().all(|input| {
+                        use novarocks_mv::persistence::exact_revision::restore_exact_query_revision;
+                        let published = restore_exact_query_revision(
+                            &input.object_id,
+                            &input.native_data_version,
+                        );
+                        match (
+                            published,
+                            candidate
+                                .observed
+                                .revisions
+                                .get(&input.relation_occurrence_id),
+                        ) {
+                            (Ok(published), Some(current)) => &published == current,
+                            _ => false,
+                        }
+                    })
+            });
     if needs_rebuild {
         let writes_marker = rebuild_marker.is_some();
         if let Some(marker) = rebuild_marker {
@@ -2206,7 +2214,8 @@ fn validate_published_refresh_aggregate_contracts(
     if projection.facts.publication().is_some() && !full {
         novarocks_mv::persistence::aggregate_bindings::validate_published_aggregate_contracts(
             projection.facts.interpretation(),
-        ).map_err(RefreshError::user)?;
+        )
+        .map_err(RefreshError::user)?;
     }
     Ok(())
 }
@@ -2482,9 +2491,7 @@ mod partition_planning_tests {
     };
     use crate::wake::StatusIntakeWake;
     use mv_schema::{MvPartitionContract, MvPartitionFieldContract, MvPartitionTransformContract};
-    use novarocks_query::{
-        cancellation::QueryCancellationView, cpu::QueryBlockingExecutorConfig,
-    };
+    use novarocks_query::{cancellation::QueryCancellationView, cpu::QueryBlockingExecutorConfig};
     use novarocks_spi::connector::{
         ConnectorControlResolver, ConnectorRequestContext, ConnectorStopOwner,
     };
@@ -2679,24 +2686,19 @@ mod partition_planning_tests {
         ));
         let source_revision = projection.facts.source_revision();
         let instance = source_revision.target.instance_id.clone();
-        let binding = novarocks_catalog::test_support::test_control_binding_for(
-            instance.clone(),
-            8,
-        )
-        .with_catalog_properties(crate::mv::domain::test_admission::catalog_properties(
-            &instance,
-        ))
-        .unwrap();
+        let binding =
+            novarocks_catalog::test_support::test_control_binding_for(instance.clone(), 8)
+                .with_catalog_properties(crate::mv::domain::test_admission::catalog_properties(
+                    &instance,
+                ))
+                .unwrap();
         let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
         host.register(binding).unwrap();
         let planning = host.acquire_current(&instance).unwrap();
         let (_product, repository) = crate::mv::domain::test_admission::keyed_product().await;
         let entrance = crate::mv::domain::test_admission::management_entrance();
         let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-            novarocks_mv::readiness::MvKeyedReadinessService::new(
-                repository,
-                Arc::default(),
-            ),
+            novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default()),
             tokio::runtime::Handle::current(),
             entrance.clone(),
         ));

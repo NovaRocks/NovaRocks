@@ -267,7 +267,7 @@ fn projection_rejects_an_unbound_or_malformed_aggregate_layout() {
     let key = projection_by_id_key(expected.mv_id).unwrap();
     let mut dto = projection_dto(&expected);
     let layout = AggregateStateLayout {
-        hash: AggregateStateHash::NativeExchangeV1,
+        hash: AggregateStateHash::ExchangeV1,
         relation_id_field: 1,
         group_hash_field: 2,
         relations: vec![AggregateStateRelation {

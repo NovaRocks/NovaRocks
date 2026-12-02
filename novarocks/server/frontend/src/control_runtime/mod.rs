@@ -46,9 +46,7 @@ pub(crate) mod host;
 pub(crate) mod membership;
 pub(crate) mod metrics;
 
-use crate::native::{
-    data_runtime::FrontendDataRuntime, transport_capacity::NativeTransportCapacity,
-};
+use crate::rpc::{data_runtime::FrontendDataRuntime, transport_capacity::RpcTransportCapacity};
 use crate::task_execution::host::adapter::{
     AttemptActorRegistration, AttemptRegistrationError, PreparedAttemptHost,
 };
@@ -137,7 +135,7 @@ pub(crate) struct FrontendAttemptRuntime {
     registration_open: Mutex<bool>,
     runtime: ActorRuntime<FrontendActor>,
     ledger: RuntimeLedger,
-    layout: NativeTransportCapacity,
+    layout: RpcTransportCapacity,
     host: Arc<HostRegistry>,
     members: Arc<MembershipRegistry>,
     backend_processes: Arc<dyn BackendProcessObservationPort>,
@@ -448,7 +446,7 @@ impl FrontendAttemptRuntime {
     pub(crate) fn ledger(&self) -> &RuntimeLedger {
         &self.ledger
     }
-    pub(crate) fn transport_capacity(&self) -> &NativeTransportCapacity {
+    pub(crate) fn transport_capacity(&self) -> &RpcTransportCapacity {
         &self.layout
     }
     pub(crate) fn metrics(&self, registry: &Registry) -> Result<FrontendRuntimeMetrics, String> {

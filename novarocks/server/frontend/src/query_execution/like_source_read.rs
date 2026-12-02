@@ -28,7 +28,7 @@ use crate::{
 };
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
-    api::{CatalogTableReadBinding, CommandContext, CommandError, StatementNativeHealthFailure},
+    api::{CatalogTableReadBinding, CommandContext, CommandError, StatementBackendHealthFailure},
     cancellation::QueryCancellationView,
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
@@ -108,7 +108,7 @@ pub(crate) struct LikeSourceRead {
     cpu_in_foreign: bool,
     io_in_foreign: bool,
     business_failure: Option<QueryServiceError>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
     closing: bool,
     closed: bool,
     delivered: bool,
@@ -172,7 +172,7 @@ impl LikeSourceRead {
     fn fail(&mut self, error: QueryServiceError) {
         self.business_failure.get_or_insert(error);
     }
-    pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.capture.local_health_failure())
@@ -484,6 +484,6 @@ fn connector(error: ConnectorError) -> QueryServiceError {
 fn unproven(
     message: &'static str,
     cause: Arc<dyn std::error::Error + Send + Sync>,
-) -> StatementNativeHealthFailure {
-    StatementNativeHealthFailure::actual_exit_unproven(message, cause)
+) -> StatementBackendHealthFailure {
+    StatementBackendHealthFailure::actual_exit_unproven(message, cause)
 }

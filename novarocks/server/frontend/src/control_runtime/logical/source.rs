@@ -200,7 +200,7 @@ impl LogicalEffectSource {
             })
             .collect();
         let tails = LogicalTailSource::reserve(
-            executor.native_executor(),
+            executor.backend_executor(),
             &funding,
             geometry.attempts,
             runtime.clone(),
@@ -216,8 +216,8 @@ impl LogicalEffectSource {
             .and_then(|n| n.checked_add(geometry.purposes))
             .expect("original logical header inventory bound");
         let owner_failure_observer = executor
-            .native_executor()
-            .map(|native| native.owner_failure_observer());
+            .backend_executor()
+            .map(|backend| backend.owner_failure_observer());
         Self {
             registration,
             progress_requested,
@@ -370,8 +370,8 @@ impl EffectSource for LogicalEffectSource {
             return None;
         }
         if let LogicalHostEffect::Protocol(effect) = &effect.body
-            && let novarocks_logical_execution::effect::LogicalEffectBody::Native(
-                novarocks_logical_execution::effect::NativeEffect::ActivateAttempt {
+            && let novarocks_logical_execution::effect::LogicalEffectBody::Backend(
+                novarocks_logical_execution::effect::BackendEffect::ActivateAttempt {
                     activation,
                     ..
                 },
@@ -439,9 +439,8 @@ impl EffectSource for LogicalEffectSource {
             },
         };
         let body = if let LogicalHostEffect::Protocol(effect) = &effect.body
-            && let novarocks_logical_execution::effect::LogicalEffectBody::AttemptPort(
-                message,
-            ) = &effect.body
+            && let novarocks_logical_execution::effect::LogicalEffectBody::AttemptPort(message) =
+                &effect.body
         {
             match self
                 .executor
@@ -461,8 +460,8 @@ impl EffectSource for LogicalEffectSource {
         };
         let original = reported_step(guard, kind);
         if let LogicalHostEffect::Protocol(effect) = &effect.body
-            && let novarocks_logical_execution::effect::LogicalEffectBody::Native(
-                novarocks_logical_execution::effect::NativeEffect::ActivateAttempt {
+            && let novarocks_logical_execution::effect::LogicalEffectBody::Backend(
+                novarocks_logical_execution::effect::BackendEffect::ActivateAttempt {
                     activation,
                     ..
                 },
@@ -592,7 +591,7 @@ impl EffectSource for LogicalEffectSource {
                 .expect("same original logical failure proof");
             // Freeze when this original Source first enters failure cleanup,
             // before its failure ticket or cleanup job can be delayed. Later
-            // scans and late Native rows reuse this cut, only shortening it
+            // scans and late Backend rows reuse this cut, only shortening it
             // against terminal/Ready deadlines that already exist.
             let cut = LogicalFailureCut::from_host(now, self.failure_budget);
             self.failure_cut = Some(cut);
@@ -749,7 +748,7 @@ impl EffectSource for LogicalEffectSource {
             if !self.tail_pass_done {
                 self.tails
                     .as_mut()
-                    .expect("original Native tail Source")
+                    .expect("original Tail Source")
                     .begin_pass();
             }
             self.rescan_requested = false;
@@ -1078,7 +1077,7 @@ impl EffectSource for LogicalEffectSource {
                 let header = original.work().retirement_observer();
                 let capture = LogicalFinalCaptures {
                     _executor: self.executor.take().expect("same original executor set"),
-                    _tails: self.tails.take().expect("same original Native tail Source"),
+                    _tails: self.tails.take().expect("same original Tail Source"),
                 };
                 let disposal = HostDisposal::start(
                     &self.runtime,

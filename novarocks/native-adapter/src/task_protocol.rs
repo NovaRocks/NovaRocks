@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native task-protocol RPC boundary.
+//! task-protocol RPC boundary.
 //!
-//! This is the adapter-owned contract between generated Native gRPC handlers
+//! This is the adapter-owned contract between generated GRPC handlers
 //! and a role-local task owner. The RPC service stays thin: it hands a wire
 //! request to this port and encodes what comes back, so nothing above it
 //! interprets a wire shape and nothing below it names one.
@@ -35,8 +35,8 @@ use novarocks_execution_contract::task_execution::identity::{
 use novarocks_execution_contract::task_execution::operation::OperationKind;
 use novarocks_execution_contract::task_execution::operation::OperationOutcome;
 use novarocks_execution_contract::task_execution::status::{SafeDetail, TaskFailureCategory};
-use novarocks_proto_codec::FieldPath;
 use novarocks_proto::novarocks as proto;
+use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::TransportBudget;
 use novarocks_task_codec::identity::{decode_admission_ticket_id, decode_participation_ref};
 use novarocks_task_codec::operation::{
@@ -49,7 +49,7 @@ use novarocks_task_codec::{
 use prost::Message;
 use tokio_stream::Stream;
 
-use crate::native_ingress::NativeIngressOwnership;
+use crate::rpc_ingress::RpcIngressOwnership;
 use crate::static_package_admission::StaticPackageAdmission;
 use novarocks_worker::{
     HostRejection, NodeAdmissionTicketObservation, OperationReceipt, TaskDynamicFilterRead,
@@ -86,15 +86,15 @@ pub type TaskStatusEventStream =
 pub type TaskOperationReceiptAck = proto::task_operation_verdict::Ack;
 
 /// Role-local authority that linearly applies one already decoded task
-/// operation. It never receives a raw Native request.
+/// operation. It never receives a raw RPC request.
 #[tonic::async_trait]
 pub trait TaskOperationBatchApplier: Send + Sync {
     /// Only owner-free codec recorders may accept the component helpers
-    /// without a real Native permit. Production owners require that permit
+    /// without a real RPC permit. Production owners require that permit
     /// before any ticket preflight or operation handoff can occur.
     fn validate_ingress_ownership(
         &self,
-        ownership: Option<&Arc<NativeIngressOwnership>>,
+        ownership: Option<&Arc<RpcIngressOwnership>>,
     ) -> Result<(), tonic::Status>;
 
     /// Applies one domain operation and returns its role-owned receipt.
@@ -108,7 +108,7 @@ pub trait TaskOperationBatchApplier: Send + Sync {
         &self,
         operation: DecodedOperation,
         deadline: Instant,
-        ownership: Option<Arc<NativeIngressOwnership>>,
+        ownership: Option<Arc<RpcIngressOwnership>>,
     ) -> Result<proto::TaskOperationReceipt, tonic::Status>;
 
     /// The Worker owner's participation-bound, read-only ticket observation.
@@ -163,7 +163,7 @@ pub(crate) async fn apply_task_operations_with_ownership_at(
     applier: &dyn TaskOperationBatchApplier,
     request: proto::ApplyTaskOperationsRequest,
     timing: TaskIngressTiming,
-    ownership: Option<Arc<NativeIngressOwnership>>,
+    ownership: Option<Arc<RpcIngressOwnership>>,
 ) -> Result<proto::ApplyTaskOperationsResponse, tonic::Status> {
     applier.validate_ingress_ownership(ownership.as_ref())?;
     let root = FieldPath::root("apply_task_operations");
@@ -317,7 +317,7 @@ pub(crate) async fn apply_task_operations_with_ownership_at(
 }
 
 /// Validates the closed control schema and awaits each original owner in order.
-/// Its Native ingress class remains independently admitted.
+/// Its RPC ingress class remains independently admitted.
 pub async fn apply_task_control_operations(
     applier: &dyn TaskOperationBatchApplier,
     request: proto::ApplyTaskControlOperationsRequest,
@@ -337,7 +337,7 @@ pub(crate) async fn apply_task_control_operations_with_ownership_at(
     applier: &dyn TaskOperationBatchApplier,
     request: proto::ApplyTaskControlOperationsRequest,
     timing: TaskIngressTiming,
-    ownership: Option<Arc<NativeIngressOwnership>>,
+    ownership: Option<Arc<RpcIngressOwnership>>,
 ) -> Result<proto::ApplyTaskOperationsResponse, tonic::Status> {
     applier.validate_ingress_ownership(ownership.as_ref())?;
     let operations = decode_control_operation_batch(
@@ -385,7 +385,7 @@ async fn apply_decoded_operations(
     waits: &[Duration],
     ticket_preflight: &[Option<(AdmissionTicketId, ParticipationRef, Instant)>],
     timing: TaskIngressTiming,
-    ownership: Option<Arc<NativeIngressOwnership>>,
+    ownership: Option<Arc<RpcIngressOwnership>>,
 ) -> Result<proto::ApplyTaskOperationsResponse, tonic::Status> {
     let mut receipts = Vec::with_capacity(operations.len());
     for (index, (operation, max_wait)) in operations
@@ -456,7 +456,7 @@ pub fn host_rejection_status(rejection: HostRejection) -> tonic::Status {
     }
 }
 
-/// Projects one task's dynamic-filter advertisement onto its Native read
+/// Projects one task's dynamic-filter advertisement onto its RPC read
 /// response without treating an unprojectable payload as an empty version.
 pub fn encode_dynamic_filter_read(
     identity: TaskIdentity,
@@ -480,7 +480,7 @@ pub fn encode_dynamic_filter_read(
 }
 
 /// Encodes one role-owner receipt without inventing an acknowledgement whose
-/// state the Native wire cannot represent.
+/// state the RPC wire cannot represent.
 pub fn encode_operation_receipt<T>(
     receipt: &OperationReceipt<T>,
     encode_ack: impl FnOnce(&T) -> Option<TaskOperationReceiptAck>,
@@ -514,7 +514,7 @@ pub fn encode_operation_receipt<T>(
     Ok(encode_receipt(receipt.operation_id(), result))
 }
 
-/// The Native task-protocol ingress port.
+/// The task-protocol ingress port.
 ///
 /// Every method takes the wire request and returns the wire response, because
 /// this is the wire boundary. A `tonic::Status` here means the request could
@@ -543,7 +543,7 @@ pub trait TaskExecutionIngress: Send + Sync {
         &self,
         request: proto::ApplyTaskOperationsRequest,
         timing: TaskIngressTiming,
-        ownership: Arc<NativeIngressOwnership>,
+        ownership: Arc<RpcIngressOwnership>,
     ) -> Result<proto::ApplyTaskOperationsResponse, tonic::Status>;
 
     /// Applies the closed, bounded control operation schema using the same
@@ -557,7 +557,7 @@ pub trait TaskExecutionIngress: Send + Sync {
         &self,
         request: proto::ApplyTaskControlOperationsRequest,
         timing: TaskIngressTiming,
-        ownership: Arc<NativeIngressOwnership>,
+        ownership: Arc<RpcIngressOwnership>,
     ) -> Result<proto::ApplyTaskOperationsResponse, tonic::Status>;
 
     /// Opens one logical subscription, resuming from the given per-task
@@ -569,7 +569,7 @@ pub trait TaskExecutionIngress: Send + Sync {
         &self,
         request: proto::SubscribeTaskStatusRequest,
         deadline: Instant,
-        ownership: Arc<NativeIngressOwnership>,
+        ownership: Arc<RpcIngressOwnership>,
     ) -> Result<TaskStatusEventStream, tonic::Status>;
 
     async fn fetch_task_dynamic_filters(
@@ -601,8 +601,8 @@ mod tests {
     use novarocks_proto_codec::FieldPath;
     use novarocks_task_codec::operation::{
         CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
-        DecodedCoveredSubscription, MAX_NATIVE_ROOT_RESULT_PAYLOAD_BYTES,
-        NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES, decode_covered_status_event,
+        DecodedCoveredSubscription, MAX_ROOT_RESULT_PAYLOAD_BYTES,
+        RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, decode_covered_status_event,
         decode_covered_subscribe_task_status, encode_covered_status_event,
         encode_covered_subscribe_task_status,
     };
@@ -616,9 +616,9 @@ mod tests {
     use prost::Message;
 
     #[test]
-    fn native_root_payload_ceiling_fits_the_actual_grpc_response_envelope() {
-        let payload_bytes = usize::try_from(MAX_NATIVE_ROOT_RESULT_PAYLOAD_BYTES)
-            .expect("the Native result ceiling fits usize");
+    fn rpc_root_payload_ceiling_fits_the_actual_grpc_response_envelope() {
+        let payload_bytes =
+            usize::try_from(MAX_ROOT_RESULT_PAYLOAD_BYTES).expect("the Result ceiling fits usize");
         let response = proto::FetchRootResultResponse {
             root_task: Some(novarocks_task_codec::identity::encode_task_identity(
                 TaskIdentity::new(
@@ -654,9 +654,9 @@ mod tests {
         };
         let encoded_bytes = response.encoded_len();
         assert!(
-            encoded_bytes <= NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+            encoded_bytes <= RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
             "the maximum legal payload produces a {encoded_bytes}-byte response above the {}-byte decode ceiling",
-            NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES
+            RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
         );
     }
 
@@ -675,7 +675,7 @@ mod tests {
         }
 
         // The wire oracle uses the production decoder, pure source and actual
-        // Native projection. It creates no second production subscription port.
+        // RPC projection. It creates no second production subscription port.
         fn subscribe(
             &mut self,
             request: proto::SubscribeTaskStatusRequest,
@@ -720,10 +720,10 @@ mod tests {
                 .select_next(id)
                 .expect("source selection")
                 .expect("owed frame");
-            let wire = encode_frame(&selected.frame, 7).expect("actual Native projection");
-            assert!(wire.encoded_len() <= NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES);
+            let wire = encode_frame(&selected.frame, 7).expect("actual projection");
+            assert!(wire.encoded_len() <= RPC_GRPC_DECODED_MESSAGE_MAX_BYTES);
             let event = decode_covered_status_event(&wire, FieldPath::root("covered_stream"))
-                .expect("Native emits a valid covered frame");
+                .expect("the RPC stream emits a valid covered frame");
             // Selection alone does not advance the source's delivered prefix.
             self.source
                 .note_delivered(id, selected.delivery_id)
@@ -838,7 +838,7 @@ mod tests {
             }),
             source_revision: None,
         })
-        .expect("Native bookmark projection");
+        .expect("RPC bookmark projection");
         let frame = decode_covered_status_event(&wire, FieldPath::root("covered_stream"))
             .expect("valid bookmark wire");
         let CoveredStatusStreamFact::Bookmark(bookmark) = frame.fact else {
@@ -929,7 +929,7 @@ mod tests {
     }
 
     #[test]
-    fn covered_frame_respects_native_bound_and_rejects_oversized_membership() {
+    fn covered_frame_respects_rpc_bound_and_rejects_oversized_membership() {
         let (fixture, a, _) = covered_fixture();
         let members: Vec<_> = (1..=4096)
             .map(|task| {
@@ -952,7 +952,7 @@ mod tests {
             7,
         )
         .expect("legal maximum membership encodes");
-        assert!(wire.encoded_len() <= NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES);
+        assert!(wire.encoded_len() <= RPC_GRPC_DECODED_MESSAGE_MAX_BYTES);
         let mut too_many = members;
         too_many.push(TaskIdentity::new(
             a.query_execution_id(),

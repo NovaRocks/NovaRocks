@@ -48,9 +48,7 @@ use crate::{
         write_session::ConnectorWriteSession,
     },
 };
-use novarocks_query::admitted_query_context::{
-    QueryExecutionContext, QueryResultCapacityBinding,
-};
+use novarocks_query::admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding};
 use novarocks_spi::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 
 /// The caller has already received these exact facts in its original Action.

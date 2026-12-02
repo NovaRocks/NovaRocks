@@ -16,7 +16,7 @@
 // under the License.
 
 //! The optional Variant numeric projection. Its bounded token is validated
-//! against the semantic scalar by the same lexer used for native JSON input.
+//! against the semantic scalar by the same lexer used for JSON value input.
 
 use novarocks_json_value_format::{PRESENTED_NUMBER, SCALAR};
 

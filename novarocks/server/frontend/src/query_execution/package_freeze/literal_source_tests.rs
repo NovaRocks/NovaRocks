@@ -24,7 +24,7 @@ use novarocks_type_contract::FunctionValueType;
 use std::sync::Arc;
 
 #[test]
-fn native_decimal_array_and_temporal_literal_compile_sources_remain_valid() {
+fn decimal_array_and_temporal_literal_compile_sources_remain_valid() {
     use arrow::datatypes::{DataType, Field};
     let decimal_items = DataType::List(Arc::new(Field::new(
         "item",
@@ -76,11 +76,10 @@ fn native_decimal_array_and_temporal_literal_compile_sources_remain_valid() {
 fn assert_checked_packages_for_source(sql: &str, owner: SqlAuthoredPhysicalPlan) {
     let control = SqlCompileControl::unbounded();
     let fragment_count = owner.plan().fragments().len();
-    let candidate =
-        novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
-            owner, &control,
-        )
-        .unwrap_or_else(|error| panic!("real SQL plan candidate for {sql}: {error:#?}"));
+    let candidate = novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
+        owner, &control,
+    )
+    .unwrap_or_else(|error| panic!("real SQL plan candidate for {sql}: {error:#?}"));
     let packages = extract_checked_packages(
         &candidate,
         &std::collections::BTreeMap::new(),
@@ -157,7 +156,7 @@ fn assert_real_null_list_cast(
     );
     for (field, (name, expected_items, expected_type)) in result.fields().iter().zip(&expected) {
         // This compiler fixture exposes the original expression declaration.
-        // Final client aliases are checked by the native SQL result oracle.
+        // Final client aliases are checked by the SQL result oracle.
         assert_eq!(&field.ty, expected_type, "{sql}: {name}");
         assert_eq!(
             field.ty.try_to_field(*name).unwrap(),

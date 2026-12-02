@@ -16,8 +16,8 @@
 // under the License.
 
 //! Actual ordered-filter creator contracts. Inputs and expected rows are
-//! declared locally; the original typed ingress, native charge, host and
-//! construction factory are real. These tests attest no Native/GLOBAL peak.
+//! declared locally; the original typed ingress, charge, host and
+//! construction factory are real. These tests attest no process/GLOBAL peak.
 
 use super::*;
 use crate::exec::chunk::typed_fixture;
@@ -406,20 +406,20 @@ fn ordered_filter_creator_zero_delta_keeps_a_real_cold_extent_for_a_declared_pro
     let tracker = fixture.tracker.clone();
     let source_stock = fixture.source_stock;
     assert!(source_stock > 0);
-    let native_input = fixture.input.take().unwrap();
-    let authority = native_input.source_authority().owner_identity();
+    let input = fixture.input.take().unwrap();
+    let authority = input.source_authority().owner_identity();
     // This is an explicitly declared zero-column projection of an actual
-    // nonzero native input, not a claim that the installed Scan emits zero
-    // channels. The empty subset retains that SAME original native account;
+    // nonzero input, not a claim that the installed Scan emits zero
+    // channels. The empty subset retains that SAME original account;
     // neither an empty schema nor a dummy allocation authors source authority.
     let batch = RecordBatch::try_new_with_options(
         Arc::new(Schema::empty()),
         vec![],
-        &RecordBatchOptions::new().with_row_count(Some(native_input.len())),
+        &RecordBatchOptions::new().with_row_count(Some(input.len())),
     )
     .unwrap();
     let mut projection = typed_fixture::chunk(batch, &[], &[]);
-    projection.retain_source_buffer_funding(&native_input);
+    projection.retain_source_buffer_funding(&input);
     assert_eq!(projection.source_authority().owner_identity(), authority);
     fixture.construction = fixture
         ._factory
@@ -427,7 +427,7 @@ fn ordered_filter_creator_zero_delta_keeps_a_real_cold_extent_for_a_declared_pro
         .unwrap();
     fixture.input = Some(projection);
     // Keep the actual original input alive until the subset enters the real
-    // creator. There is no fabricated zero-byte native grant at this boundary.
+    // creator. There is no fabricated zero-byte grant at this boundary.
     let mut output = fixture
         .apply(&mixed_mask(), &Control::running())
         .unwrap()
@@ -439,7 +439,7 @@ fn ordered_filter_creator_zero_delta_keeps_a_real_cold_extent_for_a_declared_pro
     assert!(output.memory_lease().is_none());
     assert!(output.take_memory_lease().is_none());
     assert_eq!(output.source_authority().owner_identity(), authority);
-    drop(native_input);
+    drop(input);
     drop(fixture);
     assert!(
         tracker.current() > source_stock,

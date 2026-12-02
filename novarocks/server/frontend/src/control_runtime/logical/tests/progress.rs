@@ -51,7 +51,7 @@ pub(super) async fn until(
     }
     let actual = fixture.observe(logical);
     panic!(
-        "the actual shared LP/AP runtime did not satisfy its bounded progress oracle: actor={:?}, next_deadline={:?}, failed={}, exited={}, request_occupied={}, fact_occupied={}, error={:?}, governor={:?}, received={:?}, native_cleanup={:?}, effects={:?}",
+        "the actual shared LP/AP runtime did not satisfy its bounded progress oracle: actor={:?}, next_deadline={:?}, failed={}, exited={}, request_occupied={}, fact_occupied={}, error={:?}, governor={:?}, received={:?}, cleanup={:?}, effects={:?}",
         fixture.runtime().snapshot(actual.registration.actor()),
         fixture.runtime().next_deadline(),
         actual.failed,
@@ -61,7 +61,7 @@ pub(super) async fn until(
         actual.error,
         actual.governor,
         actual.received,
-        actual.native_cleanup,
+        actual.cleanup,
         actual.effects,
     );
 }

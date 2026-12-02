@@ -82,7 +82,8 @@ pub(crate) struct ParticipationLifecycle {
     retained: bool,
     // Frozen observation from the original committed compaction fact, never
     // reconstructed from a directory address or a failed Core.
-    compact_inventory: Option<novarocks_worker_decisions::retention::RetainedParticipationInventory>,
+    compact_inventory:
+        Option<novarocks_worker_decisions::retention::RetainedParticipationInventory>,
     failed_custodian: bool,
     expired: bool,
     failed_intent: Option<ControlLifecycleFact>,

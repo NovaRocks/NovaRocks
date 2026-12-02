@@ -24,12 +24,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use novarocks_spi::connector::{ConnectorExactSemanticRevision, ConnectorTableObjectId};
 use novarocks_sql_parser::ast::{
     Expr, FunctionCall, Ident, Literal, LiteralKind, ObjectName, Query, Select, SelectItem,
     SetExpr, TypeName, Visit, WindowSpecification, walk_expr, walk_function_call, walk_object_name,
     walk_query, walk_type_name,
 };
-use novarocks_spi::connector::{ConnectorExactSemanticRevision, ConnectorTableObjectId};
 
 use crate::binding::SqlTableBindingId;
 use crate::catalog::PlannerTableProvider;
@@ -3122,7 +3122,9 @@ impl CompletionRetainedBytes {
                 }
             }
         }
-        self.add_vec_capacity::<novarocks_sql_parser::ast::WindowDefinition>(select.windows.capacity());
+        self.add_vec_capacity::<novarocks_sql_parser::ast::WindowDefinition>(
+            select.windows.capacity(),
+        );
         for window in &select.windows {
             self.add_window_spec_containers(&window.specification);
         }
@@ -3307,23 +3309,31 @@ impl Visit for CompletionRetainedBytes {
         novarocks_sql_parser::ast::walk_json_path_invocation(self, node);
     }
     fn visit_json_object(&mut self, node: &novarocks_sql_parser::ast::JsonObject) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::JsonObjectMember>(node.members.capacity());
+        self.add_vec_capacity::<novarocks_sql_parser::ast::JsonObjectMember>(
+            node.members.capacity(),
+        );
         novarocks_sql_parser::ast::walk_json_object(self, node);
     }
     fn visit_json_array(&mut self, node: &novarocks_sql_parser::ast::JsonArray) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::JsonArrayElement>(node.elements.capacity());
+        self.add_vec_capacity::<novarocks_sql_parser::ast::JsonArrayElement>(
+            node.elements.capacity(),
+        );
         novarocks_sql_parser::ast::walk_json_array(self, node);
     }
     fn visit_json_table(&mut self, node: &novarocks_sql_parser::ast::JsonTable) {
         self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonTable>());
-        self.add_vec_capacity::<novarocks_sql_parser::ast::JsonTableColumn>(node.columns.capacity());
+        self.add_vec_capacity::<novarocks_sql_parser::ast::JsonTableColumn>(
+            node.columns.capacity(),
+        );
         novarocks_sql_parser::ast::walk_json_table(self, node);
     }
     fn visit_json_table_nested_columns(
         &mut self,
         node: &novarocks_sql_parser::ast::JsonTableNestedColumns,
     ) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::JsonTableColumn>(node.columns.capacity());
+        self.add_vec_capacity::<novarocks_sql_parser::ast::JsonTableColumn>(
+            node.columns.capacity(),
+        );
         novarocks_sql_parser::ast::walk_json_table_nested_columns(self, node);
     }
     fn visit_json_table_plan_siblings(
@@ -3357,25 +3367,31 @@ impl Visit for CompletionRetainedBytes {
     fn visit_expr(&mut self, expression: &Expr) {
         self.add(std::mem::size_of::<Expr>());
         match expression {
-            Expr::JsonConstructor(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonConstructor>())
-            }
+            Expr::JsonConstructor(_) => self.add(std::mem::size_of::<
+                novarocks_sql_parser::ast::JsonConstructor,
+            >()),
             Expr::JsonExists(_) => {
                 self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonExists>())
             }
-            Expr::JsonValue(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonValue>()),
-            Expr::JsonQuery(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonQuery>()),
+            Expr::JsonValue(_) => {
+                self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonValue>())
+            }
+            Expr::JsonQuery(_) => {
+                self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonQuery>())
+            }
             Expr::JsonSerialize(_) => {
                 self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonSerialize>())
             }
             Expr::JsonObject(_) => {
                 self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonObject>())
             }
-            Expr::JsonArray(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonArray>()),
-
-            Expr::Dereference(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::DereferenceExpr>())
+            Expr::JsonArray(_) => {
+                self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonArray>())
             }
+
+            Expr::Dereference(_) => self.add(std::mem::size_of::<
+                novarocks_sql_parser::ast::DereferenceExpr,
+            >()),
             Expr::Subscript(_) => {
                 self.add(std::mem::size_of::<novarocks_sql_parser::ast::SubscriptExpr>())
             }
@@ -3393,7 +3409,9 @@ impl Visit for CompletionRetainedBytes {
                 self.add_vec_capacity::<Expr>(expression.values.capacity());
             }
             Expr::SearchedCase(expression) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::SearchedCaseExpr>());
+                self.add(std::mem::size_of::<
+                    novarocks_sql_parser::ast::SearchedCaseExpr,
+                >());
                 self.add_vec_capacity::<novarocks_sql_parser::ast::WhenClause>(
                     expression.when_clauses.capacity(),
                 );
@@ -3414,7 +3432,9 @@ impl Visit for CompletionRetainedBytes {
                 novarocks_sql_parser::ast::IntervalValueExpression,
             >()),
             Expr::GroupingOperation(node) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::GroupingOperation>());
+                self.add(std::mem::size_of::<
+                    novarocks_sql_parser::ast::GroupingOperation,
+                >());
                 self.add_vec_capacity::<Expr>(node.grouping_columns.capacity());
             }
             Expr::MethodCall(node) => {
@@ -3424,7 +3444,9 @@ impl Visit for CompletionRetainedBytes {
                 );
             }
             Expr::StaticMethodCall(node) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::StaticMethodCall>());
+                self.add(std::mem::size_of::<
+                    novarocks_sql_parser::ast::StaticMethodCall,
+                >());
                 self.add_vec_capacity::<novarocks_sql_parser::ast::CallArgument>(
                     node.arguments.capacity(),
                 );
@@ -3438,9 +3460,13 @@ impl Visit for CompletionRetainedBytes {
             | Expr::CurrentTimestamp(_)
             | Expr::LocalTime(_)
             | Expr::LocalTimestamp(_) => {}
-            Expr::Extract(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::ExtractExpr>()),
+            Expr::Extract(_) => {
+                self.add(std::mem::size_of::<novarocks_sql_parser::ast::ExtractExpr>())
+            }
             Expr::If(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::IfExpr>()),
-            Expr::NullIf(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::NullIfExpr>()),
+            Expr::NullIf(_) => {
+                self.add(std::mem::size_of::<novarocks_sql_parser::ast::NullIfExpr>())
+            }
             Expr::Coalesce(node) => {
                 self.add(std::mem::size_of::<novarocks_sql_parser::ast::CoalesceExpr>());
                 self.add_vec_capacity::<Expr>(node.operands.capacity());
@@ -3451,10 +3477,16 @@ impl Visit for CompletionRetainedBytes {
                 self.add_vec_capacity::<Expr>(node.arguments.capacity());
             }
             Expr::Cast(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::CastExpr>()),
-            Expr::Exists(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::ExistsExpr>()),
-            Expr::Unique(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::UniqueExpr>()),
+            Expr::Exists(_) => {
+                self.add(std::mem::size_of::<novarocks_sql_parser::ast::ExistsExpr>())
+            }
+            Expr::Unique(_) => {
+                self.add(std::mem::size_of::<novarocks_sql_parser::ast::UniqueExpr>())
+            }
             Expr::WindowOperation(operation) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::WindowOperation>());
+                self.add(std::mem::size_of::<
+                    novarocks_sql_parser::ast::WindowOperation,
+                >());
                 self.add_window_containers(&operation.window);
             }
             Expr::Array(expression) => {
@@ -3506,12 +3538,16 @@ impl Visit for CompletionRetainedBytes {
         novarocks_sql_parser::ast::walk_generic_data_type(self, node);
     }
     fn visit_row_data_type(&mut self, node: &novarocks_sql_parser::ast::RowDataType) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::RowDataTypeField>(node.fields.capacity());
+        self.add_vec_capacity::<novarocks_sql_parser::ast::RowDataTypeField>(
+            node.fields.capacity(),
+        );
         novarocks_sql_parser::ast::walk_row_data_type(self, node);
     }
     fn visit_date_time_data_type(&mut self, node: &novarocks_sql_parser::ast::DateTimeDataType) {
         if node.precision.is_some() {
-            self.add(std::mem::size_of::<novarocks_sql_parser::ast::DataTypeParameter>());
+            self.add(std::mem::size_of::<
+                novarocks_sql_parser::ast::DataTypeParameter,
+            >());
         }
         novarocks_sql_parser::ast::walk_date_time_data_type(self, node);
     }
@@ -3526,7 +3562,9 @@ impl Visit for CompletionRetainedBytes {
         node: &novarocks_sql_parser::ast::SimpleIntervalQualifier,
     ) {
         if node.precision.is_some() {
-            self.add(std::mem::size_of::<novarocks_sql_parser::ast::DataTypeParameter>());
+            self.add(std::mem::size_of::<
+                novarocks_sql_parser::ast::DataTypeParameter,
+            >());
         }
         novarocks_sql_parser::ast::walk_simple_interval_qualifier(self, node);
     }
@@ -3535,7 +3573,9 @@ impl Visit for CompletionRetainedBytes {
         node: &novarocks_sql_parser::ast::CompositeIntervalQualifier,
     ) {
         if node.precision.is_some() {
-            self.add(std::mem::size_of::<novarocks_sql_parser::ast::DataTypeParameter>());
+            self.add(std::mem::size_of::<
+                novarocks_sql_parser::ast::DataTypeParameter,
+            >());
         }
         novarocks_sql_parser::ast::walk_composite_interval_qualifier(self, node);
     }
@@ -3549,7 +3589,9 @@ impl Visit for CompletionRetainedBytes {
                 fractional_precision: Some(_)
             }
         ) {
-            self.add(std::mem::size_of::<novarocks_sql_parser::ast::DataTypeParameter>());
+            self.add(std::mem::size_of::<
+                novarocks_sql_parser::ast::DataTypeParameter,
+            >());
         }
         novarocks_sql_parser::ast::walk_interval_qualifier_field(self, node);
     }
@@ -4475,7 +4517,8 @@ mod tests {
         let SetExpr::Select(select) = query.body.as_mut() else {
             panic!("SELECT")
         };
-        let capacity = LIMIT / std::mem::size_of::<novarocks_sql_parser::ast::JsonObjectMember>() + 1;
+        let capacity =
+            LIMIT / std::mem::size_of::<novarocks_sql_parser::ast::JsonObjectMember>() + 1;
         select.projection[0] = novarocks_sql_parser::build::item(
             Expr::JsonObject(novarocks_sql_parser::ast::AstBox::new(
                 novarocks_sql_parser::ast::JsonObject {
@@ -4837,7 +4880,7 @@ mod tests {
     }
 
     #[test]
-    fn native_computed_aggregate_rewrite_matches_definition_shape() {
+    fn computed_aggregate_rewrite_matches_definition_shape() {
         use crate::optimizer::{
             Memo,
             cascades_rules::mv_rewrite::rule::MvRewriteRule,

@@ -115,8 +115,8 @@ fn client_seal_with_zero_activity_requires_actual_producer_exit_and_cannot_reope
     let tail = binding.try_clone().unwrap();
     let old = binding.try_window_alias().unwrap();
     let old_manifest = old.internal_manifest_binding().unwrap().unwrap().clone();
-    let authority = old.native_action_authority().unwrap();
-    let quote = NativeAsyncActionQuote::for_original_native_transport(
+    let authority = old.backend_action_authority().unwrap();
+    let quote = RpcAsyncActionQuote::for_original_rpc_transport(
         std::num::NonZeroU64::MIN,
         std::num::NonZeroU64::MIN,
         std::num::NonZeroU64::MIN,
@@ -182,7 +182,7 @@ fn client_seal_with_zero_activity_requires_actual_producer_exit_and_cannot_reope
             .is_pending(),
         "producer seal and activity zero do not substitute for actual body exit"
     );
-    producer.native_body_exited().unwrap();
+    producer.body_exited().unwrap();
     drive(&mut driver);
     {
         let state = binding.activity.state.lock().unwrap();
@@ -214,7 +214,7 @@ fn client_seal_with_zero_activity_requires_actual_producer_exit_and_cannot_reope
             .is_err()
     );
     assert!(
-        old.native_action_source(JointLane::Foreground, quote)
+        old.backend_action_source(JointLane::Foreground, quote)
             .is_err()
     );
     assert!(
@@ -227,7 +227,7 @@ fn client_seal_with_zero_activity_requires_actual_producer_exit_and_cannot_reope
     let projected = old.for_child(&descendant.scope()).unwrap();
     assert!(projected.internal_manifest_binding().unwrap().is_none());
     assert!(
-        projected.native_action_authority().is_err(),
+        projected.backend_action_authority().is_err(),
         "erasing manifest cannot erase the compute stamp"
     );
     assert!(QueryResultCapacityBinding::try_new(&descendant.scope(), projected).is_err());
@@ -280,7 +280,7 @@ fn client_custody_uses_the_original_invoiced_activity_layout() {
         QueryResultCapacityBinding::fixed_backing_layout().unwrap(),
         actual
     );
-    // The reference moved into OriginalNativePreparation is inline; it creates
+    // The reference moved into OriginalBackendPreparation is inline; it creates
     // no second activity allocation or holder of a positive computation pin.
     let producer = std::alloc::Layout::new::<std::sync::Arc<ResultCapacityActivity>>()
         .extend(std::alloc::Layout::new::<WorkScope>())
@@ -303,7 +303,7 @@ fn client_custody_uses_the_original_invoiced_activity_layout() {
 #[test]
 fn owned_internal_read_uses_original_positive_grant_and_retains_data_after_actual_position_exit() {
     // Real WC admission and the same Root-stage constructor, with one actual
-    // Internal position. No Native/pump cut is fabricated in this unit test.
+    // Internal position. No pump cut is fabricated in this unit test.
     let count = 8;
     let control = WorkloadControl::try_new_counted(WorkloadConfig {
         root_limit: count,
@@ -376,7 +376,7 @@ fn owned_internal_read_uses_original_positive_grant_and_retains_data_after_actua
             .unwrap()
             .is_none()
     );
-    assert!(projected.native_action_authority().is_err());
+    assert!(projected.backend_action_authority().is_err());
     let mut target = Some(retention.clone());
     assert!(
         QueryResultCapacityBinding::from_owned_internal_computation_in(
@@ -480,8 +480,8 @@ fn owned_internal_read_uses_original_positive_grant_and_retains_data_after_actua
     let tail = binding.try_clone().unwrap();
     let old = binding.try_window_alias().unwrap();
     let old_manifest = old.internal_manifest_binding().unwrap().unwrap().clone();
-    let authority = old.native_action_authority().unwrap();
-    let quote = NativeAsyncActionQuote::for_original_native_transport(
+    let authority = old.backend_action_authority().unwrap();
+    let quote = RpcAsyncActionQuote::for_original_rpc_transport(
         std::num::NonZeroU64::MIN,
         std::num::NonZeroU64::MIN,
         std::num::NonZeroU64::MIN,
@@ -522,9 +522,9 @@ fn owned_internal_read_uses_original_positive_grant_and_retains_data_after_actua
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_pending()
     );
-    // Exercise the existing private Native-body fallback author. The separate
+    // Exercise the existing private body fallback author. The separate
     // supervisor tests exercise the real pump/driver cut with retained cleanup.
-    producer.native_body_exited().unwrap();
+    producer.body_exited().unwrap();
     assert_eq!(capacity.snapshot().held_positions, [0; 4]);
     drive(&mut driver);
     let mut ready = match Pin::new(&mut second).poll(&mut Context::from_waker(Waker::noop())) {

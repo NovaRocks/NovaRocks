@@ -17,10 +17,10 @@
 
 use std::collections::BTreeMap;
 
-use novarocks_sql_parser::ast::{Ident, ObjectName};
 use novarocks_spi::connector::{
     ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
 };
+use novarocks_sql_parser::ast::{Ident, ObjectName};
 use novarocks_types::naming::{
     DEFAULT_CATALOG, TableIdentity, normalize_identifier, resolve_catalog_namespace_name,
 };

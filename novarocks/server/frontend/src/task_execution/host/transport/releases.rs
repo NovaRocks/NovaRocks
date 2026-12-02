@@ -79,8 +79,8 @@ async fn return_original_input_author(original: OriginalInputAuthorReturnObligat
 }
 
 pub(super) enum ReleaseCapture {
-    NativeOriginals(
-        Box<crate::query_execution::native_execution_adapter::AttemptSourceOriginalsObligation>,
+    BackendOriginals(
+        Box<crate::query_execution::backend_execution_adapter::AttemptSourceOriginalsObligation>,
     ),
     FailureResidual(
         Arc<crate::task_execution::host::failure_residual::OriginalFailureResidualRecord>,
@@ -96,7 +96,7 @@ pub(super) enum ReleaseCapture {
 impl ReleaseCapture {
     pub(super) fn dispose(self) {
         match self {
-            Self::NativeOriginals(original) => original.dispose_on_executor(),
+            Self::BackendOriginals(original) => original.dispose_on_executor(),
             Self::FailureResidual(original) => original.dispose_on_executor(),
             Self::InputAuthor(original) => std::panic::resume_unwind(Box::new(original)),
             Self::Original(original) => drop(original),

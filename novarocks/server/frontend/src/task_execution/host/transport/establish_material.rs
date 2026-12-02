@@ -55,9 +55,9 @@ pub(crate) struct AttemptEstablishMaterial {
     rows: BTreeMap<ParticipationRef, EstablishRow>,
 }
 
-/// Native construction retains each returned rich fact before invoking any
+/// construction retains each returned rich fact before invoking any
 /// opaque getter. An interrupted freeze is never restarted; the original
-/// pending row stays here for the same Native cleanup owner.
+/// pending row stays here for the same Backend cleanup owner.
 pub(crate) struct EstablishMaterialPreparation {
     started: bool,
     completed: bool,
@@ -194,7 +194,7 @@ impl EstablishMaterialPreparation {
 }
 
 impl AttemptEstablishMaterial {
-    /// The content getters ran during original Native preparation. Poller
+    /// The content getters ran during original Backend preparation. Poller
     /// projection reads only these frozen facts and the same canonical request.
     pub(crate) fn authorization_facts(
         &self,

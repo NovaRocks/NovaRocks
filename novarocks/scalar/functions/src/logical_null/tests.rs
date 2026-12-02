@@ -184,7 +184,7 @@ fn count_null_inspection_preserves_control_failure_and_rejects_bad_address() {
 }
 
 #[test]
-fn invalid_row_address_keeps_the_native_source_without_input_ownership() {
+fn invalid_row_address_keeps_the_source_without_input_ownership() {
     use novarocks_failure_types::{FailureClass, FailureProjection};
     let array = arrow_array::Int64Array::from(vec![1]);
     let error =

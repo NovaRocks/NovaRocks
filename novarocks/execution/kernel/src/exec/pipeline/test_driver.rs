@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native caller for finite CPU component fixtures. It retains one real turn,
+//! RPC caller for finite CPU component fixtures. It retains one real turn,
 //! returns complete step facts, and never buffers an unpublished output. Tests
 //! with external waits, root grants, physical exits or exact per-step quotas
 //! drive those owners explicitly instead. Execution's affected component tests
@@ -230,7 +230,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         }
     }
     /// Collect the published values of one finite synchronous input. Sources,
-    /// async admission and root-covered inputs use their explicit native calls.
+    /// async admission and root-covered inputs use their explicit calls.
     pub(crate) fn input_and_collect(&mut self, chunk: Chunk) -> ExecutionResult<Vec<Chunk>> {
         let mut step = self.accept_admissible(chunk)?;
         let mut output = Vec::new();

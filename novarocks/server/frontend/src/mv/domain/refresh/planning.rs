@@ -168,7 +168,7 @@ pub(crate) struct BaselinePredecessors {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefreshStateBaseline {
     SnapshotBacked {
-        /// Ordered P inputs. Provider-native data versions remain opaque; a
+        /// Ordered P inputs. Provider data versions remain opaque; a
         /// consumer that needs a typed selector must ask the provider rather
         /// than reconstructing one from these bytes.
         previous_sources: Vec<RefreshStateBaselineSource>,

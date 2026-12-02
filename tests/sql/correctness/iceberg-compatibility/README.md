@@ -73,7 +73,7 @@ The same fixture's `empty-int`, `empty-bigint`, and `empty-region` modes supply
 the three `iceberg-dml/variant_*` cases. Those cases bind an explicit REST
 catalog locally and keep Hadoop as the ordinary suite backend. Empty tables
 keep the original field nullability and have no data files or snapshot,
-including for the row-lineage and region-partition targets. Native subscript
+including for the row-lineage and region-partition targets. NovaRocks subscript
 and CAST cases exercise row selection, value conversion and write refusal.
 The `trino-interop/encoding-conformance` scenario exercises the two populated
 Java layouts and checks their exact primitive types through VARIANT_BINARY.

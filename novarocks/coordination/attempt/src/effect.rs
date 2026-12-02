@@ -244,7 +244,7 @@ pub enum EffectBody {
     },
     /// First freeze the exact original Establish allocation in the canonical
     /// host record, then forward its matching authorization request. The same
-    /// allocation is resolved by Native transport after the logical reply.
+    /// allocation is resolved by RPC transport after the logical reply.
     EstablishAuthorization {
         operation: OperationIntent,
         request: AttemptToLogical<AttemptFailure>,

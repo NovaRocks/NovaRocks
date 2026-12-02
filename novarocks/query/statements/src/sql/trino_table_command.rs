@@ -17,7 +17,6 @@
 
 //! Lower typed table statements to the existing command and binding owners.
 
-use novarocks_sql_parser::{Span, ast};
 use novarocks_spi::connector::{
     ConnectorProviderId, DdlPropertyChange, DdlPropertyDeclaration, DdlPropertyValue,
 };
@@ -29,6 +28,7 @@ use novarocks_sql::semantic::{
         IcebergTableSqlAction,
     },
 };
+use novarocks_sql_parser::{Span, ast};
 use novarocks_type_contract::{CompilePhase, PureCompileControl};
 
 use super::property_admit::DdlPropertyScope;

@@ -201,9 +201,9 @@ impl DistinctComputationError {
     }
 }
 fn distinct_contract(detail: impl std::fmt::Display) -> DistinctComputationError {
-    DistinctComputationError::Contract(
-        novarocks_failure_types::BoundedDetail::truncating_display(detail),
-    )
+    DistinctComputationError::Contract(novarocks_failure_types::BoundedDetail::truncating_display(
+        detail,
+    ))
 }
 fn numeric_overflow() -> DistinctComputationError {
     DistinctComputationError::NumericOverflow(None)

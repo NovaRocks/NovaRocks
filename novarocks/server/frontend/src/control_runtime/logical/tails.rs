@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original Native tail and joined producer-cut custody on credentialed work.
-//! Future return, actual Join, Native settlement and metadata retirement remain
+//! Original Backend tail and joined producer-cut custody on credentialed work.
+//! Future return, actual Join, Backend settlement and metadata retirement remain
 //! independent; no logical Core action or synthetic exit is authored here.
 use super::{
     auxiliary_work::{AuxiliaryHeaderOwner, AuxiliaryWorkObligation, AuxiliaryWorkStart},
@@ -34,7 +34,7 @@ use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_query::coordination::{
     StreamedRowsComputedCut,
     executor::{
-        NativeExecutor, OriginalTailJoinObligation, OriginalTailKind, OriginalTailWorkObligation,
+        BackendExecutor, OriginalTailJoinObligation, OriginalTailKind, OriginalTailWorkObligation,
     },
 };
 use std::{
@@ -68,9 +68,9 @@ pub(super) struct TailProgress {
     pub(super) retired: bool,
 }
 /// One original executor and fixed A*2 tail positions. This Source is moved to
-/// controlled final disposal; dropping its last Native Arc never runs on a poller.
+/// controlled final disposal; dropping its last Arc never runs on a poller.
 pub(super) struct LogicalTailSource {
-    native: Option<Arc<NativeExecutor>>,
+    backend: Option<Arc<BackendExecutor>>,
     rows: Vec<TailRow>,
     cuts: Vec<CutRow>,
     cursor: usize,
@@ -86,7 +86,7 @@ pub(super) struct LogicalTailSource {
 }
 impl LogicalTailSource {
     pub(super) fn reserve(
-        native: Option<Arc<NativeExecutor>>,
+        backend: Option<Arc<BackendExecutor>>,
         funding: &LogicalFundingObligation,
         attempts: usize,
         runtime: ActorRuntime<FrontendActor>,
@@ -125,7 +125,7 @@ impl LogicalTailSource {
             })
             .collect();
         Self {
-            native,
+            backend,
             rows,
             cuts,
             cursor: 0,
@@ -209,7 +209,7 @@ impl LogicalTailSource {
             return;
         };
         row.claimed = true;
-        let prepaid = row.run.take().expect("original prepaid Native tail work");
+        let prepaid = row.run.take().expect("original prepaid Tail work");
         let joined = row.joined.clone();
         let mut original = Some(original);
         let job = self.start(
@@ -217,10 +217,8 @@ impl LogicalTailSource {
             Box::new(move || {
                 // The actual factory and input transfer occur only under the
                 // original credential. Source first owns the stable launch slot.
-                let (future, obligation) = original
-                    .take()
-                    .expect("same original Native tail")
-                    .into_future();
+                let (future, obligation) =
+                    original.take().expect("same original Tail").into_future();
                 assert!(joined.lock().unwrap().replace(obligation).is_none());
                 future
             }),
@@ -237,8 +235,8 @@ impl LogicalTailSource {
         let mut progressed = false;
         if !self.queue_done && units < budget {
             units += 1;
-            if let Some(native) = &self.native {
-                match native.poll_tail_work(cx) {
+            if let Some(backend) = &self.backend {
+                match backend.poll_tail_work(cx) {
                     Poll::Pending => self.queue_done = true,
                     Poll::Ready(original) => {
                         let activation = original.activation();
@@ -300,29 +298,26 @@ impl LogicalTailSource {
                 let obligation = row.joined.lock().unwrap().take();
                 if let Some(obligation) = obligation {
                     row.join_transferred = true;
-                    let native = self
-                        .native
+                    let backend = self
+                        .backend
                         .as_ref()
-                        .expect("tail came from its original Native executor")
+                        .expect("tail came from its original backend executor")
                         .clone();
                     let failure = self.failure.clone();
-                    let original = row
-                        .settle
-                        .take()
-                        .expect("original prepaid Native Join settlement");
-                    let mut packet = Some((native, obligation, outcome));
+                    let original = row.settle.take().expect("original prepaid Join settlement");
+                    let mut packet = Some((backend, obligation, outcome));
                     let settlement = self.start(
                         original,
                         Box::new(move || {
-                            let (native, obligation, outcome) =
+                            let (backend, obligation, outcome) =
                                 packet.take().expect("same original tail Join packet");
                             let failure = failure.clone();
                             Box::pin(async move {
-                                if let Err(original) = native.tail_joined(obligation, outcome) {
+                                if let Err(original) = backend.tail_joined(obligation, outcome) {
                                     failure.retain_typed(original);
                                 }
-                                if native.has_unhandled_failure()
-                                    && let Some(original) = native.failure_source()
+                                if backend.has_unhandled_failure()
+                                    && let Some(original) = backend.failure_source()
                                 {
                                     failure.retain(Box::new(original));
                                 }
@@ -334,9 +329,8 @@ impl LogicalTailSource {
                 } else {
                     // A never-started or failed factory keeps its actual input
                     // and unique obligation in original auxiliary custody.
-                    self.failure.retain(Box::new(
-                        "Native tail Join has no returned original obligation",
-                    ));
+                    self.failure
+                        .retain(Box::new("Tail Join has no returned original obligation"));
                 }
             }
         }

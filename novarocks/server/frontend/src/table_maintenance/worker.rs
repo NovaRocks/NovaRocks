@@ -28,7 +28,7 @@ use novarocks_table_maintenance::{
 
 use crate::query_execution::maintenance::TableMaintenanceEngine;
 
-/// Frontend provider/native-query adapter for the neutral maintenance product.
+/// Frontend provider/query adapter for the neutral maintenance product.
 /// It keeps opaque connector sessions and fragment encoding here, while the
 /// product crate owns all target-gate, cohort and terminal business decisions.
 pub(crate) struct LegacyMaintenanceEffects<'a> {

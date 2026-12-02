@@ -19,7 +19,7 @@
 //!
 //! A first refresh writes a fresh, empty staging target. This module makes the
 //! physical rows needed by that append cohort explicit, so the caller can put a
-//! connector writer at the native distributed root without materializing data
+//! connector writer at the distributed root without materializing data
 //! in the frontend.
 
 mod partition_sources;
@@ -273,7 +273,7 @@ fn first_refresh_distribution(root_hash_column: &str) -> RootDistributionRequire
 
 /// Immutable SQL artifact for a distributed first-refresh write.
 ///
-/// `root_hash_column` is the target contract's hidden apply key. The native
+/// `root_hash_column` is the target contract's hidden apply key. The
 /// planner must derive its actual writer fanout from the admitted topology.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MvFirstRefreshPhysicalQuery {
@@ -1585,7 +1585,7 @@ pub fn compile_final_mv_incremental_refresh_change_stream(
 ) -> Result<crate::planning::dml::DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
     if analyzed.required_repair_scope.is_some() {
         return Err(crate::compiler::SqlCompileError::InvalidRequest(
-            "Scoped repair requires staged native provider preparation".into(),
+            "Scoped repair requires staged provider preparation".into(),
         ));
     }
     let constant_policy = analyzed.analyzed.constant_policy();
@@ -3620,7 +3620,7 @@ mod tests {
     ) -> Vec<novarocks_spi::connector::ConnectorRowMutationEffect> {
         let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(expand) = &producer.op
         else {
-            panic!("the change-stream producer root must be the native ChangeEventExpand");
+            panic!("the change-stream producer root must be the ChangeEventExpand");
         };
         expand.events.iter().map(|event| event.effect).collect()
     }

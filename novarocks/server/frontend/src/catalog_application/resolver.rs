@@ -55,12 +55,8 @@ impl std::error::Error for TargetResolutionError {
     }
 }
 impl TargetResolutionError {
-    pub(crate) fn into_service(
-        self,
-    ) -> novarocks_query::session_error::QueryServiceError {
-        use novarocks_query::session_error::{
-            QueryServiceError, QueryServiceErrorKind,
-        };
+    pub(crate) fn into_service(self) -> novarocks_query::session_error::QueryServiceError {
+        use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
         match self {
             Self::Message(message) => {
                 QueryServiceError::new(QueryServiceErrorKind::Internal, message)

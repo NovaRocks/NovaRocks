@@ -1715,7 +1715,7 @@ impl std::fmt::Display for ProducerSequenceExtent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "native runtime-filter binding_id={} producer sequence overflow at {}",
+            "runtime filter binding_id={} producer sequence overflow at {}",
             self.binding, self.current
         )
     }

@@ -211,32 +211,23 @@ fn distribution_six_variants_and_both_hash_algorithms_have_independent_wire_orac
                 kind: Some(wire::distribution::Kind::Broadcast(Empty {})),
             },
         ),
+        (hash(PartitionHashAlgorithm::ExchangeV1), expected_hash(1)),
+        (hash(PartitionHashAlgorithm::ExchangeV2), expected_hash(4)),
+        (hash(PartitionHashAlgorithm::VariantV1), expected_hash(5)),
         (
-            hash(PartitionHashAlgorithm::NativeExchangeV1),
-            expected_hash(1),
-        ),
-        (
-            hash(PartitionHashAlgorithm::NativeExchangeV2),
-            expected_hash(4),
-        ),
-        (
-            hash(PartitionHashAlgorithm::NativeVariantV1),
-            expected_hash(5),
-        ),
-        (
-            hash(PartitionHashAlgorithm::NativeVariantGroupingV1),
+            hash(PartitionHashAlgorithm::VariantGroupingV1),
             expected_hash(6),
         ),
         (
-            hash(PartitionHashAlgorithm::NativeBucketCrc32V1),
+            hash(PartitionHashAlgorithm::BucketCrc32V1),
             expected_hash(2),
         ),
         (
-            bucket(PartitionHashAlgorithm::NativeExchangeV1),
+            bucket(PartitionHashAlgorithm::ExchangeV1),
             expected_bucket(1),
         ),
         (
-            bucket(PartitionHashAlgorithm::NativeBucketCrc32V1),
+            bucket(PartitionHashAlgorithm::BucketCrc32V1),
             expected_bucket(2),
         ),
     ];
@@ -258,7 +249,7 @@ fn distribution_six_variants_and_both_hash_algorithms_have_independent_wire_orac
 
 #[test]
 fn distribution_raw_domains_empty_keys_and_sparse_max_id_preserve_representation() {
-    let mut source = hash(PartitionHashAlgorithm::NativeExchangeV1);
+    let mut source = hash(PartitionHashAlgorithm::ExchangeV1);
     let mut wire = expected_hash(1);
     let physical::Distribution::Hash { keys, scheme } = &mut source else {
         panic!()
@@ -294,7 +285,7 @@ fn distribution_raw_domains_empty_keys_and_sparse_max_id_preserve_representation
             .0,
         source
     );
-    let mut source = bucket(PartitionHashAlgorithm::NativeBucketCrc32V1);
+    let mut source = bucket(PartitionHashAlgorithm::BucketCrc32V1);
     let mut wire = expected_bucket(2);
     let physical::Distribution::BucketShuffle { scheme, .. } = &mut source else {
         panic!()
@@ -325,7 +316,7 @@ fn distribution_raw_domains_empty_keys_and_sparse_max_id_preserve_representation
         source
     );
     // Raw projection is not a proof of count/key/bucket semantic validity.
-    let mut only_max = hash(PartitionHashAlgorithm::NativeExchangeV1);
+    let mut only_max = hash(PartitionHashAlgorithm::ExchangeV1);
     let physical::Distribution::Hash { keys, .. } = &mut only_max else {
         panic!()
     };
@@ -429,12 +420,9 @@ fn distribution_closed_headers_and_exact_identities_reject_before_materializatio
 #[test]
 fn distribution_independent_layouts_and_all_five_exact_under_limits() {
     for (source, wire) in [
+        (hash(PartitionHashAlgorithm::ExchangeV1), expected_hash(1)),
         (
-            hash(PartitionHashAlgorithm::NativeExchangeV1),
-            expected_hash(1),
-        ),
-        (
-            bucket(PartitionHashAlgorithm::NativeBucketCrc32V1),
+            bucket(PartitionHashAlgorithm::BucketCrc32V1),
             expected_bucket(2),
         ),
     ] {
@@ -499,7 +487,7 @@ fn distribution_independent_layouts_and_all_five_exact_under_limits() {
 
 #[test]
 fn distribution_inline_and_original_capacity_floors_are_exact_and_not_visible_lengths() {
-    let source = hash(PartitionHashAlgorithm::NativeExchangeV1);
+    let source = hash(PartitionHashAlgorithm::ExchangeV1);
     let known =
         size_of::<physical::Distribution>() + Layout::array::<physical::ValueId>(3).unwrap().size();
     assert!(encode_distribution(&source, known, limits(), &Control::default()).is_ok());
@@ -565,8 +553,8 @@ fn distribution_inline_and_original_capacity_floors_are_exact_and_not_visible_le
 fn distribution_every_small_callback_three_causes_and_ordinary_tails() {
     for source in [
         physical::Distribution::Unconstrained,
-        hash(PartitionHashAlgorithm::NativeExchangeV1),
-        bucket(PartitionHashAlgorithm::NativeBucketCrc32V1),
+        hash(PartitionHashAlgorithm::ExchangeV1),
+        bucket(PartitionHashAlgorithm::BucketCrc32V1),
     ] {
         prefixes(
             |c| encode_distribution(&source, SOURCE, limits(), c),
@@ -612,7 +600,7 @@ fn distribution_every_small_callback_three_causes_and_ordinary_tails() {
         false,
         CompilePhase::Decode,
     );
-    let source = hash(PartitionHashAlgorithm::NativeExchangeV1);
+    let source = hash(PartitionHashAlgorithm::ExchangeV1);
     let mut low = limits();
     low.max_value_references = 2;
     prefixes(
@@ -624,7 +612,7 @@ fn distribution_every_small_callback_three_causes_and_ordinary_tails() {
 
 #[test]
 fn distribution_real_wide_key_copy_quantum_preserves_original_prefix() {
-    let mut source = hash(PartitionHashAlgorithm::NativeExchangeV1);
+    let mut source = hash(PartitionHashAlgorithm::ExchangeV1);
     let physical::Distribution::Hash { keys, .. } = &mut source else {
         panic!()
     };
@@ -668,7 +656,7 @@ fn distribution_real_wide_key_copy_quantum_preserves_original_prefix() {
 #[test]
 fn conditional_key_roundtrip_accounts_for_mask_and_refuses_missing_mask() {
     let physical::Distribution::Hash { keys, scheme } =
-        hash(PartitionHashAlgorithm::NativeHierarchicalV1)
+        hash(PartitionHashAlgorithm::HierarchicalV1)
     else {
         panic!()
     };
@@ -693,7 +681,7 @@ fn conditional_key_roundtrip_accounts_for_mask_and_refuses_missing_mask() {
     };
     assert_eq!(
         conditional.scheme.as_ref().unwrap().algorithm,
-        wire::PartitionHashAlgorithm::NativeHierarchicalV1 as i32
+        wire::PartitionHashAlgorithm::HierarchicalV1 as i32
     );
     conditional.applies_value_id = None;
     let missing = wire::Distribution {

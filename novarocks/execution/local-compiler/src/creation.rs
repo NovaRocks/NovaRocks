@@ -369,9 +369,7 @@ impl<H> From<crate::expressions::ExpressionCreationFailure<H>> for FragmentCreat
     }
 }
 
-impl<H> From<novarocks_expression_types::UnitConstructionFailure<H>>
-    for FragmentCreationError<H>
-{
+impl<H> From<novarocks_expression_types::UnitConstructionFailure<H>> for FragmentCreationError<H> {
     fn from(error: novarocks_expression_types::UnitConstructionFailure<H>) -> Self {
         use novarocks_expression_types::UnitConstructionFailure as F;
         match error {

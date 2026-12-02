@@ -141,7 +141,7 @@ mod tests;
 /// three-field row, addressed in the same path evaluation's owned backing.
 #[derive(Clone, Copy, Debug)]
 pub enum PathItem<'a> {
-    Native(Node<'a>),
+    JsonValue(Node<'a>),
     Scalar(Scalar<'a>),
     Char { text: &'a str, padding: usize },
     Number(PathNumber),
@@ -151,14 +151,14 @@ pub enum PathItem<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub enum PathScalar<'a> {
-    Native(Scalar<'a>),
+    JsonValue(Scalar<'a>),
     Number(PathNumber),
 }
 
 impl PathScalar<'_> {
     pub fn as_native(&self) -> Scalar<'_> {
         match self {
-            Self::Native(value) => *value,
+            Self::JsonValue(value) => *value,
             Self::Number(value) => Scalar::Number(value.as_number()),
         }
     }

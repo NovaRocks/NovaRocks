@@ -148,8 +148,8 @@ pub fn decode_aggregate_state_layout(
 fn encode_hash(value: AggregateStateHash) -> proto::AggregateStateHash {
     proto::AggregateStateHash {
         algorithm: Some(match value {
-            AggregateStateHash::NativeExchangeV1 => 1,
-            AggregateStateHash::NativeExchangeV2 => 2,
+            AggregateStateHash::ExchangeV1 => 1,
+            AggregateStateHash::ExchangeV2 => 2,
         }),
         seed: Some(AGGREGATE_GROUP_HASH_SEED.to_be_bytes().to_vec()),
         // Raw two's complement BIGINT bits, before any Iceberg bucket mapping.
@@ -167,8 +167,8 @@ fn decode_hash(
         return malformed("unknown aggregate state hash seed or BIGINT mapping");
     }
     match required(value.algorithm, "aggregate_layout.hash.algorithm")? {
-        1 => Ok(AggregateStateHash::NativeExchangeV1),
-        2 => Ok(AggregateStateHash::NativeExchangeV2),
+        1 => Ok(AggregateStateHash::ExchangeV1),
+        2 => Ok(AggregateStateHash::ExchangeV2),
         _ => malformed("unknown aggregate state hash algorithm"),
     }
 }
@@ -336,7 +336,7 @@ fn validate_layout(layout: &AggregateStateLayout) -> Result<(), PersistenceCodec
     let [relation] = layout.relations.as_slice() else {
         return malformed("aggregate state layout v1 requires one group state relation");
     };
-    if relation.group_keys.is_empty() && layout.hash != AggregateStateHash::NativeExchangeV1 {
+    if relation.group_keys.is_empty() && layout.hash != AggregateStateHash::ExchangeV1 {
         return malformed("global aggregate state requires the empty tuple hash contract");
     }
     let mut fields = BTreeSet::new();

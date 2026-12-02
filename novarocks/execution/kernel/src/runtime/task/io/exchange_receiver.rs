@@ -31,7 +31,7 @@ pub struct ExchangeReceiverRegistration {
 /// Application-hosted receiver registry and ingress boundary.
 ///
 /// Execution uses this port instead of a process-global exchange map. The
-/// role installs one shared implementation for native ingress and operators.
+/// role installs one shared implementation for RPC ingress and operators.
 pub trait ExchangeReceiverPort: Send + Sync + 'static {
     /// Freeze the exact roster and original Task failure owner before Installed.
     fn bind_unit_receiver(
@@ -63,10 +63,7 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
         &self,
         key: ExchangeReceiverKey,
         entry: super::exchange_unit::ExchangeDemandEntry,
-    ) -> Result<
-        super::exchange_unit::ExchangeStreamObservation,
-        novarocks_failure_types::FailureFact,
-    >;
+    ) -> Result<super::exchange_unit::ExchangeStreamObservation, novarocks_failure_types::FailureFact>;
     fn receive_unit(
         &self,
         key: ExchangeReceiverKey,
@@ -141,7 +138,7 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
 /// exchange registry.
 ///
 /// The adapter has no role, listener, or Worker lifecycle state. A host gives
-/// the same instance to native ingress and fragment operators so they share
+/// the same instance to RPC ingress and fragment operators so they share
 /// the one execution runtime registry for the process.
 #[derive(Clone, Debug)]
 pub struct ExecutionRuntimeExchangeReceiverPort {
@@ -220,10 +217,8 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
         &self,
         key: ExchangeReceiverKey,
         entry: super::exchange_unit::ExchangeDemandEntry,
-    ) -> Result<
-        super::exchange_unit::ExchangeStreamObservation,
-        novarocks_failure_types::FailureFact,
-    > {
+    ) -> Result<super::exchange_unit::ExchangeStreamObservation, novarocks_failure_types::FailureFact>
+    {
         use novarocks_failure_types::FailureProjection;
         self.runtime
             .exchange_registry()
@@ -397,10 +392,8 @@ impl ExchangeReceiverPort for UnavailableExchangeReceiverPort {
         &self,
         _key: ExchangeReceiverKey,
         _entry: super::exchange_unit::ExchangeDemandEntry,
-    ) -> Result<
-        super::exchange_unit::ExchangeStreamObservation,
-        novarocks_failure_types::FailureFact,
-    > {
+    ) -> Result<super::exchange_unit::ExchangeStreamObservation, novarocks_failure_types::FailureFact>
+    {
         use novarocks_failure_types::FailureProjection;
         Err(crate::runtime::exchange::ExchangeFailure::receiver_unavailable().failure_fact())
     }
@@ -499,7 +492,7 @@ mod tests {
     use novarocks_types::{StageId, TaskId};
 
     #[test]
-    fn runtime_port_uses_exact_native_source_identity_for_eos() {
+    fn runtime_port_uses_exact_source_identity_for_eos() {
         let runtime = test_execution_runtime();
         let port = ExecutionRuntimeExchangeReceiverPort::new(runtime);
         let task = Owner::new();
@@ -510,7 +503,7 @@ mod tests {
             task_key: UniqueId::new(50, 60),
             node_id: 70,
         };
-        let tracker = MemTracker::new_root("exact native EOS fixture");
+        let tracker = MemTracker::new_root("exact EOS fixture");
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             tracker.clone(), control.clone(),
@@ -530,7 +523,7 @@ mod tests {
                 column_binding: crate::runtime::exchange::ExchangeColumnBinding::Positional,
                 creation_factory: factory.clone(),
             })
-            .expect("actual native receiver installation");
+            .expect("actual receiver installation");
         let streams = [0_u32, 1].map(|ordinal| {
             ExchangeStreamIdentity::try_new(
                 ExchangeSource::new(
@@ -549,10 +542,14 @@ mod tests {
             )
             .unwrap()
         });
-        port.bind_unit_receiver(key, streams.to_vec(), control,
-            novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES as u64,
+        port.bind_unit_receiver(
+            key,
+            streams.to_vec(),
+            control,
+            novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES as u64,
             None,
-        ).unwrap();
+        )
+        .unwrap();
         let frame = |stream| super::super::exchange_unit::ExchangeUnitReceiverFrame {
             stream,
             sender_count: 2,

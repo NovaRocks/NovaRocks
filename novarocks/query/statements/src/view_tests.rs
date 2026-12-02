@@ -28,11 +28,11 @@ use crate::view::{
 };
 use crate::view_service::QueryViewService;
 use arrow::array::{Array, StringArray};
-use novarocks_sql_parser::ast::{Query, SetExpr, ShowCreateKind, TrinoStatement};
 use novarocks_spi::connector::{
     ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorObjectKind,
     ConnectorRequestContext, ConnectorStopOwner, ConnectorStorageTableIdentifier,
 };
+use novarocks_sql_parser::ast::{Query, SetExpr, ShowCreateKind, TrinoStatement};
 
 #[derive(Default)]
 struct FakeViewEngine {

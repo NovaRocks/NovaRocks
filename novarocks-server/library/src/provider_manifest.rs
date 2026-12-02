@@ -116,7 +116,9 @@ const PROVIDER_BUILDERS: &[ProviderBuilderDefinition] = &[
         metadata_io_geometry: Some(novarocks_iceberg::metadata_maintenance_io_geometry),
         write_io_geometry: Some(novarocks_iceberg::write_control_io_geometry),
         read_io_geometry: Some(novarocks_iceberg::read_io_geometry),
-        staged_create_source_bytes: Some(novarocks_iceberg::catalog_control::staged_create::staged_create_async_source_bytes),
+        staged_create_source_bytes: Some(
+            novarocks_iceberg::catalog_control::staged_create::staged_create_async_source_bytes,
+        ),
     },
     ProviderBuilderDefinition {
         contract: novarocks_paimon::definition::paimon_contract_definition,
@@ -312,8 +314,7 @@ impl ServerProviderManifest {
     /// Instance defaults come from the exact admitted provider configuration.
     pub fn compose_session_property_registry(
         &self,
-    ) -> anyhow::Result<novarocks_query::sql::session::registry::SessionPropertyRegistry>
-    {
+    ) -> anyhow::Result<novarocks_query::sql::session::registry::SessionPropertyRegistry> {
         use novarocks_query::sql::session::registry::{
             CatalogPropertyDeclarationFactory, EmptyCatalogPropertyDeclarationFactory,
             SessionPropertyRegistry,
@@ -532,8 +533,7 @@ fn build_iceberg_execution_factory(
 
 fn iceberg_execution_reader_options(
     config: &NovaRocksConfig,
-) -> novarocks_iceberg::typed_read::page_source_provider::IcebergPageSourceProviderOptions
-{
+) -> novarocks_iceberg::typed_read::page_source_provider::IcebergPageSourceProviderOptions {
     let mut options = novarocks_iceberg::typed_read::page_source_provider::IcebergPageSourceProviderOptions::default();
     options.reader_options.coalesce_reads = config.runtime.io_coalesce_read_enable;
     options.reader_options.coalesce_max_bytes = config.runtime.io_coalesce_read_max_buffer_size;
@@ -768,7 +768,11 @@ mod tests {
     fn staged_create_backing_comes_from_the_same_provider_without_a_role_session() {
         let manifest = ServerProviderManifest::seal().unwrap();
         let actual = manifest.staged_create_source_bytes().unwrap();
-        assert_eq!(actual, novarocks_iceberg::catalog_control::staged_create::staged_create_async_source_bytes().unwrap());
+        assert_eq!(
+            actual,
+            novarocks_iceberg::catalog_control::staged_create::staged_create_async_source_bytes()
+                .unwrap()
+        );
         assert!(actual > 0);
     }
 

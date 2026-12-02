@@ -103,7 +103,7 @@ pub(crate) fn sql_compile_control_from_connector_request(
 
 #[allow(
     dead_code,
-    reason = "Post-compile planning inputs remain explicit for target-gated native assembly callers."
+    reason = "Post-compile planning inputs remain explicit for target-gated assembly callers."
 )]
 pub(crate) struct PostCompilePlanningContext<'a> {
     pub(crate) table_bindings:
@@ -114,7 +114,7 @@ pub(crate) struct PostCompilePlanningContext<'a> {
 
 #[allow(
     dead_code,
-    reason = "The aggregate planning input is retained for target-gated native assembly callers."
+    reason = "The aggregate planning input is retained for target-gated assembly callers."
 )]
 pub(crate) struct QueryPlanningInputs<'a> {
     pub(crate) analyze_request: SqlAnalyzeRequest<'a>,

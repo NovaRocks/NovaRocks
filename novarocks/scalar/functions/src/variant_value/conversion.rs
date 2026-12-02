@@ -24,9 +24,7 @@ pub(crate) mod to_json;
 pub(crate) use encode::encode_sql_row;
 
 use crate::{KernelFailure, builtin::json_sql_selected::RowFailure, json_value::JsonError};
-use novarocks_function_types::kernel_failure::{
-    INVALID_CAST_ARGUMENT, INVALID_FUNCTION_ARGUMENT,
-};
+use novarocks_function_types::kernel_failure::{INVALID_CAST_ARGUMENT, INVALID_FUNCTION_ARGUMENT};
 use novarocks_value_arrays::variant::{Primitive, VariantError, VariantRef};
 
 pub(crate) fn bad_cast() -> RowFailure {

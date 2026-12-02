@@ -16,7 +16,7 @@
 // under the License.
 
 //! Pure request-token counterexamples. Explicit model host facts exercise the
-//! actual protocol core; they prove no physical holder exit or Native routing.
+//! actual protocol core; they prove no physical holder exit or RPC routing.
 
 use novarocks_control_runtime_core::identity::{
     Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,

@@ -83,7 +83,7 @@ SELECT * FROM t FOR VERSION AS OF 'dev';        -- 一个 branch
 SELECT * FROM t FOR VERSION AS OF 'release_v1'; -- 一个 tag
 ```
 
-> native typed parser 直接保留 `FOR VERSION AS OF '<ref>'` 的字符串字面量；analyzer 随后将它解析为 Iceberg branch 或 tag，而不经过文本重写。
+> Trino SQL parser 直接保留 `FOR VERSION AS OF '<ref>'` 的字符串字面量；analyzer 随后将它解析为 Iceberg branch 或 tag，而不经过文本重写。
 
 ## ✅ 跨 ref 自连接（多版本对比）
 

@@ -441,7 +441,7 @@ fn recursive_metadata_bound_counts_three_type_passes_and_excludes_root_field_map
     let child_work = reader_work::metadata_comparison_work(checked.nodes[1].field).unwrap();
     assert!(child_work > 0);
     assert_eq!(actual.one_comparison, child_work);
-    assert_eq!(actual.native_comparisons, 0);
+    assert_eq!(actual.metadata_comparisons, 0);
     assert!(actual.total >= 6 * child_work);
     // The map on the root Field is still covered by the original source
     // walks/probes. It does not add a fourth metadata exact-comparison pass.
@@ -466,7 +466,7 @@ fn recursive_metadata_bound_counts_three_type_passes_and_excludes_root_field_map
     work.finish().unwrap();
     // Repeated immutable Fields still contribute each occurrence.
     assert_eq!(actual.one_comparison, 2 * child_work);
-    assert_eq!(actual.native_comparisons, 0);
+    assert_eq!(actual.metadata_comparisons, 0);
     let z = Arc::new(fields[0].as_ref().clone().with_name("z"));
     let aa = Arc::new(fields[0].as_ref().clone().with_name("aa"));
     let unordered: ArrayRef = Arc::new(StructArray::new(
@@ -483,7 +483,7 @@ fn recursive_metadata_bound_counts_three_type_passes_and_excludes_root_field_map
     let actual = reader_work::source_metadata_work(&checked.nodes, 4096, &mut work).unwrap();
     work.finish().unwrap();
     assert_eq!(actual.one_comparison, 3 * child_work);
-    assert_eq!(actual.native_comparisons, 0);
+    assert_eq!(actual.metadata_comparisons, 0);
     let array = nested();
     let field = Field::new("root", array.data_type().clone(), true);
     let (metadata, body) = encoded(array, &field);
@@ -491,7 +491,7 @@ fn recursive_metadata_bound_counts_three_type_passes_and_excludes_root_field_map
     assert_eq!(checked.nodes[2].depth, 3);
     assert_eq!(checked.nodes[2].list_map_ancestors, 1);
     assert_eq!(
-        reader_work::native_metadata_frequency(&checked.nodes[2]).unwrap(),
+        reader_work::metadata_frequency(&checked.nodes[2]).unwrap(),
         8
     ); // (4+1)*sum(1) + (2+1)*1, not a global T-squared multiplier.
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
@@ -499,7 +499,7 @@ fn recursive_metadata_bound_counts_three_type_passes_and_excludes_root_field_map
     work.finish().unwrap();
     let nested_metadata = reader_work::metadata_comparison_work(checked.nodes[2].field).unwrap();
     assert_eq!(actual.one_comparison, nested_metadata);
-    assert_eq!(actual.native_comparisons, 8 * nested_metadata);
+    assert_eq!(actual.metadata_comparisons, 8 * nested_metadata);
     let child = Arc::new(Field::new("child", DataType::Int32, true));
     let array: ArrayRef = Arc::new(StructArray::new(
         vec![child].into(),
@@ -514,7 +514,7 @@ fn recursive_metadata_bound_counts_three_type_passes_and_excludes_root_field_map
     let actual = reader_work::source_metadata_work(&checked.nodes, 4096, &mut work).unwrap();
     work.finish().unwrap();
     assert_eq!(actual.one_comparison, 0);
-    assert_eq!(actual.native_comparisons, 0);
+    assert_eq!(actual.metadata_comparisons, 0);
     assert_eq!(actual.total, 6 * (2 * (4 + 5) + 2 * 64) + 2);
     assert_eq!(
         control.trace(),

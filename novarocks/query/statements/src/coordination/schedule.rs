@@ -35,7 +35,7 @@ use novarocks_types::identity::{
 };
 
 use crate::api::{
-    CatalogPlacementFacts, ExecutionSchedulingFacts, NativeScanWork, PlanScanIdentity,
+    BackendScanWork, CatalogPlacementFacts, ExecutionSchedulingFacts, PlanScanIdentity,
     QueryExecutionError, QueryExecutionErrorKind, RuntimeSplitPlacement, ScanSchedulingFacts,
     SchedulingStreamKind,
 };
@@ -122,7 +122,7 @@ impl ScheduledScanWork {
     }
 }
 
-/// Exact work assigned to one Task. Frozen units cannot be selected by Native.
+/// Exact work assigned to one Task. Frozen units cannot be selected by the backend.
 #[derive(Debug, Eq, PartialEq)]
 pub enum ScheduledScanAssignment {
     RuntimeSplits,
@@ -141,7 +141,7 @@ impl ScheduledScanAssignment {
 /// Compact strided assignment of frozen unit ordinals to one Task.
 ///
 /// Cardinality may be large, so scheduling never allocates one in-memory
-/// ordinal per unit. Native can enumerate this exact finite assignment while
+/// ordinal per unit. Backend can enumerate this exact finite assignment while
 /// binding its attempt-local source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScheduledFrozenUnits {
@@ -251,7 +251,7 @@ impl ScheduledFragment {
 
 /// Query Application-owned immutable manifest for one exact attempt.
 ///
-/// Fields are private and the value is not cloneable. Native receives only
+/// Fields are private and the value is not cloneable. Backend receives only
 /// borrowed read views and therefore cannot select or replace placement.
 #[derive(Debug)]
 pub struct AttemptSchedule {
@@ -695,15 +695,15 @@ fn scan_fragment_parallelism(scans: &[ScanSchedulingFacts], backend_count: usize
     let mut parallelism = 1;
     for scan in scans {
         match scan.work {
-            NativeScanWork::Empty => {}
-            NativeScanWork::RuntimeSplits { placement } => {
+            BackendScanWork::Empty => {}
+            BackendScanWork::RuntimeSplits { placement } => {
                 let contribution = match placement {
                     RuntimeSplitPlacement::SingleUnit => 1,
                     RuntimeSplitPlacement::Spread => backend_count,
                 };
                 parallelism = parallelism.max(contribution);
             }
-            NativeScanWork::FrozenUnits { count } => parallelism = parallelism.max(count.get()),
+            BackendScanWork::FrozenUnits { count } => parallelism = parallelism.max(count.get()),
         }
     }
     parallelism.min(backend_count)
@@ -716,8 +716,8 @@ fn assign_scan_work(
     let mut assigned = (0..tasks.len()).map(|_| Vec::new()).collect::<Vec<_>>();
     for &ScanSchedulingFacts { scan, work } in scans {
         match work {
-            NativeScanWork::Empty => {}
-            NativeScanWork::RuntimeSplits { .. } => {
+            BackendScanWork::Empty => {}
+            BackendScanWork::RuntimeSplits { .. } => {
                 for task in &mut assigned {
                     task.push(ScheduledScanWork {
                         scan,
@@ -725,7 +725,7 @@ fn assign_scan_work(
                     });
                 }
             }
-            NativeScanWork::FrozenUnits { count } => {
+            BackendScanWork::FrozenUnits { count } => {
                 let total = count.get();
                 let task_count = assigned.len();
                 let stride = NonZeroUsize::new(task_count).ok_or_else(|| {
@@ -873,7 +873,7 @@ mod tests {
 
     /// Two fragments with one completed scan and one gather boundary. The
     /// scheduler consumes these values, not a planner tree.
-    fn scan_edge_inputs(work: NativeScanWork) -> ExecutionSchedulingFacts {
+    fn scan_edge_inputs(work: BackendScanWork) -> ExecutionSchedulingFacts {
         let candidate = crate::completed_plan_fixture::completed_scan_candidate([57; 16]);
         let scan = PlanScanIdentity::new(PlanSeal::Version(candidate.plan().version()), 1, 0);
         ExecutionSchedulingFacts {
@@ -908,7 +908,7 @@ mod tests {
         execution: QueryExecutionId,
         frontend: FrontendProcessId,
         backends: &[BackendProcessId],
-        work: NativeScanWork,
+        work: BackendScanWork,
     ) -> AttemptSchedule {
         build_attempt_schedule(
             execution,
@@ -927,7 +927,7 @@ mod tests {
             execution(1),
             FrontendProcessId::new_v7(),
             &[],
-            &scan_edge_inputs(NativeScanWork::RuntimeSplits {
+            &scan_edge_inputs(BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::Spread,
             }),
             #[cfg(novarocks_dev_controls)]
@@ -949,7 +949,7 @@ mod tests {
             execution,
             frontend,
             &backends,
-            NativeScanWork::RuntimeSplits {
+            BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::Spread,
             },
         );
@@ -1004,7 +1004,7 @@ mod tests {
             execution(1),
             FrontendProcessId::new_v7(),
             &backends(3),
-            NativeScanWork::RuntimeSplits {
+            BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::SingleUnit,
             },
         );
@@ -1019,14 +1019,14 @@ mod tests {
 
     #[test]
     fn single_unit_scan_does_not_constrain_a_spread_scan_in_the_same_fragment() {
-        let mut inputs = scan_edge_inputs(NativeScanWork::RuntimeSplits {
+        let mut inputs = scan_edge_inputs(BackendScanWork::RuntimeSplits {
             placement: RuntimeSplitPlacement::SingleUnit,
         });
         let single = inputs.fragments[0].scans[0].scan;
         let spread = PlanScanIdentity::new(single.plan(), single.fragment_id(), 1);
         inputs.fragments[0].scans.push(ScanSchedulingFacts {
             scan: spread,
-            work: NativeScanWork::RuntimeSplits {
+            work: BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::Spread,
             },
         });
@@ -1059,10 +1059,10 @@ mod tests {
     fn ignoring_single_unit_hint_still_assigns_runtime_splits_to_every_task() {
         // The provider still enumerates one unit. Choosing wider placement
         // changes only the number of receivers, not the assignment protocol.
-        let mut inputs = scan_edge_inputs(NativeScanWork::RuntimeSplits {
+        let mut inputs = scan_edge_inputs(BackendScanWork::RuntimeSplits {
             placement: RuntimeSplitPlacement::SingleUnit,
         });
-        inputs.fragments[0].scans[0].work = NativeScanWork::RuntimeSplits {
+        inputs.fragments[0].scans[0].work = BackendScanWork::RuntimeSplits {
             placement: RuntimeSplitPlacement::Spread,
         };
         let schedule = build_attempt_schedule(
@@ -1092,7 +1092,7 @@ mod tests {
             execution(2),
             frontend,
             &backends,
-            NativeScanWork::FrozenUnits {
+            BackendScanWork::FrozenUnits {
                 count: std::num::NonZeroUsize::new(5).unwrap(),
             },
         );
@@ -1122,7 +1122,7 @@ mod tests {
         let execution = execution(1);
         let frontend = FrontendProcessId::new_v7();
         let backends = backends(3);
-        let scheduling = scan_edge_inputs(NativeScanWork::Empty);
+        let scheduling = scan_edge_inputs(BackendScanWork::Empty);
         let scan_fragment_id = scheduling
             .fragments
             .iter()
@@ -1150,7 +1150,7 @@ mod tests {
 
     #[test]
     fn frozen_unit_assignment_omits_empty_task_entries() {
-        let scan = scan_edge_inputs(NativeScanWork::Empty)
+        let scan = scan_edge_inputs(BackendScanWork::Empty)
             .fragments
             .iter()
             .find_map(|fragment| fragment.scans.first().map(|scan| scan.scan))
@@ -1177,7 +1177,7 @@ mod tests {
         assign_scan_work(
             &[ScanSchedulingFacts {
                 scan,
-                work: NativeScanWork::FrozenUnits {
+                work: BackendScanWork::FrozenUnits {
                     count: std::num::NonZeroUsize::new(1).unwrap(),
                 },
             }],
@@ -1205,7 +1205,7 @@ mod tests {
             execution(1),
             frontend,
             &backends,
-            NativeScanWork::FrozenUnits {
+            BackendScanWork::FrozenUnits {
                 count: NonZeroUsize::new(usize::MAX).unwrap(),
             },
         );
@@ -1243,7 +1243,7 @@ mod tests {
             execution(1),
             frontend,
             &backends,
-            NativeScanWork::RuntimeSplits {
+            BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::Spread,
             },
         );
@@ -1251,7 +1251,7 @@ mod tests {
             execution(2),
             frontend,
             &backends,
-            NativeScanWork::RuntimeSplits {
+            BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::Spread,
             },
         );
@@ -1297,7 +1297,7 @@ mod tests {
             execution,
             frontend,
             &forward,
-            NativeScanWork::RuntimeSplits {
+            BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::Spread,
             },
         );
@@ -1305,7 +1305,7 @@ mod tests {
             execution,
             frontend,
             &reverse,
-            NativeScanWork::RuntimeSplits {
+            BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::Spread,
             },
         );
@@ -1344,7 +1344,7 @@ mod tests {
 
     #[test]
     fn scheduling_preserves_sparse_edge_ids_across_reordering_and_rejects_duplicates() {
-        let mut plan = scan_edge_inputs(NativeScanWork::Empty);
+        let mut plan = scan_edge_inputs(BackendScanWork::Empty);
         let mut another = plan.edges[0];
         another.edge_id = ExchangeEdgeId::new(42).unwrap();
         another.target_exchange_node_id = 1;
@@ -1355,7 +1355,7 @@ mod tests {
             execution(1),
             FrontendProcessId::new_v7(),
             &backends(1),
-            NativeScanWork::Empty,
+            BackendScanWork::Empty,
         );
         let edges = schedule_edges(&plan, &schedule.fragments).unwrap();
         assert_eq!(
@@ -1384,7 +1384,7 @@ mod tests {
             BackendProcessId::new_v7(),
             BackendProcessId::new_v7(),
         ];
-        let plan = scan_edge_inputs(NativeScanWork::RuntimeSplits {
+        let plan = scan_edge_inputs(BackendScanWork::RuntimeSplits {
             placement: RuntimeSplitPlacement::SingleUnit,
         });
         let schedule =

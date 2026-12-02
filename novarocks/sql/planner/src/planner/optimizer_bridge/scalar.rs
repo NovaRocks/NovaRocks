@@ -16,7 +16,7 @@
 // under the License.
 
 //! Transitional helpers between analyzer/planner expression wrappers and
-//! memo-native `ScalarId` wrappers.
+//! memo `ScalarId` wrappers.
 
 use std::collections::HashSet;
 

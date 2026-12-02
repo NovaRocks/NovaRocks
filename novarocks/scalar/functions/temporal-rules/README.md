@@ -21,4 +21,4 @@ cmp "$output/temporal_zone_ids.rs" novarocks/type-contract/src/time_zone_key/tem
 cmp "$output/temporal_zone_rules.bin" novarocks/scalar/functions/src/temporal_zone_rules.bin
 ```
 
-同一输入生成两次并比较字节。规则更新时同时核对本地转换及渲染策略，再协调 Native 计划契约版本。
+同一输入生成两次并比较字节。规则更新时同时核对本地转换及渲染策略，再协调 计划契约版本。

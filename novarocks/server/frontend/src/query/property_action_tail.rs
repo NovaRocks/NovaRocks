@@ -19,7 +19,7 @@
 
 use crate::query_execution::completion_facts::FrontendPlanningCpuSource;
 use novarocks_query::{
-    api::StatementNativeHealthFailure,
+    api::StatementBackendHealthFailure,
     session_control::{GovernedStatementAction, GovernedStatementResidual},
     session_error::QueryServiceError,
 };
@@ -33,7 +33,7 @@ use std::{
 
 type Preparation<T> = Pin<
     Box<
-        dyn Future<Output = Result<Result<T, QueryServiceError>, StatementNativeHealthFailure>>
+        dyn Future<Output = Result<Result<T, QueryServiceError>, StatementBackendHealthFailure>>
             + Send,
     >,
 >;
@@ -43,7 +43,7 @@ pub(super) struct PropertyActionTail<T> {
     pub(super) prepared: Option<Result<T, QueryServiceError>>,
     pub(super) inner: Option<Box<dyn GovernedStatementAction>>,
     pub(super) inner_residual: Option<Box<dyn GovernedStatementResidual>>,
-    pub(super) health: Option<StatementNativeHealthFailure>,
+    pub(super) health: Option<StatementBackendHealthFailure>,
 }
 impl<T> PropertyActionTail<T> {
     pub(super) fn new(cpu: Arc<FrontendPlanningCpuSource>) -> Self {
@@ -56,7 +56,7 @@ impl<T> PropertyActionTail<T> {
             health: None,
         }
     }
-    pub(super) fn local_health(&self) -> Option<StatementNativeHealthFailure> {
+    pub(super) fn local_health(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.cpu.local_health_failure())
@@ -69,7 +69,7 @@ impl<T> PropertyActionTail<T> {
     pub(super) fn start_operation(
         &mut self,
         operation: impl Future<
-            Output = Result<Result<T, QueryServiceError>, StatementNativeHealthFailure>,
+            Output = Result<Result<T, QueryServiceError>, StatementBackendHealthFailure>,
         > + Send
         + 'static,
     ) {
@@ -80,12 +80,12 @@ impl<T> PropertyActionTail<T> {
     pub(super) fn handoff(
         tail: &mut Option<Box<Self>>,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure>
+    ) -> Result<(), StatementBackendHealthFailure>
     where
         T: Send + 'static,
     {
         if target.is_some() {
-            return Err(StatementNativeHealthFailure::actual_exit_unproven(
+            return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "property preparation residual receiver is occupied",
                 Arc::new(WorkError::Conflict),
             ));
@@ -125,7 +125,7 @@ impl<T: Send + 'static> GovernedStatementResidual for PropertyActionTail<T> {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(health) = self.local_health() {
             return Poll::Ready(Err(health));
         }

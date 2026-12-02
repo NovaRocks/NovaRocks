@@ -358,7 +358,7 @@ mod tests {
         skip_all(&original, 0, &Control::default()).unwrap();
     }
     #[test]
-    fn unknown_groups_match_end_tags_and_use_explicit_depth_without_native_default() {
+    fn unknown_groups_match_end_tags_and_use_explicit_depth_without_default() {
         let valid = [0x0b, 0x13, 0x18, 0x96, 1, 0x14, 0x0c];
         assert!(Empty::decode(&valid[..]).is_ok());
         skip_all(&valid, 2, &Control::default()).unwrap();

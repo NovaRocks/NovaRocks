@@ -1086,7 +1086,7 @@ fn p05_offset_width_and_fixed_bytes_are_exact_under_every_mode() {
 }
 
 #[test]
-fn p05_timestamp_units_and_time_native_carriers_preserve_exact_counts() {
+fn p05_timestamp_units_and_time_carriers_preserve_exact_counts() {
     use arrow_array::*;
     // Timestamp-to-numeric exposes the source unit count, not seconds.
     for source in [

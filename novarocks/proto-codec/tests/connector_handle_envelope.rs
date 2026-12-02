@@ -18,8 +18,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
-use novarocks_proto_codec::connector_common::{decode_connector_payload, encode_connector_payload};
 use novarocks_proto::{catalog as catalog_dto, connector_common as dto};
+use novarocks_proto_codec::connector_common::{decode_connector_payload, encode_connector_payload};
 use novarocks_spi::connector::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecErrorKind,
     ConnectorCodecRevision, ConnectorDecodeContext, ConnectorDecodeLedger, ConnectorDecodeLimits,

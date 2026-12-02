@@ -417,17 +417,17 @@ pub trait InternalComputationConsumer: Send + Sync + std::fmt::Debug + 'static {
     fn begin_local_close(&self);
 
     /// Observe the same original local jobs and their actual exit. This is
-    /// independent of consumer-task, Native, remote and payload convergence.
+    /// independent of consumer-task, Backend, remote and payload convergence.
     /// An owner that never issues local jobs supplies its explicit no-issue
     /// implementation; an empty field or cancellation is not exit evidence.
     fn poll_local_closed(
         &self,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), crate::api::StatementNativeHealthFailure>>;
+    ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>;
 
     /// Borrow the original abnormal local custody after its actual consumer
     /// join. Ordinary domain errors have no process-health projection.
-    fn local_health_failure(&self) -> Option<crate::api::StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<crate::api::StatementBackendHealthFailure> {
         None
     }
     fn consume(&self, activation: InternalConsumerActivation) -> InternalConsumerFuture;

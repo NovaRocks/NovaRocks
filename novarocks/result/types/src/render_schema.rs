@@ -21,7 +21,7 @@ use std::mem::size_of;
 /// Semantic types, independent of Arrow carrier choices. In particular a
 /// dictionary or a view is never a frozen result type.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum NativeRenderType {
+pub enum RenderType {
     Null,
     Boolean,
     SignedInteger(u16),
@@ -145,7 +145,7 @@ pub enum RenderPresentation {
 pub struct RenderField {
     pub presentation: RenderPresentation,
     pub nullable: bool,
-    pub native_type: NativeRenderType,
+    pub render_type: RenderType,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NamedRenderField {
@@ -157,8 +157,8 @@ pub struct RenderColumn {
     /// Exact source occurrence in the root input layout, never a deduplicated
     /// expression ID or a guessed slot assignment.
     pub source_ordinal: u32,
-    /// Present for a native task and checked against its exact input layout;
-    /// local producers have no native slot assignment.
+    /// Present for a task and checked against its exact input layout;
+    /// local producers have no slot assignment.
     pub source_slot: Option<u32>,
     pub name: String,
     pub field: RenderField,
@@ -203,9 +203,9 @@ impl ClientRenderSchema {
         bounds.check()?;
         Ok(Self { family, columns })
     }
-    /// Bind a planner/local schema to the exact native occurrence layout.
+    /// Bind a planner/local schema to the exact occurrence layout.
     /// Existing bindings must agree; they are never silently rebound.
-    pub fn bind_native_slots(mut self, slots: &[u32]) -> Result<Self, RootContractError> {
+    pub fn bind_slots(mut self, slots: &[u32]) -> Result<Self, RootContractError> {
         if slots.len() > RootProfileV1::MAX_COLUMNS {
             return Err(RootContractError::InvalidSchema);
         }
@@ -243,9 +243,9 @@ impl ClientRenderSchema {
         }
         bounds.backing
     }
-    /// Native input layout is sealed separately from the render schema.
+    /// input layout is sealed separately from the render schema.
     /// Validate the exact ordinal-to-slot mapping before binding runtime input.
-    pub fn validate_native_slots(&self, slots: &[u32]) -> Result<(), RootContractError> {
+    pub fn validate_slots(&self, slots: &[u32]) -> Result<(), RootContractError> {
         if slots.len() > RootProfileV1::MAX_COLUMNS {
             return Err(RootContractError::InvalidSchema);
         }
@@ -310,11 +310,11 @@ impl SchemaBounds {
             ClientPresentationFamily::TrinoJson(_) => {
                 if field.presentation != RenderPresentation::TrinoValue
                     || matches!(
-                        field.native_type,
-                        NativeRenderType::LargeInt
-                            | NativeRenderType::UnsignedInteger(_)
-                            | NativeRenderType::Opaque(_)
-                            | NativeRenderType::Decimal {
+                        field.render_type,
+                        RenderType::LargeInt
+                            | RenderType::UnsignedInteger(_)
+                            | RenderType::Opaque(_)
+                            | RenderType::Decimal {
                                 precision: 39..,
                                 ..
                             }
@@ -324,16 +324,14 @@ impl SchemaBounds {
                 }
             }
         }
-        match &field.native_type {
-            NativeRenderType::Temporal(ty) if !ty.is_valid() => {
-                Err(RootContractError::InvalidSchema)
-            }
-            NativeRenderType::SignedInteger(bits) | NativeRenderType::UnsignedInteger(bits)
+        match &field.render_type {
+            RenderType::Temporal(ty) if !ty.is_valid() => Err(RootContractError::InvalidSchema),
+            RenderType::SignedInteger(bits) | RenderType::UnsignedInteger(bits)
                 if !matches!(bits, 8 | 16 | 32 | 64) =>
             {
                 Err(RootContractError::UnsupportedRenderType)
             }
-            NativeRenderType::Decimal {
+            RenderType::Decimal {
                 bits,
                 precision,
                 scale,
@@ -348,7 +346,7 @@ impl SchemaBounds {
                 }
                 Ok(())
             }
-            NativeRenderType::Timestamp {
+            RenderType::Timestamp {
                 timezone: Some(zone),
                 ..
             } => {
@@ -357,16 +355,16 @@ impl SchemaBounds {
                 }
                 self.name(zone)
             }
-            NativeRenderType::List(child) => {
+            RenderType::List(child) => {
                 self.add(size_of::<RenderField>(), 0)?;
                 self.field(child, depth + 1, family)
             }
-            NativeRenderType::Map { key, value } => {
+            RenderType::Map { key, value } => {
                 self.add(2 * size_of::<RenderField>(), 0)?;
                 self.field(key, depth + 1, family)?;
                 self.field(value, depth + 1, family)
             }
-            NativeRenderType::Struct(fields) => {
+            RenderType::Struct(fields) => {
                 if fields.is_empty() || fields.len() > RootProfileV1::MAX_COLUMNS {
                     return Err(RootContractError::InvalidSchema);
                 }
@@ -391,7 +389,7 @@ impl SchemaBounds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn column(source_ordinal: u32, native_type: NativeRenderType) -> RenderColumn {
+    fn column(source_ordinal: u32, render_type: RenderType) -> RenderColumn {
         RenderColumn {
             source_ordinal,
             source_slot: None,
@@ -399,12 +397,12 @@ mod tests {
             field: RenderField {
                 presentation: RenderPresentation::TrinoValue,
                 nullable: true,
-                native_type,
+                render_type,
             },
         }
     }
-    fn trino_column(native_type: NativeRenderType) -> RenderColumn {
-        let mut out = column(0, native_type);
+    fn trino_column(render_type: RenderType) -> RenderColumn {
+        let mut out = column(0, render_type);
         out.field.presentation = RenderPresentation::TrinoValue;
         out
     }
@@ -418,43 +416,43 @@ mod tests {
             number: false,
         });
         let child = || RenderField {
-            native_type: NativeRenderType::String,
+            render_type: RenderType::String,
             nullable: true,
             presentation: RenderPresentation::TrinoValue,
         };
         let mut types = vec![
-            NativeRenderType::Null,
-            NativeRenderType::Boolean,
-            NativeRenderType::Float32,
-            NativeRenderType::Float64,
-            NativeRenderType::Number,
-            NativeRenderType::String,
-            NativeRenderType::Binary,
-            NativeRenderType::Date,
-            NativeRenderType::Json,
-            NativeRenderType::Variant,
-            NativeRenderType::Decimal {
+            RenderType::Null,
+            RenderType::Boolean,
+            RenderType::Float32,
+            RenderType::Float64,
+            RenderType::Number,
+            RenderType::String,
+            RenderType::Binary,
+            RenderType::Date,
+            RenderType::Json,
+            RenderType::Variant,
+            RenderType::Decimal {
                 bits: 128,
                 precision: 38,
                 scale: 12,
             },
-            NativeRenderType::Decimal {
+            RenderType::Decimal {
                 bits: 256,
                 precision: 38,
                 scale: 12,
             },
-            NativeRenderType::List(Box::new(child())),
-            NativeRenderType::Map {
+            RenderType::List(Box::new(child())),
+            RenderType::Map {
                 key: Box::new(child()),
                 value: Box::new(child()),
             },
-            NativeRenderType::Struct(vec![NamedRenderField {
+            RenderType::Struct(vec![NamedRenderField {
                 name: "child".into(),
                 field: child(),
             }]),
         ];
         for bits in [8, 16, 32, 64] {
-            types.push(NativeRenderType::SignedInteger(bits));
+            types.push(RenderType::SignedInteger(bits));
         }
         for unit in [
             RenderTimeUnit::Second,
@@ -462,12 +460,12 @@ mod tests {
             RenderTimeUnit::Microsecond,
             RenderTimeUnit::Nanosecond,
         ] {
-            types.push(NativeRenderType::Time { unit });
-            types.push(NativeRenderType::Timestamp {
+            types.push(RenderType::Time { unit });
+            types.push(RenderType::Timestamp {
                 unit,
                 timezone: None,
             });
-            types.push(NativeRenderType::Timestamp {
+            types.push(RenderType::Timestamp {
                 unit,
                 timezone: Some("UTC".into()),
             });
@@ -476,22 +474,22 @@ mod tests {
             let schema =
                 ClientRenderSchema::try_new(family, vec![trino_column(ty.clone())], 1).unwrap();
             assert_eq!(schema.family(), &family);
-            assert_eq!(schema.columns()[0].field.native_type, ty);
+            assert_eq!(schema.columns()[0].field.render_type, ty);
         }
     }
     #[test]
     fn trino_refuses_unmapped_types_at_root_and_nested_occurrences() {
         let family = ClientPresentationFamily::TrinoJson(TrinoJsonFacts::default());
         let mut unsupported = vec![
-            NativeRenderType::LargeInt,
-            NativeRenderType::Decimal {
+            RenderType::LargeInt,
+            RenderType::Decimal {
                 bits: 256,
                 precision: 39,
                 scale: 0,
             },
         ];
         for bits in [8, 16, 32, 64] {
-            unsupported.push(NativeRenderType::UnsignedInteger(bits));
+            unsupported.push(RenderType::UnsignedInteger(bits));
         }
         for kind in [
             OpaqueRenderType::Hll,
@@ -499,15 +497,15 @@ mod tests {
             OpaqueRenderType::Object,
             OpaqueRenderType::Percentile,
         ] {
-            unsupported.push(NativeRenderType::Opaque(kind));
+            unsupported.push(RenderType::Opaque(kind));
         }
         for ty in unsupported {
-            for native_type in [
+            for render_type in [
                 ty.clone(),
-                NativeRenderType::List(Box::new(trino_column(ty).field)),
+                RenderType::List(Box::new(trino_column(ty).field)),
             ] {
                 assert_eq!(
-                    ClientRenderSchema::try_new(family, vec![trino_column(native_type)], 1),
+                    ClientRenderSchema::try_new(family, vec![trino_column(render_type)], 1),
                     Err(RootContractError::UnsupportedRenderType)
                 );
             }
@@ -518,7 +516,7 @@ mod tests {
         let family = ClientPresentationFamily::TrinoJson(TrinoJsonFacts::default());
         for precision in [38, 39, 76] {
             let decimal = RenderField {
-                native_type: NativeRenderType::Decimal {
+                render_type: RenderType::Decimal {
                     bits: 256,
                     precision,
                     scale: 2,
@@ -526,25 +524,25 @@ mod tests {
                 nullable: true,
                 presentation: RenderPresentation::TrinoValue,
             };
-            for native_type in [
-                NativeRenderType::List(Box::new(decimal.clone())),
-                NativeRenderType::Map {
+            for render_type in [
+                RenderType::List(Box::new(decimal.clone())),
+                RenderType::Map {
                     key: Box::new(RenderField {
-                        native_type: NativeRenderType::String,
+                        render_type: RenderType::String,
                         nullable: false,
                         presentation: RenderPresentation::TrinoValue,
                     }),
                     value: Box::new(decimal.clone()),
                 },
-                NativeRenderType::Struct(vec![NamedRenderField {
+                RenderType::Struct(vec![NamedRenderField {
                     name: "amount".into(),
                     field: decimal.clone(),
                 }]),
             ] {
                 let actual =
-                    ClientRenderSchema::try_new(family, vec![trino_column(native_type.clone())], 1);
+                    ClientRenderSchema::try_new(family, vec![trino_column(render_type.clone())], 1);
                 if precision <= 38 {
-                    assert_eq!(actual.unwrap().columns()[0].field.native_type, native_type);
+                    assert_eq!(actual.unwrap().columns()[0].field.render_type, render_type);
                 } else {
                     assert_eq!(actual, Err(RootContractError::UnsupportedRenderType));
                 }
@@ -554,9 +552,9 @@ mod tests {
     #[test]
     fn occurrence_order_and_duplicate_names_are_exact() {
         let columns = vec![
-            column(1, NativeRenderType::String),
-            column(0, NativeRenderType::SignedInteger(64)),
-            column(1, NativeRenderType::String),
+            column(1, RenderType::String),
+            column(0, RenderType::SignedInteger(64)),
+            column(1, RenderType::String),
         ];
         assert_eq!(
             ClientRenderSchema::try_new(
@@ -571,17 +569,17 @@ mod tests {
         assert_eq!(
             ClientRenderSchema::try_new(
                 ClientPresentationFamily::TrinoJson(TrinoJsonFacts::default()),
-                vec![column(2, NativeRenderType::String)],
+                vec![column(2, RenderType::String)],
                 2
             ),
             Err(RootContractError::InvalidSchema)
         );
     }
     #[test]
-    fn native_binding_requires_exact_slot_at_each_occurrence() {
-        let mut first = column(0, NativeRenderType::String);
+    fn binding_requires_exact_slot_at_each_occurrence() {
+        let mut first = column(0, RenderType::String);
         first.source_slot = Some(10);
-        let mut second = column(1, NativeRenderType::String);
+        let mut second = column(1, RenderType::String);
         second.source_slot = Some(11);
         let schema = ClientRenderSchema::try_new(
             ClientPresentationFamily::TrinoJson(TrinoJsonFacts::default()),
@@ -589,29 +587,29 @@ mod tests {
             2,
         )
         .unwrap();
-        assert_eq!(schema.validate_native_slots(&[10, 11]), Ok(()));
+        assert_eq!(schema.validate_slots(&[10, 11]), Ok(()));
         assert_eq!(
-            schema.validate_native_slots(&[11, 10]),
+            schema.validate_slots(&[11, 10]),
             Err(RootContractError::InvalidSchema)
         );
         assert_eq!(
-            schema.validate_native_slots(&[10]),
+            schema.validate_slots(&[10]),
             Err(RootContractError::InvalidSchema)
         );
         let local = ClientRenderSchema::try_new(
             ClientPresentationFamily::TrinoJson(TrinoJsonFacts::default()),
-            vec![column(0, NativeRenderType::String)],
+            vec![column(0, RenderType::String)],
             1,
         )
         .unwrap();
         assert_eq!(
-            local.validate_native_slots(&[10]),
+            local.validate_slots(&[10]),
             Err(RootContractError::InvalidSchema)
         );
     }
     #[test]
     fn semantic_shape_bounds_and_full_string_backing_are_checked() {
-        let mut col = column(0, NativeRenderType::String);
+        let mut col = column(0, RenderType::String);
         col.name = String::with_capacity(RootProfileV1::SCHEMA_BACKING_BYTES + 1);
         col.name.push('x');
         assert_eq!(
@@ -623,13 +621,13 @@ mod tests {
             Err(RootContractError::SchemaLimit)
         );
         for ty in [
-            NativeRenderType::SignedInteger(7),
-            NativeRenderType::Decimal {
+            RenderType::SignedInteger(7),
+            RenderType::Decimal {
                 bits: 128,
                 precision: 39,
                 scale: 0,
             },
-            NativeRenderType::Decimal {
+            RenderType::Decimal {
                 bits: 128,
                 precision: 10,
                 scale: 11,
@@ -644,12 +642,12 @@ mod tests {
                 Err(RootContractError::UnsupportedRenderType)
             );
         }
-        let mut ty = NativeRenderType::String;
+        let mut ty = RenderType::String;
         for _ in 0..RootProfileV1::MAX_DEPTH {
-            ty = NativeRenderType::List(Box::new(RenderField {
+            ty = RenderType::List(Box::new(RenderField {
                 presentation: RenderPresentation::TrinoValue,
                 nullable: true,
-                native_type: ty,
+                render_type: ty,
             }));
         }
         let mut col = column(0, ty);

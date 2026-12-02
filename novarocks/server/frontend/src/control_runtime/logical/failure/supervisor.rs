@@ -16,7 +16,7 @@
 // under the License.
 
 //! Original credentialed cleanup after the logical Core's immutable fence.
-//! Remote dispositions, physical Native exit and Source retirement are separate.
+//! Remote dispositions, physical Backend exit and Source retirement are separate.
 use super::{
     LogicalFailureCut, LogicalFailureOriginals, LogicalFailureProgressObligation,
     LogicalInfrastructureFailure,
@@ -35,13 +35,13 @@ use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptConvergenceClosure, ExecutionFailure, QueryExecutionError,
 };
 use novarocks_logical_execution::{
-    effect::{GovernanceEffect, NativeEffect},
-    input::{GovernanceFact, NativeFact},
+    effect::{BackendEffect, GovernanceEffect},
+    input::{BackendFact, GovernanceFact},
 };
 use novarocks_query::{
     api::logical_runtime::LogicalFuture,
     coordination::executor::{
-        GovernanceObligationState, GovernanceOwnerState, NativeCleanupInventory,
+        BackendCleanupInventory, GovernanceObligationState, GovernanceOwnerState,
     },
 };
 use novarocks_types::QueryExecutionId;
@@ -156,36 +156,36 @@ impl LogicalFailureSupervisor {
                     }));
                 }
             }
-            // Keep original reply rejection live while the same Native body
+            // Keep original reply rejection live while the same RPC body
             // completes/adopts its activation. No failed Core is consulted.
             self.service_requests(&mut session, &failure, &endpoints, &mut stopped, &[])?;
             let mut deadline = None;
             if let Some(originals) = &self.originals {
-                let native = originals;
+                let backend = originals;
                 if !issued.contains(&Job::Registry) {
                     issued.push(Job::Registry);
-                    let native = native.clone();
+                    let backend = backend.clone();
                     jobs.push(Box::pin(async move {
                         (
                             Job::Registry,
-                            native.close_registry_ingress_after_owner_failure().await,
+                            backend.close_registry_ingress_after_owner_failure().await,
                         )
                     }));
                 }
                 if !issued.contains(&Job::Adopt) {
                     issued.push(Job::Adopt);
-                    let native = native.clone();
+                    let backend = backend.clone();
                     jobs.push(Box::pin(async move {
                         (
                             Job::Adopt,
-                            native
+                            backend
                                 .adopt_pending_activation_for_cleanup()
                                 .await
                                 .map(|_| ()),
                         )
                     }));
                 }
-                let inventory = native.cleanup_inventory()?;
+                let inventory = backend.cleanup_inventory()?;
                 #[cfg(test)]
                 self.failure.observe_cleanup_for_fixture(format!(
                     "inspect original endpoints={}, active={:?}, stopped={stopped:?}",
@@ -203,7 +203,7 @@ impl LogicalFailureSupervisor {
                             && let Some(root) = row.read_root
                             && !row.read_sealed
                         {
-                            // The atomic Native close waits on the SAME
+                            // The atomic Backend close waits on the SAME
                             // in-flight callback when present, without calling
                             // it again. Do not wait for its header retirement:
                             // that may itself need this child's convergence.
@@ -215,13 +215,13 @@ impl LogicalFailureSupervisor {
                                 // close, read future exit or delivery settlement.
                                 let sealed = read.seal_terminated();
                                 let activation = row.activation;
-                                let native = native.clone();
+                                let backend = backend.clone();
                                 issued.push(key);
                                 jobs.push(Box::pin(async move {
-                                    let result=match native.execute_native(NativeEffect::SealRootRead {activation,sealed}).await {
-                                        NativeFact::Applied=>Ok(()),
-                                        NativeFact::Failed {failure,..}|NativeFact::NativeRunFailed {failure,..}=>Err(failure.error),
-                                        _=>Err(QueryExecutionError::new(novarocks_coordination_types::QueryExecutionErrorKind::InvalidRequest,"original read close returned another Native fact")),
+                                    let result=match backend.execute_backend(BackendEffect::SealRootRead {activation,sealed}).await {
+                                        BackendFact::Applied=>Ok(()),
+                                        BackendFact::Failed {failure,..}|BackendFact::RunFailed {failure,..}=>Err(failure.error),
+                                        _=>Err(QueryExecutionError::new(novarocks_coordination_types::QueryExecutionErrorKind::InvalidRequest,"original read close returned another backend fact")),
                                     };
                                     (key,result)
                                 }));
@@ -273,7 +273,7 @@ impl LogicalFailureSupervisor {
                                     end.min(self.cut.remote_deadline)
                                 });
                             let absolute = shorten_deadline(
-                                fixed_deadline.expect("same original Native deadline"),
+                                fixed_deadline.expect("same original backend deadline"),
                                 self.cut.remote_deadline,
                                 original_deadline,
                             )?;
@@ -349,7 +349,7 @@ impl LogicalFailureSupervisor {
                                 end.min(self.cut.remote_deadline)
                             });
                         let absolute = shorten_deadline(
-                            fixed_deadline.expect("same original Native deadline"),
+                            fixed_deadline.expect("same original backend deadline"),
                             self.cut.remote_deadline,
                             original_deadline,
                         )?;
@@ -376,13 +376,13 @@ impl LogicalFailureSupervisor {
                     let activation = row.activation;
                     let adopted = row.adopted;
                     let cut = self.cut;
-                    let native = native.clone();
+                    let backend = backend.clone();
                     issued.push(key);
                     jobs.push(Box::pin(async move {
                         let result = async {
-                            native_applied(
-                                native
-                                    .execute_native(NativeEffect::RecordTerminalCut {
+                            backend_applied(
+                                backend
+                                    .execute_backend(BackendEffect::RecordTerminalCut {
                                         activation,
                                         cut: cut.cut,
                                         remote_deadline: cut.remote_deadline,
@@ -390,13 +390,13 @@ impl LogicalFailureSupervisor {
                                     .await,
                             )?;
                             let effect = if positive {
-                                NativeEffect::FinishResources { activation }
+                                BackendEffect::FinishResources { activation }
                             } else {
-                                NativeEffect::AbandonResources { activation }
+                                BackendEffect::AbandonResources { activation }
                             };
-                            native_applied(native.execute_native(effect).await)?;
+                            backend_applied(backend.execute_backend(effect).await)?;
                             if adopted {
-                                native
+                                backend
                                     .retire_adopted_dormant_for_cleanup(activation)
                                     .await?;
                             }
@@ -425,11 +425,11 @@ impl LogicalFailureSupervisor {
                     }
                     issued.push(key);
                     let execution = row.execution;
-                    let native = native.clone();
+                    let backend = backend.clone();
                     jobs.push(Box::pin(async move {
                         (
                             key,
-                            native.converge_dormant_for_owner_failure(execution).await,
+                            backend.converge_dormant_for_owner_failure(execution).await,
                         )
                     }));
                 }
@@ -440,14 +440,14 @@ impl LogicalFailureSupervisor {
                     }
                     if let Some(operation_id) = row.operation {
                         issued.push(key);
-                        let native = native.clone();
+                        let backend = backend.clone();
                         let identity = row.identity;
                         jobs.push(Box::pin(async move {
                             (
                                 key,
-                                native_applied(
-                                    native
-                                        .execute_native(NativeEffect::CancelQualification {
+                                backend_applied(
+                                    backend
+                                        .execute_backend(BackendEffect::CancelQualification {
                                             identity,
                                             operation_id,
                                         })
@@ -494,17 +494,17 @@ impl LogicalFailureSupervisor {
         }
         if let Some(originals) = &self.originals {
             for row in originals.cleanup_inventory()?.qualifications {
-                native_applied(
+                backend_applied(
                     originals
-                        .execute_native(NativeEffect::AbandonReservation {
+                        .execute_backend(BackendEffect::AbandonReservation {
                             identity: row.identity,
                         })
                         .await,
                 )?;
             }
-            native_applied(
+            backend_applied(
                 originals
-                    .execute_native(NativeEffect::RetirePreparation)
+                    .execute_backend(BackendEffect::RetirePreparation)
                     .await,
             )?;
             originals.close_original_body_for_cleanup().await?;
@@ -621,9 +621,9 @@ impl LogicalFailureSupervisor {
         Ok(())
     }
 }
-fn native_applied(fact: NativeFact) -> Result<(), QueryExecutionError> {
+fn backend_applied(fact: BackendFact) -> Result<(), QueryExecutionError> {
     match fact {
-        NativeFact::Failed { failure, .. } | NativeFact::NativeRunFailed { failure, .. } => {
+        BackendFact::Failed { failure, .. } | BackendFact::RunFailed { failure, .. } => {
             Err(failure.error)
         }
         _ => Ok(()),
@@ -636,7 +636,7 @@ fn governance_applied(fact: GovernanceFact) -> Result<(), QueryExecutionError> {
     }
 }
 fn exact_closure(
-    inventory: &NativeCleanupInventory,
+    inventory: &BackendCleanupInventory,
     activation: AttemptActivationIdentity,
     endpoints: &[Arc<AttemptPortEndpoints>],
 ) -> Result<Option<bool>, QueryExecutionError> {
@@ -659,7 +659,7 @@ fn exact_closure(
     if receipt.activation() != activation || !valid {
         return Err(QueryExecutionError::new(
             novarocks_coordination_types::QueryExecutionErrorKind::Failed,
-            "original AP completion does not match its frozen Native roster",
+            "original AP completion does not match its frozen Backend roster",
         ));
     }
     Ok(Some(matches!(
@@ -709,7 +709,7 @@ fn shorten_deadline(
         .ok_or_else(|| {
             QueryExecutionError::new(
                 novarocks_coordination_types::QueryExecutionErrorKind::Failed,
-                "original cleanup deadline is outside its Native clock domain",
+                "original cleanup deadline is outside its backend clock domain",
             )
         })
 }

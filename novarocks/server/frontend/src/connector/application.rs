@@ -189,9 +189,7 @@ mod request_context_tests {
     use super::{connector_request_context_for_execution, query_expire_duration};
     use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
     use novarocks_query::api::BackendTopologySnapshot;
-    use novarocks_query::cancellation::{
-        QueryCancellationReason, QueryCancellationSource,
-    };
+    use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
     use novarocks_sql::compiler::SessionOptimizerSettings;
     use novarocks_types::ClusterRole;
 
@@ -208,17 +206,15 @@ mod request_context_tests {
             cancellation.view(),
             SessionOptimizerSettings::default(),
             novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(
-                novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_types::TrinoJsonFacts {
-                        parametric_datetime: true,
-                        parametric_interval: false,
-                        variant: true,
-                        variant_binary: true,
-                        number: false,
-                    },
-                ),
-            ),
+            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: false,
+                },
+            )),
         ));
 
         let connector = connector_request_context_for_execution(None, request.execution()).unwrap();
@@ -246,17 +242,15 @@ mod request_context_tests {
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings::default(),
             novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(
-                novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_types::TrinoJsonFacts {
-                        parametric_datetime: true,
-                        parametric_interval: false,
-                        variant: true,
-                        variant_binary: true,
-                        number: false,
-                    },
-                ),
-            ),
+            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: false,
+                },
+            )),
         ));
         let before = Instant::now();
         let connector = connector_request_context_for_execution(None, request.execution()).unwrap();

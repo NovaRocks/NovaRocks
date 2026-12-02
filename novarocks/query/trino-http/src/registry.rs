@@ -529,33 +529,36 @@ fn settle_outcome(
     columns: Option<Bytes>,
     mut outcome: Outcome,
 ) -> Arc<Page> {
-    let headers =
-        if outcome.error.is_none() {
-            session_effect_headers(&outcome.effects).unwrap_or_else(|error| {
-                outcome.disposition = Disposition::Fail;
-                let effect = outcome
-                    .settlement
-                    .as_ref()
-                    .and_then(|settlement| settlement.owner.external_effect_disposition());
-                outcome.error = Some(crate::error_mapping::query_error_for_query_with_effect(
-                entry.id.as_str(), TrinoErrorSource::Service {
+    let headers = if outcome.error.is_none() {
+        session_effect_headers(&outcome.effects).unwrap_or_else(|error| {
+            outcome.disposition = Disposition::Fail;
+            let effect = outcome
+                .settlement
+                .as_ref()
+                .and_then(|settlement| settlement.owner.external_effect_disposition());
+            outcome.error = Some(crate::error_mapping::query_error_for_query_with_effect(
+                entry.id.as_str(),
+                TrinoErrorSource::Service {
                     error: &novarocks_query::session_error::QueryServiceError::new(
                         novarocks_query::session_error::QueryServiceErrorKind::Internal,
-                        format!("invalid application session effect header: {error}")), sql: "",
-                }, effect,
+                        format!("invalid application session effect header: {error}"),
+                    ),
+                    sql: "",
+                },
+                effect,
             ));
-                HeaderMap::new()
-            })
-        } else {
             HeaderMap::new()
-        };
+        })
+    } else {
+        HeaderMap::new()
+    };
     if let Some(settlement) = outcome.settlement.take() {
         settlement.finish(outcome.disposition);
     }
     let error = settle_client_result(control, entry, outcome.error);
-    let abandoned = error.as_ref().is_some_and(|error| {
-        error.failure() == novarocks_query::query_control::ABANDONED_QUERY
-    });
+    let abandoned = error
+        .as_ref()
+        .is_some_and(|error| error.failure() == novarocks_query::query_control::ABANDONED_QUERY);
     let disposition = if error.as_ref().is_some_and(|error| {
         error.failure() == novarocks_query::query_control::ADMINISTRATIVELY_KILLED
     }) {

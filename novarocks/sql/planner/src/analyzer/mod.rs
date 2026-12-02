@@ -2254,11 +2254,13 @@ impl<'a> AnalyzerContext<'a> {
                 value_type: expr.value_type.clone(),
 
                 kind: ExprKind::BooleanConnective {
-                    left: novarocks_sql_parser::ast::AstBox::new(self.substitute_select_aliases_inner(
-                        left.into_inner(),
-                        projection,
-                        inside_agg,
-                    )),
+                    left: novarocks_sql_parser::ast::AstBox::new(
+                        self.substitute_select_aliases_inner(
+                            left.into_inner(),
+                            projection,
+                            inside_agg,
+                        ),
+                    ),
                     op,
                     right: novarocks_sql_parser::ast::AstBox::new(
                         self.substitute_select_aliases_inner(
@@ -2296,11 +2298,13 @@ impl<'a> AnalyzerContext<'a> {
 
                 kind: ExprKind::LambdaFunction {
                     params,
-                    body: novarocks_sql_parser::ast::AstBox::new(self.substitute_select_aliases_inner(
-                        body.into_inner(),
-                        projection,
-                        inside_agg,
-                    )),
+                    body: novarocks_sql_parser::ast::AstBox::new(
+                        self.substitute_select_aliases_inner(
+                            body.into_inner(),
+                            projection,
+                            inside_agg,
+                        ),
+                    ),
                 },
             },
             ExprKind::AggregateCall {
@@ -2343,11 +2347,13 @@ impl<'a> AnalyzerContext<'a> {
 
                 kind: ExprKind::Cast {
                     cast_mode,
-                    expr: novarocks_sql_parser::ast::AstBox::new(self.substitute_select_aliases_inner(
-                        inner.into_inner(),
-                        projection,
-                        inside_agg,
-                    )),
+                    expr: novarocks_sql_parser::ast::AstBox::new(
+                        self.substitute_select_aliases_inner(
+                            inner.into_inner(),
+                            projection,
+                            inside_agg,
+                        ),
+                    ),
                     target,
                     decimal_overflow_policy,
                 },
@@ -2370,11 +2376,13 @@ impl<'a> AnalyzerContext<'a> {
                 value_type: expr.value_type.clone(),
 
                 kind: ExprKind::IsNull {
-                    expr: novarocks_sql_parser::ast::AstBox::new(self.substitute_select_aliases_inner(
-                        inner.into_inner(),
-                        projection,
-                        inside_agg,
-                    )),
+                    expr: novarocks_sql_parser::ast::AstBox::new(
+                        self.substitute_select_aliases_inner(
+                            inner.into_inner(),
+                            projection,
+                            inside_agg,
+                        ),
+                    ),
                     negated,
                 },
             },
@@ -2389,11 +2397,13 @@ impl<'a> AnalyzerContext<'a> {
                 kind: ExprKind::Case {
                     ieee_float_equality,
                     operand: operand.map(|expr| {
-                        novarocks_sql_parser::ast::AstBox::new(self.substitute_select_aliases_inner(
-                            expr.into_inner(),
-                            projection,
-                            inside_agg,
-                        ))
+                        novarocks_sql_parser::ast::AstBox::new(
+                            self.substitute_select_aliases_inner(
+                                expr.into_inner(),
+                                projection,
+                                inside_agg,
+                            ),
+                        )
                     }),
                     when_then: when_then
                         .into_iter()
@@ -2405,11 +2415,13 @@ impl<'a> AnalyzerContext<'a> {
                         })
                         .collect(),
                     else_expr: else_expr.map(|expr| {
-                        novarocks_sql_parser::ast::AstBox::new(self.substitute_select_aliases_inner(
-                            expr.into_inner(),
-                            projection,
-                            inside_agg,
-                        ))
+                        novarocks_sql_parser::ast::AstBox::new(
+                            self.substitute_select_aliases_inner(
+                                expr.into_inner(),
+                                projection,
+                                inside_agg,
+                            ),
+                        )
                     }),
                 },
             },
@@ -3989,7 +4001,7 @@ mod tests {
         use novarocks_sql_parser::{SYNTHETIC, ast, build};
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         for (sql, struct_width) in [("VALUES (1)", None), ("VALUES ROW(ROW(1, 2))", Some(2))] {
-            let query = parse_native_query(sql).unwrap();
+            let query = parse_query(sql).unwrap();
             let ast::SetExpr::Values(values) = query.body.as_ref() else {
                 panic!("VALUES")
             };
@@ -4009,7 +4021,7 @@ mod tests {
                 ));
             }
         }
-        let mut query = parse_native_query("VALUES (1)").unwrap();
+        let mut query = parse_query("VALUES (1)").unwrap();
         for rows in [
             ast::AstVec::new(),
             vec![ast::Expr::Row(ast::RowExpr {
@@ -4039,7 +4051,7 @@ mod tests {
                 AnalyzeErrorKind::UnsupportedExpression
             );
         }
-        let mut query = parse_native_query("SELECT *").unwrap();
+        let mut query = parse_query("SELECT *").unwrap();
         for (target, aliases) in [
             (Some(build::integer(7)), Vec::new()),
             (None, vec![build::ident("renamed", false)]),
@@ -4063,7 +4075,7 @@ mod tests {
 
     #[test]
     fn dedicated_grouping_reuses_original_repeat_and_public_type_author() {
-        let query = parse_native_query(
+        let query = parse_query(
             "SELECT grouping(k), count(*) FROM (VALUES (1),(2)) t(k) GROUP BY ROLLUP(k)",
         )
         .unwrap();
@@ -4077,11 +4089,13 @@ mod tests {
         let ast::Expr::GroupingOperation(node) = &column.expression else {
             panic!("dedicated grouping")
         };
-        let name = novarocks_sql_parser::build::object_name(vec![novarocks_sql_parser::build::ident(
-            "grouping", false,
-        )])
-        .unwrap();
-        column.expression = novarocks_sql_parser::build::function(name, node.grouping_columns.to_vec());
+        let name =
+            novarocks_sql_parser::build::object_name(vec![novarocks_sql_parser::build::ident(
+                "grouping", false,
+            )])
+            .unwrap();
+        column.expression =
+            novarocks_sql_parser::build::function(name, node.grouping_columns.to_vec());
         let (original, _, _) = super::analyze(&legacy, &TestCatalog, "default").unwrap();
         let (actual, _, _) = super::analyze(&query, &TestCatalog, "default").unwrap();
         let QueryBody::Select(expected) = original.body else {
@@ -4196,7 +4210,7 @@ mod tests {
                 false,
             ),
         ] {
-            let source = parse_native_query(sql).expect("original dereference SQL");
+            let source = parse_query(sql).expect("original dereference SQL");
             let (resolved, _, _) = super::analyze(&source, &catalog, "default")
                 .expect("original binding must succeed");
             let QueryBody::Select(select) = &resolved.body else {
@@ -4380,7 +4394,7 @@ mod tests {
 
     #[test]
     fn parenthesized_query_retains_each_suffix_and_original_output_identity() {
-        let query = parse_native_query(
+        let query = parse_query(
             "(SELECT k1 FROM t1 ORDER BY v1 OFFSET 3 LIMIT 5) ORDER BY k1 OFFSET 1 LIMIT 2",
         )
         .unwrap();
@@ -4422,7 +4436,7 @@ mod tests {
             "(SELECT k1 FROM t1 LIMIT 5) ORDER BY v1",
             "(SELECT k1 FROM t1 LIMIT 5) ORDER BY t1.k1",
         ] {
-            let query = parse_native_query(sql).unwrap();
+            let query = parse_query(sql).unwrap();
             let error = analyze(&query, &TestCatalog, "default").unwrap_err();
             assert_eq!(
                 error.kind(),
@@ -4435,7 +4449,7 @@ mod tests {
     #[test]
     fn corresponding_set_operations_are_rejected_before_operand_analysis() {
         for columns in [vec![], vec![novarocks_sql_parser::build::ident("x", false)]] {
-            let mut query = parse_native_query("SELECT 1 AS x UNION ALL SELECT 2 AS x").unwrap();
+            let mut query = parse_query("SELECT 1 AS x UNION ALL SELECT 2 AS x").unwrap();
             let ast::SetExpr::SetOperation(operation) = query.body.as_mut() else {
                 panic!("UNION")
             };
@@ -4454,7 +4468,7 @@ mod tests {
 
     #[test]
     fn table_column_lists_remain_relation_local_in_order_by_rebuild() {
-        let query = parse_native_query(
+        let query = parse_query(
             "SELECT l.x FROM t1 AS l(x,y,z) JOIN t2 AS r(a,b,c) ON l.x=r.a ORDER BY r.a",
         )
         .unwrap();
@@ -4475,10 +4489,9 @@ mod tests {
 
     #[test]
     fn using_after_table_column_lists_uses_public_fields_and_correct_side() {
-        let query = parse_native_query(
-            "SELECT k FROM t1 AS l(k,l2,l3) RIGHT JOIN t2 AS r(k,r2,r3) USING(k)",
-        )
-        .unwrap();
+        let query =
+            parse_query("SELECT k FROM t1 AS l(k,l2,l3) RIGHT JOIN t2 AS r(k,r2,r3) USING(k)")
+                .unwrap();
         let (resolved, _, _) = analyze(&query, &TestCatalog, "default").unwrap();
         let QueryBody::Select(select) = &resolved.body else {
             panic!("SELECT")
@@ -4492,10 +4505,9 @@ mod tests {
         assert!(
             matches!(select.projection[0].expr.kind, ExprKind::ColumnRef {column_id, ..} if column_id == right.column_ids[0])
         );
-        let query = parse_native_query(
-            "SELECT * FROM t1 AS l(k,l2,l3) FULL JOIN t2 AS r(k,r2,r3) USING(K)",
-        )
-        .unwrap();
+        let query =
+            parse_query("SELECT * FROM t1 AS l(k,l2,l3) FULL JOIN t2 AS r(k,r2,r3) USING(K)")
+                .unwrap();
         let (resolved, _, _) = analyze(&query, &TestCatalog, "default").unwrap();
         let QueryBody::Select(select) = &resolved.body else {
             panic!("SELECT")
@@ -4531,7 +4543,7 @@ mod tests {
             ),
             ("SELECT 1 UNION ALL SELECT 2 AS n", vec![None]),
         ] {
-            let query = parse_native_query(sql).unwrap();
+            let query = parse_query(sql).unwrap();
             let (resolved, _, _) = analyze(&query, &TestCatalog, "default").unwrap();
             assert_eq!(
                 resolved
@@ -4579,7 +4591,7 @@ mod tests {
                 DataType::Int32,
             ),
         ] {
-            let query = parse_native_query(sql).unwrap();
+            let query = parse_query(sql).unwrap();
             let (resolved, _, _) = analyze(&query, &TestCatalog, "default").unwrap();
             assert_eq!(resolved.output_columns.len(), 1, "{sql}");
             let output = &resolved.output_columns[0];
@@ -4595,7 +4607,7 @@ mod tests {
             "SELECT column_0 FROM (VALUES (1)) AS t",
             "SELECT t.\"1\" FROM (SELECT 1) AS t",
         ] {
-            let query = parse_native_query(sql).unwrap();
+            let query = parse_query(sql).unwrap();
             assert_eq!(
                 analyze(&query, &TestCatalog, "default").unwrap_err().kind(),
                 crate::analyze_error::AnalyzeErrorKind::UnknownColumn,
@@ -4610,7 +4622,7 @@ mod tests {
             "WITH c(a, b) AS (SELECT 1) SELECT * FROM c",
             "SELECT * FROM (SELECT 1) AS t(a, b)",
         ] {
-            let query = parse_native_query(sql).unwrap();
+            let query = parse_query(sql).unwrap();
             assert_eq!(
                 analyze(&query, &TestCatalog, "default").unwrap_err().kind(),
                 crate::analyze_error::AnalyzeErrorKind::MismatchedColumnAliases,
@@ -4638,7 +4650,7 @@ mod tests {
             "SELECT (SELECT 1) + 2",
             "SELECT concat(ARRAY[1 + 2], ARRAY[3 + 4])",
         ] {
-            let query = parse_native_query(sql).unwrap();
+            let query = parse_query(sql).unwrap();
             let active = std::sync::Arc::new(AnalysisObservation {
                 checks: std::sync::atomic::AtomicUsize::new(0),
                 cancel_at: usize::MAX,
@@ -4689,7 +4701,7 @@ mod tests {
     }
 
     fn successful_analysis_checks(sql: &str) -> usize {
-        let query = parse_native_query(sql).unwrap();
+        let query = parse_query(sql).unwrap();
         let observation = std::sync::Arc::new(AnalysisObservation {
             checks: std::sync::atomic::AtomicUsize::new(0),
             cancel_at: usize::MAX,
@@ -4708,7 +4720,7 @@ mod tests {
     }
 
     fn assert_analysis_stops_at_cancel(sql: &str, cancel_at: usize) {
-        let query = parse_native_query(sql).unwrap();
+        let query = parse_query(sql).unwrap();
         let observation = std::sync::Arc::new(AnalysisObservation {
             checks: std::sync::atomic::AtomicUsize::new(0),
             cancel_at,
@@ -4781,7 +4793,7 @@ mod tests {
         });
         let weak = std::sync::Arc::downgrade(&observation);
         let control = crate::compiler::SqlCompileControl::new(None, observation.clone());
-        let query = parse_native_query("SELECT 1").unwrap();
+        let query = parse_query("SELECT 1").unwrap();
         let products = analyze_with_function_catalog(
             &query,
             &TestCatalog,
@@ -5361,9 +5373,9 @@ mod tests {
         }
     }
 
-    fn parse_native_query(sql: &str) -> Result<ast::Query, String> {
-        let query =
-            &mut novarocks_sql_parser::parser::parse_query(sql).map_err(|error| error.to_string())?;
+    fn parse_query(sql: &str) -> Result<ast::Query, String> {
+        let query = &mut novarocks_sql_parser::parser::parse_query(sql)
+            .map_err(|error| error.to_string())?;
         Ok(query.clone())
     }
 
@@ -5373,7 +5385,7 @@ mod tests {
     fn deep_scalar_calls_keep_declared_types_and_exit_after_analysis() {
         const DEPTH: usize = 50_000;
         let baseline_query =
-            parse_native_query("SELECT abs(x) AS result FROM (VALUES (CAST(1 AS DOUBLE))) AS t(x)")
+            parse_query("SELECT abs(x) AS result FROM (VALUES (CAST(1 AS DOUBLE))) AS t(x)")
                 .expect("baseline source");
         let (baseline, baseline_registry, baseline_factory) =
             analyze(&baseline_query, &TestCatalog, "default").expect("baseline analysis");
@@ -5398,7 +5410,7 @@ mod tests {
             "abs(".repeat(DEPTH),
             ")".repeat(DEPTH),
         );
-        let query = parse_native_query(&sql).expect("deep scalar source");
+        let query = parse_query(&sql).expect("deep scalar source");
         let (resolved, registry, factory) =
             analyze(&query, &TestCatalog, "default").expect("deep scalar analysis");
         assert_eq!(resolved.output_columns[0].name, "result");
@@ -5444,8 +5456,7 @@ mod tests {
             ("derived tables", subqueries, DataType::Int32),
             ("disjunction", disjunction, DataType::Boolean),
         ] {
-            let query =
-                parse_native_query(&source).unwrap_or_else(|error| panic!("{shape}: {error}"));
+            let query = parse_query(&source).unwrap_or_else(|error| panic!("{shape}: {error}"));
             let (resolved, registry, factory) = analyze(&query, &TestCatalog, "default")
                 .unwrap_or_else(|error| panic!("{shape}: {error}"));
             let [field] = resolved.output_columns.as_slice() else {
@@ -5458,7 +5469,7 @@ mod tests {
     }
 
     fn parse_and_analyze(sql: &str) -> Result<ResolvedQuery, String> {
-        let query = parse_native_query(sql)?;
+        let query = parse_query(sql)?;
         let (resolved, _registry, _factory) =
             analyze(&query, &TestCatalog, "default").map_err(|error| error.to_string())?;
         Ok(resolved)
@@ -5467,14 +5478,14 @@ mod tests {
     fn parse_and_analyze_with_registry(
         sql: &str,
     ) -> Result<(ResolvedQuery, crate::analysis::cte::CTERegistry), String> {
-        let query = parse_native_query(sql)?;
+        let query = parse_query(sql)?;
         let (resolved, registry, _factory) =
             analyze(&query, &TestCatalog, "default").map_err(|error| error.to_string())?;
         Ok((resolved, registry))
     }
 
     fn parse_raw_and_analyze(sql: &str) -> Result<ResolvedQuery, String> {
-        let query = parse_native_query(sql)?;
+        let query = parse_query(sql)?;
         let (resolved, _registry, _factory) =
             analyze(&query, &TestCatalog, "default").map_err(|error| error.to_string())?;
         Ok(resolved)
@@ -5484,7 +5495,7 @@ mod tests {
     fn using_rejects_repeated_column_names_at_the_second_identifier() {
         let sql =
             "SELECT * FROM (VALUES (1, 10)) a(id, x) JOIN (VALUES (1, 20)) b(id, y) USING (id, ID)";
-        let query = parse_native_query(sql).unwrap();
+        let query = parse_query(sql).unwrap();
         let Err(error) = analyze(&query, &TestCatalog, "default") else {
             panic!("duplicate USING columns must fail analysis");
         };
@@ -5510,7 +5521,7 @@ mod tests {
             "SELECT 1 FROM (VALUES (1)) l(key) JOIN (VALUES (2)) r(other) USING (key)",
             "SELECT 1 FROM (VALUES (1)) l(a) JOIN (VALUES (2)) r(b) USING (key)",
         ] {
-            let query = parse_native_query(sql).unwrap();
+            let query = parse_query(sql).unwrap();
             let error = match analyze(&query, &TestCatalog, "default") {
                 Err(error) => error,
                 Ok(_) => panic!("a missing USING key must not receive a fabricated binding: {sql}"),
@@ -5647,7 +5658,7 @@ mod tests {
     #[test]
     fn derived_table_column_alias_count_must_match() {
         let sql = "SELECT a FROM (VALUES (1, 2)) AS tmp(a)";
-        let query = parse_native_query(sql).unwrap();
+        let query = parse_query(sql).unwrap();
         let error = analyze(&query, &TestCatalog, "default").expect_err("analysis must fail");
         assert_eq!(
             error.kind(),
@@ -5960,7 +5971,7 @@ mod tests {
             assert!(!item.value_type.nullable());
             assert_eq!(item.value_type.data_type(), &DataType::LargeBinary);
             let ExprKind::Constant(value) = &item.kind else {
-                panic!("native JSON constant");
+                panic!("JSON value constant");
             };
             let node = Node::from_root(value.try_binary().unwrap().unwrap()).unwrap();
             match (text, node.kind().unwrap()) {
@@ -5986,7 +5997,7 @@ mod tests {
         }
         for text in ["1E400", "not JSON"] {
             let sql = format!("select JSON '{text}'");
-            let query = parse_native_query(&sql).unwrap();
+            let query = parse_query(&sql).unwrap();
             let Err(error) = analyze(&query, &TestCatalog, "default") else {
                 panic!("expected an invalid JSON literal: {sql}");
             };
@@ -6001,7 +6012,7 @@ mod tests {
         let spec = only_scalar_spec(select_body(&resolved));
         assert!(spec.mark_key_bindings.is_some());
         let ExprKind::Constant(probe) = &spec.mark_probe.as_ref().unwrap().kind else {
-            panic!("native JSON probe constant");
+            panic!("JSON value probe constant");
         };
         let node = Node::from_root(probe.try_binary().unwrap().unwrap()).unwrap();
         assert!(matches!(
@@ -6508,7 +6519,7 @@ mod tests {
     #[test]
     fn table_metadata_name_view_keeps_actual_quoted_facts_and_authored_locations() {
         let source = "SELECT * FROM ice.db.\"orders$future_metadata\"";
-        let query = parse_native_query(source).unwrap();
+        let query = parse_query(source).unwrap();
         let ast::SetExpr::Select(select) = query.body.as_ref() else {
             panic!("SELECT");
         };
@@ -6525,11 +6536,12 @@ mod tests {
             &source[view.base_span.start()..view.base_span.end()],
             "ice.db.\"orders$future_metadata\""
         );
-        let mut name = novarocks_sql_parser::build::object_name(vec![novarocks_sql_parser::build::ident(
-            "orders$files",
-            false,
-        )])
-        .unwrap();
+        let mut name =
+            novarocks_sql_parser::build::object_name(vec![novarocks_sql_parser::build::ident(
+                "orders$files",
+                false,
+            )])
+            .unwrap();
         let view = TableNameView::new(&name);
         assert_eq!(view.parts().collect::<Vec<_>>(), vec!["orders"]);
         assert_eq!(view.metadata.unwrap().span, novarocks_sql_parser::SYNTHETIC);
@@ -6547,7 +6559,7 @@ mod tests {
 
     #[test]
     fn table_query_body_reuses_original_scan_fields_full_types_and_column_ids() {
-        let mut source = parse_native_query("SELECT * FROM t1").unwrap();
+        let mut source = parse_query("SELECT * FROM t1").unwrap();
         let (expected, _, _) = analyze(&source, &TestCatalog, "default").unwrap();
         let ast::SetExpr::Select(select) = source.body.as_mut() else {
             panic!("source SELECT");
@@ -6857,7 +6869,7 @@ mod tests {
             "ndv(1)",
             "std(1)",
         ] {
-            let query = parse_native_query(&format!("SELECT {call}")).unwrap();
+            let query = parse_query(&format!("SELECT {call}")).unwrap();
             let error = analyze(&query, &TestCatalog, "default").unwrap_err();
             assert_eq!(
                 error.kind(),
@@ -6895,7 +6907,7 @@ mod tests {
         assert_eq!(item.value_type(), body.value_type.value_type());
 
         let sql = "SELECT transform(ARRAY[1], (x, y) -> x + y)";
-        let query = parse_native_query(sql).unwrap();
+        let query = parse_query(sql).unwrap();
         let error = analyze(&query, &TestCatalog, "default").unwrap_err();
         assert_eq!(
             error.kind(),
@@ -6915,10 +6927,9 @@ mod tests {
 
     #[test]
     fn in_predicate_apply_rejects_scalar_vs_array_key() {
-        let query = parse_native_query(
-            "SELECT 1 FROM array_test s WHERE 1 NOT IN (SELECT i_1 FROM array_test t)",
-        )
-        .unwrap();
+        let query =
+            parse_query("SELECT 1 FROM array_test s WHERE 1 NOT IN (SELECT i_1 FROM array_test t)")
+                .unwrap();
         let error = analyze(&query, &TestCatalog, "default")
             .expect_err("scalar-vs-array IN subquery should be rejected before planning");
         assert_eq!(
@@ -6940,7 +6951,7 @@ mod tests {
         }
         for body in ["NULL", "x", "CAST(x AS VARCHAR)"] {
             let sql = format!("SELECT any_match(ARRAY[1,2], x -> {body})");
-            let query = parse_native_query(&sql).unwrap();
+            let query = parse_query(&sql).unwrap();
             let error = analyze(&query, &TestCatalog, "default").unwrap_err();
             assert_eq!(error.kind(), AnalyzeErrorKind::UnknownFunction, "{sql}");
         }
@@ -7552,7 +7563,7 @@ mod tests {
             }
         }
 
-        let query = parse_native_query(
+        let query = parse_query(
             "SELECT k, sum(g) AS total FROM \
              (SELECT k, grouping(k) AS g FROM (VALUES (1), (2)) t(k) \
               GROUP BY ROLLUP(k)) s GROUP BY k",
@@ -7601,9 +7612,9 @@ mod tests {
 
     #[test]
     fn same_location_selects_do_not_borrow_enclosing_grouping_keys() {
-        let mut outer = parse_native_query("SELECT a FROM (VALUES (1)) t(a) GROUP BY a").unwrap();
+        let mut outer = parse_query("SELECT a FROM (VALUES (1)) t(a) GROUP BY a").unwrap();
         let mut inner =
-            parse_native_query("SELECT b, grouping(b) FROM (VALUES (1)) s(b) GROUP BY b").unwrap();
+            parse_query("SELECT b, grouping(b) FROM (VALUES (1)) s(b) GROUP BY b").unwrap();
         let ast::SetExpr::Select(outer_select) = outer.body.as_mut() else {
             panic!("outer SELECT");
         };
@@ -7948,7 +7959,7 @@ mod tests {
 
     #[test]
     fn typed_grouping_profile_borrows_real_keys_and_preserves_repeat_facts() {
-        let mut query = parse_native_query(
+        let mut query = parse_query(
             "SELECT k, grouping(k), sum(v) FROM (VALUES (1,10),(2,20)) t(k,v) GROUP BY ROLLUP(k)",
         )
         .unwrap();
@@ -8497,7 +8508,7 @@ mod tests {
 
     #[test]
     fn analyzer_passes_three_part_catalog_to_catalog_provider() {
-        let query = parse_native_query("SELECT id FROM ice.db.orders").expect("parse");
+        let query = parse_query("SELECT id FROM ice.db.orders").expect("parse");
 
         let (resolved, _, _) =
             analyze(&query, &CatalogAwareTestCatalog, "default").expect("analyze");
@@ -8514,7 +8525,7 @@ mod tests {
 
     #[test]
     fn analyzer_passes_uppercase_three_part_catalog_to_catalog_provider() {
-        let query = parse_native_query("SELECT id FROM ICE.DB.ORDERS").expect("parse");
+        let query = parse_query("SELECT id FROM ICE.DB.ORDERS").expect("parse");
 
         let (resolved, _, _) =
             analyze(&query, &CatalogAwareTestCatalog, "default").expect("analyze");
@@ -8621,8 +8632,8 @@ mod tests {
     #[test]
     fn analyzer_uses_files_metadata_provider_for_partitions_view() {
         let catalog = PartitionsLookupCatalog::default();
-        let query = parse_native_query("SELECT record_count FROM ice.db.\"orders$partitions\"")
-            .expect("parse");
+        let query =
+            parse_query("SELECT record_count FROM ice.db.\"orders$partitions\"").expect("parse");
 
         let _ = analyze(&query, &catalog, "default").expect("analyze");
         assert_eq!(
@@ -8635,8 +8646,8 @@ mod tests {
     #[test]
     fn analyzer_uses_lowercase_catalog_for_metadata_provider() {
         let catalog = PartitionsLookupCatalog::default();
-        let query = parse_native_query("SELECT record_count FROM ICE.DB.\"ORDERS$partitions\"")
-            .expect("parse");
+        let query =
+            parse_query("SELECT record_count FROM ICE.DB.\"ORDERS$partitions\"").expect("parse");
 
         let _ = analyze(&query, &catalog, "default").expect("analyze");
         assert_eq!(
@@ -8649,7 +8660,7 @@ mod tests {
     #[test]
     fn mv_definition_effects_include_derived_metadata_view_bodies() {
         let sql = r#"SELECT record_count FROM ice.db."orders$partitions""#;
-        let query = parse_native_query(sql).expect("parse");
+        let query = parse_query(sql).expect("parse");
         for (extra_predicate, diagnostic) in [
             (
                 "AND IF(false, random() < 0e0, true)",
@@ -8763,7 +8774,7 @@ mod tests {
             "SELECT snapshot_id FROM \"orders$snapshots\" ORDER BY committed_at LIMIT 1",
             "SELECT snapshot_id FROM \"orders$snapshots\" AS s ORDER BY s.committed_at LIMIT 1",
         ] {
-            let query = parse_native_query(sql).expect("parse metadata ORDER BY");
+            let query = parse_query(sql).expect("parse metadata ORDER BY");
             let (resolved, registry, mut factory) =
                 analyze(&query, &TestCatalog, "default").expect("analyze metadata ORDER BY");
             let logical_plan = crate::planner::logical::build::plan_query(
@@ -9092,7 +9103,7 @@ mod tests {
         }
         assert_eq!(factory.peek_next_id(), 4);
 
-        let query = parse_native_query("SELECT 1 + 1 AS x").expect("parse");
+        let query = parse_query("SELECT 1 + 1 AS x").expect("parse");
         let (_resolved, _ctes, out_factory) = analyze_with_factory(
             &query,
             &TestCatalog,
@@ -9115,7 +9126,7 @@ mod tests {
         "SELECT k1 FROM t1 WHERE k1 = (SELECT max(k2) FROM t2 WHERE t2.k1 = t1.k1)";
 
     fn parse_and_analyze_for_apply_specs(sql: &str) -> Result<ResolvedQuery, String> {
-        let query = parse_native_query(sql)?;
+        let query = parse_query(sql)?;
         let (resolved, _cte, _factory) =
             analyze(&query, &TestCatalog, "default").map_err(|error| error.to_string())?;
         Ok(resolved)
@@ -9127,7 +9138,7 @@ mod tests {
     fn current_route_records_where_scalar_subquery_apply_spec() {
         use crate::analysis::{ApplyClause, QueryBody};
 
-        let query = parse_native_query(CORRELATED_SCALAR_SQL).expect("parse correlated query");
+        let query = parse_query(CORRELATED_SCALAR_SQL).expect("parse correlated query");
         let (resolved, _cte, _factory) =
             analyze(&query, &TestCatalog, "default").expect("analyze with apply framework");
 

@@ -621,7 +621,7 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
                     algorithm if algorithm.is_ordinary_exchange() => {
                         StaticStreamRouting::OrdinaryHash { algorithm }
                     }
-                    PartitionHashAlgorithm::NativeHierarchicalV1 => {
+                    PartitionHashAlgorithm::HierarchicalV1 => {
                         StaticStreamRouting::HierarchicalHashV1
                     }
                     _ => {
@@ -642,7 +642,7 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
                 applies: condition,
                 scheme,
             } => {
-                if scheme.definition.algorithm != PartitionHashAlgorithm::NativeHierarchicalV1 {
+                if scheme.definition.algorithm != PartitionHashAlgorithm::HierarchicalV1 {
                     return Err(FragmentCompileError::Invalid(
                         "conditional stream has a foreign algorithm",
                     )
@@ -659,7 +659,7 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
                 )
             }
             Distribution::BucketShuffle { keys, scheme } => {
-                if scheme.hash != PartitionHashAlgorithm::NativeBucketCrc32V1
+                if scheme.hash != PartitionHashAlgorithm::BucketCrc32V1
                     || scheme.layout != BucketLayoutAlgorithm::DenseZeroBasedV1
                 {
                     return Err(

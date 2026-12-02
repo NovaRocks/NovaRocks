@@ -135,9 +135,7 @@ impl AttemptEffectEnvelope {
             self.protocol.body,
             EffectBody::Publish(_)
                 | EffectBody::Port(novarocks_attempt::port_output::AttemptToLogical {
-                    body: novarocks_attempt::port_output::AttemptToLogicalBody::RootStatus(
-                        _
-                    ),
+                    body: novarocks_attempt::port_output::AttemptToLogicalBody::RootStatus(_),
                     ..
                 })
         ) || self.is_root_control_reply()

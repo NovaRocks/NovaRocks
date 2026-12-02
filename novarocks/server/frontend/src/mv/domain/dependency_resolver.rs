@@ -69,9 +69,9 @@ pub(crate) fn resolve_create_mv_dependencies(
                     created_at_ms,
                 });
             }
-            ResolvedTableRef::UnsupportedNative { display_name } => {
+            ResolvedTableRef::Unsupported { display_name } => {
                 return Err(format!(
-                    "materialized view base table `{display_name}` requires an external catalog; native internal tables are not supported"
+                    "materialized view base table `{display_name}` requires an external catalog; internal tables are not supported"
                 ));
             }
         }
@@ -149,16 +149,15 @@ pub(crate) fn classify_ready_dependency_occurrences(
                 dependency.occurrence_id
             )
         })?;
-        let object_id =
-            novarocks_mv::persistence::exact_revision::restore_persisted_object(
-                &persisted,
+        let object_id = novarocks_mv::persistence::exact_revision::restore_persisted_object(
+            &persisted,
+        )
+        .map_err(|error| {
+            format!(
+                "MV dependency occurrence {} cannot restore its exact object identity: {error}",
+                dependency.occurrence_id
             )
-            .map_err(|error| {
-                format!(
-                    "MV dependency occurrence {} cannot restore its exact object identity: {error}",
-                    dependency.occurrence_id
-                )
-            })?;
+        })?;
         let mut matches = ready_inventory.iter().copied().filter(|projection| {
             let source = projection.facts.source_revision();
             dependency.upstream.catalog.as_deref() == Some(source.target.instance_id.as_str())
@@ -447,18 +446,18 @@ mod tests {
     }
 
     #[test]
-    fn native_internal_mv_base_table_is_rejected() {
+    fn internal_mv_base_table_is_rejected() {
         let error = resolve_create_mv_dependencies(
-            &[ResolvedTableRef::UnsupportedNative {
+            &[ResolvedTableRef::Unsupported {
                 display_name: "sales.orders".to_string(),
             }],
             1,
         )
-        .expect_err("native internal MV base tables must stay unsupported");
+        .expect_err("internal MV base tables must stay unsupported");
 
         assert_eq!(
             error,
-            "materialized view base table `sales.orders` requires an external catalog; native internal tables are not supported"
+            "materialized view base table `sales.orders` requires an external catalog; internal tables are not supported"
         );
     }
 }

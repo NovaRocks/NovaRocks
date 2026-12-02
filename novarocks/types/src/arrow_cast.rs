@@ -175,14 +175,14 @@ impl novarocks_failure_types::FailureProjection for ScalarCastFailure {
 }
 // Scalar casts can produce value failures and deliberately have no outer-only marker.
 fn scalar_contract(detail: impl std::fmt::Display) -> ScalarCastFailure {
-    ScalarCastFailure::contract(
-        novarocks_failure_types::BoundedDetail::truncating_display(detail),
-    )
+    ScalarCastFailure::contract(novarocks_failure_types::BoundedDetail::truncating_display(
+        detail,
+    ))
 }
 fn numeric_failure(detail: impl std::fmt::Display) -> ScalarCastFailure {
-    ScalarCastFailure::numeric(
-        novarocks_failure_types::BoundedDetail::truncating_display(detail),
-    )
+    ScalarCastFailure::numeric(novarocks_failure_types::BoundedDetail::truncating_display(
+        detail,
+    ))
 }
 fn largeint_source<'a>(
     array: &'a ArrayRef,

@@ -69,9 +69,7 @@ impl CompiledPackage {
     }
 
     /// The frontend freezes packages under the receiver's own admission.
-    pub(crate) fn frontend_carrier(
-        &self,
-    ) -> novarocks_frontend::CompiledPackageCarrier {
+    pub(crate) fn frontend_carrier(&self) -> novarocks_frontend::CompiledPackageCarrier {
         novarocks_frontend::CompiledPackageCarrier::new(
             self.decode_limits.plan_limits,
             Arc::clone(&self.decode_model),

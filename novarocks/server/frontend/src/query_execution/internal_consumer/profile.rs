@@ -121,7 +121,7 @@ impl ProfileReceivingHolder {
 
     /// One pending receiving slot, with monotonic fences rather than an
     /// activation registry. Superseded diagnostics have no publication or
-    /// deletion authority; their original Native owner still supervises I/O.
+    /// deletion authority; their original owner still supervises I/O.
     fn reserve(&self, binding: ProfileBinding) -> Result<(), QueryExecutionError> {
         let retired = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -248,7 +248,7 @@ impl ReadyProfileComputation {
     }
 
     /// Keep the same attempt credential table through diagnostic observation.
-    /// Native retains its own original custody independently until actual exit.
+    /// The runtime retains its own original custody independently until actual exit.
     #[cfg(all(test, novarocks_dev_controls))]
     pub(crate) fn original_credentials(&self) -> Option<&Arc<AttemptCredentialStorage>> {
         self.payload._credentials.as_ref()
@@ -418,7 +418,7 @@ pub(crate) fn prepare_profile_computation_parts(
             offers,
             ComputationDiagnostics::Profile,
         )
-        .map_err(|_| profile_error("Profile preparation differs from its Native template"))?;
+        .map_err(|_| profile_error("Profile preparation differs from its Template"))?;
     Ok(PreparedProfileComputationParts {
         computation: Some(computation),
         output: Some(output),
@@ -447,7 +447,7 @@ impl PreparedProfileComputationParts {
             template,
             &mut received,
         )
-        .map_err(|_| profile_error("Profile preparation differs from its Native template"))?;
+        .map_err(|_| profile_error("Profile preparation differs from its Template"))?;
         *destination = Some((received.unwrap(), original.output.take().unwrap()));
         let retired = parts.take();
         drop(retired);
@@ -462,8 +462,7 @@ impl InternalComputationConsumer for ProfileComputationConsumer {
     fn poll_local_closed(
         &self,
         _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), novarocks_query::api::StatementNativeHealthFailure>>
-    {
+    ) -> std::task::Poll<Result<(), novarocks_query::api::StatementBackendHealthFailure>> {
         std::task::Poll::Ready(Ok(()))
     }
 

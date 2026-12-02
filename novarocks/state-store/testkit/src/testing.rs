@@ -57,12 +57,7 @@ use novarocks_state_store::{
 /// Explicit capacity of this test-only reference store. Production providers
 /// declare their own capabilities; this fixture is deliberately small.
 pub const IN_MEMORY_STATE_STORE_CAPACITY: novarocks_state_store::StateStoreCapacity =
-    novarocks_state_store::StateStoreCapacity::new(
-        8 * 1024,
-        64 * 1024,
-        4 * 1024 * 1024,
-        10_000,
-    );
+    novarocks_state_store::StateStoreCapacity::new(8 * 1024, 64 * 1024, 4 * 1024 * 1024, 10_000);
 
 /// A deterministic, serializable reference implementation for consumer tests.
 pub struct InMemoryStateStore {
@@ -385,9 +380,7 @@ impl StateStoreProviderFactory for InMemoryStateStoreProviderFactory {
         &self.descriptor
     }
 
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store::SharedDependency>> {
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
         // This fixture performs no external physical work.
         Some(Vec::new())
     }
@@ -463,9 +456,7 @@ impl StateStoreProviderInstance for InMemoryStateStoreProviderInstance {
         &self.descriptor
     }
 
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store::SharedDependency>> {
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
         // This fixture performs no external physical work.
         Some(Vec::new())
     }

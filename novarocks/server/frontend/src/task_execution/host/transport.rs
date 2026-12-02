@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Credentialed Native transport execution for the pure Attempt owner.
+//! Credentialed RPC transport execution for the pure Attempt owner.
 //!
 //! Queue, encoding, WC input, action, reply, actual future and result-input
 //! responsibilities remain the same original objects. Full returns a complete
@@ -81,7 +81,7 @@ pub(crate) use establish_handoff_fixture::{
 };
 pub(crate) use establish_material::{AttemptEstablishMaterial, EstablishMaterialPreparation};
 pub(crate) use failure_abort::{
-    FailureAbortAttempt, FailureResidualPort, NativeFailureCleanup, PreparedSingleSend,
+    BackendFailureCleanup, FailureAbortAttempt, FailureResidualPort, PreparedSingleSend,
     SingleSendContext, SingleSendError, SingleSendResult,
 };
 pub(crate) use granted_inputs::GrantedInputs;
@@ -94,7 +94,7 @@ pub(crate) use queued_job::BoundQueue;
 #[cfg(test)]
 pub(crate) use quote::original_run_for_factory;
 pub(crate) use quote::{SourceLayouts, original_run, queued_input as queued_input_quote};
-pub(crate) use receipt_input::NativeReceiptInput;
+pub(crate) use receipt_input::BackendReceiptInput;
 pub(in crate::task_execution::host) use releases::TransportReleases;
 pub(crate) use send::BoundSend;
 pub(crate) use send_binding::{
@@ -103,7 +103,7 @@ pub(crate) use send_binding::{
 #[cfg(test)]
 pub(crate) use send_reports::actor_send_report_layouts;
 pub(crate) use send_reports::{
-    ActorSendReports, NativeProgressInput, SendMemberReport, SendReportRetirement,
+    ActorSendReports, BackendProgressInput, SendMemberReport, SendReportRetirement,
     SendReportRetirementStep, SendReportReturn, SendReportRows,
 };
 pub(crate) use send_source::{PreparedActorSend, SendContext, send_queue_resources};

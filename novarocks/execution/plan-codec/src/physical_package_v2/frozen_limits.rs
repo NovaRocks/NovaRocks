@@ -23,7 +23,7 @@ use novarocks_physical_plan as p;
 
 impl PackageDecodeLimits {
     pub const FROZEN: Self = Self {
-        // Native carrier and Tasks own capacity. This pass measures the actual
+        // carrier and Tasks own capacity. This pass measures the actual
         // generated-layout requests and retains the decoder's recursion limit.
         wire: DecodeProjectionLimits {
             max_input_bytes: usize::MAX,
@@ -60,7 +60,7 @@ mod tests {
         use prost::Message;
         use prost::encoding::{WireType, encode_key, encode_varint};
 
-        // Lawful unknown varints fit the existing native carrier. Their
+        // Lawful unknown varints fit the existing carrier. Their
         // number is accounted for, but is not a separate allocation quota.
         // Required package semantics remain the regular receiver's concern.
         const OCCURRENCES: usize = 1_000_001;

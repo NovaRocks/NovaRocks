@@ -32,7 +32,7 @@ use novarocks_memory::{
     AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TeardownEvidence, TopUpPolicy,
 };
 use novarocks_native_adapter::backend_task_execution::node_test_support::{
-    NativeNodePreparation, PreparationStop,
+    PreparationStop, RpcNodePreparation,
 };
 use novarocks_native_adapter::backend_task_execution::{
     TypeMaterializationHost, TypeMaterializationJournal, TypeMaterializationRefusal,
@@ -173,7 +173,7 @@ fn original_large_field_alias_keeps_real_origin_to_cross_thread_last_free() {
             .fields[0]
             .name,
     );
-    let owner = NativeNodePreparation::new(preparation_identity(binding.execution()));
+    let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     let mut journal = TypeMaterializationJournal::default();
     let table = materialize_package_types_for_test(
         &source,
@@ -285,7 +285,7 @@ fn original_type_host_keeps_real_capacity_and_stop_refusals_before_body() {
     binding
         .account()
         .install_policy(0, novarocks_memory::LimitDimension::Work);
-    let owner = NativeNodePreparation::new(preparation_identity(binding.execution()));
+    let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     let mut journal = TypeMaterializationJournal::default();
     assert!(matches!(
         materialize_package_types_for_test(
@@ -360,7 +360,7 @@ fn original_type_host_preserves_a_qualified_shared_shortage_without_running_body
         (PAYLOAD + 8) as u64
     );
     let source = source();
-    let owner = NativeNodePreparation::new(preparation_identity(binding.execution()));
+    let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     let mut journal = TypeMaterializationJournal::default();
     let result = materialize_package_types_for_test(
         &source,

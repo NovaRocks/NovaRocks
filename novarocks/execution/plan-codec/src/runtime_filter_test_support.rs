@@ -152,7 +152,7 @@ pub(crate) fn test_hash_scheme(seed: u8) -> novarocks_physical_plan::HashPartiti
                 requires_power_of_two: true,
             },
         },
-        definition: novarocks_physical_plan::HashDefinition::native_exchange(),
+        definition: novarocks_physical_plan::HashDefinition::exchange(),
     }
 }
 
@@ -390,7 +390,7 @@ pub(crate) fn finish_ordered_join_build_filter_plan() -> PhysicalPlan {
                 null_ordering: NullOrdering::Last,
             },
             inclusive: true,
-            comparator: OrderedComparisonAlgorithm::NativeScalarOrderV1,
+            comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
         },
         lifecycle: RuntimeFilterLifecycle::CompleteOnce,
         reduction: RuntimeFilterReduction::UnionOrderedHull,

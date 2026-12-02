@@ -258,7 +258,7 @@ fn actual_settlement_error_retains_original_receipt_and_unknown_for_later_verdic
 }
 
 #[test]
-fn closing_during_begin_keeps_the_original_call_but_never_reopens_native_authorization() {
+fn closing_during_begin_keeps_the_original_call_but_never_reopens_authorization() {
     let mut gate = gate();
     gate.authorize(token(1));
     gate.close();

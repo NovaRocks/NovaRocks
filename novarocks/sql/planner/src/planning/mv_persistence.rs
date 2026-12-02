@@ -18,7 +18,7 @@
 //! Flat CREATE-time persistence facts projected from SQL analysis.
 //!
 //! These values preserve semantic order and occurrence qualification without
-//! exposing or copying the analyzer tree. Provider-native stable identities
+//! exposing or copying the analyzer tree. Provider stable identities
 //! are intentionally absent: the application joins them from the exact
 //! CREATE-time observations.
 
@@ -2661,7 +2661,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(global.relations[0].group_keys.is_empty());
-        assert_eq!(global.hash, PartitionHashAlgorithm::NativeExchangeV1);
+        assert_eq!(global.hash, PartitionHashAlgorithm::ExchangeV1);
     }
 
     fn refs(output: &SqlMvPersistenceOutputFacts) -> Vec<(u32, u32, &str)> {

@@ -16,7 +16,7 @@
 // under the License.
 
 //! The original Establish quote includes every original codec-owned field.
-//! This is a material/quote component; it grants no Native work or exit proof.
+//! This is a material/quote component; it grants no Backend work or exit proof.
 
 use super::*;
 use novarocks_execution_contract::{AdmissionTicketId, LeaseValidFor};

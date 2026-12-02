@@ -175,7 +175,7 @@ fn json_path_types_preserve_input_formats_order_and_parameter_slot_identity() {
     assert_eq!(parts.inputs[0].format, JsonPathInputFormat::Text);
     assert_eq!(parts.inputs[1].format, JsonPathInputFormat::SqlValue);
     assert_eq!(parts.inputs[2].format, JsonPathInputFormat::Text);
-    assert_eq!(parts.inputs[3].format, JsonPathInputFormat::Native);
+    assert_eq!(parts.inputs[3].format, JsonPathInputFormat::JsonValue);
     assert!(matches!(parts.nodes[0].step, JsonPathStep::Parameter(2)));
     assert_eq!(bound.request.control().inputs(), 4);
     assert_eq!(bound.passing_coercions.as_ref(), [None, None, None]);
@@ -343,12 +343,12 @@ fn json_path_preserves_dynamic_parameters_and_default_argument_guards() {
 
 #[test]
 fn json_path_result_policy_keeps_the_final_query_cast_outside_serialization() {
-    let native = ordinary_bind("JSON_QUERY(doc, 'lax $')", &[json()], None).unwrap();
-    assert_eq!(native.request.parts().result_type, json());
+    let binding = ordinary_bind("JSON_QUERY(doc, 'lax $')", &[json()], None).unwrap();
+    assert_eq!(binding.request.parts().result_type, json());
     assert!(matches!(
-        native.request.parts().policy,
+        binding.request.parts().policy,
         JsonPathPolicy::Query {
-            output: JsonPathOutput::Native,
+            output: JsonPathOutput::JsonValue,
             ..
         }
     ));

@@ -18,7 +18,7 @@
 //! Process-boundary backend self-registration acceptance.
 
 use super::distributed_writer::{assert_commit_never_invoked, publication_terminals};
-use super::native_sql_controls::{SqlIntentOwner, StatementSpec};
+use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use super::trino_protocol::require_error;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::actors::trino_protocol::TrinoClient;
@@ -478,10 +478,7 @@ fn require_nodes(
                 "{phase}: expected exactly one FE row"
             );
         } else {
-            ensure!(
-                uri.is_null(),
-                "{phase}: native BE endpoint advertised as HTTP"
-            );
+            ensure!(uri.is_null(), "{phase}: BE endpoint advertised as HTTP");
             let matches_management = before.get(id).into_iter().chain(after.get(id)).any(|fact| {
                 fact.version_status == "Match"
                     && version == fe_version
@@ -941,7 +938,7 @@ impl Scenario for PreReadyReplan {
             // FE publishes this exact first-attempt binding before Establish runs.
             let binding = context
                 .handle()
-                .selected_native_observation_binding(
+                .selected_execution_observation_binding(
                     target,
                     novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
                         .as_str(),

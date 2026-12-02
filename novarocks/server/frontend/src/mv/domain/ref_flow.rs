@@ -23,7 +23,6 @@
 
 use std::sync::Arc;
 
-use novarocks_sql_parser::Span;
 use novarocks_query::{
     api::{CommandError, CommandErrorKind},
     protocol_delivery::QuerySessionOutput as StatementResult,
@@ -44,6 +43,7 @@ use novarocks_sql::semantic::command::{
     AlterIcebergTableSqlCommand, IcebergReferenceKindSql, IcebergReferenceSqlAction,
     IcebergTableSqlAction,
 };
+use novarocks_sql_parser::Span;
 
 use crate::catalog_application::resolver::{TargetBackend, require_external_target};
 use crate::mv::domain::readiness::MvReadinessPort;
@@ -236,23 +236,21 @@ impl PreparedRefMutation {
                 cleanup,
             } => {
                 return Err(
-                (novarocks_query::engine_error::EngineError::commit_known_uncommitted(
-                    crate::connector::mutation::known_uncommitted_message(failure, &cleanup),
-                )
-                .to_string())
-                .into(),
-            );
-            }
-            crate::connector::mutation::ResolvedCatalogMutation::CommitUnknown {
-                failure, ..
-            } => {
-                return Err(
-                    (novarocks_query::engine_error::EngineError::commit_unknown(
-                        failure.to_string(),
+                    (novarocks_query::engine_error::EngineError::commit_known_uncommitted(
+                        crate::connector::mutation::known_uncommitted_message(failure, &cleanup),
                     )
                     .to_string())
                     .into(),
                 );
+            }
+            crate::connector::mutation::ResolvedCatalogMutation::CommitUnknown {
+                failure, ..
+            } => {
+                return Err((novarocks_query::engine_error::EngineError::commit_unknown(
+                    failure.to_string(),
+                )
+                .to_string())
+                .into());
             }
             crate::connector::mutation::ResolvedCatalogMutation::ContractFailure {
                 error, ..
@@ -445,10 +443,10 @@ mod tests {
 
     #[test]
     fn semantic_create_ref_preserves_anchor_and_policy() {
-        use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
         use novarocks_query::sql::trino_table_command::prepare_trino_create_branch;
         use novarocks_spi::connector::{DdlPropertyDeclaration, DdlPropertyType};
         use novarocks_sql::semantic::CatalogSqlCommand;
+        use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
         let source =
             "CREATE BRANCH IF NOT EXISTS release WITH (snapshot_id = 42) IN TABLE ice.db.orders";
@@ -494,9 +492,7 @@ mod tests {
 
     struct LiteralConstants;
 
-    impl novarocks_query::sql::property_evaluation::DdlPropertyConstantPort
-        for LiteralConstants
-    {
+    impl novarocks_query::sql::property_evaluation::DdlPropertyConstantPort for LiteralConstants {
         fn evaluate(
             &mut self,
             expression: &novarocks_sql_parser::ast::Expr,
@@ -506,8 +502,8 @@ mod tests {
             novarocks_query::sql::property_evaluation::DdlPropertyConstantError,
         > {
             use arrow::array::{Array, BooleanArray, Int64Array, StringArray};
-            use novarocks_sql_parser::ast::{Expr, LiteralKind};
             use novarocks_sql::compiler::RequiredConstantTarget;
+            use novarocks_sql_parser::ast::{Expr, LiteralKind};
 
             let Expr::Literal(literal) = expression else {
                 panic!("expected a literal in tag procedure test");
@@ -543,8 +539,8 @@ mod tests {
     }
 
     fn project_sql(source: &str) -> Result<ConnectorRefAction, QueryServiceError> {
-        use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
         use novarocks_query::sql::trino_table_command::bind_trino_table_execute;
+        use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
         let TrinoStatement::TableExecute(statement) = parse_statement(source).unwrap() else {
             panic!("expected a Trino table procedure");

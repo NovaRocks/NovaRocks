@@ -26,7 +26,7 @@ use novarocks_physical_plan::NodeKind;
 use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::{Arc, Mutex};
 
-const NATIVE: &str = "SELECT k FROM fixture.ndv_null_contract GROUP BY k\nHAVING approx_distinct(v) = 0 AND approx_distinct(CAST(v AS BIGINT)) = 0 ORDER BY k;";
+const NOVA_QUERY: &str = "SELECT k FROM fixture.ndv_null_contract GROUP BY k\nHAVING approx_distinct(v) = 0 AND approx_distinct(CAST(v AS BIGINT)) = 0 ORDER BY k;";
 struct CompileStop {
     at: usize,
     cause: CompileControlError,
@@ -44,7 +44,7 @@ impl PureCompileControl for CompileStop {
 }
 #[test]
 fn filter_conjunction_actual_local_compile_three_causes_sampled_prefix() {
-    let source = ndv_sql_source(NATIVE);
+    let source = ndv_sql_source(NOVA_QUERY);
     let functions = installed_builtin_owner_catalogue();
     let (fragment, _) = source
         .plan()

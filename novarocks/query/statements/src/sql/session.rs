@@ -271,7 +271,7 @@ impl ExplainDetail {
 
 /// Connection-local settings that SQL admission has validated.
 ///
-/// This type deliberately contains no protocol DTO. MySQL and native role
+/// This type deliberately contains no protocol DTO. MySQL and role
 /// adapters project this state into their own validated wire contracts.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionExecutionSettings {

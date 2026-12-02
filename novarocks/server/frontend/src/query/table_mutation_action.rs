@@ -40,8 +40,8 @@ use crate::query_execution::{
 use novarocks_query::{
     api::{
         CatalogNamespacePropertyBinding, CatalogTablePropertyBinding, CommandContext, CommandError,
-        CommandErrorKind, StatementExternalEffectDisposition as Effect,
-        StatementNativeHealthFailure,
+        CommandErrorKind, StatementBackendHealthFailure,
+        StatementExternalEffectDisposition as Effect,
     },
     session_control::{
         GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
@@ -330,9 +330,9 @@ impl Call {
             self.exited = true;
         }
     }
-    fn health(&self) -> Option<StatementNativeHealthFailure> {
+    fn health(&self) -> Option<StatementBackendHealthFailure> {
         (self.in_poll || self.dropping || self.receiving.foreign_exit_unproven()).then(|| {
-            StatementNativeHealthFailure::actual_exit_unproven(
+            StatementBackendHealthFailure::actual_exit_unproven(
                 "table mutation original future exit is unproven",
                 Arc::new(WorkError::Conflict),
             )
@@ -391,11 +391,11 @@ struct Source {
     resolved: Option<ResolvedCatalogMutation>,
     before_call_failure: Option<QueryServiceError>,
     ordinary_failure: Option<QueryServiceError>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
     closed: bool,
 }
 impl Source {
-    fn health(&self) -> Option<StatementNativeHealthFailure> {
+    fn health(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.execute.health())
@@ -406,7 +406,7 @@ impl Source {
                     .as_ref()
                     .and_then(|cpu| cpu.local_failure())
                     .map(|cause| {
-                        StatementNativeHealthFailure::actual_exit_unproven(
+                        StatementBackendHealthFailure::actual_exit_unproven(
                             "table mutation metadata CPU exit is unproven",
                             cause,
                         )
@@ -616,7 +616,7 @@ impl Source {
                 Poll::Ready(Err(error)) => {
                     // A failed close is not an actual-exit receipt, even if
                     // the Provider business result is already available.
-                    self.health = Some(StatementNativeHealthFailure::actual_exit_unproven(
+                    self.health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                         "table mutation metadata CPU close is unproven",
                         Arc::new(error),
                     ));
@@ -640,7 +640,7 @@ impl Source {
                     }
                     Ok(None) => false,
                     Err(error) => {
-                        self.health = Some(StatementNativeHealthFailure::actual_exit_unproven(
+                        self.health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                             "table metadata bootstrap withdrawal is unproven",
                             Arc::new(error),
                         ));
@@ -708,18 +708,18 @@ impl GovernedStatementAction for Action {
             .and_then(|source| source.effect())
             .or(self.effect)
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.source.as_ref().and_then(|source| source.health())
     }
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if !self.delivered {
             return Ok(());
         }
         if target.is_some() {
-            return Err(StatementNativeHealthFailure::actual_exit_unproven(
+            return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "table mutation residual receiver is occupied",
                 Arc::new(WorkError::Conflict),
             ));
@@ -778,7 +778,7 @@ impl GovernedStatementResidual for Source {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(health) = self.health() {
             return Poll::Ready(Err(health));
         }

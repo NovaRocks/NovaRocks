@@ -3813,7 +3813,7 @@ mod tests {
     use super::*;
     use novarocks_sql_parser::Span;
 
-    const NATIVE_PARSE_REJECTION: &str = "native SQL parser rejection: ";
+    const PARSE_REJECTION: &str = "SQL parser rejection: ";
 
     fn parse_query(sql: &str) -> Query {
         let query = &novarocks_sql_parser::parser::parse_query(sql).expect("parse");
@@ -3867,10 +3867,10 @@ mod tests {
         classify_incremental_mv_query(&query)
     }
 
-    /// Like `classify_sql` but propagates native parse errors instead of panicking.
+    /// Like `classify_sql` but propagates parse errors instead of panicking.
     fn try_classify_sql(sql: &str) -> Result<IncrementalMvShape, String> {
         let query = &novarocks_sql_parser::parser::parse_query(sql)
-            .map_err(|e| format!("{NATIVE_PARSE_REJECTION}{e}"))?;
+            .map_err(|e| format!("{PARSE_REJECTION}{e}"))?;
         classify_incremental_mv_query(query)
     }
 
@@ -3912,11 +3912,11 @@ mod tests {
 
     fn assert_rejects_with(sql: &str, needle: &str) {
         let err = try_classify_sql(sql).expect_err("query should be rejected");
-        // A native parser rejection is an explicit fail-fast boundary; otherwise
+        // A parser rejection is an explicit fail-fast boundary; otherwise
         // the classifier must provide the expected semantic reason.
         assert!(
-            err.contains(needle) || err.starts_with(NATIVE_PARSE_REJECTION),
-            "expected error to contain `{needle}` or a native parser rejection for `{sql}`, got `{err}`"
+            err.contains(needle) || err.starts_with(PARSE_REJECTION),
+            "expected error to contain `{needle}` or a parser rejection for `{sql}`, got `{err}`"
         );
     }
 
@@ -3930,9 +3930,9 @@ mod tests {
             Expr::JsonObject(novarocks_sql_parser::ast::AstBox::new(ast::JsonObject {
                 members: vec![ast::JsonObjectMember {
                     key: novarocks_sql_parser::build::string("k"),
-                    value: novarocks_sql_parser::build::identifier(novarocks_sql_parser::build::ident(
-                        "k1", false,
-                    )),
+                    value: novarocks_sql_parser::build::identifier(
+                        novarocks_sql_parser::build::ident("k1", false),
+                    ),
                     format: None,
                     span: novarocks_sql_parser::SYNTHETIC,
                 }],
@@ -4045,12 +4045,12 @@ mod tests {
         let err =
             try_classify_sql("select k1 from ice.ns.t1 union all by name select k1 from ice.ns.t2")
                 .expect_err(
-                    "UNION ALL BY NAME must be rejected at the native parse or classifier boundary",
+                    "UNION ALL BY NAME must be rejected at the parse or classifier boundary",
                 );
         assert!(
             err.contains("UNION ALL")
                 || err.contains("BY NAME")
-                || err.starts_with(NATIVE_PARSE_REJECTION),
+                || err.starts_with(PARSE_REJECTION),
             "unexpected: {err}"
         );
         for columns in [
@@ -4705,7 +4705,7 @@ mod tests {
     #[test]
     fn rejects_group_by_all() {
         let err = try_classify_sql("select k1 from ice.ns.orders group by all")
-            .expect_err("GROUP BY ALL must be rejected at the native parse or classifier boundary");
+            .expect_err("GROUP BY ALL must be rejected at the parse or classifier boundary");
         assert!(
             err.contains("GROUP BY ALL") || err.contains("GROUP") || err.contains("ALL"),
             "unexpected: {err}"
@@ -4758,8 +4758,9 @@ mod tests {
         ] {
             assert_rejects_with(sql, "projection/filter");
         }
-        let query = novarocks_sql_parser::parser::parse_query("select current_user from ice.ns.orders")
-            .unwrap();
+        let query =
+            novarocks_sql_parser::parser::parse_query("select current_user from ice.ns.orders")
+                .unwrap();
         let error = classify_incremental_mv_query(&query).unwrap_err();
         assert!(error.contains("projection/filter"));
     }

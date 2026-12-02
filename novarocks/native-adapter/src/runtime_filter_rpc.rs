@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native Runtime Filter envelope codec and ingress adapter.
+//! RPC Runtime Filter envelope codec and ingress adapter.
 
 use prost::Message;
 use std::sync::Arc;
@@ -23,9 +23,9 @@ use std::sync::Arc;
 use novarocks_execution::runtime_filter::{
     CanonicalContributionBytes, PartitionId, RuntimeFilterBindingId, RuntimeFilterChannelId,
 };
+use novarocks_proto as proto;
 #[cfg(novarocks_dev_controls)]
 use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
-use novarocks_proto as proto;
 #[cfg(novarocks_dev_controls)]
 use novarocks_types::QueryId;
 use novarocks_types::UniqueId;
@@ -39,9 +39,9 @@ use novarocks_execution_contract::failure::{
     FailureClass, FailureFact, FailureProjection, FailureReason, SharedFailureCause, domain,
 };
 
-/// Native wire and native-route contracts, authored before transport projection.
+/// RPC wire and rpc-route contracts, authored before transport projection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NativeFilterEnvelopeError {
+pub enum RpcFilterEnvelopeError {
     UnknownKind,
     UnspecifiedKind,
     MissingQuery,
@@ -64,7 +64,7 @@ pub enum NativeFilterEnvelopeError {
     AcceptStatusRequired(BackendEnvelopeKind),
     AcceptStatusForbidden(BackendEnvelopeKind),
 }
-impl std::fmt::Display for NativeFilterEnvelopeError {
+impl std::fmt::Display for RpcFilterEnvelopeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownKind => f.write_str("runtime filter envelope kind is unknown"),
@@ -119,8 +119,8 @@ impl std::fmt::Display for NativeFilterEnvelopeError {
         }
     }
 }
-impl std::error::Error for NativeFilterEnvelopeError {}
-impl FailureProjection for NativeFilterEnvelopeError {
+impl std::error::Error for RpcFilterEnvelopeError {}
+impl FailureProjection for RpcFilterEnvelopeError {
     fn failure_fact(&self) -> FailureFact {
         let code = match self {
             Self::UnknownKind => 9500,
@@ -147,23 +147,23 @@ impl FailureProjection for NativeFilterEnvelopeError {
         };
         FailureFact::new(
             FailureClass::Invariant,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         )
     }
 }
 #[derive(Debug)]
-pub(crate) enum NativeFilterIngressError {
-    Envelope(NativeFilterEnvelopeError),
+pub(crate) enum RpcFilterIngressError {
+    Envelope(RpcFilterEnvelopeError),
     Domain(SharedFailureCause),
     #[cfg(novarocks_dev_controls)]
     ControlledDelivery(tonic::Status),
 }
-impl From<NativeFilterEnvelopeError> for NativeFilterIngressError {
-    fn from(source: NativeFilterEnvelopeError) -> Self {
+impl From<RpcFilterEnvelopeError> for RpcFilterIngressError {
+    fn from(source: RpcFilterEnvelopeError) -> Self {
         Self::Envelope(source)
     }
 }
-impl std::fmt::Display for NativeFilterIngressError {
+impl std::fmt::Display for RpcFilterIngressError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Envelope(source) => source.fmt(f),
@@ -173,7 +173,7 @@ impl std::fmt::Display for NativeFilterIngressError {
         }
     }
 }
-impl std::error::Error for NativeFilterIngressError {
+impl std::error::Error for RpcFilterIngressError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Envelope(source) => Some(source),
@@ -183,7 +183,7 @@ impl std::error::Error for NativeFilterIngressError {
         }
     }
 }
-impl FailureProjection for NativeFilterIngressError {
+impl FailureProjection for RpcFilterIngressError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Envelope(source) => source.failure_fact(),
@@ -192,12 +192,12 @@ impl FailureProjection for NativeFilterIngressError {
             #[cfg(novarocks_dev_controls)]
             Self::ControlledDelivery(_) => FailureFact::new(
                 FailureClass::Dependency,
-                FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(9540).unwrap()),
+                FailureReason::new(domain::RPC, std::num::NonZeroU16::new(9540).unwrap()),
             ),
         }
     }
 }
-impl NativeFilterIngressError {
+impl RpcFilterIngressError {
     fn into_status(self) -> tonic::Status {
         #[cfg(novarocks_dev_controls)]
         if let Self::ControlledDelivery(source) = self {
@@ -212,11 +212,11 @@ impl NativeFilterIngressError {
 /// only receives a wire-valid envelope and reports its exact ACK disposition.
 pub trait BackendRuntimeFilterEnvelopeIngress: Send + Sync {
     #[cfg(novarocks_dev_controls)]
-    fn test_controls(&self) -> Option<std::sync::Arc<crate::test_controls::NativeTestControls>> {
+    fn test_controls(&self) -> Option<std::sync::Arc<crate::test_controls::RpcTestControls>> {
         None
     }
 
-    fn accept(&self, envelope: BackendNativeRuntimeFilterEnvelope) -> BackendIngressResult;
+    fn accept(&self, envelope: BackendRuntimeFilterEnvelope) -> BackendIngressResult;
 
     /// Arms a debug-only rendezvous on the exact participant that just
     /// accepted a Contribution whose response will be dropped. The normal
@@ -227,50 +227,50 @@ pub trait BackendRuntimeFilterEnvelopeIngress: Send + Sync {
         &self,
         _participant: BackendParticipantIdentity,
         _channel_id: RuntimeFilterChannelId,
-        _route: BackendNativeContributionRouteIdentity,
-        _claim: crate::test_controls::NativeFaultClaim,
+        _route: BackendRpcContributionRouteIdentity,
+        _claim: crate::test_controls::RpcFaultClaim,
     ) -> Result<(), String> {
         Ok(())
     }
 }
 
-/// Runtime-filter coordinates as they exist on the native wire before a
+/// Runtime-filter coordinates as they exist on the RPC wire before a
 /// participant resolves them against an installed route graph.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum BackendNativeRouteIdentity {
-    Contribution(BackendNativeContributionRouteIdentity),
-    Delivery(BackendNativeDeliveryRouteIdentity),
-    ProducerInstance(BackendNativeProducerInstanceRouteIdentity),
+pub enum BackendRpcRouteIdentity {
+    Contribution(BackendRpcContributionRouteIdentity),
+    Delivery(BackendRpcDeliveryRouteIdentity),
+    ProducerInstance(BackendRpcProducerInstanceRouteIdentity),
 }
 
-impl BackendNativeRouteIdentity {
-    pub const fn contribution(identity: BackendNativeContributionRouteIdentity) -> Self {
+impl BackendRpcRouteIdentity {
+    pub const fn contribution(identity: BackendRpcContributionRouteIdentity) -> Self {
         Self::Contribution(identity)
     }
 
-    pub const fn delivery(identity: BackendNativeDeliveryRouteIdentity) -> Self {
+    pub const fn delivery(identity: BackendRpcDeliveryRouteIdentity) -> Self {
         Self::Delivery(identity)
     }
 
-    pub const fn producer_instance(identity: BackendNativeProducerInstanceRouteIdentity) -> Self {
+    pub const fn producer_instance(identity: BackendRpcProducerInstanceRouteIdentity) -> Self {
         Self::ProducerInstance(identity)
     }
 
-    pub const fn as_contribution(&self) -> Option<BackendNativeContributionRouteIdentity> {
+    pub const fn as_contribution(&self) -> Option<BackendRpcContributionRouteIdentity> {
         match self {
             Self::Contribution(identity) => Some(*identity),
             _ => None,
         }
     }
 
-    pub const fn as_delivery(&self) -> Option<BackendNativeDeliveryRouteIdentity> {
+    pub const fn as_delivery(&self) -> Option<BackendRpcDeliveryRouteIdentity> {
         match self {
             Self::Delivery(identity) => Some(*identity),
             _ => None,
         }
     }
 
-    pub const fn as_producer_instance(&self) -> Option<BackendNativeProducerInstanceRouteIdentity> {
+    pub const fn as_producer_instance(&self) -> Option<BackendRpcProducerInstanceRouteIdentity> {
         match self {
             Self::ProducerInstance(identity) => Some(*identity),
             _ => None,
@@ -279,14 +279,14 @@ impl BackendNativeRouteIdentity {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct BackendNativeContributionRouteIdentity {
+pub struct BackendRpcContributionRouteIdentity {
     producer_binding_id: RuntimeFilterBindingId,
     task_key: UniqueId,
     partition_id: PartitionId,
     sequence: BackendTransportSequence,
 }
 
-impl BackendNativeContributionRouteIdentity {
+impl BackendRpcContributionRouteIdentity {
     pub const fn new(
         producer_binding_id: RuntimeFilterBindingId,
         task_key: UniqueId,
@@ -319,12 +319,12 @@ impl BackendNativeContributionRouteIdentity {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct BackendNativeDeliveryRouteIdentity {
+pub struct BackendRpcDeliveryRouteIdentity {
     route_edge_id: BackendRouteEdgeId,
     sequence: BackendTransportSequence,
 }
 
-impl BackendNativeDeliveryRouteIdentity {
+impl BackendRpcDeliveryRouteIdentity {
     pub const fn new(
         route_edge_id: BackendRouteEdgeId,
         sequence: BackendTransportSequence,
@@ -345,12 +345,12 @@ impl BackendNativeDeliveryRouteIdentity {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct BackendNativeProducerInstanceRouteIdentity {
+pub struct BackendRpcProducerInstanceRouteIdentity {
     producer_binding_id: RuntimeFilterBindingId,
     task_key: UniqueId,
 }
 
-impl BackendNativeProducerInstanceRouteIdentity {
+impl BackendRpcProducerInstanceRouteIdentity {
     pub const fn new(producer_binding_id: RuntimeFilterBindingId, task_key: UniqueId) -> Self {
         Self {
             producer_binding_id,
@@ -367,15 +367,15 @@ impl BackendNativeProducerInstanceRouteIdentity {
     }
 }
 
-/// Strictly decoded native envelope. It intentionally precedes route-graph
+/// Strictly decoded RPC envelope. It intentionally precedes route-graph
 /// authorization, so delivery routes do not invent a consumer binding absent
 /// from the frozen protobuf shape.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BackendNativeRuntimeFilterEnvelope {
+pub struct BackendRuntimeFilterEnvelope {
     kind: novarocks_worker::runtime_filter::domain::BackendEnvelopeKind,
     participant: BackendParticipantIdentity,
     channel_id: RuntimeFilterChannelId,
-    route_identity: BackendNativeRouteIdentity,
+    route_identity: BackendRpcRouteIdentity,
     producer_open: Option<BackendProducerOpenMetadata>,
     accept_status: Option<BackendAcceptStatus>,
     schema_digest: [u8; 32],
@@ -384,27 +384,27 @@ pub struct BackendNativeRuntimeFilterEnvelope {
 
 #[allow(
     dead_code,
-    reason = "Retained for target-specific native integration and regression coverage."
+    reason = "Retained for target-specific integration and regression coverage."
 )]
-impl BackendNativeRuntimeFilterEnvelope {
+impl BackendRuntimeFilterEnvelope {
     pub fn new(
         kind: novarocks_worker::runtime_filter::domain::BackendEnvelopeKind,
         participant: BackendParticipantIdentity,
         channel_id: RuntimeFilterChannelId,
-        route_identity: BackendNativeRouteIdentity,
+        route_identity: BackendRpcRouteIdentity,
         producer_open: Option<BackendProducerOpenMetadata>,
         accept_status: Option<BackendAcceptStatus>,
         schema_digest: [u8; 32],
         payload: impl Into<CanonicalContributionBytes>,
-    ) -> Result<Self, NativeFilterEnvelopeError> {
-        validate_native_route(kind, route_identity)?;
-        validate_native_presence(kind, producer_open.is_some(), accept_status.is_some())?;
+    ) -> Result<Self, RpcFilterEnvelopeError> {
+        validate_rpc_route(kind, route_identity)?;
+        validate_rpc_presence(kind, producer_open.is_some(), accept_status.is_some())?;
         let payload = payload.into();
-        if native_kind_requires_payload(kind) && payload.is_empty() {
-            return Err(NativeFilterEnvelopeError::PayloadRequired(kind));
+        if rpc_kind_requires_payload(kind) && payload.is_empty() {
+            return Err(RpcFilterEnvelopeError::PayloadRequired(kind));
         }
-        if !native_kind_requires_payload(kind) && !payload.is_empty() {
-            return Err(NativeFilterEnvelopeError::PayloadForbidden(kind));
+        if !rpc_kind_requires_payload(kind) && !payload.is_empty() {
+            return Err(RpcFilterEnvelopeError::PayloadForbidden(kind));
         }
         Ok(Self {
             kind,
@@ -438,7 +438,7 @@ impl BackendNativeRuntimeFilterEnvelope {
         self.channel_id
     }
 
-    pub const fn route_identity(&self) -> &BackendNativeRouteIdentity {
+    pub const fn route_identity(&self) -> &BackendRpcRouteIdentity {
         &self.route_identity
     }
 
@@ -463,7 +463,7 @@ impl BackendNativeRuntimeFilterEnvelope {
     }
 }
 
-fn native_kind_requires_payload(
+fn rpc_kind_requires_payload(
     kind: novarocks_worker::runtime_filter::domain::BackendEnvelopeKind,
 ) -> bool {
     use novarocks_worker::runtime_filter::domain::BackendEnvelopeKind;
@@ -479,38 +479,38 @@ fn native_kind_requires_payload(
     )
 }
 
-fn validate_native_route(
+fn validate_rpc_route(
     kind: novarocks_worker::runtime_filter::domain::BackendEnvelopeKind,
-    route: BackendNativeRouteIdentity,
-) -> Result<(), NativeFilterEnvelopeError> {
+    route: BackendRpcRouteIdentity,
+) -> Result<(), RpcFilterEnvelopeError> {
     use novarocks_worker::runtime_filter::domain::BackendEnvelopeKind;
 
     let valid = match kind {
         BackendEnvelopeKind::Contribution | BackendEnvelopeKind::ProducerClosed => {
-            matches!(route, BackendNativeRouteIdentity::Contribution(_))
+            matches!(route, BackendRpcRouteIdentity::Contribution(_))
         }
         BackendEnvelopeKind::ProducerUnavailable => {
-            matches!(route, BackendNativeRouteIdentity::ProducerInstance(_))
+            matches!(route, BackendRpcRouteIdentity::ProducerInstance(_))
         }
         BackendEnvelopeKind::Artifact
         | BackendEnvelopeKind::FinalArtifact
         | BackendEnvelopeKind::Unavailable
         | BackendEnvelopeKind::CompletedWithoutArtifact
         | BackendEnvelopeKind::DegradedLogical => {
-            matches!(route, BackendNativeRouteIdentity::Delivery(_))
+            matches!(route, BackendRpcRouteIdentity::Delivery(_))
         }
-        BackendEnvelopeKind::Ack => matches!(route, BackendNativeRouteIdentity::Contribution(_)),
+        BackendEnvelopeKind::Ack => matches!(route, BackendRpcRouteIdentity::Contribution(_)),
     };
     valid
         .then_some(())
-        .ok_or(NativeFilterEnvelopeError::Route(kind))
+        .ok_or(RpcFilterEnvelopeError::Route(kind))
 }
 
-fn validate_native_presence(
+fn validate_rpc_presence(
     kind: novarocks_worker::runtime_filter::domain::BackendEnvelopeKind,
     has_producer_open: bool,
     has_accept_status: bool,
-) -> Result<(), NativeFilterEnvelopeError> {
+) -> Result<(), RpcFilterEnvelopeError> {
     use novarocks_worker::runtime_filter::domain::BackendEnvelopeKind;
 
     let producer_open_required = matches!(
@@ -518,23 +518,23 @@ fn validate_native_presence(
         BackendEnvelopeKind::Contribution | BackendEnvelopeKind::ProducerClosed
     );
     if producer_open_required && !has_producer_open {
-        return Err(NativeFilterEnvelopeError::ProducerOpenRequired(kind));
+        return Err(RpcFilterEnvelopeError::ProducerOpenRequired(kind));
     }
     if !producer_open_required && has_producer_open {
-        return Err(NativeFilterEnvelopeError::ProducerOpenForbidden(kind));
+        return Err(RpcFilterEnvelopeError::ProducerOpenForbidden(kind));
     }
     let accept_status_required = kind == BackendEnvelopeKind::Ack;
     if accept_status_required && !has_accept_status {
-        return Err(NativeFilterEnvelopeError::AcceptStatusRequired(kind));
+        return Err(RpcFilterEnvelopeError::AcceptStatusRequired(kind));
     }
     if !accept_status_required && has_accept_status {
-        return Err(NativeFilterEnvelopeError::AcceptStatusForbidden(kind));
+        return Err(RpcFilterEnvelopeError::AcceptStatusForbidden(kind));
     }
     Ok(())
 }
 
 pub fn encode_runtime_filter_envelope(
-    envelope: &BackendNativeRuntimeFilterEnvelope,
+    envelope: &BackendRuntimeFilterEnvelope,
 ) -> proto::filter::RuntimeFilterEnvelope {
     project_runtime_filter_envelope(
         envelope,
@@ -546,7 +546,7 @@ pub fn encode_runtime_filter_envelope(
 // Keep all field values and presence with the actual wire author. Length-only
 // callers borrow the sizes of both bytes fields; all other fields are inline.
 fn project_runtime_filter_envelope(
-    envelope: &BackendNativeRuntimeFilterEnvelope,
+    envelope: &BackendRuntimeFilterEnvelope,
     schema_digest: Vec<u8>,
     payload: Vec<u8>,
 ) -> proto::filter::RuntimeFilterEnvelope {
@@ -583,7 +583,7 @@ impl std::error::Error for RuntimeFilterEnvelopeLengthOverflow {}
 /// authors. No bytes are scanned/copied and no heap backing is created. Empty
 /// plain bytes are omitted, as in the generated Message implementation.
 pub(crate) fn runtime_filter_envelope_encoded_len(
-    envelope: &BackendNativeRuntimeFilterEnvelope,
+    envelope: &BackendRuntimeFilterEnvelope,
 ) -> Result<usize, RuntimeFilterEnvelopeLengthOverflow> {
     const DIGEST_FIELD_NUMBER: u32 = 6;
     const PAYLOAD_FIELD_NUMBER: u32 = 7;
@@ -611,7 +611,7 @@ fn bytes_field_encoded_len(
 
 pub(crate) fn decode_runtime_filter_envelope_response(
     response: proto::filter::RuntimeFilterEnvelopeResponse,
-) -> Result<(BackendNativeRouteIdentity, BackendAcceptStatus), String> {
+) -> Result<(BackendRpcRouteIdentity, BackendAcceptStatus), String> {
     let identity = response
         .acked_route_identity
         .as_ref()
@@ -642,20 +642,20 @@ pub(crate) fn decode_runtime_filter_envelope_response(
 
 #[expect(
     clippy::result_large_err,
-    reason = "The native transport adapter returns tonic status directly."
+    reason = "The RPC transport adapter returns tonic status directly."
 )]
 pub fn handle_runtime_filter_envelope(
     ingress: Arc<dyn BackendRuntimeFilterEnvelopeIngress>,
     request: proto::filter::RuntimeFilterEnvelope,
 ) -> Result<proto::filter::RuntimeFilterEnvelopeResponse, tonic::Status> {
     handle_runtime_filter_envelope_typed(ingress, request)
-        .map_err(NativeFilterIngressError::into_status)
+        .map_err(RpcFilterIngressError::into_status)
 }
 
 pub(crate) fn handle_runtime_filter_envelope_typed(
     ingress: Arc<dyn BackendRuntimeFilterEnvelopeIngress>,
     request: proto::filter::RuntimeFilterEnvelope,
-) -> Result<proto::filter::RuntimeFilterEnvelopeResponse, NativeFilterIngressError> {
+) -> Result<proto::filter::RuntimeFilterEnvelopeResponse, RpcFilterIngressError> {
     let proto::filter::RuntimeFilterEnvelope {
         kind,
         query_id,
@@ -669,24 +669,24 @@ pub(crate) fn handle_runtime_filter_envelope_typed(
 
     let kind = decode_kind(kind)?;
     let query_id =
-        query_id.ok_or_else(|| invalid_argument(NativeFilterEnvelopeError::MissingQuery))?;
+        query_id.ok_or_else(|| invalid_argument(RpcFilterEnvelopeError::MissingQuery))?;
     let query_id = UniqueId::new(query_id.hi, query_id.lo);
     if query_id == UniqueId::new(0, 0) {
-        return Err(invalid_argument(NativeFilterEnvelopeError::ZeroQuery));
+        return Err(invalid_argument(RpcFilterEnvelopeError::ZeroQuery));
     }
     if channel_id == 0 {
-        return Err(invalid_argument(NativeFilterEnvelopeError::ZeroChannel));
+        return Err(invalid_argument(RpcFilterEnvelopeError::ZeroChannel));
     }
     if deployment_epoch == 0 {
-        return Err(invalid_argument(NativeFilterEnvelopeError::ZeroEpoch));
+        return Err(invalid_argument(RpcFilterEnvelopeError::ZeroEpoch));
     }
     let route_identity =
-        route_identity.ok_or_else(|| invalid_argument(NativeFilterEnvelopeError::MissingRoute))?;
+        route_identity.ok_or_else(|| invalid_argument(RpcFilterEnvelopeError::MissingRoute))?;
     let domain_route_identity = decode_route_identity(&route_identity)?;
     // Presence is a kind-level wire invariant. Validate it before parsing the
     // metadata body so a forbidden field is never reported as a malformed
     // producer-open value.
-    validate_native_presence(kind, producer_open.is_some(), false)?;
+    validate_rpc_presence(kind, producer_open.is_some(), false)?;
     let producer_open = producer_open
         .map(|metadata| BackendProducerOpenMetadata::try_new(metadata.local_partition_count))
         .transpose()
@@ -695,7 +695,7 @@ pub(crate) fn handle_runtime_filter_envelope_typed(
     // status yet (RFD-4/M3 introduces the domain-level requirement; wiring a wire
     // representation for it is a later task), so this generic decode path can never
     // supply one. That is a no-op for every other kind, which forbids the field.
-    let envelope = BackendNativeRuntimeFilterEnvelope::new(
+    let envelope = BackendRuntimeFilterEnvelope::new(
         kind,
         BackendParticipantIdentity::new(query_id, deployment_epoch),
         RuntimeFilterChannelId::new(channel_id),
@@ -705,7 +705,7 @@ pub(crate) fn handle_runtime_filter_envelope_typed(
         schema_digest
             .as_slice()
             .try_into()
-            .map_err(|_| invalid_argument(NativeFilterEnvelopeError::DigestWidth))?,
+            .map_err(|_| invalid_argument(RpcFilterEnvelopeError::DigestWidth))?,
         payload,
     )
     .map_err(transport_error)?;
@@ -722,9 +722,9 @@ pub(crate) fn handle_runtime_filter_envelope_typed(
         RuntimeFilterChannelId::new(channel_id),
         domain_route_identity,
     )
-    .map_err(NativeFilterIngressError::ControlledDelivery)?
+    .map_err(RpcFilterIngressError::ControlledDelivery)?
     {
-        return Err(NativeFilterIngressError::ControlledDelivery(
+        return Err(RpcFilterIngressError::ControlledDelivery(
             tonic::Status::deadline_exceeded(
                 "runner-owned runtime-filter contribution response dropped after Accepted",
             ),
@@ -762,7 +762,7 @@ pub(crate) fn handle_runtime_filter_envelope_typed(
 #[cfg(novarocks_dev_controls)]
 #[expect(
     clippy::result_large_err,
-    reason = "The native transport adapter returns tonic status directly."
+    reason = "The RPC transport adapter returns tonic status directly."
 )]
 fn drop_accepted_contribution_response(
     ingress: &dyn BackendRuntimeFilterEnvelopeIngress,
@@ -771,7 +771,7 @@ fn drop_accepted_contribution_response(
     query_id: UniqueId,
     deployment_epoch: u64,
     channel_id: RuntimeFilterChannelId,
-    route: BackendNativeRouteIdentity,
+    route: BackendRpcRouteIdentity,
 ) -> Result<bool, tonic::Status> {
     if kind != BackendEnvelopeKind::Contribution || result.status() != BackendAcceptStatus::Accepted
     {
@@ -794,7 +794,7 @@ fn drop_accepted_contribution_response(
                 BackendParticipantIdentity::new(query_id, deployment_epoch),
                 channel_id,
                 match route {
-                    BackendNativeRouteIdentity::Contribution(route) => route,
+                    BackendRpcRouteIdentity::Contribution(route) => route,
                     _ => unreachable!("only contribution routes reach the ACK-drop rendezvous"),
                 },
                 scope,
@@ -807,7 +807,7 @@ fn drop_accepted_contribution_response(
 #[cfg(novarocks_dev_controls)]
 #[expect(
     clippy::result_large_err,
-    reason = "The native transport adapter returns tonic status directly."
+    reason = "The RPC transport adapter returns tonic status directly."
 )]
 fn runtime_filter_fault_execution_id(
     query_id: UniqueId,
@@ -830,13 +830,12 @@ fn runtime_filter_fault_execution_id(
 
 fn decode_kind(
     kind: i32,
-) -> Result<novarocks_worker::runtime_filter::domain::BackendEnvelopeKind, NativeFilterIngressError>
-{
+) -> Result<novarocks_worker::runtime_filter::domain::BackendEnvelopeKind, RpcFilterIngressError> {
     let kind = proto::filter::RuntimeFilterEnvelopeKind::try_from(kind)
-        .map_err(|_| invalid_argument(NativeFilterEnvelopeError::UnknownKind))?;
+        .map_err(|_| invalid_argument(RpcFilterEnvelopeError::UnknownKind))?;
     match kind {
         proto::filter::RuntimeFilterEnvelopeKind::Unspecified => {
-            Err(invalid_argument(NativeFilterEnvelopeError::UnspecifiedKind))
+            Err(invalid_argument(RpcFilterEnvelopeError::UnspecifiedKind))
         }
         proto::filter::RuntimeFilterEnvelopeKind::Contribution => {
             Ok(novarocks_worker::runtime_filter::domain::BackendEnvelopeKind::Contribution)
@@ -897,12 +896,12 @@ fn encode_kind(
 }
 
 fn encode_route_identity(
-    identity: &BackendNativeRouteIdentity,
+    identity: &BackendRpcRouteIdentity,
 ) -> proto::filter::RuntimeFilterRouteIdentity {
     use proto::filter::runtime_filter_route_identity::Value;
 
     let value = match identity {
-        BackendNativeRouteIdentity::Contribution(identity) => {
+        BackendRpcRouteIdentity::Contribution(identity) => {
             Value::Contribution(proto::filter::RuntimeFilterContributionRouteIdentity {
                 producer_binding_id: identity.producer_binding_id().get(),
                 task_key: Some(proto::common::UniqueId {
@@ -913,17 +912,17 @@ fn encode_route_identity(
                 sequence: identity.sequence().get(),
             })
         }
-        BackendNativeRouteIdentity::Delivery(identity) => {
+        BackendRpcRouteIdentity::Delivery(identity) => {
             Value::Delivery(proto::filter::RuntimeFilterDeliveryRouteIdentity {
                 route_edge_id: identity
                     .route_edge_id()
                     .get()
                     .try_into()
-                    .expect("native wire route-edge id is u32"),
+                    .expect("RPC wire route-edge id is u32"),
                 sequence: identity.sequence().get(),
             })
         }
-        BackendNativeRouteIdentity::ProducerInstance(identity) => {
+        BackendRpcRouteIdentity::ProducerInstance(identity) => {
             Value::ProducerInstance(proto::filter::RuntimeFilterProducerInstanceRouteIdentity {
                 producer_binding_id: identity.producer_binding_id().get(),
                 task_key: Some(proto::common::UniqueId {
@@ -938,25 +937,25 @@ fn encode_route_identity(
 
 fn decode_route_identity(
     route_identity: &proto::filter::RuntimeFilterRouteIdentity,
-) -> Result<BackendNativeRouteIdentity, NativeFilterIngressError> {
+) -> Result<BackendRpcRouteIdentity, RpcFilterIngressError> {
     use proto::filter::runtime_filter_route_identity::Value;
 
     match route_identity.value.as_ref() {
         Some(Value::Contribution(identity)) => {
             let task_key = identity
                 .task_key
-                .ok_or_else(|| invalid_argument(NativeFilterEnvelopeError::MissingTaskKey))?;
+                .ok_or_else(|| invalid_argument(RpcFilterEnvelopeError::MissingTaskKey))?;
             let task_key = UniqueId::new(task_key.hi, task_key.lo);
             if identity.producer_binding_id == 0 {
                 return Err(invalid_argument(
-                    NativeFilterEnvelopeError::ZeroProducerBinding,
+                    RpcFilterEnvelopeError::ZeroProducerBinding,
                 ));
             }
             if task_key == UniqueId::new(0, 0) {
-                return Err(invalid_argument(NativeFilterEnvelopeError::ZeroTaskKey));
+                return Err(invalid_argument(RpcFilterEnvelopeError::ZeroTaskKey));
             }
-            Ok(BackendNativeRouteIdentity::contribution(
-                BackendNativeContributionRouteIdentity::new(
+            Ok(BackendRpcRouteIdentity::contribution(
+                BackendRpcContributionRouteIdentity::new(
                     RuntimeFilterBindingId::new(identity.producer_binding_id),
                     task_key,
                     PartitionId::new(identity.partition_id),
@@ -966,15 +965,15 @@ fn decode_route_identity(
         }
         Some(Value::Delivery(identity)) => {
             if identity.route_edge_id == 0 {
-                return Err(invalid_argument(NativeFilterEnvelopeError::ZeroRouteEdge));
+                return Err(invalid_argument(RpcFilterEnvelopeError::ZeroRouteEdge));
             }
             if identity.sequence == 0 {
                 return Err(invalid_argument(
-                    NativeFilterEnvelopeError::ZeroDeliverySequence,
+                    RpcFilterEnvelopeError::ZeroDeliverySequence,
                 ));
             }
-            Ok(BackendNativeRouteIdentity::delivery(
-                BackendNativeDeliveryRouteIdentity::new(
+            Ok(BackendRpcRouteIdentity::delivery(
+                BackendRpcDeliveryRouteIdentity::new(
                     BackendRouteEdgeId::new(u64::from(identity.route_edge_id)),
                     BackendTransportSequence::new(identity.sequence),
                 ),
@@ -983,37 +982,35 @@ fn decode_route_identity(
         Some(Value::ProducerInstance(identity)) => {
             let task_key = identity
                 .task_key
-                .ok_or_else(|| invalid_argument(NativeFilterEnvelopeError::MissingTaskKey))?;
+                .ok_or_else(|| invalid_argument(RpcFilterEnvelopeError::MissingTaskKey))?;
             let task_key = UniqueId::new(task_key.hi, task_key.lo);
             if identity.producer_binding_id == 0 {
                 return Err(invalid_argument(
-                    NativeFilterEnvelopeError::ZeroProducerBinding,
+                    RpcFilterEnvelopeError::ZeroProducerBinding,
                 ));
             }
             if task_key == UniqueId::new(0, 0) {
-                return Err(invalid_argument(NativeFilterEnvelopeError::ZeroTaskKey));
+                return Err(invalid_argument(RpcFilterEnvelopeError::ZeroTaskKey));
             }
-            Ok(BackendNativeRouteIdentity::producer_instance(
-                BackendNativeProducerInstanceRouteIdentity::new(
+            Ok(BackendRpcRouteIdentity::producer_instance(
+                BackendRpcProducerInstanceRouteIdentity::new(
                     RuntimeFilterBindingId::new(identity.producer_binding_id),
                     task_key,
                 ),
             ))
         }
-        None => Err(invalid_argument(
-            NativeFilterEnvelopeError::MissingRouteValue,
-        )),
+        None => Err(invalid_argument(RpcFilterEnvelopeError::MissingRouteValue)),
     }
 }
 
-fn transport_error<E>(source: E) -> NativeFilterIngressError
+fn transport_error<E>(source: E) -> RpcFilterIngressError
 where
     E: std::error::Error + FailureProjection + Send + Sync + 'static,
 {
-    NativeFilterIngressError::Domain(SharedFailureCause::new(source))
+    RpcFilterIngressError::Domain(SharedFailureCause::new(source))
 }
 
-fn invalid_argument(source: NativeFilterEnvelopeError) -> NativeFilterIngressError {
+fn invalid_argument(source: RpcFilterEnvelopeError) -> RpcFilterIngressError {
     source.into()
 }
 
@@ -1038,8 +1035,8 @@ mod tests {
     };
 
     use super::{
-        BackendNativeContributionRouteIdentity, BackendNativeRouteIdentity,
-        BackendNativeRuntimeFilterEnvelope as RuntimeFilterEnvelope,
+        BackendRpcContributionRouteIdentity, BackendRpcRouteIdentity,
+        BackendRuntimeFilterEnvelope as RuntimeFilterEnvelope,
         BackendRuntimeFilterEnvelopeIngress as RuntimeFilterEnvelopeIngress, decode_route_identity,
         decode_runtime_filter_envelope_response, encode_runtime_filter_envelope,
         handle_runtime_filter_envelope, runtime_filter_envelope_encoded_len,
@@ -1598,7 +1595,7 @@ mod tests {
 
     #[cfg(novarocks_dev_controls)]
     #[test]
-    fn contribution_ack_drop_fault_uses_the_native_query_and_attempt_identity() {
+    fn contribution_ack_drop_fault_uses_the_backend_query_and_attempt_identity() {
         let execution_id = runtime_filter_fault_execution_id(UniqueId::new(11, 12), 14)
             .expect("positive deployment epoch is an attempt id");
         assert_eq!(execution_id.query_id().high(), 11);
@@ -1607,12 +1604,12 @@ mod tests {
     }
 
     #[test]
-    fn backend_native_envelope_preserves_the_frozen_wire_fields() {
+    fn backend_rpc_envelope_preserves_the_frozen_wire_fields() {
         let envelope = RuntimeFilterEnvelope::new(
             RuntimeFilterEnvelopeKind::Contribution,
             BackendParticipantIdentity::new(UniqueId::new(11, 12), 14),
             ChannelId::new(13),
-            BackendNativeRouteIdentity::contribution(BackendNativeContributionRouteIdentity::new(
+            BackendRpcRouteIdentity::contribution(BackendRpcContributionRouteIdentity::new(
                 BindingId::new(17),
                 UniqueId::new(18, 19),
                 PartitionId::new(20),
@@ -1855,8 +1852,8 @@ mod typed_ingress_failure_tests {
         assert_eq!(status.code(), tonic::Code::InvalidArgument);
     }
     #[test]
-    fn native_route_and_wire_shape_are_authored_before_transport_status() {
-        let original = NativeFilterEnvelopeError::DigestWidth;
+    fn rpc_route_and_wire_shape_are_authored_before_transport_status() {
+        let original = RpcFilterEnvelopeError::DigestWidth;
         let typed = invalid_argument(original);
         assert_eq!(typed.failure_fact(), original.failure_fact());
         assert_eq!(typed.failure_fact().class(), FailureClass::Invariant);

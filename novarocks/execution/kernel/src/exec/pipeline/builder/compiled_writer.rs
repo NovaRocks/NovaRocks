@@ -85,7 +85,7 @@ pub(super) fn build_table_writer(
                 );
             }
             CompiledExchangeRouting::Hash {
-                algorithm: PartitionHashAlgorithm::NativeHierarchicalV1,
+                algorithm: PartitionHashAlgorithm::HierarchicalV1,
             } => {
                 let output = program.graph().nodes()[input.index()].output_layout();
                 let keys = frozen_routing_keys(
@@ -103,9 +103,9 @@ pub(super) fn build_table_writer(
             }
             CompiledExchangeRouting::Hash {
                 algorithm:
-                    PartitionHashAlgorithm::NativeExchangeV2
-                    | PartitionHashAlgorithm::NativeVariantV1
-                    | PartitionHashAlgorithm::NativeVariantGroupingV1,
+                    PartitionHashAlgorithm::ExchangeV2
+                    | PartitionHashAlgorithm::VariantV1
+                    | PartitionHashAlgorithm::VariantGroupingV1,
             } => {
                 return Err(program_failure(
                     FragmentBindingErrorKind::LayoutMismatch,

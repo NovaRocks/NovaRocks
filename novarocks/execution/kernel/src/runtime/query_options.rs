@@ -171,12 +171,12 @@ mod tests {
 
     #[test]
     fn query_expire_durations_use_delivery_timeout_cap() {
-        let native = QueryOptions {
+        let query_options = QueryOptions {
             query_timeout: Some(60),
             query_delivery_timeout: Some(120),
             ..Default::default()
         };
-        let (delivery, query) = query_expire_durations(Some(&native));
+        let (delivery, query) = query_expire_durations(Some(&query_options));
         assert_eq!(query.as_secs(), 60);
         assert_eq!(delivery.as_secs(), 60);
     }

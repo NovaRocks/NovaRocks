@@ -42,8 +42,8 @@ mod catalog_manifest;
 use crate::metrics::{
     publish_backend_topology_metrics, record_backend_announce, record_backend_heartbeat,
 };
-use crate::native::data_runtime::FrontendDataRuntime;
-use crate::native::transport::heartbeat as native_heartbeat;
+use crate::rpc::data_runtime::FrontendDataRuntime;
+use crate::rpc::transport::heartbeat;
 use crate::topology_metrics::BackendTopologyMetricsSnapshot;
 use novarocks_query::api::{
     BackendProcessObservation, BackendProcessObservationPort, BackendTopologyError,
@@ -392,7 +392,7 @@ impl ClusterBackendService {
         let service = Arc::new(Self::new(
             &config,
             move |endpoint, process_id| {
-                native_heartbeat(
+                heartbeat(
                     &heartbeat_runtime,
                     process_id,
                     endpoint,
@@ -410,7 +410,7 @@ impl ClusterBackendService {
                     move |endpoint, request, deadline| {
                         let runtime = manifest_runtime.clone();
                         async move {
-                            crate::native::transport::fetch_catalog_manifest_page(
+                            crate::rpc::transport::fetch_catalog_manifest_page(
                                 &runtime, &endpoint, request, deadline,
                             )
                             .await
@@ -486,7 +486,7 @@ impl ClusterBackendService {
         let mut service = Self::new(
             &config,
             move |endpoint, process_id| {
-                native_heartbeat(&data_runtime, process_id, endpoint, heartbeat_timeout, None)
+                heartbeat(&data_runtime, process_id, endpoint, heartbeat_timeout, None)
             },
             |_| {},
         );

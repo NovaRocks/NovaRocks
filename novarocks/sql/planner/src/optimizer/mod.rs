@@ -132,7 +132,7 @@ impl<'a> OptimizerEnvironment<'a> {
 
 /// Main entry point for the Cascades optimizer.
 ///
-/// Takes an optimizer-native logical tree and query-scoped statistics, applies query logical
+/// Takes an optimizer logical tree and query-scoped statistics, applies query logical
 /// rewrites, converts to Memo, explores logical alternatives, generates physical
 /// alternatives, runs top-down cost-based search with property enforcement,
 /// and extracts the best optimizer physical operator tree.

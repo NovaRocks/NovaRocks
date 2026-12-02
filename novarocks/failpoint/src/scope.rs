@@ -107,7 +107,7 @@ impl SessionScope {
         declaration.validate_envelope()?;
         if declaration.role != process.role() {
             return Err(invalid(
-                "test-session role does not match the actual Native process",
+                "test-session role does not match the actual Process",
             ));
         }
         if Instant::now() >= deadline {
@@ -310,7 +310,7 @@ impl GrantHandle {
     /// Domain target validation precedes this claim. Closure and claim linearize together.
     pub fn claim_once(&self, exact_process: ProcessBinding) -> io::Result<ActionClaim> {
         if exact_process != self.scope.process() {
-            return Err(invalid("test grant belongs to another Native process"));
+            return Err(invalid("test grant belongs to another Process"));
         }
         let mut state = self
             .scope

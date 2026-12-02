@@ -815,9 +815,7 @@ mod tests {
         identity::{ActorId, Tick},
         mailbox::InputEnvelope,
     };
-    use novarocks_coordination_types::{
-        ExecutionEffect, IdSeed, MonotonicInstant, RecoveryMode,
-    };
+    use novarocks_coordination_types::{ExecutionEffect, IdSeed, MonotonicInstant, RecoveryMode};
     use novarocks_logical_execution::start::{
         InitialAttempt, LogicalBudgets, LogicalFinishBoundary, LogicalOutputMode, LogicalPolicy,
         ObservationBudgets,

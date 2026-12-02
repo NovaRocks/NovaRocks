@@ -16,7 +16,7 @@
 // under the License.
 
 //! Actual Actor/batch and paid SourceSlot integration. Task physical facts
-//! below are explicit protocol-budget model inputs, not Native executor exit.
+//! below are explicit protocol-budget model inputs, not runtime executor exit.
 //! Rich payload destruction, original reports, cut custody and Work reaping
 //! are real; no numeric SourceId or replacement request is manufactured.
 

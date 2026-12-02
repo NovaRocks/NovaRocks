@@ -187,10 +187,8 @@ impl CollectionProjection<'_> {
                 )?,
             )?;
             nested_exprs = add(nested_exprs, nested)?;
-            model.request::<novarocks_expression_types::RootOrdinal>(
-                call.argument_roots.len(),
-                2,
-            )?;
+            model
+                .request::<novarocks_expression_types::RootOrdinal>(call.argument_roots.len(), 2)?;
             model.request::<p::SortExpr>(call.order_by.len(), 2)?;
             model.delegated_work = add(initial_work, mul(nested_exprs, expression_lookup)?)?;
             node_gate(model, source, value_count, limits, &mut admit)?;

@@ -366,7 +366,7 @@ fn persistent_grouping_hash_binds_ordered_child_channels_without_a_summary() {
             algorithm,
         } = hash.kind()
         else {
-            panic!("persistent grouping hash must remain a native unary operator");
+            panic!("persistent grouping hash must remain a unary operator");
         };
         let input_slots = input.output_layout().slots();
         assert_eq!(*child, ProgramNodeId::new(0));

@@ -95,7 +95,7 @@ fn hash() -> physical::PhysicalProperties {
                 },
             },
             definition: physical::HashDefinition {
-                algorithm: PartitionHashAlgorithm::NativeExchangeV1,
+                algorithm: PartitionHashAlgorithm::ExchangeV1,
             },
         },
     })
@@ -106,7 +106,7 @@ fn bucket() -> physical::PhysicalProperties {
         scheme: physical::BucketPartitionScheme {
             space: PartitionSpaceId::try_new([9; 32]).unwrap(),
             bucket_count: 3,
-            hash: PartitionHashAlgorithm::NativeBucketCrc32V1,
+            hash: PartitionHashAlgorithm::BucketCrc32V1,
             layout: BucketLayoutAlgorithm::DenseZeroBasedV1,
             ordinal_domain: physical::BucketOrdinalDomainProof {
                 first_ordinal: 0,

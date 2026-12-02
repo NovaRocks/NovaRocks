@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Actual SQL author, package, installed scalar and original runtime consumers.
-//! Package compilation here is not a Native wire witness; Server and native
+//! Package compilation here is not an RPC wire witness; Server and distributed
 //! acceptance separately exercise the original v2 codec/interpreter.
 use super::filter_conjunction_actual_sql_compiler_tests::{compiler_results, source_packages};
 use super::ndv_filter_actual_sql_source_tests::sql_source_with_columns;

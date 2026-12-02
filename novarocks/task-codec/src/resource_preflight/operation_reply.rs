@@ -35,7 +35,7 @@ pub fn check_operation_reply(
 ) -> Result<(), ResourcePreflightError> {
     if raw.len() > response_max_encoded_bytes {
         return Err(ResourcePreflightError(
-            "operation reply exceeds Native decoded-message limit",
+            "operation reply exceeds RPC decoded-message limit",
         ));
     }
     let mut receipts = 0;

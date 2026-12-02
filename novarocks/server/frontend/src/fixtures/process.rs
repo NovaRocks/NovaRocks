@@ -21,7 +21,7 @@ use crate::control_runtime::{
     FrontendAttemptRuntime, actor::FrontendClock, membership::MembershipRegistry,
     metrics::FrontendHostObservations,
 };
-use crate::native::transport_capacity::NativeTransportCapacity;
+use crate::rpc::transport_capacity::RpcTransportCapacity;
 use crate::task_execution::host::observations::{
     ObservationBudget, backing::ObservationBackingQuote,
 };
@@ -56,8 +56,8 @@ impl Process {
     pub(super) fn new() -> Self {
         // Identical original registration/ledger/Host assembly to
         // installed_subscription_tests::manual_process. This first backend has
-        // no Native I/O; P12 replaces it behind the same four fixture methods.
-        let layout = NativeTransportCapacity::from_transport(TransportBudget::DEFAULT).unwrap();
+        // no RPC I/O; P12 replaces it behind the same four fixture methods.
+        let layout = RpcTransportCapacity::from_transport(TransportBudget::DEFAULT).unwrap();
         let clock = Arc::new(crate::task_execution::clock::ManualClock::new());
         let host_clock: Arc<dyn Clock> = Arc::new(FrontendClock(clock.clone()));
         let history = HistoryCapture::new(1_000_000);

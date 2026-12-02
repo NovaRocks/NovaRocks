@@ -26,9 +26,9 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
     )
 }
 
-mod native_workload;
-pub use native_workload::{
-    FrontendNativeCapacityInputs, FrontendWorkloadCapacityConfig, FrontendWorkloadCapacityProfile,
+mod workload;
+pub use workload::{
+    FrontendCapacityInputs, FrontendWorkloadCapacityConfig, FrontendWorkloadCapacityProfile,
 };
 
 pub(crate) mod application;
@@ -44,7 +44,7 @@ pub(crate) mod connector;
 mod dml;
 pub(crate) mod metrics;
 mod mv;
-mod native;
+mod rpc;
 pub use query_execution::package_freeze::CompiledPackageCarrier;
 
 /// Known metadata facts of the original closed Internal CPU job factory.
@@ -73,7 +73,7 @@ pub(crate) mod statistics;
 pub(crate) mod system_tables;
 pub(crate) mod table_maintenance;
 pub(crate) mod task_execution;
-pub use task_execution::intent::NativeRequestWindows;
+pub use task_execution::intent::RequestWindows;
 pub(crate) mod topology;
 mod topology_metrics;
 pub use topology::ClusterBackendOpenConfig;

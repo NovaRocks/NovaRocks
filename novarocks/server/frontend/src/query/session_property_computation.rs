@@ -19,22 +19,18 @@
 use super::property_cpu_context::PropertyCpuContext;
 use novarocks_expression::RequiredExpressionRowError;
 use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
-use novarocks_sql_parser::{Span, ast};
 use novarocks_query::sql::session::registry::{
     SessionCatalogPropertyPort, SessionPropertyRegistry, SessionPropertyType,
     sql_session_property_error_at,
 };
-use novarocks_query::sql::{
-    session::SessionSqlState, session_admit::SessionAdmitError,
-};
-use novarocks_query::{
-    session_effects::SessionEffects, session_error::QueryServiceError,
-};
+use novarocks_query::sql::{session::SessionSqlState, session_admit::SessionAdmitError};
+use novarocks_query::{session_effects::SessionEffects, session_error::QueryServiceError};
 use novarocks_sql::compiler::{
     RequiredConstantInput, RequiredConstantRequest, RequiredConstantTarget, SqlCompileControl,
     SqlCompileError, SqlConstantEvaluationError, SqlFunctionCatalog, SqlPlannerTableSnapshot,
     prepare_required_constant,
 };
+use novarocks_sql_parser::{Span, ast};
 use novarocks_type_contract::{
     CompilePhase, PureCompileControl, TemporalValue, TimeZoneKey, ValueKind,
 };
@@ -305,7 +301,7 @@ pub(super) struct QuerySessionPreparation {
     effective: Option<PreparedQuerySession>,
     admission: Option<novarocks_query::session_control::SessionQueryAdmission>,
     grant: Option<novarocks_query::session_control::QueuedQueryGrant>,
-    health: Option<novarocks_query::api::StatementNativeHealthFailure>,
+    health: Option<novarocks_query::api::StatementBackendHealthFailure>,
 }
 
 pub(super) struct QuerySessionPreparationInput {
@@ -325,7 +321,7 @@ type QuerySessionComputation = std::pin::Pin<
         dyn std::future::Future<
                 Output = Result<
                     Result<PreparedQuerySession, QueryServiceError>,
-                    novarocks_query::api::StatementNativeHealthFailure,
+                    novarocks_query::api::StatementBackendHealthFailure,
                 >,
             > + Send,
     >,
@@ -351,7 +347,7 @@ impl QuerySessionPreparation {
 
     pub(super) fn local_health_failure(
         &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.source.local_health_failure())
@@ -875,10 +871,7 @@ mod tests {
                 None,
                 Arc::new(crate::query_execution::compiler::TestConnectorControlRegistry::default()),
                 Arc::clone(&registry),
-                Arc::new(
-                    novarocks_query::system_tables::SystemTableRegistry::try_new([])
-                        .unwrap(),
-                ),
+                Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
             ),
         );
         let prepared = QuerySessionPropertyCpuInput {

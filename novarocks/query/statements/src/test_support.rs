@@ -288,7 +288,7 @@ impl ResultStreamTestProducer {
     }
 
     /// Component-only two-item resident window, using the original publish/take/freeze owners.
-    /// This performs no Native fetch and proves no Native actor or task lifecycle.
+    /// This performs no fetch and proves no actor or task lifecycle.
     /// Both items have frontier zero and no piggyback End; no delivery receipt has completed.
     pub async fn enqueue_resident_client_pair(
         &self,

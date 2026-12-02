@@ -547,7 +547,7 @@ mod tests {
                         ..
                     }) => {
                         // This unit observes the Core's real preparation Work;
-                        // it does not invoke a Native loader or execution host.
+                        // it does not invoke a loader or execution host.
                         let (mut work, capacity) = self
                             .runtime
                             .take_step_reservation(&ticket, *reservation)

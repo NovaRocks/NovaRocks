@@ -498,15 +498,13 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                 }
                 let required =
                     path.environment_observed(&mut work)
-                        .map_err(|cause| {
-                            match cause {
-                        novarocks_function_types::json_path::JsonPathContractError::Control(
-                            error,
-                        ) => CallEffectRefinementError::Control(error),
-                        _ => CallEffectRefinementError::InvalidInput(
-                            "conflicting SQL/JSON path environments",
-                        ),
-                    }
+                        .map_err(|cause| match cause {
+                            novarocks_function_types::json_path::JsonPathContractError::Control(
+                                error,
+                            ) => CallEffectRefinementError::Control(error),
+                            _ => CallEffectRefinementError::InvalidInput(
+                                "conflicting SQL/JSON path environments",
+                            ),
                         })?;
                 if !required
                     .into_iter()

@@ -345,7 +345,7 @@ impl FailureProjection for RootProducerPoolFailure {
         };
         FailureFact::new(
             class,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         )
     }
 }
@@ -512,7 +512,7 @@ impl novarocks_execution_contract::failure::FailureProjection for RootProducerRe
         };
         let fact = FailureFact::new(
             class,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         );
         match self {
             Self::Allocation {
@@ -578,7 +578,7 @@ impl novarocks_execution_contract::failure::FailureProjection for RootProducerCo
         };
         let fact = FailureFact::new(
             class,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(code).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(code).unwrap()),
         );
         if let Self::Positions { limit } = self {
             fact.with_resource(ResourceFacts {
@@ -1753,7 +1753,7 @@ mod tests {
         );
         assert_eq!(owner.snapshot().tagged_bytes, 0);
     }
-    // These regressions exercise real once cleanup callbacks and the Native
+    // These regressions exercise real once cleanup callbacks and the RPC
     // session's exact phase-8 predicate. Field emptiness is deliberately a
     // different oracle from the original callback's actual return.
     struct CleanupCapture {
@@ -2492,9 +2492,8 @@ mod tests {
             exit.poll(RootExitOwner::Preparation, &pw).unwrap(),
             RootProducerExitStatus::Pending
         );
-        for _ in 0
-            ..novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1
-                .root_maximum_root_drivers
+        for _ in 0..novarocks_execution_contract::result_support::ResultSupportGeometry::V1
+            .root_maximum_root_drivers
         {
             assert_eq!(
                 exit.poll(RootExitOwner::Runtime, &rw).unwrap(),

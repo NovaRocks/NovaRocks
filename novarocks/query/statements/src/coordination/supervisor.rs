@@ -21,7 +21,7 @@
 //! original fixed role cell receives one governed work owner before returning
 //! a future to the caller. The role prepares and installs logical execution;
 //! the FE runtime then owns its progress. Dropping a caller reply cannot detach
-//! its original frame or input. Original exit and Native custody stay separate.
+//! its original frame or input. Original exit and Backend custody stay separate.
 //!
 //! Design: ADR-0198 (docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md).
 
@@ -49,8 +49,8 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::api::{
-    ExecutionOutputObligation, LogicalExecutionNativePort, LogicalNativeOpenError,
-    LogicalNativeOpenRequest, NativeAttemptPreparationError, QueryExecutionClient,
+    AttemptPreparationError, ExecutionOutputObligation, LogicalBackendOpenError,
+    LogicalBackendOpenRequest, LogicalExecutionBackendPort, QueryExecutionClient,
     QueryExecutionDriver, QueryExecutionError, QueryExecutionErrorKind, QueryExecutionFuture,
     QueryExecutionRequest, ReservedExecutionIdentity, ResultSchema,
 };
@@ -149,7 +149,7 @@ pub enum LogicalExecutionSupervisorShutdownError {
     Registry(LogicalExecutionRuntimeRegistryError),
     SupervisorFailed(QueryExecutionError),
     SupervisorPanicked,
-    StatementNativeUnresolved(QueryExecutionError),
+    StatementBackendUnresolved(QueryExecutionError),
 }
 
 impl fmt::Display for LogicalExecutionSupervisorShutdownError {
@@ -165,10 +165,10 @@ impl fmt::Display for LogicalExecutionSupervisorShutdownError {
             Self::SupervisorFailed(error) => {
                 write!(formatter, "logical execution supervisor failed: {error}")
             }
-            Self::StatementNativeUnresolved(error) => {
+            Self::StatementBackendUnresolved(error) => {
                 write!(
                     formatter,
-                    "statement Native owner has unproven actual exit: {error}"
+                    "statement Owner has unproven actual exit: {error}"
                 )
             }
             Self::SupervisorPanicked => {
@@ -463,7 +463,7 @@ impl LogicalExecutionSupervisor {
     /// Pure layout facts from this owner's actual logical-role factory.
     /// No Work, input, task or bank is created. Composition must separately
     /// fund independent pointees and the real health wrapper overlap before
-    /// installing a complete Native role profile.
+    /// installing a complete Backend role profile.
     pub fn logical_role_poll_geometry()
     -> Result<novarocks_workload_control::PollRoleGeometry, novarocks_workload_control::WorkError>
     {
@@ -501,7 +501,7 @@ impl LogicalExecutionSupervisor {
         role: usize,
         turn_budget: NonZeroUsize,
         runtime: Handle,
-        native: Arc<dyn LogicalExecutionNativePort>,
+        backend: Arc<dyn LogicalExecutionBackendPort>,
         namespace: QueryProcessNamespace,
         frontend_process_id: FrontendProcessId,
         config: LogicalExecutionSupervisorConfig,
@@ -511,7 +511,7 @@ impl LogicalExecutionSupervisor {
             role,
             turn_budget,
             runtime,
-            native,
+            backend,
             namespace,
             frontend_process_id,
             config,
@@ -526,7 +526,7 @@ impl LogicalExecutionSupervisor {
         role: usize,
         turn_budget: NonZeroUsize,
         runtime: Handle,
-        native: Arc<dyn LogicalExecutionNativePort>,
+        backend: Arc<dyn LogicalExecutionBackendPort>,
         namespace: QueryProcessNamespace,
         frontend_process_id: FrontendProcessId,
         config: LogicalExecutionSupervisorConfig,
@@ -544,7 +544,7 @@ impl LogicalExecutionSupervisor {
             bank,
             turn_budget,
             runtime,
-            native,
+            backend,
             namespace,
             frontend_process_id,
             config,
@@ -558,7 +558,7 @@ impl LogicalExecutionSupervisor {
         bank: RolePollBank<LogicalRoleInput, F, M, Arc<OriginalLogicalExit>>,
         turn_budget: NonZeroUsize,
         runtime: Handle,
-        native: Arc<dyn LogicalExecutionNativePort>,
+        backend: Arc<dyn LogicalExecutionBackendPort>,
         namespace: QueryProcessNamespace,
         frontend_process_id: FrontendProcessId,
         config: LogicalExecutionSupervisorConfig,
@@ -578,7 +578,7 @@ impl LogicalExecutionSupervisor {
             ingress,
             shutdown: shutdown_rx.clone(),
             query_ids,
-            native,
+            backend,
             frontend_process_id,
             config,
             clock,
@@ -654,7 +654,7 @@ impl LogicalExecutionSupervisor {
                     // same JoinHandle/Registry still own unresolved local work.
                     return Err(match self.registry.process_health() {
                         Some(error) => {
-                            LogicalExecutionSupervisorShutdownError::StatementNativeUnresolved(
+                            LogicalExecutionSupervisorShutdownError::StatementBackendUnresolved(
                                 error,
                             )
                         }
@@ -681,7 +681,7 @@ impl LogicalExecutionSupervisor {
             Err(LogicalExecutionRuntimeShutdownError::DeadlineExceeded { .. }) => {
                 return Err(match self.registry.process_health() {
                     Some(error) => {
-                        LogicalExecutionSupervisorShutdownError::StatementNativeUnresolved(error)
+                        LogicalExecutionSupervisorShutdownError::StatementBackendUnresolved(error)
                     }
                     None => LogicalExecutionSupervisorShutdownError::DeadlineExceeded,
                 });
@@ -734,7 +734,7 @@ impl LogicalExecutionSupervisor {
         // execute any callback. The health wrapper holds only the same cause,
         // never this packet or bank (which could form an ownership cycle).
         self.registry
-            .record_native_supervision_panic(Box::new(original));
+            .record_backend_supervision_panic(Box::new(original));
         SupervisorRunOutcome::Panicked
     }
 
@@ -769,7 +769,7 @@ struct QueryExecutionDriverHandle {
     ingress: RoleIngress<LogicalRoleInput, Arc<OriginalLogicalExit>>,
     shutdown: watch::Receiver<bool>,
     query_ids: Arc<ProcessQueryIdAllocator>,
-    native: Arc<dyn LogicalExecutionNativePort>,
+    backend: Arc<dyn LogicalExecutionBackendPort>,
     frontend_process_id: FrontendProcessId,
     config: LogicalExecutionSupervisorConfig,
     clock: Arc<dyn MonotonicClock>,
@@ -786,7 +786,7 @@ impl fmt::Debug for QueryExecutionDriverHandle {
 }
 
 impl QueryExecutionDriver for QueryExecutionDriverHandle {
-    fn report_process_failure(&self, failure: crate::api::StatementNativeHealthFailure) {
+    fn report_process_failure(&self, failure: crate::api::StatementBackendHealthFailure) {
         self.registry.record_process_failure(failure);
     }
 
@@ -815,8 +815,8 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
         let (reply, response) = oneshot::channel();
         let internal_cut = request.description().finish_boundary()
             == crate::preparation::ExecutionFinishBoundary::ComputationReady;
-        let source = OriginalLogicalExit::with_native(request, Arc::clone(&self.native));
-        let input = LogicalRoleInput::Native(NativeLogicalRoleInput {
+        let source = OriginalLogicalExit::with_backend(request, Arc::clone(&self.backend));
+        let input = LogicalRoleInput::Backend(BackendLogicalRoleInput {
             reply,
             reserved,
             query_ids: Arc::clone(&self.query_ids),
@@ -914,7 +914,7 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
         // No foreign callback between actual mount and both stable receivers.
         *ready = Some(future);
         *exit = Some(LogicalExecutionExitObserver::new(source));
-        let header = input.take().map(OriginalStartHeader::Native);
+        let header = input.take().map(OriginalStartHeader::Backend);
         Ok(LogicalExecutionStartAttempt {
             attempt: Some(attempt),
             cancellation: None,
@@ -1110,13 +1110,13 @@ pub struct OriginalLogicalStartInput {
     issuer: Arc<()>,
 }
 pub(super) enum OriginalStartHeader {
-    Native(OriginalLogicalStartInput),
+    Backend(OriginalLogicalStartInput),
     Background(OriginalBackgroundActionInput),
 }
 impl OriginalStartHeader {
     fn exit(self) {
         match self {
-            Self::Native(input) => drop(input),
+            Self::Backend(input) => drop(input),
             Self::Background(input) => drop(input),
         }
     }
@@ -1206,13 +1206,13 @@ fn rejected_start(owner: WorkOwner, message: &'static str) -> QueryExecutionFutu
 /// supplied separately; these aliases retain their existing runtime owners.
 /// This type alone is not a complete byte quote or a startup admission grant.
 enum LogicalRoleInput {
-    Native(NativeLogicalRoleInput),
+    Backend(BackendLogicalRoleInput),
     Background {
         original_exit: Weak<OriginalLogicalExit>,
         shutdown: watch::Receiver<bool>,
     },
 }
-struct NativeLogicalRoleInput {
+struct BackendLogicalRoleInput {
     original_exit: Weak<OriginalLogicalExit>,
     reply: oneshot::Sender<Result<ExecutionOutputObligation, QueryExecutionError>>,
     reserved: Option<ReservedExecutionIdentity>,
@@ -1315,7 +1315,7 @@ fn observe_logical_completion<F, M>(
     let source = Arc::clone(completion.context());
     source.role_ended_silent(failed);
     source.retire_background_after_bank_exit_silent(completion.completion());
-    source.retire_native_body_silent();
+    source.retire_backend_body_silent();
     // An accepted wrapper is installed BEFORE stripping C. Rejection keeps
     // the unchanged whole packet in its SAME original finite bank position.
     let notice = if source.has_failure() {
@@ -1492,8 +1492,8 @@ fn make_logical_role(
     input: LogicalRoleInput,
 ) -> impl Future<Output = Result<(), QueryExecutionError>> + Send {
     match input {
-        LogicalRoleInput::Native(input) => {
-            futures::future::Either::Left(make_native_logical_role(owner, input))
+        LogicalRoleInput::Backend(input) => {
+            futures::future::Either::Left(make_backend_logical_role(owner, input))
         }
         LogicalRoleInput::Background {
             original_exit,
@@ -1532,9 +1532,9 @@ async fn run_background_action_role(
         }
     }
 }
-async fn make_native_logical_role(
+async fn make_backend_logical_role(
     owner: WorkOwner,
-    input: NativeLogicalRoleInput,
+    input: BackendLogicalRoleInput,
 ) -> Result<(), QueryExecutionError> {
     let original_exit = input.original_exit.clone();
     let consumer = {
@@ -1542,9 +1542,9 @@ async fn make_native_logical_role(
             .upgrade()
             .expect("original role source exists");
         let body = source
-            .native
+            .backend
             .try_lock()
-            .expect("unpolled original Native body");
+            .expect("unpolled original Backend body");
         body.start
             .as_ref()
             .and_then(crate::api::QueryExecutionRequest::original_internal_consumer)
@@ -1578,9 +1578,9 @@ async fn make_native_logical_role(
 
 async fn run_logical_role(
     owner: WorkOwner,
-    input: NativeLogicalRoleInput,
+    input: BackendLogicalRoleInput,
 ) -> Result<(), QueryExecutionError> {
-    let NativeLogicalRoleInput {
+    let BackendLogicalRoleInput {
         original_exit,
         reply,
         reserved,
@@ -1592,7 +1592,7 @@ async fn run_logical_role(
         mut shutdown,
     } = input;
     let mut pending_owner = PendingWorkOwner(Some(owner));
-    // A queued, never-polled input must not call Native open during shutdown.
+    // A queued, never-polled input must not call Backend open during shutdown.
     // This preserves the old accepted-mailbox drain verdict before any create.
     if *shutdown.borrow() || shutdown.has_changed().is_err() {
         return fail_uninstalled_start(
@@ -1612,21 +1612,21 @@ async fn run_logical_role(
     };
     // Only this original body is strongly borrowed by the role. It has no
     // backedge to Source; C keeps its strong anchor outside this Future.
-    let native_body = match original_exit.upgrade() {
-        Some(source) => Arc::clone(&source.native),
+    let backend_body = match original_exit.upgrade() {
+        Some(source) => Arc::clone(&source.backend),
         None => {
             return fail_uninstalled_start(
                 pending_owner,
                 reply,
                 QueryExecutionError::new(
                     QueryExecutionErrorKind::Failed,
-                    "original Native source is absent",
+                    "original Backend source is absent",
                 ),
             );
         }
     };
-    let mut native_guard = native_body.clone().lock_owned().await;
-    let body = &mut *native_guard;
+    let mut backend_guard = backend_body.clone().lock_owned().await;
+    let body = &mut *backend_guard;
     let request = body.start.as_ref().expect("original stable start input");
     if let Err(error) = request.validate_internal_consumer() {
         return fail_uninstalled_start(pending_owner, reply, error);
@@ -1634,13 +1634,13 @@ async fn run_logical_role(
     if let Err(error) = request.validate_result_capacity(&scope) {
         return fail_uninstalled_start(pending_owner, reply, error);
     }
-    if !request.native_parts_match() {
+    if !request.parts_match() {
         return fail_uninstalled_start(
             pending_owner,
             reply,
             QueryExecutionError::new(
                 QueryExecutionErrorKind::InvalidRequest,
-                "original Native seed differs from its frozen description",
+                "original Backend seed differs from its frozen description",
             ),
         );
     }
@@ -1667,8 +1667,7 @@ async fn run_logical_role(
                 .result_port()
                 .and_then(|port| plan.fragments().get(&port.fragment))
                 .map(|fragment| fragment.sink())
-                && let novarocks_result_types::FrozenRootOutput::ClientRows(render) =
-                    root.output()
+                && let novarocks_result_types::FrozenRootOutput::ClientRows(render) = root.output()
             {
                 schema = schema.with_client_render(render.clone());
             }
@@ -1690,7 +1689,7 @@ async fn run_logical_role(
         Ok(cancellation) => cancellation,
         Err(error) => return fail_uninstalled_start(pending_owner, reply, work_error(error)),
     };
-    let (request, acceptance) = LogicalNativeOpenRequest::issue(
+    let (request, acceptance) = LogicalBackendOpenRequest::issue(
         initial_execution,
         Arc::clone(&description),
         scope.id(),
@@ -1700,7 +1699,7 @@ async fn run_logical_role(
     body.open = Some(request);
     body.acceptance = Some(acceptance);
     if let Some(source) = original_exit.upgrade() {
-        source.native_pre_actor_started_silent();
+        source.backend_pre_actor_started_silent();
     }
     let opened = body
         .port
@@ -1708,7 +1707,7 @@ async fn run_logical_role(
         .unwrap()
         .bind_in(&mut body.open, &mut body.session);
     if let Err(error) = opened {
-        return fail_uninstalled_start(pending_owner, reply, native_open_error(error));
+        return fail_uninstalled_start(pending_owner, reply, backend_open_error(error));
     }
     if let Err(error) = body
         .acceptance
@@ -1719,10 +1718,10 @@ async fn run_logical_role(
         return fail_uninstalled_start(pending_owner, reply, contract_error(error));
     }
     drop(body.acceptance.take());
-    body.native_actions = match body
+    body.backend_actions = match body
         .capacity
         .as_ref()
-        .map(|capacity| capacity.native_action_authority())
+        .map(|capacity| capacity.backend_action_authority())
         .transpose()
     {
         Ok(source) => source,
@@ -1732,13 +1731,13 @@ async fn run_logical_role(
         .as_mut()
         .unwrap()
         .set_result_capacity_in(&mut body.capacity);
-    let super::original_exit::OriginalNativePreparation {
+    let super::original_exit::OriginalBackendPreparation {
         session, dormant, ..
     } = body;
     let session = session.as_mut().unwrap();
     if let Err(error) = session.begin_preparation(
         initial_execution,
-        crate::api::NativeAttemptTopologyRequirement::LiveSnapshot,
+        crate::api::AttemptTopologyRequirement::LiveSnapshot,
     ) {
         return fail_uninstalled_start(pending_owner, reply, contract_error(error));
     }
@@ -1752,7 +1751,7 @@ async fn run_logical_role(
     {
         PreInstallWait::Completed(Ok(())) => {}
         PreInstallWait::Completed(Err(error)) => {
-            return fail_uninstalled_start(pending_owner, reply, native_prepare_error(error));
+            return fail_uninstalled_start(pending_owner, reply, backend_prepare_error(error));
         }
         PreInstallWait::Cancelled(reason) => {
             return fail_uninstalled_start(
@@ -1827,7 +1826,7 @@ async fn run_logical_role(
         None
     };
     use super::executor::{
-        CancelObserver, ConsumerExecutor, GovernanceExecutor, LogicalExecutors, NativeExecutor,
+        BackendExecutor, CancelObserver, ConsumerExecutor, GovernanceExecutor, LogicalExecutors,
         RelayExecutor,
     };
     use novarocks_coordination_types::AttemptActivationIdentity;
@@ -1966,10 +1965,10 @@ async fn run_logical_role(
         Some(original) => original.with_start_reply(requester, reply),
         None => ConsumerExecutor::new_completion(requester, reply),
     });
-    let native = Arc::new(NativeExecutor::new(
+    let backend = Arc::new(BackendExecutor::new(
         replacements,
         attempts,
-        native_body,
+        backend_body,
         original_exit,
         registry.clone(),
         reservation.runtime_registration(),
@@ -1980,15 +1979,15 @@ async fn run_logical_role(
         cancellation.clone(),
     ));
     let executors = LogicalExecutors {
-        relay: Arc::new(RelayExecutor::new(scope, native.clone(), consumer.clone())),
-        native,
+        relay: Arc::new(RelayExecutor::new(scope, backend.clone(), consumer.clone())),
+        backend,
         consumer: consumer.clone(),
         cancel: Arc::new(CancelObserver::new(cancellation)),
         governance: governance.clone(),
     };
     // No original body mutex is held when FA binds ports or makes a Source
     // visible. Every earlier header wake remains behind the Registry gate.
-    drop(native_guard);
+    drop(backend_guard);
     let installed = match installer.install(start.clone(), executors) {
         Ok(original) => original,
         Err(refusal) => {
@@ -2008,9 +2007,9 @@ async fn run_logical_role(
             consumer.begin_supervised_failure(error.clone());
             // Retain the installed Source and its exact original cleanup. A
             // contract refusal never fabricates startup, Scope exit or join.
-            refusal.installed.request_close(
-                novarocks_logical_execution::input::RegistryClose::Shutdown,
-            );
+            refusal
+                .installed
+                .request_close(novarocks_logical_execution::input::RegistryClose::Shutdown);
             Err(error)
         }
     }
@@ -2024,10 +2023,10 @@ enum PreInstallWait<T> {
 }
 
 /// Waits for a pre-install operation without letting a deadline strand the
-/// only work owner behind an unbounded Native or admission wait.
+/// only work owner behind an unbounded Backend or admission wait.
 ///
 /// This is deliberately limited to the interval before actor installation:
-/// the same Native preparation body remains in original stable custody. Its
+/// the same Preparation body remains in original stable custody. Its
 /// explicit original close/paid return is observed after the role frame clears. Once installed, cancellation remains actor-owned and ordinary
 /// control delivery cannot be acknowledged as a substitute for terminal
 /// facts. Shutdown retains its existing behavior and lets the in-flight
@@ -2086,8 +2085,8 @@ impl PendingWorkOwner {
     }
 
     /// Actor control can be settled before installation; the fixed original
-    /// Native body/footer separately retains every preparation source until its
-    /// actual close. This does not assert that all Native custody has exited.
+    /// Backend body/footer separately retains every preparation source until its
+    /// actual close. This does not assert that all Backend custody has exited.
     fn complete_uninstalled_failure(mut self) {
         self.take().complete_after_terminal_cancel_settled();
     }
@@ -2118,7 +2117,7 @@ fn first_supervision_error(
     first.and(convergence)
 }
 
-fn contract_error(error: crate::api::NativeExecutionContractError) -> QueryExecutionError {
+fn contract_error(error: crate::api::BackendExecutionContractError) -> QueryExecutionError {
     QueryExecutionError::from_execution(ExecutionFailureInput::new(
         error.failure_fact(),
         error.safe_detail(),
@@ -2126,17 +2125,17 @@ fn contract_error(error: crate::api::NativeExecutionContractError) -> QueryExecu
     ))
 }
 
-fn native_open_error(error: LogicalNativeOpenError) -> QueryExecutionError {
+fn backend_open_error(error: LogicalBackendOpenError) -> QueryExecutionError {
     match error {
-        LogicalNativeOpenError::Contract(error) => contract_error(error),
-        LogicalNativeOpenError::Runtime(failure) => failure.error().clone(),
+        LogicalBackendOpenError::Contract(error) => contract_error(error),
+        LogicalBackendOpenError::Runtime(failure) => failure.error().clone(),
     }
 }
 
-fn native_prepare_error(error: NativeAttemptPreparationError) -> QueryExecutionError {
+fn backend_prepare_error(error: AttemptPreparationError) -> QueryExecutionError {
     match error {
-        NativeAttemptPreparationError::Contract(error) => contract_error(error),
-        NativeAttemptPreparationError::Runtime(failure) => failure.error().clone(),
+        AttemptPreparationError::Contract(error) => contract_error(error),
+        AttemptPreparationError::Runtime(failure) => failure.error().clone(),
     }
 }
 
@@ -2177,17 +2176,17 @@ mod tests {
         LogicalExecutionRowsConfig, LogicalExecutionSupervisor, LogicalExecutionSupervisorConfig,
         LogicalExecutionSupervisorShutdownError, LogicalRoleInput, OriginalRootOutcome,
         OriginalRootPanic, PendingWorkOwner, ProcessQueryIdAllocator, QueryExecutionDriverHandle,
-        make_logical_role, native_open_error, native_prepare_error, observe_logical_completion,
+        backend_open_error, backend_prepare_error, make_logical_role, observe_logical_completion,
         pre_install_cancellation_error, rejected_start, run_supervisor_owned,
         start_cancellation_error,
     };
     use crate::api::{
+        AttemptPreparationFailure, AttemptPreparationFuture, AttemptPreparationPort,
         ComputationReadyToken, InternalComputationConsumer, InternalConsumerActivation,
-        InternalConsumerFuture, LogicalExecutionNativePort, LogicalNativeOpenError,
-        LogicalNativeOpenRequest, LogicalNativeSession, NativeAttemptPreparationFailure,
-        NativeAttemptPreparationFuture, NativeAttemptPreparationPort, QueryExecutionClient,
+        InternalConsumerFuture, LogicalBackendOpenError, LogicalBackendOpenRequest,
+        LogicalBackendSession, LogicalExecutionBackendPort, QueryExecutionClient,
         QueryExecutionError, QueryExecutionErrorKind, QueryExecutionRequest,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     };
     use crate::coordination::original_exit::OriginalLogicalExit;
     use crate::coordination::{

@@ -310,11 +310,7 @@ impl SourceFixture {
             )
             .collect();
         KeyedProjectionFixture {
-            target: novarocks_mv::product::MvTarget::from_parts(
-                Some("ice"),
-                "sales",
-                "mv",
-            ),
+            target: novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
             object_id: self.current.view.object_id.clone(),
             definition: definition.clone(),
             binding: observed.document,
@@ -1569,7 +1565,7 @@ async fn original_explain_classifies_initial_definition_drift_without_preparing_
         let state = fixture.state.as_ref().unwrap();
         assert!(
             state.local_health().is_none(),
-            "definition refusal is not Native health"
+            "definition refusal is not backend health"
         );
         let mut cursor = rows.into_cursor();
         let mut output = [0; 4096];

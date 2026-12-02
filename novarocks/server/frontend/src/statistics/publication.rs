@@ -248,9 +248,7 @@ mod tests {
             Some(CompileControlProvenance::Source(fact))
         );
         assert!(record.local_diagnostic().contains("private-token=secret"));
-        assert!(
-            record.local_diagnostic().len() <= novarocks_failure_types::DIAGNOSTIC_MAX_BYTES
-        );
+        assert!(record.local_diagnostic().len() <= novarocks_failure_types::DIAGNOSTIC_MAX_BYTES);
         assert!(record.local_diagnostic().ends_with('原'));
         assert!(!record.public_message().contains("secret"));
         assert!(!format!("{record:?}").contains("secret"));

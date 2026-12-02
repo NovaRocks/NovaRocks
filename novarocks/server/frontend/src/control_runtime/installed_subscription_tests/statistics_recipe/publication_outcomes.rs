@@ -211,7 +211,7 @@ pub(super) async fn publish_outcome(run: &mut ActualStatisticsRun, case: Publica
         None,
     )
     .await
-    .expect("original Native read close entered");
+    .expect("original distributed read close entered");
     assert_eq!(gate.calls(), 1);
     assert!(
         !*run

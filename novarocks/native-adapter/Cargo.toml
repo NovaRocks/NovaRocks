@@ -84,8 +84,8 @@ env-inputs = []
 
 [package.metadata.cargo-machete]
 ignored = [
-    # build.rs locates protoc for native transport stub generation.
+    # build.rs locates protoc for RPC transport stub generation.
     "protoc-bin-vendored",
-    # build.rs generates the native transport stubs.
+    # build.rs generates the RPC transport stubs.
     "tonic-build",
 ]

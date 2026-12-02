@@ -272,7 +272,7 @@ fn prepare_element(
         return Ok(recipe(
             source,
             result,
-            CastBody::NativeJson(operation),
+            CastBody::JsonValue(operation),
             None,
             policy,
             allow,

@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::query_execution::native_execution_adapter::source_cohort::tests as cohort;
+use crate::query_execution::backend_execution_adapter::source_cohort::tests as cohort;
 use novarocks_mv::{
     process_runtime::ProcessRuntime,
     readiness::{MvDropReadiness, MvKeyedProjectionInstallOutcome, MvKeyedReadinessService},
@@ -118,13 +118,12 @@ async fn same_nonclone_drop_guard_uses_only_applied_finite_requests_after_root_c
             .execution_requests(store.limits().transaction_deadline, None)
             .unwrap(),
     )));
-    let repository =
-        novarocks_mv::state_store_repository::StateStoreMvRepository::open(
-            store.clone(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let repository = novarocks_mv::state_store_repository::StateStoreMvRepository::open(
+        store.clone(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
     let service =
         MvKeyedReadinessService::new(repository.clone(), Arc::new(ProcessRuntime::default()));
     let view = service.in_requests(requests.clone());

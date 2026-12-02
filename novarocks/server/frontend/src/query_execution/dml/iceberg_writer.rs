@@ -29,19 +29,19 @@ use crate::query_execution::kernels::DmlExecutionKernel;
 use crate::query_execution::planning::write_sink::{
     admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
 };
-use novarocks_sql_parser::ast::Query;
-use novarocks_sql_parser::{SYNTHETIC, ast, build};
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_spi::connector::{
     ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent,
 };
 use novarocks_sql::planning::dml::DmlWriteSinkMode;
 use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
+use novarocks_sql_parser::ast::Query;
+use novarocks_sql_parser::{SYNTHETIC, ast, build};
 use novarocks_types::schema::{ColumnDef, ColumnDefault};
 
 /// Resolve and prepare the original INSERT through direct asynchronous
 /// Provider I/O. The admitted action retains its InitialComputationReservation;
-/// this entry neither reserves the old coordinator nor compiles a native plan.
+/// this entry neither reserves the old coordinator nor compiles a plan.
 pub(crate) async fn prepare_iceberg_write_async(
     state: &DmlExecutionKernel,
     target: &TargetBackend,
@@ -285,7 +285,7 @@ pub(crate) struct PreparedIcebergWrite {
 impl PreparedIcebergWrite {
     /// Compile only after the original action has installed this Prepared and
     /// session in its stable source. The phase Future merely borrows them.
-    pub(crate) async fn prepare_native_assembly_for_execution_async(
+    pub(crate) async fn prepare_assembly_for_execution_async(
         &self,
         provider_source: &crate::query_execution::completion_facts::FrontendCompletionCustody,
         query_options: Option<novarocks_proto_codec::lifecycle::QueryOptions>,
@@ -320,9 +320,9 @@ impl PreparedIcebergWrite {
 ///
 /// This type owns no SQL routing or application transaction policy. The
 /// frontend DML services drive production statement lifecycles.
-/// First-admission write semantics retained until its one native round. It
-/// intentionally contains no native fragments, splits, writer cohorts,
-/// runtime-filter layout, schedule, native bundle, or request.
+/// First-admission write semantics retained until its one round. It
+/// intentionally contains no fragments, splits, writer cohorts,
+/// Runtime-filter layout, schedule, bundle, or request.
 struct FrozenIcebergWriteSemanticBinding {
     state: DmlExecutionKernel,
     target: TargetBackend,
@@ -488,19 +488,21 @@ fn wrap_insert_query_with_write_projection(
         .map(|name| build::ident(name, true))
         .collect::<Vec<_>>();
     let alias_source_columns = (!alias_source_columns.is_empty()).then_some(alias_source_columns);
-    let wrapped = build::query(ast::SetExpr::Select(novarocks_sql_parser::ast::AstBox::new(
-        build::select(
-            projection,
-            Some(build::alias(
-                build::derived(query.clone()),
-                build::ident(source_alias, true),
-                alias_source_columns,
-            )),
-            None,
-            None,
-        )
-        .map_err(|error| error.to_string())?,
-    )));
+    let wrapped = build::query(ast::SetExpr::Select(
+        novarocks_sql_parser::ast::AstBox::new(
+            build::select(
+                projection,
+                Some(build::alias(
+                    build::derived(query.clone()),
+                    build::ident(source_alias, true),
+                    alias_source_columns,
+                )),
+                None,
+                None,
+            )
+            .map_err(|error| error.to_string())?,
+        ),
+    ));
     Ok(wrapped)
 }
 
@@ -652,8 +654,8 @@ fn target_string(t: &TargetBackend) -> String {
 mod tests {
     use super::*;
     use arrow::datatypes::{DataType, Field, Fields};
-    use novarocks_sql_parser::{ast, printer};
     use novarocks_spi::connector::ConnectorTableHandle;
+    use novarocks_sql_parser::{ast, printer};
     use novarocks_types::schema::ColumnDefault;
 
     fn test_column(

@@ -50,8 +50,7 @@ const APPLY_KEY_IDENTITY_DOMAIN: &[u8] = b"novarocks.mv.apply-key.v1";
 
 pub struct MvCreateDocumentFacts<'a> {
     pub created_at_ms: u64,
-    pub query_definition:
-        novarocks_query::persisted_query_definition::PersistedQueryDefinition,
+    pub query_definition: novarocks_query::persisted_query_definition::PersistedQueryDefinition,
     pub sql_facts: &'a SqlMvCreatePersistenceFacts,
     pub runtime_layout: &'a MvAggregateRuntimeLayout,
     pub source_observations: &'a [MvCreateRelationObservation],
@@ -70,8 +69,7 @@ pub struct MvCreateDocuments {
 
 pub struct MvPrivateAggregateCreateDocumentFacts<'a> {
     pub created_at_ms: u64,
-    pub query_definition:
-        novarocks_query::persisted_query_definition::PersistedQueryDefinition,
+    pub query_definition: novarocks_query::persisted_query_definition::PersistedQueryDefinition,
     pub sql_facts: &'a SqlMvCreatePersistenceFacts,
     pub prepared_target: &'a ConnectorPreparedCreateDocumentTarget,
     pub configuration: ConfigurationDocument,

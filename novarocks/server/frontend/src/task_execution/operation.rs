@@ -37,7 +37,7 @@ impl WorkerReceiptOutcome {
 
 /// A rejection before Worker admission has no Worker verdict for this send.
 /// An earlier send of the same operation may still have an unknown outcome.
-/// Its category is carried by native ingress metadata.
+/// Its category is carried by RPC ingress metadata.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum IngressRejection {
     WaitingCapacity,

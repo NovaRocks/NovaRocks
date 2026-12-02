@@ -74,7 +74,7 @@ impl ReadMetadataIoSource {
     }
     pub(crate) fn health_failure(
         &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.original().and_then(|io| io.health_failure())
     }
 }

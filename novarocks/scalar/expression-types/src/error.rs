@@ -78,9 +78,7 @@ impl From<ExpressionControlFlowError> for UnitError {
 impl From<novarocks_function_types::FunctionBindingError> for UnitError {
     fn from(error: novarocks_function_types::FunctionBindingError) -> Self {
         match error {
-            novarocks_function_types::FunctionBindingError::Control(cause) => {
-                Self::Control(cause)
-            }
+            novarocks_function_types::FunctionBindingError::Control(cause) => Self::Control(cause),
             other => Self::Binding(other),
         }
     }

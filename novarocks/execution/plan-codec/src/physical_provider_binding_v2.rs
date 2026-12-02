@@ -245,7 +245,7 @@ fn numerical_facts(
     };
     let height = (usize::BITS - n.leading_zeros()) as usize;
     // Sole BindingIndex: <=4 completed operations per heap level, plus build,
-    // extraction and adjacent dedup. Raw native-identity ASCII validation,
+    // extraction and adjacent dedup. Raw identity ASCII validation,
     // Arc construction and String verification are bracketed opaque work;
     // their raw byte lengths and requests are included, not claimed to yield
     // cooperatively inside those libraries. No formal host MEM grant.

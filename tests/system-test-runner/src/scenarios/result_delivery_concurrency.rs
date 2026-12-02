@@ -97,7 +97,7 @@ impl Scenario for ConcurrentResults {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "concurrent results require native 1FE+3BE"
+            "concurrent results require 1FE+3BE"
         );
         let epoch = Instant::now();
         await_idle(context, "concurrent-results", "before", epoch)?;

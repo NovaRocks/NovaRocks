@@ -104,7 +104,7 @@ impl ConnectorWriteSession {
             return Ok(());
         };
         let targets = manifest.write_root_targets().ok_or_else(|| {
-            production_error("Native writer manifest has no original frozen TableFinish targets")
+            production_error("Writer manifest has no original frozen TableFinish targets")
         })?;
         // Register the complete actual cohort before the first writer effect.
         // No per-dependency occurrence quota truncates its responsibility.

@@ -214,12 +214,12 @@ impl Error for RequiredExpressionRowError {
 
 impl novarocks_failure_types::FailureProjection for RequiredExpressionRowError {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        self.error.failure_fact().with_row_position(
-            novarocks_failure_types::FailureRowPosition {
+        self.error
+            .failure_fact()
+            .with_row_position(novarocks_failure_types::FailureRowPosition {
                 selected_ordinal: u64::try_from(self.error.selected_ordinal())
                     .expect("supported pointer widths fit u64"),
                 batch_row: u64::try_from(self.batch_row).expect("supported pointer widths fit u64"),
-            },
-        )
+            })
     }
 }

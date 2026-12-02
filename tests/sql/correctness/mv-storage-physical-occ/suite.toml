@@ -1,7 +1,7 @@
 # The external physical writer leaves an MV output without a new P attachment.
 # This destructive scenario owns its private REST Catalog for the whole run.
 explicit_only = true
-heavy = { reason = "fixture", detail = "Requires private REST Catalog and MinIO with an external target writer, native 1FE+3BE and serial execution." }
+heavy = { reason = "fixture", detail = "Requires private REST Catalog and MinIO with an external target writer, 1FE+3BE and serial execution." }
 
 [impact]
 paths = ["novarocks/server/frontend/src/mv/**", "tests/fixtures/iceberg-rest-publication/**", "docker/iceberg-rest/spark-sql.sh", "docker/iceberg-rest/spark-shell.sh"]

@@ -18,18 +18,18 @@
 //! Actual original handoff through the existing QA/LP/AP recipe and consumer.
 //! The owner-only Pending/duplicate/stale checks supply no Ready capability.
 use super::super::*;
-use crate::fixtures::native_recipe::{
+use crate::fixtures::recipe::{
     ActualLogicalCase, OriginalHandoffBindingGate, OriginalHandoffStage, OriginalRecipeContext,
     OriginalRecipeDiagnostics, OriginalRecipeOperands, PreparedOriginalRecipeProcess, RecipeRoot,
     count_description, install_original_recipe_with_diagnostics,
     prepare_original_recipe_process_with_budgets,
 };
-use crate::native::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
+use crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort;
 use crate::query_execution::internal_consumer::profile::{
     ProfileComputationOutput, ReadyProfileComputation,
     profile_computation_consumer_with_handoff_for_fixture,
 };
-use crate::query_execution::native_execution_adapter::source_cohort::NativeSourceCohort;
+use crate::rpc::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
 use crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
@@ -74,7 +74,7 @@ struct HandoffCase {
     business: Option<BusinessPermit>,
     capacity: ResultCapacityHandle,
     window: Option<ResultWindowGrant>,
-    cohort: Option<NativeSourceCohort>,
+    cohort: Option<BackendSourceCohort>,
     output: Option<ProfileComputationOutput>,
     receiving: Option<ExecutionOutputObligation>,
     ready: Option<ReadyProfileComputation>,
@@ -262,7 +262,7 @@ impl HandoffCase {
                 "actual staged resources do not grant the consumer a binding"
             );
             // Cancel only this owner-level borrow. The real producer and all
-            // resources stay in the same Native slot for the actual consumer.
+            // resources stay in the same slot for the actual consumer.
         }
         drop(mailbox);
         gate.release();
@@ -287,10 +287,10 @@ impl HandoffCase {
             .iter()
             .map(|task| task.identity())
             .collect::<Vec<_>>();
-        self.peer.as_ref().unwrap().enable_single_root_lifecycle(
-            root,
-            novarocks_result_types::RootOutputKind::CountOnly,
-        );
+        self.peer
+            .as_ref()
+            .unwrap()
+            .enable_single_root_lifecycle(root, novarocks_result_types::RootOutputKind::CountOnly);
         self.peer
             .as_ref()
             .unwrap()
@@ -302,7 +302,7 @@ impl HandoffCase {
         logical.probe.release_activation();
     }
     async fn round(&mut self) {
-        crate::fixtures::native_recipe::drive_typed(&mut self.joint);
+        crate::fixtures::recipe::drive_typed(&mut self.joint);
         self.fixture
             .as_mut()
             .unwrap()
@@ -560,7 +560,7 @@ impl HandoffCase {
         self.fixture.as_mut().unwrap().finish().await;
         drop(self.fixture.take());
         self.business.take().unwrap().release();
-        crate::fixtures::native_recipe::drive_typed(&mut self.joint);
+        crate::fixtures::recipe::drive_typed(&mut self.joint);
         let progress = self.workload.as_ref().unwrap().deadline_expiry_handle();
         tokio::time::timeout(wait, async {
             let released = self.scope.wait_released();
@@ -585,7 +585,7 @@ impl HandoffCase {
         .await
         .unwrap();
         self.workload.as_ref().unwrap().close_admission();
-        crate::fixtures::native_recipe::drive_typed(&mut self.joint);
+        crate::fixtures::recipe::drive_typed(&mut self.joint);
         if let Err(failure) = self.workload.take().unwrap().shutdown() {
             let (error, owner) = failure.into_parts();
             self.workload = Some(owner);
@@ -596,7 +596,7 @@ impl HandoffCase {
             .await
             .unwrap();
         self.data
-            .drain_native_outgoing_until(Instant::now() + wait)
+            .drain_rpc_outgoing_until(Instant::now() + wait)
             .await
             .unwrap();
         assert!(self.peer.take().unwrap().settle().await);

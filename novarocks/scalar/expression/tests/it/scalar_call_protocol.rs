@@ -226,7 +226,7 @@ fn profiled_scalar_admits_the_body_with_the_original_requests() {
 }
 
 #[test]
-fn native_json_scalar_keeps_its_result_grant_after_the_call_frame_exits() {
+fn json_value_scalar_keeps_its_result_grant_after_the_call_frame_exits() {
     let (program, root, batch) = fixture(
         "json_parse",
         vec![Arc::new(StringArray::from(vec!["null"]))],

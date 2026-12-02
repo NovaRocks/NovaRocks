@@ -865,7 +865,7 @@ fn original_failed_owner_session_stops_once_and_preserves_an_existing_stop() {
             mode: AttemptConvergenceMode::Cleanup,
             remote_deadline: at(80),
             // An earlier normal packet supplies its exact cut even if the
-            // failed Native RecordReady job has not first-polled yet.
+            // failed Backend RecordReady job has not first-polled yet.
             computation_ready: (!existing).then_some(cut),
             retain_diagnostics: true,
         };

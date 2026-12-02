@@ -105,7 +105,7 @@ pub enum DispatchLane {
 
 /// Budgets whose authority belongs to query coordination.
 ///
-/// Worker wait and lease caps remain Worker policy. Native queue and payload
+/// Worker wait and lease caps remain Worker policy. Backend queue and payload
 /// bounds remain transport policy and are deliberately absent here.
 #[derive(Clone, Copy, Debug)]
 pub struct CoordinationBudgets {

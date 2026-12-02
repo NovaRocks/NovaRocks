@@ -25,8 +25,8 @@ use novarocks_execution_contract::task_execution::descriptor::{
 use novarocks_execution_contract::task_execution::domain::ExchangeEdgeId;
 use novarocks_execution_contract::task_execution::identity::TaskIdentity;
 use novarocks_execution_contract::{FragmentNodeId, FragmentSinkKind};
-use novarocks_proto_codec::ProtocolErrorKind;
 use novarocks_proto::novarocks;
+use novarocks_proto_codec::ProtocolErrorKind;
 use novarocks_types::UniqueId;
 use novarocks_types::identity::{
     AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
@@ -215,7 +215,7 @@ fn an_initial_scan_range_refusal_names_its_assignment_path() {
     .expect_err("a scan range without a range is refused");
     assert_eq!(
         error.to_string(),
-        "native protocol error at creation_metadata.assignment.initial_scan_ranges[1].ranges[0].range (missing field): native ScanRangeParams requires range"
+        "RPC protocol error at creation_metadata.assignment.initial_scan_ranges[1].ranges[0].range (missing field): ScanRangeParams requires range"
     );
 }
 

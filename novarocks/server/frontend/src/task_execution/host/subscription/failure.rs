@@ -18,11 +18,11 @@
 //! Original failure custody for one admitted covered subscription generation.
 
 use super::{
-    NativeSubscriptionFailure, NativeSubscriptionFailureCustody, ObservationError, StreamKey,
+    BackendSubscriptionFailure, BackendSubscriptionFailureCustody, ObservationError, StreamKey,
     SubscriptionFailureCustody,
 };
 use crate::{
-    native::task_transport::wire::CoveredEventValidationError,
+    rpc::task_transport::wire::CoveredEventValidationError,
     task_execution::error::{ParticipantObservationFailure, TaskExecutionError},
 };
 use novarocks_attempt::{
@@ -42,7 +42,7 @@ use std::{
 
 #[derive(Debug)]
 enum SubscriptionError {
-    Native(NativeSubscriptionFailure),
+    Rpc(BackendSubscriptionFailure),
     Decode(ProtocolError),
     Validate(CoveredEventValidationError),
     Ingress(ObservationError),
@@ -52,7 +52,7 @@ impl SubscriptionError {
     fn kind(&self) -> ObservationFailureKind {
         use ObservationFailureKind as Kind;
         match self {
-            Self::Native(original) => original.kind(),
+            Self::Rpc(original) => original.kind(),
             Self::Validate(CoveredEventValidationError::ProcessMismatch) => Kind::ProcessMismatch,
             Self::Validate(CoveredEventValidationError::QueryMismatch) => Kind::QueryMismatch,
             Self::Decode(_)
@@ -69,7 +69,7 @@ impl SubscriptionError {
             ObservationFailureKind::ProtocolViolation
                 if matches!(
                     self,
-                    Self::Native(NativeSubscriptionFailure::WrongClient { .. })
+                    Self::Rpc(BackendSubscriptionFailure::WrongClient { .. })
                 ) =>
             {
                 IdentityViolation("process_mismatch")
@@ -84,7 +84,7 @@ impl SubscriptionError {
     }
 }
 
-/// Carries the original error, including Native opening/reading and codec
+/// Carries the original error, including Rpc opening/reading and codec
 /// context, from its generation to the terminal or disposal custodian.
 #[derive(Debug)]
 pub(crate) struct OriginalSubscriptionFailure {
@@ -107,7 +107,7 @@ impl fmt::Display for OriginalSubscriptionFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "Native covered subscription generation {} failed",
+            "Rpc covered subscription generation {} failed",
             self.key.generation
         )
     }
@@ -116,14 +116,14 @@ impl fmt::Display for OriginalSubscriptionFailure {
 impl std::error::Error for OriginalSubscriptionFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.original {
-            SubscriptionError::Native(
-                NativeSubscriptionFailure::Open(status) | NativeSubscriptionFailure::Read(status),
+            SubscriptionError::Rpc(
+                BackendSubscriptionFailure::Open(status) | BackendSubscriptionFailure::Read(status),
             ) => Some(status),
-            SubscriptionError::Native(NativeSubscriptionFailure::Encode(error))
+            SubscriptionError::Rpc(BackendSubscriptionFailure::Encode(error))
             | SubscriptionError::Decode(error) => Some(error),
-            SubscriptionError::Native(NativeSubscriptionFailure::Channel(error)) => Some(error),
+            SubscriptionError::Rpc(BackendSubscriptionFailure::Channel(error)) => Some(error),
             SubscriptionError::Ingress(error) => Some(error),
-            SubscriptionError::Native(NativeSubscriptionFailure::WrongClient { .. })
+            SubscriptionError::Rpc(BackendSubscriptionFailure::WrongClient { .. })
             | SubscriptionError::Validate(_) => None,
         }
     }
@@ -224,7 +224,7 @@ impl SubscriptionFailureRecord {
             kind,
             cause: HostProjectedFailure {
                 original: self.reference,
-                kind: HostFailureKind::NativeTransport,
+                kind: HostFailureKind::RpcTransport,
                 class,
                 site: AttemptFailureSite::Participation(key.participation),
             },
@@ -250,13 +250,13 @@ impl SubscriptionFailureCustody for SubscriptionFailureRecord {
     }
 }
 
-impl NativeSubscriptionFailureCustody for SubscriptionFailureRecord {
-    fn retain_native_failure(
+impl BackendSubscriptionFailureCustody for SubscriptionFailureRecord {
+    fn retain_backend_failure(
         &self,
         key: StreamKey,
-        original: NativeSubscriptionFailure,
+        original: BackendSubscriptionFailure,
     ) -> HostProjectedFailure {
-        self.retain(key, SubscriptionError::Native(original)).cause
+        self.retain(key, SubscriptionError::Rpc(original)).cause
     }
 }
 
@@ -286,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn original_native_failure_moves_once_only_for_its_open_effect() {
+    fn original_backend_failure_moves_once_only_for_its_open_effect() {
         let key = key();
         let first = SubscriptionFailureRecord::new(AttemptActionId::new(id(10)), key);
         let successor = SubscriptionFailureRecord::new(
@@ -297,9 +297,9 @@ mod tests {
             },
         );
         let details = bytes::Bytes::from_static(b"original-status-details");
-        let cause = first.retain_native_failure(
+        let cause = first.retain_backend_failure(
             key,
-            NativeSubscriptionFailure::Read(tonic::Status::with_details(
+            BackendSubscriptionFailure::Read(tonic::Status::with_details(
                 tonic::Code::FailedPrecondition,
                 "raw remote message",
                 details.clone(),
@@ -314,7 +314,7 @@ mod tests {
         assert!(first.take(successor.reference()).is_none());
 
         let original = first.take(cause.original).unwrap();
-        let SubscriptionError::Native(NativeSubscriptionFailure::Read(status)) = &original.original
+        let SubscriptionError::Rpc(BackendSubscriptionFailure::Read(status)) = &original.original
         else {
             panic!("the original reading status must be retained");
         };

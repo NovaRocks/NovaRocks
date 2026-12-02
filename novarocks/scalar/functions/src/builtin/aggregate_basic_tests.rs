@@ -1095,7 +1095,7 @@ fn basic_installed_compile_semantic_error_keeps_first_cause_and_drops_temporary_
     ));
     assert_eq!(*control.trace.lock().unwrap(), trace);
     assert_eq!(Arc::strong_count(&fixture.selected), original_owners);
-    // Earlier real control callbacks, including a native typed Source, stay
+    // Earlier real control callbacks, including a typed Source, stay
     // primary through the actual binder/refiner/preparation stack.
     for at in 0..trace.len() {
         let control = CompileControl {

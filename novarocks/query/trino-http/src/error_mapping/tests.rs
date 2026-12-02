@@ -20,9 +20,7 @@ use novarocks_execution_contract::{
     SafeDetail,
     failure::{FailureClass, FailureFact},
 };
-use novarocks_query::execution_error::{
-    EXECUTION_ERROR_CODE_DESCRIPTORS, ExecutionFailureSite,
-};
+use novarocks_query::execution_error::{EXECUTION_ERROR_CODE_DESCRIPTORS, ExecutionFailureSite};
 use novarocks_user_error::{
     ErrorCodeDescriptor, ErrorCodeId, ErrorCodeStatus, ErrorPhase, RetryClass, UserErrorLocation,
 };
@@ -306,8 +304,8 @@ fn expected_descriptor_name(code: &str) -> &'static str {
 
 #[test]
 fn column_and_view_analysis_errors_preserve_their_trino_wire_identity() {
-    use novarocks_sql_parser::Span;
     use novarocks_sql::analyze_error::AnalyzeError;
+    use novarocks_sql_parser::Span;
 
     let sql = "SELECT 1";
     let span = Span::new(0, 6);
@@ -495,8 +493,7 @@ fn unknown_user_identity_is_internal_even_when_message_looks_supported() {
 #[test]
 fn cancellations_preserve_the_original_requester_category() {
     use QueryCancellationReason::*;
-    let requester_session =
-        novarocks_query::session_control::ClientSessionKey::new(7).unwrap();
+    let requester_session = novarocks_query::session_control::ClientSessionKey::new(7).unwrap();
     for (reason, expected) in [
         (ExecutionCancellationRequested, "USER_CANCELED"),
         (ClientCancelRequested, "USER_CANCELED"),

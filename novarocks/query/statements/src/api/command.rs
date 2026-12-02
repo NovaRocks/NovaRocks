@@ -846,8 +846,8 @@ mod compile_control_tests {
 #[cfg(test)]
 mod sql_analysis_tests {
     use super::*;
-    use novarocks_sql_parser::Span;
     use novarocks_sql::{analyze_error::AnalyzeError, compiler::SqlCompileError};
+    use novarocks_sql_parser::Span;
     use novarocks_type_contract::{
         CompileControlError, owned_resources::layout::LayoutResourceError,
     };

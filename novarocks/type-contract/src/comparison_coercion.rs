@@ -35,16 +35,18 @@ pub enum ComparisonCoercionFailure {
 }
 impl ComparisonCoercionFailure {
     fn operands(detail: impl std::fmt::Display) -> Self {
-        Self::Operands(novarocks_failure_types::BoundedDetail::truncating_display(detail))
+        Self::Operands(novarocks_failure_types::BoundedDetail::truncating_display(
+            detail,
+        ))
     }
     fn from_construction(cause: crate::ValueConstructionFailure<std::convert::Infallible>) -> Self {
         match cause {
             crate::ValueConstructionFailure::ValueType(cause) => Self::ValueType(cause),
             // A construction Rule is this domain's rejected semantic unification,
             // distinct from its typed physical metadata and allocation failures.
-            crate::ValueConstructionFailure::Rule(detail) => Self::SemanticRule(
-                novarocks_failure_types::BoundedDetail::truncating(&detail),
-            ),
+            crate::ValueConstructionFailure::Rule(detail) => {
+                Self::SemanticRule(novarocks_failure_types::BoundedDetail::truncating(&detail))
+            }
             crate::ValueConstructionFailure::Observer(never) => match never {},
             crate::ValueConstructionFailure::Layout(cause) => Self::Layout(cause),
             crate::ValueConstructionFailure::Vec(cause) => Self::Vec(cause),

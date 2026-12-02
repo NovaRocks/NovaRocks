@@ -3311,7 +3311,7 @@ mod tests {
     // compilation assertion, not evidence that the outer MD5 query executed.
     // The oracle checks new Intermediate state identities, unchanged complete
     // keys/bindings, and the same captured producer request; old Rows fixtures
-    // cannot exercise this state lifecycle. Native owns actual result/exit proof.
+    // cannot exercise this state lifecycle. The runtime owns actual result/exit proof.
     fn grouped_state_topn_sequence_fixture(
         sql: &str,
     ) -> Result<SqlCompileProgress, super::super::SqlCompileProgressError> {

@@ -308,7 +308,7 @@ impl CopyInvoiceTotals {
         mode: CopyMode,
         union_mode: UnionMode,
     ) -> Result<(), CopyError> {
-        // take_union_type_ids keeps take_native's bytes while collecting the
+        // take_union_type_ids keeps take's bytes while collecting the
         // replacement type ids. Only the replacement survives in the result.
         self.temporary_exact(rows)?;
         if union_mode == UnionMode::Sparse {

@@ -25,9 +25,7 @@ use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_query::sql::session::registry::{
     SessionCatalogPropertyAdmission, SessionCatalogPropertyPort, SessionPropertyValue,
 };
-use novarocks_query::sql::trino_admission::{
-    TrinoStatementAction, admit_trino_statement,
-};
+use novarocks_query::sql::trino_admission::{TrinoStatementAction, admit_trino_statement};
 use novarocks_query::statement_kind::StatementKind;
 use novarocks_sql::compiler::{SqlCancellationObservation, SqlFunctionCatalog};
 use novarocks_workload_control::{
@@ -132,13 +130,11 @@ impl Fixture {
         let window = window.retain_alias();
         let registry = Arc::new(SessionPropertyRegistry::new().unwrap());
         let mut live = SessionSqlState::default();
-        live.apply_effects(
-            &novarocks_query::session_effects::SessionEffects::property(
-                registry
-                    .prepare_sql("pipeline_dop", SessionPropertyValue::Integer(7))
-                    .unwrap(),
-            ),
-        )
+        live.apply_effects(&novarocks_query::session_effects::SessionEffects::property(
+            registry
+                .prepare_sql("pipeline_dop", SessionPropertyValue::Integer(7))
+                .unwrap(),
+        ))
         .unwrap();
         Self {
             executors,
@@ -195,15 +191,15 @@ impl Fixture {
             policy: crate::application::test_constant_policy(),
         }
     }
-    fn tail(&self) -> SetNativeTail {
-        SetNativeTail {
+    fn tail(&self) -> SetTail {
+        SetTail {
             planning_cpu: Arc::clone(&self.cpu),
             preparation: None,
             prepared: None,
             health: None,
         }
     }
-    async fn close(mut self, tail: SetNativeTail) {
+    async fn close(mut self, tail: SetTail) {
         drop(tail);
         self.cpu.close().await.unwrap();
         drop(self.cpu);
@@ -222,7 +218,7 @@ impl Fixture {
 fn poll_context() -> Context<'static> {
     Context::from_waker(std::task::Waker::noop())
 }
-async fn closed(tail: &mut SetNativeTail) {
+async fn closed(tail: &mut SetTail) {
     tokio::time::timeout(
         Duration::from_secs(5),
         std::future::poll_fn(|cx| tail.poll_closed(cx)),
@@ -463,9 +459,9 @@ async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
                 .unwrap();
             fixture
                 .live
-                .apply_effects(
-                    &novarocks_query::session_effects::SessionEffects::property(value),
-                )
+                .apply_effects(&novarocks_query::session_effects::SessionEffects::property(
+                    value,
+                ))
                 .unwrap();
         }
         let (kind, TrinoSessionWork::Mutation(mutation)) = parse_session_action(source) else {
@@ -835,9 +831,7 @@ async fn set_original_cpu_worker_panic_health_never_becomes_property_data() {
     let original = health
         .cause()
         .source()
-        .and_then(|cause| {
-            cause.downcast_ref::<novarocks_query::cpu::QueryBlockingFailure>()
-        })
+        .and_then(|cause| cause.downcast_ref::<novarocks_query::cpu::QueryBlockingFailure>())
         .expect("the same installed worker's original failure");
     assert!(original.original_payload_is::<OriginalSetCpuPanic>());
     assert!(

@@ -116,7 +116,7 @@ struct InFlightRenewal {
     awaiting_outcome: bool,
 }
 
-/// One exact Establish allocation retained for actor authorization, Native
+/// One exact Establish allocation retained for actor authorization, RPC
 /// transport, and replay after an unknown outcome.
 #[derive(Clone, Debug)]
 struct ReleasedEstablish {

@@ -181,9 +181,9 @@ impl OperationIntent {
             queued_bytes: self.queued_bytes(),
         }
     }
-    /// Same grouping fact as the original Native method and max-wait pair.
-    /// Generated method DTOs and actual encoding remain native-owned.
-    pub fn native_run_key(&self) -> (bool, std::time::Duration) {
+    /// Same grouping fact as the original RPC method and max-wait pair.
+    /// Generated method DTOs and actual encoding remain owned.
+    pub fn backend_run_key(&self) -> (bool, std::time::Duration) {
         (
             self.requires_control_progress(),
             self.envelope().max_wait().get(),

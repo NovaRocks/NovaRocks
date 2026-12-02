@@ -566,9 +566,9 @@ fn observed_core<T>(
     }
 }
 fn state_error(message: impl std::fmt::Display) -> BasicStateError {
-    BasicStateError::StateContract(
-        novarocks_failure_types::BoundedDetail::truncating_display(message),
-    )
+    BasicStateError::StateContract(novarocks_failure_types::BoundedDetail::truncating_display(
+        message,
+    ))
 }
 #[derive(Clone, Copy, Debug)]
 pub enum BasicValue {

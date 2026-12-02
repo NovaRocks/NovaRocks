@@ -130,7 +130,7 @@ pub(crate) fn completed_noop_plan(version: [u8; 16]) -> CompletedPlanWithAccess<
         .expect("no provider reads")
 }
 
-/// A validated scan candidate for native scan-work cover tests.
+/// A validated scan candidate for scan-work cover tests.
 pub(crate) fn completed_scan_candidate(version: [u8; 16]) -> CompletedPhysicalPlanCandidate {
     let provider_id = ConnectorProviderId::parse("iceberg").expect("provider id");
     let instance_id = ConnectorInstanceId::parse("fixture").expect("instance id");

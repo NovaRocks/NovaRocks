@@ -80,47 +80,47 @@ pub fn author_call_controls(
             } else {
                 declaration.effects().argument_control
             };
-        let (shape, temporal_sources) = if let ArgumentControl::TemporalSource(kind) =
-            selected_control
-        {
-            work.flush()?;
-            let temporal = match novarocks_expression_types::temporal_source_definitions_from_lookup_observed(
-                kind,
-                |id| draft.definition(id),
-                args,
-                work,
-            ) {
-                Ok(temporal) => temporal,
-                Err(TemporalSourceProjectionError::Control(cause)) => {
-                    return Err(CallAuthorError::Control(cause));
-                }
-                Err(TemporalSourceProjectionError::Invalid(message)) => {
-                    return Err(CallAuthorError::occurrence(format!(
-                        "TemporalSource({message:?})"
-                    )));
-                }
+        let (shape, temporal_sources) =
+            if let ArgumentControl::TemporalSource(kind) = selected_control {
+                work.flush()?;
+                let temporal =
+                match novarocks_expression_types::temporal_source_definitions_from_lookup_observed(
+                    kind,
+                    |id| draft.definition(id),
+                    args,
+                    work,
+                ) {
+                    Ok(temporal) => temporal,
+                    Err(TemporalSourceProjectionError::Control(cause)) => {
+                        return Err(CallAuthorError::Control(cause));
+                    }
+                    Err(TemporalSourceProjectionError::Invalid(message)) => {
+                        return Err(CallAuthorError::occurrence(format!(
+                            "TemporalSource({message:?})"
+                        )));
+                    }
+                };
+                (
+                    ControlShape::TemporalSource(temporal.facts.shape()),
+                    Some(temporal),
+                )
+            } else if selected_control == ArgumentControl::JsonPath {
+                let path = draft
+                    .requests()
+                    .get(&id)
+                    .and_then(|request| request.json_path.as_ref())
+                    .ok_or_else(|| {
+                        CallAuthorError::occurrence(format!("MissingJsonPathRequest({id:?})"))
+                    })?;
+                (ControlShape::JsonPath(path.control()), None)
+            } else {
+                (
+                    installed_scalar_control_shape(selected_control, args.len()).ok_or_else(
+                        || CallAuthorError::occurrence(format!("InvalidFunctionControl({id:?})")),
+                    )?,
+                    None,
+                )
             };
-            (
-                ControlShape::TemporalSource(temporal.facts.shape()),
-                Some(temporal),
-            )
-        } else if selected_control == ArgumentControl::JsonPath {
-            let path = draft
-                .requests()
-                .get(&id)
-                .and_then(|request| request.json_path.as_ref())
-                .ok_or_else(|| {
-                    CallAuthorError::occurrence(format!("MissingJsonPathRequest({id:?})"))
-                })?;
-            (ControlShape::JsonPath(path.control()), None)
-        } else {
-            (
-                installed_scalar_control_shape(selected_control, args.len()).ok_or_else(|| {
-                    CallAuthorError::occurrence(format!("InvalidFunctionControl({id:?})"))
-                })?,
-                None,
-            )
-        };
         work.step()?;
         work.flush()?;
         controls

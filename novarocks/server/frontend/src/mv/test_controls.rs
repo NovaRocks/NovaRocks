@@ -1118,28 +1118,22 @@ pub(crate) mod tests {
     fn rewrite_nomination_rejects_another_connection_or_generation() {
         let actual = StatementToken::new(
             SessionToken::new(
-                novarocks_query::session_control::ClientSessionKey::new(
-                    (7_u64 << 32) | 1_u64,
-                )
-                .expect("nonzero fixture session"),
+                novarocks_query::session_control::ClientSessionKey::new((7_u64 << 32) | 1_u64)
+                    .expect("nonzero fixture session"),
             ),
             2,
         );
         let other_connection = StatementToken::new(
             SessionToken::new(
-                novarocks_query::session_control::ClientSessionKey::new(
-                    (8_u64 << 32) | 1_u64,
-                )
-                .expect("nonzero fixture session"),
+                novarocks_query::session_control::ClientSessionKey::new((8_u64 << 32) | 1_u64)
+                    .expect("nonzero fixture session"),
             ),
             2,
         );
         let later = StatementToken::new(
             SessionToken::new(
-                novarocks_query::session_control::ClientSessionKey::new(
-                    (7_u64 << 32) | 1_u64,
-                )
-                .expect("nonzero fixture session"),
+                novarocks_query::session_control::ClientSessionKey::new((7_u64 << 32) | 1_u64)
+                    .expect("nonzero fixture session"),
             ),
             3,
         );
@@ -1163,17 +1157,14 @@ pub(crate) mod tests {
         let controls = session.controls().unwrap();
         let statement = StatementToken::new(
             SessionToken::new(
-                novarocks_query::session_control::ClientSessionKey::new(
-                    (7_u64 << 32) | 1_u64,
-                )
-                .expect("nonzero fixture session"),
+                novarocks_query::session_control::ClientSessionKey::new((7_u64 << 32) | 1_u64)
+                    .expect("nonzero fixture session"),
             ),
             2,
         );
         let target = MvRewriteStatementTarget::new(statement, statement, "wrong".into()).unwrap();
         let query = &novarocks_sql_parser::parser::parse_query("SELECT 1").unwrap();
-        let cancellation =
-            novarocks_query::cancellation::QueryCancellationSource::new();
+        let cancellation = novarocks_query::cancellation::QueryCancellationSource::new();
         controls
             .rewrite(
                 Some("ice"),
@@ -1234,10 +1225,8 @@ pub(crate) mod tests {
         let controls = session.controls().unwrap();
         let actual = StatementToken::new(
             SessionToken::new(
-                novarocks_query::session_control::ClientSessionKey::new(
-                    (7_u64 << 32) | 1_u64,
-                )
-                .expect("nonzero fixture session"),
+                novarocks_query::session_control::ClientSessionKey::new((7_u64 << 32) | 1_u64)
+                    .expect("nonzero fixture session"),
             ),
             1,
         );
@@ -1294,10 +1283,8 @@ pub(crate) mod tests {
             &session,
             StatementToken::new(
                 SessionToken::new(
-                    novarocks_query::session_control::ClientSessionKey::new(
-                        (8_u64 << 32) | 2_u64,
-                    )
-                    .expect("nonzero fixture session"),
+                    novarocks_query::session_control::ClientSessionKey::new((8_u64 << 32) | 2_u64)
+                        .expect("nonzero fixture session"),
                 ),
                 1,
             ),
@@ -1329,10 +1316,8 @@ pub(crate) mod tests {
         let controls = session.controls().unwrap();
         let a = StatementToken::new(
             SessionToken::new(
-                novarocks_query::session_control::ClientSessionKey::new(
-                    (7_u64 << 32) | 1_u64,
-                )
-                .expect("nonzero fixture session"),
+                novarocks_query::session_control::ClientSessionKey::new((7_u64 << 32) | 1_u64)
+                    .expect("nonzero fixture session"),
             ),
             1,
         );
@@ -1347,8 +1332,7 @@ pub(crate) mod tests {
             .nominate_statement(&input(&session, &original), &original)
             .unwrap();
         let query = &novarocks_sql_parser::parser::parse_query("SELECT 1").unwrap();
-        let cancellation =
-            novarocks_query::cancellation::QueryCancellationSource::new();
+        let cancellation = novarocks_query::cancellation::QueryCancellationSource::new();
         let a_target = MvRewriteStatementTarget::new(a, a, "frozen-run".into()).unwrap();
         controls
             .rewrite(
@@ -1364,28 +1348,22 @@ pub(crate) mod tests {
         for b in [
             StatementToken::new(
                 SessionToken::new(
-                    novarocks_query::session_control::ClientSessionKey::new(
-                        (7_u64 << 32) | 1_u64,
-                    )
-                    .expect("nonzero fixture session"),
+                    novarocks_query::session_control::ClientSessionKey::new((7_u64 << 32) | 1_u64)
+                        .expect("nonzero fixture session"),
                 ),
                 2,
             ),
             StatementToken::new(
                 SessionToken::new(
-                    novarocks_query::session_control::ClientSessionKey::new(
-                        (7_u64 << 32) | 2_u64,
-                    )
-                    .expect("nonzero fixture session"),
+                    novarocks_query::session_control::ClientSessionKey::new((7_u64 << 32) | 2_u64)
+                        .expect("nonzero fixture session"),
                 ),
                 1,
             ),
             StatementToken::new(
                 SessionToken::new(
-                    novarocks_query::session_control::ClientSessionKey::new(
-                        (8_u64 << 32) | 1_u64,
-                    )
-                    .expect("nonzero fixture session"),
+                    novarocks_query::session_control::ClientSessionKey::new((8_u64 << 32) | 1_u64)
+                        .expect("nonzero fixture session"),
                 ),
                 1,
             ),
@@ -1446,10 +1424,8 @@ pub(crate) mod tests {
         let controls = session.controls().unwrap();
         let other = StatementToken::new(
             SessionToken::new(
-                novarocks_query::session_control::ClientSessionKey::new(
-                    (8_u64 << 32) | 1_u64,
-                )
-                .expect("nonzero fixture session"),
+                novarocks_query::session_control::ClientSessionKey::new((8_u64 << 32) | 1_u64)
+                    .expect("nonzero fixture session"),
             ),
             1,
         );
@@ -1468,10 +1444,8 @@ pub(crate) mod tests {
         );
         let actual = StatementToken::new(
             SessionToken::new(
-                novarocks_query::session_control::ClientSessionKey::new(
-                    (7_u64 << 32) | 1_u64,
-                )
-                .expect("nonzero fixture session"),
+                novarocks_query::session_control::ClientSessionKey::new((7_u64 << 32) | 1_u64)
+                    .expect("nonzero fixture session"),
             ),
             1,
         );
@@ -1625,10 +1599,8 @@ pub(crate) mod tests {
         let controls = session.controls().unwrap();
         let statement = StatementToken::new(
             SessionToken::new(
-                novarocks_query::session_control::ClientSessionKey::new(
-                    (7_u64 << 32) | 1_u64,
-                )
-                .expect("nonzero fixture session"),
+                novarocks_query::session_control::ClientSessionKey::new((7_u64 << 32) | 1_u64)
+                    .expect("nonzero fixture session"),
             ),
             1,
         );
@@ -1863,10 +1835,8 @@ pub(crate) mod tests {
         let controls = std::sync::Arc::new(session.controls().unwrap());
         let actual = StatementToken::new(
             SessionToken::new(
-                novarocks_query::session_control::ClientSessionKey::new(
-                    (7_u64 << 32) | 1_u64,
-                )
-                .expect("nonzero fixture session"),
+                novarocks_query::session_control::ClientSessionKey::new((7_u64 << 32) | 1_u64)
+                    .expect("nonzero fixture session"),
             ),
             1,
         );
@@ -1882,8 +1852,7 @@ pub(crate) mod tests {
         let target = MvRewriteStatementTarget::new(actual, actual, "exact".into()).unwrap();
         let query = &novarocks_sql_parser::parser::parse_query("SELECT 1").unwrap();
         let other_query = &novarocks_sql_parser::parser::parse_query("SELECT 2").unwrap();
-        let cancellation =
-            novarocks_query::cancellation::QueryCancellationSource::new();
+        let cancellation = novarocks_query::cancellation::QueryCancellationSource::new();
         for (catalog, namespace, submitted, selected) in [
             (None, "sales", query, true),
             (Some("other"), "sales", query, true),
@@ -1909,8 +1878,7 @@ pub(crate) mod tests {
         let worker_target = MvRewriteStatementTarget::new(actual, actual, "exact".into()).unwrap();
         let (send, receive) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let cancellation =
-                novarocks_query::cancellation::QueryCancellationSource::new();
+            let cancellation = novarocks_query::cancellation::QueryCancellationSource::new();
             let result = worker_controls.rewrite(
                 Some("ice"),
                 "sales",

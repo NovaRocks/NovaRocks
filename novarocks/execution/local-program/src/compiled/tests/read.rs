@@ -17,7 +17,7 @@
 
 //! Actual final-owner scan links through the complete read contract seal.
 //! The identity private compiler is a pure contract fixture, not an installed
-//! provider implementation, native plan lowering or provider capability proof.
+//! provider implementation, plan lowering or provider capability proof.
 
 use super::super::*;
 use crate::*;
@@ -514,7 +514,7 @@ fn actual_final_scan_owner_refusals_keep_original_control_at_every_callback() {
 #[test]
 fn scan_input_addresses_cover_exactly_the_actual_scans() {
     let source = checked(recipe().into(), schema(), ValueLogicalType::Json);
-    // A scan without an address cannot borrow a legacy native node ID.
+    // A scan without an address cannot borrow a legacy node ID.
     assert_eq!(
         finish_with(source.clone(), BTreeMap::new(), &Control::default()).unwrap_err(),
         LocalProgramCompileError::ScanInputMismatch(ProgramNodeId::new(0))

@@ -431,9 +431,9 @@ impl Scenario for GracefulDrain {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == REQUIRED_BACKENDS,
-            "graceful drain requires native 1FE+3BE"
+            "graceful drain requires 1FE+3BE"
         );
-        context.action("verified native 1FE+3BE topology");
+        context.action("verified 1FE+3BE topology");
         // This pre-drain client retains only its explicit HTTP session value.
         let mut idle_connection =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())
@@ -485,10 +485,10 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let count = context.handle().be_count();
     ensure!(
         count == REQUIRED_BACKENDS,
-        "{} requires native 1FE+3BE, received 1FE+{count}BE",
+        "{} requires 1FE+3BE, received 1FE+{count}BE",
         context.name()
     );
-    context.action("verified native 1FE+3BE topology");
+    context.action("verified 1FE+3BE topology");
     Ok(())
 }
 
@@ -640,7 +640,7 @@ fn run_blue_green_cutover(
 ) -> Result<()> {
     ensure!(
         green.be_count() == REQUIRED_BACKENDS,
-        "green cutover requires native 1FE+3BE, received 1FE+{}BE",
+        "green cutover requires 1FE+3BE, received 1FE+{}BE",
         green.be_count()
     );
     let green_ready = green.frontend_management_get("/readyz", Duration::from_secs(5))?;

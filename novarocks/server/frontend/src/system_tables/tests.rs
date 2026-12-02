@@ -25,9 +25,7 @@ use arrow::{
 };
 use async_trait::async_trait;
 use novarocks_mv::freshness::{MvSourceObservation, MvSourceState};
-use novarocks_mv::persistence::codec::{
-    BindingDocument, BindingOccurrence, PublicationInput,
-};
+use novarocks_mv::persistence::codec::{BindingDocument, BindingOccurrence, PublicationInput};
 use novarocks_mv::persistence::identity::{NativeDataVersion, ObjectIdentity};
 use novarocks_query::{
     system_tables::{
@@ -900,12 +898,10 @@ impl novarocks_query::view::ViewEngine for ViewEngine {
         Vec<novarocks_query::view::ViewColumnDefinition>,
         novarocks_sql::compiler::SqlCompileError,
     > {
-        Ok(vec![
-            novarocks_query::view::ViewColumnDefinition {
-                name: "x".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
-            },
-        ])
+        Ok(vec![novarocks_query::view::ViewColumnDefinition {
+            name: "x".into(),
+            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+        }])
     }
 }
 #[tokio::test]
@@ -918,8 +914,7 @@ async fn default_catalog_reads_the_original_local_view_snapshot_without_table_li
     else {
         panic!("view");
     };
-    let command =
-        novarocks_query::view::ViewCommand::trino_create(sql, &statement).unwrap();
+    let command = novarocks_query::view::ViewCommand::trino_create(sql, &statement).unwrap();
     service
         .execute_command(
             &ViewEngine,
@@ -1163,9 +1158,7 @@ fn state_extension_declares_real_types_and_creates_runtime_schema() {
 #[tokio::test]
 async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_reads() {
     use arrow::array::{Int64Array, ListArray, TimestampMillisecondArray};
-    use novarocks_mv::{
-        management::MvManagementPhase as P, readiness::MvListedManageability as R,
-    };
+    use novarocks_mv::{management::MvManagementPhase as P, readiness::MvListedManageability as R};
     let mut source = Source::new();
     source.mvs = vec![state_mv(R::Manageable, P::Manageable, true).await];
     source.upstream = Ok(vec!["ice.db.upstream".into()]);
@@ -1249,9 +1242,7 @@ async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_
 }
 #[tokio::test]
 async fn state_manageability_preserves_reasons_and_missing_publication_without_dependency_io() {
-    use novarocks_mv::{
-        management::MvManagementPhase as P, readiness::MvListedManageability as R,
-    };
+    use novarocks_mv::{management::MvManagementPhase as P, readiness::MvListedManageability as R};
     for (readiness, phase, expected, reason) in [
         (R::Manageable, P::NotObserved, "MANAGEABLE", None),
         (R::Manageable, P::Managing, "MANAGING", None),
@@ -1314,9 +1305,7 @@ async fn state_manageability_preserves_reasons_and_missing_publication_without_d
 }
 #[tokio::test]
 async fn state_dependency_failure_remains_typed_and_unavailable_dependencies_are_null() {
-    use novarocks_mv::{
-        management::MvManagementPhase as P, readiness::MvListedManageability as R,
-    };
+    use novarocks_mv::{management::MvManagementPhase as P, readiness::MvListedManageability as R};
     let original = ConnectorError::new(
         ConnectorErrorKind::Unavailable,
         "original dependency read failed",

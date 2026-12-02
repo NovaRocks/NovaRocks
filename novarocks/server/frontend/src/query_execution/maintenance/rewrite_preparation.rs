@@ -323,8 +323,7 @@ pub(crate) struct RewritePreparationCustody {
     original: Option<Arc<RewriteCohortCpuOriginal>>,
     recipe: Option<Arc<RewriteCohortRecipe>>,
     sink: Option<ReadAccessSink<FrozenProviderRead>>,
-    returned:
-        Option<Vec<novarocks_query::preparation::FrozenReadAccess<FrozenProviderRead>>>,
+    returned: Option<Vec<novarocks_query::preparation::FrozenReadAccess<FrozenProviderRead>>>,
     output: Option<CompileResult<PreparedDistributedRewriteCohort>>,
     started: bool,
     closed: bool,
@@ -373,10 +372,15 @@ impl RewritePreparationCustody {
         &mut self,
         cpu: &dyn RewriteCpuPort,
         provider: &FrontendCompletionCustody,
-    ) -> Result<(), novarocks_query::api::StatementNativeHealthFailure> {
+    ) -> Result<(), novarocks_query::api::StatementBackendHealthFailure> {
         std::future::poll_fn(|cx| cpu.poll_closed(cx))
             .await
-            .map_err(|e| novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven("original Rewrite CPU close is unproven", Arc::new(e)))?;
+            .map_err(|e| {
+                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                    "original Rewrite CPU close is unproven",
+                    Arc::new(e),
+                )
+            })?;
         provider.close().await?;
         self.receive_unpaired_after_exit();
         self.closed = true;

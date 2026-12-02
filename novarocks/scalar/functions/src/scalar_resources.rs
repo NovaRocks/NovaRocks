@@ -679,9 +679,12 @@ mod tests {
                 let option = Layout::array::<Option<i64>>(rows).unwrap();
                 Layout::from_size_align(option.size().checked_add(8).unwrap(), option.align())
                     .unwrap();
-                let native = Layout::array::<i64>(rows).unwrap();
-                Layout::from_size_align(native.size().checked_add(8).unwrap(), native.align())
-                    .unwrap();
+                let value_layout = Layout::array::<i64>(rows).unwrap();
+                Layout::from_size_align(
+                    value_layout.size().checked_add(8).unwrap(),
+                    value_layout.align(),
+                )
+                .unwrap();
                 let bitmap = rows.div_ceil(8).div_ceil(64) * 64;
                 // Round64 is capacity, not the actual x86_64 alignment128.
                 for alignment in [64, 128] {

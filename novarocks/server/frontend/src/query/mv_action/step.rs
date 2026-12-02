@@ -22,8 +22,7 @@ pub(super) mod aggregate_prefix;
 mod source;
 
 use super::{
-    CommandInput, CreateRequest, MvPhaseFailure, MvWake, StepRequest, native::MvNativePhase,
-    service,
+    CommandInput, CreateRequest, MvPhaseFailure, MvWake, StepRequest, rpc::MvPhase, service,
 };
 use crate::query::statement_publication::StatementPublication;
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
@@ -37,7 +36,7 @@ use novarocks_mv::{
     service::MvRefreshTransition,
 };
 use novarocks_query::{
-    api::{StatementExternalEffectDisposition, StatementNativeHealthFailure},
+    api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     cancellation::QueryCancellationView,
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
@@ -122,7 +121,7 @@ impl MvStepOriginal {
             Self::Create(step) => step.external_effect_disposition(),
         }
     }
-    pub(super) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(super) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         match self {
             Self::Refresh(step) => step.local_health_failure(),
             Self::Control(step) => step.local_health_failure(),
@@ -144,7 +143,7 @@ impl MvStepOriginal {
     pub(super) fn poll_closed(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         match self {
             Self::Refresh(step) => step.poll_closed(cx),
             Self::Control(step) => step.poll_closed(cx),
@@ -176,7 +175,7 @@ pub(super) struct MvRefreshStepOriginal {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Phase {
     Activate,
-    Native,
+    Distributed,
     Decide,
     Retire,
     PreCommit,
@@ -185,17 +184,17 @@ enum Phase {
 }
 
 /// The product only borrows this concrete original. Its raw publication Call,
-/// Source, Native observer and received outcomes never enter a polling Future.
+/// Source, Distributed observer and received outcomes never enter a polling Future.
 struct StepExecution {
     root: novarocks_workload_control::WorkScope,
     source: Option<Arc<StepSource>>,
     future: Option<PhaseFuture>,
     phase_result: Option<Result<(), MvPhaseFailure>>,
     future_busy: bool,
-    retained_health: StatementNativeHealthFailure,
+    retained_health: StatementBackendHealthFailure,
     #[cfg(novarocks_dev_controls)]
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
-    native: Option<MvNativePhase>,
+    distributed_phase: Option<MvPhase>,
     publication: Option<StatementPublication>,
     call_context: Option<ConnectorRequestContext>,
     published: Option<Result<MvRefreshPublicationFinalizationFacts, MvProviderFailure>>,
@@ -284,13 +283,13 @@ impl MvRefreshStepOriginal {
                 future: None,
                 phase_result: None,
                 future_busy: false,
-                retained_health: StatementNativeHealthFailure::actual_exit_unproven(
+                retained_health: StatementBackendHealthFailure::actual_exit_unproven(
                     "MV original phase poll or destructor did not return normally",
                     Arc::new(super::MvActionExitUnproven),
                 ),
                 #[cfg(novarocks_dev_controls)]
                 observation,
-                native: None,
+                distributed_phase: None,
                 publication: None,
                 call_context: None,
                 published: None,
@@ -323,9 +322,9 @@ impl MvRefreshStepOriginal {
         if !fence.is_recovery()
             && !self
                 .execution
-                .native
+                .distributed_phase
                 .as_ref()
-                .is_some_and(MvNativePhase::assembly_installed)
+                .is_some_and(MvPhase::assembly_installed)
         {
             return None;
         }
@@ -343,7 +342,7 @@ impl MvRefreshStepOriginal {
                 Some(StepPreparedKind::Data | StepPreparedKind::MetadataOnly)
             )
     }
-    pub(super) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(super) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.execution.local_health_failure().or_else(|| {
             self.aggregate
                 .as_ref()
@@ -415,7 +414,7 @@ impl MvRefreshStepOriginal {
         }
         if let Some(source) = &self.execution.source {
             // The logical per-target activity ends here. Its independent GC,
-            // actual Native receipt and unknown publication stay in this Source.
+            // actual Distributed receipt and unknown publication stay in this Source.
             if let Err(error) = source.release_business_activity()
                 && result.is_ok()
             {
@@ -553,7 +552,7 @@ impl MvRefreshStepOriginal {
     pub(super) fn poll_closed(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         let aggregate_pending = if let Some(aggregate) = self.aggregate.as_mut() {
             match aggregate.poll_closed(&self.execution, cx) {
                 Poll::Pending => true,
@@ -576,18 +575,18 @@ impl StepExecution {
         {
             let _ = publication.poll_retirement(cx);
         }
-        if let Some(native) = self.native.as_mut() {
-            native.poll_ready_tail(cx);
+        if let Some(distributed_phase) = self.distributed_phase.as_mut() {
+            distributed_phase.poll_ready_tail(cx);
         }
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.future_busy
             .then(|| self.retained_health.clone())
             .or_else(|| self.source.as_ref().and_then(|s| s.local_health_failure()))
             .or_else(|| {
-                self.native
+                self.distributed_phase
                     .as_ref()
-                    .and_then(MvNativePhase::local_health_failure)
+                    .and_then(MvPhase::local_health_failure)
             })
             .or_else(|| {
                 self.publication
@@ -644,21 +643,21 @@ impl StepExecution {
         _context: &ConnectorRequestContext,
         aggregate_pending: bool,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if self.local_health_failure().is_some() {
             return Poll::Pending;
         }
         if self.closed {
             return Poll::Ready(Ok(()));
         }
-        // Every independent receipt advances on every turn. Remote Native
+        // Every independent receipt advances on every turn. Remote Distributed
         // closure cannot prevent the already-created Call's GC from polling.
         let mut pending = aggregate_pending;
         if let Some(publication) = self.publication.as_mut() {
             pending |= publication.poll_retirement(cx).is_pending();
         }
-        let native_closed = match self.native.as_mut() {
-            Some(native) => match native.poll_closed(cx) {
+        let closed = match self.distributed_phase.as_mut() {
+            Some(distributed_phase) => match distributed_phase.poll_closed(cx) {
                 Poll::Pending => {
                     pending = true;
                     false
@@ -668,10 +667,10 @@ impl StepExecution {
             },
             None => true,
         };
-        // Failed Native work must actually exit before revoking/cleaning its
+        // Failed Work must actually exit before revoking/cleaning its
         // write session. The UI-selected failure is not a writer-close proof.
         if self.failure.is_some()
-            && native_closed
+            && closed
             && let Some(source) = &self.source
             && let Some(session) = source.session().map_err(|_| self.retained_health.clone())?
         {
@@ -720,9 +719,9 @@ impl StepExecution {
         {
             let settle_local_uncommitted = self.failure.is_some()
                 && !self
-                    .native
+                    .distributed_phase
                     .as_ref()
-                    .is_some_and(|native| native.assembly_installed());
+                    .is_some_and(|distributed_phase| distributed_phase.assembly_installed());
             self.future = Some(source.close(settle_local_uncommitted));
             self.closing_started = true;
             if self.poll_phase(cx).is_pending() {
@@ -844,18 +843,18 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         }
                     };
                     if matches!(kind, StepPreparedKind::Data) {
-                        let mut native = None;
-                        if let Err(error) = source.take_native_in(&mut native) {
+                        let mut distributed_phase = None;
+                        if let Err(error) = source.take_in(&mut distributed_phase) {
                             self.execution.reject_execution(error);
                             return Poll::Ready(());
                         }
-                        let Some((initial, assembly)) = native else {
+                        let Some((initial, assembly)) = distributed_phase else {
                             self.execution.reject_execution(service(
                                 "MV data activation has no original assembly",
                             ));
                             return Poll::Ready(());
                         };
-                        self.execution.native = Some(MvNativePhase::new(
+                        self.execution.distributed_phase = Some(MvPhase::new(
                             self.execution.root.clone(),
                             initial,
                             self.input.services.launcher.clone(),
@@ -863,7 +862,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                             #[cfg(novarocks_dev_controls)]
                             self.execution.observation.take(),
                         ));
-                        self.execution.phase = Phase::Native;
+                        self.execution.phase = Phase::Distributed;
                     } else if matches!(kind, StepPreparedKind::MetadataOnly) {
                         self.execution.phase = Phase::PreCommit;
                     } else {
@@ -872,16 +871,21 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         return Poll::Ready(());
                     }
                 }
-                Phase::Native => {
-                    match self.execution.native.as_mut().unwrap().poll_ready(
-                        &(
-                            self.input.services.blocking.clone(),
-                            self.input.services.data.clone(),
-                        ),
-                        self.io,
-                        self.owner,
-                        cx,
-                    ) {
+                Phase::Distributed => {
+                    match self
+                        .execution
+                        .distributed_phase
+                        .as_mut()
+                        .unwrap()
+                        .poll_ready(
+                            &(
+                                self.input.services.blocking.clone(),
+                                self.input.services.data.clone(),
+                            ),
+                            self.io,
+                            self.owner,
+                            cx,
+                        ) {
                         Poll::Pending => return Poll::Pending,
                         Poll::Ready(Err(error)) => {
                             self.execution.reject_execution(error);
@@ -892,9 +896,9 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                 }
                 Phase::Decide => {
                     use crate::mv::domain::refresh::decision::{
-                        VerificationDecision, verify_native_refresh,
+                        VerificationDecision, verify_refresh,
                     };
-                    let native = self.execution.native.as_ref().unwrap();
+                    let distributed_phase = self.execution.distributed_phase.as_ref().unwrap();
                     let required = match source.requires_delete_verification() {
                         Ok(required) => required,
                         Err(error) => {
@@ -902,22 +906,22 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                             return Poll::Ready(());
                         }
                     };
-                    if let Some(counts) = native.delete_verification() {
+                    if let Some(counts) = distributed_phase.delete_verification() {
                         tracing::info!(
                             publication_id = ?source.refresh_identity().ok().flatten().map(|(_, attempt)| attempt.publication_id),
                             requested = counts.requested(),
                             matched = counts.matched(),
                             insufficient_keys = counts.insufficient_keys(),
-                            coverage = native.verified_coverage(),
-                            "MV Native reported its independent deletion verification"
+                            coverage = distributed_phase.verified_coverage(),
+                            "MV Distributed reported its independent deletion verification"
                         );
                     }
                     use crate::query_execution::mv_assembly::refresh_handoff::AggregateResultVerification;
                     match source.aggregate_result_verification() {
                         Ok(None) => {}
                         Ok(Some(verification)) => {
-                            let result = if native.verified_coverage() {
-                                let counts = native.delete_verification();
+                            let result = if distributed_phase.verified_coverage() {
+                                let counts = distributed_phase.delete_verification();
                                 match verification {
                                     AggregateResultVerification::ResultTable => {
                                         aggregate::verify_aggregate_withdrawals(
@@ -946,10 +950,10 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                             return Poll::Ready(());
                         }
                     }
-                    match verify_native_refresh(
+                    match verify_refresh(
                         required,
-                        native.verified_coverage(),
-                        native.delete_verification(),
+                        distributed_phase.verified_coverage(),
+                        distributed_phase.delete_verification(),
                     ) {
                         Ok(VerificationDecision::Publish) => {
                             self.execution.phase = Phase::PreCommit
@@ -985,13 +989,14 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                 },
                 Phase::PreCommit => {
                     if self.execution.future.is_none() {
-                        if let Some(error) = self
-                            .execution
-                            .native
-                            .as_mut()
-                            .and_then(|native| native.poll_supervision_failure(cx))
-                        {
-                            self.execution.reject_execution(novarocks_query::session_outcome::governed_query_execution_error(error));
+                        if let Some(error) = self.execution.distributed_phase.as_mut().and_then(
+                            |distributed_phase| distributed_phase.poll_supervision_failure(cx),
+                        ) {
+                            self.execution.reject_execution(
+                                novarocks_query::session_outcome::governed_query_execution_error(
+                                    error,
+                                ),
+                            );
                             return Poll::Ready(());
                         }
                         self.execution.future = Some(source.precommit());
@@ -1004,13 +1009,17 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         }
                         Poll::Ready(Ok(())) => {}
                     }
-                    if let Some(error) = self
-                        .execution
-                        .native
-                        .as_mut()
-                        .and_then(|native| native.poll_supervision_failure(cx))
+                    if let Some(error) =
+                        self.execution
+                            .distributed_phase
+                            .as_mut()
+                            .and_then(|distributed_phase| {
+                                distributed_phase.poll_supervision_failure(cx)
+                            })
                     {
-                        self.execution.reject_execution(novarocks_query::session_outcome::governed_query_execution_error(error));
+                        self.execution.reject_execution(
+                            novarocks_query::session_outcome::governed_query_execution_error(error),
+                        );
                         return Poll::Ready(());
                     }
                     if let Err(error) = source.mark_dispatched() {
@@ -1033,13 +1042,13 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                 }
                 Phase::Publish => {
                     if self.execution.publication.as_ref().unwrap().call.is_none()
-                        && let Some(error) = self
-                            .execution
-                            .native
-                            .as_mut()
-                            .and_then(|native| native.poll_supervision_failure(cx))
+                        && let Some(error) = self.execution.distributed_phase.as_mut().and_then(
+                            |distributed_phase| distributed_phase.poll_supervision_failure(cx),
+                        )
                     {
-                        self.execution.reject_execution(novarocks_query::session_outcome::governed_query_execution_error(error));
+                        self.execution.reject_execution(
+                            novarocks_query::session_outcome::governed_query_execution_error(error),
+                        );
                         return Poll::Ready(());
                     }
                     let session = match source.session() {
@@ -1274,9 +1283,7 @@ fn product_error(error: MvProductError) -> QueryServiceError {
     if let Some(analyze) = error.analyze_error() {
         return QueryServiceError::from_user_error(analyze.to_user_error(None));
     }
-    QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
-        error,
-    ))
+    QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
 }
 
 #[cfg(test)]
@@ -1649,9 +1656,7 @@ mod publication_migration_tests {
             novarocks_workload_control::WorkError::Capacity(message),
         );
         let original = std::error::Error::source(&error)
-            .and_then(|source| {
-                source.downcast_ref::<novarocks_failure_types::SharedFailureCause>()
-            })
+            .and_then(|source| source.downcast_ref::<novarocks_failure_types::SharedFailureCause>())
             .expect("actual Connector domain source")
             .clone();
         (
@@ -1756,8 +1761,9 @@ mod publication_migration_tests {
             cleanup
                 .connector_source()
                 .and_then(|error| std::error::Error::source(error))
-                .and_then(|source| source
-                    .downcast_ref::<novarocks_failure_types::SharedFailureCause>()),
+                .and_then(
+                    |source| source.downcast_ref::<novarocks_failure_types::SharedFailureCause>()
+                ),
             Some(&cleanup_source)
         );
         let failure = provider_error(publication.select(None).unwrap_err(), Some(&publication));
@@ -1783,9 +1789,7 @@ mod publication_migration_tests {
             novarocks_workload_control::WorkError::Capacity("original terminal refusal"),
         );
         let original = std::error::Error::source(&connector)
-            .and_then(|source| {
-                source.downcast_ref::<novarocks_failure_types::SharedFailureCause>()
-            })
+            .and_then(|source| source.downcast_ref::<novarocks_failure_types::SharedFailureCause>())
             .unwrap()
             .clone();
         let phase = source::domain_error(MvApplicationError::from_connector(

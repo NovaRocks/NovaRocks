@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Deterministic final-physical-plan-to-protobuf encoding for the native FE/BE
+//! Deterministic final-physical-plan-to-protobuf encoding for the FE/BE
 //! boundary. The encoder consumes a completed physical plan and exact frozen
 //! provider facts. It has no SQL compiler or Frontend runtime dependency.
 

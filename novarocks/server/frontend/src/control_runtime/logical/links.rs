@@ -235,7 +235,7 @@ impl LogicalAttemptLinks {
         started
     }
     /// The identity selects an existing live original; it cannot issue a link.
-    /// One Native activation owns the move-only loan until its actual return.
+    /// One Backend activation owns the move-only loan until its actual return.
     pub(crate) fn borrow(
         &self,
         activation: AttemptActivationIdentity,
@@ -310,7 +310,7 @@ impl LogicalAttemptLinks {
             slot.changes.notify_waiters();
         }
     }
-    /// One paid Source visit. Child removal, Native exit and header reaping
+    /// One paid Source visit. Child removal, Backend exit and header reaping
     /// remain independent facts; no control call stops the child's Scope.
     pub(super) fn progress(
         &self,
@@ -460,7 +460,7 @@ impl AttemptActivationLinkLoan {
             state.storage_issued = true;
         }
         let original = self.original.as_ref().expect("same live link loan");
-        // An already-issued Native activation can still bind this SAME
+        // An already-issued Backend activation can still bind this SAME
         // settlement reader after its original logical Scope failed. This
         // derives no new Business link and uses only that Scope's actual epoch.
         let generation = original.work.scope().snapshot()?.generation;

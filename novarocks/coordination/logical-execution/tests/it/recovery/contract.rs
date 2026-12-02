@@ -16,7 +16,7 @@
 // under the License.
 
 //! Public-core sequences use two real participation identities and complete
-//! admission request/receipt metadata. No Native owner or I/O is simulated.
+//! admission request/receipt metadata. No Backend owner or I/O is simulated.
 use super::super::support::*;
 use novarocks_coordination_types::{
     AttemptAuthorizationDecision, AttemptAuthorizationRef, AttemptIssueSettlement,
@@ -316,10 +316,10 @@ impl RecoveryFixture {
         let effect = self.f.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+                LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
             )
         });
-        let LogicalEffectBody::Native(NativeEffect::PrepareSuccessor {
+        let LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor {
             replacement: execution,
             topology,
             deadline,
@@ -335,7 +335,7 @@ impl RecoveryFixture {
         );
         self.f.ack(
             effect.action,
-            ActionResult::Native(NativeFact::SuccessorPrepared {
+            ActionResult::Backend(BackendFact::SuccessorPrepared {
                 execution,
                 participations: Arc::from(replacement),
             }),
@@ -343,10 +343,10 @@ impl RecoveryFixture {
         let effect = self.f.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Native(NativeEffect::DispatchQualification { .. })
+                LogicalEffectBody::Backend(BackendEffect::DispatchQualification { .. })
             )
         });
-        let LogicalEffectBody::Native(NativeEffect::DispatchQualification {
+        let LogicalEffectBody::Backend(BackendEffect::DispatchQualification {
             identity,
             operation_id,
             failed_participations,
@@ -378,7 +378,7 @@ impl RecoveryFixture {
     ) {
         self.f.ack(
             d.action,
-            ActionResult::Native(NativeFact::QualificationSettled {
+            ActionResult::Backend(BackendFact::QualificationSettled {
                 identity: d.identity,
                 operation_id: d.operation,
                 dispatched_at: Some(dispatched_at),
@@ -398,10 +398,10 @@ impl RecoveryFixture {
         AttemptActivationIdentity,
         Vec<novarocks_coordination_types::AttemptInheritedAdmission>,
     ) {
-        let effect = self.f.take(|b| matches!(b, LogicalEffectBody::Native(NativeEffect::ActivateReservation { identity, .. }) if *identity == d.identity));
+        let effect = self.f.take(|b| matches!(b, LogicalEffectBody::Backend(BackendEffect::ActivateReservation { identity, .. }) if *identity == d.identity));
         self.f.ack(
             effect.action,
-            ActionResult::Native(NativeFact::ReservationActivated {
+            ActionResult::Backend(BackendFact::ReservationActivated {
                 identity: d.identity,
                 operation_id: d.operation,
             }),
@@ -419,8 +419,8 @@ impl RecoveryFixture {
                 kind: ObligationKind::RunningWork,
             }),
         );
-        let effect = self.f.take(|b| matches!(b, LogicalEffectBody::Native(NativeEffect::ActivateAttempt { activation, .. }) if *activation == a));
-        let LogicalEffectBody::Native(NativeEffect::ActivateAttempt {
+        let effect = self.f.take(|b| matches!(b, LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { activation, .. }) if *activation == a));
+        let LogicalEffectBody::Backend(BackendEffect::ActivateAttempt {
             inherited_admissions,
             ..
         }) = effect.body
@@ -436,7 +436,7 @@ impl RecoveryFixture {
         self.roots.insert(a.execution(), original_root);
         self.f.ack(
             effect.action,
-            ActionResult::Native(NativeFact::AttemptActivated {
+            ActionResult::Backend(BackendFact::AttemptActivated {
                 activation: a,
                 root: self.f.declared_read_root(original_root),
             }),

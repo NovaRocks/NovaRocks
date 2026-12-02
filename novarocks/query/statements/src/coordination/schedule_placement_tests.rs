@@ -17,7 +17,7 @@ use novarocks_physical_plan::{FragmentId, StagePlacementPolicy as Placement};
 
 // Pure scheduling needs no cluster process. These facts use the same actual
 // schedule/edge author as production and independent expected widths.
-fn independently_placed_write(work: NativeScanWork) -> ExecutionSchedulingFacts {
+fn independently_placed_write(work: BackendScanWork) -> ExecutionSchedulingFacts {
     let mut plan = scan_edge_inputs(work);
     plan.execution_anchor_fragment_id = 4;
     plan.topological_fragment_order = vec![1, 2, 3, 4];
@@ -85,7 +85,7 @@ fn widths(schedule: &AttemptSchedule) -> Vec<usize> {
 fn independent_writer_widths_ignore_source_width_and_registry_order() {
     let live = backends(4);
     for source_units in [1, 4] {
-        let plan = independently_placed_write(NativeScanWork::FrozenUnits {
+        let plan = independently_placed_write(BackendScanWork::FrozenUnits {
             count: NonZeroUsize::new(source_units).unwrap(),
         });
         let first = place(&plan, &live).unwrap();
@@ -115,7 +115,7 @@ fn independent_writer_widths_ignore_source_width_and_registry_order() {
 
 #[test]
 fn empty_work_and_one_backend_keep_all_required_end_participants() {
-    let mut plan = independently_placed_write(NativeScanWork::Empty);
+    let mut plan = independently_placed_write(BackendScanWork::Empty);
     assert_eq!(widths(&place(&plan, &backends(4)).unwrap()), [1, 3, 2, 1]);
     assert_eq!(widths(&place(&plan, &backends(1)).unwrap()), [1, 1, 1, 1]);
     plan.fragments[1].placement = Placement::Spread {
@@ -126,7 +126,7 @@ fn empty_work_and_one_backend_keep_all_required_end_participants() {
 
 #[test]
 fn follow_sources_reads_only_the_explicit_predecessor_set() {
-    let mut plan = independently_placed_write(NativeScanWork::Empty);
+    let mut plan = independently_placed_write(BackendScanWork::Empty);
     plan.fragments.push(FragmentSchedulingFacts {
         required_catalogs: Default::default(),
         fragment_id: 5,
@@ -159,7 +159,7 @@ fn follow_sources_reads_only_the_explicit_predecessor_set() {
 
 #[test]
 fn conflicting_stage_policies_refuse_instead_of_silently_overriding_width() {
-    let original = independently_placed_write(NativeScanWork::Empty);
+    let original = independently_placed_write(BackendScanWork::Empty);
     let live = backends(4);
     let mut plan = original.clone();
     plan.fragments[3].placement = Placement::Spread {
@@ -310,7 +310,7 @@ fn static_scan_and_writer_use_exact_compatible_sets() {
         catalog_backend(5, None, false),
     ];
     let process = |index: usize| targets[index].process_id().unwrap();
-    let mut plan = independently_placed_write(NativeScanWork::RuntimeSplits {
+    let mut plan = independently_placed_write(BackendScanWork::RuntimeSplits {
         placement: RuntimeSplitPlacement::Spread,
     });
     plan.fragments[0].required_catalogs.insert(alpha.clone());
@@ -362,7 +362,7 @@ fn follow_sources_preserves_explicit_width_across_disjoint_catalog_sets() {
         catalog_backend(3, Some((mode, std::slice::from_ref(&beta))), true),
     ];
     let process = |index: usize| targets[index].process_id().unwrap();
-    let mut plan = independently_placed_write(NativeScanWork::RuntimeSplits {
+    let mut plan = independently_placed_write(BackendScanWork::RuntimeSplits {
         placement: RuntimeSplitPlacement::Spread,
     });
     plan.fragments[0].required_catalogs.insert(alpha);
@@ -416,7 +416,7 @@ fn development_placement_requires_the_mode_and_complete_manifest_even_for_comput
         catalog_backend(3, None, false),
     ];
     let allowed = targets[0].process_id().unwrap();
-    let mut plan = independently_placed_write(NativeScanWork::Empty);
+    let mut plan = independently_placed_write(BackendScanWork::Empty);
     plan.fragments[0].required_catalogs.insert(alpha);
     let placed = catalog_placement(dynamic, &plan, &targets).unwrap();
     assert_eq!(widths(&placed), [1, 1, 1, 1]);

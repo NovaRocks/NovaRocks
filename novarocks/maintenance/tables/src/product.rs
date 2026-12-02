@@ -17,7 +17,7 @@
 
 //! The connector-neutral table-maintenance product state machine.
 //!
-//! Provider and Native query adapters retain opaque sessions and execute their
+//! Provider and query adapters retain opaque sessions and execute their
 //! physical effects.  This module owns the business ordering around those
 //! effects: target conflict rights, cleanup dispatch, rewrite cohort/commit
 //! transitions, and the interpretation of terminal provider facts.
@@ -142,7 +142,7 @@ pub enum RewriteAbort {
 pub type MaintenanceFuture<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-/// Opaque provider/native session for one product-owned rewrite transition.
+/// Opaque provider/session for one product-owned rewrite transition.
 pub trait DistributedRewriteSession: Send {
     fn plan_facts(&self) -> RewritePlanFacts;
     fn execute_cohort<'a>(
@@ -164,7 +164,7 @@ pub trait DistributedRewriteSession: Send {
 /// One owned-ref fact eligible for the GC first-observation safety window.
 /// The only adapter surface needed by the table-maintenance product.
 ///
-/// Implementations may own provider leases, Native encoders, and query clients,
+/// Implementations may own provider leases, encoders, and query clients,
 /// but return only typed effect facts. The Product owns activity gates, worker
 /// lifecycle, and commit terminal interpretation.
 pub trait TableMaintenanceEffectPort: Sync {
@@ -902,8 +902,7 @@ mod tests {
     }
     struct CompileFailureSession {
         control: novarocks_type_contract::CompileControlError,
-        execution_failure:
-            Option<novarocks_query::execution_error::ExecutionFailureInput>,
+        execution_failure: Option<novarocks_query::execution_error::ExecutionFailureInput>,
         abort_fails: bool,
         calls: Arc<Mutex<Vec<&'static str>>>,
     }
@@ -990,13 +989,12 @@ mod tests {
 
     #[tokio::test]
     async fn cohort_selected_failure_survives_abort_without_changing_publication_state_or_tail() {
-        let input =
-            novarocks_query::session_error::QueryServiceError::from_compile_control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
-            )
-            .execution_failure()
-            .unwrap()
-            .clone();
+        let input = novarocks_query::session_error::QueryServiceError::from_compile_control(
+            novarocks_type_contract::CompileControlError::ResourceExhausted,
+        )
+        .execution_failure()
+        .unwrap()
+        .clone();
         for abort_fails in [false, true] {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let session = CompileFailureSession {

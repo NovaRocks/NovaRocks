@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Immutable Native query-options facts shared by the role-local task hosts.
+//! Immutable query-options facts shared by the role-local task hosts.
 //!
 //! An established query context is the only owner of its query-wide options.
 //! A task carries no copy of them -- its parallelism is the one task-local

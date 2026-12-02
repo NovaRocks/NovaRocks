@@ -95,7 +95,7 @@ fn distribution_for(kind: DataStreamPartitionType, value: ValueId) -> Distributi
                         requires_power_of_two: true,
                     },
                 },
-                definition: HashDefinition::native_exchange(),
+                definition: HashDefinition::exchange(),
             },
         },
     }

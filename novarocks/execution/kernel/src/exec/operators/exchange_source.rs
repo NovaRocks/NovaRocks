@@ -350,7 +350,7 @@ impl SourceKernel for ExchangeSourceOperator {
                     let source = source.ok_or_else(|| {
                         crate::exec::fragment::error::program_binding_failure(
                             crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
-                            "Position shards require their authenticated native source",
+                            "Position shards require their authenticated backend source",
                         )
                     })?;
                     chunk.set_position_shard_source(roster.authenticate(source)?);

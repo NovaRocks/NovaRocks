@@ -913,10 +913,7 @@ fn change_stream_source(
         &mut builder,
         input,
         FunctionValueType::new(DataType::Int64, false),
-        novarocks_expression_types::ExprKind::Constant(p::ConstantReference {
-            pool,
-            ordinal: 0,
-        }),
+        novarocks_expression_types::ExprKind::Constant(p::ConstantReference { pool, ordinal: 0 }),
         novarocks_expression_types::RootScope::AllPorts,
     );
     let value = builder

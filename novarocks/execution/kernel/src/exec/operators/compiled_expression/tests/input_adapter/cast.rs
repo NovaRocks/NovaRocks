@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native identity CAST over the original permissive Chunk carrier.
+//! identity CAST over the original permissive Chunk carrier.
 use crate::exec::expr::fixtures::compile_checked_fragment_with_parameters;
 use crate::exec::operators::compiled_expression::{
     RuntimeKernelControl, assert_original_chunk_input, chunk_evaluation_input,

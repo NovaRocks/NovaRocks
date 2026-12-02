@@ -2238,7 +2238,7 @@ fn join_probe_owned_consumer_actual_root_and_runtime_membership_empty_unavailabl
 #[test]
 fn join_probe_owned_shared_processor_gate_starts_at_input_and_has_exact_observable() {
     use crate::exec::operators::runtime_filter::{
-        CompiledRuntimeFilterConsumers, NativeRuntimeFilterProcessorFactory,
+        BackendRuntimeFilterProcessorFactory, CompiledRuntimeFilterConsumers,
     };
     use crate::runtime::runtime_state::RuntimeErrorState;
     let base = single_join(false);
@@ -2263,7 +2263,7 @@ fn join_probe_owned_shared_processor_gate_starts_at_input_and_has_exact_observab
         Duration::from_secs(60),
         None,
     );
-    let factory = NativeRuntimeFilterProcessorFactory::new_compiled(7, consumers.clone());
+    let factory = BackendRuntimeFilterProcessorFactory::new_compiled(7, consumers.clone());
     let mut operator = factory.create(1, 0);
     operator.bind_runtime_state(&runtime).unwrap();
     operator.activate(&runtime).unwrap();
@@ -2700,7 +2700,7 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
 
 /// A checked component declaration over an original LocalCompiler program.
 /// This reuses this module's checked M1 rebuild author; it does not qualify a
-/// physical compiler mixed-filter route, a Worker artifact or Native feedback.
+/// physical compiler mixed-filter route, a Worker artifact or feedback.
 /// The original ordered key/root remains full ordinal zero; the independent
 /// nullable Int64 membership key is the Scan's numeric second output at one.
 pub(crate) fn ordered_scan_with_numeric_membership_fixture(
@@ -2849,7 +2849,7 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
             CompiledHashJoinPlan, CompiledJoinFrame, CompiledJoinInputSinkFactory,
             frame_fixture_chunks,
         },
-        native_runtime_filter::NativeRuntimeFilterProducerFactory,
+        rpc_runtime_filter::BackendRuntimeFilterProducerFactory,
     };
     use crate::exec::pipeline::{step::NextStep, test_driver::TestDriver};
     use crate::runtime::mem_tracker::MemTracker;
@@ -2889,7 +2889,7 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
         let capable: execution::RuntimeFilterSessionRef = session.clone();
         let plan = Arc::new(CompiledHashJoinPlan::try_new(&program, join_node(&program)).unwrap());
         let rf = Arc::new(
-            NativeRuntimeFilterProducerFactory::from_compiled(
+            BackendRuntimeFilterProducerFactory::from_compiled(
                 &[(0, super::runtime_filter_producer(&producer).unwrap())],
                 plan.eq_null_safe(),
                 |_| Ok(DataType::Int64),
@@ -3080,7 +3080,7 @@ fn b3_input_keeps_required_key_row_failure_and_fails_rf_without_empty_completion
             CompiledHashJoinPlan, CompiledJoinFrame, CompiledJoinInputSinkFactory,
             frame_fixture_chunks,
         },
-        native_runtime_filter::NativeRuntimeFilterProducerFactory,
+        rpc_runtime_filter::BackendRuntimeFilterProducerFactory,
     };
     use crate::exec::pipeline::{operator::ExitProgress, test_driver::TestDriver};
     use crate::runtime::mem_tracker::MemTracker;
@@ -3094,7 +3094,7 @@ fn b3_input_keeps_required_key_row_failure_and_fails_rf_without_empty_completion
     let capable: execution::RuntimeFilterSessionRef = session.clone();
     let plan = Arc::new(CompiledHashJoinPlan::try_new(&program, join_node(&program)).unwrap());
     let rf = Arc::new(
-        NativeRuntimeFilterProducerFactory::from_compiled(
+        BackendRuntimeFilterProducerFactory::from_compiled(
             &[(0, super::runtime_filter_producer(&producer).unwrap())],
             plan.eq_null_safe(),
             |_| Ok(DataType::Int64),
@@ -3267,7 +3267,7 @@ fn live_batch_outputs(
     between: impl FnOnce(&ControlledLiveSubscription),
 ) -> Vec<Chunk> {
     use crate::exec::operators::runtime_filter::{
-        CompiledRuntimeFilterConsumers, NativeRuntimeFilterProcessorFactory,
+        BackendRuntimeFilterProcessorFactory, CompiledRuntimeFilterConsumers,
     };
     use crate::exec::pipeline::test_driver::TestDriver;
     let subscription = Arc::new(ControlledLiveSubscription::default());
@@ -3285,7 +3285,7 @@ fn live_batch_outputs(
         )
         .unwrap(),
     );
-    let factory = NativeRuntimeFilterProcessorFactory::new_compiled(7, consumers.clone());
+    let factory = BackendRuntimeFilterProcessorFactory::new_compiled(7, consumers.clone());
     let mut operator = factory.create(1, 0);
     let tracker = crate::runtime::mem_tracker::MemTracker::new_root("live membership construction");
     operator.set_mem_tracker(tracker.clone());

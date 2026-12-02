@@ -187,7 +187,7 @@ fn c16_p1_json_object_real_sql_pruning_and_filter_rules_preserve_selected_row_er
 }
 
 #[test]
-fn c16_p1_json_object_native_nested_index_keeps_accurate_types_and_row_error_for_compiled() {
+fn c16_p1_json_object_nested_index_keeps_accurate_types_and_row_error_for_compiled() {
     fn check(node: &OptimizedOperatorNode) -> usize {
         let mut count = 0;
         if let Operator::PhysicalProject(project) = &node.op {

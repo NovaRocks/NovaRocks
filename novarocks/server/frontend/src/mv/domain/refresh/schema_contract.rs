@@ -65,17 +65,16 @@ pub(crate) fn validate_relation_occurrence_schema(
     // D records the source object inside the canonical exact-fact envelope;
     // the observation reports the provider's raw identity. Comparing the two
     // encodings directly would report every source as replaced.
-    let names_same_object =
-        novarocks_mv::persistence::exact_revision::persisted_object_names(
-            &occurrence.object_id,
-            observation.table_object_id(),
+    let names_same_object = novarocks_mv::persistence::exact_revision::persisted_object_names(
+        &occurrence.object_id,
+        observation.table_object_id(),
+    )
+    .map_err(|error| {
+        format!(
+            "restore MV source object identity for relation occurrence {}: {error}",
+            occurrence.occurrence_id
         )
-        .map_err(|error| {
-            format!(
-                "restore MV source object identity for relation occurrence {}: {error}",
-                occurrence.occurrence_id
-            )
-        })?;
+    })?;
     if occurrence.catalog_at_binding != observation.table().instance_id.as_str()
         || !names_same_object
     {
@@ -295,11 +294,10 @@ mod tests {
     fn repeated_objects_keep_distinct_occurrence_rename_facts() {
         let projection = projection();
         let occurrences = &projection.facts.binding().occurrences;
-        let object =
-            novarocks_mv::persistence::exact_revision::restore_persisted_object(
-                &occurrences[0].object_id,
-            )
-            .expect("restore the fixture source object");
+        let object = novarocks_mv::persistence::exact_revision::restore_persisted_object(
+            &occurrences[0].object_id,
+        )
+        .expect("restore the fixture source object");
         let observed = source_observation(&occurrences[0], object.as_bytes().as_ref(), true);
         let first = validate_relation_occurrence_schema(&occurrences[0], &observed).unwrap();
         let second = validate_relation_occurrence_schema(&occurrences[1], &observed).unwrap();

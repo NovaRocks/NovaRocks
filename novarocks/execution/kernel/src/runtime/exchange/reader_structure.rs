@@ -177,7 +177,7 @@ mod tests {
         assert!(
             wrong_value
                 .to_string()
-                .contains("Invalid native JSON version")
+                .contains("Invalid JSON value version")
         );
         drop(wrong_value);
         let chunks = online_unit::decode(&recipe, &source, &expected, factory.as_ref()).unwrap();

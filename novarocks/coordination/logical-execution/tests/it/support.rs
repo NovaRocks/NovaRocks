@@ -101,7 +101,7 @@ pub fn start(output: LogicalOutputMode) -> LogicalStart {
             },
         },
         // Zero-participation fixtures isolate logical result/exit contracts.
-        // They do not claim native topology or physical runtime validation.
+        // They do not claim distributed topology or physical runtime validation.
         first_attempt: InitialAttempt {
             activation: activation(1),
             participations: Box::new([]),
@@ -211,14 +211,14 @@ impl Fixture {
         self.exit(action)
     }
     pub fn acknowledge_original_read_close(&mut self, activation: AttemptActivationIdentity) {
-        let close = self.take(|body| matches!(body, LogicalEffectBody::Native(NativeEffect::SealRootRead { activation: held, .. }) if *held == activation));
-        let LogicalEffectBody::Native(NativeEffect::SealRootRead { sealed, .. }) = close.body
+        let close = self.take(|body| matches!(body, LogicalEffectBody::Backend(BackendEffect::SealRootRead { activation: held, .. }) if *held == activation));
+        let LogicalEffectBody::Backend(BackendEffect::SealRootRead { sealed, .. }) = close.body
         else {
             unreachable!()
         };
         assert_eq!(sealed.task().query_execution_id(), activation.execution());
         // A public Core action result, never a real port callback or host exit.
-        self.ack(close.action, ActionResult::Native(NativeFact::Applied));
+        self.ack(close.action, ActionResult::Backend(BackendFact::Applied));
     }
     pub fn begin(&mut self) {
         self.send(LogicalInput::Started);
@@ -250,12 +250,12 @@ impl Fixture {
         let activate = self.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Native(NativeEffect::ActivateAttempt { .. })
+                LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
             )
         });
         self.ack(
             activate.action,
-            ActionResult::Native(NativeFact::AttemptActivated {
+            ActionResult::Backend(BackendFact::AttemptActivated {
                 activation: activation(1),
                 root: self.declared_read_root(root(1)),
             }),
@@ -264,7 +264,7 @@ impl Fixture {
             self.take(|b| {
                 matches!(
                     b,
-                    LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+                    LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
                 )
             })
             .action,

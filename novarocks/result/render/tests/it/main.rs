@@ -22,17 +22,17 @@ use arrow::array::{Array, ArrayRef, BinaryArray, ListArray, StructArray};
 use arrow::buffer::{OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use novarocks_result_types::{
-    ClientPresentationFamily, ClientRenderSchema, NamedRenderField, NativeRenderType, RenderColumn,
-    RenderField, RenderPresentation, RootProfileV1, TrinoJsonFacts,
-};
 use novarocks_result_render::{
     ArrowTrinoJsonEncoder, BoundedClientRowEncoder, RenderErrorKind, RenderTurnStatus,
 };
+use novarocks_result_types::{
+    ClientPresentationFamily, ClientRenderSchema, NamedRenderField, RenderColumn, RenderField,
+    RenderPresentation, RenderType, RootProfileV1, TrinoJsonFacts,
+};
 
-fn field(native_type: NativeRenderType, nullable: bool) -> RenderField {
+fn field(render_type: RenderType, nullable: bool) -> RenderField {
     RenderField {
-        native_type,
+        render_type,
         nullable,
         presentation: RenderPresentation::TrinoValue,
     }
@@ -91,14 +91,14 @@ fn uuid_uses_canonical_text_in_top_level_and_nested_values() {
         vec![fixed, binary, row],
     )
     .unwrap();
-    let uuid = field(NativeRenderType::Uuid, true);
+    let uuid = field(RenderType::Uuid, true);
     let schema = schema(vec![
         uuid.clone(),
-        field(NativeRenderType::Binary, true),
+        field(RenderType::Binary, true),
         field(
-            NativeRenderType::Struct(vec![NamedRenderField {
+            RenderType::Struct(vec![NamedRenderField {
                 name: "items".into(),
-                field: field(NativeRenderType::List(Box::new(uuid)), false),
+                field: field(RenderType::List(Box::new(uuid)), false),
             }]),
             false,
         ),
@@ -144,7 +144,7 @@ fn uuid_refuses_wrong_width_before_row_encoding() {
         vec![Arc::new(fixed.finish())],
     )
     .unwrap();
-    let schema = schema(vec![field(NativeRenderType::Uuid, false)]);
+    let schema = schema(vec![field(RenderType::Uuid, false)]);
     let error = ArrowTrinoJsonEncoder::try_new(schema, batch).err().unwrap();
     assert_eq!(error.kind, RenderErrorKind::UnsupportedCarrier);
     assert_eq!(error.output_ordinal, Some(0));

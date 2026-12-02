@@ -26,7 +26,7 @@ use novarocks_control_runtime_core::{
 use novarocks_logical_execution::start::LogicalStart;
 
 pub(super) const OUTPUT_UNITS: usize = 32;
-// Per activation: six active Native purposes; six replacement purposes;
+// Per activation: six active Backend purposes; six replacement purposes;
 // Start/Stop/Reply; schema/End reservation/End/attempt failure; register/settle
 // each of two obligation kinds; port delivery; lifecycle diagnostic; ACK and
 // consumer tails. A purpose is single-flight until its original roles retire.

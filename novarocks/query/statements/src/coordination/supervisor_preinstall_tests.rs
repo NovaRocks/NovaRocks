@@ -61,7 +61,7 @@ async fn accepted_start_returns_on_cancellation_before_supervisor_verdict() {
     let (control, root) = governance().await;
     let mut control = {
         let (mut bank, shutdown, mut registry, client) =
-            unpolled_test_driver(&control, Arc::new(PanickingOpenNativePort));
+            unpolled_test_driver(&control, Arc::new(PanickingOpenBackendPort));
         let requester = root.owner.cancellation_requester();
         let start = client.start(completion_request(UnreachablePreparationPort), root.owner);
         requester
@@ -150,7 +150,7 @@ async fn admitted_capacity_reaches_original_request_and_survives_failed_start() 
         let (mut supervisor, client) = test_supervisor(
             &control,
             Handle::current(),
-            Arc::new(BindingNativePort),
+            Arc::new(BindingBackendPort),
             QueryProcessNamespace::new(0x75),
             FrontendProcessId::new_v7(),
             supervisor_config(),
@@ -191,7 +191,7 @@ async fn admitted_capacity_reaches_original_request_and_survives_failed_start() 
 }
 
 #[tokio::test]
-async fn foreign_runtime_capacity_is_rejected_before_native_open() {
+async fn foreign_runtime_capacity_is_rejected_before_backend_open() {
     let (mut control, mut foreign_control) = {
         use crate::admitted_query_context::QueryResultCapacityBinding;
         let (control, root) = governance().await;
@@ -218,13 +218,13 @@ async fn foreign_runtime_capacity_is_rejected_before_native_open() {
         let (mut supervisor, client) = test_supervisor(
             &control,
             Handle::current(),
-            Arc::new(PanickingOpenNativePort),
+            Arc::new(PanickingOpenBackendPort),
             QueryProcessNamespace::new(0x76),
             FrontendProcessId::new_v7(),
             supervisor_config(),
         );
         let Err(error) = client.start(request, root.owner).await else {
-            panic!("a foreign runtime binding cannot open Native work");
+            panic!("a foreign runtime binding cannot open Work");
         };
         assert_eq!(error.kind(), QueryExecutionErrorKind::InvalidRequest);
         assert_eq!(capacity.snapshot().held_positions[2], 1);
@@ -286,7 +286,7 @@ async fn an_owner_abandoned_by_an_unwind_reports_the_original_panic() {
         let (mut supervisor, _client) = test_supervisor(
             &control,
             Handle::current(),
-            Arc::new(PanickingOpenNativePort),
+            Arc::new(PanickingOpenBackendPort),
             QueryProcessNamespace::new(0x4f),
             FrontendProcessId::new_v7(),
             supervisor_config(),
@@ -319,25 +319,25 @@ async fn an_owner_abandoned_by_an_unwind_reports_the_original_panic() {
 }
 
 #[test]
-fn native_contract_wrappers_keep_original_fact_and_safe_detail() {
-    use crate::api::NativeExecutionContractError;
+fn backend_contract_wrappers_keep_original_fact_and_safe_detail() {
+    use crate::api::BackendExecutionContractError;
     for source in [
-        NativeExecutionContractError::ForeignAttemptTicket,
-        NativeExecutionContractError::AttemptPreparationRetired,
+        BackendExecutionContractError::ForeignAttemptTicket,
+        BackendExecutionContractError::AttemptPreparationRetired,
     ] {
         for error in [
-            native_open_error(source.into()),
-            native_prepare_error(source.into()),
+            backend_open_error(source.into()),
+            backend_prepare_error(source.into()),
         ] {
             let input = error
                 .execution_failure()
-                .expect("native contract author must retain its fact");
+                .expect("backend contract author must retain its fact");
             assert_eq!(input.fact(), source.failure_fact());
             assert_eq!(input.detail(), &source.safe_detail());
             assert_eq!(input.site(), ExecutionFailureSite::Coordinator);
             assert_eq!(
                 input.topology_requirement(),
-                crate::api::NativeAttemptTopologyRequirement::LiveSnapshot
+                crate::api::AttemptTopologyRequirement::LiveSnapshot
             );
             assert_eq!(
                 input.user_error().phase(),
@@ -378,7 +378,7 @@ async fn start_handoff_has_no_second_capacity_and_closed_supervisor_rejects_work
         assert_eq!(second_cancellation.reason(), None);
         assert!(
             opened.lock().unwrap().is_empty(),
-            "queued ordinary starts do not consume identity or open Native before their factory"
+            "queued ordinary starts do not consume identity or open backend before their factory"
         );
         assert_eq!(
             seed_drops.load(Ordering::SeqCst),
@@ -410,7 +410,7 @@ async fn start_handoff_has_no_second_capacity_and_closed_supervisor_rejects_work
         assert_eq!(seed_drops.load(Ordering::SeqCst), 2);
         assert!(
             opened.lock().unwrap().is_empty(),
-            "shutdown drain has no Native effect"
+            "shutdown drain has no backend effect"
         );
         first.business.release();
         second.business.release();
@@ -460,7 +460,7 @@ async fn process_source_health_is_observed_before_the_original_service_exits() {
     let (mut supervisor, client) = test_supervisor(
         &control,
         Handle::current(),
-        Arc::new(BindingNativePort),
+        Arc::new(BindingBackendPort),
         QueryProcessNamespace::new(0x61),
         FrontendProcessId::new_v7(),
         supervisor_config(),
@@ -470,13 +470,13 @@ async fn process_source_health_is_observed_before_the_original_service_exits() {
     let cause = Arc::new(OriginalCause(drops.clone()));
     let original = Arc::downgrade(&cause);
     client.report_process_failure(
-        crate::api::StatementNativeHealthFailure::actual_exit_unproven(
+        crate::api::StatementBackendHealthFailure::actual_exit_unproven(
             "original background source failed",
             cause,
         ),
     );
     // The production driver has already accepted the same cause into the
-    // original health cell. No logical Work or Native identity is minted.
+    // original health cell. No logical Work or Backend identity is minted.
     let observed = supervisor.process_failure().is_some();
     tokio::task::yield_now().await;
     let still_live = !supervisor.service_has_exited();
@@ -506,7 +506,7 @@ async fn logical_task_panic_completes_uninstalled_work_and_drains_supervisor() {
         let (mut supervisor, client) = test_supervisor(
             &control,
             Handle::current(),
-            Arc::new(PanickingOpenNativePort),
+            Arc::new(PanickingOpenBackendPort),
             QueryProcessNamespace::new(0x49),
             FrontendProcessId::new_v7(),
             supervisor_config(),
@@ -515,7 +515,7 @@ async fn logical_task_panic_completes_uninstalled_work_and_drains_supervisor() {
         let scope = root.owner.scope();
         let start = client.start(completion_request(UnreachablePreparationPort), root.owner);
         let error = match start.await {
-            Ok(_) => panic!("panicking Native open must not return an execution handle"),
+            Ok(_) => panic!("panicking backend open must not return an execution handle"),
             Err(error) => error,
         };
         assert_eq!(error.kind(), QueryExecutionErrorKind::Failed);
@@ -558,7 +558,7 @@ async fn deadline_before_actor_install_settles_its_cancel_control() {
         let (mut supervisor, client) = test_supervisor(
             &control,
             Handle::current(),
-            Arc::new(BindingNativePort),
+            Arc::new(BindingBackendPort),
             QueryProcessNamespace::new(0x4a),
             FrontendProcessId::new_v7(),
             supervisor_config(),
@@ -573,13 +573,13 @@ async fn deadline_before_actor_install_settles_its_cancel_control() {
         );
         tokio::time::timeout(Duration::from_secs(1), entered.notified())
             .await
-            .expect("Native open did not begin");
+            .expect("backend open did not begin");
         tokio::time::sleep(Duration::from_millis(30)).await;
         control.expire_deadlines();
 
         let start = tokio::time::timeout(Duration::from_secs(1), start)
             .await
-            .expect("deadline must stop a pre-install Native open");
+            .expect("deadline must stop a pre-install backend open");
         let Err(error) = start else {
             panic!("deadline must not return an execution handle");
         };
@@ -626,7 +626,7 @@ async fn shutdown_deadline_keeps_the_same_supervisor_join_for_retry() {
         let (mut supervisor, client) = test_supervisor(
             &control,
             Handle::current(),
-            Arc::new(BindingNativePort),
+            Arc::new(BindingBackendPort),
             QueryProcessNamespace::new(0x47),
             FrontendProcessId::new_v7(),
             supervisor_config(),
@@ -646,7 +646,7 @@ async fn shutdown_deadline_keeps_the_same_supervisor_join_for_retry() {
             Err(LogicalExecutionSupervisorShutdownError::DeadlineExceeded)
         );
         let error = match start.await {
-            Ok(_) => panic!("shutdown during Native open must not return an execution handle"),
+            Ok(_) => panic!("shutdown during backend open must not return an execution handle"),
             Err(error) => error,
         };
         assert_eq!(error.kind(), QueryExecutionErrorKind::Cancelled);
@@ -734,7 +734,7 @@ fn query_id_issuance_exhaustion_never_wraps_or_reuses_the_final_sequence() {
 }
 
 #[tokio::test]
-async fn reserved_identity_reaches_native_open_without_reallocation() {
+async fn reserved_identity_reaches_backend_open_without_reallocation() {
     let mut control = {
         let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (control, root) = governance().await;
@@ -778,7 +778,7 @@ async fn reserved_identity_reaches_native_open_without_reallocation() {
 }
 
 #[tokio::test]
-async fn foreign_reservation_is_refused_before_native_side_effects() {
+async fn foreign_reservation_is_refused_before_backend_side_effects() {
     let mut control = {
         let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
         let namespace = QueryProcessNamespace::new(0x52);
@@ -829,7 +829,7 @@ async fn registry_shutdown_error_retains_owner_and_run_failure_for_retry() {
         let (mut supervisor, client) = test_supervisor(
             &_control,
             Handle::current(),
-            Arc::new(PanickingOpenNativePort),
+            Arc::new(PanickingOpenBackendPort),
             QueryProcessNamespace::new(0x4f),
             FrontendProcessId::new_v7(),
             supervisor_config(),
@@ -840,7 +840,7 @@ async fn registry_shutdown_error_retains_owner_and_run_failure_for_retry() {
             .start(completion_request(UnreachablePreparationPort), root.owner)
             .await
         {
-            Ok(_) => panic!("panicking Native open must fail the logical task"),
+            Ok(_) => panic!("panicking backend open must fail the logical task"),
             Err(error) => error,
         };
         assert_eq!(error.kind(), QueryExecutionErrorKind::Failed);
@@ -892,7 +892,7 @@ async fn cancelled_original_prepare_closes_its_same_consumer_before_actor_instal
     let (mut supervisor, client) = test_supervisor(
         &control,
         Handle::current(),
-        Arc::new(BindingNativePort),
+        Arc::new(BindingBackendPort),
         QueryProcessNamespace::new(0xae),
         FrontendProcessId::new_v7(),
         supervisor_config(),
@@ -914,7 +914,7 @@ async fn cancelled_original_prepare_closes_its_same_consumer_before_actor_instal
         consumer.ready_observation.lock().unwrap().is_none(),
         "a refused original prepare must never activate a consumer"
     );
-    assert_eq!(supervisor.registry.active_native_custody_count(), 0);
+    assert_eq!(supervisor.registry.active_backend_custody_count(), 0);
     root.business.release();
     supervisor
         .shutdown_until(Instant::now() + Duration::from_secs(5))
@@ -926,7 +926,7 @@ async fn cancelled_original_prepare_closes_its_same_consumer_before_actor_instal
 }
 
 #[tokio::test]
-async fn internal_registration_errors_refuse_before_native_open() {
+async fn internal_registration_errors_refuse_before_backend_open() {
     let mut control = {
         let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (control, root) = governance().await;

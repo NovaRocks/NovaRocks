@@ -3360,7 +3360,7 @@ async fn mysql_auxiliary_statement_timeout_destroys_connection() {
 
 #[cfg(feature = "state-store-test-hooks")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mysql_auxiliary_native_error_rolls_back_active_transaction() {
+async fn mysql_auxiliary_error_rolls_back_active_transaction() {
     let database = TestDatabase::provision("task6_aux_rollback", "aux_rollback");
     let mut client = fixture_client_config();
     client.pool_min = 1;
@@ -3369,7 +3369,7 @@ async fn mysql_auxiliary_native_error_rolls_back_active_transaction() {
     let store = open_store(&runtime, &database.name, CLUSTER_ID, 4_000)
         .await
         .expect("open MySQL state store");
-    MysqlCommitTestApi::auxiliary_native_error_rolls_back(&runtime, &database.name)
+    MysqlCommitTestApi::auxiliary_error_rolls_back(&runtime, &database.name)
         .await
         .expect("rollback active auxiliary transaction after native error");
     drop(store);

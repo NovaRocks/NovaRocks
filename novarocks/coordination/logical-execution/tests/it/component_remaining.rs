@@ -179,7 +179,7 @@ fn internal_nonempty_decoded_end_can_recover_before_ready_but_never_after_its_cu
     assert_eq!(accepted.f.core.facts().ready_cut(), Some(cut));
     assert!(!accepted.f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+        LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
     )));
 }
 
@@ -537,6 +537,6 @@ fn exact_process_replacement_closes_the_original_authorization_exhausted_abort_w
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
         LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTracking { .. })
-            | LogicalEffectBody::Native(NativeEffect::AbandonResources { .. })
+            | LogicalEffectBody::Backend(BackendEffect::AbandonResources { .. })
     )));
 }

@@ -131,15 +131,15 @@ pub(crate) fn decode_phase(phase: Option<&wire::TopNPhase>) -> Result<p::TopNPha
 }
 pub(crate) fn encode_comparator(comparator: OrderedComparisonAlgorithm) -> i32 {
     match comparator {
-        OrderedComparisonAlgorithm::NativeScalarOrderV1 => {
-            wire::OrderedComparisonAlgorithm::NativeScalarOrderV1 as i32
+        OrderedComparisonAlgorithm::ScalarOrderV1 => {
+            wire::OrderedComparisonAlgorithm::ScalarOrderV1 as i32
         }
     }
 }
 pub(crate) fn decode_comparator(comparator: i32) -> Result<OrderedComparisonAlgorithm, Error> {
     match wire::OrderedComparisonAlgorithm::try_from(comparator) {
-        Ok(wire::OrderedComparisonAlgorithm::NativeScalarOrderV1) => {
-            Ok(OrderedComparisonAlgorithm::NativeScalarOrderV1)
+        Ok(wire::OrderedComparisonAlgorithm::ScalarOrderV1) => {
+            Ok(OrderedComparisonAlgorithm::ScalarOrderV1)
         }
         Ok(wire::OrderedComparisonAlgorithm::Unspecified) | Err(_) => {
             Err(invalid("TopN comparator is unknown or unspecified"))
@@ -432,8 +432,7 @@ fn decode_root_model(
     if roots {
         decode_header_requests(input, port, &mut model)?;
         model.request::<p::SortExpr>(b.order_by.len(), 2)?;
-        model
-            .request::<(novarocks_expression_types::RootOrdinal, p::ValueId)>(groups.len(), 2)?;
+        model.request::<(novarocks_expression_types::RootOrdinal, p::ValueId)>(groups.len(), 2)?;
         model.request::<p::AggregateCall>(calls.len(), 2)?;
     }
     Ok((model, known))
@@ -518,8 +517,7 @@ fn prepare_decode_core<'parent>(
     if !roots_prepared {
         decode_header_requests(input, port, &mut model)?;
         model.request::<p::SortExpr>(b.order_by.len(), 2)?;
-        model
-            .request::<(novarocks_expression_types::RootOrdinal, p::ValueId)>(groups.len(), 2)?;
+        model.request::<(novarocks_expression_types::RootOrdinal, p::ValueId)>(groups.len(), 2)?;
         model.request::<p::AggregateCall>(calls.len(), 2)?;
     }
     node_gate(&model, source, e.values().count(), l.node, &mut admit)?;

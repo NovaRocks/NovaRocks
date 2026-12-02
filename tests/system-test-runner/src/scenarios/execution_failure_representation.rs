@@ -20,7 +20,7 @@
 use super::execution_failure::{
     INDEPENDENT_SQL, NEXT_SQL, assert_text_rows, run_original_pending, run_rejection_policy,
 };
-use super::native_sql_controls::{SqlIntentOwner, StatementSpec};
+use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::actors::sql::SqlSession;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
@@ -82,7 +82,7 @@ impl Scenario for RepresentationRecoveryPolicy {
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         ensure!(
             cluster_size == 3,
-            "representation rejection requires native 1FE+3BE"
+            "representation rejection requires 1FE+3BE"
         );
         let rejected = StatementSpec {
             sql: representation_sql(),

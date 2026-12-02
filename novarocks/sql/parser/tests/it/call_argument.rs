@@ -273,7 +273,8 @@ fn control_call_parser_enforces_real_arity_metadata_and_pinned_order_by_normaliz
         matches!(error,novarocks_sql_parser::ParserError::Parse(ParseError::UnexpectedToken{expected,..}) if expected.contains("arguments"))
     );
     assert!(
-        novarocks_sql_parser::parser::parse_statement("SELECT * FROM TABLE(if(named => a, b))").is_ok()
+        novarocks_sql_parser::parser::parse_statement("SELECT * FROM TABLE(if(named => a, b))")
+            .is_ok()
     );
     // The exact pinned builder visits ORDER BY and then omits it from these
     // dedicated nodes. This assertion is syntax, not execution capability.

@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Test-only Native connector-write fixtures for compiled binding tests.
+//! Test-only RPC connector-write fixtures for compiled binding tests.
 //!
 //! These helpers are compiled only through `test-support`. They construct
-//! generated Native carriers and pair them with SPI-owned provider values, so
+//! generated RPC carriers and pair them with SPI-owned provider values, so
 //! role tests exercise the same decode edge as production without making the
 //! Backend package a generated-wire fixture owner.
 
@@ -26,9 +26,9 @@ use std::sync::{Arc, Mutex};
 
 use arrow::array::RecordBatch;
 use bytes::Bytes;
-use novarocks_proto_codec::connector_common::encode_connector_payload_message;
 use novarocks_proto::catalog as catalog_dto;
 use novarocks_proto::connector_write as write_dto;
+use novarocks_proto_codec::connector_common::encode_connector_payload_message;
 use novarocks_spi::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
     ConnectorWriteExecution, ConnectorWriterHandle, ProviderWriteRuntime, WriteRuntimeAdapter,

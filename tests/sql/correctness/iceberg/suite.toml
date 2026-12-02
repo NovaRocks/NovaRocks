@@ -75,7 +75,7 @@ paths = ["novarocks/maintenance/tables/**", "novarocks/server/frontend/src/query
     "novarocks/sql/planner/src/compiler/materialized_values.rs",
     "novarocks/server/frontend/src/query_execution/internal_consumer/write.rs",
     "novarocks/server/frontend/src/query/statement_computation.rs",
-    "novarocks/query/statements/src/coordination/executor/native.rs",
+    "novarocks/query/statements/src/coordination/executor/backend.rs",
     "novarocks/server/frontend/src/query_execution/internal_result_cpu.rs",
     "novarocks/result/types/**",
     "novarocks/execution/kernel/src/exec/operators/logical_change_summary.rs",

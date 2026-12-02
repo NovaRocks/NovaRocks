@@ -35,10 +35,10 @@ fn completed() -> Fixture {
     let cut = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::RecordTerminalCut { .. })
+            LogicalEffectBody::Backend(BackendEffect::RecordTerminalCut { .. })
         )
     });
-    f.ack(cut.action, ActionResult::Native(NativeFact::Applied));
+    f.ack(cut.action, ActionResult::Backend(BackendFact::Applied));
     f
 }
 fn resolve(f: &mut Fixture) -> LogicalActionId {
@@ -88,9 +88,7 @@ enum OriginalTerminal {
 
 fn original_early_retirement(terminal: OriginalTerminal) {
     use novarocks_coordination_types::{ExecutionFailure, QueryFailureReason};
-    use novarocks_logical_execution::{
-        cancel::LogicalCancellationReason, failure::query_failure,
-    };
+    use novarocks_logical_execution::{cancel::LogicalCancellationReason, failure::query_failure};
     let activation_refused = matches!(
         terminal,
         OriginalTerminal::ActivationFailure | OriginalTerminal::ActivationPanic
@@ -101,7 +99,7 @@ fn original_early_retirement(terminal: OriginalTerminal) {
     );
     let error = query_failure(
         if panic {
-            QueryFailureReason::NativeFuturePanicked
+            QueryFailureReason::BackendFuturePanicked
         } else {
             QueryFailureReason::PreparationProtocol
         },
@@ -131,12 +129,12 @@ fn original_early_retirement(terminal: OriginalTerminal) {
         let activate = f.take(|body| {
             matches!(
                 body,
-                LogicalEffectBody::Native(NativeEffect::ActivateAttempt { .. })
+                LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
             )
         });
         f.ack(
             activate.action,
-            ActionResult::Native(NativeFact::Failed {
+            ActionResult::Backend(BackendFact::Failed {
                 execution: activation(1).execution(),
                 failure: FailureReport::from_attempt(&original),
             }),
@@ -155,7 +153,7 @@ fn original_early_retirement(terminal: OriginalTerminal) {
             OriginalTerminal::CompletionFailure | OriginalTerminal::CompletionPanic => {
                 let run = f.run.take().unwrap();
                 let fact = if panic {
-                    NativeFact::NativeRunFailed {
+                    BackendFact::RunFailed {
                         activation: activation(1),
                         failure: FailureReport {
                             error: error.clone(),
@@ -164,12 +162,12 @@ fn original_early_retirement(terminal: OriginalTerminal) {
                         },
                     }
                 } else {
-                    NativeFact::Failed {
+                    BackendFact::Failed {
                         execution: activation(1).execution(),
                         failure: FailureReport::from_attempt(&original),
                     }
                 };
-                f.ack(run, ActionResult::Native(fact));
+                f.ack(run, ActionResult::Backend(fact));
             }
             _ => unreachable!(),
         }
@@ -192,12 +190,12 @@ fn original_early_retirement(terminal: OriginalTerminal) {
     let preparation = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::RetirePreparation)
+            LogicalEffectBody::Backend(BackendEffect::RetirePreparation)
         )
     });
     f.ack(
         preparation.action,
-        ActionResult::Native(NativeFact::Applied),
+        ActionResult::Backend(BackendFact::Applied),
     );
     assert!(!f.core.facts().attempts().next().unwrap().cleanup_complete);
     assert!(!f.core.facts().protocol_join_ready());
@@ -217,14 +215,14 @@ fn original_early_retirement(terminal: OriginalTerminal) {
         // obligation resolves; ConvergeDormant belongs to unused successors.
         assert!(!f.effects.iter().any(|effect| matches!(
             effect.body,
-            LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+            LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
         )));
     }
 }
 
 #[test]
 fn unused_preparation_retires_while_the_original_active_cleanup_is_still_held() {
-    // Public Core inputs only. The separate Native executor test retains real
+    // Public Core inputs only. The separate Backend executor test retains real
     // original reply/transport/consumer aliases and their physical destructors.
     for terminal in [
         OriginalTerminal::Success,
@@ -246,16 +244,16 @@ fn a_governance_result_does_not_substitute_for_actual_action_exit() {
     resolved(&mut f, action);
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(NativeEffect::FinishResources { .. })
+        LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
     )));
     f.exit(action);
     assert!(f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(NativeEffect::FinishResources { .. })
+        LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
     )));
 }
 #[test]
-fn resources_and_native_attempt_local_exit_remain_independent_until_retirement() {
+fn resources_and_attempt_local_exit_remain_independent_until_retirement() {
     let mut f = completed();
     let action = resolve(&mut f);
     resolved(&mut f, action);
@@ -263,10 +261,13 @@ fn resources_and_native_attempt_local_exit_remain_independent_until_retirement()
     let resources = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::FinishResources { .. })
+            LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
         )
     });
-    f.result(resources.action, ActionResult::Native(NativeFact::Applied));
+    f.result(
+        resources.action,
+        ActionResult::Backend(BackendFact::Applied),
+    );
     f.port(AttemptToLogicalBody::ConvergenceProgress {
         local_exited: true,
         closure: Some(std::sync::Arc::new(AttemptConvergenceClosure::Evidence(
@@ -281,17 +282,17 @@ fn resources_and_native_attempt_local_exit_remain_independent_until_retirement()
     let run = f.run.take().unwrap();
     f.ack(
         run,
-        ActionResult::Native(NativeFact::RunCompleted {
+        ActionResult::Backend(BackendFact::RunCompleted {
             activation: activation(1),
         }),
     );
     let prep = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::RetirePreparation)
+            LogicalEffectBody::Backend(BackendEffect::RetirePreparation)
         )
     });
-    f.ack(prep.action, ActionResult::Native(NativeFact::Applied));
+    f.ack(prep.action, ActionResult::Backend(BackendFact::Applied));
     let stage = f.take(|b| {
         matches!(
             b,
@@ -373,16 +374,16 @@ fn failed_resource_settlement_after_success_is_supervision_failure_without_false
     let resources = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::FinishResources { .. })
+            LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
         )
     });
     let error = novarocks_logical_execution::failure::query_failure(
-        novarocks_coordination_types::QueryFailureReason::NativeFuturePanicked,
+        novarocks_coordination_types::QueryFailureReason::BackendFuturePanicked,
         "original resources failed to exit",
     );
     f.ack(
         resources.action,
-        ActionResult::Native(NativeFact::Failed {
+        ActionResult::Backend(BackendFact::Failed {
             execution: activation(1).execution(),
             failure: FailureReport {
                 error: error.clone(),

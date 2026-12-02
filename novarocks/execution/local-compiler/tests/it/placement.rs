@@ -57,7 +57,7 @@ impl Route {
                 },
             },
             definition: HashDefinition {
-                algorithm: PartitionHashAlgorithm::NativeHierarchicalV1,
+                algorithm: PartitionHashAlgorithm::HierarchicalV1,
             },
         };
         match self {
@@ -78,7 +78,7 @@ impl Route {
                 scheme: BucketPartitionScheme {
                     space: PartitionSpaceId::try_new([33; 32]).unwrap(),
                     bucket_count: 16,
-                    hash: PartitionHashAlgorithm::NativeBucketCrc32V1,
+                    hash: PartitionHashAlgorithm::BucketCrc32V1,
                     layout: BucketLayoutAlgorithm::DenseZeroBasedV1,
                     ordinal_domain: BucketOrdinalDomainProof {
                         first_ordinal: 0,

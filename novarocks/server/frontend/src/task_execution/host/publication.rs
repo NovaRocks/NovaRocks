@@ -307,7 +307,7 @@ impl OriginalDiagnosticRecords for AttemptDiagnosticSources {
     }
 }
 
-/// One report's writer. This travels with its original paid Native input and
+/// One report's writer. This travels with its original paid Backend input and
 /// borrows the canonical acknowledgement before the passive fact can become
 /// visible. Only a settled Release can contribute to the Core's frontier.
 pub(crate) struct DiagnosticReleaseReport {
@@ -566,7 +566,7 @@ impl OriginalHostFailure {
             Self::Publication(PublicationError::Protocol(original)) => original.preparation_input(),
             Self::Publication(_) => ExecutionFailureInput::new(
                 QueryFailureReason::PreparationProtocol.failure_fact(),
-                SafeDetail::truncating("Native attempt publication failed"),
+                SafeDetail::truncating("Attempt publication failed"),
                 ExecutionFailureSite::Coordinator,
             ),
         }

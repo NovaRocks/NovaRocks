@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Route the original Abort through Native. Only explicit logical-owner
+//! Route the original Abort through the backend. Only explicit logical-owner
 //! failure gives this attempt authority to issue stand-down operations.
 
 use crate::port_output::{AbortIssueSettlement, AttemptToLogicalBody};

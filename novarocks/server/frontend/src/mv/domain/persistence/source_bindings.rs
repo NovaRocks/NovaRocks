@@ -517,8 +517,7 @@ fn codec_failure(
     error: novarocks_mv::persistence::codec::PersistenceCodecError,
 ) -> crate::mv::domain::application::MvApplicationError {
     let message = error.to_string();
-    invalid(message)
-        .with_original_failure(novarocks_failure_types::SharedFailureCause::new(error))
+    invalid(message).with_original_failure(novarocks_failure_types::SharedFailureCause::new(error))
 }
 
 fn bind_relation_fields(
@@ -714,14 +713,22 @@ mod original_codec_failure_tests {
     use novarocks_failure_types::{FailureClass, FailureProjection};
     #[test]
     fn actual_binding_document_decode_failure_keeps_its_codec_source_through_create() {
-        let error = novarocks_mv::persistence::codec::keyed::decode_binding(&[0xff])
-            .unwrap_err();
-        assert!(matches!(&error, novarocks_mv::persistence::codec::PersistenceCodecError::ProtobufDecode(_) | novarocks_mv::persistence::codec::PersistenceCodecError::MalformedWire(_)));
+        let error = novarocks_mv::persistence::codec::keyed::decode_binding(&[0xff]).unwrap_err();
+        assert!(matches!(
+            &error,
+            novarocks_mv::persistence::codec::PersistenceCodecError::ProtobufDecode(_)
+                | novarocks_mv::persistence::codec::PersistenceCodecError::MalformedWire(_)
+        ));
         let expected = error.failure_fact();
         let application = codec_failure(error);
         let cause = application.original_failure().unwrap().clone();
-        assert!(matches!(cause.downcast_ref::<novarocks_mv::persistence::codec::PersistenceCodecError>(),
-            Some(novarocks_mv::persistence::codec::PersistenceCodecError::ProtobufDecode(_) | novarocks_mv::persistence::codec::PersistenceCodecError::MalformedWire(_))));
+        assert!(matches!(
+            cause.downcast_ref::<novarocks_mv::persistence::codec::PersistenceCodecError>(),
+            Some(
+                novarocks_mv::persistence::codec::PersistenceCodecError::ProtobufDecode(_)
+                    | novarocks_mv::persistence::codec::PersistenceCodecError::MalformedWire(_)
+            )
+        ));
         let selected = crate::mv::command::project_product_failure_for_test(application);
         assert_eq!(selected.failure_cause(), Some(&cause));
         assert_eq!(cause.failure_fact(), expected);

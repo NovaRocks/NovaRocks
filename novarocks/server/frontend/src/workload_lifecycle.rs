@@ -18,7 +18,7 @@
 //! FE-local serving lifecycle and sanitized management observation.
 //!
 //! Design: ADR-0121. This owner deliberately has no knowledge of MySQL,
-//! Native transport, a background scheduler, or business-root ownership. Its
+//! RPC transport, a background scheduler, or business-root ownership. Its
 //! query application owns the serving-admission linearization; this owner
 //! retains only sanitized catalog and management observation.
 

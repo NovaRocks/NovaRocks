@@ -82,10 +82,8 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::datatypes::{DataType, Field, Schema};
-    use novarocks_iceberg_functions::{
-        ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration,
-    };
     use novarocks_functions::EngineFunctionCatalogBuilder;
+    use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration};
     use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
     use novarocks_spi::connector::{
         StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,

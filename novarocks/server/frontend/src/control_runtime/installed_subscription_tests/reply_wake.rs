@@ -16,10 +16,10 @@
 // under the License.
 
 //! Ordinary reply panic on the same installed Source and service bank.
-//! Finite ProtocolRecipe carrier, no Worker execution or Native M5 claim.
+//! Finite ProtocolRecipe carrier, no Worker execution or Backend M5 claim.
 use super::*;
 use crate::fixtures::history::{CapturedHistory, WorkExpectation, WorkObservation};
-use crate::fixtures::native_recipe::{
+use crate::fixtures::recipe::{
     ActualLogicalCase, OriginalRecipeContext, OriginalRecipeOperands, OriginalRecipeProcessPolicy,
     PreparedOriginalRecipeProcess, RecipeRoot, install_original_recipe,
     prepare_original_recipe_process_with_policy,
@@ -105,8 +105,9 @@ struct Endpoint {
     window: Option<novarocks_workload_control::ResultWindowGrant>,
     logical: Option<ActualLogicalCase>,
     output: Option<ProfileComputationOutput>,
-    cohort:
-        Option<crate::query_execution::native_execution_adapter::source_cohort::NativeSourceCohort>,
+    cohort: Option<
+        crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
+    >,
     installed: Option<Arc<crate::task_execution::host::install::InstalledAttemptHost>>,
     result: Option<Result<ExecutionOutputObligation, QueryExecutionError>>,
     exit: Option<LogicalExecutionExitReceipt>,
@@ -338,10 +339,8 @@ async fn run() {
     let selected =
         SelectedTaskTermination::new(root, TerminationDetail::Failed(original_task_failure()));
     let expected =
-        novarocks_query::execution_error::ExecutionFailureInput::from_selected_task(
-            &selected,
-        )
-        .unwrap();
+        novarocks_query::execution_error::ExecutionFailureInput::from_selected_task(&selected)
+            .unwrap();
     peer.publish_single_root_terminal(Some(original_task_failure()))
         .unwrap();
     // Do not replace the exact registered reply Waker before its real send.
@@ -490,7 +489,7 @@ async fn run() {
         );
     }
     original.primary.exit = Some(exit_result.unwrap().unwrap());
-    // The activated Native return has its own paid-return receipt. Physical
+    // The activated Backend return has its own paid-return receipt. Physical
     // AP/LP job/Source exit is checked independently below; this enum proves
     // neither a raw-cause Drop nor process/WC responsibility reclamation.
     assert_eq!(
@@ -499,8 +498,8 @@ async fn run() {
     );
     {
         let view = original.primary.exit.as_ref().unwrap().view();
-        assert_eq!(view.pending_native_returns(), 0);
-        assert!(view.native_preparation_exited());
+        assert_eq!(view.pending_backend_returns(), 0);
+        assert!(view.backend_preparation_exited());
     }
     assert!(matches!(
         original
@@ -657,7 +656,7 @@ async fn run() {
         .unwrap()
         .unwrap(),
     );
-    // The activated Native return has its own paid-return receipt. Physical
+    // The activated Backend return has its own paid-return receipt. Physical
     // AP/LP job/Source exit is checked independently below; this enum proves
     // neither a raw-cause Drop nor process/WC responsibility reclamation.
     assert_eq!(
@@ -666,8 +665,8 @@ async fn run() {
     );
     {
         let view = original.sibling.exit.as_ref().unwrap().view();
-        assert_eq!(view.pending_native_returns(), 0);
-        assert!(view.native_preparation_exited());
+        assert_eq!(view.pending_backend_returns(), 0);
+        assert!(view.backend_preparation_exited());
     }
     assert!(
         *original
@@ -708,7 +707,7 @@ async fn run() {
     assert!(!sibling_peer.subscription_requests().is_empty());
     // Both original AP/LP Sources have actually exited before these finite
     // test servers are stopped. These are the peers' own actual Joins, not
-    // evidence for Native/raw/WC exit in the retained primary process.
+    // evidence for Backend/raw/WC exit in the retained primary process.
     assert!(original.peer.as_mut().unwrap().settle().await);
     assert!(original.sibling_peer.as_mut().unwrap().settle().await);
     let residual = bootstrap.workload.snapshot();

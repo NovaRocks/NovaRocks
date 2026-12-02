@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Frozen scalar semantic facts compared with canonical Native storage.
+//! Frozen scalar semantic facts compared with canonical storage.
 //! This check does not infer logical Json/Variant/opaque identity from Arrow.
 //! The frozen schema supplies that authority; runtime owners separately verify
 //! actual encoded carriers and their original backing policy separately.

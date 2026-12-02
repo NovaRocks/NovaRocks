@@ -24,12 +24,12 @@ mod publication;
 mod publication_outcomes;
 
 use super::drive_until_with_original_clock;
-use crate::fixtures::native_recipe::{
+use crate::fixtures::recipe::{
     ActualLogicalCase, OriginalRecipeContext, OriginalRecipeOperands,
     PreparedOriginalRecipeProcess, install_original_recipe, prepare_original_recipe_process,
 };
-use crate::native::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
 use crate::query_execution::{
+    backend_execution_adapter::source_cohort::BackendSourceCohort,
     internal_consumer::{
         decoded::{
             DecodedConsumerRuntime, ReadyStatisticsComputation, StatisticsComputationOutput,
@@ -39,9 +39,9 @@ use crate::query_execution::{
         test_fixture::internal_statistics_encoded_description,
     },
     internal_result_cpu::InternalResultCpuOwner,
-    native_execution_adapter::source_cohort::NativeSourceCohort,
     statistics::StatisticsCollectionProgram,
 };
+use crate::rpc::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
 use arrow::{
     array::{ArrayRef, BinaryArray, Int32Builder, ListBuilder, MapBuilder, StringArray},
     datatypes::{DataType, Field, Schema},
@@ -346,7 +346,7 @@ struct ActualStatisticsRun {
     workload: Option<WorkloadControl>,
     supervisor: Option<LogicalExecutionSupervisor>,
     capacity: ResultCapacityHandle,
-    cohort: Option<NativeSourceCohort>,
+    cohort: Option<BackendSourceCohort>,
     output: Option<StatisticsComputationOutput>,
     custody: Option<Arc<DomainCpuCustody>>,
     binding: Option<QueryResultCapacityBinding>,
@@ -358,7 +358,7 @@ struct ActualStatisticsRun {
     >,
     publication_future:
         Option<crate::statistics::attempt_executor::publication_fixture::PublicationFuture>,
-    publication_cleanup_gate: Option<Arc<crate::fixtures::native_recipe::ReadCloseGate>>,
+    publication_cleanup_gate: Option<Arc<crate::fixtures::recipe::ReadCloseGate>>,
     session_publication_close_future: Option<crate::statistics::attempt_executor::publication_fixture::session_close::SessionPublicationCloseFuture>,
     installed: Option<Arc<crate::task_execution::host::install::InstalledAttemptHost>>,
     cpu_owner: InternalResultCpuOwner,
@@ -388,7 +388,7 @@ impl ActualStatisticsRun {
             .probe
             .graph_capture_requested
             .store(true, std::sync::atomic::Ordering::Release);
-        // The original fixture author runs once inside the Native activation,
+        // The original fixture author runs once inside the Backend activation,
         // after the real execution identity exists. Only a Weak is observed.
         self.logical
             .as_ref()
@@ -432,7 +432,7 @@ impl ActualStatisticsRun {
             peer.enable_single_root_encoded_result(
                 root_task,
                 kind,
-                Bytes::from(crate::fixtures::native_recipe::original_statistics_body()),
+                Bytes::from(crate::fixtures::recipe::original_statistics_body()),
                 1,
             )
             .unwrap();
@@ -524,10 +524,8 @@ impl ActualStatisticsRun {
                 root_task,
                 novarocks_execution_contract::TerminationDetail::Failed(original_failure()),
             );
-            novarocks_query::execution_error::ExecutionFailureInput::from_selected_task(
-                &selected,
-            )
-            .unwrap()
+            novarocks_query::execution_error::ExecutionFailureInput::from_selected_task(&selected)
+                .unwrap()
         });
         if case == StatisticsRecipeCase::OriginalFailureStreamAfterEnd {
             let error = novarocks_query::api::QueryExecutionError::from_execution(
@@ -546,11 +544,14 @@ impl ActualStatisticsRun {
                 .expect("same live bound Internal consumer");
             // Component injection into the actual consumer only. This is NOT
             // an LP-emitted effect, AP acceptance, current-ticket or exit claim.
-            let applied = original.execute(
-                novarocks_logical_execution::effect::ConsumerEffect::PublishAttemptFailure {
-                    activation, error: error.clone(),
-                },
-            ).await;
+            let applied = original
+                .execute(
+                    novarocks_logical_execution::effect::ConsumerEffect::PublishAttemptFailure {
+                        activation,
+                        error: error.clone(),
+                    },
+                )
+                .await;
             assert!(matches!(
                 applied,
                 novarocks_logical_execution::input::ConsumerFact::Applied
@@ -579,7 +580,7 @@ impl ActualStatisticsRun {
         }
         // ProtocolFailureFirst obtains its exact failure only via the actual
         // covered status RPC. The stream case now resumes the same actual AP
-        // path as well; no additional Native/actor failure is submitted.
+        // path as well; no additional Backend/actor failure is submitted.
         self.peer
             .as_ref()
             .unwrap()
@@ -903,7 +904,7 @@ impl ActualStatisticsRun {
         let scope = root.owner.scope();
         root.owner.complete();
         root.business.release();
-        crate::fixtures::native_recipe::drive_typed(self.final_driver.as_mut().unwrap());
+        crate::fixtures::recipe::drive_typed(self.final_driver.as_mut().unwrap());
         tokio::time::timeout(wait, async {
             let released = scope.wait_released();
             tokio::pin!(released);
@@ -924,7 +925,7 @@ impl ActualStatisticsRun {
         .unwrap();
         drop(scope);
         self.workload.as_ref().unwrap().close_admission();
-        crate::fixtures::native_recipe::drive_typed(self.final_driver.as_mut().unwrap());
+        crate::fixtures::recipe::drive_typed(self.final_driver.as_mut().unwrap());
         if let Err(failure) = self.workload.take().unwrap().shutdown() {
             let (error, owner) = failure.into_parts();
             self.workload = Some(owner);
@@ -935,7 +936,7 @@ impl ActualStatisticsRun {
             .await
             .unwrap();
         self.data
-            .drain_native_outgoing_until(Instant::now() + wait)
+            .drain_rpc_outgoing_until(Instant::now() + wait)
             .await
             .unwrap();
         assert!(self.peer.take().unwrap().settle().await);
@@ -979,8 +980,8 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
         Some(&mut cpu_owner),
     );
     let (root, payload, stage, computation, retired) =
-        crate::fixtures::native_recipe::admit_statistics_originals(&workload, &mut joint);
-    let mut typed = crate::fixtures::native_recipe::TypedStatisticsCustody {
+        crate::fixtures::recipe::admit_statistics_originals(&workload, &mut joint);
+    let mut typed = crate::fixtures::recipe::TypedStatisticsCustody {
         root,
         payload,
         computation: Some(computation),
@@ -1000,7 +1001,7 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
     let compile = novarocks_sql::compiler::SqlCompileControl::unbounded();
     let (description, plan, recipe_root) =
         internal_statistics_encoded_description(&carrier, &compile).unwrap();
-    let program = crate::fixtures::native_recipe::original_program();
+    let program = crate::fixtures::recipe::original_program();
     let (consumer, offers, output) = statistics_computation_consumer(
         &description,
         plan,

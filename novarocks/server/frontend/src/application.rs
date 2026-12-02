@@ -56,7 +56,7 @@ use novarocks_workload_control::{
 
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
-use novarocks_rpc_trust::{NativeProcessIdentity, NativeTrust};
+use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
 use novarocks_spi::connector::ConnectorControlRoleBindingFactory;
 use novarocks_state_store::{StateStore, StateStoreProviderId};
 use novarocks_state_store_runtime::{
@@ -71,15 +71,15 @@ use crate::control_runtime::{
     FrontendAttemptRuntime, FrontendControlRuntime, FrontendControlRuntimeConfig,
     FrontendShutdownError, membership::MembershipShutdownError,
 };
-use crate::native::data_runtime::FrontendDataRuntime;
+use crate::query_execution::backend_execution_adapter::{
+    FrontendBackendLogicalExecutionLauncher, FrontendBackendLogicalExecutionRuntime,
+    FrontendLogicalExecutionBackendPort,
+};
 use crate::query_execution::lifecycle_diagnostics::{
     FrontendLifecycleDiagnostics, QueryLifecycleConvergenceReader,
 };
 use crate::query_execution::logical_execution::LogicalExecutionLauncher;
-use crate::query_execution::native_execution_adapter::{
-    FrontendLogicalExecutionNativePort, FrontendNativeLogicalExecutionLauncher,
-    FrontendNativeLogicalExecutionRuntime,
-};
+use crate::rpc::data_runtime::FrontendDataRuntime;
 use crate::topology::{ClusterBackendOpenConfig, ClusterBackendService};
 use crate::workload_lifecycle::{
     FrontendCatalogCounts, FrontendCatalogSnapshotIdentity, FrontendCatalogSourceMode,
@@ -91,7 +91,7 @@ use novarocks_catalog::{
     CatalogDesiredStateSourceInput, CatalogDesiredStateSourceMode, CatalogMaterializationConfig,
 };
 use novarocks_mv::state_store_repository::StateStoreMvRepository;
-use novarocks_native_adapter::FrontendNativeTransport;
+use novarocks_native_adapter::FrontendRpcTransport;
 
 const STATE_STORE_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const STATE_STORE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -112,19 +112,19 @@ const DEFAULT_LOGICAL_EXECUTION_PARTICIPATION_ISSUE_CAPACITY: NonZeroUsize =
     NonZeroUsize::new(16).unwrap();
 #[cfg(test)]
 #[cfg(test)]
-fn test_native_trust() -> Arc<NativeTrust> {
+fn test_rpc_trust() -> Arc<RpcTrust> {
     use novarocks_rpc_trust::{
-        DeploymentId, NativeCallerSubject, NativeTransportMode, ValidatedSharedSecret,
+        DeploymentId, RpcCallerSubject, RpcTransportMode, ValidatedSharedSecret,
     };
 
-    Arc::new(NativeTrust::new(
+    Arc::new(RpcTrust::new(
         DeploymentId::parse("frontend-application-test").expect("fixed test deployment id"),
         ValidatedSharedSecret::new(novarocks_secret::SecretValue::new(
             "0123456789abcdef0123456789abcdef",
         ))
         .expect("fixed test shared secret"),
-        NativeCallerSubject::parse("fe@127.0.0.1:19040").expect("fixed test caller subject"),
-        NativeTransportMode::Disabled,
+        RpcCallerSubject::parse("fe@127.0.0.1:19040").expect("fixed test caller subject"),
+        RpcTransportMode::Disabled,
     ))
 }
 
@@ -290,7 +290,7 @@ impl std::error::Error for FrontendApplicationError {
 struct FrontendExecutionRuntimeOwner {
     #[cfg(novarocks_dev_controls)]
     namespace: QueryProcessNamespace,
-    native_capacity_profile: crate::native_workload::FrontendWorkloadCapacityProfile,
+    capacity_profile: crate::workload::FrontendWorkloadCapacityProfile,
     clock: Arc<dyn novarocks_coordination_types::MonotonicClock>,
     #[expect(
         dead_code,
@@ -322,7 +322,7 @@ struct FrontendExecutionRuntimeOwner {
 
 pub use crate::query_execution::internal_result_cpu::FrontendResultCapacityProfile;
 
-/// Frozen native-read policy consumed while Server composes one Frontend role
+/// Frozen read policy consumed while Server composes one Frontend role
 /// graph.
 ///
 /// This belongs with the process execution runtime that supplies the client,
@@ -346,9 +346,9 @@ impl FrontendExecutionRuntimeOwner {
         result_profile: FrontendResultCapacityProfile,
         query_cpu_config: QueryCpuExecutorConfig,
         query_blocking_config: QueryBlockingExecutorConfig,
-        native_capacity_profile: crate::native_workload::FrontendWorkloadCapacityProfile,
+        capacity_profile: crate::workload::FrontendWorkloadCapacityProfile,
     ) -> Result<Self, FrontendApplicationError> {
-        native_capacity_profile
+        capacity_profile
             .validate_pool_declarations(&workload_config, query_blocking_config)
             .map_err(|error| {
                 FrontendApplicationError::new(
@@ -413,7 +413,7 @@ impl FrontendExecutionRuntimeOwner {
                 )
             })?;
         // Actual pool/factory capture precedes starting the logical-role service.
-        let native_capacity_sources = native_capacity_profile
+        let capacity_sources = capacity_profile
             .capture_sources(
                 &workload_config,
                 result_profile,
@@ -426,14 +426,16 @@ impl FrontendExecutionRuntimeOwner {
                     error,
                 )
             })?;
-        let progress_policy = FrontendWorkloadProgressPolicy::validate(
-            native_capacity_profile.policy().recheck_interval(),
-        )
-        .map_err(|error| {
-            FrontendApplicationError::new(FrontendApplicationErrorKind::WorkloadControlOpen, error)
-        })?;
-        let (_joint_admission, joint_driver) = native_capacity_profile
-            .install(&mut workload.owner, &native_capacity_sources)
+        let progress_policy =
+            FrontendWorkloadProgressPolicy::validate(capacity_profile.policy().recheck_interval())
+                .map_err(|error| {
+                    FrontendApplicationError::new(
+                        FrontendApplicationErrorKind::WorkloadControlOpen,
+                        error,
+                    )
+                })?;
+        let (_joint_admission, joint_driver) = capacity_profile
+            .install(&mut workload.owner, &capacity_sources)
             .map_err(|error| {
                 FrontendApplicationError::new(
                     FrontendApplicationErrorKind::WorkloadControlOpen,
@@ -456,9 +458,9 @@ impl FrontendExecutionRuntimeOwner {
         let (supervisor, logical_execution_client) = LogicalExecutionSupervisor::try_with_clock(
             &mut workload.owner,
             0,
-            native_capacity_profile.policy().turn_budget(),
+            capacity_profile.policy().turn_budget(),
             runtime.clone(),
-            Arc::new(FrontendLogicalExecutionNativePort),
+            Arc::new(FrontendLogicalExecutionBackendPort),
             namespace,
             frontend_process_id,
             supervisor_config,
@@ -474,7 +476,7 @@ impl FrontendExecutionRuntimeOwner {
             progress_policy,
         );
         Ok(Self {
-            native_capacity_profile,
+            capacity_profile,
             #[cfg(novarocks_dev_controls)]
             namespace,
             clock,
@@ -771,8 +773,7 @@ impl FrontendCatalogRoleRuntime {
     pub(crate) fn catalog_application_port(
         &self,
     ) -> Arc<dyn novarocks_catalog::CatalogApplicationPort> {
-        Arc::clone(&self.application)
-            as Arc<dyn novarocks_catalog::CatalogApplicationPort>
+        Arc::clone(&self.application) as Arc<dyn novarocks_catalog::CatalogApplicationPort>
     }
 
     pub(crate) fn connector_control_registry(
@@ -822,8 +823,7 @@ pub struct FrontendApplicationHost {
     /// Meets the attempt contract's host obligation to return abandoned
     /// attempts; see `state_store::sweeper`.
     abandoned_attempt_sweeper: Option<crate::state_store::AbandonedAttemptSweeper>,
-    mv_repository:
-        Option<Arc<novarocks_mv::state_store_repository::StateStoreMvRepository>>,
+    mv_repository: Option<Arc<novarocks_mv::state_store_repository::StateStoreMvRepository>>,
     state_store_host: Option<StateStoreHost>,
     state_store_opening: Option<FrontendStateStoreOpening>,
     startup: Option<FrontendStartupInput>,
@@ -840,8 +840,7 @@ pub struct FrontendApplicationHost {
     constant_policy: novarocks_functions::ConstantValidation,
     static_plan_carrier: crate::query_execution::package_freeze::CompiledPackageCarrier,
     required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
-    session_properties:
-        Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
+    session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
 }
 
 /// Matches the historical `[runtime] optimizer_query_mem_limit_bytes` default.
@@ -868,7 +867,7 @@ impl Default for FrontendQueryControlTimeouts {
 
 #[derive(Clone)]
 pub struct FrontendLogicalExecutionRuntimeConfig {
-    native_capacity_profile: crate::native_workload::FrontendWorkloadCapacityProfile,
+    capacity_profile: crate::workload::FrontendWorkloadCapacityProfile,
     supervisor: LogicalExecutionSupervisorConfig,
     workload: WorkloadConfig,
     result_profile: FrontendResultCapacityProfile,
@@ -879,10 +878,10 @@ impl FrontendLogicalExecutionRuntimeConfig {
         supervisor: LogicalExecutionSupervisorConfig,
         workload: WorkloadConfig,
         result_profile: FrontendResultCapacityProfile,
-        native_capacity_profile: crate::native_workload::FrontendWorkloadCapacityProfile,
+        capacity_profile: crate::workload::FrontendWorkloadCapacityProfile,
     ) -> Self {
         Self {
-            native_capacity_profile,
+            capacity_profile,
             supervisor,
             workload,
             result_profile,
@@ -892,8 +891,8 @@ impl FrontendLogicalExecutionRuntimeConfig {
     #[cfg(test)]
     fn test_capacity_profile(
         query_blocking: QueryBlockingExecutorConfig,
-    ) -> crate::native_workload::FrontendWorkloadCapacityProfile {
-        crate::native_workload::original_owner_test_profile(query_blocking)
+    ) -> crate::workload::FrontendWorkloadCapacityProfile {
+        crate::workload::original_owner_test_profile(query_blocking)
     }
 
     #[cfg(test)]
@@ -908,7 +907,7 @@ impl FrontendLogicalExecutionRuntimeConfig {
                     DEFAULT_REPLACEMENT_RESERVATION_VALID_FOR,
                 ),
             ),
-            crate::native_workload::original_owner_test_workload(),
+            crate::workload::original_owner_test_workload(),
             FrontendResultCapacityProfile::try_new(
                 novarocks_workload_control::ResultCapacityConfig::V1,
             )
@@ -1021,7 +1020,7 @@ mod statement_clock_tests {
 
 #[derive(Clone)]
 pub struct FrontendExecutionConfig {
-    native_capacity_profile: crate::native_workload::FrontendWorkloadCapacityProfile,
+    capacity_profile: crate::workload::FrontendWorkloadCapacityProfile,
     #[cfg(novarocks_dev_controls)]
     test_session: Option<crate::test_session::FrontendTestSessionConfig>,
     runtime_filter_worker_count: NonZeroUsize,
@@ -1032,8 +1031,7 @@ pub struct FrontendExecutionConfig {
     /// encodes a plan, and is never chosen per statement.
     static_plan_carrier: crate::query_execution::package_freeze::CompiledPackageCarrier,
     required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
-    session_properties:
-        Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
+    session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
     /// Cost budget frozen from `[runtime]` and handed to statement admission.
     ///
     /// SQL costing only ever sees the value admission froze; it never consults
@@ -1052,7 +1050,7 @@ pub struct FrontendExecutionConfig {
     /// one that configuration failed to supply.
     coordination_budgets: CoordinationBudgets,
     transport_budget: FrontendTaskTransportBudget,
-    /// Positive root-result payload credit placed on every Native fetch.
+    /// Positive root-result payload credit placed on every fetch.
     /// Elastic process-wide workers for already-admitted CPU preparation.
     query_cpu_executor_config: QueryCpuExecutorConfig,
     /// Fixed process-wide workers for legacy synchronous query command edges.
@@ -1092,9 +1090,7 @@ impl FrontendExecutionConfig {
         constant_policy: novarocks_functions::ConstantValidation,
         static_plan_carrier: crate::query_execution::package_freeze::CompiledPackageCarrier,
         required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
-        session_properties: Arc<
-            novarocks_query::sql::session::registry::SessionPropertyRegistry,
-        >,
+        session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
     ) -> Self {
         Self {
             #[cfg(novarocks_dev_controls)]
@@ -1118,7 +1114,7 @@ impl FrontendExecutionConfig {
                 DEFAULT_QUERY_BLOCKING_WORKER_COUNT,
                 DEFAULT_QUERY_BLOCKING_QUEUE_CAPACITY,
             ),
-            native_capacity_profile: logical_runtime.native_capacity_profile,
+            capacity_profile: logical_runtime.capacity_profile,
             logical_execution_supervisor: logical_runtime.supervisor,
             workload: logical_runtime.workload,
             result_profile: logical_runtime.result_profile,
@@ -1174,18 +1170,16 @@ impl FrontendExecutionConfig {
     pub(crate) fn try_with_empty_provider_read_profile_for_test(
         mut self,
     ) -> Result<Self, novarocks_workload_control::WorkError> {
-        use crate::native_workload::{
-            FrontendNativeCapacityInputs, FrontendWorkloadCapacityConfig,
-            FrontendWorkloadCapacityProfile,
+        use crate::workload::{
+            FrontendCapacityInputs, FrontendWorkloadCapacityConfig, FrontendWorkloadCapacityProfile,
         };
         let policy = FrontendWorkloadCapacityConfig::try_new(
             self.workload.scope_records_limit,
             NonZeroUsize::new(7).unwrap(),
             Duration::from_millis(25),
         )?;
-        let inputs =
-            FrontendNativeCapacityInputs::try_new(policy, self.query_blocking_executor_config)?;
-        self.native_capacity_profile = FrontendWorkloadCapacityProfile::try_for_native(
+        let inputs = FrontendCapacityInputs::try_new(policy, self.query_blocking_executor_config)?;
+        self.capacity_profile = FrontendWorkloadCapacityProfile::try_for(
             inputs,
             &self.workload,
             self.result_profile,
@@ -1315,8 +1309,8 @@ impl FrontendApplicationHost {
         execution: FrontendExecutionConfig,
         backend: ClusterBackendOpenConfig,
         data_runtime: Handle,
-        native_trust: Arc<NativeTrust>,
-        native_transport: FrontendNativeTransport,
+        native_trust: Arc<RpcTrust>,
+        rpc_transport: FrontendRpcTransport,
     ) -> Result<Self, FrontendApplicationError> {
         Self::open_with_role_factories_and_state_store_registry(
             receiving,
@@ -1327,7 +1321,7 @@ impl FrontendApplicationHost {
             Vec::new(),
             data_runtime,
             native_trust,
-            native_transport,
+            rpc_transport,
         )
         .await
     }
@@ -1340,8 +1334,8 @@ impl FrontendApplicationHost {
         backend: ClusterBackendOpenConfig,
         connector_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
         data_runtime: Handle,
-        native_trust: Arc<NativeTrust>,
-        native_transport: FrontendNativeTransport,
+        native_trust: Arc<RpcTrust>,
+        rpc_transport: FrontendRpcTransport,
     ) -> Result<Self, FrontendApplicationError> {
         if receiving.is_some() {
             return Err(FrontendApplicationError::server(
@@ -1356,7 +1350,7 @@ impl FrontendApplicationHost {
             connector_role_factories,
             data_runtime,
             native_trust,
-            native_transport,
+            rpc_transport,
         )?);
         receiving
             .as_mut()
@@ -1373,8 +1367,8 @@ impl FrontendApplicationHost {
         backend: ClusterBackendOpenConfig,
         connector_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
         data_runtime: Handle,
-        native_trust: Arc<NativeTrust>,
-        native_transport: FrontendNativeTransport,
+        native_trust: Arc<RpcTrust>,
+        rpc_transport: FrontendRpcTransport,
     ) -> Result<Self, FrontendApplicationError> {
         let connector_control = Arc::new(
             ConnectorControlHost::with_role_factories(connector_role_factories).map_err(
@@ -1394,7 +1388,7 @@ impl FrontendApplicationHost {
             connector_control,
             data_runtime,
             native_trust,
-            native_transport,
+            rpc_transport,
         )
     }
 
@@ -1405,11 +1399,10 @@ impl FrontendApplicationHost {
         backend: ClusterBackendOpenConfig,
         connector_control: Arc<ConnectorControlHost>,
         data_runtime: Handle,
-        native_trust: Arc<NativeTrust>,
-        native_transport: FrontendNativeTransport,
+        native_trust: Arc<RpcTrust>,
+        rpc_transport: FrontendRpcTransport,
     ) -> Result<Self, FrontendApplicationError> {
-        let durable_families =
-            [novarocks_mv::state_family::MV_ACCELERATOR_STATE_FAMILY];
+        let durable_families = [novarocks_mv::state_family::MV_ACCELERATOR_STATE_FAMILY];
         validate_persistent_state_families(&durable_families).map_err(|error| {
             FrontendApplicationError::new(
                 FrontendApplicationErrorKind::StateFamilyRegistration,
@@ -1437,11 +1430,11 @@ impl FrontendApplicationHost {
                 .map_err(FrontendApplicationError::state_store)
             })
             .transpose()?;
-        // The role composition root mints one identity for both signed Native
+        // The role composition root mints one identity for both signed
         // calls and logical execution. Transport subjects remain diagnostic.
         let frontend_process_id = FrontendProcessId::new_v7();
         native_trust
-            .bind_process_identity(NativeProcessIdentity::Frontend(frontend_process_id))
+            .bind_process_identity(RpcProcessIdentity::Frontend(frontend_process_id))
             .map_err(|error| {
                 FrontendApplicationError::new(FrontendApplicationErrorKind::CoordinatorOpen, error)
             })?;
@@ -1461,20 +1454,20 @@ impl FrontendApplicationHost {
                 error.to_string(),
             )
         })?;
-        let data_runtime = FrontendDataRuntime::new_with_native_trust(
+        let data_runtime = FrontendDataRuntime::new_with_rpc_trust(
             data_runtime,
             native_trust,
-            native_transport,
+            rpc_transport,
             execution.transport_budget.into_codec(),
         )
         .map_err(|error| {
             FrontendApplicationError::new(FrontendApplicationErrorKind::CoordinatorOpen, error)
         })?;
-        // Same original Native owners, checked before any logical-role service.
-        let native_capacity_profile = execution
-            .native_capacity_profile
+        // Same original owners, checked before any logical-role service.
+        let capacity_profile = execution
+            .capacity_profile
             .clone()
-            .with_native_sources(&data_runtime)
+            .with_sources(&data_runtime)
             .map_err(|error| {
                 FrontendApplicationError::new(
                     FrontendApplicationErrorKind::WorkloadControlOpen,
@@ -1490,7 +1483,7 @@ impl FrontendApplicationHost {
             execution.result_profile,
             execution.query_cpu_executor_config,
             execution.query_blocking_executor_config,
-            native_capacity_profile,
+            capacity_profile,
         )?;
         let catalog_runtime_projection =
             crate::catalog_application::CatalogRuntimeProjection::new();
@@ -1597,7 +1590,7 @@ impl FrontendApplicationHost {
         }
 
         // Open the original Shared Apply bank after Host takes its owner and
-        // before Native callers receive projections.
+        // before RPC callers receive projections.
         if let Err(error) = host.data_runtime.open_shared_apply_bank() {
             return Err(host
                 .cleanup_open_error(FrontendApplicationError::new(
@@ -1743,8 +1736,8 @@ impl FrontendApplicationHost {
         }) {
             return Err(host.cleanup_open_error(error).await);
         }
-        let process_observation = Arc::clone(host.topology())
-            as novarocks_query::api::BackendProcessObservationService;
+        let process_observation =
+            Arc::clone(host.topology()) as novarocks_query::api::BackendProcessObservationService;
         let pollers = NonZeroUsize::new(host.data_runtime.handle().metrics().num_workers())
             .expect("the role data runtime has at least one worker");
         match FrontendControlRuntime::start(
@@ -1753,7 +1746,7 @@ impl FrontendApplicationHost {
                 clock: Arc::clone(&host.execution_runtime_owner.clock),
                 workload_scope_limit: NonZeroUsize::new(
                     host.execution_runtime_owner
-                        .native_capacity_profile
+                        .capacity_profile
                         .policy()
                         .scope_limit(),
                 )
@@ -1776,9 +1769,7 @@ impl FrontendApplicationHost {
         Ok(())
     }
 
-    pub fn catalog_application_port(
-        &self,
-    ) -> Arc<dyn novarocks_catalog::CatalogApplicationPort> {
+    pub fn catalog_application_port(&self) -> Arc<dyn novarocks_catalog::CatalogApplicationPort> {
         let application = self.catalog_role_runtime().catalog_application_port();
         self.catalog_runtime_projection
             .bind_application(application)
@@ -1829,12 +1820,12 @@ impl FrontendApplicationHost {
     }
 
     /// The deployment identity is server-owned configuration, retained through
-    /// the authenticated native-trust capability. Frontend management uses it
+    /// the authenticated rpc-trust capability. Frontend management uses it
     /// only as its process-local owner identity; it never reads StateStore or
     /// target metadata to infer an owner.
     pub(crate) fn frontend_process_id(&self) -> FrontendProcessId {
         match self.data_runtime.native_trust().local_process_identity() {
-            Some(NativeProcessIdentity::Frontend(process)) => process,
+            Some(RpcProcessIdentity::Frontend(process)) => process,
             _ => unreachable!("frontend role binds its process identity before composition"),
         }
     }
@@ -1909,7 +1900,7 @@ impl FrontendApplicationHost {
     ) -> Result<(), FrontendApplicationError> {
         let source_slots = std::num::NonZeroUsize::new(
             self.execution_runtime_owner
-                .native_capacity_profile
+                .capacity_profile
                 .policy()
                 .scope_limit(),
         )
@@ -1926,12 +1917,10 @@ impl FrontendApplicationHost {
 
     #[cfg(test)]
     pub(crate) fn install_statement_control_for_test(&mut self) {
-        let owner = Arc::new(
-            novarocks_query::query_control::QueryApplicationControl::default(),
-        );
-        self.install_statement_control(
-            novarocks_query::session_control::QueryControlService::new(owner),
-        )
+        let owner = Arc::new(novarocks_query::query_control::QueryApplicationControl::default());
+        self.install_statement_control(novarocks_query::session_control::QueryControlService::new(
+            owner,
+        ))
         .expect("install the original test statement-control owner");
     }
 
@@ -2115,7 +2104,7 @@ impl FrontendApplicationHost {
     /// Cloneable handle for the one process-owned Connector blocking-I/O
     /// supervisor. SQL session initialization submits external catalog
     /// metadata here, never local catalog lookups.
-    /// The same role-owned Native data view; this creates no new cache/root.
+    /// The same role-owned data view; this creates no new cache/root.
     pub(crate) fn write_data_runtime(&self) -> FrontendDataRuntime {
         self.data_runtime.clone()
     }
@@ -2139,14 +2128,14 @@ impl FrontendApplicationHost {
             .attempts()
     }
 
-    /// Materializes the native-read launcher while Server constructs its
+    /// Materializes the read launcher while Server constructs its
     /// immutable role products. The returned launcher owns no process
     /// lifecycle state; it only joins the Host-owned execution runtime with
     /// the role's fixed topology and data-plane capabilities.
     pub(crate) fn build_logical_execution_launcher(&self) -> Arc<dyn LogicalExecutionLauncher> {
         let topology = Arc::clone(self.topology());
         let config = self.query_runtime;
-        let native_runtime = FrontendNativeLogicalExecutionRuntime::new(
+        let backend_runtime = FrontendBackendLogicalExecutionRuntime::new(
             Arc::clone(&topology) as novarocks_query::api::BackendTopologyService,
             topology as novarocks_query::api::BackendProcessObservationService,
             self.data_runtime.clone(),
@@ -2159,17 +2148,17 @@ impl FrontendApplicationHost {
             Arc::clone(&self.execution_runtime_owner.clock),
         );
         #[cfg(novarocks_dev_controls)]
-        let native_runtime = match &self.test_session {
-            Some(session) => native_runtime.with_test_controls(
-                session.native.clone(),
+        let backend_runtime = match &self.test_session {
+            Some(session) => backend_runtime.with_test_controls(
+                session.rpc_controls.clone(),
                 session.observation.clone(),
                 session.statement.as_ref().map(Arc::downgrade),
             ),
-            None => native_runtime,
+            None => backend_runtime,
         };
-        Arc::new(FrontendNativeLogicalExecutionLauncher::new(
+        Arc::new(FrontendBackendLogicalExecutionLauncher::new(
             self.logical_execution_client(),
-            native_runtime,
+            backend_runtime,
         )) as Arc<dyn LogicalExecutionLauncher>
     }
 
@@ -2204,18 +2193,17 @@ impl FrontendApplicationHost {
     pub fn start_report_server(
         &self,
         bind_addr: std::net::SocketAddr,
-        native_trust: Arc<NativeTrust>,
-        native_transport: FrontendNativeTransport,
-        native_ingress: novarocks_native_adapter::native_server::NativeIngressConfig,
-    ) -> Result<crate::native::report_server::FrontendReportListener, FrontendApplicationError>
-    {
-        crate::native::report_server::FrontendReportListener::start(
+        native_trust: Arc<RpcTrust>,
+        rpc_transport: FrontendRpcTransport,
+        rpc_ingress: novarocks_native_adapter::rpc_server::RpcIngressConfig,
+    ) -> Result<crate::rpc::report_server::FrontendReportListener, FrontendApplicationError> {
+        crate::rpc::report_server::FrontendReportListener::start(
             bind_addr,
             self.backend_membership_ingress(),
             self.lifecycle_convergence_reader(),
             native_trust,
-            native_transport,
-            native_ingress,
+            rpc_transport,
+            rpc_ingress,
             self.data_runtime.transport_admission().clone(),
         )
         .map_err(FrontendApplicationError::server)
@@ -2227,19 +2215,18 @@ impl FrontendApplicationHost {
         &self,
         host: &str,
         port: u16,
-        native_trust: Arc<NativeTrust>,
-        native_transport: FrontendNativeTransport,
-        native_ingress: novarocks_native_adapter::native_server::NativeIngressConfig,
-    ) -> Result<crate::native::report_server::FrontendReportListener, FrontendApplicationError>
-    {
-        crate::native::report_server::FrontendReportListener::start_from_host(
+        native_trust: Arc<RpcTrust>,
+        rpc_transport: FrontendRpcTransport,
+        rpc_ingress: novarocks_native_adapter::rpc_server::RpcIngressConfig,
+    ) -> Result<crate::rpc::report_server::FrontendReportListener, FrontendApplicationError> {
+        crate::rpc::report_server::FrontendReportListener::start_from_host(
             host,
             port,
             self.backend_membership_ingress(),
             self.lifecycle_convergence_reader(),
             native_trust,
-            native_transport,
-            native_ingress,
+            rpc_transport,
+            rpc_ingress,
             self.data_runtime.transport_admission().clone(),
         )
         .map_err(FrontendApplicationError::server)
@@ -2251,9 +2238,7 @@ impl FrontendApplicationHost {
     }
 
     /// Frontend composition-time topology leaf used by FE-owned services.
-    pub fn backend_topology_port(
-        &self,
-    ) -> novarocks_query::api::BackendTopologyService {
+    pub fn backend_topology_port(&self) -> novarocks_query::api::BackendTopologyService {
         Arc::clone(self.topology()) as novarocks_query::api::BackendTopologyService
     }
 
@@ -2481,7 +2466,7 @@ impl FrontendApplicationHost {
         // Execution and heartbeat shutdown precede Apply close. Retain this
         // original role owner in Host on timeout so a shutdown retry joins
         // the SAME records and handles.
-        trace_shutdown_stage("native_apply_join_started");
+        trace_shutdown_stage("apply_join_started");
         if let Err(error) = self.data_runtime.drain_original_apply_until(deadline).await {
             if !self.data_runtime.original_apply_joined() {
                 return Err(match primary_error {
@@ -2495,24 +2480,20 @@ impl FrontendApplicationHost {
                 primary_error = Some(error);
             }
         }
-        trace_shutdown_stage("native_apply_join_returned");
-        // Role-owned callers have reached the Native tail. Close future calls,
+        trace_shutdown_stage("apply_join_returned");
+        // Role-owned callers have reached the tail. Close future calls,
         // retire cache aliases and wait for the original public IO/body exits
         // before StateStore, using the same absolute Host deadline.
         // This observation does not replace original caller task/F joins or
         // prove every escaped clone's undispatched stream reservation exited.
-        trace_shutdown_stage("native_outgoing_join_started");
-        if let Err(error) = self
-            .data_runtime
-            .drain_native_outgoing_until(deadline)
-            .await
-        {
+        trace_shutdown_stage("outgoing_join_started");
+        if let Err(error) = self.data_runtime.drain_rpc_outgoing_until(deadline).await {
             return Err(match primary_error {
                 Some(primary) => format!("{primary}; cleanup failed: {error}"),
                 None => error,
             });
         }
-        trace_shutdown_stage("native_outgoing_joined");
+        trace_shutdown_stage("outgoing_joined");
         // The same cadence's final pass borrows the Host-owned evidence
         // inventory. A waiting timeout retains that inventory and queued debt.
         if let Some(sweeper) = self.abandoned_attempt_sweeper.as_ref() {
@@ -2630,9 +2611,9 @@ mod tests {
     use super::{
         FrontendApplicationError, FrontendApplicationErrorKind, FrontendApplicationHost,
         FrontendExecutionConfig, FrontendExecutionRuntimeOwner, FrontendResultCapacityProfile,
-        LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig, test_native_trust,
+        LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig, test_rpc_trust,
     };
-    use novarocks_native_adapter::FrontendNativeTransport;
+    use novarocks_native_adapter::FrontendRpcTransport;
 
     const DESCRIPTOR: StateStoreProviderDescriptor = StateStoreProviderDescriptor::new(
         TEST_STATE_STORE_PROVIDER_ID,
@@ -2644,12 +2625,12 @@ mod tests {
     #[tokio::test]
     async fn deadline_supervisor_keeps_an_observed_join_terminal_on_shutdown_retry() {
         let profile =
-            crate::native_workload::original_owner_test_profile(QueryBlockingExecutorConfig::new(
+            crate::workload::original_owner_test_profile(QueryBlockingExecutorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
             ));
         let mut workload = novarocks_workload_control::WorkloadControl::try_new_counted(
-            crate::native_workload::original_owner_test_workload(),
+            crate::workload::original_owner_test_workload(),
         )
         .unwrap();
         let mut blocking = novarocks_query::cpu::QueryBlockingExecutorOwner::try_new(
@@ -2663,7 +2644,7 @@ mod tests {
         .unwrap();
         let sources = profile
             .capture_sources(
-                &crate::native_workload::original_owner_test_workload(),
+                &crate::workload::original_owner_test_workload(),
                 FrontendResultCapacityProfile::for_test(),
                 &blocking.executor(),
                 &cpu.runtime(),
@@ -2714,7 +2695,7 @@ mod tests {
                     Duration::from_secs(1),
                 ),
             ),
-            crate::native_workload::original_owner_test_workload(),
+            crate::workload::original_owner_test_workload(),
             FrontendResultCapacityProfile::for_test(),
             QueryCpuExecutorConfig::with_idle_keepalive(Duration::from_millis(20)),
             QueryBlockingExecutorConfig::new(
@@ -2764,7 +2745,7 @@ mod tests {
                     Duration::from_secs(1),
                 ),
             ),
-            crate::native_workload::original_owner_test_workload(),
+            crate::workload::original_owner_test_workload(),
             FrontendResultCapacityProfile::for_test(),
             QueryCpuExecutorConfig::with_idle_keepalive(Duration::from_millis(20)),
             QueryBlockingExecutorConfig::new(
@@ -2825,7 +2806,7 @@ mod tests {
                     Duration::from_secs(1),
                 ),
             ),
-            crate::native_workload::original_owner_test_workload(),
+            crate::workload::original_owner_test_workload(),
             FrontendResultCapacityProfile::for_test(),
             QueryCpuExecutorConfig::with_idle_keepalive(Duration::from_millis(20)),
             QueryBlockingExecutorConfig::new(
@@ -2936,8 +2917,8 @@ mod tests {
             backend,
             Vec::new(),
             tokio::runtime::Handle::current(),
-            test_native_trust(),
-            FrontendNativeTransport::plaintext(),
+            test_rpc_trust(),
+            FrontendRpcTransport::plaintext(),
         )
         .await
         .unwrap();
@@ -3047,8 +3028,8 @@ mod tests {
             backend,
             Vec::new(),
             tokio::runtime::Handle::current(),
-            test_native_trust(),
-            FrontendNativeTransport::plaintext(),
+            test_rpc_trust(),
+            FrontendRpcTransport::plaintext(),
         )
         .await
         .expect("host opens with a role-local catalog projection");

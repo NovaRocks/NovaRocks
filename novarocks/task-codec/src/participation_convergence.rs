@@ -21,8 +21,8 @@ use novarocks_execution_contract::task_execution::participation_convergence::{
     ParticipationConvergenceCursor, ParticipationConvergenceReceipt, ParticipationConvergenceState,
     ParticipationConvergenceVersion,
 };
-use novarocks_proto_codec::{FieldPath, ProtocolError};
 use novarocks_proto::novarocks;
+use novarocks_proto_codec::{FieldPath, ProtocolError};
 
 use crate::identity::{decode_participation_ref, encode_participation_ref};
 use crate::{invalid, invalid_enum, missing};

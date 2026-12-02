@@ -140,7 +140,7 @@ pub(crate) struct WritePublicationCall {
     drop_completed: bool,
     taken: bool,
     production_settled: bool,
-    health: novarocks_query::api::StatementNativeHealthFailure,
+    health: novarocks_query::api::StatementBackendHealthFailure,
     // Retires last, after both outcomes and the actual future.
     session: Arc<ConnectorWriteSession>,
 }
@@ -203,11 +203,10 @@ impl WritePublicationCall {
             drop_completed: false,
             taken: false,
             production_settled: false,
-            health:
-                novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                    "write publication local exit is unproven",
-                    Arc::new(PublicationExitUnproven),
-                ),
+            health: novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                "write publication local exit is unproven",
+                Arc::new(PublicationExitUnproven),
+            ),
             session,
         }
     }
@@ -310,9 +309,11 @@ impl WritePublicationCall {
             let receivable = match self.session.has_unreceived_productions() {
                 Ok(receivable) => !receivable,
                 Err(cause) => {
-                    self.health = novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                                "write production observation failed", Arc::new(cause),
-                            );
+                    self.health =
+                        novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                            "write production observation failed",
+                            Arc::new(cause),
+                        );
                     return Poll::Pending;
                 }
             };
@@ -323,9 +324,11 @@ impl WritePublicationCall {
             } {
                 Ok(notice) => notice,
                 Err(cause) => {
-                    self.health = novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                                "write production disposition could not be installed", Arc::new(cause),
-                            );
+                    self.health =
+                        novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                            "write production disposition could not be installed",
+                            Arc::new(cause),
+                        );
                     return Poll::Pending;
                 }
             };
@@ -385,7 +388,10 @@ impl WritePublicationCall {
             return Poll::Pending;
         }
         if let Err(cause) = self.retain_needed_for_close() {
-            self.health=novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven("write needed-ready close handoff failed",Arc::new(cause));
+            self.health = novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                "write needed-ready close handoff failed",
+                Arc::new(cause),
+            );
             return Poll::Pending;
         }
         let polled = self.poll_actual_completion(cx);
@@ -393,7 +399,10 @@ impl WritePublicationCall {
             && polled.is_pending()
             && let Err(cause) = self.retain_needed_for_close()
         {
-            self.health=novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven("write needed-ready close handoff failed",Arc::new(cause));
+            self.health = novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                "write needed-ready close handoff failed",
+                Arc::new(cause),
+            );
             return Poll::Pending;
         }
         polled
@@ -556,7 +565,7 @@ impl WritePublicationCall {
 
     pub(crate) fn local_health_failure(
         &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.poll_poisoned.then(|| self.health.clone())
     }
     pub(crate) fn outcome(&self) -> Option<&Outcome> {

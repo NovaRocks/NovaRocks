@@ -264,9 +264,7 @@ impl SplitAssignmentDriverError {
     pub(crate) fn execution_failure(
         &self,
     ) -> Option<novarocks_query::execution_error::ExecutionFailureInput> {
-        use novarocks_query::execution_error::{
-            ExecutionFailureInput, ExecutionFailureSite,
-        };
+        use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
         match self {
             Self::DeferredOpen { cause, .. } => Some(cause.clone().into_execution_failure_input()),
             Self::SourceClose { fact, detail, .. }

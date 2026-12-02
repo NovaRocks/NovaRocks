@@ -155,7 +155,7 @@ impl Default for ExchangeFlowLimits {
             2,
             Duration::from_secs(30),
             NonZeroUsize::new(
-                novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+                novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
             )
             .expect("the default exchange unit payload bound is nonzero"),
         )
@@ -235,7 +235,7 @@ impl ExecutionRuntime {
             Some(memory_authority.root().create_lane_shards()),
         ));
         let peer_calls = usize::try_from(
-            novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1
+            novarocks_execution_contract::result_support::ResultSupportGeometry::V1
                 .transport_exchange_inflight_per_peer,
         )
         .map_err(|error| ExecutionRuntimeConfigError::runtime(error.to_string()))?;
@@ -419,7 +419,7 @@ mod tests {
 
     fn unit_bound() -> NonZeroUsize {
         NonZeroUsize::new(
-            novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+            novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
         )
         .expect("default unit bound")
     }

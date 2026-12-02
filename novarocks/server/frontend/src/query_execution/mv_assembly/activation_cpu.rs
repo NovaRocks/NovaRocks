@@ -24,14 +24,12 @@ use crate::mv::domain::iceberg_refresh::async_preparation::private_aggregate_ref
     AggregateScopedRepairKind, AppendOnlyAggregateKind,
 };
 use crate::query_execution::{
-    mv_native_write::{PreparedMvNativeWriteAssembly, PreparedMvNativeWriteParts},
+    mv_write::{PreparedMvWriteAssembly, PreparedMvWriteParts},
     package_freeze::CompiledPackageCarrier,
     provider_read_facts::FrozenProviderRead,
     write_session::ConnectorWriteSession,
 };
-use novarocks_query::preparation::{
-    CompletedPhysicalPlanCandidate, FinalPlanRuntimeAccess,
-};
+use novarocks_query::preparation::{CompletedPhysicalPlanCandidate, FinalPlanRuntimeAccess};
 use novarocks_spi::connector::{StatisticsRequiredAggregation, write_stack::WriteTargetOrdinal};
 use novarocks_sql::{
     compiler::{
@@ -474,8 +472,7 @@ impl MvWriteAnalysis {
 }
 
 pub(crate) struct MvWriteFinishInput {
-    pub(crate) capacity:
-        novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+    pub(crate) capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     pub(crate) continuation: Option<MvWriteContinuation>,
     pub(crate) facts: Option<Vec<ProviderReadFact>>,
     pub(crate) access: Option<FinalPlanRuntimeAccess<FrozenProviderRead>>,
@@ -485,7 +482,7 @@ pub(crate) struct MvWriteFinishInput {
     pub(crate) control: SqlCompileControl,
 }
 impl MvWriteFinishInput {
-    fn finish(&mut self) -> Result<PreparedMvNativeWriteParts, MvApplicationError> {
+    fn finish(&mut self) -> Result<PreparedMvWriteParts, MvApplicationError> {
         use novarocks_sql::planning::dml::*;
         let targets = DmlFinalizedWriteTargetSet::try_new(
             self.session
@@ -566,13 +563,13 @@ impl MvWriteFinishInput {
                 &self.control,
                 &self.capacity,
             )
-            .map_err(crate::query_execution::mv_native_write::encode_compile_error)
+            .map_err(crate::query_execution::mv_write::encode_compile_error)
             .map_err(MvApplicationError::from_compile)?;
         let encoded = encoded
             .prepare_access(access)
-            .map_err(crate::query_execution::mv_native_write::encode_compile_error)
+            .map_err(crate::query_execution::mv_write::encode_compile_error)
             .map_err(MvApplicationError::from_compile)?;
-        PreparedMvNativeWriteParts::try_new(encoded, version, Some(self.options.clone()))
+        PreparedMvWriteParts::try_new(encoded, version, Some(self.options.clone()))
             .map_err(contract_error)
     }
 }
@@ -636,7 +633,7 @@ pub(crate) enum MvWriteActivationOutput {
     PrefixStatic(Box<super::aggregate_prefix::AggregatePrefixPlanParts>),
     Analyzed(Box<MvWriteAnalysis>),
     ProviderNeeds(Box<MvWriteProviderNeeds>),
-    Static(Box<PreparedMvNativeWriteParts>),
+    Static(Box<PreparedMvWriteParts>),
     PublicationPrepared,
     Create(Box<super::create_publication::CreatePublicationOutput>),
 }
@@ -762,7 +759,7 @@ impl MvWriteActivationOriginal {
     /// was borrowed; this receiving step performs only the original move.
     pub(crate) fn take_assembly_in(
         &self,
-        target: &mut Option<PreparedMvNativeWriteAssembly>,
+        target: &mut Option<PreparedMvWriteAssembly>,
     ) -> Result<(), &'static str> {
         if target.is_some() {
             return Err("MV assembly receiver is occupied");

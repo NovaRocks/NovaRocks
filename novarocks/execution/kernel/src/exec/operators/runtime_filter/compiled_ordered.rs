@@ -362,9 +362,9 @@ impl CompiledOrderedScanEvaluator {
                 .map_err(|cause| {
                     let detail = match cause {
                         LiveCursorViolation::NewerVersionWithoutArtifact => format!(
-                            "native ordered runtime-filter binding_id={} reported a newer live version without artifact", specification.contract.binding_id().get()),
+                            "ordered runtime-filter binding_id={} reported a newer live version without artifact", specification.contract.binding_id().get()),
                         LiveCursorViolation::Regressed => format!(
-                            "native ordered runtime-filter binding_id={} live cursor regressed", specification.contract.binding_id().get()),
+                            "ordered runtime-filter binding_id={} live cursor regressed", specification.contract.binding_id().get()),
                     };
                     contract_failure(detail)
                 })?;

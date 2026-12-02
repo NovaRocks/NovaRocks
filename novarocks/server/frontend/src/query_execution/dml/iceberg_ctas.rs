@@ -504,8 +504,9 @@ mod tests {
     fn parse_create_table_without_if_not_exists_flag_is_false() {
         use novarocks_sql_parser::ast::{StatementSaveMode, TrinoStatement};
 
-        let parsed = novarocks_sql_parser::parser::parse_statement("CREATE TABLE t AS SELECT 1 AS x")
-            .expect("parse");
+        let parsed =
+            novarocks_sql_parser::parser::parse_statement("CREATE TABLE t AS SELECT 1 AS x")
+                .expect("parse");
         let TrinoStatement::CreateTableAsSelect(stmt) = parsed else {
             panic!("expected CTAS");
         };

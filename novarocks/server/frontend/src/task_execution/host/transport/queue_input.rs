@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Real WC queued-input admission, without a second Native transport window.
+//! Real WC queued-input admission, without a second RPC transport window.
 use super::proposal_wait::ProposalWait;
 use crate::task_execution::host::custody::TransportJoinRegistration;
 use novarocks_attempt::input::SendGeneration;
@@ -23,8 +23,8 @@ use novarocks_execution_contract::TaskOperationId;
 use novarocks_workload_control::{
     WorkError,
     joint_admission::{
-        JointLane, NativeAsyncActionAuthority, NativeQueuedInputAdmission, NativeQueuedInputGrant,
-        NativeQueuedInputQuote, NativeQueuedInputReady,
+        JointLane, RpcAsyncActionAuthority, RpcQueuedInputAdmission, RpcQueuedInputGrant,
+        RpcQueuedInputQuote, RpcQueuedInputReady,
     },
 };
 use std::{
@@ -51,7 +51,7 @@ pub(crate) struct SendKey {
 /// exit. This wrapper grants no process/keyed capacity and mints no author.
 pub(crate) struct OriginalQueuedInput {
     key: SendKey,
-    input: Option<NativeQueuedInputGrant>,
+    input: Option<RpcQueuedInputGrant>,
 }
 impl OriginalQueuedInput {
     pub(crate) fn key(&self) -> SendKey {
@@ -89,7 +89,7 @@ impl OriginalQueuedInput {
         })
     }
 
-    pub(crate) fn borrow(&self) -> &NativeQueuedInputGrant {
+    pub(crate) fn borrow(&self) -> &RpcQueuedInputGrant {
         self.input
             .as_ref()
             .expect("original queued input not moved")
@@ -97,7 +97,7 @@ impl OriginalQueuedInput {
 }
 struct QueueExitUnproven {
     _cause: WorkError,
-    _input: ManuallyDrop<NativeQueuedInputGrant>,
+    _input: ManuallyDrop<RpcQueuedInputGrant>,
 }
 impl Drop for OriginalQueuedInput {
     fn drop(&mut self) {
@@ -123,15 +123,15 @@ impl Drop for OriginalQueuedInput {
 #[must_use = "The original Source must settle or retain this physical input"]
 pub(crate) struct ReturnedQueuedInput {
     key: SendKey,
-    input: ManuallyDrop<NativeQueuedInputGrant>,
+    input: ManuallyDrop<RpcQueuedInputGrant>,
 }
 impl ReturnedQueuedInput {
     pub(crate) fn key(&self) -> SendKey {
         self.key
     }
-    /// Move the same grant to the Source's original Native row. This transfers
+    /// Move the same grant to the Source's original Backend row. This transfers
     /// custody only, never signals queue exit or financial return.
-    pub(crate) fn into_original(self) -> NativeQueuedInputGrant {
+    pub(crate) fn into_original(self) -> RpcQueuedInputGrant {
         ManuallyDrop::into_inner(self.input)
     }
 }
@@ -155,7 +155,7 @@ impl SendInputLoan {
     ) -> bool {
         self.index == index && self.key() == key && self.source.same_send_owner(registration)
     }
-    pub(crate) fn into_original(mut self) -> NativeQueuedInputGrant {
+    pub(crate) fn into_original(mut self) -> RpcQueuedInputGrant {
         self.input
             .take()
             .expect("same original input")
@@ -181,17 +181,17 @@ impl Drop for SendInputLoan {
 /// outer work's captures and revoke_unused_and_exit are processed.
 pub(crate) struct AdmitQueuedInput {
     key: SendKey,
-    admission: NativeQueuedInputAdmission,
-    ready: Option<NativeQueuedInputReady>,
-    grant: Option<NativeQueuedInputGrant>,
+    admission: RpcQueuedInputAdmission,
+    ready: Option<RpcQueuedInputReady>,
+    grant: Option<RpcQueuedInputGrant>,
     proposal: ProposalWait,
 }
 impl AdmitQueuedInput {
     pub(crate) fn new(
         key: SendKey,
-        authority: &NativeAsyncActionAuthority,
+        authority: &RpcAsyncActionAuthority,
         control: bool,
-        quote: NativeQueuedInputQuote,
+        quote: RpcQueuedInputQuote,
     ) -> Result<Self, WorkError> {
         let admission = authority
             .begin_queued_input_when_available(

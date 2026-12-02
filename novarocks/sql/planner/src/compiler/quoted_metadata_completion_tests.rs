@@ -218,7 +218,9 @@ fn quoted_metadata_refuses_a_fact_without_the_admitted_catalog_binding() {
     let error = crate::analyzer::analyze(state.query(), &catalog, "caller_db").unwrap_err();
     assert_eq!(error.kind(), AnalyzeErrorKind::UnknownTable);
     assert_eq!(error.message(), "quoted failure");
-    assert!(novarocks_sql_parser::parser::parse_query("SELECT 1 FROM ice.sales.orders$files").is_err());
+    assert!(
+        novarocks_sql_parser::parser::parse_query("SELECT 1 FROM ice.sales.orders$files").is_err()
+    );
 }
 
 #[test]

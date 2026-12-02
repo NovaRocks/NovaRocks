@@ -16,7 +16,7 @@
 // under the License.
 
 //! Real logical Core, original Source, paid roles, HostRegistry and Tokio Join.
-//! Fake application facts do not prove Native/Worker or P11 failure projection.
+//! Fake application facts do not prove Backend/Worker or P11 failure projection.
 
 mod actual_logical_metrics;
 mod actual_split_cancellation;
@@ -33,7 +33,7 @@ use novarocks_coordination_types::{
 };
 use novarocks_logical_execution::{
     cancel::LogicalCancellationReason,
-    effect::{ConsumerEffect, GovernanceEffect, LogicalEffectBody, NativeEffect},
+    effect::{BackendEffect, ConsumerEffect, GovernanceEffect, LogicalEffectBody},
     input::RegistryClose,
 };
 use novarocks_query::api::{
@@ -54,7 +54,7 @@ async fn completion_retires_original_source_actor_host_and_scope_after_committed
         f.has(|e| {
             matches!(
                 e,
-                LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+                LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
             )
         })
     })
@@ -147,13 +147,13 @@ async fn completion_retires_original_source_actor_host_and_scope_after_committed
 }
 
 #[tokio::test]
-async fn one_full_snapshot_and_long_native_job_do_not_block_original_cancellation_source() {
+async fn one_full_snapshot_and_long_backend_job_do_not_block_original_cancellation_source() {
     let mut f = Fixture::new(false);
     f.until(|f| {
         f.has(|e| {
             matches!(
                 e,
-                LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+                LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
             )
         })
     })
@@ -281,14 +281,14 @@ async fn one_full_snapshot_and_long_native_job_do_not_block_original_cancellatio
 }
 
 #[tokio::test]
-async fn real_native_result_position_is_committed_before_source_supplies_separate_actual_exit_position()
+async fn real_backend_result_position_is_committed_before_source_supplies_separate_actual_exit_position()
  {
     let mut f = Fixture::new(false);
     f.until(|f| {
         f.has(|e| {
             matches!(
                 e,
-                LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+                LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
             )
         })
     })
@@ -389,7 +389,7 @@ async fn original_source_freezes_host_cut_before_delayed_cleanup_job_and_never_r
         f.has(|e| {
             matches!(
                 e,
-                LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+                LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
             )
         })
     })
@@ -563,7 +563,7 @@ async fn core_turn_panic_preserves_running_work_until_its_actual_original_exit()
         f.has(|e| {
             matches!(
                 e,
-                LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+                LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
             )
         })
     })
@@ -664,7 +664,7 @@ async fn startup_gate_ignores_original_host_wakes_before_registry_commit() {
         f.has(|effect| {
             matches!(
                 effect,
-                LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+                LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
             )
         })
     })

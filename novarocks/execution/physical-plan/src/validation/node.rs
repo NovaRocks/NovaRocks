@@ -1102,8 +1102,7 @@ pub(crate) fn validate_node_semantics(
                     ) => {
                         let algorithm = left_scheme.definition.algorithm;
                         let signed = if has_variant_key {
-                            algorithm
-                                == novarocks_type_contract::PartitionHashAlgorithm::NativeVariantV1
+                            algorithm == novarocks_type_contract::PartitionHashAlgorithm::VariantV1
                         } else {
                             !algorithm.is_variant()
                         };

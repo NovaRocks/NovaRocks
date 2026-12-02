@@ -1103,8 +1103,8 @@ fn persistent_grouping_hash_preserves_order_and_the_empty_tuple() {
     let [a, b, result] = [0, 7, u32::MAX].map(p::ValueId::new);
     fixture.with_tokens(&control, |values, expressions, read| {
         for (keys, algorithm) in [
-            (vec![b, a], PartitionHashAlgorithm::NativeExchangeV2),
-            (vec![], PartitionHashAlgorithm::NativeExchangeV1),
+            (vec![b, a], PartitionHashAlgorithm::ExchangeV2),
+            (vec![], PartitionHashAlgorithm::ExchangeV1),
         ] {
             physical.kind = p::NodeKind::PersistentGroupingHash {
                 key_inputs: keys.into_boxed_slice(),

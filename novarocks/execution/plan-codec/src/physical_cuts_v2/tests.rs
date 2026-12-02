@@ -474,7 +474,7 @@ fn filter() -> p::RuntimeFilter {
                 null_ordering: p::NullOrdering::Last,
             },
             inclusive: false,
-            comparator: OrderedComparisonAlgorithm::NativeScalarOrderV1,
+            comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
         },
         lifecycle: p::RuntimeFilterLifecycle::MonotonicUpdates,
         reduction: p::RuntimeFilterReduction::TightenOrderedBound,

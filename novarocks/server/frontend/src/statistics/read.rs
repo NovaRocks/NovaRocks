@@ -57,7 +57,7 @@ use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
 use novarocks_failure_types::FailureProjection;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
-    api::{LocalResultProducer, StatementNativeHealthFailure},
+    api::{LocalResultProducer, StatementBackendHealthFailure},
     session_control::{
         GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
         StatementActionValue,
@@ -114,7 +114,7 @@ struct StatisticsReadAction {
     outcome: Option<Result<TableStatisticsSummary, novarocks_spi::connector::ConnectorError>>,
     receiver: Arc<Mutex<Option<Result<TableStatisticsSummary, ConnectorError>>>>,
     io_failure: Option<WorkError>,
-    health_failure: Option<StatementNativeHealthFailure>,
+    health_failure: Option<StatementBackendHealthFailure>,
     started: bool,
     read_finished: bool,
     closed: bool,
@@ -398,7 +398,7 @@ impl GovernedStatementAction for StatisticsReadAction {
                 .map_err(service_error),
         )
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.health_failure
             .clone()
             .or_else(|| self.io.health_failure())
@@ -407,7 +407,7 @@ impl GovernedStatementAction for StatisticsReadAction {
                     .as_ref()
                     .and_then(|cpu| cpu.local_failure())
                     .map(|cause| {
-                        StatementNativeHealthFailure::actual_exit_unproven(
+                        StatementBackendHealthFailure::actual_exit_unproven(
                             "statistics read CPU actual exit failed",
                             cause,
                         )
@@ -417,9 +417,9 @@ impl GovernedStatementAction for StatisticsReadAction {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() {
-            return Err(StatementNativeHealthFailure::actual_exit_unproven(
+            return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "statistics read residual is occupied",
                 Arc::new(WorkError::Conflict),
             ));
@@ -463,10 +463,10 @@ impl GovernedStatementAction for StatisticsReadAction {
     }
 }
 impl StatisticsReadAction {
-    fn dispose_inputs(&mut self) -> Result<(), StatementNativeHealthFailure> {
+    fn dispose_inputs(&mut self) -> Result<(), StatementBackendHealthFailure> {
         if let Some(source) = self.source.as_ref() {
             source.close_original().map_err(|cause| {
-                StatementNativeHealthFailure::actual_exit_unproven(
+                StatementBackendHealthFailure::actual_exit_unproven(
                     "statistics read input disposal is unproven",
                     Arc::new(cause),
                 )
@@ -486,7 +486,7 @@ impl GovernedStatementResidual for StatisticsReadResidual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         let original = &mut self.original;
         original.wake.0.register(cx.waker());
         if let Some(failure) = original.health_failure.as_ref() {
@@ -508,7 +508,7 @@ impl GovernedStatementResidual for StatisticsReadResidual {
         }
         if let Some(cpu) = original.cpu.as_ref() {
             std::task::ready!(cpu.poll_closed(cx)).map_err(|e| {
-                StatementNativeHealthFailure::actual_exit_unproven(
+                StatementBackendHealthFailure::actual_exit_unproven(
                     "statistics read CPU actual exit failed",
                     Arc::new(e),
                 )
@@ -533,12 +533,12 @@ fn poll_read_io_retirement(
     ordinary: &mut Option<WorkError>,
     closed: &mut bool,
     cx: &mut Context<'_>,
-) -> Poll<Result<(), StatementNativeHealthFailure>> {
+) -> Poll<Result<(), StatementBackendHealthFailure>> {
     if *closed {
         return Poll::Ready(Ok(()));
     }
     let observed = match io.withdraw_unstarted_in().map_err(|error| {
-        StatementNativeHealthFailure::actual_exit_unproven(
+        StatementBackendHealthFailure::actual_exit_unproven(
             "statistics read bootstrap withdrawal is unproven",
             Arc::new(error),
         )

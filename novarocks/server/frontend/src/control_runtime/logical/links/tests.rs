@@ -160,7 +160,7 @@ fn identity_cannot_create_or_duplicate_an_original_loan_and_return_does_not_prov
     assert!(f.links.borrow(f.activation).is_none());
     assert!(!f.progress());
     drop(loan);
-    assert!(!f.progress(), "loan return is not Native activation exit");
+    assert!(!f.progress(), "loan return is not Activation exit");
     let loan = f.links.borrow(f.activation).unwrap();
     f.links.activation_exited(0);
     assert!(

@@ -16,9 +16,9 @@
 // under the License.
 
 //! Large snapshots cross the real FE fact rounds and funded package encoder,
-//! the Native funded receiver, LocalCompiler, and actual compiled pipeline.
+//! the funded receiver, LocalCompiler, and actual compiled pipeline.
 //! The collector substitutes only the producer's external sink; socket delivery
-//! and distributed admission remain separate Native integration obligations.
+//! and distributed admission remain separate integration obligations.
 use super::completion::{NoExternalScans, request};
 use super::*;
 use arrow::{
@@ -127,7 +127,7 @@ fn receive_and_run(
         TaskId::new(1).unwrap(),
         BackendProcessId::new_v7(),
     );
-    let original = node_test_support::NativeNodePreparation::new(task);
+    let original = node_test_support::RpcNodePreparation::new(task);
     let loan = original.loan();
     let mut type_journal = TypeMaterializationJournal::default();
     let mut project_journal = ProjectMetadataJournal::default();
@@ -146,9 +146,9 @@ fn receive_and_run(
         Arc::new(functions()),
         Arc::new(providers),
     );
-    let tracker = MemTracker::new_root("system snapshot Native component");
+    let tracker = MemTracker::new_root("system snapshot component");
     tracker.install_limit_once(256 << 20).unwrap();
-    let received = compile_native_package_with_funding_for_test(
+    let received = compile_rpc_package_with_funding_for_test(
         &compiler,
         bytes,
         CompiledTaskOptions {
@@ -296,7 +296,7 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
         let window = source.scope.capacity.window_alias();
         let before = window.retained_payload_bytes();
         let artifact =
-            crate::native::fragment_encoder::frozen::FragmentArtifact::freeze_statement_package(
+            crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_statement_package(
                 source.scope.capacity.root_scope(),
                 package,
                 completed.plan().edges(),
@@ -305,18 +305,17 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
             )
             .unwrap();
         assert_eq!(window.retained_payload_bytes(), before);
-        let envelope = novarocks_proto::novarocks::FrozenFragment::decode(
-            artifact.content().bytes().clone(),
-        )
-        .unwrap();
+        let envelope =
+            novarocks_proto::novarocks::FrozenFragment::decode(artifact.content().bytes().clone())
+                .unwrap();
         if padding_bytes != 0 {
             assert!(
                 envelope.package.len() > 16 << 20,
                 "this real FE package crosses the retired descriptor ceiling"
             );
             assert!(
-                artifact.content().bytes().len() < novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
-                "default Native message geometry includes the indivisible package"
+                artifact.content().bytes().len() < novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+                "default RPC message geometry includes the indivisible package"
             );
         }
         let chunks = receive_and_run(&envelope.package, &control);
@@ -358,12 +357,11 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
     fixture.finish(false).await;
 }
 #[tokio::test]
-async fn original_fe_snapshot_65536_rows_reaches_funded_native_receiver_and_actual_cursor() {
+async fn original_fe_snapshot_65536_rows_reaches_funded_receiver_and_actual_cursor() {
     round_trip(65_536, 0).await;
 }
 #[tokio::test]
-async fn original_fe_system_package_above_16_mib_reaches_funded_native_receiver_and_actual_cursor()
-{
+async fn original_fe_system_package_above_16_mib_reaches_funded_receiver_and_actual_cursor() {
     round_trip(32_768, 512).await;
 }
 
@@ -377,9 +375,7 @@ async fn indivisible_system_value_above_the_empty_original_window_keeps_typed_re
         "metadata",
         "materialized_views",
     ) {
-        novarocks_query::system_tables::SystemTableLookup::Declared(declaration) => {
-            declaration
-        }
+        novarocks_query::system_tables::SystemTableLookup::Declared(declaration) => declaration,
         _ => panic!("standard materialized-view declaration"),
     };
     source.begin_snapshot(declaration, &[9]).unwrap();

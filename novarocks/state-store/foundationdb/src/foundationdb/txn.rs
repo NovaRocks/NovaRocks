@@ -31,7 +31,7 @@ use super::codec::KeyspaceCodec;
 use super::commit::{PreparedCommit, supervise_commit};
 use super::metrics::{ProviderMetrics, ProviderOperation, ProviderOutcome};
 use super::range::range_page;
-use super::{classify_native_read_error, record_provider_error_metric};
+use super::{classify_read_error, record_provider_error_metric};
 use crate::runtime::FoundationDbOperationPermit;
 use novarocks_state_store::{
     AttemptId, CommitOutcome, Key, Precondition, RangePage, RangeRequest, ReadTransaction,
@@ -164,7 +164,7 @@ pub(super) fn create_raw_transaction_with_observer(
     database: &Database,
     limits: &StateStoreLimits,
     deadline: Instant,
-    mut observe_native_error: impl FnMut(FdbError),
+    mut observe_error: impl FnMut(FdbError),
 ) -> Result<Transaction, StateStoreError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
@@ -174,26 +174,26 @@ pub(super) fn create_raw_transaction_with_observer(
     let size_limit = i32::try_from(limits.max_transaction_bytes)
         .map_err(|_| limit_error("transaction byte limit exceeds FoundationDB range"))?;
     let transaction = database.create_trx().map_err(|error| {
-        observe_native_error(error);
-        classify_native_read_error(error)
+        observe_error(error);
+        classify_read_error(error)
     })?;
     transaction
         .set_option(TransactionOption::Timeout(timeout_ms))
         .map_err(|error| {
-            observe_native_error(error);
-            classify_native_read_error(error)
+            observe_error(error);
+            classify_read_error(error)
         })?;
     transaction
         .set_option(TransactionOption::RetryLimit(0))
         .map_err(|error| {
-            observe_native_error(error);
-            classify_native_read_error(error)
+            observe_error(error);
+            classify_read_error(error)
         })?;
     transaction
         .set_option(TransactionOption::SizeLimit(size_limit))
         .map_err(|error| {
-            observe_native_error(error);
-            classify_native_read_error(error)
+            observe_error(error);
+            classify_read_error(error)
         })?;
     Ok(transaction)
 }
@@ -397,7 +397,7 @@ async fn load_record(
     let value = timeout_at(deadline, transaction.get(&physical_key, false))
         .await
         .map_err(|_| deadline_error())?
-        .map_err(classify_native_read_error)?;
+        .map_err(classify_read_error)?;
     ensure_active(deadline)?;
     value
         .map(|value| {

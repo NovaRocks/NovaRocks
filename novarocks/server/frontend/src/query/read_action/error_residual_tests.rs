@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::query_execution::native_execution_adapter::source_cohort::tests::{
+use crate::query_execution::backend_execution_adapter::source_cohort::tests::{
     drive, finish, fixture,
 };
 use novarocks_failure_types::SharedFailureCause;
@@ -204,18 +204,18 @@ impl Original for IdleOriginal {
     fn request_interrupt(&self) {}
 }
 
-struct NoNativeLaunch;
-impl LogicalExecutionLauncher for NoNativeLaunch {
+struct NoLaunch;
+impl LogicalExecutionLauncher for NoLaunch {
     #[cfg(novarocks_dev_controls)]
     fn resolve_statement_observation(
         &self,
         _: &novarocks_failpoint::target_binding::StatementWorkNomination,
     ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
-        panic!("this fixture cannot resolve a Native statement observation")
+        panic!("this fixture cannot resolve a Statement execution observation")
     }
 
     fn reserve_identity(&self) -> Result<ReservedExecutionIdentity, QueryExecutionError> {
-        panic!("Failed Read cannot reserve Native work")
+        panic!("Failed Read cannot reserve Work")
     }
     fn start_read_in(
         &self,
@@ -227,8 +227,7 @@ impl LogicalExecutionLauncher for NoNativeLaunch {
         #[cfg(novarocks_dev_controls)] _: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>
-    {
+    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
         panic!("Failed Read fixture cannot start ordinary Read")
     }
     fn start_computation_in(
@@ -241,9 +240,8 @@ impl LogicalExecutionLauncher for NoNativeLaunch {
         #[cfg(novarocks_dev_controls)] _: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>
-    {
-        panic!("Failed Read cannot start Native work")
+    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
+        panic!("Failed Read cannot start Work")
     }
 }
 
@@ -366,9 +364,9 @@ async fn read_error_hands_same_idle_original_to_residual_only_after_actual_foote
             Box::pin(close_provider(provider.clone(), planning_cpu)) as ProviderClose
         ),
         provider_close_result: None,
-        tail: Some(Box::new(ReadNativeTail {
-            services: ReadNativeServices::new(Some(original_owner), io),
-            native: ReadNativeStageTail::new(stage),
+        tail: Some(Box::new(ReadTail {
+            services: ReadServices::new(Some(original_owner), io),
+            read_stage: ReadStageTail::new(stage),
             health: None,
         })),
         preparation: Some(preparation),
@@ -382,7 +380,7 @@ async fn read_error_hands_same_idle_original_to_residual_only_after_actual_foote
         preparation_started: false,
         bootstrap_ready,
         result_transferred: false,
-        launcher: Arc::new(NoNativeLaunch),
+        launcher: Arc::new(NoLaunch),
         #[cfg(novarocks_dev_controls)]
         observation: None,
     };

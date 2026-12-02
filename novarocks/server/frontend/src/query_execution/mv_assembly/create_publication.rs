@@ -223,9 +223,7 @@ pub(crate) struct EmptyCreateWrite {
 }
 impl EmptyCreateWrite {
     pub(crate) fn new(
-        session_properties: Arc<
-            novarocks_query::sql::session::registry::SessionPropertyInputs,
-        >,
+        session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
     ) -> Self {
         Self {
             begin: WriteBeginReceiving::for_statement(
@@ -317,7 +315,7 @@ impl EmptyCreateWrite {
     }
     pub(crate) fn local_health_failure(
         &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.begin.local_health_failure().or_else(|| {
             self.call
                 .as_ref()

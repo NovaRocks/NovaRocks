@@ -17,7 +17,7 @@
 
 //! Stable receiving for one original metadata capture Future and CPU Source.
 
-use novarocks_query::api::StatementNativeHealthFailure;
+use novarocks_query::api::StatementBackendHealthFailure;
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind, ConnectorProcessLocalPayload,
     ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest, ProviderMetadataCpuPort,
@@ -49,7 +49,7 @@ struct Call {
 }
 pub(crate) struct MetadataCapture {
     call: Mutex<Call>,
-    health: StatementNativeHealthFailure,
+    health: StatementBackendHealthFailure,
     occupied_message: &'static str,
     cpu_exit_message: &'static str,
 }
@@ -93,7 +93,7 @@ impl Drop for FutureLoan<'_> {
 }
 impl MetadataCapture {
     pub(crate) fn new(
-        health: StatementNativeHealthFailure,
+        health: StatementBackendHealthFailure,
         occupied_message: &'static str,
         cpu_exit_message: &'static str,
     ) -> Arc<Self> {
@@ -223,7 +223,7 @@ impl MetadataCapture {
         call.in_foreign = false;
         Poll::Ready(())
     }
-    pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         let (unproven, port) = {
             let call = self.call.lock().unwrap_or_else(|p| p.into_inner());
             (
@@ -235,7 +235,7 @@ impl MetadataCapture {
             return Some(self.health.clone());
         }
         port.and_then(|port| port.local_failure()).map(|cause| {
-            StatementNativeHealthFailure::actual_exit_unproven(self.cpu_exit_message, cause)
+            StatementBackendHealthFailure::actual_exit_unproven(self.cpu_exit_message, cause)
         })
     }
     pub(crate) async fn capture_with_port(

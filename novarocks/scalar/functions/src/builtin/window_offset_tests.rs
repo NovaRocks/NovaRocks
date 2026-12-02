@@ -2166,7 +2166,7 @@ fn lead_lag_partial_profile_checks_the_known_default_independently_of_the_offset
 }
 
 #[test]
-fn installed_lead_lag_select_native_json_defaults_and_preserve_sql_null() {
+fn installed_lead_lag_select_json_defaults_and_preserve_sql_null() {
     use crate::json_value::test_array;
     use arrow_array::LargeBinaryArray;
     use novarocks_type_contract::ValueLogicalType;

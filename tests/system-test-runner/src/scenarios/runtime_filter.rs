@@ -19,8 +19,8 @@ use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoVal
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
-    NativeTrustFixture, QueryExecutionResourceSnapshot, QueryLifecycleStatementObservation,
-    QueryLifecycleStructuredSnapshot, RuntimeFilterParticipantTerminalDetails,
+    QueryExecutionResourceSnapshot, QueryLifecycleStatementObservation,
+    QueryLifecycleStructuredSnapshot, RpcTrustFixture, RuntimeFilterParticipantTerminalDetails,
     RuntimeFilterParticipantTerminalTelemetry, RuntimeFilterParticipantTerminalTelemetryValue,
     RuntimeFilterTerminalRollup, RuntimeFilterTerminalTotals, RuntimeFilterTerminalTotalsTelemetry,
     TestClusterOwner,
@@ -36,13 +36,13 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::scenarios::native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
+use crate::scenarios::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 
 const REQUIRED_BACKENDS: usize = 3;
 const ACK_DROP_FAULT_KIND: &str = "runtime-filter-contribution-ack-drop";
 const ACK_DROP_RENDEZVOUS_FAULT_KIND: &str = "runtime-filter-contribution-ack-drop-rendezvous";
 const RESOURCE_POLL_INTERVAL: Duration = Duration::from_millis(50);
-const NATIVE_QUERY_ACTIVE_TASKS_RESOURCE: &str = "native_query_active_tasks";
+const QUERY_ACTIVE_TASKS_RESOURCE: &str = "native_query_active_tasks";
 
 /// The task protocol's terminal acknowledgement loss: the split delivery that
 /// closed a plan node was applied and only its answer is dropped.
@@ -82,7 +82,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     ]
 }
 
-/// Trust acceptance needs directional evidence from the same native 1FE+3BE
+/// Trust acceptance needs directional evidence from the same 1FE+3BE
 /// launcher: FE-to-BE task admission and control, and BE-to-BE Runtime Filter
 /// transport.  Keep this as one scenario per transport profile so no alternate
 /// orchestration owns those assertions.
@@ -92,21 +92,21 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 /// every operation is frontend-initiated, so a distributed SELECT opens no
 /// BE-to-FE call for this profile to exercise. Asserting it here would have
 /// meant asserting a direction the protocol does not use.
-pub fn native_trust_directional_scenarios() -> Vec<Box<dyn Scenario>> {
+pub fn rpc_trust_directional_scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
-        Box::new(NativeTrustDirectional {
-            name: "native-trust/directional-plaintext-ip",
-            fixture: NativeTrustFixture::plaintext_ip(),
+        Box::new(RpcTrustDirectional {
+            name: "rpc-trust/directional-plaintext-ip",
+            fixture: RpcTrustFixture::plaintext_ip(),
             intent: SqlIntentOwner::default(),
         }),
-        Box::new(NativeTrustDirectional {
-            name: "native-trust/directional-automatic-dns",
-            fixture: NativeTrustFixture::automatic_dns(),
+        Box::new(RpcTrustDirectional {
+            name: "rpc-trust/directional-automatic-dns",
+            fixture: RpcTrustFixture::automatic_dns(),
             intent: SqlIntentOwner::default(),
         }),
-        Box::new(NativeTrustDirectional {
-            name: "native-trust/directional-pem-ip",
-            fixture: NativeTrustFixture::pem_ip(),
+        Box::new(RpcTrustDirectional {
+            name: "rpc-trust/directional-pem-ip",
+            fixture: RpcTrustFixture::pem_ip(),
             intent: SqlIntentOwner::default(),
         }),
     ]
@@ -324,13 +324,13 @@ impl Scenario for Nid2ForeignAttemptRejection {
     }
 }
 
-struct NativeTrustDirectional {
+struct RpcTrustDirectional {
     name: &'static str,
-    fixture: NativeTrustFixture,
+    fixture: RpcTrustFixture,
     intent: SqlIntentOwner,
 }
 
-impl Scenario for NativeTrustDirectional {
+impl Scenario for RpcTrustDirectional {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
             "runtime_filter",
@@ -345,7 +345,7 @@ impl Scenario for NativeTrustDirectional {
 
     fn launch_config(&self, _scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
         Ok(ScenarioLaunchConfig {
-            native_trust_fixture: self.fixture.clone(),
+            rpc_trust_fixture: self.fixture.clone(),
             ..Default::default()
         })
     }
@@ -368,7 +368,7 @@ impl Scenario for NativeTrustDirectional {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         run_accepted_after_ack_drop(context, &self.intent.take(0)?, &self.intent.take(2)?)?;
         run_cancel_with_terminal_ack_replay(context, &self.intent.take(1)?)?;
-        context.action("proved FE-to-BE task admission and control, and BE-to-BE Runtime Filter transport, using the same 1FE+3BE Native trust profile");
+        context.action("proved FE-to-BE task admission and control, and BE-to-BE Runtime Filter transport, using the same 1FE+3BE RPC trust profile");
         Ok(())
     }
 }
@@ -418,7 +418,7 @@ fn run_accepted_after_ack_drop(
         let created_baseline = be_marker_counts(context, TASK_CREATE_APPLIED_MARKER)?;
 
         context.action(
-            "armed one Accepted-after-ACK-drop Runtime Filter fault for every native participant",
+            "armed one Accepted-after-ACK-drop Runtime Filter fault for every backend participant",
         );
 
         let query = runtime_filter_held_count_query(&tables);
@@ -457,9 +457,7 @@ fn run_accepted_after_ack_drop(
                     .context(
                         "held Runtime Filter retry query did not complete before scenario deadline",
                     )?
-                    .context(
-                        "execute native partitioned Runtime Filter query with ACK-drop fault",
-                    )?;
+                    .context("execute partitioned Runtime Filter query with ACK-drop fault")?;
                 Ok(rows)
             })();
             let rows = settle_query(target.thread, &target.done, phase)?;
@@ -560,9 +558,7 @@ fn run_cancel_with_terminal_ack_replay(
                     .context(
                         "Runtime Filter query terminated before publishing its actual query id",
                     )?;
-                context.action(
-                    "started an in-flight native Runtime Filter query through public Trino",
-                );
+                context.action("started an in-flight Runtime Filter query through public Trino");
                 await_ack_drop_while_query_active(
                     context,
                     ACK_DROP_FAULT_KIND,
@@ -1156,10 +1152,10 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let actual = context.handle().be_count();
     ensure!(
         actual == REQUIRED_BACKENDS,
-        "{} requires native 1FE+3BE, but the runner launched 1FE+{actual}BE",
+        "{} requires 1FE+3BE, but the runner launched 1FE+{actual}BE",
         context.name()
     );
-    context.action("verified native 1FE+3BE topology");
+    context.action("verified 1FE+3BE topology");
     Ok(())
 }
 
@@ -1405,7 +1401,7 @@ fn assert_partitioned_runtime_filter_plan(
         deadline,
     )
     .and_then(text_rows)
-    .context("explain native partitioned Runtime Filter candidate query")?;
+    .context("explain partitioned Runtime Filter candidate query")?;
     let explain = explain.join("\n");
     ensure!(
         explain.contains("HASH JOIN (PARTITIONED"),
@@ -1615,7 +1611,7 @@ fn task_query_activity_observed(
     current: &QueryExecutionResourceSnapshot,
     created_baseline: &[usize],
 ) -> Result<bool> {
-    let native_fragment_active =
+    let fragment_active =
         current
             .backends
             .iter()
@@ -1623,17 +1619,17 @@ fn task_query_activity_observed(
             .any(|(current, baseline)| {
                 current
                     .resources
-                    .get(NATIVE_QUERY_ACTIVE_TASKS_RESOURCE)
+                    .get(QUERY_ACTIVE_TASKS_RESOURCE)
                     .copied()
                     .unwrap_or_default()
                     > baseline
                         .resources
-                        .get(NATIVE_QUERY_ACTIVE_TASKS_RESOURCE)
+                        .get(QUERY_ACTIVE_TASKS_RESOURCE)
                         .copied()
                         .unwrap_or_default()
             });
     let created = be_marker_counts(context, TASK_CREATE_APPLIED_MARKER)?;
-    Ok(native_fragment_active && backends_advanced(created_baseline, &created) >= 2)
+    Ok(fragment_active && backends_advanced(created_baseline, &created) >= 2)
 }
 
 fn merge_cleanup<T>(primary: Result<T>, cleanup: Result<()>) -> Result<T> {

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native typed-query table-reference extraction and catalog stripping.
+//! typed-query table-reference extraction and catalog stripping.
 
 use novarocks_sql_parser::ast::{self as ast, Fold};
 
@@ -31,7 +31,7 @@ impl Fold for CatalogStripper {
     }
 }
 
-/// Rewrite every catalog-qualified table factor to its two-part native form.
+/// Rewrite every catalog-qualified table factor to its two-part form.
 /// The Fold traversal includes CTEs, derived relations, JOIN ON predicates,
 /// and expression-contained subqueries.
 pub(crate) fn strip_catalog_from_three_part_names(query: &mut ast::Query) {
@@ -45,7 +45,7 @@ mod tests {
     use super::*;
 
     fn parse_query(sql: &str) -> ast::Query {
-        let query = &novarocks_sql_parser::parser::parse_query(sql).expect("parse native SQL");
+        let query = &novarocks_sql_parser::parser::parse_query(sql).expect("parse SQL");
         query.clone()
     }
 

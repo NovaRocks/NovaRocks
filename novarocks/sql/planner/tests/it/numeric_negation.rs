@@ -117,7 +117,7 @@ fn numeric_unary_original_nonnull_sql_baseline_ordered_labels_and_values_are_act
 fn numeric_unary_owned_transaction_actual_aggregate_window_and_table_sources_publish_new_canonical_requests()
  {
     // These are actual SQL-source and full source-journal/effect checks; their
-    // separate operator/native execution acceptance is deliberately not claimed.
+    // separate operator/execution acceptance is deliberately not claimed.
     for sql in [
         "SELECT COUNT(-k) AS observed FROM fixture",
         "SELECT COUNT(-k) OVER () AS observed FROM fixture",

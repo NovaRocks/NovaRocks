@@ -2493,11 +2493,9 @@ impl SqlCompletedPlan {
     }
 
     /// Project the one exact typed result after optimization and root lowering.
-    /// Slot identity is bound later by the sole Native layout; this method
+    /// Slot identity is bound later by the sole layout; this method
     /// neither admits a child execution nor funds a collector.
-    pub fn scalar_schema(
-        &self,
-    ) -> Result<novarocks_result_types::ScalarSchema, SqlCompileError> {
+    pub fn scalar_schema(&self) -> Result<novarocks_result_types::ScalarSchema, SqlCompileError> {
         let result = self.plan.plan().result_port().ok_or_else(|| {
             SqlCompileError::InvalidRequest("scalar execution has no result port".into())
         })?;
@@ -4958,7 +4956,7 @@ mod tests {
                 max: 8,
                 requires_power_of_two: true,
             },
-            algorithm: PartitionHashAlgorithm::NativeExchangeV1,
+            algorithm: PartitionHashAlgorithm::ExchangeV1,
         }
     }
 

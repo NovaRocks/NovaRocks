@@ -318,22 +318,23 @@ fn author_call(
             let source_plan = temporal.ok_or(CallAuthorError::scalar_invalid(
                 "missing same-emission temporal source facts",
             ))?;
-            let projected = match novarocks_expression_types::temporal_source_definitions_from_lookup_observed(
-                kind,
-                |id| unit.definition(id),
-                args,
-                work,
-            ) {
-                Ok(projected) => projected,
-                Err(TemporalSourceProjectionError::Control(cause)) => {
-                    return Err(CallAuthorError::Control(cause));
-                }
-                Err(TemporalSourceProjectionError::Invalid(_)) => {
-                    return Err(CallAuthorError::scalar_invalid(
-                        "invalid original temporal source projection",
-                    ));
-                }
-            };
+            let projected =
+                match novarocks_expression_types::temporal_source_definitions_from_lookup_observed(
+                    kind,
+                    |id| unit.definition(id),
+                    args,
+                    work,
+                ) {
+                    Ok(projected) => projected,
+                    Err(TemporalSourceProjectionError::Control(cause)) => {
+                        return Err(CallAuthorError::Control(cause));
+                    }
+                    Err(TemporalSourceProjectionError::Invalid(_)) => {
+                        return Err(CallAuthorError::scalar_invalid(
+                            "invalid original temporal source projection",
+                        ));
+                    }
+                };
             if source_plan.facts != projected.facts {
                 return Err(CallAuthorError::scalar_invalid(
                     "stale temporal source roles, definitions or facts",

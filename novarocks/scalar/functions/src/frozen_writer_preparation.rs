@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One frozen writer preparation body shared by both native carriers.
+//! One frozen writer preparation body shared by both carriers.
 //! Its contexts are original source facts; there is no synthetic graph,
 //! fresh-effect fallback, name resolution, query owner, or allocation grant.
 use crate::pure_catalogue::CheckedCallPreparationFailure;

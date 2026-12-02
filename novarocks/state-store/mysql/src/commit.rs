@@ -663,7 +663,7 @@ pub(super) async fn auxiliary_statement_timeout_disposes_for_test(
 }
 
 #[cfg(feature = "state-store-test-hooks")]
-pub(super) async fn auxiliary_native_error_rolls_back_for_test(
+pub(super) async fn auxiliary_error_rolls_back_for_test(
     pool: Arc<dyn PoolLifecycle>,
 ) -> Result<(), StateStoreError> {
     let deadline = Instant::now() + Duration::from_secs(4);

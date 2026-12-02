@@ -743,9 +743,10 @@ fn same_spelling_custom_round_result_is_not_reauthored_by_analyzer() {
         )
         .unwrap();
     let catalog = builder.seal_bound().unwrap();
-    let query =
-        &novarocks_sql_parser::parser::parse_query("SELECT round(CAST(1.234 AS DECIMAL(18, 6)), 2)")
-            .unwrap();
+    let query = &novarocks_sql_parser::parser::parse_query(
+        "SELECT round(CAST(1.234 AS DECIMAL(18, 6)), 2)",
+    )
+    .unwrap();
     let resolved = super::analyze_with_function_catalog(
         query,
         &SourceCatalog,
@@ -899,9 +900,10 @@ fn explicit_cast_keeps_literal_and_evaluated_null_sources() {
 
 #[test]
 fn hidden_conversion_cannot_be_selected_as_a_user_function() {
-    let query =
-        &novarocks_sql_parser::parser::parse_query("SELECT __value_domain_conversion(j) FROM source")
-            .unwrap();
+    let query = &novarocks_sql_parser::parser::parse_query(
+        "SELECT __value_domain_conversion(j) FROM source",
+    )
+    .unwrap();
     assert!(super::analyze(query, &SourceCatalog, "default").is_err());
 }
 
@@ -996,8 +998,9 @@ fn internal_value_conversion_preserves_the_supplied_catalog_boundary() {
 #[test]
 fn scalar_text_arguments_require_explicit_json_conversion() {
     for name in ["json_parse", "length"] {
-        let query = novarocks_sql_parser::parser::parse_query(&format!("SELECT {name}(j) FROM source"))
-            .unwrap();
+        let query =
+            novarocks_sql_parser::parser::parse_query(&format!("SELECT {name}(j) FROM source"))
+                .unwrap();
         let error = super::analyze(&query, &SourceCatalog, "default").unwrap_err();
         assert_eq!(
             error.kind(),

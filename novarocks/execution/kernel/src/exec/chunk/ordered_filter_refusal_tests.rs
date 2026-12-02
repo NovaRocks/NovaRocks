@@ -235,7 +235,7 @@ fn refuse_each_request(path: Path) {
         assert_eq!(
             tracker.current(),
             0,
-            "request {ordinal} retained native or new stock"
+            "request {ordinal} retained or new stock"
         );
         port.assert_returned();
     }

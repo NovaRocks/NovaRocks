@@ -17,12 +17,12 @@
 
 //! Original stable WC Source children; no generation, future or RPC is started.
 use super::*;
-use crate::query_execution::native_execution_adapter::source_cohort::tests as wc;
+use crate::query_execution::backend_execution_adapter::source_cohort::tests as wc;
 use crate::task_execution::host::subscriptions::{SubscriptionSource, SubscriptionSourceError};
 use novarocks_workload_control::{WorkClass, WorkError, WorkRequest};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_subscription_responsibility_keeps_the_original_workload_class() {
+async fn backend_subscription_responsibility_keeps_the_original_workload_class() {
     for class in [
         WorkClass::Query,
         WorkClass::MaterializedView,
@@ -114,7 +114,7 @@ async fn subscription_refuses_exhausted_cohort_without_individual_admission() {
     };
     assert!(matches!(
         refused,
-        SubscriptionSourceError::Work(WorkError::Capacity("Native Source cohort exhausted"))
+        SubscriptionSourceError::Work(WorkError::Capacity("backend Source cohort exhausted"))
     ));
     assert_eq!(cohort.remaining(), 0);
     assert_eq!(

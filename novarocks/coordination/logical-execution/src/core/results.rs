@@ -498,8 +498,8 @@ impl LogicalExecutionCore {
                     );
                     self.visibility.commit_ready();
                     self.begin_conclusion();
-                    self.queue(LogicalEffectBody::Native(
-                        NativeEffect::RecordComputationReady { cut: a.cut },
+                    self.queue(LogicalEffectBody::Backend(
+                        BackendEffect::RecordComputationReady { cut: a.cut },
                     ));
                     self.queue(LogicalEffectBody::Consumer(ConsumerEffect::PublishReady {
                         source: a.source,

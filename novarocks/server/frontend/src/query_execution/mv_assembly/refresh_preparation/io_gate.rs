@@ -445,12 +445,10 @@ impl MvRefreshPreparationIo {
     ) -> Result<Self, novarocks_query::session_error::QueryServiceError> {
         if let Some(controls) = controls {
             if target.catalog.is_none() {
-                return Err(
-                    novarocks_query::session_error::QueryServiceError::new(
-                        novarocks_query::session_error::QueryServiceErrorKind::Internal,
-                        "MV source-window control requires its resolved target catalog",
-                    ),
-                );
+                return Err(novarocks_query::session_error::QueryServiceError::new(
+                    novarocks_query::session_error::QueryServiceErrorKind::Internal,
+                    "MV source-window control requires its resolved target catalog",
+                ));
             }
             self.source_window_control = Some(SourceWindowControl { controls, target });
         }
@@ -1298,9 +1296,7 @@ impl MvRefreshPreparationIo {
             panic!("MV full observation response changed kind")
         };
         (*result)
-            .map_err(
-                novarocks_mv::persistence::documents::MvDocumentError::KeyedStorage,
-            )
+            .map_err(novarocks_mv::persistence::documents::MvDocumentError::KeyedStorage)
             .map_err(document_error)
     }
     pub(crate) async fn observe_aggregate_state(
@@ -1714,9 +1710,7 @@ fn work_error_kind(
 }
 
 #[cfg(test)]
-fn repository_error(
-    error: novarocks_mv::repository::MvRepositoryError,
-) -> MvApplicationError {
+fn repository_error(error: novarocks_mv::repository::MvRepositoryError) -> MvApplicationError {
     let message = error.to_string();
     let cause = error
         .original_failure()
@@ -1724,18 +1718,14 @@ fn repository_error(
         .unwrap_or_else(|| novarocks_failure_types::SharedFailureCause::new(error));
     MvApplicationError::new(MvApplicationErrorKind::Engine, message).with_original_failure(cause)
 }
-fn query_error(
-    error: novarocks_query::session_error::QueryServiceError,
-) -> MvApplicationError {
+fn query_error(error: novarocks_query::session_error::QueryServiceError) -> MvApplicationError {
     let mut result = MvApplicationError::new(MvApplicationErrorKind::Engine, error.to_string());
     if let Some(cause) = error.failure_cause() {
         result = result.with_original_failure(cause.clone());
     }
     result
 }
-fn projection_error(
-    error: novarocks_mv::readiness::MvProjectionError,
-) -> MvApplicationError {
+fn projection_error(error: novarocks_mv::readiness::MvProjectionError) -> MvApplicationError {
     let mut result = MvApplicationError::new(MvApplicationErrorKind::Engine, error.to_string());
     if let Some(cause) = error.original_failure() {
         result = result.with_original_failure(cause.clone());
@@ -1784,7 +1774,7 @@ impl MvRefreshPreparationIo {
     }
     pub(crate) fn local_health_failure(
         &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         for registration in self.current_registrations() {
             if let Some(health) = registration.local_health_failure() {
                 return Some(health);
@@ -1799,14 +1789,22 @@ impl MvRefreshPreparationIo {
         if let Some(cpu) = scan_cpu
             && let Some(cause) = cpu.local_failure()
         {
-            return Some(novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                    "MV metadata CPU original exit is unproven", cause));
+            return Some(
+                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                    "MV metadata CPU original exit is unproven",
+                    cause,
+                ),
+            );
         }
         let loan = self.retained_loan();
         for retained in loan.values.as_ref().unwrap() {
             if let Some(cause) = retained.cpu.local_failure() {
-                return Some(novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                    "MV metadata CPU original exit is unproven",cause));
+                return Some(
+                    novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                        "MV metadata CPU original exit is unproven",
+                        cause,
+                    ),
+                );
             }
         }
         None
@@ -1830,7 +1828,7 @@ impl MvRefreshPreparationIo {
     pub(crate) fn poll_closed(
         self: &Arc<Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), novarocks_query::api::StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), novarocks_query::api::StatementBackendHealthFailure>> {
         if self.poisoned.load(Ordering::Acquire) {
             return Poll::Pending;
         }
@@ -1863,27 +1861,47 @@ impl MvRefreshPreparationIo {
         if let Some(cpu) = scan_cpu {
             match cpu.poll_closed(cx) {
                 Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                    "MV metadata CPU close is unproven", cpu.local_failure().unwrap_or_else(|| Arc::new(error))))),
-                Poll::Ready(Ok(())) => {},
+                Poll::Ready(Err(error)) => {
+                    return Poll::Ready(Err(
+                        novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                            "MV metadata CPU close is unproven",
+                            cpu.local_failure().unwrap_or_else(|| Arc::new(error)),
+                        ),
+                    ));
+                }
+                Poll::Ready(Ok(())) => {}
             }
             if let Some(cause) = cpu.local_failure() {
-                return Poll::Ready(Err(novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                    "MV metadata CPU original exit is unproven", cause)));
+                return Poll::Ready(Err(
+                    novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                        "MV metadata CPU original exit is unproven",
+                        cause,
+                    ),
+                ));
             }
         }
         drop(loan);
         let retained = self.retained_loan();
         for item in retained.values.as_ref().unwrap() {
             match item.cpu.poll_closed(cx) {
-                Poll::Pending=>return Poll::Pending,
-                Poll::Ready(Err(error))=>return Poll::Ready(Err(novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                    "MV metadata CPU close is unproven",item.cpu.local_failure().unwrap_or_else(|| Arc::new(error))))),
-                Poll::Ready(Ok(()))=>{},
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(error)) => {
+                    return Poll::Ready(Err(
+                        novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                            "MV metadata CPU close is unproven",
+                            item.cpu.local_failure().unwrap_or_else(|| Arc::new(error)),
+                        ),
+                    ));
+                }
+                Poll::Ready(Ok(())) => {}
             }
             if let Some(cause) = item.cpu.local_failure() {
-                return Poll::Ready(Err(novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                    "MV metadata CPU original exit is unproven",cause)));
+                return Poll::Ready(Err(
+                    novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                        "MV metadata CPU original exit is unproven",
+                        cause,
+                    ),
+                ));
             }
         }
         drop(retained);
@@ -1951,8 +1969,7 @@ mod repository_original_cause_tests {
             cause: cause.clone(),
             reads: AtomicUsize::new(0),
         };
-        let target =
-            novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "orders");
+        let target = novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "orders");
         let error = match repository
             .in_requests(&requests)
             .find_keyed_by_target(&target)

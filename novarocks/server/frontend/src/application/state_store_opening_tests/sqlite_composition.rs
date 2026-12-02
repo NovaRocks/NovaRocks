@@ -373,15 +373,12 @@ async fn cancelled_actual_catalog_bootstrap_borrow_still_closes_sqlite_before_re
         .bootstrap_read_execution(ready.as_ref().unwrap(), &executor)
         .unwrap();
     let context =
-        novarocks_state_store::StateStoreReadExecution::read_transaction_context(&request)
-            .unwrap();
-    let mut read = Box::pin(
-        novarocks_catalog::CatalogAttachmentRepository::open_in(
-            ready.as_ref().unwrap().state_store().unwrap(),
-            ready.as_ref().unwrap().run_policy(),
-            &context,
-        ),
-    );
+        novarocks_state_store::StateStoreReadExecution::read_transaction_context(&request).unwrap();
+    let mut read = Box::pin(novarocks_catalog::CatalogAttachmentRepository::open_in(
+        ready.as_ref().unwrap().state_store().unwrap(),
+        ready.as_ref().unwrap().run_policy(),
+        &context,
+    ));
     let pending = std::future::poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx).is_pending())).await;
     assert!(
         pending,

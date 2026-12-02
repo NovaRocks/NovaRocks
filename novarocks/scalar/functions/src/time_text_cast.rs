@@ -153,7 +153,7 @@ pub fn evaluate_arrays_observed<E>(
         observe(&mut observer, TimeTextObservation::OpaqueBoundary)?;
         Ok(Ok(output))
     } else {
-        // Exact native text profiles use the original Arrow safe parser.
+        // Exact text profiles use the original Arrow safe parser.
         // The caller has proved the concrete carrier and selected row domain.
         if observer.is_some() {
             for row in 0..array.len() {

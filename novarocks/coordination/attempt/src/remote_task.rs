@@ -692,7 +692,7 @@ impl RemoteTask {
         }
         if self.pending_input.is_some() {
             return Err(TaskExecutionError::Schedule(
-                "Task Native input preparation already exists".into(),
+                "Task Input preparation already exists".into(),
             ));
         }
         let operation = ids.issue();
@@ -1720,11 +1720,9 @@ mod bounded_discard_tests {
     fn grant(value: u64) -> QueuedInputGrantRef {
         QueuedInputGrantRef::new(
             NonZeroU64::new(value).unwrap(),
-            crate::input::SendGeneration::new(
-                novarocks_coordination_types::AttemptActionId::new(
-                    NonZeroU64::new(value).unwrap(),
-                ),
-            ),
+            crate::input::SendGeneration::new(novarocks_coordination_types::AttemptActionId::new(
+                NonZeroU64::new(value).unwrap(),
+            )),
             64,
         )
     }
@@ -1802,7 +1800,7 @@ mod bounded_discard_tests {
     }
 
     #[test]
-    fn native_input_preparation_and_exact_replay_keep_the_same_update_operation() {
+    fn input_preparation_and_exact_replay_keep_the_same_update_operation() {
         use crate::input::{LocalDispatchResult, OperationReplyResult};
         use novarocks_execution_contract::{TaskOutputFacts, TaskStatusVersion};
         let mut task = crate::test_support::remote(1);

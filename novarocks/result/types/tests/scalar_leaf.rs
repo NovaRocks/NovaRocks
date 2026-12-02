@@ -368,7 +368,7 @@ fn every_variable_leaf_limit_is_inclusive_and_empty_value_is_present() {
 }
 
 #[test]
-fn native_json_scalar_frame_preserves_its_marker_and_exact_record_limit() {
+fn json_value_scalar_frame_preserves_its_marker_and_exact_record_limit() {
     let schema = make_schema(T::Json, false);
     let json_string = |len: usize| {
         // The tested lengths use exactly three ULEB128 bytes.

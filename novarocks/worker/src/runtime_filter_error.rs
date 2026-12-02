@@ -17,7 +17,7 @@
 
 //! The Worker-owned refusal vocabulary for runtime-filter contracts.
 //!
-//! Native decode and transport adapters may construct this error, but task
+//! Runtime decode and transport adapters may construct this error, but task
 //! lifecycle ownership decides how the bounded contract refusal affects a
 //! context or task.  Keeping the vocabulary here prevents an adapter-local
 //! error type from becoming a second runtime-filter authority.

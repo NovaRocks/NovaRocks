@@ -410,7 +410,7 @@ pub(crate) fn bind_trino_q40_uri(
 ) -> Result<(usize, usize, String)> {
     use novarocks_sql_parser::ast::LiteralKind;
     static MARKERS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").expect("native marker regex")
+        regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").expect("observation marker regex")
     });
     let case = crate::parser::frame_case_source(source, &MARKERS)?;
     let (number, range) = case
@@ -1422,7 +1422,7 @@ print(json.dumps({'empty': {'remaining_objects':empty},
 
         // This fixed-path test producer creates only local processes/files.
         // Its SDK/container-shaped facts are explicitly modeled, never proof
-        // of Spark, Docker, a real snapshot, or successful native SQL.
+        // of Spark, Docker, a real snapshot, or successful SQL.
         const MODELED_PRODUCER: &str = r#"
 import hashlib, json, os, pathlib, shutil, subprocess, sys
 root = pathlib.Path(os.environ['NOVAROCKS_WORKSPACE_ROOT'])
@@ -1708,7 +1708,7 @@ else:
                 names.seal_catalogs(&config, &sources, &suites).unwrap();
                 let mut variables = config.values;
                 names.extend_suite_variables(SUITE, &mut variables).unwrap();
-                let writer_path = root.join("model-native.jsonl");
+                let writer_path = root.join("model.jsonl");
                 let writer =
                     crate::results_record::ResultsWriter::create(&root, writer_path.to_str())
                         .unwrap();

@@ -20,9 +20,9 @@
 
 mod actions;
 mod attempts;
+mod backend;
 mod convergence;
 mod facts;
-mod native;
 mod recovery;
 mod results;
 
@@ -31,7 +31,7 @@ use crate::{
     cancel::LogicalCancellationReason,
     convergence::{ConvergenceRecord, ObligationPresence},
     effect::{
-        ConsumerEffect, GovernanceEffect, LogicalEffect, LogicalEffectBody, NativeEffect,
+        BackendEffect, ConsumerEffect, GovernanceEffect, LogicalEffect, LogicalEffectBody,
         RelayEffect,
     },
     establish::{EstablishIssueLedger, EstablishLedgerBuilder},
@@ -93,9 +93,9 @@ struct Attempt {
     read_seal_issued: bool,
     read_sealed: bool,
     read_termination_authorized: bool,
-    native_run_failed: bool,
-    native_run_failure: Option<crate::input::FailureReport>,
-    native_run_complete: bool,
+    backend_run_failed: bool,
+    backend_run_failure: Option<crate::input::FailureReport>,
+    backend_run_complete: bool,
     closing: Option<AttemptConvergenceMode>,
     closing_notified: bool,
     stop_notified: bool,
@@ -152,9 +152,9 @@ impl Attempt {
             read_seal_issued: false,
             read_sealed: false,
             read_termination_authorized: false,
-            native_run_failed: false,
-            native_run_failure: None,
-            native_run_complete: false,
+            backend_run_failed: false,
+            backend_run_failure: None,
+            backend_run_complete: false,
             closing: None,
             closing_notified: false,
             stop_notified: false,
@@ -197,7 +197,7 @@ struct Recovery {
 }
 
 #[derive(Clone, Copy)]
-enum NativeAction {
+enum BackendAction {
     Activate(AttemptActivationIdentity),
     Run(AttemptActivationIdentity),
     Prepare(QueryExecutionId),
@@ -236,7 +236,7 @@ enum GovernanceAction {
 }
 #[derive(Clone, Copy)]
 enum ActionTag {
-    Native(NativeAction),
+    Backend(BackendAction),
     Relay(AttemptActivationIdentity),
     Consumer(ConsumerAction),
     Governance(GovernanceAction),
@@ -432,7 +432,7 @@ impl LogicalExecutionCore {
                         activation,
                     }));
                 }
-                self.queue(LogicalEffectBody::Native(NativeEffect::ActivateAttempt {
+                self.queue(LogicalEffectBody::Backend(BackendEffect::ActivateAttempt {
                     activation,
                     inherited_admissions: Vec::new(),
                 }));
@@ -619,7 +619,7 @@ impl LogicalExecutionCore {
                 continue;
             }
             match &body {
-                LogicalEffectBody::Native(NativeEffect::PrepareSuccessor {
+                LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor {
                     replacement, ..
                 }) => {
                     self.recovery
@@ -628,8 +628,9 @@ impl LogicalExecutionCore {
                         .expect("one original queued preparation")
                         .prepare_issued = true;
                 }
-                LogicalEffectBody::Native(NativeEffect::DispatchQualification {
-                    identity, ..
+                LogicalEffectBody::Backend(BackendEffect::DispatchQualification {
+                    identity,
+                    ..
                 }) => {
                     self.recovery
                         .as_mut()
@@ -706,7 +707,7 @@ impl LogicalExecutionCore {
     }
     fn discard_unissued_business(&mut self, body: &LogicalEffectBody) {
         match body {
-            LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { replacement, .. }) => {
+            LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { replacement, .. }) => {
                 if self
                     .recovery
                     .as_ref()
@@ -735,12 +736,12 @@ impl LogicalExecutionCore {
     fn cancelled_business(body: &LogicalEffectBody) -> bool {
         matches!(
             body,
-            LogicalEffectBody::Native(
-                NativeEffect::ActivateAttempt { .. }
-                    | NativeEffect::RunAttempt { .. }
-                    | NativeEffect::PrepareSuccessor { .. }
-                    | NativeEffect::DispatchQualification { .. }
-                    | NativeEffect::ActivateReservation { .. }
+            LogicalEffectBody::Backend(
+                BackendEffect::ActivateAttempt { .. }
+                    | BackendEffect::RunAttempt { .. }
+                    | BackendEffect::PrepareSuccessor { .. }
+                    | BackendEffect::DispatchQualification { .. }
+                    | BackendEffect::ActivateReservation { .. }
             ) | LogicalEffectBody::Relay(RelayEffect::Start { .. })
         )
     }

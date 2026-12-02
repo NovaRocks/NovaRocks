@@ -52,9 +52,9 @@ use novarocks_mv::{
     persistence::test_support::KeyedProjectionFixture, product::MvTarget,
     state_store_repository::StateStoreMvRepository,
 };
-use novarocks_native_adapter::FrontendNativeTransport;
+use novarocks_native_adapter::FrontendRpcTransport;
 use novarocks_rpc_trust::{
-    DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust, ValidatedSharedSecret,
+    DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
 use novarocks_state_store::{Direction, Key, KeyRange, RangeRequest, StateStore};
@@ -202,13 +202,13 @@ fn every_durable_family_is_reachable_by_key_attribution() {
     }
 }
 
-fn test_native_trust() -> Arc<NativeTrust> {
-    Arc::new(NativeTrust::new(
+fn test_rpc_trust() -> Arc<RpcTrust> {
+    Arc::new(RpcTrust::new(
         DeploymentId::parse("state-family-conformance").expect("deployment"),
         ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
             .expect("secret"),
-        NativeCallerSubject::parse("fe@127.0.0.1:19040").expect("subject"),
-        NativeTransportMode::Disabled,
+        RpcCallerSubject::parse("fe@127.0.0.1:19040").expect("subject"),
+        RpcTransportMode::Disabled,
     ))
 }
 
@@ -248,8 +248,8 @@ async fn open_application(input: StateStoreHostInput) -> FrontendApplicationHost
         backend_config(),
         Vec::new(),
         tokio::runtime::Handle::current(),
-        test_native_trust(),
-        FrontendNativeTransport::plaintext(),
+        test_rpc_trust(),
+        FrontendRpcTransport::plaintext(),
     )
     .await
     .expect("open frontend application host")

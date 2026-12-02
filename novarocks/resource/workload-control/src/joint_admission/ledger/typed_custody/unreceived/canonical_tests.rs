@@ -141,7 +141,7 @@ fn producer(
         .unwrap();
     proposal.end_payload().unwrap();
     proposal
-        .push_stage_dependency(&route("shared-native-data"))
+        .push_stage_dependency(&route("shared-rpc-data"))
         .unwrap();
     proposal.end_stage().unwrap();
     let mut pending = proposal.submit().unwrap();
@@ -220,7 +220,7 @@ fn check_full(
     for fact in [
         SharedDependency::LocalHost,
         route(provider),
-        route("shared-native-data"),
+        route("shared-rpc-data"),
     ] {
         assert!(full.dependencies.iter().any(|d| d.fact == fact));
     }
@@ -276,9 +276,7 @@ fn canonical_unknown_and_received_follow_grow_and_hold_root_until_exact_settleme
         JointTryBegin::Started(proposal) => proposal,
         _ => panic!("original canonical Grow position"),
     };
-    proposal
-        .push_dependency(&route("new-native-control"))
-        .unwrap();
+    proposal.push_dependency(&route("new-rpc-control")).unwrap();
     proposal.end_change().unwrap();
     let mut pending = proposal.submit().unwrap();
     drive(&mut driver);
@@ -372,7 +370,7 @@ fn registration_refuses_frozen_local_s_against_canonical_control_without_taking_
 }
 
 #[test]
-fn canonical_productions_preserve_each_complete_catalog_native_and_shared_host_origin() {
+fn canonical_productions_preserve_each_complete_catalog_rpc_and_shared_host_origin() {
     let (control, _handle, mut driver) = fixture();
     let a = producer(&control, &mut driver, "provider-a");
     let b = producer(&control, &mut driver, "provider-b");

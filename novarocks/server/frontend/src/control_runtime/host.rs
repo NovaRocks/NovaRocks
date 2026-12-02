@@ -4445,7 +4445,7 @@ mod tests {
             membership::MembershipShutdownError,
         };
         let handle = tokio::runtime::Handle::current();
-        let mut data = crate::native::data_runtime::FrontendDataRuntime::new(handle.clone());
+        let mut data = crate::rpc::data_runtime::FrontendDataRuntime::new(handle.clone());
         let mut owner = FrontendControlRuntime::start(
             FrontendControlRuntimeConfig {
                 pollers: std::num::NonZeroUsize::new(handle.metrics().num_workers()).unwrap(),
@@ -4480,7 +4480,7 @@ mod tests {
         let snapshot = owner.shutdown_snapshot();
         assert!(snapshot.pollers_joined && snapshot.membership_joined);
         let deadline = Instant::now() + Duration::from_secs(5);
-        data.drain_native_outgoing_until(deadline).await.unwrap();
+        data.drain_rpc_outgoing_until(deadline).await.unwrap();
         data.drain_original_apply_until(deadline).await.unwrap();
     }
 
@@ -4490,7 +4490,7 @@ mod tests {
             FrontendControlRuntime, FrontendControlRuntimeConfig, FrontendShutdownError,
         };
         let handle = tokio::runtime::Handle::current();
-        let mut data = crate::native::data_runtime::FrontendDataRuntime::new(handle.clone());
+        let mut data = crate::rpc::data_runtime::FrontendDataRuntime::new(handle.clone());
         let clock: Arc<dyn MonotonicClock> = Arc::new(TestClock(Instant::now()));
         let mut owner = FrontendControlRuntime::start(
             FrontendControlRuntimeConfig {
@@ -4516,7 +4516,7 @@ mod tests {
             .transport_capacity()
             .queue_resources(
                 novarocks_types::BackendProcessId::new_v7(),
-                crate::native::transport_capacity::TransportCapacityLane::Ordinary,
+                crate::rpc::transport_capacity::TransportCapacityLane::Ordinary,
                 1,
                 256,
             )
@@ -4698,7 +4698,7 @@ mod tests {
         assert_eq!(custody.phase(), ExitCustodyPhase::Retired);
         assert!(ledger.is_empty());
         let deadline = Instant::now() + Duration::from_secs(5);
-        data.drain_native_outgoing_until(deadline).await.unwrap();
+        data.drain_rpc_outgoing_until(deadline).await.unwrap();
         data.drain_original_apply_until(deadline).await.unwrap();
     }
 }

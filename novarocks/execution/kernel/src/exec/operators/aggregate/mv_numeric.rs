@@ -264,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn native_numeric_state_round_trips_cold_lanes_and_retracts_original_value() {
+    fn rpc_numeric_state_round_trips_cold_lanes_and_retracts_original_value() {
         let contract = sum();
         let input: ArrayRef = Arc::new(Int64Array::from(vec![10, 20, 30]));
         let mut initial = NumericMaintenance::try_new(&contract).unwrap();
@@ -297,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn native_numeric_over_retraction_preserves_typed_data_failure() {
+    fn numeric_over_retraction_preserves_typed_data_failure() {
         let contract = sum();
         let input: ArrayRef = Arc::new(Int64Array::from(vec![10]));
         let mut next = NumericMaintenance::try_new(&contract).unwrap();

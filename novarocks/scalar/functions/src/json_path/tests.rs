@@ -317,20 +317,20 @@ fn path(mode: JsonPathMode, nodes: Vec<JsonPathNode>, integers: usize) -> Prepar
         CompilePhase::FunctionSpecialization,
     )
     .unwrap();
-    let native = JsonPathInput {
+    let json_item = JsonPathInput {
         value_type: FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             true,
             ValueLogicalType::Json,
         )
         .unwrap(),
-        format: JsonPathInputFormat::Native,
+        format: JsonPathInputFormat::JsonValue,
     };
     let integer = JsonPathInput {
         value_type: FunctionValueType::new(DataType::Int32, false),
         format: JsonPathInputFormat::SqlValue,
     };
-    let inputs = [native]
+    let inputs = [json_item]
         .into_iter()
         .chain(std::iter::repeat_n(integer, integers))
         .collect();
@@ -382,15 +382,15 @@ fn array(base: u32, bounds: &[(u32, Option<u32>)]) -> JsonPathStep {
     }
 }
 
-fn native(bytes: &[u8]) -> PathItem<'_> {
-    PathItem::Native(Node::from_root(bytes).unwrap())
+fn json_item(bytes: &[u8]) -> PathItem<'_> {
+    PathItem::JsonValue(Node::from_root(bytes).unwrap())
 }
 
 fn value(item: PathItem<'_>) -> Scalar<'_> {
     match item {
-        PathItem::Native(node) => {
+        PathItem::JsonValue(node) => {
             let Kind::Scalar(scalar) = node.kind().unwrap() else {
-                panic!("expected native scalar")
+                panic!("expected json_item scalar")
             };
             scalar
         }
@@ -425,7 +425,7 @@ fn json_path_strict_later_member_stage_cannot_overtake_earlier_stage_error() {
     let base = ledger.live.get();
     let mut row = Work::new(&ledger);
     assert!(matches!(
-        path.evaluate(&[Some(native(&bytes))], &mut row),
+        path.evaluate(&[Some(json_item(&bytes))], &mut row),
         Err(PathEvaluationError::Data(PathDataError::MissingMember("b")))
     ));
     assert_eq!(ledger.live.get(), base);
@@ -456,12 +456,12 @@ fn json_path_descendant_keeps_enclosing_duplicates_before_nested_values() {
     .unwrap();
     let base = ledger.live.get();
     let mut row = Work::new(&ledger);
-    let result = path.evaluate(&[Some(native(&bytes))], &mut row).unwrap();
+    let result = path.evaluate(&[Some(json_item(&bytes))], &mut row).unwrap();
     let actual = result
         .items()
         .iter()
         .map(|&item| {
-            let PathItem::Native(borrowed) = item else {
+            let PathItem::JsonValue(borrowed) = item else {
                 panic!("traversal did not retain source-backed view")
             };
             let start = borrowed.item_bytes().as_ptr() as usize;
@@ -499,7 +499,7 @@ fn json_path_array_last_range_and_repeated_subscript_preserve_positions() {
     let mut row = Work::new(&ledger);
     let one = PathItem::Scalar(Scalar::Integer(1));
     let result = path
-        .evaluate(&[Some(native(&bytes)), Some(one)], &mut row)
+        .evaluate(&[Some(json_item(&bytes)), Some(one)], &mut row)
         .unwrap();
     assert_eq!(
         result
@@ -513,7 +513,7 @@ fn json_path_array_last_range_and_repeated_subscript_preserve_positions() {
     drop(result);
     let three = PathItem::Scalar(Scalar::Integer(3));
     assert!(matches!(
-        path.evaluate(&[Some(native(&bytes)), Some(three)], &mut row),
+        path.evaluate(&[Some(json_item(&bytes)), Some(three)], &mut row),
         Err(PathEvaluationError::Data(PathDataError::ArrayBounds {
             begin: 3,
             end: 2
@@ -550,7 +550,7 @@ fn json_path_keyvalue_advances_for_empty_and_repeated_original_objects() {
     let mut input_work = Work::new(&ledger);
     let bytes = json_value::parse(r#"[{},{"a":1},{},{"b":2,"b":3}]"#, &mut input_work).unwrap();
     let input = [
-        Some(native(&bytes)),
+        Some(json_item(&bytes)),
         Some(PathItem::Scalar(Scalar::Integer(0))),
         Some(PathItem::Scalar(Scalar::Integer(1))),
         Some(PathItem::Scalar(Scalar::Integer(2))),
@@ -610,7 +610,7 @@ fn json_path_regex_predicate_observes_later_unknown_after_a_match() {
     )
     .unwrap();
     let mut row = Work::new(&ledger);
-    let result = path.evaluate(&[Some(native(&bytes))], &mut row).unwrap();
+    let result = path.evaluate(&[Some(json_item(&bytes))], &mut row).unwrap();
     assert_eq!(
         result
             .items()
@@ -638,7 +638,7 @@ fn json_path_cancellation_inside_source_key_observation_refunds_row_scratch() {
 
     let mut finished = Work::new(&ledger);
     let result = path
-        .evaluate(&[Some(native(&bytes))], &mut finished)
+        .evaluate(&[Some(json_item(&bytes))], &mut finished)
         .unwrap();
     assert_eq!(
         result
@@ -656,7 +656,7 @@ fn json_path_cancellation_inside_source_key_observation_refunds_row_scratch() {
     let mut interrupted = Work::new(&ledger);
     interrupted.stop_at = Some(finished.steps / 2);
     assert!(matches!(
-        path.evaluate(&[Some(native(&bytes))], &mut interrupted),
+        path.evaluate(&[Some(json_item(&bytes))], &mut interrupted),
         Err(PathEvaluationError::Host(KernelFailure::Cancelled))
     ));
     assert_eq!(interrupted.stop_at, Some(interrupted.steps));

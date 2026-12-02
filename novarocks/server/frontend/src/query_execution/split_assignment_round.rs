@@ -29,7 +29,6 @@ use novarocks_proto_codec::lifecycle::QueryExecutionId;
 use novarocks_spi::connector::ConnectorError;
 use novarocks_spi::connector::read_stack::SplitSourceProfile;
 
-use crate::native::data_runtime::FrontendDataRuntime;
 use crate::query_execution::artifact::FragmentId;
 use crate::query_execution::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
 use crate::query_execution::attempt_initialization::{
@@ -40,6 +39,7 @@ use crate::query_execution::split_assignment::{
     RoundSplitEnumerationResult, RoundSplitSource, ScanNodeKey, SplitAssignmentDriverError,
     SupervisedSplitSource, TaskUpdateTransport,
 };
+use crate::rpc::data_runtime::FrontendDataRuntime;
 use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
 use crate::task_execution::blocking_io::{
     ConnectorBlockingIoBacking, ConnectorBlockingIoResponsibility, ConnectorBlockingIoSupervisor,
@@ -553,7 +553,7 @@ struct SplitUnresolved {
 #[derive(Debug)]
 struct DeferredOpenHealth {
     scan: ScanNodeKey,
-    health: novarocks_query::api::StatementNativeHealthFailure,
+    health: novarocks_query::api::StatementBackendHealthFailure,
 }
 
 impl std::fmt::Display for DeferredOpenHealth {
@@ -1284,7 +1284,7 @@ impl SplitAssignmentSourceGuard {
         }
     }
     /// Takes the same opened sources into this one pump component. No Task
-    /// protocol owner, Native Scope, Core or completion fact is constructed.
+    /// protocol owner, Scope, Core or completion fact is constructed.
     fn install(
         destination: &mut Option<SplitAssignmentPump>,
         execution_id: QueryExecutionId,
@@ -2455,7 +2455,7 @@ mod tests {
             control.snapshot().result_windows.held_positions,
             [0, 0, 1, 0]
         );
-        // Explicit disposition of this same fixture owner, not a Native exit
+        // Explicit disposition of this same fixture owner, not an exit
         // receipt: primary and secondary remain distinct until actual Drop.
         drop(health);
         drop(primary);

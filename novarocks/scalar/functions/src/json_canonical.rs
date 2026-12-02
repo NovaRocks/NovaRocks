@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Canonical Binary equality keys for native SQL JSON.
+//! Canonical Binary equality keys for SQL JSON.
 
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::json_value::{Entries, JsonValueError, Kind, Node, Number, Scalar};
@@ -110,7 +110,7 @@ impl JsonKeyStorage<KernelFailure> for JsonPreparedKeys<'_> {
 pub struct InvalidJsonKey(JsonValueError);
 impl fmt::Display for InvalidJsonKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Cannot compare malformed native JSON: {}", self.0)
+        write!(f, "Cannot compare malformed JSON value: {}", self.0)
     }
 }
 impl std::error::Error for InvalidJsonKey {

@@ -52,7 +52,7 @@ impl KernelEvaluationControl for Control {
 }
 
 #[test]
-fn json_path_native_package_qualifies_dispatch_and_effects_after_decode() {
+fn json_path_package_qualifies_dispatch_and_effects_after_decode() {
     use novarocks_plan_codec::{
         physical_package_v2::{
             decode_fragment_package, encode_fragment_package, test_support::decode_limits,
@@ -295,7 +295,7 @@ fn json_path_scalar_entries_install_and_evaluate_in_the_normal_frame() {
                             assert_eq!(output.null_count(), 3);
                             let node = Node::from_root(output.value(0)).unwrap();
                             let Kind::Array(array) = node.kind().unwrap() else {
-                                panic!("native SQL/JSON result must carry its array wrapper");
+                                panic!("SQL/JSON result must carry its array wrapper");
                             };
                             assert_eq!(array.len(), 1);
                             assert!(matches!(

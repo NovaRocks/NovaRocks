@@ -1285,8 +1285,7 @@ fn emit_encode(
                 p::HashJoinCondition::Ordinary { keys, residual } => {
                     wire::hash_join_node::Condition::Ordinary(wire::OrdinaryHashJoinCondition {
                         keys: encode_join_keys(keys, w)?,
-                        residual_root: residual
-                            .map(novarocks_expression_types::RootOrdinal::get),
+                        residual_root: residual.map(novarocks_expression_types::RootOrdinal::get),
                     })
                 }
                 p::HashJoinCondition::NullAwareEqual {

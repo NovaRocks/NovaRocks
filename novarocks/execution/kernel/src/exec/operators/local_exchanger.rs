@@ -687,8 +687,8 @@ impl LocalExchanger {
         ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
     ) -> ExecutionResult<Vec<(usize, Chunk)>> {
         use crate::exec::hash_table::partition_keys::{
-            native_exchange_v2_hashes_observed, native_tuple_hashes_observed,
-            require_non_null_keys, source_key_owner, variant_tuple_hashes_observed,
+            exchange_v1_hashes_observed, exchange_v2_hashes_observed, require_non_null_keys,
+            source_key_owner, variant_tuple_hashes_observed,
         };
         use crate::exec::pipeline::operator::ConstructionFailure;
         use crate::runtime::task::ExecutionFailure;
@@ -785,11 +785,11 @@ impl LocalExchanger {
                 require_non_null_keys(&arrays, &types, &rows, &checkpoint)?;
             }
             let hash_row = if canonical_map {
-                native_exchange_v2_hashes_observed
+                exchange_v2_hashes_observed
             } else if variant_grouping {
                 variant_tuple_hashes_observed
             } else {
-                native_tuple_hashes_observed
+                exchange_v1_hashes_observed
             };
             Some(hash_row(
                 &arrays,
@@ -1208,7 +1208,7 @@ impl novarocks_failure_types::FailureProjection for LocalPartitionContract {
 mod hierarchical_tests {
     use super::*;
     use crate::exec::{
-        hash_table::partition_keys::native_tuple_hashes_observed,
+        hash_table::partition_keys::exchange_v1_hashes_observed,
         pipeline::driver_step::{DriverStep, TurnWork},
     };
     use arrow::{
@@ -1333,7 +1333,7 @@ mod hierarchical_tests {
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), MemTracker::new_root("two-level partition fixture"),rt.error_state()).unwrap();
         let source = input((0..1024).collect());
         let owner = factory.begin_input_construction(&source).unwrap();
-        let hashes = native_tuple_hashes_observed(
+        let hashes = exchange_v1_hashes_observed(
             source.columns(),
             &[FunctionValueType::new(DataType::Int32, false)],
             &ReachableRows::all(source.len()),

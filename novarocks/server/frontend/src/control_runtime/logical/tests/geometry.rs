@@ -35,9 +35,7 @@ use novarocks_execution_contract::{
     CredentialEpoch, CredentialUpdate, EstablishParticipation, LeaseValidFor, OperationOutcome,
     ParticipationRef, SafeDetail, TaskOperationId, failure::FailureProjection,
 };
-use novarocks_logical_execution::effect::{
-    ConsumerEffect, LogicalEffectBody, NativeEffect,
-};
+use novarocks_logical_execution::effect::{BackendEffect, ConsumerEffect, LogicalEffectBody};
 use novarocks_query::coordination::executor::GovernanceObligationState;
 use novarocks_types::{AttemptId, QueryExecutionId};
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
@@ -95,9 +93,9 @@ async fn settle_script_attempt(
             && original
                 .iter()
                 .all(|row| row.state == GovernanceObligationState::Resolved)
-            && actual.native_cleanup.iter().any(|effect| {
+            && actual.cleanup.iter().any(|effect| {
                 matches!(effect,
-                NativeEffect::FinishResources { activation } if *activation == attempt.activation)
+                BackendEffect::FinishResources { activation } if *activation == attempt.activation)
             })
     })
     .await;
@@ -106,7 +104,7 @@ async fn settle_script_attempt(
         "remote closure and the original Run completion must not manufacture the independent local exit");
     // This is an explicit fact from the approved AP backend model after its
     // scripted local work settles. It is not inferred from Scope closure or
-    // from the Native Run result; actual AP HostExit is checked after finish.
+    // from the Backend Run result; actual AP HostExit is checked after finish.
     let local = attempt
         .script
         .enqueue(AttemptToLogicalBody::ConvergenceProgress {
@@ -263,7 +261,7 @@ async fn a_larger_qualified_successor_delivers_every_original_member_and_late_pr
     ));
     let prepared = until(&mut fixture, &logical, |actual| {
         actual.effects.iter().any(|effect|
-        matches!(effect, LogicalEffectBody::Native(NativeEffect::ActivateAttempt { activation, .. })
+        matches!(effect, LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { activation, .. })
             if activation.execution() == replacement))
     })
     .await;
@@ -277,7 +275,7 @@ async fn a_larger_qualified_successor_delivers_every_original_member_and_late_pr
         .effects
         .iter()
         .find_map(|effect| match effect {
-            LogicalEffectBody::Native(NativeEffect::ActivateAttempt {
+            LogicalEffectBody::Backend(BackendEffect::ActivateAttempt {
                 activation,
                 inherited_admissions,
             }) if activation.execution() == replacement => {

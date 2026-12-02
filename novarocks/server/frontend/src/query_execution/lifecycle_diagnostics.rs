@@ -30,7 +30,7 @@ pub(crate) struct QueryLifecycleConvergenceSnapshot {
     pub(crate) primary_error: Option<String>,
     /// Original attempt terminal input, not a second logical failure acceptor.
     pub(crate) failure: Option<novarocks_query::execution_error::ExecutionFailureInput>,
-    /// Set only after the original Native convergence future returned proof.
+    /// Set only after the original convergence future returned proof.
     pub(crate) worker_participations_converged: bool,
     /// Runtime Filter terminal facts are normalized only from a complete set
     /// of participant contributions. The unavailable variant records why no

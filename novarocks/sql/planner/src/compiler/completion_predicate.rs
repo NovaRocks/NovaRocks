@@ -432,7 +432,7 @@ fn lower_column(
     // Composite assignments can name a scan column, but the provider domain
     // vocabulary cannot represent even an IS NULL domain over that type.
     // Keep the exact SQL predicate as an engine residual instead of emitting
-    // a constraint that the native decoder must reject.
+    // a constraint that the RPC decoder must reject.
     let mut column = *columns.get(column_id)?;
     if let Some((original, widened)) = widened {
         if column.value_type != ConnectorValueType::Temporal(original) {

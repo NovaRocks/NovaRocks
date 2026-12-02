@@ -115,7 +115,7 @@ enum DeleteWritePlan {
 impl PreparedDeleteWrite {
     /// Called only after the action installed this exact Prepared in its stable
     /// source. This future borrows the already retained session and custody.
-    pub(crate) async fn prepare_native_assembly_for_execution_async(
+    pub(crate) async fn prepare_assembly_for_execution_async(
         &self,
         provider_source: &crate::query_execution::completion_facts::FrontendCompletionCustody,
         query_options: Option<QueryOptions>,

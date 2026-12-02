@@ -134,7 +134,7 @@ fn all_sites(constants: &mut crate::tests::constant_fixture::ConstantFixture) ->
                 reduction: TopNReduction::GroupedStates {
                     group_by: Box::default(),
                     calls,
-                    comparator: OrderedComparisonAlgorithm::NativeScalarOrderV1,
+                    comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
                 },
             },
         ),

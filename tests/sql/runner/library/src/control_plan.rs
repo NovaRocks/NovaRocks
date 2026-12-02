@@ -35,7 +35,7 @@ pub(crate) struct StepControl {
     pub submissions: Vec<PlannedSubmission>,
     pub needs_nomination: bool,
     #[cfg(test)]
-    pub native_faults: Vec<(usize, &'static str)>,
+    pub rpc_faults: Vec<(usize, &'static str)>,
 }
 #[derive(Debug)]
 pub(crate) struct SqlControlExecution {
@@ -335,7 +335,7 @@ fn marker_actions(meta: &QueryMeta) -> Result<Vec<&'static str>> {
 }
 
 fn observation_attempt_slots(meta: &QueryMeta) -> Result<Vec<Option<u64>>> {
-    let Some(attempts) = &meta.native_observation_attempts else {
+    let Some(attempts) = &meta.execution_observation_attempts else {
         return Ok(vec![None]);
     };
     ensure!(
@@ -352,7 +352,7 @@ fn observation_attempt_slots(meta: &QueryMeta) -> Result<Vec<Option<u64>>> {
     Ok(attempts.iter().copied().map(Some).collect())
 }
 
-fn native_observation_grants(
+fn execution_observation_grants(
     action: &str,
     root: &Path,
     backend_index: usize,
@@ -374,7 +374,7 @@ fn ensure_single_submitted_statement(step: &SqlStep) -> Result<()> {
         crate::session::split_trino_step_sql(&step.sql, step.meta.expect_trino_error.as_ref())?
             .len()
             == 1,
-        "selected Native fault or client cancellation requires one exact submitted SQL statement"
+        "selected Fault or client cancellation requires one exact submitted SQL statement"
     );
     Ok(())
 }
@@ -394,7 +394,7 @@ pub(crate) fn required(inputs: &[PreparedSqlInputs]) -> bool {
                 || step.meta.query_lifecycle_fault.is_some()
                 || !step.meta.query_lifecycle_faults.is_empty()
                 || step.meta.query_lifecycle_structured_assertion.is_some()
-                || step.meta.native_observation_attempts.is_some()
+                || step.meta.execution_observation_attempts.is_some()
                 || step.meta.iceberg_dictionary_output.is_some()
                 || step.meta.task_update_replay_barrier == Some(true)
                 || step.meta.imv_stateless_rebuild.is_some()
@@ -418,7 +418,7 @@ pub(crate) fn build(
 ) -> Result<Option<(ClusterTestSessionPlan, SqlControlExecution)>> {
     // Cancellation reads a step-owned slot. It cannot follow that slot into
     // another submitted statement after its marker has already been emitted.
-    // Validate even markers that do not need Native observation grants.
+    // Validate even markers that do not need Execution observation grants.
     for step in inputs
         .iter()
         .flat_map(|input| &input.cases)
@@ -637,8 +637,8 @@ pub(crate) fn build(
                 let observations = marker_actions(meta)?;
                 let observation_attempts = observation_attempt_slots(meta)?;
                 ensure!(
-                    meta.native_observation_attempts.is_none() || !observations.is_empty(),
-                    "native_observation_attempts requires a selected Native observation marker"
+                    meta.execution_observation_attempts.is_none() || !observations.is_empty(),
+                    "native_observation_attempts requires a selected execution observation marker"
                 );
                 let iceberg_dictionary = meta.iceberg_dictionary_output;
                 let needs_nomination = iceberg_dictionary.is_some()
@@ -675,11 +675,11 @@ pub(crate) fn build(
                     for (index, kind) in &faults {
                         ensure!(
                             *index < cluster_size,
-                            "selected native BE label exceeds the actual topology"
+                            "selected BE label exceeds the actual topology"
                         );
                         let parsed = novarocks_failpoint::QueryLifecycleFaultKind::parse(kind)
-                            .context("unsupported selected Native fault")?;
-                        ensure!(!matches!(parsed,novarocks_failpoint::QueryLifecycleFaultKind::TerminalAckDrop|novarocks_failpoint::QueryLifecycleFaultKind::TerminalSnapshotConflict),"retired Native fault has no current owner");
+                            .context("unsupported selected Fault")?;
+                        ensure!(!matches!(parsed,novarocks_failpoint::QueryLifecycleFaultKind::TerminalAckDrop|novarocks_failpoint::QueryLifecycleFaultKind::TerminalSnapshotConflict),"retired Fault has no current owner");
                         let be_key = (
                             RoleSlot::Backend(*index),
                             generation[&RoleSlot::Backend(*index)],
@@ -715,7 +715,7 @@ pub(crate) fn build(
                                 );
                                 let target = refs[&be_key].reference.clone();
                                 for &attempt in &observation_attempts {
-                                    let (bind, observe) = native_observation_grants(
+                                    let (bind, observe) = execution_observation_grants(
                                         action,
                                         &transport,
                                         index,
@@ -723,10 +723,14 @@ pub(crate) fn build(
                                         &target,
                                         attempt,
                                     );
-                                    add(refs.get_mut(&fe_key).unwrap(), "native-observation", bind);
+                                    add(
+                                        refs.get_mut(&fe_key).unwrap(),
+                                        "execution-observation",
+                                        bind,
+                                    );
                                     add(
                                         refs.get_mut(&be_key).unwrap(),
-                                        "native-observation",
+                                        "execution-observation",
                                         observe,
                                     );
                                 }
@@ -743,7 +747,7 @@ pub(crate) fn build(
                             submissions,
                             needs_nomination,
                             #[cfg(test)]
-                            native_faults: faults,
+                            rpc_faults: faults,
                         },
                     );
                 }
@@ -883,7 +887,7 @@ mod tests {
         );
         assert!(
             execution.steps.is_empty(),
-            "MV document intent does not imply Native fault nomination"
+            "MV document intent does not imply Fault nomination"
         );
     }
     #[test]
@@ -1094,21 +1098,21 @@ mod tests {
         let summaries = plan.planned_launch_summaries();
         for launch in summaries.as_array().unwrap() {
             let grants = launch["grants"].as_array().unwrap();
-            let native = grants
+            let observations = grants
                 .iter()
-                .filter(|grant| grant["domain"] == "native-observation")
+                .filter(|grant| grant["domain"] == "execution-observation")
                 .collect::<Vec<_>>();
             if launch["role"] == "fe" {
-                assert_eq!(native.len(), 6);
+                assert_eq!(observations.len(), 6);
                 assert!(
-                    native
+                    observations
                         .iter()
                         .all(|grant| grant["action"] == "bind-reader-marker")
                 );
             } else {
-                assert_eq!(native.len(), 2);
+                assert_eq!(observations.len(), 2);
                 assert!(
-                    native
+                    observations
                         .iter()
                         .all(|grant| grant["action"] == "reader-marker")
                 );
@@ -1359,7 +1363,7 @@ mod tests {
 
         for launch in launches {
             for grant in &launch.grants {
-                if !matches!(grant.domain.as_str(), "native" | "native-observation") {
+                if !matches!(grant.domain.as_str(), "native" | "execution-observation") {
                     continue;
                 }
                 let action = grant.parameters["action"].as_str().unwrap();
@@ -1440,15 +1444,15 @@ mod tests {
         );
     }
     #[test]
-    fn native_observation_grant_pairs_share_exact_target_and_attempt_paths() {
-        let root = Path::new("/selected/native-observations");
+    fn execution_observation_grant_pairs_share_exact_target_and_attempt_paths() {
+        let root = Path::new("/selected/execution-observations");
         for index in 0..3 {
             let target = RoleLaunchReference {
                 session_id: format!("be-{index}-original"),
                 process_receipt: PathBuf::from(format!("/selected/be-{index}.process.json")),
             };
             for attempt in [None, Some(1), Some(2)] {
-                let (bind, observe) = native_observation_grants(
+                let (bind, observe) = execution_observation_grants(
                     "task-protocol",
                     root,
                     index,
@@ -1487,15 +1491,15 @@ mod tests {
                     be_index: 1,
                     pattern: novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED.into(),
                 }),
-                native_observation_attempts: Some(vec![1, 2]),
+                execution_observation_attempts: Some(vec![1, 2]),
                 ..Default::default()
             },
         )]);
         let (plan, execution) = plan(&input).unwrap();
         let step = execution.step("selected", "one", 1).unwrap();
         assert!(
-            step.native_faults.is_empty(),
-            "physical kill must not mint Native fault grants"
+            step.rpc_faults.is_empty(),
+            "physical kill must not mint Fault grants"
         );
         assert_eq!(
             step.submissions.len(),
@@ -1507,14 +1511,14 @@ mod tests {
             assert!(grants.iter().all(|grant| grant["domain"] != "native"));
             let observations = grants
                 .iter()
-                .filter(|grant| grant["domain"] == "native-observation")
+                .filter(|grant| grant["domain"] == "execution-observation")
                 .count();
             assert_eq!(observations, if launch["role"] == "fe" { 12 } else { 4 });
         }
     }
 
     #[test]
-    fn native_observation_slot_validation_preserves_default_and_rejects_invalid_intent() {
+    fn execution_observation_slot_validation_preserves_default_and_rejects_invalid_intent() {
         assert_eq!(
             observation_attempt_slots(&QueryMeta::default()).unwrap(),
             vec![None]
@@ -1522,7 +1526,7 @@ mod tests {
         for attempts in [vec![], vec![0], vec![1, 1]] {
             assert!(
                 observation_attempt_slots(&QueryMeta {
-                    native_observation_attempts: Some(attempts),
+                    execution_observation_attempts: Some(attempts),
                     ..Default::default()
                 })
                 .is_err()
@@ -1532,16 +1536,13 @@ mod tests {
             1,
             "SELECT 1",
             QueryMeta {
-                native_observation_attempts: Some(vec![1, 2]),
+                execution_observation_attempts: Some(vec![1, 2]),
                 ..Default::default()
             },
         )]);
-        assert!(
-            plan(&input)
-                .unwrap_err()
-                .to_string()
-                .contains("requires a selected Native observation marker")
-        );
+        assert!(plan(&input).unwrap_err().to_string().contains(
+            "native_observation_attempts requires a selected execution observation marker"
+        ));
     }
     #[test]
     fn post_step_restart_references_keep_their_original_case_and_step() {

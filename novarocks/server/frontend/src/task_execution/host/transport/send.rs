@@ -26,11 +26,11 @@ use super::{
     source_ports::{BodyOutcome, TransportLeg},
 };
 use crate::{
-    native::{
+    rpc::{
         apply_send_owner::ApplySendPort,
         task_transport::wire::{self, AckAddress, SentOperation},
         transport::Client,
-        transport_capacity::{NativeTransportCapacity, TransportCapacityLane},
+        transport_capacity::{RpcTransportCapacity, TransportCapacityLane},
     },
     task_execution::{
         host::custody::TransportJoinRegistration, host::failure_lifecycle::LifecycleStarts,
@@ -44,9 +44,7 @@ use novarocks_control_runtime::{
 use novarocks_control_runtime_core::identity::Generation;
 use novarocks_coordination_types::MonotonicClock;
 use novarocks_execution_contract::OperationOutcome;
-use novarocks_workload_control::joint_admission::{
-    NativeAsyncActionAuthority, NativeAsyncActionQuote,
-};
+use novarocks_workload_control::joint_admission::{RpcAsyncActionAuthority, RpcAsyncActionQuote};
 use std::{any::Any, sync::Arc};
 
 /// Constructed only by the same admitted Source. Resolved operations borrow
@@ -59,13 +57,13 @@ pub(crate) struct BoundSend {
     pub(crate) scope_generation: Generation,
     pub(crate) ledger: RuntimeLedger,
     pub(crate) scope: ScopeHandle,
-    pub(crate) layout: NativeTransportCapacity,
+    pub(crate) layout: RpcTransportCapacity,
     pub(crate) transport: novarocks_task_codec::TransportBudget,
     pub(crate) queue: QueueCustody,
     pub(crate) resolved: ResolvedBatch,
-    pub(crate) authority: NativeAsyncActionAuthority,
-    pub(crate) original_quote: NativeAsyncActionQuote,
-    pub(crate) encoding: novarocks_native_adapter::native_codec::NativeUnaryEncodingPlan,
+    pub(crate) authority: RpcAsyncActionAuthority,
+    pub(crate) original_quote: RpcAsyncActionQuote,
+    pub(crate) encoding: novarocks_native_adapter::rpc_codec::UnaryEncodingPlan,
     pub(crate) client: Client,
     pub(crate) apply: ApplySendPort,
     pub(super) reports: SendReports,
@@ -97,7 +95,7 @@ fn sent(intent: &crate::task_execution::intent::OperationIntent) -> SentOperatio
         operation_id: intent.operation_id(),
         kind: intent.kind(),
         address: AckAddress::of(intent),
-        lease_renewal: crate::native::task_transport::wire::is_lease_renewal(intent),
+        lease_renewal: crate::rpc::task_transport::wire::is_lease_renewal(intent),
         establish_participation: match intent {
             crate::task_execution::intent::OperationIntent::EstablishParticipation(value) => {
                 Some(value.participation())
@@ -166,7 +164,7 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
         .operations
         .first()
         .expect("Source binds a nonempty exact original batch");
-    let method = first.native_method();
+    let method = first.method();
     assert_eq!(resolved.operations.len(), resolved.queued_inputs.len());
     assert_eq!(resolved.operations.len(), resolved.keys.len());
     let parent = queue.parent_reservation();
@@ -216,7 +214,7 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
             Err(error) => BodyOutcome::RawFailure(Box::new(error)),
         };
         // This moves the original job leg; it does NOT publish ActualExit or refund.
-        // Source waits its actual unique Join and Native physical-return boundary.
+        // Source waits its actual unique Join and Backend physical-return boundary.
         result.body_finished(outcome);
     }
 }
@@ -235,7 +233,11 @@ async fn encode_and_send(
         };
         match wire::encode_operation(intent) {
             Ok(operation) => {
-                operations.push((intent.native_method() == novarocks_proto_codec::native_rpc::NativeRpcMethod::ApplyTaskControlOperations, operation));
+                operations.push((
+                    intent.method()
+                        == novarocks_proto_codec::rpc::RpcMethod::ApplyTaskControlOperations,
+                    operation,
+                ));
                 pending.push(item);
             }
             Err(detail) => {
@@ -337,17 +339,17 @@ async fn encode_and_send(
 }
 
 struct PreparationInput {
-    authority: NativeAsyncActionAuthority,
-    original_quote: NativeAsyncActionQuote,
+    authority: RpcAsyncActionAuthority,
+    original_quote: RpcAsyncActionQuote,
     ledger: RuntimeLedger,
     scope: ScopeHandle,
     parent: novarocks_control_runtime_core::identity::ReservationId,
     scope_generation: Generation,
-    layout: NativeTransportCapacity,
+    layout: RpcTransportCapacity,
     backend: novarocks_types::BackendProcessId,
     lane: TransportCapacityLane,
     encoding_bytes: usize,
-    method: novarocks_proto_codec::native_rpc::NativeRpcMethod,
+    method: novarocks_proto_codec::rpc::RpcMethod,
     client: Client,
     apply: ApplySendPort,
     inputs: Vec<super::queue_input::SendInputLoan>,

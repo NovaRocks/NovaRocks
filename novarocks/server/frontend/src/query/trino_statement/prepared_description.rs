@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::query::read_action::{
-    ReadNativeServices, close_provider, io_source::ReadMetadataIoSource,
+    ReadServices, close_provider, io_source::ReadMetadataIoSource,
     local_preparation_profile_with_dependencies,
 };
 use crate::query::session_property_computation::QuerySessionPropertyCpuInput;
@@ -21,12 +21,12 @@ use arrow::{
 use novarocks_query::{
     api::{
         LocalResultBound, LocalResultProducer, OwnedLocalResult, ResultField,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     },
     session_control::{GovernedActionContext, GovernedStatementAction, StatementActionValue},
     sql::trino_admission::{TrinoDescriptionAction, TrinoDescriptionKind, TrinoStatementSource},
 };
-use novarocks_result_types::{ClientPresentationFamily, NativeRenderType, TrinoJsonFacts};
+use novarocks_result_types::{ClientPresentationFamily, RenderType, TrinoJsonFacts};
 use novarocks_spi::connector::ConnectorIoAdmissionPort;
 use novarocks_sql::compiler::{
     ConstantValidation, SqlCapturedCatalogPreparation, SqlDescribedColumn, SqlFunctionCatalog,
@@ -124,7 +124,7 @@ impl FrontendQuerySession {
             io.clone(),
         ));
         Ok(DescriptionAction {
-            services: ReadNativeServices::new(None, io),
+            services: ReadServices::new(None, io),
             catalog,
             cpu,
             future: Some(future),
@@ -153,20 +153,20 @@ struct DescriptionPreparation {
 }
 
 struct DescriptionAction {
-    services: ReadNativeServices,
+    services: ReadServices,
     catalog: Arc<FrontendCompletionCustody>,
     cpu: Arc<FrontendPlanningCpuSource>,
     future: Option<Pin<Box<dyn Future<Output = DescriptionResult> + Send>>>,
     output: Option<Result<OwnedLocalResult, QueryServiceError>>,
     io_error: Option<QueryServiceError>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
     ready: bool,
 }
 type DescriptionResult =
-    Result<Result<OwnedLocalResult, QueryServiceError>, StatementNativeHealthFailure>;
+    Result<Result<OwnedLocalResult, QueryServiceError>, StatementBackendHealthFailure>;
 
 impl GovernedStatementAction for DescriptionAction {
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.services.io().health_failure())
@@ -259,7 +259,7 @@ async fn run_description(
     catalog: &FrontendCompletionCustody,
     cpu: &FrontendPlanningCpuSource,
     io: Arc<ReadMetadataIoSource>,
-    health: &mut Option<StatementNativeHealthFailure>,
+    health: &mut Option<StatementBackendHealthFailure>,
 ) -> Result<OwnedLocalResult, QueryServiceError> {
     let execution = job.input.request.execution();
     let session = job.input.request.session();
@@ -598,9 +598,7 @@ async fn run_description(
 }
 
 fn connector_error(cause: novarocks_spi::connector::ConnectorError) -> QueryServiceError {
-    QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
-        cause,
-    ))
+    QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(cause))
 }
 
 pub(crate) struct DescriptionCpuInput {
@@ -680,8 +678,8 @@ fn type_text(
     // DESCRIBE INPUT and compound DESCRIBE OUTPUT values report the logical
     // type name. Only a scalar NUMBER in DESCRIBE OUTPUT has a VARCHAR fallback.
     facts.number |= matches!(kind, TrinoDescriptionKind::Input)
-        || !matches!(field.native_type, NativeRenderType::Number);
-    novarocks_trino_http::described_type_name(&field.native_type, facts)
+        || !matches!(field.render_type, RenderType::Number);
+    novarocks_trino_http::described_type_name(&field.render_type, facts)
 }
 
 fn input_result(
@@ -912,19 +910,15 @@ mod tests {
                 output.columns[ordinal].value_type(),
             )
             .unwrap()
-            .native_type
+            .render_type
         };
         assert_eq!(
             render(0),
-            NativeRenderType::BoundedCharacter(
-                CharacterType::new(CharacterKind::Varchar, 2).unwrap()
-            )
+            RenderType::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, 2).unwrap())
         );
         assert_eq!(
             render(1),
-            NativeRenderType::BoundedCharacter(
-                CharacterType::new(CharacterKind::Varchar, 0).unwrap()
-            )
+            RenderType::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, 0).unwrap())
         );
         assert_eq!(output.columns[5].data_type(), &DataType::Int32);
     }

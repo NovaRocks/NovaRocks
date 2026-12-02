@@ -678,10 +678,7 @@ pub(crate) fn filter_selected_sources(
                     let definition =
                         crate::parser::extract_case_source_definition(&source, meta_re, marker_re)?;
                     ensure!(
-                        definition
-                            .steps
-                            .iter()
-                            .any(|step| !step.native_sql.is_empty()),
+                        definition.steps.iter().any(|step| !step.sql.is_empty()),
                         "SQL case contains no executable steps"
                     );
                     Ok(())

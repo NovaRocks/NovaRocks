@@ -20,10 +20,10 @@
 use novarocks_coordination_types::{
     AttemptActivationIdentity, MonotonicInstant, QueryExecutionError,
 };
-use novarocks_logical_execution::{effect::NativeEffect, input::NativeFact};
+use novarocks_logical_execution::{effect::BackendEffect, input::BackendFact};
 use novarocks_query::{
     api::logical_runtime::LogicalFuture,
-    coordination::executor::{GovernanceExecutor, LogicalExecutors, NativeCleanupInventory},
+    coordination::executor::{BackendCleanupInventory, GovernanceExecutor, LogicalExecutors},
 };
 use novarocks_types::QueryExecutionId;
 use std::{sync::Arc, time::Instant};
@@ -38,9 +38,9 @@ pub(in crate::control_runtime::logical) trait LogicalFailureOriginals:
         &self,
         activation: AttemptActivationIdentity,
     ) -> Result<Option<novarocks_coordination_types::AttemptComputationCut>, QueryExecutionError>;
-    fn cleanup_inventory(&self) -> Result<NativeCleanupInventory, QueryExecutionError>;
+    fn cleanup_inventory(&self) -> Result<BackendCleanupInventory, QueryExecutionError>;
     fn original_cleanup_deadline(&self, deadline: MonotonicInstant) -> Instant;
-    fn execute_native(&self, effect: NativeEffect) -> LogicalFuture<'_, NativeFact>;
+    fn execute_backend(&self, effect: BackendEffect) -> LogicalFuture<'_, BackendFact>;
     fn close_registry_ingress_after_owner_failure(
         &self,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>>;
@@ -63,7 +63,7 @@ impl LogicalFailureOriginals for LogicalExecutors {
         self.governance.clone()
     }
     fn begin_failure(&self, error: QueryExecutionError) {
-        self.native.record_owner_failure(error.clone());
+        self.backend.record_owner_failure(error.clone());
         self.consumer.begin_supervised_failure(error.clone());
         self.relay.begin_supervised_failure(error);
         self.cancel.stop();
@@ -77,58 +77,58 @@ impl LogicalFailureOriginals for LogicalExecutors {
     ) -> Result<Option<novarocks_coordination_types::AttemptComputationCut>, QueryExecutionError>
     {
         let promised = self.consumer.original_ready_promise(activation)?;
-        let recorded = self.native.original_computation_ready(activation)?;
+        let recorded = self.backend.original_computation_ready(activation)?;
         if promised.zip(recorded).is_some_and(|(a, b)| a != b) {
             return Err(QueryExecutionError::new(
                 novarocks_coordination_types::QueryExecutionErrorKind::Failed,
                 "original Ready promise and recorded computation cut disagree",
             ));
         }
-        Ok(promised.or(recorded).map(|cut| {
-            novarocks_coordination_types::AttemptComputationCut {
+        Ok(promised
+            .or(recorded)
+            .map(|cut| novarocks_coordination_types::AttemptComputationCut {
                 activation: cut.activation(),
                 root: cut.root(),
                 cut: cut.cut(),
                 diagnostic_deadline: cut.diagnostic_deadline(),
                 convergence_deadline: cut.convergence_deadline(),
                 end: cut.end(),
-            }
-        }))
+            }))
     }
-    fn cleanup_inventory(&self) -> Result<NativeCleanupInventory, QueryExecutionError> {
-        self.native.cleanup_inventory()
+    fn cleanup_inventory(&self) -> Result<BackendCleanupInventory, QueryExecutionError> {
+        self.backend.cleanup_inventory()
     }
     fn original_cleanup_deadline(&self, deadline: MonotonicInstant) -> Instant {
-        self.native.original_cleanup_deadline(deadline)
+        self.backend.original_cleanup_deadline(deadline)
     }
-    fn execute_native(&self, effect: NativeEffect) -> LogicalFuture<'_, NativeFact> {
-        self.native.execute(effect)
+    fn execute_backend(&self, effect: BackendEffect) -> LogicalFuture<'_, BackendFact> {
+        self.backend.execute(effect)
     }
     fn close_registry_ingress_after_owner_failure(
         &self,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
-        self.native.close_registry_ingress_after_owner_failure()
+        self.backend.close_registry_ingress_after_owner_failure()
     }
     fn adopt_pending_activation_for_cleanup(
         &self,
     ) -> LogicalFuture<'_, Result<Option<AttemptActivationIdentity>, QueryExecutionError>> {
-        self.native.adopt_pending_activation_for_cleanup()
+        self.backend.adopt_pending_activation_for_cleanup()
     }
     fn converge_dormant_for_owner_failure(
         &self,
         execution: QueryExecutionId,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
-        self.native.converge_dormant_for_owner_failure(execution)
+        self.backend.converge_dormant_for_owner_failure(execution)
     }
     fn retire_adopted_dormant_for_cleanup(
         &self,
         activation: AttemptActivationIdentity,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
-        self.native.retire_adopted_dormant_for_cleanup(activation)
+        self.backend.retire_adopted_dormant_for_cleanup(activation)
     }
     fn close_original_body_for_cleanup(
         &self,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
-        self.native.close_original_body_for_cleanup()
+        self.backend.close_original_body_for_cleanup()
     }
 }

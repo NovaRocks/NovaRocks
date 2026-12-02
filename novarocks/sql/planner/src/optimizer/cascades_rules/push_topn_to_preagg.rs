@@ -168,7 +168,7 @@ fn rewrite_topn_preagg(
         };
         if keys.iter().any(|key| {
             !novarocks_physical_plan::grouped_state_topn_key_supported(
-                novarocks_type_contract::OrderedComparisonAlgorithm::NativeScalarOrderV1,
+                novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
                 &key.value_type,
             )
         }) {

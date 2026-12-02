@@ -23,7 +23,7 @@
     )
 )]
 
-//! Worker-owned policy for native task execution.
+//! Worker-owned policy for task execution.
 //!
 //! The execution contract supplies immutable cross-process facts. This crate
 //! decides how one worker admits those facts, advances local lifecycle state,

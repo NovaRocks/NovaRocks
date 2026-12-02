@@ -16,7 +16,7 @@
 // under the License.
 
 //! Actual paid Root/Participation route custody. The metadata-only Participation bootstrap
-//! never invokes Native materialization or invents a successful host result.
+//! never invokes materialization or invents a successful host result.
 mod deferred;
 mod late_return;
 mod owner_turn_fairness;
@@ -373,7 +373,7 @@ impl RouteFixture {
             .root
             .adopt_participation(&materialize, binding)
             .unwrap();
-        // Actual metadata handoff; no Native materialization job was invoked.
+        // Actual metadata handoff; no materialization job was invoked.
         self.f.complete_body(materialize);
         self.f.root.note_control_input_progress(self.creator);
     }

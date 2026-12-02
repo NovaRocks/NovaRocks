@@ -16,9 +16,9 @@
 // under the License.
 
 //! Original opaque opening-F custody through the current subscription Source.
-//! No second subscription registry/reaper or Native retry policy is installed.
+//! No second subscription registry/reaper or Backend retry policy is installed.
 use super::*;
-use crate::query_execution::native_execution_adapter::source_cohort::tests as wc;
+use crate::query_execution::backend_execution_adapter::source_cohort::tests as wc;
 use crate::task_execution::host::{
     custody::{OriginalTransportJoinObligation, tests::original_transport_join_id},
     subscriptions::{
@@ -158,7 +158,7 @@ impl SubscriptionFailureCustody for NoFrames {
     fn conflicting(
         &self,
         _: StreamKey,
-        _: crate::native::task_transport::wire::CoveredEventValidationError,
+        _: crate::rpc::task_transport::wire::CoveredEventValidationError,
     ) -> ObservationFailure {
         panic!("no original conflicting frame")
     }

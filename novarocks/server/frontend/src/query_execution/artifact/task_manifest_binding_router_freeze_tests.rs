@@ -35,12 +35,12 @@ mod completed_router_placement_fixture {
 
     impl TaskManifestBinding {
         /// Bind explicit finite placements to the actual normal-encoder template.
-        /// This exercises Native manifest custody and role projection, not the
+        /// This exercises manifest custody and role projection, not the
         /// scheduler policy evaluator, Task activation or provider execution.
         pub(crate) fn assert_completed_router_placements_for_test(
             encoded: crate::query_execution::physical_encoding::EncodedCompletedPlan,
             source_fragment: crate::query_execution::artifact::FragmentId,
-            summary: crate::native::fragment_encoder::frozen::StaticSinkTarget,
+            summary: crate::rpc::fragment_encoder::frozen::StaticSinkTarget,
             writers: &[(
                 crate::query_execution::artifact::FragmentId,
                 novarocks_physical_plan::NodeId,
@@ -48,7 +48,7 @@ mod completed_router_placement_fixture {
             )],
         ) {
             let version = encoded.semantic_candidate.plan().version();
-            let original_source = Arc::clone(encoded.native.get(source_fragment).unwrap());
+            let original_source = Arc::clone(encoded.compiled_fragments.get(source_fragment).unwrap());
             let template = encoded.into_attempt_template(version);
             assert_eq!(
                 writers.len(),
@@ -73,9 +73,9 @@ mod completed_router_placement_fixture {
                     AttemptId::new(1).unwrap(),
                 )
                 .unwrap();
-                let bound_template = crate::query_execution::artifact::RequestBoundNativeTemplate {
+                let bound_template = crate::query_execution::artifact::RequestBoundTemplate {
                     execution,
-                    template: template.native.fork_for_attempt(),
+                    template: template.distributed_template.fork_for_attempt(),
                     affinity: Arc::new(
                         crate::query_execution::artifact::PreparedDistributedAttemptAffinity,
                     ),

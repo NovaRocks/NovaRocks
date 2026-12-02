@@ -113,5 +113,5 @@ Physical allocation accounting updates do not traverse these policy records.
 The crate tests cover root/child attribution, admission races and fairness,
 lock/requeue ordering, deadline/cancellation, unknown work, real release, shared
 allocation ownership, control saturation, configuration rejection, and scope
-construction compile failures. They verify this library's contracts. Native FE/BE
+construction compile failures. They verify this library's contracts. FE/BE
 integration and product acceptance require the later application/Worker gates.

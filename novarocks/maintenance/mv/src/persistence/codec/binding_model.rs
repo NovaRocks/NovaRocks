@@ -16,7 +16,7 @@ use crate::persistence::identity::{
 };
 
 /// Durable binding facts. Compact publications use this document's occurrence
-/// order and native data-version formats, including for historical reads.
+/// order and data-version formats, including for historical reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BindingDocument {
     pub occurrences: Vec<BindingOccurrence>,

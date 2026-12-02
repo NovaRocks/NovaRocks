@@ -20,8 +20,8 @@
 
 use super::queue_input::SendKey;
 use crate::{
-    native::transport_capacity::{
-        NativeTransportCapacity, TOTAL_BYTES, TransportCapacityError, TransportCapacityLane,
+    rpc::transport_capacity::{
+        RpcTransportCapacity, TOTAL_BYTES, TransportCapacityError, TransportCapacityLane,
     },
     task_execution::host::custody::TransportJoinRegistration,
 };
@@ -87,7 +87,7 @@ impl OriginalQuota {
 
 pub(crate) struct QueueWindow {
     quota: OriginalQuota,
-    layout: NativeTransportCapacity,
+    layout: RpcTransportCapacity,
     backend: BackendProcessId,
     lane: TransportCapacityLane,
     items: usize,
@@ -96,7 +96,7 @@ pub(crate) struct QueueWindow {
 impl QueueWindow {
     pub(crate) fn split(
         original: &mut ReservationObligation,
-        layout: NativeTransportCapacity,
+        layout: RpcTransportCapacity,
         backend: BackendProcessId,
         lane: TransportCapacityLane,
         items: usize,
@@ -116,10 +116,7 @@ impl QueueWindow {
     pub(crate) fn parent_reservation(&self) -> ReservationId {
         self.quota.parent
     }
-    pub(super) fn matches_batch(
-        &self,
-        batch: &novarocks_attempt::effect::DispatchBatch,
-    ) -> bool {
+    pub(super) fn matches_batch(&self, batch: &novarocks_attempt::effect::DispatchBatch) -> bool {
         self.backend == batch.backend
             && (self.lane == TransportCapacityLane::Control) == batch.control_progress
             && self.items == batch.operations.len()
@@ -140,14 +137,14 @@ impl QueueWindow {
 
 pub(crate) struct EncodingWindow {
     quota: OriginalQuota,
-    layout: NativeTransportCapacity,
+    layout: RpcTransportCapacity,
     backend: BackendProcessId,
     lane: TransportCapacityLane,
 }
 impl EncodingWindow {
     pub(crate) fn split(
         original: &mut ReservationObligation,
-        layout: NativeTransportCapacity,
+        layout: RpcTransportCapacity,
         backend: BackendProcessId,
         lane: TransportCapacityLane,
         quoted_bytes: usize,
@@ -178,7 +175,7 @@ impl EncodingWindow {
     }
 }
 
-/// The Source returns these same actual financial objects to the Native row
+/// The Source returns these same actual financial objects to the Backend row
 /// after its unique transport Join. This is the encoded branch only; an unused
 /// original guard stays owned by that row and is never represented by None.
 /// Transferring this bundle performs no refund and certifies no exit.
@@ -284,7 +281,7 @@ impl Drop for EncodingCustody {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::transport_capacity::{
+    use crate::rpc::transport_capacity::{
         ORDINARY_QUEUE_BYTES, TARGET_FAMILY, TARGET_ORDINARY_QUEUE_BYTES,
     };
     use novarocks_control_runtime::transaction::RuntimeLedger;
@@ -302,7 +299,7 @@ mod tests {
     #[test]
     fn queue_and_encoding_partitions_keep_the_original_work_key_and_real_usage_through_return() {
         let layout =
-            NativeTransportCapacity::from_transport(novarocks_task_codec::TransportBudget::DEFAULT)
+            RpcTransportCapacity::from_transport(novarocks_task_codec::TransportBudget::DEFAULT)
                 .unwrap();
         let ledger =
             RuntimeLedger::with_keyed_families(layout.process_limits(), layout.keyed_families())
@@ -369,7 +366,7 @@ mod tests {
         let keyed = ledger.try_keyed_usage_snapshot().unwrap();
         assert_eq!(keyed.len(), 1);
         assert_eq!(keyed[0].family, TARGET_FAMILY);
-        assert_eq!(keyed[0].key, NativeTransportCapacity::backend_key(backend));
+        assert_eq!(keyed[0].key, RpcTransportCapacity::backend_key(backend));
         assert_eq!(keyed[0].used.get(TARGET_ORDINARY_QUEUE_BYTES), 0);
         let original_queue = queue.into_original();
         let original_encoding = encoding.into_original();

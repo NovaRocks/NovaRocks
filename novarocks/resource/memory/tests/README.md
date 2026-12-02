@@ -24,7 +24,7 @@ retain unused APIs merely to keep historical round trips compiling.
   contained no first-party, Arrow or Tokio capability. No memory crate appeared
   in the StateStore API normal closure.
 - Linux performance collection, new concurrency models, workspace validation
-  and native 1FE+3BE verification have not run at P00.
+  and 1FE+3BE verification have not run at P00.
 
 | Existing baseline target | Passed | Long-term behavior to preserve or replace |
 |---|---:|---|
@@ -87,10 +87,10 @@ address safety.
 | Current consumer | Required neutral interface/behavior |
 |---|---|
 | Worker `query_context.rs` | Store/clone Account; `create_account(Work, ExternalRef)`; one account per query execution |
-| Native Adapter `native_query_context.rs` | Install Work policy from the existing query limit; the existing MemTracker remains the actual allocation mechanism in this slice |
+| RPC adapter `rpc_query_context.rs` | Install Work policy from the existing query limit; the existing MemTracker remains the actual allocation mechanism in this slice |
 | Frontend `metrics/management.rs` | Authority/account snapshot, P/B/H and C/L/F/O projections, capacity remainder, bound quality, activity count and control capability presence |
 | Server `main.rs`, `app_config.rs` | One injected authority per process; B+H within P; real prepaid control floor before work admission; explicit composition/configuration refusal |
-| Server `memory_observation.rs` and Native Adapter `backend_metrics.rs` | AttributingAllocator, retained CountingAllocator comparator, allocator/physical readings, coverage and unknown-source quality; existing jemalloc/cgroup facts |
+| Server `memory_observation.rs` and RPC adapter `backend_metrics.rs` | AttributingAllocator, retained CountingAllocator comparator, allocator/physical readings, coverage and unknown-source quality; existing jemalloc/cgroup facts |
 | Role composition, BackendApplication and ExecutionRuntime | Inject/forward the same Arc authority; no second capacity authority |
 
 No production allocator outside the memory crates consumes the historical
@@ -100,7 +100,7 @@ Their long-term grant/bound/holder semantics still need candidate coverage.
 its workspace/Cargo entries, tests and benchmarks. Production Execution
 Arrow/Chunk types are outside that deletion scope.
 
-The Native Adapter test in `native_query_context_tests.rs` uses
+The RPC adapter test in `rpc_query_context_tests.rs` uses
 `request_grant(4096)` only to check that tracker charges have not migrated into
 the account. Update its neutral-interface assertion; do not keep a dead grant
 API for that test. Other business types named reservation or holder are not
@@ -120,10 +120,10 @@ and StateStore API boundary as actual Cargo graph checks.
 
 The current M08a regression targets include Server `memory_observation`,
 `memory_limit`, `cgroup_memory`, authority composition/configuration tests,
-Native Adapter allocator/physical metrics and admission policy tests, Frontend
+RPC adapter allocator/physical metrics and admission policy tests, Frontend
 management JSON tests, and the core `allocator_observation` target.
 
-Final integration must separately record workspace check/test and the native
+Final integration must separately record workspace check/test and the
 1FE+3BE scenarios `query-lifecycle/distributed-baseline`,
 `query-lifecycle/client-abandonment`, and
 `query-concurrency/16-64-256-governance`. These verify current consumer
@@ -156,7 +156,7 @@ from active scopes and hook live samples.
 | V4 作用域/explicit | `attribution_scope`、`attribution_explicit` | 嵌套/unwind、跨线程 poll、Pending/Ready/Drop、spawn 不继承；explicit 优先且恢复 outer |
 | V5 政策隔离 | `domain_split`、`lane_lifecycle`、`attribution_scope`、`attribution_hook_contract`；Server/Worker 回归 | 创建/绑定观测 lane 不 qualify、不消费 stock；失败可见，不制造 SQL 拒绝 |
 | V6 原生装配 | system `memory-attribution/observation-families`、`query-lifecycle/distributed-baseline`、`query-lifecycle/client-abandonment`、`query-concurrency/16-64-256-governance`；Server smoke | cross-process 1FE+3BE 独立进程观测/取消/退出；all-in-one 仅 smoke |
-| V7 组成/对账 | `attribution_reconcile`（harness=false）、`attribution_explicit`、`domain_split`；lib `attribution::readout`、Native Adapter `backend_metrics` | 环境 small 只计进程；R1 small 成功后且仅一次；零尺寸无事实；flush 后 tagged 对账，盲区 signed |
+| V7 组成/对账 | `attribution_reconcile`（harness=false）、`attribution_explicit`、`domain_split`；lib `attribution::readout`、RPC adapter `backend_metrics` | 环境 small 只计进程；R1 small 成功后且仅一次；零尺寸无事实；flush 后 tagged 对账，盲区 signed |
 | V8 分类 | `lane_lifecycle`、`residual_handoff`、`pressure_projection`；L4、嵌套祖先 `owner_loom` | stop 不改 class，Task→存活 Work 仍 Query；Work teardown U 可降，root C/N 重分类不降；来源不改 |
 | V9 关闭规模 | `lane_membership` | 按目标成员计访问步骤，与其他账户/历史 lane 无关；不用耗时充当 oracle |
 | V10 批量 | `attribution_batching`、lib `lane::slot` / `attribution::readout`；L1/L2/L3/L4 | hook 返回后余额 <Q，字节先于 count/unpin；在途无先验上界，Q×sampled pins 不是结清证明 |
@@ -192,7 +192,7 @@ MIRI_TOOLCHAIN=nightly-YYYY-MM-DD tools/ci/memory-model-checks.sh --miri
 | V10–V12 角色与读数 | `attribution_roles`、`attribution_hook_contract`；lib `attribution::roles` / `attribution::readout` | 表错误与显式冻结、角色 token 归属和跨线程/角色释放；锁住表时 hook 仍能完成；真实大块、R1-only小块与零字节强owner验证两区构成；真实块的buffered正负事实抵消后，独占slot pin仍保留记录，flush后才转待回收；按角色之和独立核对 |
 | V13–V14 隔离与恢复 | `lane_region_exhaustion`、`lane_exhaustion` | 真实生产记录容量的观测区占满后资金域与 request_domain 仍可授予；所有分片被 tagged、R1 small 或强句柄保留，释放后在追赶预算推出的调用界内恢复 |
 | V15–V16 存储与配置 | `lane_loom`；lib `lane` / `authority` | 同一边界 segment CAS 唯一发布、旧地址稳定；配置上限不得超过资金区 |
-| V17–V18 出口 | Native Adapter `backend_metrics`；system `memory-attribution/observation-families` | 文本/JSON 保留 signed 样本、role刷新、两区状态；最终场景逐个 BE 检查256条永生记录、unknown>0、容量闭合和故障为零 |
+| V17–V18 出口 | RPC adapter `backend_metrics`；system `memory-attribution/observation-families` | 文本/JSON 保留 signed 样本、role刷新、两区状态；最终场景逐个 BE 检查256条永生记录、unknown>0、容量闭合和故障为零 |
 | V19–V20 消费者与地址安全 | execution 本地 allocator 消费者；`tools/ci/memory-model-checks.sh` | 定向覆盖真实本地 allocator；全部有界Loom和Tree Borrows Miri，模型不替代地址验证 |
 
 正常修剪与耗尽追赶预算由 `lane/shards.rs` 的常量给出；恢复测试据实际预算和区容量计算次数上界，不延长超时制造通过。记录可以只被 R1 小对象、slot pin 或零字节强句柄保留，不能按每条最少512B估算容量。

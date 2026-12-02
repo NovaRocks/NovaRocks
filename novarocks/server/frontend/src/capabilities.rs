@@ -178,7 +178,7 @@ pub struct DmlEnginePorts {
     state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
     write_runtime: Option<(
         crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-        crate::native::data_runtime::FrontendDataRuntime,
+        crate::rpc::data_runtime::FrontendDataRuntime,
     )>,
 }
 
@@ -226,7 +226,7 @@ impl DmlEnginePorts {
     pub(crate) fn with_write_runtime(
         mut self,
         blocking: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-        data: crate::native::data_runtime::FrontendDataRuntime,
+        data: crate::rpc::data_runtime::FrontendDataRuntime,
     ) -> Self {
         self.write_runtime = Some((blocking, data));
         self
@@ -591,8 +591,7 @@ pub struct SessionCatalogPorts {
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    session_properties:
-        Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
+    session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
 }
 
 impl SessionCatalogPorts {
@@ -600,9 +599,7 @@ impl SessionCatalogPorts {
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        session_properties: Arc<
-            novarocks_query::sql::session::registry::SessionPropertyRegistry,
-        >,
+        session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
         system_relations: Arc<SystemTableRegistry>,
     ) -> Self {
         Self {
@@ -720,7 +717,7 @@ impl MvRefreshProviderActivationPorts {
 /// authorities used by its provider activation.
 pub(crate) fn mv_refresh_provider_activation(
     ports: MvRefreshProviderActivationPorts,
-) -> Arc<dyn crate::query_execution::mv_native_write::MvRefreshProviderActivation> {
+) -> Arc<dyn crate::query_execution::mv_write::MvRefreshProviderActivation> {
     let query_kernel = domain::QueryPreparationKernel::new(
         Arc::clone(&ports.functions),
         Arc::clone(&ports.catalog_service),

@@ -20,7 +20,7 @@
 //! instruction. Transport loss must be authored where it was actually observed;
 //! capacity, a local timeout and an answered remote refusal cannot manufacture it.
 
-use crate::api::NativeAttemptTopologyRequirement;
+use crate::api::AttemptTopologyRequirement;
 use novarocks_coordination_types::AttemptFailureClass;
 use novarocks_execution_contract::{
     TaskFailurePhase,
@@ -110,20 +110,20 @@ pub fn data_mutation_publication_effect(
 }
 
 pub trait ExecutionFailurePresentation {
-    fn topology_requirement(&self) -> NativeAttemptTopologyRequirement;
+    fn topology_requirement(&self) -> AttemptTopologyRequirement;
     fn descriptor(&self) -> SqlExecutionErrorDescriptor;
     fn user_error(&self) -> UserError;
     fn row_match_violation_message(&self) -> Option<&'static str>;
 }
 
 impl ExecutionFailurePresentation for ExecutionFailureInput {
-    fn topology_requirement(&self) -> NativeAttemptTopologyRequirement {
+    fn topology_requirement(&self) -> AttemptTopologyRequirement {
         match (self.attempt_class(), self.site()) {
             (
                 AttemptFailureClass::RecoverableInfrastructure,
                 ExecutionFailureSite::Backend { process },
-            ) => NativeAttemptTopologyRequirement::ExcludeProcess(process),
-            _ => NativeAttemptTopologyRequirement::LiveSnapshot,
+            ) => AttemptTopologyRequirement::ExcludeProcess(process),
+            _ => AttemptTopologyRequirement::LiveSnapshot,
         }
     }
     fn descriptor(&self) -> SqlExecutionErrorDescriptor {
@@ -235,8 +235,18 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
             return None;
         }
         match self.fact().reason() {
-            reason if reason == novarocks_failure_types::sql_reason::MERGE_TARGET_ROW_MULTIPLE_MATCHES => Some(MERGE_TARGET_ROW_MULTIPLE_MATCHES_MESSAGE),
-            reason if reason == novarocks_failure_types::sql_reason::UPDATE_TARGET_ROW_MULTIPLE_MATCHES => Some(UPDATE_TARGET_ROW_MULTIPLE_MATCHES_MESSAGE),
+            reason
+                if reason
+                    == novarocks_failure_types::sql_reason::MERGE_TARGET_ROW_MULTIPLE_MATCHES =>
+            {
+                Some(MERGE_TARGET_ROW_MULTIPLE_MATCHES_MESSAGE)
+            }
+            reason
+                if reason
+                    == novarocks_failure_types::sql_reason::UPDATE_TARGET_ROW_MULTIPLE_MATCHES =>
+            {
+                Some(UPDATE_TARGET_ROW_MULTIPLE_MATCHES_MESSAGE)
+            }
             _ => None,
         }
     }
@@ -745,7 +755,7 @@ mod boundary_tests {
         );
         assert_eq!(
             input.topology_requirement(),
-            NativeAttemptTopologyRequirement::LiveSnapshot
+            AttemptTopologyRequirement::LiveSnapshot
         );
         let sql = input.descriptor();
         assert_eq!((sql.errno, sql.sqlstate), (1041, "HY000"));
@@ -770,7 +780,7 @@ mod boundary_tests {
             assert_eq!(input.attempt_class(), AttemptFailureClass::ExecutionFailure);
             assert_eq!(
                 input.topology_requirement(),
-                NativeAttemptTopologyRequirement::LiveSnapshot
+                AttemptTopologyRequirement::LiveSnapshot
             );
         }
         let input = ExecutionFailureInput::new(
@@ -784,7 +794,7 @@ mod boundary_tests {
         );
         assert_eq!(
             input.topology_requirement(),
-            NativeAttemptTopologyRequirement::ExcludeProcess(backend)
+            AttemptTopologyRequirement::ExcludeProcess(backend)
         );
     }
     #[test]
@@ -802,7 +812,7 @@ mod boundary_tests {
             (1105, "HY000")
         );
         let unknown = ExecutionFailureInput::new(
-            QueryFailureReason::NativeFuturePanicked.failure_fact(),
+            QueryFailureReason::BackendFuturePanicked.failure_fact(),
             SafeDetail::truncating("attempt future panicked"),
             ExecutionFailureSite::Coordinator,
         );

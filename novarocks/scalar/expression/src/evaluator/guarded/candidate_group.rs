@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_functions::native_inlist::{
+use novarocks_functions::inlist::{
     InRows, JsonConstantKeyCache, JsonProbeKeys, PreparedMembership,
 };
 

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Production supervision for the native Frontend role.
+//! Production supervision for the Frontend role.
 
 use std::sync::Arc;
 

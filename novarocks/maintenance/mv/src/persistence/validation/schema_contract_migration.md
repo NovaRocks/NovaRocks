@@ -22,7 +22,7 @@ V3 明确不是受支持的输入格式。
 | partition transform 与字段名镜像 | Provider-owned 物理镜像 | L 固定准确的 provider partition-spec version。详细 transform 与名称通过该准确版本重新读取，不在应用侧维护第二份权威。 |
 
 发布文档（P）引用准确且不可变的 D/L revision，并携带各实际 occurrence
-的 object/data version，以及准确的输出 object/data version。Provider-native
+的 object/data version，以及准确的输出 object/data version。Provider
 storage row count 留在 provider envelope 或 summary；P 只拥有 logical result
 rows 与 processed input rows。配置文档（C）保持独立。因此 refresh 或
 repartition 不能用最新 D/L 重新解释旧数据，而调度或暂停变更也不能改变

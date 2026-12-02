@@ -632,10 +632,8 @@ pub(crate) fn execute_drop_table_statement(
             cleanup,
         } => drop_table_failure_with_view_check(failure, &cleanup, missing_table),
         crate::connector::mutation::ResolvedCatalogMutation::CommitUnknown { failure, .. } => Err(
-            (novarocks_query::engine_error::EngineError::commit_unknown(
-                failure.to_string(),
-            )
-            .to_bracketed_user_message())
+            (novarocks_query::engine_error::EngineError::commit_unknown(failure.to_string())
+                .to_bracketed_user_message())
             .into(),
         ),
         crate::connector::mutation::ResolvedCatalogMutation::ContractFailure { error, .. } => {
@@ -649,12 +647,11 @@ fn drop_table_failure_with_view_check(
     cleanup: &novarocks_spi::connector::ExternalMutationFinalization,
     missing_table: impl FnOnce(CommandError) -> Result<StatementResult, CommandError>,
 ) -> Result<StatementResult, CommandError> {
-    let error: CommandError =
-        novarocks_query::engine_error::EngineError::commit_known_uncommitted(
-            crate::connector::mutation::known_uncommitted_message(&failure, cleanup),
-        )
-        .to_string()
-        .into();
+    let error: CommandError = novarocks_query::engine_error::EngineError::commit_known_uncommitted(
+        crate::connector::mutation::known_uncommitted_message(&failure, cleanup),
+    )
+    .to_string()
+    .into();
     if failure.kind() == novarocks_spi::connector::ConnectorMutationFailureKind::NotFound
         && matches!(
             cleanup,
@@ -1517,9 +1514,7 @@ mod force_drop_admission_tests {
 mod drop_table_if_exists_tests {
     struct RefuseBeforeExternalAdmission;
     impl crate::catalog_application::resolver::CatalogAdmission for RefuseBeforeExternalAdmission {
-        fn catalog_application(
-            &self,
-        ) -> Option<&dyn novarocks_catalog::CatalogApplicationPort> {
+        fn catalog_application(&self) -> Option<&dyn novarocks_catalog::CatalogApplicationPort> {
             panic!("virtual DROP must not request external catalog admission")
         }
     }
@@ -1899,13 +1894,12 @@ mod tests {
         let novarocks_sql_parser::ast::TrinoStatement::AddColumn(statement) = statement else {
             panic!("expected typed ADD COLUMN");
         };
-        let command =
-            novarocks_query::sql::trino_table_command::lower_trino_add_column(
-                sql,
-                &statement,
-                &novarocks_sql::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
+        let command = novarocks_query::sql::trino_table_command::lower_trino_add_column(
+            sql,
+            &statement,
+            &novarocks_sql::compiler::SqlCompileControl::unbounded(),
+        )
+        .unwrap();
         let novarocks_sql::semantic::CatalogSqlCommand::AlterIcebergTable(statement) = command
         else {
             panic!("expected semantic Iceberg ALTER TABLE statement");

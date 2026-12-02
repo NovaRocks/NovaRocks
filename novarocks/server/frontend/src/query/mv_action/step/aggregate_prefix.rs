@@ -25,7 +25,7 @@ use std::{
 use novarocks_query::{
     api::{
         ComputationReadyToken, QueryExecutionError, ReservedExecutionIdentity,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     },
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
@@ -34,10 +34,9 @@ use novarocks_result_types::DeleteVerificationCounts;
 use novarocks_workload_control::WorkScope;
 
 use crate::{
-    native::data_runtime::FrontendDataRuntime,
     query::statement_computation::{
         StatementComputation, StatementComputationAssembly, StatementComputationOutput,
-        StatementNativeTail,
+        StatementTail,
     },
     query_execution::{
         internal_consumer::{
@@ -54,6 +53,7 @@ use crate::{
         maintenance::io_admission::MetadataIoAdmission,
         mv_assembly::aggregate_prefix::{AggregatePrefixBasis, PreparedAggregatePrefixAssembly},
     },
+    rpc::data_runtime::FrontendDataRuntime,
     task_execution::blocking_io::ConnectorBlockingIoSupervisor,
 };
 
@@ -78,7 +78,7 @@ impl AggregatePrefixVerification {
 }
 
 pub(crate) struct PrefixOutput {
-    native: DeleteVerificationComputationOutput,
+    verification: DeleteVerificationComputationOutput,
     basis: AggregatePrefixBasis,
 }
 
@@ -86,14 +86,14 @@ impl StatementComputationOutput for PrefixOutput {
     type Ready = AggregatePrefixVerification;
 
     fn cpu_custody(&self) -> Arc<DomainCpuCustody> {
-        self.native.cpu_custody()
+        self.verification.cpu_custody()
     }
 
     fn take_ready(
         &mut self,
         token: ComputationReadyToken,
     ) -> Result<Self::Ready, QueryExecutionError> {
-        let counts = self.native.take_ready_for(
+        let counts = self.verification.take_ready_for(
             token,
             &self.basis.result_storage,
             self.basis.result_snapshot,
@@ -120,7 +120,7 @@ impl StatementComputationAssembly for PreparedAggregatePrefixAssembly {
         ),
         QueryExecutionError,
     > {
-        let (native, output) = prepare_delete_verification_computation(
+        let (verification, output) = prepare_delete_verification_computation(
             self.description,
             self.template,
             self.options,
@@ -128,14 +128,17 @@ impl StatementComputationAssembly for PreparedAggregatePrefixAssembly {
             self.basis.result_snapshot,
             runtime,
         )?;
-        let (native, reserved) = native.with_initial_reservation(initial).map_err(|error| {
-            QueryExecutionError::from_execution(error.into_execution_failure_input())
-        })?;
+        let (verification, reserved) =
+            verification
+                .with_initial_reservation(initial)
+                .map_err(|error| {
+                    QueryExecutionError::from_execution(error.into_execution_failure_input())
+                })?;
         Ok((
-            native,
+            verification,
             reserved,
             PrefixOutput {
-                native: output,
+                verification: output,
                 basis: self.basis,
             },
         ))
@@ -145,9 +148,9 @@ impl StatementComputationAssembly for PreparedAggregatePrefixAssembly {
 pub(in crate::query::mv_action) struct AggregatePrefixComputation {
     statement: StatementComputation<PreparedAggregatePrefixAssembly>,
     ready: Option<AggregatePrefixVerification>,
-    tail: Option<StatementNativeTail>,
-    health: Option<StatementNativeHealthFailure>,
-    // Retain the original credential owner and its split coverage through Native exit.
+    tail: Option<StatementTail>,
+    health: Option<StatementBackendHealthFailure>,
+    // Retain the original credential owner and its split coverage through exit.
     credentials: Arc<InitialComputationCredentials>,
 }
 
@@ -209,7 +212,7 @@ impl AggregatePrefixComputation {
             let tail = self
                 .statement
                 .release_result_aliases()
-                .and_then(|()| self.statement.take_native_tail());
+                .and_then(|()| self.statement.take_tail());
             match tail {
                 Ok(tail) => self.tail = Some(tail),
                 Err(health) => {
@@ -218,10 +221,7 @@ impl AggregatePrefixComputation {
                 }
             }
         }
-        let tail = self
-            .tail
-            .as_mut()
-            .expect("original verification Native tail");
+        let tail = self.tail.as_mut().expect("original verification Tail");
         if let Some(error) = tail.poll_supervision_failure(cx) {
             return Poll::Ready(Err(
                 novarocks_query::session_outcome::governed_query_execution_error(error),
@@ -256,13 +256,13 @@ impl AggregatePrefixComputation {
 
     pub(in crate::query::mv_action) fn local_health_failure(
         &self,
-    ) -> Option<StatementNativeHealthFailure> {
+    ) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| {
                 self.tail
                     .as_ref()
-                    .and_then(StatementNativeTail::local_health_failure)
+                    .and_then(StatementTail::local_health_failure)
             })
             .or_else(|| self.statement.local_health_failure())
     }
@@ -270,7 +270,7 @@ impl AggregatePrefixComputation {
     pub(in crate::query::mv_action) fn poll_closed(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(health) = &self.health {
             return Poll::Ready(Err(health.clone()));
         }

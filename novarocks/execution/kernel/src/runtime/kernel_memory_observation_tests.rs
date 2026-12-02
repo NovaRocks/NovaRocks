@@ -27,7 +27,7 @@ use std::cell::Cell;
 use std::ptr::NonNull;
 
 // Explicit test authority configuration, matching Memory's existing scope
-// fixtures. This is not a native default policy or a production wallet.
+// fixtures. This is not a default policy or a production wallet.
 fn authority(bytes: u64) -> novarocks_memory::MemoryAuthority {
     let mut config = novarocks_memory::AuthorityConfig::new(bytes * 2, bytes, bytes);
     config.max_accounts = 32;

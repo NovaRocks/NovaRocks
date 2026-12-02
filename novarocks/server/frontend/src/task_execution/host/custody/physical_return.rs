@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Final Source consumption of an actual Native return packet. The same
+//! Final Source consumption of an actual Backend return packet. The same
 //! queue and encoding partitions finish before any WC input leaves its queue.
 
 use super::TransportPhysicalRetirement;
-use crate::native::apply_send_owner::{SharedApplyFunding, SharedPhysicalReturn};
+use crate::rpc::apply_send_owner::{SharedApplyFunding, SharedPhysicalReturn};
 use novarocks_control_runtime::{obligation::ReservationObligation, transaction::RuntimeError};
-use novarocks_workload_control::{WorkError, joint_admission::NativeQueuedInputGrant};
+use novarocks_workload_control::{WorkError, joint_admission::RpcQueuedInputGrant};
 use std::mem::ManuallyDrop;
 
 #[cfg(test)]
@@ -89,17 +89,17 @@ impl Funding {
         }
     }
 }
-/// Checked by Native's actual cleanup completion and original financial
+/// Checked by Backend's actual cleanup completion and original financial
 /// objects. Abandonment retains the same originals as UNKNOWN; it neither
 /// refunds capacity nor exits any still-queued WC grant.
 #[must_use = "finish the original financial legs before the original WC inputs"]
 pub(crate) struct PhysicalInputRetirementObligation {
     funding: Option<Funding>,
-    inputs: ManuallyDrop<Vec<NativeQueuedInputGrant>>,
+    inputs: ManuallyDrop<Vec<RpcQueuedInputGrant>>,
     physical_retirement: Option<TransportPhysicalRetirement>,
 }
 impl PhysicalInputRetirementObligation {
-    /// Only Native's private actual-disposal path can create this packet.
+    /// Only Backend's private actual-disposal path can create this packet.
     /// Moving its existing Vec and original partitions allocates no new record.
     pub(crate) fn new(original: SharedPhysicalReturn) -> Self {
         let (funding, inputs, physical_retirement) = original.into_original();
@@ -118,7 +118,7 @@ impl PhysicalInputRetirementObligation {
     }
     pub(super) fn unused_queue(
         queue: ReservationObligation,
-        inputs: Vec<NativeQueuedInputGrant>,
+        inputs: Vec<RpcQueuedInputGrant>,
         physical_retirement: TransportPhysicalRetirement,
     ) -> Self {
         Self {

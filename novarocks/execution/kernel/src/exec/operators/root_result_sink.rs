@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Wake, Waker};
 
-use novarocks_execution_contract::native_result_support::NativeResultSupportGeometry;
+use novarocks_execution_contract::result_support::ResultSupportGeometry;
 
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
@@ -95,7 +95,7 @@ impl RootResultSinkFactory {
         session: Arc<dyn RootResultSession>,
         dop: i32,
     ) -> Result<Self, RootReceiverFailure> {
-        if dop <= 0 || dop as u64 > NativeResultSupportGeometry::V1.root_maximum_root_drivers {
+        if dop <= 0 || dop as u64 > ResultSupportGeometry::V1.root_maximum_root_drivers {
             return Err(RootReceiverFailure::InvalidDop);
         }
         let exit_readiness = session.producer_exit_observable();
@@ -116,7 +116,7 @@ impl RootResultSinkFactory {
     /// counter, and simultaneous readiness snapshot capacity before creating
     /// the factory. Static names do not allocate per-driver strings.
     pub fn metadata_capacity_bytes(dop: usize) -> Result<usize, RootReceiverFailure> {
-        if dop == 0 || dop as u64 > NativeResultSupportGeometry::V1.root_maximum_root_drivers {
+        if dop == 0 || dop as u64 > ResultSupportGeometry::V1.root_maximum_root_drivers {
             return Err(RootReceiverFailure::InvalidDop);
         }
         // The session creates this registry with its original metadata grant

@@ -86,7 +86,7 @@ fn check_actual_approx() {
                     );
                     assert!(
                         matches!(rate.data_type(), DataType::Float64 | DataType::List(_)),
-                        "native statements original authored rates"
+                        "rates authored by the original statements"
                     );
                     eprintln!(
                         "approximate actual SQL mode=compiled source={site:?} phase={:?} logical={:?} rate={rate:?} output={:?} state={:?}",

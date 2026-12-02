@@ -20,8 +20,8 @@
 
 use super::{OriginalJobRecord, PumpRecordError, project_task_error};
 use crate::{
-    native::task_result_transport::{
-        DynamicFilterRead as HostRead, DynamicFilterReadError, NativeTaskResultTransport,
+    rpc::task_result_transport::{
+        DynamicFilterRead as HostRead, DynamicFilterReadError, RpcTaskResultTransport,
     },
     runtime_filter::feedback::{RuntimeFilterFeedbackAdmission, RuntimeFilterFeedbackState},
     task_execution::error::TaskExecutionError,
@@ -68,13 +68,13 @@ type RetiredDynamicFilterRead = (
 );
 
 pub(crate) struct DynamicFilterRecords {
-    transport: Arc<NativeTaskResultTransport>,
+    transport: Arc<RpcTaskResultTransport>,
     feedback: Arc<RuntimeFilterFeedbackState>,
     records: Mutex<Records>,
 }
 impl DynamicFilterRecords {
     pub(crate) fn new(
-        transport: Arc<NativeTaskResultTransport>,
+        transport: Arc<RpcTaskResultTransport>,
         feedback: Arc<RuntimeFilterFeedbackState>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -369,7 +369,7 @@ impl DynamicFilterRecords {
 mod tests {
     use super::*;
     use crate::{
-        native::{
+        rpc::{
             data_runtime::FrontendDataRuntime, task_result_transport::TaskReadGrace,
             task_transport::tests::Loopback,
         },
@@ -415,7 +415,7 @@ mod tests {
             process,
         );
         let mut runtime = FrontendDataRuntime::new(tokio::runtime::Handle::current());
-        let transport = NativeTaskResultTransport::new(
+        let transport = RpcTaskResultTransport::new(
             Arc::from([peer.descriptor(process)]),
             runtime.clone(),
             TaskReadGrace::new(Duration::from_secs(1)),

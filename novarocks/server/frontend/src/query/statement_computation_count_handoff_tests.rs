@@ -16,18 +16,18 @@
 // under the License.
 
 // Included in the existing helper tests. The original supervisor mints both
-// Native exit observers. Ready/local-exit helper preconditions are explicitly
+// exit observers. Ready/local-exit helper preconditions are explicitly
 // recorded here, as in the adjacent local-join test; this does not prove SQL
-// computation Ready, real DML receiving, or a distributed Native topology.
+// computation Ready, real DML receiving, or a distributed distributed topology.
 mod count_handoff_tests {
     use super::*;
     use futures::FutureExt;
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
     use novarocks_query::{
         api::{
-            LogicalExecutionNativePort, LogicalNativeOpenRequest, LogicalNativeSession,
-            NativeAttemptPreparationFailure, NativeAttemptPreparationFuture,
-            NativeAttemptPreparationPort, NativeAttemptPreparationWork, QueryExecutionKind,
+            LogicalExecutionBackendPort, LogicalBackendOpenRequest, LogicalBackendSession,
+            AttemptPreparationFailure, AttemptPreparationFuture,
+            AttemptPreparationPort, AttemptPreparationWork, QueryExecutionKind,
             QueryExecutionRequest,
         },
         coordination::{
@@ -52,14 +52,14 @@ mod count_handoff_tests {
     };
 
     #[derive(Debug)]
-    struct OriginalNativePort;
-    impl LogicalExecutionNativePort for OriginalNativePort {
+    struct OriginalPort;
+    impl LogicalExecutionBackendPort for OriginalPort {
         fn bind_in(
             &self,
-            source: &mut Option<LogicalNativeOpenRequest>,
-            target: &mut Option<LogicalNativeSession>,
-        ) -> Result<(), novarocks_query::api::LogicalNativeOpenError> {
-            LogicalNativeOpenRequest::bind_in(source, target).map_err(Into::into)
+            source: &mut Option<LogicalBackendOpenRequest>,
+            target: &mut Option<LogicalBackendSession>,
+        ) -> Result<(), novarocks_query::api::LogicalBackendOpenError> {
+            LogicalBackendOpenRequest::bind_in(source, target).map_err(Into::into)
         }
     }
     #[derive(Debug, Default)]
@@ -85,11 +85,11 @@ mod count_handoff_tests {
     }
     #[derive(Debug)]
     struct HeldOriginalPreparation(Arc<PreparationGate>);
-    impl NativeAttemptPreparationPort for HeldOriginalPreparation {
+    impl AttemptPreparationPort for HeldOriginalPreparation {
         fn prepare_in<'a>(
             &'a mut self,
-            _: &'a mut NativeAttemptPreparationWork,
-        ) -> NativeAttemptPreparationFuture<'a> {
+            _: &'a mut AttemptPreparationWork,
+        ) -> AttemptPreparationFuture<'a> {
             let gate = Arc::clone(&self.0);
             Box::pin(async move {
                 let _frame = OriginalPreparationFrame(Arc::clone(&gate));
@@ -97,7 +97,7 @@ mod count_handoff_tests {
                 gate.release.notified().await;
                 gate.returned.store(true, Ordering::SeqCst);
                 Err(
-                    NativeAttemptPreparationFailure::from_input(ExecutionFailureInput::new(
+                    AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
                         QueryFailureReason::PreparationFailed.failure_fact(),
                         novarocks_execution_contract::SafeDetail::truncating(
                             "original held preparation refused after actual release",
@@ -154,7 +154,7 @@ mod count_handoff_tests {
             ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
         )
         .unwrap();
-        QueryExecutionRequest::bind_native(
+        QueryExecutionRequest::bind(
             description,
             None,
             HeldOriginalPreparation(gate),
@@ -167,7 +167,7 @@ mod count_handoff_tests {
             }
         })
         .await
-        .expect("the original supervisor must poll its Native preparation");
+        .expect("the original supervisor must poll its Preparation");
     }
     fn helper_for_original(
         scope: WorkScope,
@@ -188,18 +188,18 @@ mod count_handoff_tests {
             // production Ready witness and supplies no computation capacity.
             ready_confirmed: true,
             local_exit_observed: true,
-            native_tail_taken: false,
+            tail_taken: false,
             busy: false,
-            launcher: Arc::new(NoNativeLaunch),
+            launcher: Arc::new(NoLaunch),
             #[cfg(novarocks_dev_controls)]
             observation: None,
         }
     }
     #[tokio::test(flavor = "current_thread")]
-    async fn count_refusal_occupied_repeat_and_panic_preserve_actual_native_observers() {
+    async fn count_refusal_occupied_repeat_and_panic_preserve_actual_rpc_observers() {
         let (mut owner, client) = crate::query_execution::logical_execution_test_profile::process(
             tokio::runtime::Handle::current(),
-            Arc::new(OriginalNativePort),
+            Arc::new(OriginalPort),
             QueryProcessNamespace::new(0x9c3),
             FrontendProcessId::new_v7(),
             LogicalExecutionSupervisorConfig::new(
@@ -259,9 +259,9 @@ mod count_handoff_tests {
             ));
             let refusal = QueryServiceError::from_failure_cause(cause.clone());
             let result =
-                helpers[0].transfer_native_tail_then(&mut target, || Err::<u64, _>(refusal));
+                helpers[0].transfer_tail_then(&mut target, || Err::<u64, _>(refusal));
             let failure = result
-                .expect("domain refusal is not Native health")
+                .expect("domain refusal is not backend health")
                 .unwrap_err();
             assert_eq!(failure.failure_cause(), Some(&cause));
             assert_eq!(
@@ -278,7 +278,7 @@ mod count_handoff_tests {
             );
             assert!(!gates[0].returned.load(Ordering::SeqCst));
             let calls = AtomicUsize::new(0);
-            let occupied = helpers[1].transfer_native_tail_then(&mut target, || {
+            let occupied = helpers[1].transfer_tail_then(&mut target, || {
                 calls.fetch_add(1, Ordering::SeqCst);
                 Ok::<_, QueryServiceError>(0_u64)
             });
@@ -289,7 +289,7 @@ mod count_handoff_tests {
             );
             assert_eq!(calls.load(Ordering::SeqCst), 0);
             let panic = catch_unwind(AssertUnwindSafe(|| {
-                let _ = helpers[1].transfer_native_tail_then::<u64, QueryServiceError>(
+                let _ = helpers[1].transfer_tail_then::<u64, QueryServiceError>(
                     &mut second_target,
                     || panic!("original count observer panicked"),
                 );
@@ -303,14 +303,14 @@ mod count_handoff_tests {
                     .poll_exit(&mut Context::from_waker(std::task::Waker::noop()))
                     .is_pending()
             );
-            let repeated = helpers[1].transfer_native_tail_then(&mut second_target, || {
+            let repeated = helpers[1].transfer_tail_then(&mut second_target, || {
                 calls.fetch_add(1, Ordering::SeqCst);
                 Ok::<_, QueryServiceError>(0_u64)
             });
             assert!(repeated.is_err());
             assert_eq!(calls.load(Ordering::SeqCst), 0);
             let mut empty = None;
-            let repeated_empty = helpers[1].transfer_native_tail_then(&mut empty, || {
+            let repeated_empty = helpers[1].transfer_tail_then(&mut empty, || {
                 calls.fetch_add(1, Ordering::SeqCst);
                 Ok::<_, QueryServiceError>(0_u64)
             });
@@ -326,7 +326,7 @@ mod count_handoff_tests {
                     .unwrap()
                     .poll_retirement(&mut Context::from_waker(std::task::Waker::noop()))
                     .is_pending(),
-                "a missing session cannot erase the held Native tail"
+                "a missing session cannot erase the held Tail"
             );
             assert!(!gates[0].returned.load(Ordering::SeqCst));
         })

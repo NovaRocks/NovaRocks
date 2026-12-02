@@ -46,7 +46,7 @@ pub struct TableFinishRuntimeBinding {
     pub(crate) aggregate_guard: Arc<dyn TableWriteAggregateFaultHook>,
 }
 
-/// Exact Native input custody, separate from the pure finish declaration.
+/// Exact input custody, separate from the pure finish declaration.
 #[derive(Clone, Debug)]
 pub(crate) struct SummaryRuntimeBinding {
     pub(crate) receiver_node: i32,

@@ -118,11 +118,7 @@ impl ConnectorError {
     /// descriptive; neutral classification and quantities come from that cause.
     pub fn from_domain<E>(kind: ConnectorErrorKind, cause: E) -> Self
     where
-        E: std::error::Error
-            + novarocks_failure_types::FailureProjection
-            + Send
-            + Sync
-            + 'static,
+        E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
     {
         let source = novarocks_failure_types::SharedFailureCause::new(cause);
         Self {
@@ -139,14 +135,9 @@ impl ConnectorError {
     /// this construction, not the arbitrary formatting path in from_domain.
     pub fn from_domain_static<E>(kind: ConnectorErrorKind, cause: E, detail: &'static str) -> Self
     where
-        E: std::error::Error
-            + novarocks_failure_types::FailureProjection
-            + Send
-            + Sync
-            + 'static,
+        E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
     {
-        let source =
-            novarocks_failure_types::SharedFailureCause::from_static_detail(cause, detail);
+        let source = novarocks_failure_types::SharedFailureCause::from_static_detail(cause, detail);
         Self {
             message: source.detail().to_owned(),
             cause: ConnectorErrorCause::Domain { kind, source },
@@ -164,8 +155,7 @@ impl ConnectorError {
         detail: &'static str,
     ) -> Result<usize, novarocks_type_contract::owned_resources::layout::LayoutResourceError> {
         use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
-        let record =
-            arc_layout(novarocks_failure_types::SharedFailureCause::record_layout::<E>())?;
+        let record = arc_layout(novarocks_failure_types::SharedFailureCause::record_layout::<E>())?;
         let text = novarocks_failure_types::BoundedDetail::truncating_backing_len(detail);
         text.checked_mul(2)
             .and_then(|bytes| record.size().checked_add(bytes))
@@ -375,9 +365,7 @@ mod tests {
 /// Connector facts stay separate from SQL login and SQL authorization facts.
 impl novarocks_failure_types::FailureProjection for ConnectorError {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        use novarocks_failure_types::{
-            FailureClass as Class, FailureFact, FailureReason, domain,
-        };
+        use novarocks_failure_types::{FailureClass as Class, FailureFact, FailureReason, domain};
         if let ConnectorErrorCause::Domain { source, .. } = &self.cause {
             return source.failure_fact();
         }
@@ -415,9 +403,7 @@ impl novarocks_failure_types::FailureProjection for ConnectorError {
 /// A closed kind's fact does not require allocating a diagnostic carrier.
 impl novarocks_failure_types::FailureProjection for ConnectorErrorKind {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        use novarocks_failure_types::{
-            FailureClass as Class, FailureFact, FailureReason, domain,
-        };
+        use novarocks_failure_types::{FailureClass as Class, FailureFact, FailureReason, domain};
         let (class, code) = match self {
             ConnectorErrorKind::InvalidRequest => (Class::Data, 1),
             ConnectorErrorKind::NotFound => (Class::Dependency, 2),

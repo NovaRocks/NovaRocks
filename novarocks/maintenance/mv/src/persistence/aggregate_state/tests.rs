@@ -37,7 +37,7 @@ use crate::persistence::{
 
 fn layout(row_count_field: i32) -> AggregateStateLayout {
     AggregateStateLayout {
-        hash: AggregateStateHash::NativeExchangeV1,
+        hash: AggregateStateHash::ExchangeV1,
         relation_id_field: 1,
         group_hash_field: 2,
         relations: vec![AggregateStateRelation {
@@ -139,11 +139,11 @@ fn selected_type_and_component_order_contribute_to_layout_identity() {
     );
     assert_eq!(
         AggregateStateHash::for_grouping_keys(&[]).unwrap(),
-        AggregateStateHash::NativeExchangeV1
+        AggregateStateHash::ExchangeV1
     );
     assert_eq!(
         AggregateStateHash::for_grouping_keys(&[FunctionValueType::new(map, false)]).unwrap(),
-        AggregateStateHash::NativeExchangeV2
+        AggregateStateHash::ExchangeV2
     );
     let mut layout = layout(3);
     let component = |field_id| AggregateStateComponent {

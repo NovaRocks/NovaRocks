@@ -247,10 +247,8 @@ fn caller_write(
     ids: &[ConstantRecordTypeIds],
     typed: &crate::physical_type_v2::EncodedTypeTable<'_>,
     control: &Control,
-) -> Result<
-    Vec<novarocks_proto::physical_package_v2::IpcConstantPool>,
-    PhysicalConstantCodecError,
-> {
+) -> Result<Vec<novarocks_proto::physical_package_v2::IpcConstantPool>, PhysicalConstantCodecError>
+{
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Encode)?;
     let result = (|| {
         prepare_constant_namespace_write_in(

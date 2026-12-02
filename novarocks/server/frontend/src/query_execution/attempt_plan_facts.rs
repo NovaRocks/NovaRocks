@@ -153,7 +153,7 @@ pub(crate) struct AttemptPlanFacts {
     edges: Box<[AttemptEdgeFacts]>,
     scans: Box<[AttemptScanFacts]>,
     runtime_filters: AttemptRuntimeFilterFacts,
-    submission: super::artifact::native_submission::SubmissionPlanFacts,
+    submission: super::artifact::submission::SubmissionPlanFacts,
     write_root: Option<WriteRootFacts>,
 }
 
@@ -163,7 +163,7 @@ impl AttemptPlanFacts {
         scheduling: super::fragment_scheduling::FragmentSchedulingFacts,
         edges: Vec<AttemptEdgeFacts>,
         scans: Vec<AttemptScanFacts>,
-        submission: super::artifact::native_submission::SubmissionPlanFacts,
+        submission: super::artifact::submission::SubmissionPlanFacts,
         runtime_filters: AttemptRuntimeFilterFacts,
         write_root: Option<WriteRootFacts>,
     ) -> Self {
@@ -208,9 +208,7 @@ impl AttemptPlanFacts {
     }
 
     /// What putting this plan's fragments on the wire reads about it.
-    pub(crate) const fn submission(
-        &self,
-    ) -> &super::artifact::native_submission::SubmissionPlanFacts {
+    pub(crate) const fn submission(&self) -> &super::artifact::submission::SubmissionPlanFacts {
         &self.submission
     }
 
@@ -220,9 +218,7 @@ impl AttemptPlanFacts {
 
     /// Declared kinds from the same original TableFinish as its target set.
     /// No observed record, task status or receive order can mint this fact.
-    pub(crate) fn write_root_summary_kinds(
-        &self,
-    ) -> Option<&novarocks_result_types::PerKind<()>> {
+    pub(crate) fn write_root_summary_kinds(&self) -> Option<&novarocks_result_types::PerKind<()>> {
         self.write_root.as_ref().map(WriteRootFacts::summary_kinds)
     }
 }

@@ -65,8 +65,7 @@ impl StatisticsCommandExecutor {
         Box<dyn novarocks_query::session_control::GovernedStatementAction>,
         novarocks_query::api::CommandError,
     > {
-        let name =
-            novarocks_query::sql::lower_object_name(&properties.syntax.table_name);
+        let name = novarocks_query::sql::lower_object_name(&properties.syntax.table_name);
         let target = statistics_application_target(
             &name.parts,
             admission.session().current_catalog(),

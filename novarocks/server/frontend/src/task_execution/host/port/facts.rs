@@ -174,8 +174,7 @@ impl RootReplyFactHandoff {
         bool,
     ) {
         use novarocks_attempt::port_output::AttemptToLogicalBody as Original;
-        let novarocks_attempt::effect::EffectBody::Port(original) =
-            &self.original.protocol.body
+        let novarocks_attempt::effect::EffectBody::Port(original) = &self.original.protocol.body
         else {
             unreachable!("validated original root reply handoff");
         };
@@ -197,8 +196,7 @@ fn same_root_reply(
     message: &AttemptToLogical,
 ) -> bool {
     use novarocks_attempt::port_output::AttemptToLogicalBody as Original;
-    let novarocks_attempt::effect::EffectBody::Port(original) = &original.protocol.body
-    else {
+    let novarocks_attempt::effect::EffectBody::Port(original) = &original.protocol.body else {
         return false;
     };
     match (&original.body, &message.body) {
@@ -1126,8 +1124,7 @@ fn checked_original_message<'a>(
         } => original,
         _ => return Err(FactError::WrongMessage),
     };
-    if let novarocks_attempt::port_output::AttemptToLogicalBody::RootStatus(root) =
-        &original.body
+    if let novarocks_attempt::port_output::AttemptToLogicalBody::RootStatus(root) = &original.body
         && !matches!(&message.body, AttemptToLogicalBody::RootStatus(actual) if actual == root)
     {
         return Err(FactError::WrongMessage);

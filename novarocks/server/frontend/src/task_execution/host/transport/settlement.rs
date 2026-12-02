@@ -19,7 +19,7 @@
 //! evidence; neither this guard nor the host chooses a retry or protocol exit.
 use super::{queue_input::SendKey, send_reports::SendReports};
 use crate::{
-    native::{
+    rpc::{
         apply_send_owner::OriginalReplyPublisher,
         task_transport::wire::{self, AckAddress, SentOperation},
     },
@@ -53,7 +53,7 @@ impl AcceptedReceipts {
     ) -> Self {
         assert!(
             !sent.is_empty(),
-            "one original Native batch owns its receipt cells"
+            "one original backend batch owns its receipt cells"
         );
         Self {
             pending: sent.into(),

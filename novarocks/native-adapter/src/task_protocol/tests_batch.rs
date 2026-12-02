@@ -132,7 +132,7 @@ impl RecordingAuthor {
 impl TaskOperationBatchApplier for RecordingAuthor {
     fn validate_ingress_ownership(
         &self,
-        _ownership: Option<&Arc<crate::native_ingress::NativeIngressOwnership>>,
+        _ownership: Option<&Arc<crate::rpc_ingress::RpcIngressOwnership>>,
     ) -> Result<(), tonic::Status> {
         Ok(())
     }
@@ -141,7 +141,7 @@ impl TaskOperationBatchApplier for RecordingAuthor {
         &self,
         operation: DecodedOperation,
         deadline: Instant,
-        _ownership: Option<Arc<crate::native_ingress::NativeIngressOwnership>>,
+        _ownership: Option<Arc<crate::rpc_ingress::RpcIngressOwnership>>,
     ) -> Result<proto::TaskOperationReceipt, tonic::Status> {
         assert!(
             !self.active_apply.swap(true, Ordering::SeqCst),

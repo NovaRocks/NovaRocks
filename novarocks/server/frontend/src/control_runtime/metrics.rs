@@ -21,7 +21,7 @@
 //! pending inventory comes directly from original batches and HostMachine.
 
 use super::host::HostRegistry;
-use crate::native::transport_capacity::NativeTransportCapacity;
+use crate::rpc::transport_capacity::RpcTransportCapacity;
 use novarocks_control_runtime::{
     actor_turn::Clock,
     observation::{CapacityRefusalKind, RuntimeObservation, RuntimeObservationSnapshot},
@@ -124,7 +124,7 @@ pub(crate) struct FrontendRuntimeMetrics {
     original: RuntimeObservation,
     host: Arc<FrontendHostObservations>,
     owner: std::sync::Weak<HostRegistry>,
-    layout: NativeTransportCapacity,
+    layout: RpcTransportCapacity,
     inputs: IntGaugeVec,
     ledger: IntGaugeVec,
     refusals: IntGaugeVec,
@@ -193,7 +193,7 @@ impl FrontendRuntimeMetrics {
         original: RuntimeObservation,
         host: Arc<FrontendHostObservations>,
         owner: &Arc<HostRegistry>,
-        layout: NativeTransportCapacity,
+        layout: RpcTransportCapacity,
     ) -> Result<Self, String> {
         Ok(Self {
             original,

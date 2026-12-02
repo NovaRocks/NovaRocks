@@ -1025,8 +1025,7 @@ fn namespace_original_owned_boxes_cannot_be_hidden_by_inline_source_invoice() {
             * table.carriers.capacity()
         + size_of::<novarocks_proto::physical_type_v2::ValueTypeDefinition>()
             * table.value_types.capacity()
-        + size_of::<novarocks_proto::physical_type_v2::FieldDefinition>()
-            * table.fields.capacity();
+        + size_of::<novarocks_proto::physical_type_v2::FieldDefinition>() * table.fields.capacity();
     assert!(f.run(&Control::default(), floor, limits(), false).is_err());
     assert!(f.run(&Control::default(), SOURCE, limits(), true).is_ok());
 }

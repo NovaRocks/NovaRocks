@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native parser AST -> NovaRocks `Literal` conversion, plus literal
+//! parser AST -> NovaRocks `Literal` conversion, plus literal
 //! utilities (compare, cast, arithmetic, encoding, and keying) used across
 //! SQL planning and standalone execution.
 //!
@@ -41,7 +41,7 @@ pub(crate) fn is_supported_generic_literal(value: &ast::GenericLiteral) -> bool 
     novarocks_expression::typing::supports_typed_string(&value.type_name)
 }
 
-fn native_literal_to_literal(literal: &ast::Literal) -> Result<Literal, LiteralFailure> {
+fn literal_to_literal(literal: &ast::Literal) -> Result<Literal, LiteralFailure> {
     match &literal.kind {
         ast::LiteralKind::Null => Ok(Literal::Null),
         ast::LiteralKind::Boolean(value) => Ok(Literal::Bool(*value)),
@@ -145,10 +145,10 @@ pub(crate) fn parse_datetime_string_to_nanos(s: &str) -> Result<i64, String> {
     Err(format!("invalid datetime literal `{s}`"))
 }
 
-/// Convert a native expression to a Literal for INSERT VALUES.
+/// Convert an expression to a Literal for INSERT VALUES.
 pub fn expr_to_literal(expr: &ast::Expr) -> Result<Literal, LiteralFailure> {
     match expr {
-        ast::Expr::Literal(literal) => native_literal_to_literal(literal),
+        ast::Expr::Literal(literal) => literal_to_literal(literal),
         ast::Expr::Unary(unary) if unary.operator == ast::UnaryOperator::Minus => {
             negate_literal(expr_to_literal(&unary.expression)?)
         }
@@ -225,7 +225,7 @@ pub fn expr_to_literal(expr: &ast::Expr) -> Result<Literal, LiteralFailure> {
     }
 }
 
-/// Returns true if the given native TypeName is a DECIMAL variant (including
+/// Returns true if the given TypeName is a DECIMAL variant (including
 /// StarRocks-style DECIMAL32/DECIMAL64/DECIMAL128 names). Used to decide
 /// whether a CAST-to-DECIMAL expression should be routed through the full query
 /// pipeline rather than being folded into a bare literal.
@@ -1646,7 +1646,8 @@ mod source_failure_tests {
             "CAST(1 AS DECIMAL(38,256))",
             "CAST(1 AS DECIMAL(39,0))",
         ] {
-            let ast::Expr::Cast(expr) = novarocks_sql_parser::parser::parse_expression(sql).unwrap()
+            let ast::Expr::Cast(expr) =
+                novarocks_sql_parser::parser::parse_expression(sql).unwrap()
             else {
                 panic!("actual CAST source");
             };

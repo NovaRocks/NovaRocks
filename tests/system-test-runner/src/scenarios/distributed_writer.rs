@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native acceptance for the distributed write data plane.
+//! Acceptance for the distributed write data plane.
 //!
 //! These scenarios exist because the interesting claims are all about process
 //! boundaries: writers running on several backends, one root aggregating them,
@@ -55,19 +55,19 @@ use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirecto
 use novarocks_cluster_harness::{
     QueryLifecycleFailureSite, QueryLifecycleStructuredSnapshot, TestClusterOwner,
 };
-use novarocks_iceberg::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
-use novarocks_iceberg::iceberg::spec::TableMetadata;
 use novarocks_execution_contract::{
     TaskFailurePhase,
     failure::{FailureClass, FailureFact, FailureReason, domain},
 };
+use novarocks_iceberg::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
+use novarocks_iceberg::iceberg::spec::TableMetadata;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
+use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use super::static_catalog_placement::new_catalog;
 use super::writer_statement_actor;
 use writer_statement_actor::{WriterActor, retain_write_result};
@@ -884,7 +884,7 @@ fn seed_delay_source_files(
 
 // Three normal DMLs share one real Blocking worker. Internal positions and
 // retained payload use the existing Result budget; transport values below are
-// the original Native defaults, not another admission model or a heap quote.
+// the original defaults, not another admission model or a heap quote.
 const CONCURRENT_CAPACITY_OVERLAY: &str = r#"
 query_blocking_worker_threads = 1
 query_blocking_queue_capacity = 64
@@ -1103,7 +1103,7 @@ impl Scenario for DistributedWriterConcurrentProgress {
             "novarocks/type-contract/**".into(),
             "novarocks-server/**".into(),
             "tests/system-test-runner/src/scenarios/writer_statement_actor.rs".into(),
-            "tests/system-test-runner/src/scenarios/native_sql_controls.rs".into(),
+            "tests/system-test-runner/src/scenarios/sql_execution_controls.rs".into(),
         ]);
         declaration
     }
@@ -1148,7 +1148,7 @@ impl Scenario for DistributedWriterConcurrentProgress {
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         anyhow::ensure!(
             cluster_size == CONCURRENT_WRITERS,
-            "concurrent writer scenario requires native 1FE+3BE"
+            "concurrent writer scenario requires 1FE+3BE"
         );
         // The existing harness admits one selected token per (BE, fault kind).
         // Distinct BE targets allow all three original statements to stay held
@@ -1554,13 +1554,13 @@ impl Scenario for DistributedWriterDataflow {
         // the measured write, and the read-backs above all ran on this
         // cluster, and every heavy per-query resource -- catalog leases held
         // by writer bindings, fragment controls holding root buffers, and
-        // native query contexts -- must be back at the pre-write baseline.
+        // query contexts -- must be back at the pre-write baseline.
         await_resource_convergence(context, &baseline, "distributed writer dataflow")?;
         Ok(())
     }
 }
 
-/// Native acceptance for the ordinary-aggregate statistics data plane.
+/// Acceptance for the ordinary-aggregate statistics data plane.
 ///
 /// This intentionally combines a full-table ANALYZE with a collect-on-write
 /// INSERT in one fresh cluster. ANALYZE proves that an ordinary scan/aggregate
@@ -1585,7 +1585,7 @@ impl Scenario for DistributedStatisticsDataflow {
     }
 
     fn name(&self) -> &'static str {
-        "statistics/native-aggregate-and-collect-on-write"
+        "statistics/aggregate-and-collect-on-write"
     }
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
@@ -1606,14 +1606,14 @@ impl Scenario for DistributedStatisticsDataflow {
         let baseline = resource_baseline(context)?;
         let user = context.sql_user().to_owned();
         let port = context.trino_port();
-        context.remaining("connect native statistics control session")?;
+        context.remaining("connect statistics control session")?;
         let mut control = SqlSession::new(&user, port, context.deadline())?;
 
-        const CATALOG: &str = "native_statistics";
-        const DATABASE: &str = "native_statistics_db";
-        const SOURCE: &str = "native_statistics_source";
-        const TABLE: &str = "native_statistics_target";
-        let warehouse = create_warehouse(context, "native-statistics-dataflow")?;
+        const CATALOG: &str = "statistics";
+        const DATABASE: &str = "statistics_db";
+        const SOURCE: &str = "statistics_source";
+        const TABLE: &str = "statistics_target";
+        let warehouse = create_warehouse(context, "statistics-dataflow")?;
         let source = format!("{CATALOG}.{DATABASE}.{SOURCE}");
         let target = format!("{CATALOG}.{DATABASE}.{TABLE}");
 
@@ -1621,12 +1621,12 @@ impl Scenario for DistributedStatisticsDataflow {
         create_catalog(&mut control, CATALOG, &warehouse)?;
         control
             .execute(format!("CREATE SCHEMA {CATALOG}.{DATABASE}"))
-            .context("create native statistics database")?;
+            .context("create statistics database")?;
         control
             .execute(format!(
                 "CREATE TABLE {source} (v BIGINT) WITH (statistics_collect_on_write = false)"
             ))
-            .context("create native statistics source")?;
+            .context("create statistics source")?;
         for file in 0..SEED_FILES {
             let low = file * SEED_ROWS_PER_FILE + 1;
             let high = (file + 1) * SEED_ROWS_PER_FILE;
@@ -1635,7 +1635,7 @@ impl Scenario for DistributedStatisticsDataflow {
                     "INSERT INTO {source} SELECT sequential_number FROM \
                      TABLE(sequence({low}, {high}))"
                 ))
-                .with_context(|| format!("seed native statistics rows {low}..{high}"))?;
+                .with_context(|| format!("seed statistics rows {low}..{high}"))?;
         }
 
         let source_root = hadoop_table_root(&warehouse, DATABASE, SOURCE);
@@ -1646,13 +1646,13 @@ impl Scenario for DistributedStatisticsDataflow {
         context.action("run binary ANALYZE across all three backend processes");
         control
             .execute(format!("ANALYZE {source}"))
-            .context("run native distributed ANALYZE")?;
+            .context("run distributed ANALYZE")?;
 
         let analyze_tasks_after = task_admission_counts(context)?;
         let analyze_task_delta = assert_every_backend_accepted_task(
             &analyze_tasks_before,
             &analyze_tasks_after,
-            "native distributed ANALYZE",
+            "distributed ANALYZE",
         )?;
         let source_metadata_after = hadoop_metadata_version(&source_root)?;
         if source_metadata_after != source_metadata_before + 1 {
@@ -1670,17 +1670,14 @@ impl Scenario for DistributedStatisticsDataflow {
                  snapshot"
             );
         }
-        let analyze_ndv = assert_current_theta_metadata(
-            &source_root,
-            SEED_ROWS as f64,
-            "native distributed ANALYZE",
-        )?;
+        let analyze_ndv =
+            assert_current_theta_metadata(&source_root, SEED_ROWS as f64, "distributed ANALYZE")?;
         assert_show_theta_statistics(
             &mut control,
             &source,
             "v",
             SEED_ROWS as f64,
-            "native distributed ANALYZE",
+            "distributed ANALYZE",
         )?;
 
         control
@@ -1699,13 +1696,13 @@ impl Scenario for DistributedStatisticsDataflow {
         context.action("collect statistics from the same pages written on all three backends");
         control
             .execute(format!("INSERT INTO {target} SELECT v FROM {source}"))
-            .context("run native collect-on-write INSERT")?;
+            .context("run collect-on-write INSERT")?;
 
         let after = all_write_counters(context)?;
         let delta = write_delta(&before, &after);
         if delta.writing_backends.len() != 3 {
             bail!(
-                "collect-on-write opened writers on {:?}; native 1FE+3BE acceptance requires \
+                "collect-on-write opened writers on {:?}; 1FE+3BE acceptance requires \
                  all three backends",
                 delta.writing_backends
             );
@@ -1722,12 +1719,7 @@ impl Scenario for DistributedStatisticsDataflow {
                 delta.commit_fragments
             );
         }
-        let root = identify_root(
-            &after,
-            ceiling,
-            delta.commit_fragments,
-            "native collect-on-write",
-        )?;
+        let root = identify_root(&after, ceiling, delta.commit_fragments, "collect-on-write")?;
         if !delta.writing_backends.iter().any(|&index| index != root) {
             bail!(
                 "collect-on-write root BE[{root}] was also the only writer; no writer result \
@@ -1738,11 +1730,11 @@ impl Scenario for DistributedStatisticsDataflow {
         let write_task_delta = assert_every_backend_accepted_task(
             &tasks_before,
             &tasks_after,
-            "native collect-on-write INSERT",
+            "collect-on-write INSERT",
         )?;
 
         let terminals_after = publication_terminals(context, WRITE_FAMILY)?;
-        assert_committed_once(terminals_before, terminals_after, "native collect-on-write")?;
+        assert_committed_once(terminals_before, terminals_after, "collect-on-write")?;
         let snapshots_after = snapshot_count(&mut control, &target)?;
         if snapshots_after != snapshots_before + 1 {
             bail!(
@@ -1757,25 +1749,22 @@ impl Scenario for DistributedStatisticsDataflow {
                  v{metadata_after}; data and SetStatistics must share one catalog commit"
             );
         }
-        let write_ndv = assert_current_theta_metadata(
-            &target_root,
-            SEED_ROWS as f64,
-            "native collect-on-write",
-        )?;
+        let write_ndv =
+            assert_current_theta_metadata(&target_root, SEED_ROWS as f64, "collect-on-write")?;
         assert_show_theta_statistics(
             &mut control,
             &target,
             "v",
             SEED_ROWS as f64,
-            "native collect-on-write",
+            "collect-on-write",
         )?;
         let rows = row_count(&mut control, &target)?;
         if rows != SEED_ROWS {
             bail!("collect-on-write target contains {rows} rows; expected {SEED_ROWS}");
         }
 
-        const WIDE_SOURCE: &str = "native_statistics_wide_source";
-        const WIDE_TARGET: &str = "native_statistics_wide_target";
+        const WIDE_SOURCE: &str = "statistics_wide_source";
+        const WIDE_TARGET: &str = "statistics_wide_target";
         let wide_source = format!("{CATALOG}.{DATABASE}.{WIDE_SOURCE}");
         let wide_target = format!("{CATALOG}.{DATABASE}.{WIDE_TARGET}");
         let wide_schema = (0..WIDE_STATISTICS_CHANNELS)
@@ -1796,7 +1785,7 @@ impl Scenario for DistributedStatisticsDataflow {
             .execute(format!(
                 "CREATE TABLE {wide_source} ({wide_schema}) WITH (statistics_collect_on_write = false)"
             ))
-            .context("create wide native statistics source")?;
+            .context("create wide statistics source")?;
         for file in 0..WIDE_SEED_FILES {
             let low = file * WIDE_ROWS_PER_FILE + 1;
             let high = (file + 1) * WIDE_ROWS_PER_FILE;
@@ -1805,7 +1794,7 @@ impl Scenario for DistributedStatisticsDataflow {
                     "INSERT INTO {wide_source} SELECT {wide_values} FROM \
                      TABLE(sequence({low}, {high}))"
                 ))
-                .with_context(|| format!("seed wide native statistics rows {low}..{high}"))?;
+                .with_context(|| format!("seed wide statistics rows {low}..{high}"))?;
         }
         control
             .execute(format!(
@@ -1828,7 +1817,7 @@ impl Scenario for DistributedStatisticsDataflow {
             .execute(format!(
                 "INSERT INTO {wide_target} SELECT {wide_column_names} FROM {wide_source}"
             ))
-            .context("run wide native collect-on-write INSERT")?;
+            .context("run wide collect-on-write INSERT")?;
 
         let wide_write_after = all_write_counters(context)?;
         let wide_write_delta = write_delta(&wide_write_before, &wide_write_after);
@@ -1848,7 +1837,7 @@ impl Scenario for DistributedStatisticsDataflow {
             &wide_write_after,
             wide_peak_ceiling,
             wide_write_delta.commit_fragments,
-            "wide native collect-on-write",
+            "wide collect-on-write",
         )?;
 
         let wide_partial_after = all_writer_partial_counters(context)?;
@@ -1859,7 +1848,7 @@ impl Scenario for DistributedStatisticsDataflow {
         assert_committed_once(
             wide_terminals_before,
             wide_terminals_after,
-            "wide native collect-on-write",
+            "wide collect-on-write",
         )?;
         let wide_snapshots_after = snapshot_count(&mut control, &wide_target)?;
         if wide_snapshots_after != wide_snapshots_before + 1 {
@@ -1879,7 +1868,7 @@ impl Scenario for DistributedStatisticsDataflow {
             &wide_target_root,
             WIDE_ROWS as f64,
             WIDE_STATISTICS_CHANNELS,
-            "wide native collect-on-write",
+            "wide collect-on-write",
         )?;
         let wide_rows = row_count(&mut control, &wide_target)?;
         if wide_rows != WIDE_ROWS {
@@ -1887,7 +1876,7 @@ impl Scenario for DistributedStatisticsDataflow {
         }
 
         println!(
-            "native-statistics-dataflow topology=1FE+3BE \
+            "statistics-dataflow topology=1FE+3BE \
              analyze_task_delta={analyze_task_delta:?} analyze_ndv={analyze_ndv} \
              write_task_delta={write_task_delta:?} writing_backends={:?} root_be={} \
              commit_fragments={} write_ndv={} metadata_versions={}=>{} \
@@ -1902,7 +1891,7 @@ impl Scenario for DistributedStatisticsDataflow {
             wide_root,
         );
 
-        await_resource_convergence(context, &baseline, "native statistics dataflow")?;
+        await_resource_convergence(context, &baseline, "statistics dataflow")?;
         Ok(())
     }
 }
@@ -2165,7 +2154,7 @@ fn assert_every_backend_accepted_task(
     }
     if delta.contains(&0.0) {
         bail!(
-            "{label} accepted-task deltas are {delta:?}; every backend in native 1FE+3BE \
+            "{label} accepted-task deltas are {delta:?}; every backend in 1FE+3BE \
              must accept at least one EES task from this statement"
         );
     }
@@ -2654,7 +2643,7 @@ enum WriteFault {
 ///
 /// It replaces `NOVAROCKS_FRAGMENT_EXECUTOR_FAILURE_INJECTED`, which was
 /// emitted only by the retired protocol's Stage/Start fragment ingress: the
-/// task protocol runs its fragments from `NativeTaskExecutionHost`, and that
+/// task protocol runs its fragments from `RpcTaskExecutionHost`, and that
 /// ingress no longer exists.
 const TASK_EXECUTION_FAILURE: &str = "task-execution-failure";
 const TASK_EXECUTION_FAILURE_INJECTED: &str =
@@ -2694,7 +2683,7 @@ impl WriteFault {
         selected: &SelectedStatement,
     ) -> Result<usize> {
         match self.injection_evidence() {
-            InjectionEvidence::NativeFault => {
+            InjectionEvidence::Fault => {
                 selected.faults.iter().try_fold(0, |total, &(index, kind)| {
                     Ok(total
                         + usize::from(context.handle().selected_query_lifecycle_fault_hit(
@@ -2722,7 +2711,7 @@ impl WriteFault {
             | Self::FinalAggregateMerge
             | Self::FinalAggregateFinalize
             | Self::SealedBeforeRootData
-            | Self::SealedAfterRootPrefix => InjectionEvidence::NativeFault,
+            | Self::SealedAfterRootPrefix => InjectionEvidence::Fault,
             Self::SeveredWriterStream => {
                 // The exact held Task is checked before reentry below; its
                 // backend is selected from the original frozen writer graph.
@@ -2827,14 +2816,14 @@ impl WriteFault {
                 }
                 if delta.result_finished != 0.0 {
                     bail!(
-                        "{case}: the native Root result owner published {} successful EOF \
+                        "{case}: the Root result owner published {} successful EOF \
                          terminal(s) after the deadline",
                         delta.result_finished
                     );
                 }
                 if delta.result_aborted != 1.0 {
                     bail!(
-                        "{case}: the native Root result owner published {} abort terminal(s); \
+                        "{case}: the Root result owner published {} abort terminal(s); \
                          expected exactly one",
                         delta.result_aborted
                     );
@@ -2875,7 +2864,7 @@ impl WriteFault {
 /// Where one case's injection leaves the evidence that it actually fired.
 enum InjectionEvidence {
     /// Actual owner hit for this selected SQL, separately from nomination.
-    NativeFault,
+    Fault,
     /// Anywhere across the backends, summed, because which backends the
     /// marker reaches is a property of the plan rather than of the cluster.
     EveryBackend(&'static str),
@@ -3250,7 +3239,7 @@ impl Scenario for DistributedWriterFaults {
         await_resource_convergence(context, &baseline, "distributed writer faults")?;
         for objects in retained_objects {
             for object in objects {
-                context.remaining("recheck the original sealed objects after native close")?;
+                context.remaining("recheck the original sealed objects after close")?;
                 anyhow::ensure!(
                     sealed_object_digest(&object.path)? == (object.bytes, object.sha256),
                     "sealed output disappeared or changed after original abort/Task/context retirement: {}",
@@ -3603,8 +3592,8 @@ fn retire_selected_writer_faults(
 /// every parked Create before joining the client. This grants no new action.
 struct SeveredWriterRendezvous<'a> {
     context: &'a mut ScenarioContext,
-    listener: Option<crate::scenarios::native_create_hold::HoldListener>,
-    held: Vec<crate::scenarios::native_create_hold::HeldCreate>,
+    listener: Option<crate::scenarios::task_create_hold::HoldListener>,
+    held: Vec<crate::scenarios::task_create_hold::HeldCreate>,
     token: String,
     hold_backends: Vec<usize>,
     closed: bool,
@@ -3720,7 +3709,7 @@ fn run_faulted_write(
                 .checked_sub(1)
                 .filter(|count| *count >= 2)
                 .context("severed writer fixture needs its original three or more backends")?;
-            let listener = crate::scenarios::native_create_hold::HoldListener::bind(
+            let listener = crate::scenarios::task_create_hold::HoldListener::bind(
                 &selected.token,
                 context.process_ids().backends.len(),
             )?;
@@ -3970,7 +3959,7 @@ fn assert_sealed_root_read_failure(
         ),
         _ => bail!("object oracle requires its original Root read action"),
     };
-    // The native convergence snapshot observes only the Task protocol's
+    // The convergence snapshot observes only the Task protocol's
     // terminal, not the logical actor's independent Root read failure. Check
     // that failure at its actual public boundary before inspecting the snapshot.
     let Err(StatementFailure::Trino(error)) = outcome else {
@@ -3986,8 +3975,7 @@ fn assert_sealed_root_read_failure(
             ),
         "Root read failure lost its exact public error/KnownUncommitted publication: {error:?}"
     );
-    let snapshot =
-        snapshot.context("Root read action has no original Native convergence snapshot")?;
+    let snapshot = snapshot.context("Root read action has no original convergence snapshot")?;
     let execution = novarocks_types::QueryExecutionId::new(
         novarocks_types::QueryId::new(
             i64::from_ne_bytes(snapshot.process_namespace.to_ne_bytes()),

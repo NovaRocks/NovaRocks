@@ -39,7 +39,7 @@ use crate::{
         hash_table::key_index::{BulkDomain, CaptureBuilder, SealedCapture},
         operators::{
             compiled_expression::RuntimeKernelControl,
-            hashjoin::native_runtime_filter::NativeRuntimeFilterProducerFactory,
+            hashjoin::rpc_runtime_filter::BackendRuntimeFilterProducerFactory,
             local_exchanger::LocalExchanger,
             logical_change_summary::{SummaryUnitObligation, TaskSummaryState},
         },
@@ -79,7 +79,7 @@ pub(crate) struct ContentApplyStages {
     tracker: Arc<MemTracker>,
     output_rows: NonZeroUsize,
     error: Arc<RuntimeErrorState>,
-    demand_producer: Option<NativeRuntimeFilterProducerFactory>,
+    demand_producer: Option<BackendRuntimeFilterProducerFactory>,
     prepared: OnceLock<ExecutionResult<Arc<Frame>>>,
 }
 
@@ -118,7 +118,7 @@ impl ContentApplyStages {
 
     pub(crate) fn with_demand_producer(
         mut self,
-        producer: Option<NativeRuntimeFilterProducerFactory>,
+        producer: Option<BackendRuntimeFilterProducerFactory>,
     ) -> Self {
         self.demand_producer = producer;
         self

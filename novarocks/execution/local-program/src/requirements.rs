@@ -26,7 +26,7 @@ use novarocks_type_contract::{
 
 use crate::StaticLayout;
 
-/// Dense index in one local program. It is distinct from a native plan node
+/// Dense index in one local program. It is distinct from a plan node
 /// ID, which need not be dense and is checked separately during lowering.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ProgramNodeId(usize);

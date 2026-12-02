@@ -5,7 +5,6 @@ use super::*;
 use crate::query::compiler::FrontendQueryCompilerError;
 use crate::system_tables::SystemValueRef;
 use arrow::datatypes::DataType;
-use novarocks_sql_parser::{Span, ast};
 use novarocks_query::{
     sql::{
         catalog::SessionCatalogService,
@@ -21,6 +20,7 @@ use novarocks_spi::connector::{ConnectorOperationControl, DiscoveryColumnProject
 use novarocks_sql::system_table::{
     StatementSystemRelation, SystemTableBinding, SystemTableColumn, SystemTableDeclaration,
 };
+use novarocks_sql_parser::{Span, ast};
 use novarocks_type_contract::{CharacterKind, CharacterType, FunctionKind, FunctionValueType};
 use novarocks_types::naming::{INFORMATION_SCHEMA, SYSTEM_CATALOG};
 use novarocks_workload_control::{ResultPayloadBytes, WorkError};

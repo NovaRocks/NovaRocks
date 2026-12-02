@@ -171,9 +171,7 @@ pub struct StagedWriteContext {
 }
 
 impl StagedWriteContext {
-    pub fn from_table(
-        table: &novarocks_iceberg::iceberg::table::Table,
-    ) -> Result<Self, String> {
+    pub fn from_table(table: &novarocks_iceberg::iceberg::table::Table) -> Result<Self, String> {
         let writer_schema = table.metadata().current_schema().clone();
         let annotated_schema = Arc::new(
             schema_to_arrow_schema(&writer_schema)
@@ -629,15 +627,14 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::array::Array;
+    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
     use novarocks_iceberg::iceberg::spec::{
         DataContentType, NestedField, PrimitiveType, Struct, Type,
     };
-    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
     use super::*;
 
-    pub(super) fn local_test_binding()
-    -> novarocks_iceberg::access_binding::IcebergReadBinding {
+    pub(super) fn local_test_binding() -> novarocks_iceberg::access_binding::IcebergReadBinding {
         let runtime = tokio::runtime::Handle::current();
         novarocks_iceberg::access_binding::IcebergReadBinding::new(
             None,
@@ -1052,42 +1049,37 @@ mod tests {
                 .expect("schema"),
         );
         let metadata_builder = if partitioned && partition_spec_id > 0 {
-            let mut builder =
-                novarocks_iceberg::iceberg::spec::TableMetadataBuilder::new(
-                    schema.as_ref().clone(),
-                    novarocks_iceberg::iceberg::spec::PartitionSpec::unpartition_spec(),
-                    novarocks_iceberg::iceberg::spec::SortOrder::unsorted_order(),
-                    location,
-                    novarocks_iceberg::iceberg::spec::FormatVersion::V2,
-                    std::collections::HashMap::new(),
-                )
-                .expect("builder");
+            let mut builder = novarocks_iceberg::iceberg::spec::TableMetadataBuilder::new(
+                schema.as_ref().clone(),
+                novarocks_iceberg::iceberg::spec::PartitionSpec::unpartition_spec(),
+                novarocks_iceberg::iceberg::spec::SortOrder::unsorted_order(),
+                location,
+                novarocks_iceberg::iceberg::spec::FormatVersion::V2,
+                std::collections::HashMap::new(),
+            )
+            .expect("builder");
             for idx in 1..partition_spec_id {
                 let transform = if idx <= 3 {
                     novarocks_iceberg::iceberg::spec::Transform::Bucket((idx + 1) as u32)
                 } else {
-                    novarocks_iceberg::iceberg::spec::Transform::Truncate(
-                        (idx - 2) as u32,
-                    )
+                    novarocks_iceberg::iceberg::spec::Transform::Truncate((idx - 2) as u32)
                 };
-                let spec =
-                    novarocks_iceberg::iceberg::spec::UnboundPartitionSpec::builder()
-                        .add_partition_field(1, format!("id_evolved_{idx}"), transform)
-                        .expect("add evolved partition field")
-                        .build();
+                let spec = novarocks_iceberg::iceberg::spec::UnboundPartitionSpec::builder()
+                    .add_partition_field(1, format!("id_evolved_{idx}"), transform)
+                    .expect("add evolved partition field")
+                    .build();
                 builder = builder
                     .add_default_partition_spec(spec)
                     .expect("add evolved partition spec");
             }
-            let identity_spec =
-                novarocks_iceberg::iceberg::spec::UnboundPartitionSpec::builder()
-                    .add_partition_field(
-                        1,
-                        "id",
-                        novarocks_iceberg::iceberg::spec::Transform::Identity,
-                    )
-                    .expect("add identity partition field")
-                    .build();
+            let identity_spec = novarocks_iceberg::iceberg::spec::UnboundPartitionSpec::builder()
+                .add_partition_field(
+                    1,
+                    "id",
+                    novarocks_iceberg::iceberg::spec::Transform::Identity,
+                )
+                .expect("add identity partition field")
+                .build();
             builder
                 .add_default_partition_spec(identity_spec)
                 .expect("add identity partition spec")
@@ -1123,12 +1115,10 @@ mod tests {
                 novarocks_iceberg::iceberg::TableIdent::from_strs(["db", name])
                     .expect("table ident"),
             )
-            .file_io(
-                novarocks_iceberg::fs_io::build_file_io_for_location(
-                    &file_io_location,
-                    local_test_binding(),
-                ),
-            )
+            .file_io(novarocks_iceberg::fs_io::build_file_io_for_location(
+                &file_io_location,
+                local_test_binding(),
+            ))
             .metadata(metadata)
             .runtime(crate::iceberg::Runtime::try_current().expect("test runtime"))
             .build()

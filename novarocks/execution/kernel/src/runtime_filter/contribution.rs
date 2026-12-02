@@ -1005,7 +1005,7 @@ impl RuntimeOrderContract {
         }
     }
 
-    /// Strictly reconstruct an ordered contract frozen in the native fragment
+    /// Strictly reconstruct an ordered contract frozen in the fragment
     /// envelope.  The digests are verified from the canonical Execution key
     /// sequence rather than trusted from the caller.
     pub fn from_fragment_contract(

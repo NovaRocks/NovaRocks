@@ -103,7 +103,7 @@ impl WriteStatementFamily for InsertFamily {
         options: QueryOptions,
     ) -> Result<PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError> {
         prepared
-            .prepare_native_assembly_for_execution_async(&source, Some(options))
+            .prepare_assembly_for_execution_async(&source, Some(options))
             .await
     }
 }

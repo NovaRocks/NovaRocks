@@ -93,7 +93,9 @@ pub fn render(array: &dyn Array, row: usize) -> Result<String, CarrierTextFailur
 pub struct CarrierTextFailure(novarocks_failure_types::BoundedDetail);
 impl CarrierTextFailure {
     fn new(detail: impl std::fmt::Display) -> Self {
-        Self(novarocks_failure_types::BoundedDetail::truncating_display(detail))
+        Self(novarocks_failure_types::BoundedDetail::truncating_display(
+            detail,
+        ))
     }
 }
 impl std::fmt::Display for CarrierTextFailure {

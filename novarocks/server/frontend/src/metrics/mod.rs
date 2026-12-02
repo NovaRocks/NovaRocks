@@ -29,9 +29,9 @@ pub(crate) mod dml_publication;
 
 mod http;
 mod management;
-pub(crate) mod native_transport;
 mod process_memory;
 mod query_history;
+pub(crate) mod rpc_transport;
 mod serving;
 pub(crate) mod task_creation;
 pub(crate) use http::LateBoundQueryLifecycleConvergenceReader;
@@ -138,17 +138,17 @@ static BACKEND_HEARTBEAT_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     .expect("register novarocks_backend_heartbeat_total")
 });
 
-/// Bounded, role-local Native transport rejections. The label names the FE
+/// Bounded, role-local RPC transport rejections. The label names the FE
 /// listener family and never contains a caller, endpoint, token, or error.
-static NATIVE_TRUST_TRANSPORT_REJECTIONS: Lazy<IntCounterVec> = Lazy::new(|| {
+static RPC_TRUST_TRANSPORT_REJECTIONS: Lazy<IntCounterVec> = Lazy::new(|| {
     IntCounterVec::new(
         Opts::new(
-            "novarocks_native_trust_transport_rejections_total",
-            "Native listener connections rejected before Frontend RPC dispatch.",
+            "novarocks_rpc_trust_transport_rejections_total",
+            "RPC listener connections rejected before Frontend RPC dispatch.",
         ),
         &["listener"],
     )
-    .expect("register novarocks_native_trust_transport_rejections_total")
+    .expect("register novarocks_rpc_trust_transport_rejections_total")
 });
 
 static FRONTEND_ELIGIBLE_BACKENDS: Lazy<IntGauge> = Lazy::new(|| {
@@ -197,7 +197,7 @@ impl FrontendMetricsRegistry {
             Box::new(BACKEND_TOPOLOGY_REVISION.clone()),
             Box::new(BACKEND_ANNOUNCE_TOTAL.clone()),
             Box::new(BACKEND_HEARTBEAT_TOTAL.clone()),
-            Box::new(NATIVE_TRUST_TRANSPORT_REJECTIONS.clone()),
+            Box::new(RPC_TRUST_TRANSPORT_REJECTIONS.clone()),
             Box::new(FRONTEND_ELIGIBLE_BACKENDS.clone()),
         ] {
             registry
@@ -206,7 +206,7 @@ impl FrontendMetricsRegistry {
         }
         dml_publication::register_collectors(&registry)?;
         task_creation::register_collectors(&registry)?;
-        native_transport::register_collectors(&registry)?;
+        rpc_transport::register_collectors(&registry)?;
         let process_memory = observation
             .map(|observation| {
                 process_memory::ProcessMemoryGauges::register(&registry, observation)
@@ -272,8 +272,8 @@ pub fn observe_backend_heartbeat_rtt(duration: Duration) {
     Lazy::force(&HEARTBEAT_RTT_SECONDS).observe(duration.as_secs_f64());
 }
 
-pub(crate) fn observe_native_trust_transport_rejection(listener: &'static str) {
-    NATIVE_TRUST_TRANSPORT_REJECTIONS
+pub(crate) fn observe_rpc_trust_transport_rejection(listener: &'static str) {
+    RPC_TRUST_TRANSPORT_REJECTIONS
         .with_label_values(&[listener])
         .inc();
 }

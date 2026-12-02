@@ -35,8 +35,8 @@ struct AliasCase {
     capacity: Option<ResultCapacityHandle>,
     window: Option<ResultWindowGrant>,
     alias: Option<ResultWindowAlias>,
-    old_cohort: Option<NativeSourceCohort>,
-    next_cohort: Option<NativeSourceCohort>,
+    old_cohort: Option<BackendSourceCohort>,
+    next_cohort: Option<BackendSourceCohort>,
     admission: Option<ConnectorBlockingIoAdmission>,
     source: Option<ConnectorBlockingIoResponsibility>,
     backing: Option<ConnectorBlockingIoBacking>,
@@ -90,7 +90,7 @@ async fn actual_last_backing_scope_cut(deadline: Instant) {
         })
         .unwrap();
     control.configure_control_storage(ControlStorageConfig::new(2, &[]).with_process_source_backing(
-        PollRoleSourceBacking::from_layouts(&crate::query_execution::native_execution_adapter::source_cohort::process_source_backing_layouts().unwrap(), &[]).unwrap())).unwrap();
+        PollRoleSourceBacking::from_layouts(&crate::query_execution::backend_execution_adapter::source_cohort::process_source_backing_layouts().unwrap(), &[]).unwrap())).unwrap();
     let capacity = control
         .configure_result_capacity(ResultCapacityConfig::V1)
         .unwrap();

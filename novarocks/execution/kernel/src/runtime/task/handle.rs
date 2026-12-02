@@ -296,7 +296,7 @@ mod owner_tests {
         sink: novarocks_physical_plan::FragmentSink,
     ) -> CompiledTaskSubmission {
         let program = crate::exec::pipeline::builder::values_chunk_program(&chunk, sink);
-        let instance = TaskInstanceSpec::new_native(
+        let instance = TaskInstanceSpec::new(
             FragmentContractVersion::CURRENT,
             QueryId::new(task_key.high() - 2, task_key.low() - 2),
             TaskKey::new(task_key),
@@ -1458,7 +1458,7 @@ mod owner_tests {
             novarocks_local_program::ProgramNodeKind::ExchangeSource { .. }
         ));
         let node = FragmentNodeId::new(i32::try_from(input.receiver_node).unwrap());
-        let instance = TaskInstanceSpec::new_native(
+        let instance = TaskInstanceSpec::new(
             FragmentContractVersion::CURRENT,
             QueryId::new(84_498, 1),
             TaskKey::new(id),
@@ -2613,7 +2613,7 @@ impl LocalTaskPrepareContext {
         self
     }
 
-    /// Native tasks keep authorized ingress alive until their inbound gate
+    /// tasks keep authorized ingress alive until their inbound gate
     /// retires the registration, independently of local kernel quiescence.
     pub fn with_registration_owned_exchange_receivers(mut self) -> Self {
         self.receiver_construction_lifetime = ReceiverConstructionLifetime::RegistrationOwned;
@@ -3120,7 +3120,7 @@ impl RunningTaskExecution {
             .expect("one publisher per independent test fragment");
     }
 
-    /// Bind exactly one Native publisher. Rejection preserves the caller slot.
+    /// Bind exactly one publisher. Rejection preserves the caller slot.
     pub fn bind_terminal_publisher(
         &self,
         publisher: &mut Option<LocalTaskTerminalPublisher>,
@@ -3241,7 +3241,7 @@ impl RunningTaskLifecycle {
                     self.query_id,
                     self.task_key,
                     outcome,
-                    self.profiler.as_ref().map(Profiler::to_native_tree),
+                    self.profiler.as_ref().map(Profiler::to_tree),
                 );
                 {
                     let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());

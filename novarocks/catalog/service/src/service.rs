@@ -2038,9 +2038,7 @@ mod tests {
             self.0.release();
         }
     }
-    impl novarocks_iceberg::access_binding::IcebergCredentialResolver
-        for DrainingControlResolver
-    {
+    impl novarocks_iceberg::access_binding::IcebergCredentialResolver for DrainingControlResolver {
         fn resolve_object_store_static(
             &self,
             _: &StaticCredentialReference,
@@ -2249,10 +2247,10 @@ mod tests {
     // test-owned runtimes and warehouses are released after every lease exits.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn catalog_owner_spans_real_iceberg_generations_and_freshness_outage() {
+        use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
         use novarocks_iceberg::IcebergControlRoleBindingFactory;
         use novarocks_iceberg::access_binding::IcebergReadBinding;
         use novarocks_iceberg::resources::IcebergMetadataResources;
-        use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
         let warehouse = tempfile::tempdir().expect("warehouse");
         let runtime = tokio::runtime::Handle::current();
@@ -2435,11 +2433,11 @@ mod tests {
 
     mod generation_expiry_ref {
         use super::*;
+        use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
         use novarocks_iceberg::access_binding::{
             IcebergCredentialResolver, IcebergReadBinding, IcebergRestAuthMaterial,
         };
         use novarocks_iceberg::{IcebergControlRoleBindingFactory, iceberg};
-        use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
         use novarocks_spi::connector::{
             CatalogActivityPhase, ConnectorCatalogMutationOperation,
             ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession, ConnectorError,

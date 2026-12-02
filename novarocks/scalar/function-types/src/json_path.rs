@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Definition facts shared by SQL path analysis and native preparation.
+//! Definition facts shared by SQL path analysis and preparation.
 //!
 //! The checked program establishes only shape and references. The installed
 //! Functions owner separately authenticates types, recipes and environment.
@@ -45,7 +45,7 @@ pub enum JsonPathEncoding {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum JsonPathInputFormat {
-    Native,
+    JsonValue,
     Text,
     Binary(JsonPathEncoding),
     SqlValue,
@@ -89,7 +89,7 @@ pub enum JsonPathWrapper {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum JsonPathOutput {
-    Native,
+    JsonValue,
     Text {
         omit_quotes: bool,
     },

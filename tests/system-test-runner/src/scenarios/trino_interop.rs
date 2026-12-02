@@ -237,19 +237,19 @@ impl Scenario for TrinoInterop {
             .collect(),
             initial_state: Some("isolated"),
             basis: Some(
-                "Fresh native FE/BE processes, original fixture RunBudget namespace and explicit independent Spark data; exact Docker IDs and catalog-first cleanup are registered before side effects.",
+                "Fresh FE/BE processes, original fixture RunBudget namespace and explicit independent Spark data; exact Docker IDs and catalog-first cleanup are registered before side effects.",
             ),
             heavy: Some(ScenarioHeavyReason {
                 reason: "external-programs",
                 detail: match self.mode {
                     Mode::Encoding => {
-                        "Requires the declared Trino reference image on the original Spark/Iceberg REST fixture network and host HTTP access to native 1FE+3BE."
+                        "Requires the declared Trino reference image on the original Spark/Iceberg REST fixture network and host HTTP access to 1FE+3BE."
                     }
                     Mode::Cli => {
-                        "Requires the declared Trino reference image, Linux Docker host networking, original Spark/Iceberg REST fixture and native 1FE+3BE."
+                        "Requires the declared Trino reference image, Linux Docker host networking, original Spark/Iceberg REST fixture and 1FE+3BE."
                     }
                     Mode::Jdbc => {
-                        "Requires the declared Trino reference image, its read-only JDBC driver, Linux Docker host networking, the original Spark/Iceberg REST fixture and native 1FE+3BE."
+                        "Requires the declared Trino reference image, its read-only JDBC driver, Linux Docker host networking, the original Spark/Iceberg REST fixture and 1FE+3BE."
                     }
                 },
             }),

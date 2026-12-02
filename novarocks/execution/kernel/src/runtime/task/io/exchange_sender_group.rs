@@ -563,7 +563,7 @@ fn same_config(a: &ExchangeStreamSenderConfig, b: &ExchangeStreamSenderConfig) -
         && a.retry_delay == b.retry_delay
 }
 
-/// Reuses the same actual Native connection owner. Only data RPC attempts
+/// Reuses the same actual RPC connection owner. Only data RPC attempts
 /// contribute the existing sink counters; control registration and subscription
 /// remain independent of data activity and never reserve a data permit.
 struct MeasuredTransmitter {
@@ -727,7 +727,7 @@ mod tests {
                 sender_count: 1, sender_id: 0, backend_number: 1,
                 delivery: ExchangeDeliveryRequirement::DemandDriven,
                 retained_window: fixture.runtime.exchange_flow_limits().stream_window(),
-                max_unit_bytes: novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+                max_unit_bytes: novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
                 retry_delay: std::time::Duration::from_millis(10),
             }],
             fixture.transport.clone(), fixture.runtime.exchange_unit_scheduler(), gates.clone(), None,

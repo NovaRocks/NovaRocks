@@ -281,7 +281,7 @@ fn canonical_view_matches_binary_and_keeps_the_long_key_backing_charged() {
 }
 
 #[test]
-fn canonical_invalid_native_json_preserves_invariant_and_failed_instance_lifecycle() {
+fn canonical_invalid_json_preserves_invariant_and_failed_instance_lifecycle() {
     use novarocks_failure_types::{FailureClass, FailureProjection};
     let host = Arc::new(Host::default());
     let mut kernel = instance(crate::json_canonical::FUNCTION_NAME, host.clone());

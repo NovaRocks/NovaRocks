@@ -46,7 +46,7 @@ use novarocks_mv::{
     product::{MvCreatePublicationOutcome, MvCreatedTarget, MvStagedTarget, MvTarget},
 };
 use novarocks_query::{
-    api::{StatementExternalEffectDisposition, StatementNativeHealthFailure},
+    api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     cancellation::QueryCancellationView,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
@@ -89,8 +89,7 @@ mod replace_original;
 
 pub(crate) struct CreateOriginalInput {
     pub(crate) public: Option<Arc<super::public_definition::PreparedMvPublicDefinition>>,
-    pub(crate) public_name:
-        Option<Arc<Vec<novarocks_mv::management::PublicMvMutationObligation>>>,
+    pub(crate) public_name: Option<Arc<Vec<novarocks_mv::management::PublicMvMutationObligation>>>,
     pub(crate) replacement:
         Option<Arc<crate::query_execution::mv_assembly::create_preparation::ObservedMvReplacement>>,
     pub(crate) plan: Arc<IcebergMvCreatePlan>,
@@ -158,10 +157,10 @@ struct OriginalCall {
 pub(crate) struct CreateOriginal {
     state: Arc<State>,
     call: Mutex<OriginalCall>,
-    health: StatementNativeHealthFailure,
+    health: StatementBackendHealthFailure,
     poisoned: AtomicBool,
     physical_exit: AtomicBool,
-    physical_failure: Mutex<Option<StatementNativeHealthFailure>>,
+    physical_failure: Mutex<Option<StatementBackendHealthFailure>>,
     close_refusal: Mutex<Option<ConnectorError>>,
 }
 struct State {
@@ -430,7 +429,7 @@ impl CreateOriginal {
             physical_exit: AtomicBool::new(false),
             physical_failure: Mutex::new(None),
             close_refusal: Mutex::new(None),
-            health: StatementNativeHealthFailure::actual_exit_unproven(
+            health: StatementBackendHealthFailure::actual_exit_unproven(
                 "CREATE phase actual exit is unproven",
                 Arc::new(OriginalExitUnproven),
             ),
@@ -734,7 +733,7 @@ impl CreateOriginal {
             _ => None,
         }
     }
-    pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         if self.poisoned.load(Ordering::Acquire)
             || [
                 &self.state.public_view,
@@ -1989,7 +1988,7 @@ mod original_call_tests {
                     phase: Some(Phase::Prepare),
                     ..Default::default()
                 }),
-                health: StatementNativeHealthFailure::actual_exit_unproven(
+                health: StatementBackendHealthFailure::actual_exit_unproven(
                     "probe original exit unproven",
                     Arc::new(OriginalExitUnproven),
                 ),
@@ -2067,9 +2066,7 @@ mod original_stage_tests {
     };
     use crate::wake::StatusIntakeWake;
     use bytes::Bytes;
-    use novarocks_mv::management::{
-        DeploymentOwner, MvManagementPhase, ProcessIncarnation,
-    };
+    use novarocks_mv::management::{DeploymentOwner, MvManagementPhase, ProcessIncarnation};
     use novarocks_spi::connector::*;
     use novarocks_state_store::{
         StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreReadExecution,
@@ -2358,10 +2355,8 @@ mod original_stage_tests {
             Some(1),
         ).unwrap();
         let (persisted_object, _) =
-            novarocks_mv::persistence::exact_revision::persist_exact_connector_revision(
-                &exact,
-            )
-            .unwrap();
+            novarocks_mv::persistence::exact_revision::persist_exact_connector_revision(&exact)
+                .unwrap();
         let data_format =
             novarocks_mv::persistence::codec::keyed::DataVersionFormat::from_issued_fact(
                 exact.data_version(),
@@ -2383,9 +2378,7 @@ mod original_stage_tests {
                     MvObservedSourceField::try_new(
                         Bytes::from_static(b"id-1"),
                         "id".into(),
-                        novarocks_mv::persistence::test_support::fixture_type(
-                            source_type,
-                        ),
+                        novarocks_mv::persistence::test_support::fixture_type(source_type),
                         true,
                     )
                     .unwrap(),
@@ -2400,8 +2393,7 @@ mod original_stage_tests {
             BindingDocument, BoundSourceNode, BoundSourcePath, SourceNodeKind,
         };
         use novarocks_mv::persistence::identity::FieldIdentity;
-        let mut occurrence =
-            novarocks_mv::persistence::test_support::relation(0, 1, "orders");
+        let mut occurrence = novarocks_mv::persistence::test_support::relation(0, 1, "orders");
         occurrence.catalog_at_binding = current_catalog.to_string();
         occurrence.namespace_at_binding = current_database.to_string();
         occurrence.facts.object = Bytes::copy_from_slice(persisted_object.as_bytes());
@@ -2414,9 +2406,7 @@ mod original_stage_tests {
                 required: false,
                 kind: SourceNodeKind::Scalar,
             }],
-            leaf_type: novarocks_mv::persistence::test_support::fixture_type(
-                source_type,
-            ),
+            leaf_type: novarocks_mv::persistence::test_support::fixture_type(source_type),
             whole_subtree: false,
             read_declaration: None,
         }];
@@ -2424,23 +2414,26 @@ mod original_stage_tests {
             novarocks_mv::persistence::aggregate_bindings::MvCreateRelationObservation {
                 occurrence_id: 0,
                 provider_object_id: Bytes::copy_from_slice(persisted_object.as_bytes()),
-                fields: vec![novarocks_mv::persistence::aggregate_bindings::MvCreateSourceFieldObservation {
-                    field_ordinal: 0,
-                    field_name: "id".into(),
-                    provider_field_id: Bytes::from_static(b"id-1"),
-                    source_type: novarocks_mv::persistence::test_support::fixture_type(source_type),
-                    nullable: true,
-                }],
+                fields: vec![
+                    novarocks_mv::persistence::aggregate_bindings::MvCreateSourceFieldObservation {
+                        field_ordinal: 0,
+                        field_name: "id".into(),
+                        provider_field_id: Bytes::from_static(b"id-1"),
+                        source_type: novarocks_mv::persistence::test_support::fixture_type(
+                            source_type,
+                        ),
+                        nullable: true,
+                    },
+                ],
             },
         ];
         let binding = BindingDocument {
             occurrences: vec![occurrence],
-            outputs:
-                novarocks_mv::persistence::create_documents::build_binding_outputs(
-                    &persistence,
-                    &source_fields,
-                )
-                .unwrap(),
+            outputs: novarocks_mv::persistence::create_documents::build_binding_outputs(
+                &persistence,
+                &source_fields,
+            )
+            .unwrap(),
             dependencies: Vec::new(),
             aggregate_state: None,
             view: None,
@@ -2595,9 +2588,7 @@ mod original_stage_tests {
                         ordinal.try_into().unwrap(),
                         Bytes::from(format!("created-field-{ordinal}")),
                         column.name.clone(),
-                        novarocks_mv::persistence::test_support::fixture_type(
-                            signature,
-                        ),
+                        novarocks_mv::persistence::test_support::fixture_type(signature),
                         column.nullable,
                     )
                 })
@@ -2772,7 +2763,7 @@ mod original_stage_tests {
         assert_eq!(plan.base_refs[0].namespace, "session_db");
         let target = fixture_document_target(&plan);
         // Exercise the exact author called by CreatePublicationInput::run. No
-        // stage, publication, repository write, or native execution is claimed.
+        // stage, publication, repository write, or execution is claimed.
         let documents =
             crate::mv::domain::iceberg_refresh::build_create_documents_for_prepared_target(
                 &plan, &seed, &target,
@@ -2817,17 +2808,16 @@ mod original_stage_tests {
         assert!(reread.syntax_eq(&statement.select_query));
         // Decode the actual CREATE documents as a keyed Current, then call the
         // same stored-source author used by refresh preparation and EXPLAIN.
-        // This remains a component test, not Provider publication or a native
+        // This remains a component test, not Provider publication or a
         // REFRESH execution.
-        let mut fixture =
-            novarocks_mv::persistence::test_support::KeyedProjectionFixture::new(
-                MvTarget::from_parts(
-                    Some(&plan.target.catalog),
-                    &plan.target.namespace,
-                    &plan.target.table,
-                ),
-                None,
-            );
+        let mut fixture = novarocks_mv::persistence::test_support::KeyedProjectionFixture::new(
+            MvTarget::from_parts(
+                Some(&plan.target.catalog),
+                &plan.target.namespace,
+                &plan.target.table,
+            ),
+            None,
+        );
         fixture.object_id = target.object_id().clone();
         fixture.definition = reloaded.clone();
         fixture.interpretation = documents.interpretation.clone();
@@ -2837,11 +2827,10 @@ mod original_stage_tests {
             &fixture.binding,
             &fixture.interpretation,
         );
-        let projection =
-            novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection {
-                mv_id: 1,
-                facts: fixture.build().unwrap(),
-            };
+        let projection = novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection {
+            mv_id: 1,
+            facts: fixture.build().unwrap(),
+        };
         assert_eq!(
             projection.facts.definition().query.effective_sql.as_bytes(),
             expected_source.as_bytes()
@@ -2854,7 +2843,8 @@ mod original_stage_tests {
         let novarocks_sql_parser::ast::SetExpr::Select(select) = refreshed.body.as_ref() else {
             panic!("stored aggregate SELECT");
         };
-        let novarocks_sql_parser::ast::SelectItem::SingleColumn(single_column) = &select.projection[1]
+        let novarocks_sql_parser::ast::SelectItem::SingleColumn(single_column) =
+            &select.projection[1]
         else {
             panic!("stored aggregate expression");
         };
@@ -2915,10 +2905,8 @@ mod original_stage_tests {
             .unwrap()
             .with_io_admission(io.clone());
             let instance_id = ConnectorInstanceId::parse("iceberg").unwrap();
-            let base = novarocks_catalog::test_support::test_control_binding_for(
-                instance_id.clone(),
-                8,
-            );
+            let base =
+                novarocks_catalog::test_support::test_control_binding_for(instance_id.clone(), 8);
             let descriptor = base.descriptor().clone();
             let incarnation = base.incarnation();
             let (plan, seed) = plan(
@@ -2984,10 +2972,7 @@ mod original_stage_tests {
             .unwrap();
             let (_, repository) = crate::mv::domain::test_admission::keyed_product().await;
             let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-                novarocks_mv::readiness::MvKeyedReadinessService::new(
-                    repository,
-                    Arc::default(),
-                ),
+                novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default()),
                 tokio::runtime::Handle::current(),
                 entrance.clone(),
             ));

@@ -230,7 +230,7 @@ pub struct TaskInstanceSpec {
 }
 
 impl TaskInstanceSpec {
-    pub fn new_native(
+    pub fn new(
         contract_version: FragmentContractVersion,
         query_id: QueryId,
         task_key: TaskKey,
@@ -435,7 +435,7 @@ mod tests {
             ExchangeInputAssignment::new(NonZeroUsize::new(2).expect("sender count")),
         )]));
         let runtime_options = TaskRuntimeOptions::new(QueryOptions::default(), true);
-        let spec = TaskInstanceSpec::new_native(
+        let spec = TaskInstanceSpec::new(
             FragmentContractVersion::CURRENT,
             QueryId::new(13, 17),
             TaskKey::new(UniqueId::new(19, 23)),

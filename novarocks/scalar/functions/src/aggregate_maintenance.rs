@@ -550,7 +550,7 @@ impl AggregateMaintenanceContract {
         self.0.admission
     }
 
-    /// The complete native builder can prove this conditional DECIMAL AVG
+    /// The complete builder can prove this conditional DECIMAL AVG
     /// with its exact non-null cardinality before publishing any state.
     /// The general maintenance admission and signed route stay conditional.
     pub fn supports_complete_decimal_average_count_proof(&self) -> bool {
@@ -921,7 +921,7 @@ fn components(
         ]),
         Operation::ApproximateDistinct | Operation::LegacyNdv => {
             let carrier = if operation == Operation::ApproximateDistinct {
-                // Match the Iceberg native read carrier without changing
+                // Match the Iceberg read carrier without changing
                 // the persisted Binary domain or the original sketch bytes.
                 DataType::BinaryView
             } else {

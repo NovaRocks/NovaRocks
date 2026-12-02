@@ -386,7 +386,8 @@ impl NamespaceGuard {
         let parsed = match parser::parse_statement(sql) {
             Ok(parsed) => parsed,
             Err(
-                novarocks_sql_parser::ParserError::Lex(_) | novarocks_sql_parser::ParserError::Parse(_),
+                novarocks_sql_parser::ParserError::Lex(_)
+                | novarocks_sql_parser::ParserError::Parse(_),
             ) if enrolled_syntax_negative => return Ok(PreparedTrinoNamespace::RejectedSyntax),
             Err(error) => return Err(error).context("prove guarded SQL namespace ownership"),
         };
@@ -1118,7 +1119,7 @@ mod tests {
         }
     }
     #[test]
-    fn create_database_keeps_jdbc_native_layout_without_rest_property_requests() {
+    fn create_database_keeps_jdbc_layout_without_rest_property_requests() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let mut guard = guard();

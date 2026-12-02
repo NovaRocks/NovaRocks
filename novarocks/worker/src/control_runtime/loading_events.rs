@@ -1165,7 +1165,9 @@ mod tests {
             .expect("the exact Core receipt and effects exit cannot substitute for author return");
         assert_eq!(
             missing_return.error,
-            CausalError::Cut(novarocks_worker_decisions::proposal_summary::CutError::ExitUnobserved)
+            CausalError::Cut(
+                novarocks_worker_decisions::proposal_summary::CutError::ExitUnobserved
+            )
         );
         // The original event/input is already Committed and retired. Its
         // phase-independent binding must still accept this same late token.
@@ -1324,7 +1326,9 @@ mod tests {
             .expect("a held return token does not mark original capture exit");
         assert_eq!(
             missing_return.error,
-            CausalError::Cut(novarocks_worker_decisions::proposal_summary::CutError::ExitUnobserved)
+            CausalError::Cut(
+                novarocks_worker_decisions::proposal_summary::CutError::ExitUnobserved
+            )
         );
         host.observe_loading_author_return(loaded_return).unwrap();
         // The original host consumer was already consumed above. Preserve the
@@ -1351,7 +1355,7 @@ mod tests {
         let prep = host.preparation().unwrap().clone();
         assert!(prep.publish_whole_exit().unwrap());
         // These are observed facts from the original actual preparation above,
-        // not a fake Native install. Their exact Core inputs commit separately.
+        // not a fake install. Their exact Core inputs commit separately.
         world(
             &mut f,
             ParticipationInput::Physical {

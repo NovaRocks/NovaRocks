@@ -18,7 +18,7 @@
 //! Governed write execution over the original statement-family authors.
 //! Publication never runs inside a blocking worker.
 
-use super::statement_computation::{StatementComputation, StatementNativeTail};
+use super::statement_computation::{StatementComputation, StatementTail};
 use super::statement_publication::StatementPublication;
 use super::*;
 use crate::dml::attempt::DmlPublicationAttempt;
@@ -31,7 +31,7 @@ use crate::query_execution::{
     write_session::{ConnectorWriteSession, WriteBeginReceiving},
 };
 use novarocks_query::{
-    api::StatementNativeHealthFailure,
+    api::StatementBackendHealthFailure,
     session_control::{
         GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
         StatementActionValue,
@@ -111,7 +111,8 @@ type Compilation = Pin<
             + Send,
     >,
 >;
-type ProviderClose = Pin<Box<dyn Future<Output = Result<(), StatementNativeHealthFailure>> + Send>>;
+type ProviderClose =
+    Pin<Box<dyn Future<Output = Result<(), StatementBackendHealthFailure>> + Send>>;
 use novarocks_spi::connector::write_stack::{
     ConnectorWriteNeededReady, ConnectorWritePublicationCompletion,
 };
@@ -119,7 +120,7 @@ pub(super) type WriteOutcome = Result<ConnectorWritePublicationCompletion, Conne
 
 async fn close_original(
     source: Arc<FrontendCompletionCustody>,
-) -> Result<(), StatementNativeHealthFailure> {
+) -> Result<(), StatementBackendHealthFailure> {
     source.close().await
 }
 
@@ -172,7 +173,7 @@ pub(crate) fn prepare<P: WriteStatementFamily>(
         pre_stage_io_closed: false,
         computation,
         assembly_installed: false,
-        native_tail: None,
+        backend_tail: None,
         ready: None,
         publication: Some(StatementPublication::new(attempt)),
         sql,
@@ -205,7 +206,7 @@ struct WriteStatementAction<P: WriteStatementFamily> {
     pre_stage_io_closed: bool,
     computation: StatementComputation<PreparedDmlWriteAssembly>,
     assembly_installed: bool,
-    native_tail: Option<StatementNativeTail>,
+    backend_tail: Option<StatementTail>,
     ready: Option<ReadyWriteComputation>,
     publication: Option<StatementPublication>,
     sql: String,
@@ -213,7 +214,7 @@ struct WriteStatementAction<P: WriteStatementFamily> {
     selected: Option<Result<(), QueryServiceError>>,
     affected_rows: Option<u64>,
     completion: WriteCompletion,
-    close_failure: Option<StatementNativeHealthFailure>,
+    close_failure: Option<StatementBackendHealthFailure>,
 }
 
 impl<P: WriteStatementFamily> WriteStatementAction<P> {
@@ -222,7 +223,7 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), QueryServiceError>> {
-        if self.native_tail.is_some() {
+        if self.backend_tail.is_some() {
             return Poll::Ready(Ok(()));
         }
         if !self.assembly_installed {
@@ -272,7 +273,7 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
         let ready = self.ready.as_ref();
         match self
             .computation
-            .transfer_native_tail_then(&mut self.native_tail, || {
+            .transfer_tail_then(&mut self.backend_tail, || {
                 let session =
                     session.ok_or_else(|| internal_error("write Ready has no original session"))?;
                 let ready = ready
@@ -397,7 +398,7 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
         }
         if !self.pre_stage_io_closed {
             // Metadata's old physical actions have actually exited before a
-            // later Native manifest extends this Root's dependency union.
+            // later manifest extends this Root's dependency union.
             let root_owner = owner.execution_owner_slot().as_ref().unwrap();
             match self.io.as_ref().unwrap().poll_quiescent(root_owner, cx) {
                 Poll::Pending => return Poll::Pending,
@@ -416,7 +417,7 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
             }
         }
         if self.selected.is_some() && self.ready.is_none() {
-            // Refusal retains both actual CPU and Native observers until
+            // Refusal retains both actual CPU and observers until
             // their original exits; it cannot authorize an early abort.
             match self.computation.poll_refused_exit(cx) {
                 Poll::Pending => return Poll::Pending,
@@ -432,7 +433,7 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
         if self.publication.as_ref().unwrap().call.is_none()
             && self.selected.is_none()
             && let Some(error) = self
-                .native_tail
+                .backend_tail
                 .as_mut()
                 .and_then(|tail| tail.poll_supervision_failure(cx))
         {
@@ -537,8 +538,7 @@ where
 {
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(actual) = source {
-        if let Some(cause) = actual.downcast_ref::<novarocks_failure_types::SharedFailureCause>()
-        {
+        if let Some(cause) = actual.downcast_ref::<novarocks_failure_types::SharedFailureCause>() {
             return QueryServiceError::from_failure_cause(cause.clone());
         }
         source = actual.source();
@@ -595,16 +595,16 @@ impl<P: WriteStatementFamily> GovernedStatementAction for WriteStatementAction<P
             )
         })
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.close_failure
             .clone()
             .or_else(|| self.begin_receiving.local_health_failure())
             .or_else(|| self.provider.local_health_failure())
             .or_else(|| self.computation.local_health_failure())
             .or_else(|| {
-                self.native_tail
+                self.backend_tail
                     .as_ref()
-                    .and_then(StatementNativeTail::local_health_failure)
+                    .and_then(StatementTail::local_health_failure)
             })
             .or_else(|| {
                 self.publication
@@ -624,12 +624,12 @@ impl<P: WriteStatementFamily> GovernedStatementAction for WriteStatementAction<P
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() {
             return Err(health("write statement residual target is occupied"));
         }
         let session = self.session();
-        if session.is_none() && self.native_tail.is_none() {
+        if session.is_none() && self.backend_tail.is_none() {
             return Ok(());
         }
         // The original session checks accepted ownership, not a public error
@@ -638,7 +638,7 @@ impl<P: WriteStatementFamily> GovernedStatementAction for WriteStatementAction<P
         let formation = match session.as_ref() {
             Some(session) => {
                 if session.has_no_accepted_formation().map_err(|error| {
-                    StatementNativeHealthFailure::actual_exit_unproven(
+                    StatementBackendHealthFailure::actual_exit_unproven(
                         "write formation ownership could not be established",
                         Arc::new(error),
                     )
@@ -653,14 +653,14 @@ impl<P: WriteStatementFamily> GovernedStatementAction for WriteStatementAction<P
         let mut residual = Box::new(WriteCleanupResidual {
             formation,
             publication: None,
-            native_tail: None,
+            backend_tail: None,
             continuation_error: None,
             health: self.computation.retained_health(),
             session: None,
             io: None,
         });
         residual.publication = self.publication.take();
-        residual.native_tail = self.native_tail.take();
+        residual.backend_tail = self.backend_tail.take();
         residual.session = session;
         residual.io = self.io.take();
         *target = Some(residual);
@@ -679,8 +679,8 @@ impl<P: WriteStatementFamily> GovernedStatementAction for WriteStatementAction<P
         Ok(())
     }
 }
-fn health(detail: &'static str) -> StatementNativeHealthFailure {
-    StatementNativeHealthFailure::actual_exit_unproven(
+fn health(detail: &'static str) -> StatementBackendHealthFailure {
+    StatementBackendHealthFailure::actual_exit_unproven(
         detail,
         Arc::new(ConnectorError::new(ConnectorErrorKind::Internal, detail)),
     )
@@ -690,9 +690,9 @@ struct WriteCleanupResidual {
     // Action destruction and Provider/MIO retirement, before unknown custody.
     formation: Option<u64>,
     publication: Option<StatementPublication>,
-    native_tail: Option<StatementNativeTail>,
+    backend_tail: Option<StatementTail>,
     continuation_error: Option<WorkError>,
-    health: StatementNativeHealthFailure,
+    health: StatementBackendHealthFailure,
     session: Option<Arc<ConnectorWriteSession>>,
     io: Option<Arc<MetadataIoAdmission>>,
 }
@@ -700,7 +700,7 @@ impl GovernedStatementResidual for WriteCleanupResidual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(io) = &self.io {
             if let Err(error) = io.poll_continuing(cx) {
                 self.continuation_error = Some(error);
@@ -717,7 +717,7 @@ impl GovernedStatementResidual for WriteCleanupResidual {
                 return Poll::Ready(Err(health));
             }
         }
-        if let Some(tail) = self.native_tail.as_mut()
+        if let Some(tail) = self.backend_tail.as_mut()
             && tail.poll_exit(cx).is_pending()
         {
             if let Some(health) = tail.local_health_failure() {
@@ -764,7 +764,7 @@ impl GovernedStatementResidual for WriteCleanupResidual {
             _ => {}
         }
         drop(self.publication.take());
-        drop(self.native_tail.take());
+        drop(self.backend_tail.take());
         drop(self.session.take());
         drop(self.io.take());
         Poll::Ready(Ok(()))
@@ -781,12 +781,12 @@ pub(super) mod tests {
     // Test-only composition within the query module. The observer comes from
     // the original supervisor fixture; this constructor creates no observer.
     pub(in crate::query) fn residual_without_session(
-        tail: StatementNativeTail,
+        tail: StatementTail,
     ) -> Box<dyn GovernedStatementResidual> {
         Box::new(WriteCleanupResidual {
             formation: None,
             publication: None,
-            native_tail: Some(tail),
+            backend_tail: Some(tail),
             continuation_error: None,
             health: health("original no-session residual health cause"),
             session: None,
@@ -868,7 +868,7 @@ pub(super) mod tests {
         let mut residual = WriteCleanupResidual {
             formation: None,
             publication: None,
-            native_tail: None,
+            backend_tail: None,
             continuation_error: None,
             health: health("component residual original health cause"),
             session: Some(Arc::clone(&fixture.session)),

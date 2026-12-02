@@ -246,7 +246,7 @@ pub(crate) fn normalize_filter_mask_observed(
 }
 
 impl Chunk {
-    /// The ordered source's explicit LIMIT view. Even an unfiltered native or
+    /// The ordered source's explicit LIMIT view. Even an unfiltered or
     /// provider input needs custody on every returned Array/Buffer alias.
     pub(crate) fn slice_ordered_scan_controlled(
         self,

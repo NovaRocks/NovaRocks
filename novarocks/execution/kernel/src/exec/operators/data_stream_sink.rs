@@ -1376,9 +1376,9 @@ mod data_stream_sink_hash_partition {
     }
 
     #[test]
-    fn byte_partition_hashes_preserve_native_fnv_and_bucket_crc32_across_views() {
+    fn byte_partition_hashes_preserve_fnv_and_bucket_crc32_across_views() {
         use crate::exec::hash_table::partition_keys::{
-            native_exchange_v2_hashes_observed, native_tuple_hashes_observed,
+            exchange_v1_hashes_observed, exchange_v2_hashes_observed,
         };
         use arrow::{
             array::{BinaryArray, BinaryViewArray, StringArray, StringViewArray},
@@ -1466,7 +1466,7 @@ mod data_stream_sink_hash_partition {
                 assert_eq!(compute_fnv_hash_array(&array).unwrap(), fnv);
                 assert_eq!(compute_crc32_hash_array(&array).unwrap(), crc);
 
-                // Native V1, V2 and Hierarchical V1 use the original extra
+                // V1, V2 and Hierarchical V1 use the original extra
                 // tuple fold over those same FNV components.
                 let expected = fnv
                     .iter()
@@ -1475,7 +1475,7 @@ mod data_stream_sink_hash_partition {
                 let types = [FunctionValueType::new(array.data_type().clone(), true)];
                 let selected = ReachableRows::all(array.len());
                 let arrays = [array];
-                let original = native_tuple_hashes_observed(
+                let original = exchange_v1_hashes_observed(
                     &arrays,
                     &types,
                     &selected,
@@ -1484,7 +1484,7 @@ mod data_stream_sink_hash_partition {
                     &|| Ok(()),
                 )
                 .unwrap();
-                let exchange = native_exchange_v2_hashes_observed(
+                let exchange = exchange_v2_hashes_observed(
                     &arrays,
                     &types,
                     &selected,
@@ -1502,7 +1502,7 @@ mod data_stream_sink_hash_partition {
     #[test]
     fn number_partition_keys_preserve_v1_placement_for_scalar_and_nested_nulls() {
         use super::CompiledPartitionRoute;
-        use crate::exec::hash_table::partition_keys::native_tuple_hashes_observed;
+        use crate::exec::hash_table::partition_keys::exchange_v1_hashes_observed;
         use arrow::{
             array::LargeBinaryArray,
             buffer::{NullBuffer, OffsetBuffer},
@@ -1520,7 +1520,7 @@ mod data_stream_sink_hash_partition {
             ValueLogicalType::Number,
         )
         .unwrap();
-        let route = CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::NativeExchangeV1);
+        let route = CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::ExchangeV1);
         assert!(route.admits_key(number.data_type(), &number));
         assert!(!CompiledPartitionRoute::Ordinary.admits_key(number.data_type(), &number));
         for domain in [
@@ -1574,7 +1574,7 @@ mod data_stream_sink_hash_partition {
             );
             let arrays = [array];
             let owner = factory.begin_input_construction(&source).unwrap();
-            let typed = native_tuple_hashes_observed(
+            let typed = exchange_v1_hashes_observed(
                 &arrays,
                 std::slice::from_ref(&ty),
                 &ReachableRows::all(rows),
@@ -1625,9 +1625,9 @@ impl CompiledPartitionRoute {
         matches!(
             self,
             Self::OrdinaryHash(
-                novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV2
-                    | novarocks_type_contract::PartitionHashAlgorithm::NativeVariantV1
-                    | novarocks_type_contract::PartitionHashAlgorithm::NativeVariantGroupingV1
+                novarocks_type_contract::PartitionHashAlgorithm::ExchangeV2
+                    | novarocks_type_contract::PartitionHashAlgorithm::VariantV1
+                    | novarocks_type_contract::PartitionHashAlgorithm::VariantGroupingV1
             ) | Self::HierarchicalV1
                 | Self::ConditionalKeyV1
         )
@@ -1641,7 +1641,7 @@ impl CompiledPartitionRoute {
         use novarocks_type_contract::{PartitionHashAlgorithm, ValueLogicalType, contains_variant};
 
         let variant_route = matches!(self, Self::OrdinaryHash(algorithm) if algorithm.is_variant());
-        let number_key = self == Self::OrdinaryHash(PartitionHashAlgorithm::NativeExchangeV1)
+        let number_key = self == Self::OrdinaryHash(PartitionHashAlgorithm::ExchangeV1)
             && declaration.logical_type() == ValueLogicalType::Number;
         (self.uses_typed_hash() || carrier != &DataType::LargeBinary || number_key)
             && (variant_route || !contains_variant(declaration.value_type()))
@@ -1874,7 +1874,7 @@ fn instance_partition_rows(
     ctx: &mut DriverStep<'_>,
 ) -> ExecutionResult<Vec<Vec<u32>>> {
     use crate::exec::hash_table::partition_keys::{
-        native_exchange_v2_hashes_observed, native_tuple_hashes_observed, require_non_null_keys,
+        exchange_v1_hashes_observed, exchange_v2_hashes_observed, require_non_null_keys,
         variant_tuple_hashes_observed,
     };
     use novarocks_type_contract::{PartitionHashAlgorithm, PartitionHashDomain};
@@ -1886,11 +1886,11 @@ fn instance_partition_rows(
             "typed exchange requires destinations and a typed route",
         ));
     }
-    let ordinary_v2 = keys.route
-        == CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::NativeExchangeV2);
+    let ordinary_v2 =
+        keys.route == CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::ExchangeV2);
     let variant = matches!(keys.route, CompiledPartitionRoute::OrdinaryHash(algorithm) if algorithm.is_variant());
     let variant_grouping = keys.route
-        == CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::NativeVariantGroupingV1);
+        == CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::VariantGroupingV1);
     let conditional = keys.route == CompiledPartitionRoute::ConditionalKeyV1;
     if conditional != keys.selected_rows.is_some() {
         return Err(stream_contract(
@@ -1931,11 +1931,11 @@ fn instance_partition_rows(
             require_non_null_keys(&keys.arrays, &keys.types, &selected, &checkpoint)?;
         }
         let hash_row = if ordinary_v2 {
-            native_exchange_v2_hashes_observed
+            exchange_v2_hashes_observed
         } else if variant {
             variant_tuple_hashes_observed
         } else {
-            native_tuple_hashes_observed
+            exchange_v1_hashes_observed
         };
         Some(hash_row(
             &keys.arrays,
@@ -2226,7 +2226,8 @@ impl OperatorFactory for DataStreamSinkFactory {
             pending_payloads_per_dest: Vec::new(),
             // Replaced at runtime binding with the host-frozen value.
             max_transmit_batched_bytes: 1,
-            max_unit_payload_bytes: novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+            max_unit_payload_bytes:
+                novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
             finished: AtomicBool::new(false),
             aborting: AtomicBool::new(false),
             finishing: AtomicBool::new(false),

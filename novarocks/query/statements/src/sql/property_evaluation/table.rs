@@ -5,14 +5,6 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_sql_parser::{
-    Span,
-    ast::{
-        Expr, LikePropertiesOption, Query, StatementProperty, StatementSaveMode,
-        TrinoColumnDefinition, TrinoCreateTable, TrinoCreateTableAsSelect, TrinoLikeClause,
-        TrinoTableElement,
-    },
-};
 use novarocks_spi::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationSession, ConnectorError,
     DdlPropertyDeclaration, DdlPropertyValue,
@@ -20,6 +12,14 @@ use novarocks_spi::connector::{
 use novarocks_sql::{
     analyze_error::AnalyzeError,
     semantic::command::{CommandLiteral, CreateTableSqlCommand, TableColumnSqlCommand},
+};
+use novarocks_sql_parser::{
+    Span,
+    ast::{
+        Expr, LikePropertiesOption, Query, StatementProperty, StatementSaveMode,
+        TrinoColumnDefinition, TrinoCreateTable, TrinoCreateTableAsSelect, TrinoLikeClause,
+        TrinoTableElement,
+    },
 };
 use novarocks_type_contract::PureCompileControl;
 
@@ -411,12 +411,12 @@ fn into_table_changes(
 mod tests {
     use super::*;
     use novarocks_constant_contract::ConstantValue;
-    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
     use novarocks_spi::connector::DdlPropertyType;
     use novarocks_sql::{
         compiler::{RequiredConstantTarget, SqlCompileControl},
         semantic::command::CommandLiteral,
     };
+    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
     use novarocks_types::schema::SqlType;
 
     use crate::sql::property_evaluation::{ClosedNames, DdlPropertyConstantError};

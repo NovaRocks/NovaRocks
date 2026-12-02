@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Thin native tuple policy over the public value algorithms. This module owns
+//! Thin tuple policy over the public value algorithms. This module owns
 //! column combination and canonical numeric domains, never byte decoding or a
 //! second byte hash. Ordinary exchange keeps its original partition mapping.
 
@@ -54,7 +54,7 @@ use crate::{
 
 use super::hash::canonical_f64_bits;
 
-const FNV_SEED: u64 = PartitionHashAlgorithm::NATIVE_EXCHANGE_TUPLE_SEED;
+const FNV_SEED: u64 = PartitionHashAlgorithm::EXCHANGE_TUPLE_SEED;
 const FNV_PRIME: u64 = 0x100_0000_01b3;
 const BYTE_HASH: ByteHashAlgorithm = ByteHashAlgorithm::Fnv1a64 { seed: FNV_SEED };
 
@@ -143,22 +143,12 @@ pub(crate) fn persistent_group_hashes_observed(
         return seed_tuple_hashes(selected, owner, checkpoint);
     }
     match algorithm {
-        PartitionHashAlgorithm::NativeExchangeV1 => native_tuple_hashes_observed(
-            arrays,
-            key_types,
-            selected,
-            conversions,
-            owner,
-            checkpoint,
-        ),
-        PartitionHashAlgorithm::NativeExchangeV2 => native_exchange_v2_hashes_observed(
-            arrays,
-            key_types,
-            selected,
-            conversions,
-            owner,
-            checkpoint,
-        ),
+        PartitionHashAlgorithm::ExchangeV1 => {
+            exchange_v1_hashes_observed(arrays, key_types, selected, conversions, owner, checkpoint)
+        }
+        PartitionHashAlgorithm::ExchangeV2 => {
+            exchange_v2_hashes_observed(arrays, key_types, selected, conversions, owner, checkpoint)
+        }
         _ => Err(invariant(ValueViolation::Layout)),
     }
 }
@@ -230,10 +220,10 @@ pub(crate) fn number_partition_leaf_hash(bytes: &[u8]) -> ExecutionResult<u64> {
 
 /// One base hash per selected logical row. Excluded rows remain None and their
 /// key values are never inspected. Numeric canonicalization and two nested
-/// native combination steps preserve NativeExchangeV1's base tuple algorithm;
+/// combination steps preserve ExchangeV1's base tuple algorithm;
 /// the caller explicitly applies InstanceV1 or DriverV1 after this operation.
 /// The exact signed types are required even when a dictionary stores a key.
-pub(crate) fn native_tuple_hashes_observed(
+pub(crate) fn exchange_v1_hashes_observed(
     arrays: &[ArrayRef],
     key_types: &[FunctionValueType],
     selected: &ReachableRows<'_>,
@@ -246,7 +236,7 @@ pub(crate) fn native_tuple_hashes_observed(
 
 /// Ordinary exchange V2 uses the same typed combination, with unordered MAP
 /// identity on the affected components. The callers apply ordinary modulo.
-pub(crate) fn native_exchange_v2_hashes_observed(
+pub(crate) fn exchange_v2_hashes_observed(
     arrays: &[ArrayRef],
     key_types: &[FunctionValueType],
     selected: &ReachableRows<'_>,
@@ -404,7 +394,7 @@ fn tuple_hashes_observed<const UNORDERED_MAP: bool>(
                 .iter()
                 .map(|&row| hashes[row])
                 .collect::<Vec<_>>();
-            append_native_column::<UNORDERED_MAP>(
+            append_column::<UNORDERED_MAP>(
                 &normalized.array,
                 ty,
                 &ReachableRows::all(normalized.rows.len()),
@@ -417,7 +407,7 @@ fn tuple_hashes_observed<const UNORDERED_MAP: bool>(
                 hashes[row] = hash;
             }
         } else {
-            append_native_column::<UNORDERED_MAP>(
+            append_column::<UNORDERED_MAP>(
                 array,
                 ty,
                 selected,
@@ -436,7 +426,7 @@ fn tuple_hashes_observed<const UNORDERED_MAP: bool>(
     })
 }
 
-fn append_native_column<const UNORDERED_MAP: bool>(
+fn append_column<const UNORDERED_MAP: bool>(
     array: &ArrayRef,
     ty: &FunctionValueType,
     selected: &ReachableRows<'_>,
@@ -528,7 +518,7 @@ fn append_native_column<const UNORDERED_MAP: bool>(
                 })
                 .map_err(original_failure)?;
         }
-        hash_native_list(array, selected, hashes, conversions, owner, checkpoint)?;
+        hash_list(array, selected, hashes, conversions, owner, checkpoint)?;
     } else {
         let semantic = ty.value_type();
         if UNORDERED_MAP && super::key_builder::contains_map(semantic) {
@@ -739,7 +729,7 @@ fn primitive_hash(
                 .ok_or_else(|| invariant(ValueViolation::Carrier))?
                 .value(row),
         )),
-        // Native canonicalization widens signed integers and floats before
+        // canonicalization widens signed integers and floats before
         // hashing. No temporary Arrow cast array is needed for a scalar loan.
         DataType::Int8 => hash!(Int8Array, |v: i8| i64::from(v).to_le_bytes()),
         DataType::Int16 => hash!(Int16Array, |v: i16| i64::from(v).to_le_bytes()),
@@ -785,9 +775,9 @@ fn primitive_hash(
     })
 }
 
-// The historical native algorithm specializes these two list domains. Keep
+// The historical algorithm specializes these two list domains. Keep
 // that policy while borrowing all SQL byte interpretation from value-arrays.
-fn hash_native_list(
+fn hash_list(
     array: &ArrayRef,
     selected: &ReachableRows<'_>,
     hashes: &mut [Option<u64>],
@@ -1530,7 +1520,7 @@ mod tests {
     fn owner() -> Box<dyn InputConstructionOwner> {
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            MemTracker::new_root("native tuple construction"),
+            MemTracker::new_root("tuple construction"),
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         )
         .unwrap();
@@ -1579,7 +1569,7 @@ mod tests {
     fn hashes(array: ArrayRef, ty: FunctionValueType, selected: &[usize]) -> Vec<Option<u64>> {
         let len = array.len();
         let owner = owner();
-        native_tuple_hashes_observed(
+        exchange_v1_hashes_observed(
             &[array],
             &[ty],
             &ReachableRows::indices(len, selected),
@@ -1596,7 +1586,7 @@ mod tests {
         let owner = owner();
         let mut conversions = ValueConversionContext::default();
         let empty = persistent_group_hashes_observed(
-            PartitionHashAlgorithm::NativeExchangeV1,
+            PartitionHashAlgorithm::ExchangeV1,
             &[],
             &[],
             &ReachableRows::indices(2, &[0]),
@@ -1607,7 +1597,7 @@ mod tests {
         .unwrap();
         let null: ArrayRef = Arc::new(Int64Array::from(vec![None]));
         let typed = persistent_group_hashes_observed(
-            PartitionHashAlgorithm::NativeExchangeV1,
+            PartitionHashAlgorithm::ExchangeV1,
             &[null],
             &[FunctionValueType::new(DataType::Int64, true)],
             &ReachableRows::all(1),
@@ -1654,10 +1644,10 @@ mod tests {
                 &|| Ok(()),
             )
         };
-        let actual = hash(PartitionHashAlgorithm::NativeExchangeV1).unwrap();
+        let actual = hash(PartitionHashAlgorithm::ExchangeV1).unwrap();
         assert_eq!(actual.as_slice(), &expected);
 
-        let error = hash(PartitionHashAlgorithm::NativeExchangeV2)
+        let error = hash(PartitionHashAlgorithm::ExchangeV2)
             .err()
             .expect("the scalar tuple does not admit V2");
         assert_eq!(
@@ -1739,7 +1729,7 @@ mod tests {
     }
 
     #[test]
-    fn native_integer_and_list_policy_matches_frozen_independent_vectors() {
+    fn integer_and_list_policy_matches_frozen_independent_vectors() {
         let expected = vec![
             Some(0xba40_0326_6bee_b280),
             Some(0x8444_774a_16bf_1347),
@@ -1792,7 +1782,7 @@ mod tests {
         let owner = owner();
         let selected = ReachableRows::all(4);
         let mut conversions = ValueConversionContext::default();
-        let old = native_tuple_hashes_observed(
+        let old = exchange_v1_hashes_observed(
             &arrays,
             &types,
             &selected,
@@ -1801,7 +1791,7 @@ mod tests {
             &|| Ok(()),
         )
         .unwrap();
-        let new = native_exchange_v2_hashes_observed(
+        let new = exchange_v2_hashes_observed(
             &arrays,
             &types,
             &selected,
@@ -1841,7 +1831,7 @@ mod tests {
             );
         }
         let selected = ReachableRows::indices(4, &[1, 3]);
-        let sparse = native_exchange_v2_hashes_observed(
+        let sparse = exchange_v2_hashes_observed(
             &arrays,
             &types,
             &selected,
@@ -1857,7 +1847,7 @@ mod tests {
     }
 
     #[test]
-    fn public_byte_equality_native_hash_and_tuple_identity_agree_across_carriers() {
+    fn public_byte_equality_hash_and_tuple_identity_agree_across_carriers() {
         let values = vec![Some("alpha"), None, Some("beta")];
         let plain = Arc::new(StringArray::from(values.clone())) as ArrayRef;
         let carriers = vec![
@@ -1961,7 +1951,7 @@ mod tests {
         assert!(selected[0].is_some());
         assert_eq!(selected[1], None);
         let owner = owner();
-        let error = native_tuple_hashes_observed(
+        let error = exchange_v1_hashes_observed(
             std::slice::from_ref(&array),
             std::slice::from_ref(&ty),
             &ReachableRows::all(2),
@@ -2018,7 +2008,7 @@ mod tests {
         let original = ExecutionFailure::from(novarocks_functions::KernelFailure::Operational(
             novarocks_functions::KernelDiagnostic::new("tuple control origin"),
         ));
-        let error = native_tuple_hashes_observed(
+        let error = exchange_v1_hashes_observed(
             &[Arc::new(Int32Array::from(vec![7]))],
             &[FunctionValueType::new(DataType::Int32, false)],
             &ReachableRows::all(1),
@@ -2059,7 +2049,7 @@ mod tests {
                 )
                 .unwrap(),
             ) as ArrayRef;
-            native_tuple_hashes_observed(
+            exchange_v1_hashes_observed(
                 &[dictionary],
                 &[FunctionValueType::new(DataType::Utf8, false)],
                 &ReachableRows::all(2),
@@ -2094,7 +2084,7 @@ mod tests {
         let mut hashes = vec![None; 4096];
         hashes[4095] = Some(FNV_SEED);
         let calls = Cell::new(0usize);
-        let error = append_native_column::<false>(
+        let error = append_column::<false>(
             &numeric,
             &FunctionValueType::new(DataType::Int32, false),
             &selected,
@@ -2115,7 +2105,7 @@ mod tests {
         assert!(error.same_occurrence(&original));
         assert_eq!(hashes[4095], Some(FNV_SEED));
         assert!(hashes[..4095].iter().all(Option::is_none));
-        append_native_column::<false>(
+        append_column::<false>(
             &numeric,
             &FunctionValueType::new(DataType::Int32, false),
             &selected,
@@ -2137,7 +2127,7 @@ mod tests {
         builder.append(true);
         let list = Arc::new(builder.finish()) as ArrayRef;
         calls.set(0);
-        let error = hash_native_list(
+        let error = hash_list(
             &list,
             &selected,
             &mut hashes,
@@ -2176,7 +2166,7 @@ mod tests {
             novarocks_functions::KernelDiagnostic::new("actual typed nested tuple stop"),
         ));
         let calls = Cell::new(0usize);
-        let failure = native_tuple_hashes_observed(
+        let failure = exchange_v1_hashes_observed(
             &arrays,
             &types,
             &ReachableRows::all(1),

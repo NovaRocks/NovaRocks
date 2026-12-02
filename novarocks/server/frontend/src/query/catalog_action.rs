@@ -30,10 +30,9 @@ use crate::query::{
 use crate::query_execution::{
     planning::sql_cancellation_observation, required_constant_eval::RequiredConstantInterpreter,
 };
-use novarocks_sql_parser::ast;
 use novarocks_query::{
     admitted_query_context::RequestContext,
-    api::{CommandContext, StatementExternalEffectDisposition, StatementNativeHealthFailure},
+    api::{CommandContext, StatementBackendHealthFailure, StatementExternalEffectDisposition},
     session_control::{
         GovernedActionContext, GovernedQueryStatementOwner, GovernedStatementAction,
         GovernedStatementResidual, StatementActionValue,
@@ -44,13 +43,14 @@ use novarocks_sql::{
     compiler::SqlCompileControl,
     semantic::{CatalogSqlCommand, command::CatalogCreateCommand},
 };
+use novarocks_sql_parser::ast;
 use std::{
     sync::Arc,
     task::{Context, Poll},
     time::Instant,
 };
 
-type CatalogNativeTail = PropertyActionTail<CatalogCreateCommand>;
+type CatalogTail = PropertyActionTail<CatalogCreateCommand>;
 
 impl PropertyActionTail<CatalogCreateCommand> {
     fn start(&mut self, input: CatalogPropertyCpuInput) {
@@ -66,7 +66,7 @@ struct CatalogCreateAction {
     router: ProductCommandRouter,
     context: Option<(RequestContext, CommandContext)>,
     control: SqlCompileControl,
-    tail: Option<Box<CatalogNativeTail>>,
+    tail: Option<Box<CatalogTail>>,
     error: Option<QueryServiceError>,
     delivered: bool,
 }
@@ -78,13 +78,13 @@ impl GovernedStatementAction for CatalogCreateAction {
                 .and_then(|action| action.external_effect_disposition())
         })
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.tail.as_ref().and_then(|tail| tail.local_health())
     }
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if !self.delivered {
             return Ok(());
         }
@@ -220,7 +220,7 @@ impl FrontendQuerySession {
             router: self.service.product_command_router.clone(),
             context: Some((context, command_context)),
             control: SqlCompileControl::new(deadline, sql_cancellation_observation(cancellation)),
-            tail: Some(Box::new(CatalogNativeTail::new(
+            tail: Some(Box::new(CatalogTail::new(
                 self.service.query_compiler.new_planning_cpu_source(),
             ))),
             error: None,

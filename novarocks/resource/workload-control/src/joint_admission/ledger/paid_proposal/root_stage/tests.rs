@@ -1073,8 +1073,8 @@ fn client_stage_window_manifest_retains_bytes_without_pinning_or_reminting_compu
     assert!(client.internal_manifest_binding().unwrap().is_some());
     let consumer = client.try_clone().unwrap();
     let binding = client.internal_manifest_binding().unwrap().unwrap().clone();
-    let authority = client.native_action_authority().unwrap();
-    let quote = crate::joint_admission::NativeAsyncActionQuote::for_original_native_transport(
+    let authority = client.backend_action_authority().unwrap();
+    let quote = crate::joint_admission::RpcAsyncActionQuote::for_original_rpc_transport(
         std::num::NonZeroU64::MIN,
         std::num::NonZeroU64::MIN,
         std::num::NonZeroU64::MIN,
@@ -1088,7 +1088,7 @@ fn client_stage_window_manifest_retains_bytes_without_pinning_or_reminting_compu
     assert_eq!(
         capacity(&control, JointResource::Computations),
         0,
-        "the sole actual compute owner exits independently of Native/window tails"
+        "the sole actual compute owner exits independently of backend/window tails"
     );
     assert!(
         binding.try_begin().is_err(),
@@ -1101,7 +1101,7 @@ fn client_stage_window_manifest_retains_bytes_without_pinning_or_reminting_compu
     );
     assert!(
         consumer
-            .native_action_source(JointLane::Foreground, quote)
+            .backend_action_source(JointLane::Foreground, quote)
             .is_err()
     );
     assert!(

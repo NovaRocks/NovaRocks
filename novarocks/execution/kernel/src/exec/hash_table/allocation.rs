@@ -628,7 +628,7 @@ mod tests {
     #[test]
     fn transient_refusal_keeps_original_limit_facts_and_no_tracker_owner() {
         use novarocks_failure_types::{FailureClass, FailureProjection, domain};
-        let tracker = MemTracker::new_root("native transient refusal");
+        let tracker = MemTracker::new_root("transient refusal");
         tracker.install_limit_once(8).unwrap();
         let weak = Arc::downgrade(&tracker);
         let allocator = AggregateAllocator::new(tracker.clone());

@@ -28,7 +28,7 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use novarocks_execution_contract::{
     BackendReportedState, CatalogManagementMode, CatalogManifestCommitment,
     CatalogManifestProgress, CatalogManifestReader, RuntimeEndpoint, VerifiedCatalogManifest,
-    native_result_support::NativeResultSupportGeometry,
+    result_support::ResultSupportGeometry,
 };
 use novarocks_proto_codec::catalog_manifest::{
     CatalogManifestPageRequest, CatalogManifestPageResponse,
@@ -39,7 +39,7 @@ use super::{
     BackendFacts, ClusterBackendService, NodeVersionStatus, advance_if_membership_changed,
     revision_members,
 };
-use crate::native::data_runtime::FrontendDataRuntime;
+use crate::rpc::data_runtime::FrontendDataRuntime;
 
 #[derive(Clone, Copy)]
 pub(super) struct CatalogManifestFetchLimits {
@@ -49,14 +49,14 @@ pub(super) struct CatalogManifestFetchLimits {
 
 impl CatalogManifestFetchLimits {
     pub(super) fn from_runtime(runtime: &FrontendDataRuntime) -> Result<Self, String> {
-        let geometry = NativeResultSupportGeometry::V1;
+        let geometry = ResultSupportGeometry::V1;
         // Use one outstanding page per supported live process and keep each
         // encoded response within the original non-root wire backing. The
         // configured Tonic control limit may be more restrictive.
         let concurrent_targets = usize::try_from(geometry.transport_maximum_live_backends)
             .ok()
             .and_then(NonZeroUsize::new)
-            .ok_or("invalid native catalog manifest concurrency")?;
+            .ok_or("invalid catalog manifest concurrency")?;
         let response_bytes = usize::try_from(geometry.transport_nonroot_wire_logical_bytes)
             .ok()
             .and_then(|geometry| {
@@ -64,7 +64,7 @@ impl CatalogManifestFetchLimits {
                     geometry.min(runtime.task_message_limits().control_response_max_bytes),
                 )
             })
-            .ok_or("invalid native catalog manifest page response budget")?;
+            .ok_or("invalid catalog manifest page response budget")?;
         Ok(Self {
             concurrent_targets,
             response_bytes,

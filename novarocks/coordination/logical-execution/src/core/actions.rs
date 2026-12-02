@@ -25,42 +25,42 @@ use crate::{
 impl LogicalExecutionCore {
     pub(super) fn tag(body: &LogicalEffectBody) -> Option<ActionTag> {
         Some(match body {
-            LogicalEffectBody::Native(effect) => ActionTag::Native(match effect {
-                NativeEffect::ActivateAttempt { activation, .. } => {
-                    NativeAction::Activate(*activation)
+            LogicalEffectBody::Backend(effect) => ActionTag::Backend(match effect {
+                BackendEffect::ActivateAttempt { activation, .. } => {
+                    BackendAction::Activate(*activation)
                 }
-                NativeEffect::RunAttempt { activation } => NativeAction::Run(*activation),
-                NativeEffect::PrepareSuccessor { replacement, .. } => {
-                    NativeAction::Prepare(*replacement)
+                BackendEffect::RunAttempt { activation } => BackendAction::Run(*activation),
+                BackendEffect::PrepareSuccessor { replacement, .. } => {
+                    BackendAction::Prepare(*replacement)
                 }
-                NativeEffect::DispatchQualification { identity, .. } => {
-                    NativeAction::Qualify(*identity)
+                BackendEffect::DispatchQualification { identity, .. } => {
+                    BackendAction::Qualify(*identity)
                 }
-                NativeEffect::ActivateReservation { identity, .. } => {
-                    NativeAction::ActivateReservation(*identity)
+                BackendEffect::ActivateReservation { identity, .. } => {
+                    BackendAction::ActivateReservation(*identity)
                 }
-                NativeEffect::CancelQualification { identity, .. } => {
-                    NativeAction::CancelQualification(*identity)
+                BackendEffect::CancelQualification { identity, .. } => {
+                    BackendAction::CancelQualification(*identity)
                 }
-                NativeEffect::AbandonReservation { identity } => {
-                    NativeAction::AbandonReservation(*identity)
+                BackendEffect::AbandonReservation { identity } => {
+                    BackendAction::AbandonReservation(*identity)
                 }
-                NativeEffect::SealRootRead { activation, .. } => {
-                    NativeAction::SealRead(*activation)
+                BackendEffect::SealRootRead { activation, .. } => {
+                    BackendAction::SealRead(*activation)
                 }
-                NativeEffect::FinishResources { activation }
-                | NativeEffect::AbandonResources { activation } => {
-                    NativeAction::Resources(*activation)
+                BackendEffect::FinishResources { activation }
+                | BackendEffect::AbandonResources { activation } => {
+                    BackendAction::Resources(*activation)
                 }
-                NativeEffect::ConvergeDormant { execution, .. } => {
-                    NativeAction::Dormant(*execution)
+                BackendEffect::ConvergeDormant { execution, .. } => {
+                    BackendAction::Dormant(*execution)
                 }
-                NativeEffect::RecordTerminalCut { .. } => NativeAction::RecordCut,
-                NativeEffect::RecordStreamingSuccess { .. } => NativeAction::RecordSuccess,
-                NativeEffect::RecordComputationReady { cut } => {
-                    NativeAction::RecordReady(cut.activation)
+                BackendEffect::RecordTerminalCut { .. } => BackendAction::RecordCut,
+                BackendEffect::RecordStreamingSuccess { .. } => BackendAction::RecordSuccess,
+                BackendEffect::RecordComputationReady { cut } => {
+                    BackendAction::RecordReady(cut.activation)
                 }
-                NativeEffect::RetirePreparation => NativeAction::RetirePreparation,
+                BackendEffect::RetirePreparation => BackendAction::RetirePreparation,
             }),
             LogicalEffectBody::Consumer(effect) => ActionTag::Consumer(match effect {
                 ConsumerEffect::WriteSchema { .. } => ConsumerAction::Schema,
@@ -121,8 +121,8 @@ impl LogicalExecutionCore {
         held.result_received = true;
         let tag = held.tag;
         match (tag, result) {
-            (ActionTag::Native(kind), ActionResult::Native(fact)) => {
-                self.apply_native(action, kind, fact)?
+            (ActionTag::Backend(kind), ActionResult::Backend(fact)) => {
+                self.apply_backend(action, kind, fact)?
             }
             (ActionTag::Consumer(kind), ActionResult::Consumer(fact)) => {
                 self.apply_consumer(kind, fact)?
@@ -200,7 +200,7 @@ impl LogicalExecutionCore {
         held.exited = true;
         let tag = held.tag;
         let activation = match tag {
-            ActionTag::Native(NativeAction::Resources(a)) => Some(a),
+            ActionTag::Backend(BackendAction::Resources(a)) => Some(a),
             ActionTag::Governance(
                 GovernanceAction::Resolve(a, _) | GovernanceAction::EndTracking(a, _),
             ) => Some(a),
@@ -211,7 +211,7 @@ impl LogicalExecutionCore {
                 .convergence
                 .observe_action_exit(action)
                 .map_err(|_| CoreFault::UnexpectedInput)?;
-            if matches!(tag, ActionTag::Native(NativeAction::Resources(_))) {
+            if matches!(tag, ActionTag::Backend(BackendAction::Resources(_))) {
                 self.mark_dormant_local_exit_if_complete(action, activation)?;
             }
         }
@@ -224,7 +224,7 @@ impl LogicalExecutionCore {
             .get(&action)
             .is_some_and(|a| a.exited && a.result_received)
             && let Some(Action {
-                tag: ActionTag::Native(NativeAction::AbandonReservation(identity)),
+                tag: ActionTag::Backend(BackendAction::AbandonReservation(identity)),
                 ..
             }) = self.actions.remove(&action)
             && let Some(q) = self
@@ -326,8 +326,8 @@ impl LogicalExecutionCore {
                         .commit_stream_success(activation)
                         .expect("validated stream success commits at the reserved End slot");
                     self.begin_conclusion();
-                    self.queue(LogicalEffectBody::Native(
-                        NativeEffect::RecordStreamingSuccess { activation },
+                    self.queue(LogicalEffectBody::Backend(
+                        BackendEffect::RecordStreamingSuccess { activation },
                     ));
                     self.queue(LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd {
                         activation,

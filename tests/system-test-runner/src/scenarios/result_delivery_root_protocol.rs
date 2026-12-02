@@ -29,15 +29,15 @@ use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use h2::client;
 use http::{HeaderMap, Request, header};
-use novarocks_cluster_harness::NativeTrustFixtureMode;
+use novarocks_cluster_harness::RpcTrustFixtureMode;
 use novarocks_execution_contract::root_result::{
     RootReadOutcome, RootReadResponse, RootResultReply,
 };
-use novarocks_proto_codec::FieldPath;
 use novarocks_proto::{common, novarocks as proto};
+use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::identity::decode_task_identity;
 use novarocks_task_codec::root_result::{decode_read, decode_response};
-use novarocks_types::{BackendProcessId, NativeEndpoint};
+use novarocks_types::{BackendProcessId, RpcEndpoint};
 use prost::Message;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -263,10 +263,10 @@ pub(super) fn probe_candidate(
     frame.extend_from_slice(&message);
 
     let handle = context.handle();
-    let mode = handle.native_trust_mode();
-    let advertised = handle.native_be_endpoint(backend)?;
+    let mode = handle.rpc_trust_mode();
+    let advertised = handle.rpc_be_endpoint(backend)?;
     ensure!(
-        mode == NativeTrustFixtureMode::Plaintext
+        mode == RpcTrustFixtureMode::Plaintext
             && advertised.host().parse::<std::net::IpAddr>().is_ok(),
         "installed root probe requires plaintext and an IP endpoint"
     );
@@ -277,11 +277,11 @@ pub(super) fn probe_candidate(
         .context("invalid root backend index")?
         .grpc;
     let endpoint =
-        NativeEndpoint::from_host_port(advertised.host(), port).map_err(anyhow::Error::msg)?;
-    let connector = handle.native_probe_connector(endpoint, mode)?;
+        RpcEndpoint::from_host_port(advertised.host(), port).map_err(anyhow::Error::msg)?;
+    let connector = handle.rpc_probe_connector(endpoint, mode)?;
     let mut authorization_request = tonic::Request::new(());
     handle
-        .native_probe_trust()?
+        .rpc_probe_trust()?
         .apply_client_authorization(authorization_request.metadata_mut())
         .map_err(anyhow::Error::msg)?;
     let authorization = authorization_request
@@ -735,9 +735,9 @@ mod tests {
             root_task: Some(root),
             profile_id: 1,
             output_kind: Some(novarocks_proto::result::RootOutputKind {
-                kind: Some(
-                    novarocks_proto::result::root_output_kind::Kind::ClientRows(true),
-                ),
+                kind: Some(novarocks_proto::result::root_output_kind::Kind::ClientRows(
+                    true,
+                )),
             }),
             wanted_sequence: Some(1),
             consumed_sequence: 0,

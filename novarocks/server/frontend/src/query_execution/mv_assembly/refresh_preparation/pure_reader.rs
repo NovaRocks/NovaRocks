@@ -194,9 +194,7 @@ async fn prepare_refresh_inner(
     };
     let full_overwrite = refresh.full_overwrite;
     let mut work = if let Some(mut private) = refresh.aggregate_state.take() {
-        use novarocks_mv::aggregate_refresh::{
-            AggregateResultPublication, AggregateStateWrite,
-        };
+        use novarocks_mv::aggregate_refresh::{AggregateResultPublication, AggregateStateWrite};
 
         if let Some(retained) = retained_repartition_target.as_ref() {
             if retained.schema_validation.exact_schema() != &private.result_schema
@@ -1948,9 +1946,7 @@ async fn estimate_content_admission(
         ContentEstimateColumn, ContentJoinAmplification, ContentSourceStatistics,
         estimate_content_apply, has_average_size, needs_average_size,
     };
-    use novarocks_mv::persistence::codec::{
-        MappingPushdownClass, PendingVerificationRequirement,
-    };
+    use novarocks_mv::persistence::codec::{MappingPushdownClass, PendingVerificationRequirement};
     use novarocks_spi::connector::{StatisticsMetric, StatisticsMetricRequest};
 
     let fields = rewrite.content_target_fields(target.metadata())?;
@@ -2091,7 +2087,7 @@ async fn estimate_content_admission(
         };
     if i64::try_from(budget).is_err() {
         return Ok(Err(format!(
-            "MV deployment memory budget {budget} bytes exceeds the Native option range"
+            "MV deployment memory budget {budget} bytes exceeds the option range"
         )));
     }
     if estimate.estimate_bytes > u128::from(budget) {
@@ -2263,7 +2259,9 @@ async fn prepare_frontend_incremental_write(
         .map_err(PreparationError::from)?;
     let runtime_bindings = validate_projection_target(&projection, &target_schema_validation)?;
     if projection.facts.publication().is_some() {
-        novarocks_mv::persistence::aggregate_bindings::validate_published_aggregate_contracts(projection.facts.interpretation())?;
+        novarocks_mv::persistence::aggregate_bindings::validate_published_aggregate_contracts(
+            projection.facts.interpretation(),
+        )?;
     }
     // An incremental refresh of an aggregate view needs the same analyzed
     // aggregate facts a first refresh does: L says the view aggregates, and a
@@ -2840,9 +2838,7 @@ async fn prepare_canonical_incremental_write(
     source: &IcebergMvCorePorts,
     rewrite: &IcebergMvRewriteContext,
     target_binding: &MvTargetBinding,
-    recovery_management_dependencies: Option<
-        novarocks_mv::management::ManagementDependencySet,
-    >,
+    recovery_management_dependencies: Option<novarocks_mv::management::ManagementDependencySet>,
     target: IcebergMvTarget,
     contract: &RefreshPlanContract,
     attempt: &MvRefreshAttemptIdentity,

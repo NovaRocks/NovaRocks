@@ -115,7 +115,7 @@ pub(crate) fn flatten_constant_failure<E: super::ReaderResourceFailure>(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FlatPoolResourceProjection {
     pub owned_body_capacity_bytes: usize,
-    /// Conservative: a native width may exceed its Rust alignment. Charging
+    /// Conservative: a width may exceed its Rust alignment. Charging
     /// a repair in that case is safe, without inventing an alignment matrix.
     pub alignment_repair_possible: bool,
     pub alignment_repair_capacity_bytes_upper_bound: usize,
@@ -226,7 +226,7 @@ impl FlatConstantStream<'_, '_> {
                 .map_err(|_| shape("constant buffer offset is not representable"))?;
             let length = usize::try_from(descriptor.length())
                 .map_err(|_| shape("constant buffer length is not representable"))?;
-            // Rust's native size is a multiple of its alignment. If the owned
+            // Rust's size is a multiple of its alignment. If the owned
             // body cannot guarantee width alignment, conservatively charge a
             // repair, including an empty descriptor's possible Bytes Arc.
             repair_possible = !arrow_buffer::alloc::ALIGNMENT.is_multiple_of(width)

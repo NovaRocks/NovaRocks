@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native Trino protocol correctness with an independent HTTP/JSON oracle.
+//! Trino protocol correctness with an independent HTTP/JSON oracle.
 //!
 //! These default System assets protect facts not covered by MySQL actors:
 //! page acknowledgement/replay, explicit client session changes, statement
@@ -150,9 +150,9 @@ impl Scenario for TrinoProtocol {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == 3,
-            "Trino protocol cases require native 1FE+3BE"
+            "Trino protocol cases require 1FE+3BE"
         );
-        context.action("verified native 1FE+3BE topology for Trino protocol correctness");
+        context.action("verified 1FE+3BE topology for Trino protocol correctness");
         let epoch = Instant::now();
         await_idle(context, "trino", "before", epoch)?;
         let actor = TrinoClient::new(

@@ -72,7 +72,7 @@ impl<H> From<LayoutResourceError> for TemporalSourceConstructionFailure<H> {
         Self::Resource(e)
     }
 }
-pub use novarocks_type_contract::{NonCanonicalNativeV1FunctionName, native_v1_function_name};
+pub use novarocks_type_contract::{NonCanonicalV1FunctionName, v1_function_name};
 fn dtype<'source>(
     definition: &impl Fn(ExprId) -> Option<&'source ExprNode>,
     id: ExprId,
@@ -289,9 +289,9 @@ fn temporal_source_core<'source, H>(
             work.step()?;
         }
         work.flush()?;
-        let is_sec = native_v1_function_name(&function.function_id).map_err(|_| {
+        let is_sec = v1_function_name(&function.function_id).map_err(|_| {
             TemporalSourceProjectionError::Invalid(
-                "temporal source has no actual native v1 function projection",
+                "temporal source has no actual v1 function projection",
             )
         })? == "sec_to_time";
         work.flush()?;

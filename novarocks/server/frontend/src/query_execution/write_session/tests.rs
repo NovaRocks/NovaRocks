@@ -1285,13 +1285,10 @@ fn application_document_publication_for(
     let documents =
         ConnectorDocumentStorageBinding::try_new(descriptor, incarnation, None, Some(management))
             .expect("document storage binding");
-    let binding = novarocks_catalog::test_support::test_control_binding_for(
-        instance_id.clone(),
-        8,
-    )
-    .with_catalog_properties(catalog_properties())
-    .and_then(|binding| binding.try_with_document_storage(Some(documents)))
-    .expect("control binding");
+    let binding = novarocks_catalog::test_support::test_control_binding_for(instance_id.clone(), 8)
+        .with_catalog_properties(catalog_properties())
+        .and_then(|binding| binding.try_with_document_storage(Some(documents)))
+        .expect("control binding");
     let documents =
         novarocks_spi::connector::ConnectorControlPlanningPin::new(Arc::new(binding), || {})
             .derive_document_storage_lease()
@@ -1341,22 +1338,18 @@ fn application_document_publication_for(
     let (catalog, view) =
         novarocks_mv::persistence::keyed_documents::keyed_view_fixture(Some(17), true);
     let observed =
-        novarocks_mv::persistence::keyed_documents::decode_current_keyed_documents(
-            view, catalog,
-        )
-        .unwrap();
+        novarocks_mv::persistence::keyed_documents::decode_current_keyed_documents(view, catalog)
+            .unwrap();
     let mut p = observed.publication.unwrap();
-    p.publication_id =
-        novarocks_mv::persistence::identity::PublicationIdentity::try_new(
-            publication_id.to_bytes().to_vec(),
-        )
-        .unwrap();
-    let keyed =
-        novarocks_mv::persistence::keyed_documents::keyed_publication_document_set(
-            &observed.versions,
-            &p,
-        )
-        .unwrap();
+    p.publication_id = novarocks_mv::persistence::identity::PublicationIdentity::try_new(
+        publication_id.to_bytes().to_vec(),
+    )
+    .unwrap();
+    let keyed = novarocks_mv::persistence::keyed_documents::keyed_publication_document_set(
+        &observed.versions,
+        &p,
+    )
+    .unwrap();
     let publication = KeyedPublicationIntent {
         declaration: declaration.clone(),
         documents: keyed,
@@ -1902,7 +1895,11 @@ fn received_packet_and_last_buffer_alias_keep_only_the_original_receipts() {
     let (_control, root, legacy_binding, capacity) =
         crate::query_execution::internal_result_cpu::admitted_internal_fixture();
     drop(legacy_binding);
-    let binding = novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(&root.owner).unwrap();
+    let binding =
+        novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(
+            &root.owner,
+        )
+        .unwrap();
     let observed = binding.window_alias();
     assert_eq!(capacity.snapshot().held_positions, [0; 4]);
     let fixture = fixture_with_outcome(1, 16, known_committed());

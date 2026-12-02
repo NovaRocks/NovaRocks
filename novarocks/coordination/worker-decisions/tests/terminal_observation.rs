@@ -16,7 +16,7 @@
 // under the License.
 
 //! Pure protocol sequences supply explicit model facts. They do not prove
-//! physical host/capture exit, native transfer, or real failure-owner cleanup.
+//! physical host/capture exit, backend transfer, or real failure-owner cleanup.
 
 use novarocks_control_runtime_core::identity::{
     Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,

@@ -20,17 +20,17 @@ use arrow::array::*;
 use arrow::buffer::{OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
-use novarocks_result_types::{
-    ClientRenderSchema, NativeRenderType as N, RenderColumn, RenderField, RenderPresentation as P,
-    RenderTimeUnit as U, RootProfileV1 as V,
-};
 use novarocks_result_render::{ArrowTrinoJsonEncoder, BoundedClientRowEncoder, RenderTurnStatus};
+use novarocks_result_types::{
+    ClientRenderSchema, RenderColumn, RenderField, RenderPresentation as P, RenderTimeUnit as U,
+    RenderType as N, RootProfileV1 as V,
+};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Arc;
-#[path = "support/native_json.rs"]
-mod native_json_fixture;
-use native_json_fixture::native_json;
+#[path = "support/json_value.rs"]
+mod json_value_fixture;
+use json_value_fixture::json_value;
 struct Probe;
 // The test harness runs independent probes concurrently. Both admission and
 // counters belong to the calling thread; process counters would contaminate
@@ -124,7 +124,7 @@ fn prepare(array: ArrayRef, render: RenderField) -> (Arc<ClientRenderSchema>, Re
 }
 fn f(n: N, p: P) -> RenderField {
     RenderField {
-        native_type: n,
+        render_type: n,
         presentation: p,
         nullable: true,
     }
@@ -216,7 +216,7 @@ fn fixed_actual_capacity_and_zero_turn_allocations() {
     );
     probe(schema, batch, 3);
     let text = format!("{{\"k\":\"{}\"}}", "a\\\"".repeat(400_000));
-    let value = native_json(&text);
+    let value = json_value(&text);
     let (schema, batch) = prepare(
         Arc::new(LargeBinaryArray::from(vec![value.as_slice()])),
         f(N::Json, P::TrinoValue),
@@ -299,7 +299,7 @@ fn temporal_and_variant_trino_values_do_not_allocate() {
 #[test]
 fn input_backing_remains_until_actual_encoder_exit() {
     let text = "x".repeat(200_000);
-    let doc = native_json(&format!("\"{text}\""));
+    let doc = json_value(&format!("\"{text}\""));
     let inputs: [(ArrayRef, N); 2] = [
         (Arc::new(StringArray::from(vec![text])), N::String),
         (
@@ -324,7 +324,7 @@ fn input_backing_remains_until_actual_encoder_exit() {
 }
 
 #[test]
-fn maximum_native_depth_keeps_fixed_capacity() {
+fn maximum_depth_keeps_fixed_capacity() {
     let mut array = Arc::new(Int8Array::from(vec![0])) as ArrayRef;
     let mut render = f(N::SignedInteger(8), P::TrinoValue);
     for _ in 0..63 {
@@ -343,8 +343,8 @@ fn maximum_native_depth_keeps_fixed_capacity() {
 
 #[test]
 fn trino_large_strings_temporal_and_variant_turns_allocate_nothing() {
-    use novarocks_result_types::{ClientPresentationFamily, TrinoJsonFacts};
     use novarocks_result_render::ClientRowEncoder;
+    use novarocks_result_types::{ClientPresentationFamily, TrinoJsonFacts};
     let text = "\n中文\"".repeat(100_000);
     let mut variant = vec![16 << 2];
     let raw = text.as_bytes();
@@ -369,7 +369,7 @@ fn trino_large_strings_temporal_and_variant_turns_allocate_nothing() {
             N::Variant,
         ),
     ];
-    for (array, native) in inputs {
+    for (array, render_type) in inputs {
         let batch = RecordBatch::try_new(
             Arc::new(Schema::new(vec![Field::new(
                 "v",
@@ -386,7 +386,7 @@ fn trino_large_strings_temporal_and_variant_turns_allocate_nothing() {
                     source_ordinal: 0,
                     source_slot: None,
                     name: "v".into(),
-                    field: f(native, P::TrinoValue),
+                    field: f(render_type, P::TrinoValue),
                 }],
                 1,
             )
@@ -445,7 +445,7 @@ fn legacy_interval_map_validation_reuses_admitted_scratch_across_turns() {
         f(
             N::Map {
                 key: Box::new(RenderField {
-                    native_type: N::Temporal(T::Interval {
+                    render_type: N::Temporal(T::Interval {
                         start: F::Day,
                         end: F::Second,
                         leading_precision: 2,

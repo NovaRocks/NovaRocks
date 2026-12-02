@@ -16,7 +16,7 @@
 // under the License.
 
 // Included only inside the original supervisor unit-test module. This is an
-// explicit neutral test policy, never a complete Native production profile.
+// explicit neutral test policy, never a complete production profile.
 use novarocks_resource_contract::SharedDependency;
 use novarocks_workload_control::joint_admission::{
     JointAdmissionHandle, JointProgress, JointProgressDriver, ResponsibilityConfig,
@@ -52,7 +52,7 @@ impl<F: Future> TestGovernance<F> {
         proposal
             .begin_first_bind(root.owner.control_claim_view().unwrap())
             .unwrap();
-        // Every Native port used here is an in-process fake. A production
+        // Every Backend port used here is an in-process fake. A production
         // Network action must retain its actual Provider/network dependency.
         proposal
             .push_dependency(&SharedDependency::LocalHost)
@@ -73,7 +73,7 @@ impl<F: Future> TestGovernance<F> {
     }
 
     async fn finish_for_process_exit(&mut self) {
-        // This test deliberately proved unresolved Native custody. Stop and
+        // This test deliberately proved unresolved Backend custody. Stop and
         // observe only the real fixture service; retain the actual unproven
         // ledger/backing to process exit without fabricating WC.drained.
         self.close_admission();
@@ -233,7 +233,7 @@ async fn governance() -> (
 fn test_supervisor_with_clock<F>(
     control: &TestGovernance<F>,
     runtime: Handle,
-    native: Arc<dyn LogicalExecutionNativePort>,
+    backend: Arc<dyn LogicalExecutionBackendPort>,
     namespace: QueryProcessNamespace,
     frontend_process_id: FrontendProcessId,
     config: LogicalExecutionSupervisorConfig,
@@ -254,7 +254,7 @@ where
         bank,
         NonZeroUsize::new(7).unwrap(),
         runtime,
-        native,
+        backend,
         namespace,
         frontend_process_id,
         config,
@@ -265,7 +265,7 @@ where
 fn test_supervisor<F>(
     control: &TestGovernance<F>,
     runtime: Handle,
-    native: Arc<dyn LogicalExecutionNativePort>,
+    backend: Arc<dyn LogicalExecutionBackendPort>,
     namespace: QueryProcessNamespace,
     frontend_process_id: FrontendProcessId,
     config: LogicalExecutionSupervisorConfig,
@@ -276,7 +276,7 @@ where
     test_supervisor_with_clock(
         control,
         runtime,
-        native,
+        backend,
         namespace,
         frontend_process_id,
         config,
@@ -388,7 +388,7 @@ impl Drop for TestProgressOwner {
 // test still consumes the production driver and actual factory, not a mailbox.
 fn unpolled_test_driver<F>(
     control: &TestGovernance<F>,
-    native: Arc<dyn LogicalExecutionNativePort>,
+    backend: Arc<dyn LogicalExecutionBackendPort>,
 ) -> (
     TestRoleBank<F>,
     watch::Sender<bool>,
@@ -408,7 +408,7 @@ where
         query_ids: Arc::new(ProcessQueryIdAllocator::new(QueryProcessNamespace::new(
             0x50,
         ))),
-        native,
+        backend,
         frontend_process_id: FrontendProcessId::new_v7(),
         config: supervisor_config(),
         clock: Arc::new(super::super::ProcessMonotonicClock::new()),

@@ -52,7 +52,7 @@ pub enum MvDependencyObjectType {
 pub enum MvDependencyStorageEngine {
     Unclassified,
     /// Legacy serialized value retained for explicit rejection/migration.
-    /// It is not a native internal-table capability.
+    /// It is not an internal-table capability.
     StarRocks,
     Iceberg,
     ExternalTable,
@@ -154,7 +154,7 @@ pub fn external_table_object_ref(
     }
 }
 
-/// Build a legacy native StarRocks identity while reading persisted state.
+/// Build a legacy StarRocks identity while reading persisted state.
 /// New connector-backed tables must use `external_table_object_ref`.
 #[allow(
     dead_code,

@@ -82,10 +82,7 @@ fn required_constant_implicit_targets_do_not_use_general_cast_admission() {
         assert!(source.unit().ports().is_empty());
         assert_eq!(source.unit().roots().len(), 1);
         let root = source.unit().root(source.root()).unwrap();
-        assert_eq!(
-            root.scope,
-            novarocks_expression_types::RootScope::AllPorts
-        );
+        assert_eq!(root.scope, novarocks_expression_types::RootScope::AllPorts);
         assert_eq!(
             root.demand,
             novarocks_type_contract::EvaluationDemand::Value
@@ -358,10 +355,7 @@ fn required_array_varchar_uses_the_whole_expression_author() {
         assert!(source.unit().ports().is_empty());
         assert_eq!(source.unit().roots().len(), 1);
         let root = source.unit().root(source.root()).unwrap();
-        assert_eq!(
-            root.scope,
-            novarocks_expression_types::RootScope::AllPorts
-        );
+        assert_eq!(root.scope, novarocks_expression_types::RootScope::AllPorts);
         assert_eq!(
             root.demand,
             novarocks_type_contract::EvaluationDemand::Value
@@ -518,9 +512,7 @@ fn required_scalar_unit_errors_keep_original_resource_fact_and_control_source() 
         novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
     );
     let error = required_lowering_error(ContractLoweringError::from(
-        novarocks_expression_types::UnitError::Control(CompileControlError::Source(
-            source.clone(),
-        )),
+        novarocks_expression_types::UnitError::Control(CompileControlError::Source(source.clone())),
     ));
     let SqlCompileError::CompilationSource(actual) = error else {
         panic!("the original unit control source must be retained");

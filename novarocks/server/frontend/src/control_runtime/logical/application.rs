@@ -23,7 +23,7 @@ use super::{
 use novarocks_coordination_types::{QueryExecutionError, logical_port::LogicalToAttempt};
 use novarocks_logical_execution::{
     LogicalRequestToken, LogicalSourceId,
-    effect::{AttemptLifecycleDiagnostic, LogicalEffectBody, NativeEffect},
+    effect::{AttemptLifecycleDiagnostic, BackendEffect, LogicalEffectBody},
     input::ActionResult,
 };
 use novarocks_query::{
@@ -36,7 +36,7 @@ use std::sync::Arc;
 /// Core access, Scope stop, process-global lookup or transport fallback exists.
 pub(crate) trait LogicalHostPorts: Send + Sync {
     /// Commit the original handoff under this still-live source ticket. This
-    /// method performs only metadata publication; no Native I/O or rich Drop.
+    /// method performs only metadata publication; no RPC I/O or rich Drop.
     fn deliver(
         &self,
         runtime: &novarocks_control_runtime::actor_turn::ActorRuntime<
@@ -63,10 +63,7 @@ pub(super) trait LogicalHostReplies: Send + Sync {
 pub(super) trait LogicalBootstrapPort: Send + Sync {
     fn publish_started(
         &self,
-    ) -> LogicalFuture<
-        '_,
-        Result<(), novarocks_query::api::logical_runtime::LogicalSourceClosed>,
-    >;
+    ) -> LogicalFuture<'_, Result<(), novarocks_query::api::logical_runtime::LogicalSourceClosed>>;
 }
 pub(super) struct LogicalApplicationExecutor {
     pub(super) original: LogicalExecutors,
@@ -116,10 +113,10 @@ impl LogicalJobExecutor for LogicalApplicationExecutor {
     fn failure_executors(&self) -> Option<Arc<dyn super::failure::LogicalFailureOriginals>> {
         Some(Arc::new(self.original.clone()))
     }
-    fn native_executor(
+    fn backend_executor(
         &self,
-    ) -> Option<Arc<novarocks_query::coordination::executor::NativeExecutor>> {
-        Some(self.original.native.clone())
+    ) -> Option<Arc<novarocks_query::coordination::executor::BackendExecutor>> {
+        Some(self.original.backend.clone())
     }
     fn take_joined_relay_cut(
         &self,
@@ -167,8 +164,8 @@ impl LogicalJobExecutor for LogicalApplicationExecutor {
                 LogicalHostEffect::Protocol(effect) => *effect,
             };
             match effect.body {
-                LogicalEffectBody::Native(body) => {
-                    if let NativeEffect::ActivateAttempt { activation, .. } = &body {
+                LogicalEffectBody::Backend(body) => {
+                    if let BackendEffect::ActivateAttempt { activation, .. } = &body {
                         let source = match self
                             .replies
                             .source(LogicalSourceKind::AttemptData(*activation))
@@ -186,8 +183,8 @@ impl LogicalJobExecutor for LogicalApplicationExecutor {
                             return None;
                         }
                     }
-                    Some(ActionResult::Native(
-                        self.original.native.execute(body).await,
+                    Some(ActionResult::Backend(
+                        self.original.backend.execute(body).await,
                     ))
                 }
                 LogicalEffectBody::Relay(body) => {
@@ -237,10 +234,8 @@ impl LogicalJobExecutor for LogicalApplicationExecutor {
 impl LogicalBootstrapPort for super::inputs::LogicalBootstrapPublisher {
     fn publish_started(
         &self,
-    ) -> LogicalFuture<
-        '_,
-        Result<(), novarocks_query::api::logical_runtime::LogicalSourceClosed>,
-    > {
+    ) -> LogicalFuture<'_, Result<(), novarocks_query::api::logical_runtime::LogicalSourceClosed>>
+    {
         super::inputs::LogicalBootstrapPublisher::publish_started(self)
     }
 }

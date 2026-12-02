@@ -15,26 +15,26 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[path = "observation_tests/backend_all_frames.rs"]
+mod backend_all_frames;
+#[path = "observation_tests/backend_cursors.rs"]
+mod backend_cursors;
+#[path = "observation_tests/backend_failures.rs"]
+mod backend_failures;
+#[path = "observation_tests/backend_pressure.rs"]
+mod backend_pressure;
+#[path = "observation_tests/backend_receive.rs"]
+mod backend_receive;
 #[path = "observation_tests/liveness.rs"]
 mod liveness;
-#[path = "observation_tests/native_all_frames.rs"]
-mod native_all_frames;
-#[path = "observation_tests/native_cursors.rs"]
-mod native_cursors;
-#[path = "observation_tests/native_failures.rs"]
-mod native_failures;
-#[path = "observation_tests/native_pressure.rs"]
-mod native_pressure;
-#[path = "observation_tests/native_receive.rs"]
-mod native_receive;
-#[path = "observation_tests/native_rpc_retirement.rs"]
-mod native_rpc_retirement;
-#[path = "observation_tests/native_wire_validation.rs"]
-mod native_wire_validation;
 #[path = "observation_tests/original_retirement.rs"]
 mod original_retirement;
 #[path = "observation_tests/panic_retirement.rs"]
 mod panic_retirement;
+#[path = "observation_tests/rpc_retirement.rs"]
+mod rpc_retirement;
+#[path = "observation_tests/rpc_wire_validation.rs"]
+mod rpc_wire_validation;
 #[path = "observation_tests/source_children.rs"]
 mod source_children;
 #[path = "observation_tests/source_children_lifetime.rs"]
@@ -1020,10 +1020,8 @@ fn ready_before_decode_is_incomplete_and_its_failure_keeps_the_original_control_
     let failure = novarocks_attempt::input::ObservationFailure {
         kind: novarocks_attempt::input::ObservationFailureKind::ProtocolViolation,
         cause: novarocks_attempt::failure::HostProjectedFailure {
-            original: novarocks_attempt::failure::HostFailureRef(
-                NonZeroU64::new(1).unwrap(),
-            ),
-            kind: novarocks_attempt::failure::HostFailureKind::NativeTransport,
+            original: novarocks_attempt::failure::HostFailureRef(NonZeroU64::new(1).unwrap()),
+            kind: novarocks_attempt::failure::HostFailureKind::RpcTransport,
             class: novarocks_coordination_types::AttemptFailureClass::ContractViolation,
             site: novarocks_attempt::failure::AttemptFailureSite::Participation(
                 f.key.participation,
@@ -1290,7 +1288,7 @@ fn refund_panic_keeps_original_generation_retained_as_unknown() {
 
 #[test]
 fn one_wc_source_child_survives_generation_exit_until_original_jobs_and_frames_reap() {
-    use crate::query_execution::native_execution_adapter::source_cohort::tests as wc;
+    use crate::query_execution::backend_execution_adapter::source_cohort::tests as wc;
     use crate::task_execution::host::subscriptions::SubscriptionSource;
     use novarocks_attempt::observation::SubscriptionRequest;
     use novarocks_control_runtime::{
@@ -1389,7 +1387,7 @@ fn one_wc_source_child_survives_generation_exit_until_original_jobs_and_frames_r
 
 #[test]
 fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts() {
-    use crate::query_execution::native_execution_adapter::source_cohort::tests as wc;
+    use crate::query_execution::backend_execution_adapter::source_cohort::tests as wc;
     use crate::task_execution::host::subscriptions::*;
     use novarocks_attempt::{
         failure::{AttemptFailureSite, HostFailureKind, HostFailureRef, HostProjectedFailure},
@@ -1403,8 +1401,8 @@ fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts(
         reported_work::ReportedWork,
     };
     use novarocks_control_runtime_core::{completion::ConsumerKind, identity::ConsumerId};
-    use novarocks_proto_codec::ProtocolError;
     use novarocks_proto::novarocks::TaskStatusStreamEvent;
+    use novarocks_proto_codec::ProtocolError;
     use novarocks_task_codec::operation::{
         CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
         DecodedCoveredSubscription, encode_covered_status_event,
@@ -1448,7 +1446,7 @@ fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts(
     #[derive(Default)]
     struct Failures {
         malformed: Mutex<Vec<ProtocolError>>,
-        conflicting: Mutex<Vec<crate::native::task_transport::wire::CoveredEventValidationError>>,
+        conflicting: Mutex<Vec<crate::rpc::task_transport::wire::CoveredEventValidationError>>,
         ingress: Mutex<Vec<ObservationError>>,
     }
     fn fact(key: StreamKey) -> ObservationFailure {
@@ -1456,7 +1454,7 @@ fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts(
             kind: ObservationFailureKind::ProtocolViolation,
             cause: HostProjectedFailure {
                 original: HostFailureRef(NonZeroU64::new(1).unwrap()),
-                kind: HostFailureKind::NativeTransport,
+                kind: HostFailureKind::RpcTransport,
                 class: novarocks_coordination_types::AttemptFailureClass::ContractViolation,
                 site: AttemptFailureSite::Participation(key.participation),
             },
@@ -1470,7 +1468,7 @@ fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts(
         fn conflicting(
             &self,
             key: StreamKey,
-            original: crate::native::task_transport::wire::CoveredEventValidationError,
+            original: crate::rpc::task_transport::wire::CoveredEventValidationError,
         ) -> ObservationFailure {
             self.conflicting.lock().unwrap().push(original);
             fact(key)
@@ -2016,7 +2014,7 @@ fn failed_open_ready_keeps_original_fifo_position_before_reentrant_control() {
         kind: ObservationFailureKind::ProtocolViolation,
         cause: HostProjectedFailure {
             original: HostFailureRef(NonZeroU64::new(1).unwrap()),
-            kind: HostFailureKind::NativeTransport,
+            kind: HostFailureKind::RpcTransport,
             class: novarocks_coordination_types::AttemptFailureClass::ContractViolation,
             site: AttemptFailureSite::Participation(f.key.participation),
         },
@@ -2468,7 +2466,7 @@ impl novarocks_attempt::capacity::StepContext for ProtocolUnits {
         _: usize,
         _: usize,
     ) -> novarocks_attempt::capacity::QueueStage {
-        panic!("the ordered-only fixture has no Native dispatch")
+        panic!("the ordered-only fixture has no Dispatch")
     }
 }
 
@@ -2520,8 +2518,8 @@ impl ProtocolOrder {
                 AttemptInputClaim {
                     source,
                     input,
-                    native_cut: Some(AttemptSourceCut {
-                        source: self.sources.native,
+                    backend_cut: Some(AttemptSourceCut {
+                        source: self.sources.backend_source,
                         tail: None,
                     }),
                     selected_cut: Some(AttemptSourceCut {
@@ -2537,9 +2535,7 @@ impl ProtocolOrder {
 
     fn next_continuation(&mut self) -> novarocks_attempt::input::AttemptInputId {
         self.continuation += 1;
-        novarocks_attempt::input::AttemptInputId(
-            NonZeroU64::new(self.continuation).unwrap(),
-        )
+        novarocks_attempt::input::AttemptInputId(NonZeroU64::new(self.continuation).unwrap())
     }
 }
 
@@ -2748,7 +2744,7 @@ impl crate::control_runtime::actor::TestActor for ProtocolOrder {
                 }
                 (selection, None)
                     if selection == InputSelection::Only(self.sources.observation)
-                        || selection == InputSelection::Prefer(self.sources.native) =>
+                        || selection == InputSelection::Prefer(self.sources.backend_source) =>
                 {
                     if exact_failure {
                         let mut trace = self.observed.lock().unwrap();
@@ -2878,8 +2874,8 @@ fn run_frontend_ordered_control(scenario: Option<OrderedRootControl>) {
         metrics::FrontendHostObservations,
     };
     use crate::{
-        native::transport_capacity::{
-            NativeTransportCapacity, TransportCapacityLane, TransportCapacityRefusal,
+        rpc::transport_capacity::{
+            RpcTransportCapacity, TransportCapacityLane, TransportCapacityRefusal,
         },
         task_execution::host::{
             adapter::{AttemptCapacitySource, descriptor},
@@ -3037,7 +3033,7 @@ fn run_frontend_ordered_control(scenario: Option<OrderedRootControl>) {
     use novarocks_control_runtime_core::history::{EffectHistoryPhase, HistoryFact};
     let runtime_history = HistoryCapture::new(4096);
     let layout = scenario.map(|_| {
-        NativeTransportCapacity::from_transport(
+        RpcTransportCapacity::from_transport(
             novarocks_task_codec::TransportBudget::new(
                 1,
                 128,
@@ -3127,9 +3123,8 @@ fn run_frontend_ordered_control(scenario: Option<OrderedRootControl>) {
             None,
         )
     };
-    let source_id = |source: novarocks_attempt::input::AttemptSourceId| {
-        ActorId::new(source.0.get()).unwrap()
-    };
+    let source_id =
+        |source: novarocks_attempt::input::AttemptSourceId| ActorId::new(source.0.get()).unwrap();
     let source = sources.map_or_else(|| ActorId::new(2).unwrap(), |s| source_id(s.observation));
     let subscription_source = sources.map_or(source, |s| source_id(s.subscription));
     let registration = runtime
@@ -3364,9 +3359,7 @@ fn run_frontend_ordered_control(scenario: Option<OrderedRootControl>) {
     };
 
     if let (Some(scenario), Some((sibling, other))) = (scenario, sibling) {
-        use novarocks_attempt::{
-            error::TaskExecutionError, root_control::RootSealRefusal,
-        };
+        use novarocks_attempt::{error::TaskExecutionError, root_control::RootSealRefusal};
         use novarocks_coordination_types::{AttemptRootFailure, SelectedTaskTermination};
         use novarocks_execution_contract::{
             AbortCause, SafeDetail, TaskFailure, TaskOutputFacts, TaskState, TaskStatus,
@@ -3505,7 +3498,7 @@ fn run_frontend_ordered_control(scenario: Option<OrderedRootControl>) {
         ) {
             Err(RuntimeError::CapacityDenied(denial)) => {
                 assert!(matches!(
-                    NativeTransportCapacity::classify_denial(denial).unwrap(),
+                    RpcTransportCapacity::classify_denial(denial).unwrap(),
                     TransportCapacityRefusal::TargetFull(backend) if backend == target
                 ));
                 denial.wait_target()
@@ -4038,11 +4031,11 @@ fn failed_tail_keeps_a_ready_credit_until_the_original_publisher_exits() {
     f.finish();
 }
 
-#[path = "observation_tests/native_blackhole.rs"]
-mod native_blackhole;
+#[path = "observation_tests/backend_blackhole.rs"]
+mod backend_blackhole;
 
-#[path = "observation_tests/native_unread.rs"]
-mod native_unread;
+#[path = "observation_tests/backend_unread.rs"]
+mod backend_unread;
 
 #[path = "observation_tests/oversized_receive.rs"]
 mod oversized_receive;

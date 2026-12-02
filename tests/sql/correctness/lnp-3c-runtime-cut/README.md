@@ -1,7 +1,7 @@
 # LNP-3C runtime-state hard cut
 
 This explicit-only suite is the product acceptance for the maintenance and
-statistics FE process-runtime boundary.  It requires the runner-owned native
+statistics FE process-runtime boundary.  It requires the runner-owned
 `1FE+3BE` cross-process topology and the shared REST Catalog plus MinIO
 fixture.
 

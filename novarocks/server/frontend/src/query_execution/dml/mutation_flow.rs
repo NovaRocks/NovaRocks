@@ -28,7 +28,6 @@ use crate::query_execution::planning::write_sink::{
     admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
 };
 use crate::query_execution::write_session::ConnectorWriteSession;
-use novarocks_sql_parser::{SYNTHETIC, ast, build};
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_sql::planning::dml::{
     DmlChangeStreamCompileRequest, DmlChangeStreamKind, DmlChangeStreamRoute,
@@ -36,6 +35,7 @@ use novarocks_sql::planning::dml::{
 };
 use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
 use novarocks_sql::semantic::ObjectName;
+use novarocks_sql_parser::{SYNTHETIC, ast, build};
 
 #[allow(
     dead_code,
@@ -418,23 +418,18 @@ fn finish_change_stream_write(
         completion_control,
     )?;
     let (plan, _) = finalized.into_parts();
-    let candidate =
-        novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
-            plan,
-            completion_control,
-        )
-        .and_then(|candidate| {
-            candidate.freeze_root_output(
-                novarocks_result_types::FrozenRootOutput::InternalFacts(
-                    novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
-                ),
-            )
-        })
-        .map_err(crate::dml::error::DmlExecutionError::from_completion)?;
-    let paired = novarocks_query::preparation::CompletedPlanWithAccess::try_pair(
-        candidate, access,
+    let candidate = novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
+        plan,
+        completion_control,
     )
-    .map_err(|(error, _returned)| error.to_string())?;
+    .and_then(|candidate| {
+        candidate.freeze_root_output(novarocks_result_types::FrozenRootOutput::InternalFacts(
+            novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
+        ))
+    })
+    .map_err(crate::dml::error::DmlExecutionError::from_completion)?;
+    let paired = novarocks_query::preparation::CompletedPlanWithAccess::try_pair(candidate, access)
+        .map_err(|(error, _returned)| error.to_string())?;
     let encoded = crate::query_execution::physical_encoding::encode_completed_plan(
         paired,
         state.static_plan_carrier(),
@@ -907,7 +902,12 @@ fn build_update_match_query(
     }));
     let mut from = target;
     if let Some(source) = source {
-        from = build::join(from, novarocks_sql_parser::ast::JoinType::Cross, source, None);
+        from = build::join(
+            from,
+            novarocks_sql_parser::ast::JoinType::Cross,
+            source,
+            None,
+        );
     }
     let select = build::select(projection, Some(from), selection, None)
         .map_err(|error| error.to_string())?;

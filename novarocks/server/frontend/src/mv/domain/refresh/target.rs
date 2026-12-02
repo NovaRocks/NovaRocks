@@ -169,10 +169,7 @@ mod tests {
         assert!(projection.facts.never_published());
         assert_eq!(projection.facts.metadata_version().snapshot_id(), Some(11));
         let (_, current) =
-            novarocks_mv::persistence::keyed_documents::keyed_view_fixture(
-                Some(12),
-                false,
-            );
+            novarocks_mv::persistence::keyed_documents::keyed_view_fixture(Some(12), false);
         projection
             .facts
             .validate_refresh_fence(&current)
@@ -187,10 +184,7 @@ mod tests {
         );
         let projection = fixture.build().unwrap();
         let (_, mut current) =
-            novarocks_mv::persistence::keyed_documents::keyed_view_fixture(
-                Some(12),
-                false,
-            );
+            novarocks_mv::persistence::keyed_documents::keyed_view_fixture(Some(12), false);
         current.current_snapshot_file_totals.data_files = None;
         assert!(projection.validate_refresh_fence(&current).is_err());
         current.current_snapshot_file_totals.data_files = Some(0);

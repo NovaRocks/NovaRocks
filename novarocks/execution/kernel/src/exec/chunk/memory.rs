@@ -28,13 +28,13 @@ use crate::runtime::task::{ExecutionFailure, ExecutionReason, ExecutionResult};
 
 #[derive(Debug)]
 enum ChunkChargeFailure {
-    NativeSplit { requested: i64, charged: i64 },
+    Split { requested: i64, charged: i64 },
     ConnectorSplit { requested: u64, reserved: u64 },
 }
 impl std::fmt::Display for ChunkChargeFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NativeSplit { requested, charged } => write!(
+            Self::Split { requested, charged } => write!(
                 f,
                 "chunk accounting split of {requested} bytes exceeds source charge of {charged} bytes"
             ),
@@ -52,7 +52,7 @@ impl std::error::Error for ChunkChargeFailure {}
 impl novarocks_failure_types::FailureProjection for ChunkChargeFailure {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         let reason = match self {
-            Self::NativeSplit { .. } => ExecutionReason::ChunkSplitExceedsCharge,
+            Self::Split { .. } => ExecutionReason::ChunkSplitExceedsCharge,
             Self::ConnectorSplit { .. } => ExecutionReason::ChunkSplitExceedsReservation,
         };
         novarocks_failure_types::FailureFact::new(
@@ -158,7 +158,7 @@ pub(crate) struct ChunkMemoryCharge {
 
 #[derive(Clone, Debug)]
 enum ChunkMemoryChargeOwner {
-    Native(Arc<ChunkAccounting>),
+    Accounted(Arc<ChunkAccounting>),
     Connector(Arc<Mutex<ConnectorOutputMemoryToken>>),
     SharedConnector {
         source: Arc<Vec<SharedSourceHold>>,
@@ -167,9 +167,9 @@ enum ChunkMemoryChargeOwner {
 }
 
 impl ChunkMemoryCharge {
-    pub(super) fn native(accounting: Arc<ChunkAccounting>) -> Self {
+    pub(super) fn accounted(accounting: Arc<ChunkAccounting>) -> Self {
         Self {
-            owner: ChunkMemoryChargeOwner::Native(accounting),
+            owner: ChunkMemoryChargeOwner::Accounted(accounting),
         }
     }
 
@@ -198,7 +198,7 @@ impl ChunkMemoryCharge {
         connector_retained_bytes: usize,
     ) -> ExecutionResult<Option<TransferredChunkBytes>> {
         match &self.owner {
-            ChunkMemoryChargeOwner::Native(accounting) => {
+            ChunkMemoryChargeOwner::Accounted(accounting) => {
                 let Some(tracker) = tracker else {
                     return Ok(None);
                 };
@@ -218,17 +218,15 @@ impl ChunkMemoryCharge {
                     return Ok(None);
                 }
                 if bytes > state.bytes {
-                    return Err(ExecutionFailure::from_domain(
-                        ChunkChargeFailure::NativeSplit {
-                            requested: bytes,
-                            charged: state.bytes,
-                        },
-                    ));
+                    return Err(ExecutionFailure::from_domain(ChunkChargeFailure::Split {
+                        requested: bytes,
+                        charged: state.bytes,
+                    }));
                 }
                 MemTracker::try_transfer_charge_typed(&state.tracker, tracker, bytes)
                     .map_err(MemoryAccountingFailure::Limit)?;
                 state.bytes -= bytes;
-                Ok(Some(TransferredChunkBytes::native(
+                Ok(Some(TransferredChunkBytes::accounted(
                     bytes,
                     Arc::clone(tracker),
                 )))
@@ -282,7 +280,7 @@ impl ChunkMemoryCharge {
 
     pub(crate) fn tracker(&self) -> Option<Arc<MemTracker>> {
         match &self.owner {
-            ChunkMemoryChargeOwner::Native(accounting) => Some(accounting.tracker()),
+            ChunkMemoryChargeOwner::Accounted(accounting) => Some(accounting.tracker()),
             ChunkMemoryChargeOwner::Connector(_)
             | ChunkMemoryChargeOwner::SharedConnector { .. } => None,
         }
@@ -296,7 +294,7 @@ pub(crate) struct TransferredChunkBytes {
 
 #[derive(Debug)]
 enum TransferredChunkBytesOwner {
-    Native {
+    Accounted {
         bytes: i64,
         tracker: Arc<MemTracker>,
     },
@@ -311,9 +309,9 @@ enum TransferredChunkBytesOwner {
 }
 
 impl TransferredChunkBytes {
-    fn native(bytes: i64, tracker: Arc<MemTracker>) -> Self {
+    fn accounted(bytes: i64, tracker: Arc<MemTracker>) -> Self {
         Self {
-            owner: TransferredChunkBytesOwner::Native { bytes, tracker },
+            owner: TransferredChunkBytesOwner::Accounted { bytes, tracker },
         }
     }
 
@@ -330,7 +328,7 @@ impl TransferredChunkBytes {
     }
 
     fn empty(tracker: Arc<MemTracker>) -> Self {
-        Self::native(0, tracker)
+        Self::accounted(0, tracker)
     }
 
     /// Finalize a connector projection after the source `Chunk` has been
@@ -354,7 +352,7 @@ impl TransferredChunkBytes {
 
 impl Drop for TransferredChunkBytes {
     fn drop(&mut self) {
-        if let TransferredChunkBytesOwner::Native { bytes, tracker } = &self.owner {
+        if let TransferredChunkBytesOwner::Accounted { bytes, tracker } = &self.owner {
             tracker.release(*bytes);
         }
     }

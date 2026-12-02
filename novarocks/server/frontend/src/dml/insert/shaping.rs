@@ -171,22 +171,24 @@ fn shape_body(
             // filters and DISTINCT observe source types before sink conversion.
             // Each leaf's target projection still precedes UNION common typing.
             let inner = build::query(ast::SetExpr::Select(select.clone()));
-            let query = build::query(ast::SetExpr::Select(novarocks_sql_parser::ast::AstBox::new(
-                build::select(
-                    expressions
-                        .into_iter()
-                        .map(|expr| build::item(expr, None))
-                        .collect(),
-                    Some(build::alias(
-                        build::derived(inner),
-                        build::ident("__nr_insert_literal_src", false),
+            let query = build::query(ast::SetExpr::Select(
+                novarocks_sql_parser::ast::AstBox::new(
+                    build::select(
+                        expressions
+                            .into_iter()
+                            .map(|expr| build::item(expr, None))
+                            .collect(),
+                        Some(build::alias(
+                            build::derived(inner),
+                            build::ident("__nr_insert_literal_src", false),
+                            None,
+                        )),
                         None,
-                    )),
-                    None,
-                    None,
-                )
-                .map_err(|error| error.to_string())?,
-            )));
+                        None,
+                    )
+                    .map_err(|error| error.to_string())?,
+                ),
+            ));
             *body = ast::SetExpr::Query(ast::AstBox::new(ast::TableSubquery {
                 span: query.span,
                 query: ast::AstBox::new(query),

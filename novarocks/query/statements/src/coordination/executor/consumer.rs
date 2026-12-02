@@ -384,7 +384,7 @@ impl ConsumerExecutor {
     }
     /// Read the SAME success fixed before its original watch/oneshot tail.
     /// Owner failure seals later Ready publication under this same State lock;
-    /// a pending Native RecordReady poll cannot erase an already promised cut.
+    /// a pending Backend RecordReady poll cannot erase an already promised cut.
     pub fn original_ready_promise(
         &self,
         activation: AttemptActivationIdentity,
@@ -1572,13 +1572,11 @@ pub(crate) fn report(error: QueryExecutionError) -> FailureReport {
     }
 }
 pub(crate) fn protocol(detail: &'static str) -> QueryExecutionError {
-    QueryExecutionError::from_execution(
-        novarocks_coordination_types::ExecutionFailureInput::new(
-            QueryFailureReason::ResultProtocol.failure_fact(),
-            SafeDetail::truncating(detail),
-            novarocks_coordination_types::ExecutionFailureSite::Coordinator,
-        ),
-    )
+    QueryExecutionError::from_execution(novarocks_coordination_types::ExecutionFailureInput::new(
+        QueryFailureReason::ResultProtocol.failure_fact(),
+        SafeDetail::truncating(detail),
+        novarocks_coordination_types::ExecutionFailureSite::Coordinator,
+    ))
 }
 async fn consumed(receipt: ResultDeliveryReceipt) -> Result<(), QueryExecutionError> {
     match receipt.await {

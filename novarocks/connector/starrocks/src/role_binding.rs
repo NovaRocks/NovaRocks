@@ -20,7 +20,7 @@
 //! Server startup constructs role-local metadata sources and projects them
 //! into [`StarRocksRoleBindingResources`]. This provider-owned factory then
 //! resolves an exact durable `local_binding` reference without exposing those
-//! resources to catalog state or native wire payloads.
+//! resources to catalog state or RPC wire payloads.
 
 use std::collections::BTreeMap;
 use std::fmt;

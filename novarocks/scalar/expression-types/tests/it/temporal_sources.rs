@@ -16,9 +16,7 @@
 // under the License.
 //! Tests the actual emitted definition author, not an earlier SQL syntax tree.
 use arrow_schema::{DataType, TimeUnit};
-use novarocks_expression_types::{
-    BoundFunction, ExprId, ExprKind, ExprNode, ValueId, ValueType,
-};
+use novarocks_expression_types::{BoundFunction, ExprId, ExprKind, ExprNode, ValueId, ValueType};
 use novarocks_expression_types::{
     TemporalSourceProjectionError as SourceError, temporal_source_definitions_observed as author,
 };

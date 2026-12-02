@@ -17,7 +17,7 @@
 
 //! Task-protocol evidence for "one distributed query really ran end to end".
 //!
-//! Several scenarios are not about the query lifecycle at all -- the Native
+//! Several scenarios are not about the query lifecycle at all — the RPC
 //! trust profiles are about JWT and TLS, and the process-attribution baseline
 //! is about identity minting -- but each needed one way to confirm that a
 //! query it issued was genuinely carried across the FE/BE boundary. Before the

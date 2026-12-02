@@ -51,9 +51,7 @@ impl StateStoreProviderFactory for SqliteStateStoreProviderFactory {
         &self.descriptor
     }
 
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store::SharedDependency>> {
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
         Some(vec![novarocks_state_store::SharedDependency::LocalHost])
     }
     fn blocking_source_vocabulary(
@@ -117,9 +115,7 @@ impl StateStoreProviderInstance for SqliteStateStoreProviderInstance {
         &self.descriptor
     }
 
-    fn blocking_dependency_facts(
-        &self,
-    ) -> Option<Vec<novarocks_state_store::SharedDependency>> {
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
         Some(vec![novarocks_state_store::SharedDependency::LocalHost])
     }
     fn blocking_source_vocabulary(

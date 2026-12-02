@@ -19,12 +19,12 @@
 
 use std::sync::Arc;
 
-use novarocks_sql_parser::{ParserError, ast::TrinoStatement};
 use novarocks_spi::connector::ConnectorPartitionTransform;
 use novarocks_sql::semantic::command::CommandLiteral;
 use novarocks_sql::semantic::{
     CatalogSqlCommand, IcebergPartitionFieldExpr, ObjectName, StatisticsSqlCommand,
 };
+use novarocks_sql_parser::{ParserError, ast::TrinoStatement};
 use novarocks_types::schema::SqlType;
 
 use crate::admitted_query_context::RequestContext;
@@ -381,7 +381,9 @@ pub fn parse_single_statement(source: &str) -> Result<TrinoStatement, ParserErro
 mod tests {
     use super::{CommandLiteral, ParserError, TrinoStatement, parse_single_statement};
 
-    fn schema_type(type_name: &novarocks_sql_parser::ast::TypeName) -> Result<super::SqlType, String> {
+    fn schema_type(
+        type_name: &novarocks_sql_parser::ast::TypeName,
+    ) -> Result<super::SqlType, String> {
         super::lower_sql_type(
             type_name,
             "",

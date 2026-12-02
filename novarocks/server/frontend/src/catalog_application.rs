@@ -520,9 +520,7 @@ mod tests {
 
     #[test]
     fn configuration_admission_requires_exact_publication_and_preserves_original_facts() {
-        use novarocks_catalog::{
-            CatalogConfigurationObservation, CatalogLogicalConfig,
-        };
+        use novarocks_catalog::{CatalogConfigurationObservation, CatalogLogicalConfig};
 
         let projection = CatalogRuntimeProjection::new();
         let current = observation();

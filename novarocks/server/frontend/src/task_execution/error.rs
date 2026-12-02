@@ -135,7 +135,7 @@ pub enum TaskExecutionError {
         rejection:
             novarocks_execution_contract::operation::OperationResult<std::convert::Infallible>,
     },
-    /// A settled local or native-ingress failure has no Worker receipt.
+    /// A settled local or rpc-ingress failure has no Worker receipt.
     #[cfg(test)]
     DispatchRejected {
         kind: OperationKind,
@@ -429,9 +429,9 @@ impl TaskExecutionError {
                 return ExecutionFailureInput::new(
                     error.failure_fact(),
                     // WorkError contains only producer-defined scalar facts,
-                    // not Native payloads or arbitrary exception messages.
+                    // not Backend payloads or arbitrary exception messages.
                     SafeDetail::truncating_display(format_args!(
-                        "Native workload admission failed: {error}"
+                        "workload admission failed: {error}"
                     )),
                     ExecutionFailureSite::Coordinator,
                 );
@@ -485,9 +485,7 @@ impl TaskExecutionError {
                     OperationResult::Verdict {
                         outcome, detail, ..
                     } => ExecutionFailureInput::new(
-                        novarocks_attempt::port_projection::operation_failure_fact(
-                            *outcome,
-                        ),
+                        novarocks_attempt::port_projection::operation_failure_fact(*outcome),
                         detail.clone().unwrap_or_else(|| {
                             SafeDetail::truncating(&format!("{kind} returned {outcome:?}"))
                         }),
@@ -565,9 +563,7 @@ impl TaskExecutionError {
                 ..
             } => {
                 return ExecutionFailureInput::new(
-                    novarocks_attempt::port_projection::operation_failure_fact(
-                        receipt.outcome(),
-                    ),
+                    novarocks_attempt::port_projection::operation_failure_fact(receipt.outcome()),
                     SafeDetail::truncating("frontend task protocol could not continue"),
                     ExecutionFailureSite::Coordinator,
                 );
@@ -605,8 +601,8 @@ mod canonical_input_tests {
         },
         operation::{DomainFailureOutcome, OperationDomainFailure, OperationResult},
     };
+    use novarocks_query::api::BackendFailureTopology;
     use novarocks_query::api::ExecutionFailurePresentation;
-    use novarocks_query::api::NativeFailureTopology;
     use novarocks_query::execution_error::{ExecutionFailureSite, QueryFailureReason};
     fn participation() -> ParticipationRef {
         use novarocks_types::{AttemptId, FrontendProcessId, QueryExecutionId, QueryId};
@@ -620,7 +616,7 @@ mod canonical_input_tests {
     #[test]
     fn split_source_failures_preserve_the_original_neutral_input_including_resource_facts() {
         use crate::query_execution::split_assignment::{ScanNodeKey, SplitAssignmentDriverError};
-        use novarocks_query::api::NativeAttemptPreparationFailure;
+        use novarocks_query::api::AttemptPreparationFailure;
         use novarocks_query::execution_error::ExecutionFailureInput;
 
         let fact = FailureFact::new(
@@ -658,7 +654,7 @@ mod canonical_input_tests {
                 projected.fact(),
                 QueryFailureReason::SplitAssignmentFailed.failure_fact()
             );
-            let failure = NativeAttemptPreparationFailure::from_input(projected);
+            let failure = AttemptPreparationFailure::from_input(projected);
             assert_eq!(failure.input(), &original);
             assert_eq!(failure.error().execution_failure(), Some(&original));
             assert_eq!(
@@ -667,7 +663,7 @@ mod canonical_input_tests {
             );
             assert_eq!(
                 failure.topology_requirement(),
-                novarocks_query::api::NativeAttemptTopologyRequirement::LiveSnapshot
+                novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot
             );
         }
     }
@@ -678,7 +674,7 @@ mod canonical_input_tests {
         use crate::query_execution::split_assignment::{
             AssignmentTarget, ScanNodeKey, SplitAssignmentDriverError,
         };
-        use novarocks_query::api::NativeAttemptPreparationFailure;
+        use novarocks_query::api::AttemptPreparationFailure;
 
         let scan = ScanNodeKey::new(1, 7);
         let target = AssignmentTarget {
@@ -722,14 +718,14 @@ mod canonical_input_tests {
                 "split assignment could not deliver the frozen input"
             );
             assert_eq!(input.site(), ExecutionFailureSite::Coordinator);
-            let failure = NativeAttemptPreparationFailure::from_input(input.clone());
+            let failure = AttemptPreparationFailure::from_input(input.clone());
             assert_eq!(
                 failure.class(),
                 novarocks_coordination_types::AttemptFailureClass::ExecutionFailure
             );
             assert_eq!(
                 failure.topology_requirement(),
-                novarocks_query::api::NativeAttemptTopologyRequirement::LiveSnapshot
+                novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot
             );
             assert_eq!(failure.error().execution_failure(), Some(&input));
             assert!(!failure.error().message().contains(raw));
@@ -801,13 +797,13 @@ mod canonical_input_tests {
         assert_eq!(input.fact().reason().code(), 15);
         assert_eq!(
             input.topology_requirement(),
-            novarocks_query::api::NativeAttemptTopologyRequirement::LiveSnapshot
+            novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot
         );
     }
     #[test]
     fn owner_failure_is_an_invariant_with_no_process_recovery_qualification() {
         use novarocks_coordination_types::AttemptFailureClass;
-        use novarocks_query::api::NativeAttemptTopologyRequirement;
+        use novarocks_query::api::AttemptTopologyRequirement;
         let input = TaskExecutionError::OperationFailed {
             participation: participation(),
             operation_id: TaskOperationId::new_v7(),
@@ -827,7 +823,7 @@ mod canonical_input_tests {
         );
         assert_eq!(
             input.topology_requirement(),
-            NativeAttemptTopologyRequirement::LiveSnapshot
+            AttemptTopologyRequirement::LiveSnapshot
         );
     }
 
@@ -875,7 +871,7 @@ mod canonical_input_tests {
     #[test]
     fn only_original_covered_connection_loss_requests_exact_process_recovery() {
         use novarocks_coordination_types::AttemptFailureClass;
-        use novarocks_query::api::NativeAttemptTopologyRequirement;
+        use novarocks_query::api::AttemptTopologyRequirement;
         let backend = BackendProcessId::new_v7();
         let actual = TaskExecutionError::ParticipantUnobservable {
             backend,
@@ -896,7 +892,7 @@ mod canonical_input_tests {
         );
         assert_eq!(
             actual.topology_requirement(),
-            NativeAttemptTopologyRequirement::ExcludeProcess(backend)
+            AttemptTopologyRequirement::ExcludeProcess(backend)
         );
         for state in ["budget_exhausted", "rejected", "connection_lost"] {
             let unknown = TaskExecutionError::ParticipantUnobservable {
@@ -914,7 +910,7 @@ mod canonical_input_tests {
             );
             assert_eq!(
                 unknown.topology_requirement(),
-                NativeAttemptTopologyRequirement::LiveSnapshot
+                AttemptTopologyRequirement::LiveSnapshot
             );
         }
     }

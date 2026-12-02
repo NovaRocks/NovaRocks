@@ -392,7 +392,7 @@ fn finish_binding_work<T>(
 mod tests;
 
 // Binding admission owns these facts regardless of whether a caller is SQL,
-// native frozen-plan validation or a compiler. Text never grants a category.
+// frozen-plan validation or a compiler. Text never grants a category.
 impl novarocks_failure_types::FailureProjection for FunctionBindingError {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         use novarocks_failure_types::*;

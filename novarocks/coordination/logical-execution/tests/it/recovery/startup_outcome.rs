@@ -33,14 +33,14 @@ fn protocol_closed_startup_and_original_ap_failure_recover_in_both_arrival_order
         assert_eq!(issued.len(), roster(1).len());
         let original = backend_failure(1, "original admitted backend lost before any visible row");
         let run = r.f.run.take().unwrap();
-        let completed = NativeFact::RunCompleted {
+        let completed = BackendFact::RunCompleted {
             activation: activation(1),
         };
         let failed_at = if startup_first { at(2) } else { at(1) };
         r.f.now = at(1);
         if startup_first {
             let outstanding = r.f.core.facts().outstanding_actions();
-            r.f.result(run, ActionResult::Native(completed.clone()));
+            r.f.result(run, ActionResult::Backend(completed.clone()));
             assert_eq!(
                 r.f.core.facts().outstanding_actions(),
                 outstanding,
@@ -50,7 +50,7 @@ fn protocol_closed_startup_and_original_ap_failure_recover_in_both_arrival_order
             assert!(r.f.core.facts().failure().is_none());
             assert!(!r.f.effects.iter().any(|effect| matches!(
                 effect.body,
-                LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+                LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
             )));
             r.f.now = at(2);
             r.fail(activation(1), original.clone());
@@ -62,14 +62,14 @@ fn protocol_closed_startup_and_original_ap_failure_recover_in_both_arrival_order
                     .find(|effect| {
                         matches!(
                             effect.body,
-                            LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+                            LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
                         )
                     })
                     .expect("the original AP failure opens its preparation window")
                     .action;
             r.f.now = at(2);
             let outstanding = r.f.core.facts().outstanding_actions();
-            r.f.result(run, ActionResult::Native(completed));
+            r.f.result(run, ActionResult::Backend(completed));
             assert_eq!(
                 r.f.core.facts().outstanding_actions(),
                 outstanding,
@@ -83,7 +83,7 @@ fn protocol_closed_startup_and_original_ap_failure_recover_in_both_arrival_order
                 .filter(|effect| {
                     matches!(
                         effect.body,
-                        LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+                        LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
                     )
                 })
                 .collect::<Vec<_>>();
@@ -92,7 +92,7 @@ fn protocol_closed_startup_and_original_ap_failure_recover_in_both_arrival_order
             1,
             "one original AP failure, one recovery intent"
         );
-        let LogicalEffectBody::Native(NativeEffect::PrepareSuccessor {
+        let LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor {
             failed,
             replacement,
             topology,
@@ -121,7 +121,7 @@ fn protocol_closed_startup_and_original_ap_failure_recover_in_both_arrival_order
         let attempt = r.f.core.facts().attempts().next().unwrap();
         assert_eq!(attempt.participations, roster(1));
         assert_eq!(attempt.accepted_failure, Some(original.input()));
-        assert!(attempt.native_run_failure.is_none());
+        assert!(attempt.backend_run_failure.is_none());
         assert!(!attempt.all_participations_closed);
         assert!(!attempt.cleanup_complete);
         assert!(
@@ -133,7 +133,7 @@ fn protocol_closed_startup_and_original_ap_failure_recover_in_both_arrival_order
                         | ConsumerEffect::PublishReady { .. }
                         | ConsumerEffect::ReserveEndSlot { .. }
                         | ConsumerEffect::EnqueueEnd { .. }
-                ) | LogicalEffectBody::Native(NativeEffect::RecordStreamingSuccess { .. })
+                ) | LogicalEffectBody::Backend(BackendEffect::RecordStreamingSuccess { .. })
                     | LogicalEffectBody::Relay(RelayEffect::Reply {
                         response: RelayResponse::VisibilityGranted,
                         ..
@@ -145,7 +145,7 @@ fn protocol_closed_startup_and_original_ap_failure_recover_in_both_arrival_order
 }
 
 #[test]
-fn independent_native_drop_failure_still_vetoes_with_the_same_original_backend_report() {
+fn independent_drop_failure_still_vetoes_with_the_same_original_backend_report() {
     let mut r = RecoveryFixture::new(LogicalOutputMode::ResultStream);
     r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
     let original = backend_failure(
@@ -156,7 +156,7 @@ fn independent_native_drop_failure_still_vetoes_with_the_same_original_backend_r
     assert_eq!(r.f.core.facts().conclusion(), None);
     assert!(r.f.effects.iter().any(|effect| matches!(
         effect.body,
-        LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+        LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
     )));
     // The projection for a failed original future Drop can retain the ordinary
     // returned error as its report. The independent-veto fact discriminator,
@@ -165,7 +165,7 @@ fn independent_native_drop_failure_still_vetoes_with_the_same_original_backend_r
     let run = r.f.run.take().unwrap();
     r.f.result(
         run,
-        ActionResult::Native(NativeFact::NativeRunFailed {
+        ActionResult::Backend(BackendFact::RunFailed {
             activation: activation(1),
             failure: report.clone(),
         }),
@@ -180,14 +180,14 @@ fn independent_native_drop_failure_still_vetoes_with_the_same_original_backend_r
     assert!(r.f.core.facts().ready_cut().is_none());
     let attempt = r.f.core.facts().attempts().next().unwrap();
     assert_eq!(attempt.accepted_failure, Some(original.input()));
-    assert_eq!(attempt.native_run_failure, Some(&report));
+    assert_eq!(attempt.backend_run_failure, Some(&report));
     assert!(!attempt.all_participations_closed);
     assert!(!attempt.cleanup_complete);
     assert!(!r.f.core.facts().protocol_join_ready());
     assert!(!r.f.effects.iter().any(|effect| matches!(
         effect.body,
-        LogicalEffectBody::Native(
-            NativeEffect::ActivateReservation { .. } | NativeEffect::ActivateAttempt { .. }
+        LogicalEffectBody::Backend(
+            BackendEffect::ActivateReservation { .. } | BackendEffect::ActivateAttempt { .. }
         ) | LogicalEffectBody::Consumer(
             ConsumerEffect::PublishCompletion
                 | ConsumerEffect::PublishReady { .. }

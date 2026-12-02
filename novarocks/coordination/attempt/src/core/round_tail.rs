@@ -261,13 +261,13 @@ impl Core {
                         return Ok(None);
                     }
                 }
-                if self.execution.has_released_native_input() {
+                if self.execution.has_released_input() {
                     if !context.charge(1) {
                         return Ok(Some(RoundTailStep::Yield));
                     }
                     let grant = self
                         .execution
-                        .take_released_native_input()
+                        .take_released_input()
                         .expect("original returned grant");
                     return Ok(Some(RoundTailStep::Effect(release(action, grant))));
                 }

@@ -589,7 +589,7 @@ fn prepare_compiled_task_in(
             state
         };
         // Both receiver lifetimes use the same tracker, model and creation
-        // author. Native explicitly retains its stop owner through retirement.
+        // author. explicitly retains its stop owner through retirement.
         let (receiver_creation, receiver_construction_stop) =
             if program.exchange_inputs().is_empty() {
                 (None, None)

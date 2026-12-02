@@ -315,7 +315,7 @@ fn destination_close_transport_unknown_replays_the_same_passive_update() {
         panic!("replay remains a task update");
     };
     // The pure carrier preserves its original immutable domain allocation.
-    // Actual Native request custody is verified by its own executor tests.
+    // Actual RPC request custody is verified by its own executor tests.
     assert!(Arc::ptr_eq(&first_domains, &replay_domains));
     assert_eq!(
         first_envelope.operation_id(),

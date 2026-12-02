@@ -687,8 +687,8 @@ fn unsupported_domains_and_bad_selected_addresses_refuse_before_null_short_circu
         ),
         Err(KernelFailure::InvalidProgram(_))
     ));
-    let native: ArrayRef = Arc::new(LargeBinaryArray::from(vec![b"\x02\x20".as_slice()]));
-    let json = constant(native.clone(), false, ValueLogicalType::Json, 0);
+    let json_value_bytes: ArrayRef = Arc::new(LargeBinaryArray::from(vec![b"\x02\x20".as_slice()]));
+    let json = constant(json_value_bytes.clone(), false, ValueLogicalType::Json, 0);
     let binary = ty(DataType::LargeBinary, true);
     let binary_comparison = PreparedComparisonRecipe::try_new(
         ComparisonOperator::Eq,
@@ -702,7 +702,7 @@ fn unsupported_domains_and_bad_selected_addresses_refuse_before_null_short_circu
             EvaluatedArgument::Constant(&json),
             0,
             0,
-            EvaluatedArgument::Scalar(&native),
+            EvaluatedArgument::Scalar(&json_value_bytes),
             0,
             0,
             &Control::default()

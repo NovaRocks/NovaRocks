@@ -229,7 +229,7 @@ impl AdmissionAuthorization {
         }
     }
     /// Close new authorization, but keep a running original QA call reachable.
-    /// An already-issued Native operation and QA residual responsibility are
+    /// An already-issued Backend operation and QA residual responsibility are
     /// neither withdrawn nor declared exited by this flag.
     pub(crate) fn close(&mut self) {
         self.closing = true;

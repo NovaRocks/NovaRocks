@@ -19,9 +19,7 @@
 
 use super::*;
 use novarocks_http_access::{ForwardedPolicy, NodeInfo, NodeInfoLifecycle};
-use novarocks_query::serving_admission::{
-    FrontendServingAdmission, FrontendServingState,
-};
+use novarocks_query::serving_admission::{FrontendServingAdmission, FrontendServingState};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 struct InfoOnlyFactory;

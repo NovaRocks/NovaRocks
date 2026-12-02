@@ -60,7 +60,9 @@ pub fn syntax_arithmetic(operator: novarocks_sql_parser::ast::BinaryOperator) ->
     }
 }
 
-pub fn syntax_comparison(operator: novarocks_sql_parser::ast::ComparisonOperator) -> OperatorFunction {
+pub fn syntax_comparison(
+    operator: novarocks_sql_parser::ast::ComparisonOperator,
+) -> OperatorFunction {
     use novarocks_sql_parser::ast::ComparisonOperator::*;
     match operator {
         Equal => OperatorFunction::Equal,

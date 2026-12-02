@@ -518,7 +518,7 @@ fn aggregate_topn_grouped_parent_matches_with(
         || calls.len() != producer_calls.len()
         || *limit == 0
         || *offset != 0
-        || *comparator != crate::OrderedComparisonAlgorithm::NativeScalarOrderV1
+        || *comparator != crate::OrderedComparisonAlgorithm::ScalarOrderV1
         || aggregate.output_properties.row_multiplicity != crate::RowMultiplicity::SingleCopy
         || aggregate.output.columns.len().checked_sub(1) != Some(producer_calls.len())
         || topn.output.columns.len().checked_sub(1) != Some(calls.len())

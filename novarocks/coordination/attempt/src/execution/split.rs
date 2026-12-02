@@ -219,7 +219,7 @@ impl QueryTaskExecution {
         if stopping || self.normal_drain_started {
             let settlement = if stopping {
                 SplitDeliverySettlement::Unknown(
-                    "split assignment stopped before Native admission".to_owned(),
+                    "split assignment stopped before Admission".to_owned(),
                 )
             } else {
                 split_delivery::admission(task, Ok(UpdateAdmission::DiscardedNoLongerNeeded))
@@ -403,7 +403,7 @@ impl QueryTaskExecution {
 
     pub(crate) fn close_local_split_notices(&mut self) {
         assert!(self.split_local_close_ready());
-        // An observed Unknown may still reconcile on the Native path. Its
+        // An observed Unknown may still reconcile on the Backend path. Its
         // original split delivery now belongs to the draining local host.
         self.split.local_close = true;
     }

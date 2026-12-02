@@ -47,7 +47,7 @@ use std::{
 use tokio::sync::{Notify, futures::OwnedNotified};
 
 /// Requested backing owned by the application's SAME role source. This
-/// storage-only fact grants no Work, dispatch, payload or Native qualification.
+/// storage-only fact grants no Work, dispatch, payload or distributed qualification.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PollRoleSourceBacking {
     per_slot: usize,

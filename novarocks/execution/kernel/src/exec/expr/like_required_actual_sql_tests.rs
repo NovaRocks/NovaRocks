@@ -30,7 +30,7 @@ fn like_sql_source_original_required_name_pattern_full_fvt() {
         "SELECT name FROM t_filter_in_between_like WHERE name LIKE 'a%'",
     ] {
         // Exact original required column declaration; isolated LIKE subtree.
-        // This does not claim the multi-column native plan was reproduced.
+        // This does not claim the multi-column plan was reproduced.
         let source = sql_source_with_single_field(sql, Field::new("name", DataType::Utf8, true));
         assert!(inspect_like_source(&source) > 0);
     }

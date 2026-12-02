@@ -37,7 +37,7 @@ use novarocks_memory::{
     AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TeardownEvidence, TopUpPolicy,
     lane::{RecordRef, global_store},
 };
-use novarocks_native_adapter::backend_task_execution::node_test_support::NativeNodePreparation;
+use novarocks_native_adapter::backend_task_execution::node_test_support::RpcNodePreparation;
 use novarocks_native_adapter::backend_task_execution::{
     CompiledPackageInterpreter, CompiledTaskOptions, CompiledTaskProgram,
     PreparedWindowMetadataForTest, ProjectMetadataHost, ProjectMetadataJournal,
@@ -236,12 +236,10 @@ fn source(input_type: FunctionValueType, label_bytes: usize) -> Vec<u8> {
     let fragment = builder
         .finish_structure(
             window,
-            FragmentSink::RootResult(Box::new(
-                novarocks_result_types::RootOutputContract::new(
-                    novarocks_result_types::RootProfileId::V1,
-                    novarocks_result_types::FrozenRootOutput::CountOnly,
-                ),
-            )),
+            FragmentSink::RootResult(Box::new(novarocks_result_types::RootOutputContract::new(
+                novarocks_result_types::RootProfileId::V1,
+                novarocks_result_types::FrozenRootOutput::CountOnly,
+            ))),
             PipelineDopDomain {
                 min: 1,
                 max: 1,
@@ -372,7 +370,7 @@ fn compile(
     let mut types = TypeMaterializationJournal::default();
     let mut type_host = TypeMaterializationHost::new(binding, preparation, &mut types);
     let mut project_host = ProjectMetadataHost::new(binding, preparation, journal);
-    novarocks_native_adapter::backend_task_execution::compile_native_package_with_funding_for_test(
+    novarocks_native_adapter::backend_task_execution::compile_rpc_package_with_funding_for_test(
         &interpreter(),
         bytes,
         CompiledTaskOptions {
@@ -434,7 +432,7 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
         let binding = binding(64 << 20);
         let tracker = construction_tracker();
         let bytes = source(input_type, 512);
-        let owner = NativeNodePreparation::new(preparation_identity(binding.execution()));
+        let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
         let loan = owner.loan();
         let mut compile_journal = ProjectMetadataJournal::default();
         let compiled = compile(&bytes, &binding, &tracker, &loan, &mut compile_journal);
@@ -575,7 +573,7 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
         let binding = binding(64 << 20);
         let tracker = construction_tracker();
         let bytes = source(bigint(), label_bytes);
-        let owner = NativeNodePreparation::new(preparation_identity(binding.execution()));
+        let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
         let loan = owner.loan();
         let mut journal = ProjectMetadataJournal::default();
         let compiled = compile(&bytes, &binding, &tracker, &loan, &mut journal);
@@ -695,7 +693,7 @@ fn analytic_original_schema_actual_capacity_and_worker_stop_remain_nominal() {
     let binding = binding(64 << 20);
     let tracker = construction_tracker();
     let bytes = source(bigint(), 512);
-    let owner = NativeNodePreparation::new(preparation_identity(binding.execution()));
+    let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     let loan = owner.loan();
     let mut journal = ProjectMetadataJournal::default();
     let first = compile(&bytes, &binding, &tracker, &loan, &mut journal);
@@ -758,7 +756,7 @@ fn analytic_original_schema_actual_occupied_capacity_retains_qualified_shortage(
     let binding = binding(TOTAL);
     let tracker = construction_tracker();
     let bytes = source(bigint(), 512);
-    let owner = NativeNodePreparation::new(preparation_identity(binding.execution()));
+    let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     let loan = owner.loan();
     let mut journal = ProjectMetadataJournal::default();
     let compiled = compile(&bytes, &binding, &tracker, &loan, &mut journal);

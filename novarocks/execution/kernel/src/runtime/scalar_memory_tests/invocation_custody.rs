@@ -194,7 +194,7 @@ fn text(bytes: &[u8]) -> String {
 #[test]
 fn runtime_json_object_actual_sql_keeps_selected_data_and_required_row() {
     let (program, site, input) = project(["[1,2]", "null", "true"]);
-    let tracker = MemTracker::new_root("native-json-selected");
+    let tracker = MemTracker::new_root("json-value-selected");
     let control = runtime_control(Some(tracker));
     let mut actual = frame(&program, site, &control);
     let mut journal = RuntimeScalarMemoryJournal::default();
@@ -238,9 +238,9 @@ fn runtime_json_object_actual_sql_keeps_selected_data_and_required_row() {
 #[test]
 fn runtime_json_object_keeps_original_tracker_through_last_backing_alias() {
     let (program, site, input) = project(["[1,2]", "null", "true"]);
-    let tracker = MemTracker::new_root("native-json-original");
+    let tracker = MemTracker::new_root("json-value-original");
     let original = runtime_control(Some(tracker.clone()));
-    let substitute_tracker = MemTracker::new_root("native-json-unrelated");
+    let substitute_tracker = MemTracker::new_root("json-value-unrelated");
     let substitute = runtime_control(Some(substitute_tracker.clone()));
     let mut actual = frame(&program, site, &original);
     let mut journal = RuntimeScalarMemoryJournal::default();
@@ -335,7 +335,7 @@ fn runtime_json_object_missing_host_is_lazy_and_latches_first_demand() {
 fn runtime_json_object_rolls_back_capacity_failure_before_publication() {
     let large_value = format!(r#""{}""#, "x".repeat(256 * 1024));
     let (program, site, input) = project([&large_value, "null", "true"]);
-    let tracker = MemTracker::new_root("native-json-capacity");
+    let tracker = MemTracker::new_root("json-value-capacity");
     // The first JSON string alone exceeds this fixture's task tracker limit.
     tracker.install_limit_once(64 * 1024).unwrap();
     let control = runtime_control(Some(tracker.clone()));
@@ -385,7 +385,7 @@ fn runtime_json_object_ordered_filter_suppresses_and_maps_selected_errors() {
         let memory = demanded.then(super::bound);
         let mut control = super::control(memory.as_ref(), Arc::default());
         if demanded {
-            control.bind_mem_tracker(MemTracker::new_root("native-json-filter"));
+            control.bind_mem_tracker(MemTracker::new_root("json-value-filter"));
         }
         let apply = |predicate, schema: &arrow::datatypes::SchemaRef, selection| {
             let columns = schema
@@ -532,7 +532,7 @@ fn runtime_json_in_uses_constant_proof_and_keeps_later_rhs_errors() {
         }
     }
     let (program, site, input) = fixture.expect("actual SQL IN project");
-    let control = runtime_control(Some(MemTracker::new_root("native-json-in")));
+    let control = runtime_control(Some(MemTracker::new_root("json-value-in")));
     let mut instance = frame(&program, site, &control);
     let mut journal = RuntimeScalarMemoryJournal::default();
     let all = Selection::all(6);

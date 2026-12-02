@@ -65,7 +65,7 @@ struct FrozenSplitPayload {
     request: OnceLock<Arc<UpdateTask>>,
 }
 
-pub(super) struct NativeSplitPayloadStore<'a> {
+pub(super) struct BackendSplitPayloadStore<'a> {
     pub(super) requests: &'a mut FrozenSendRequests,
     pub(super) admission: &'a mut AdmissionSource,
     pub(super) next: &'a mut NonZeroU64,
@@ -76,7 +76,7 @@ struct DetachedSplitPayload {
     _pin: Option<ExistingOwnerRetentionPin>,
 }
 
-impl SplitPayloadStore for NativeSplitPayloadStore<'_> {
+impl SplitPayloadStore for BackendSplitPayloadStore<'_> {
     fn install(
         &mut self,
         original: &SplitPayloadRegistration,
@@ -503,14 +503,14 @@ impl PreparedSendBatch {
             }
             let operation = passive.operation_id();
             let original = requests.resolve(passive)?;
-            let run = original.native_run_key();
+            let run = original.backend_run_key();
             if original.shape() != passive.shape()
                 || original.backend_process_id() != batch.backend
                 || original.requires_control_progress() != batch.control_progress
                 || run.1 != passive.envelope().max_wait().get()
                 || operations
                     .first()
-                    .is_some_and(|first: &OperationIntent| first.native_run_key() != run)
+                    .is_some_and(|first: &OperationIntent| first.backend_run_key() != run)
             {
                 return Err(SendBindingError::WrongRequest);
             }
@@ -670,7 +670,7 @@ impl ResolvedBatch {
 mod tests {
     use super::*;
     mod nonempty_split;
-    use crate::native::task_transport::wire::{encode_operation, is_lease_renewal};
+    use crate::rpc::task_transport::wire::{encode_operation, is_lease_renewal};
     use crate::{
         query_execution::lifecycle_plan::QueryCredentialLeases,
         task_execution::sources::AttemptEstablishFacts,
@@ -860,7 +860,7 @@ mod tests {
         ));
         assert_eq!(projected.operation_id(), passive.operation_id());
         assert_eq!(projected.queued_bytes(), passive.queued_bytes());
-        assert_eq!(projected.native_run_key(), existing.native_run_key());
+        assert_eq!(projected.backend_run_key(), existing.backend_run_key());
         assert!(is_lease_renewal(&projected));
         assert_eq!(
             encode_operation(&projected).unwrap(),
@@ -926,20 +926,18 @@ mod tests {
                 assert_eq!(encode_operation(&projected).unwrap(), original);
                 // The ordinary DTO is an intermediate carrier. Control closes
                 // lose its domain oneof wrapper in the final method request.
-                let mut batches = crate::native::task_transport::wire::encode_method_batches(
+                let mut batches = crate::rpc::task_transport::wire::encode_method_batches(
                     vec![(passive.requires_control_progress(), original.clone())],
                     novarocks_task_codec::TransportBudget::DEFAULT,
                 )
                 .unwrap();
                 assert_eq!(batches.len(), 1);
                 let actual = match batches.pop().unwrap().request {
-                    crate::native::task_transport::wire::EncodedMethodRequest::Ordinary(
-                        request,
-                    ) => {
+                    crate::rpc::task_transport::wire::EncodedMethodRequest::Ordinary(request) => {
                         assert!(!passive.requires_control_progress());
                         prost::Message::encoded_len(&request)
                     }
-                    crate::native::task_transport::wire::EncodedMethodRequest::Control(request) => {
+                    crate::rpc::task_transport::wire::EncodedMethodRequest::Control(request) => {
                         assert!(passive.requires_control_progress());
                         prost::Message::encoded_len(&request)
                     }
@@ -950,7 +948,7 @@ mod tests {
     }
 
     #[test]
-    fn split_native_request_keeps_its_original_binding_through_replay_and_alias_exit() {
+    fn split_backend_request_keeps_its_original_binding_through_replay_and_alias_exit() {
         use super::super::queue_input::tests::Governed;
         use novarocks_attempt::input::SplitDeliveryRef;
         use novarocks_control_runtime::transaction::RuntimeLedger;
@@ -1010,7 +1008,7 @@ mod tests {
             assignment: SplitAssignmentIntent::new(node, SplitOffer::Seal, original.clone()),
             backing_bytes: 256,
         };
-        let mut store = NativeSplitPayloadStore {
+        let mut store = BackendSplitPayloadStore {
             requests: &mut requests,
             admission: &mut admission,
             next: &mut next,

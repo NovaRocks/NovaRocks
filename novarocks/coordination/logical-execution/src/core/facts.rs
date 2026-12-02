@@ -105,7 +105,7 @@ impl<'a> LogicalFacts<'a> {
                 .state
                 .attempt(attempt.activation.execution())
                 .and_then(|a| a.accepted_failure.as_ref()),
-            native_run_failure: attempt.native_run_failure.as_ref(),
+            backend_run_failure: attempt.backend_run_failure.as_ref(),
             authority_open: !core.business_closed() && attempt.establish.authority_open(),
             activated: attempt.activated,
             relay_started: attempt.relay_started,

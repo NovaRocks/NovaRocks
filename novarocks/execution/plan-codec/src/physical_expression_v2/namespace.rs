@@ -1252,9 +1252,7 @@ fn initial_source_floor(
     )?;
     source_floor = add(
         source_floor,
-        bytes::<novarocks_proto::physical_type_v2::FieldDefinition>(
-            table.fields.capacity(),
-        )?,
+        bytes::<novarocks_proto::physical_type_v2::FieldDefinition>(table.fields.capacity())?,
     )?;
     source_floor = add(
         source_floor,

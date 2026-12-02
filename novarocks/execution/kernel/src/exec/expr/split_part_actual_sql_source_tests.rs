@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 //! The actual SQL case with folding disabled retains the original emitted call and request authors.
-//! Prior native PASS alone does not establish that a call survived real constant folding.
+//! Prior PASS alone does not establish that a call survived real constant folding.
 use super::sql_test_source::sql_source;
 use super::string_batch_sql_source_tests::first_corpus_query;
 use arrow::datatypes::DataType;

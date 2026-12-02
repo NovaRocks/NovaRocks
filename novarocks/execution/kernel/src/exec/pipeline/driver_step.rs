@@ -261,7 +261,7 @@ impl<'a> DriverStep<'a> {
     }
 }
 
-/// Test callers get a real turn and the complete native step result. Quota and
+/// Test callers get a real turn and the complete step result. Quota and
 /// cross-step custody tests retain their own explicit TurnWork instead.
 #[cfg(test)]
 pub(super) fn with_test_step<T>(

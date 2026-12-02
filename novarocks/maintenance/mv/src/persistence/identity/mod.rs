@@ -18,7 +18,7 @@
 //! Durable MV identities and revisions.
 //!
 //! A format version, content revision, computation identity, publication
-//! identity, stable object/field identity, provider-native version, deployment
+//! identity, stable object/field identity, provider version, deployment
 //! owner, and process incarnation answer different questions. This module owns
 //! the durable domain types and deliberately cannot construct an owner or
 //! runtime incarnation.

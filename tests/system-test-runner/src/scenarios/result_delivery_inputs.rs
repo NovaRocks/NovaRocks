@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Independent Trino row literals for the retained Native segment properties.
+//! Independent Trino row literals for the retained segment properties.
 //! No production renderer, candidate output or historical receipt supplies an oracle.
 use anyhow::{Result, ensure};
 use std::time::Duration;
@@ -49,7 +49,7 @@ impl RetentionShape {
             Self::MinimumNewRow => &[1_048_568, 0],
         }
     }
-    pub(super) fn native_bytes(self) -> usize {
+    pub(super) fn bytes(self) -> usize {
         // Each ASCII scalar row is ["xxx"] (four JSON bytes) with the
         // carrier-neutral four-byte little-endian row length prefix.
         self.value_lengths().iter().map(|n| n + 8).sum()
@@ -62,7 +62,7 @@ impl RetentionShape {
         }
     }
     pub(super) fn independent_segments(self) -> Result<[Vec<u8>; 2]> {
-        let mut stream = Vec::with_capacity(self.native_bytes());
+        let mut stream = Vec::with_capacity(self.bytes());
         for &length in self.value_lengths() {
             stream.extend(u32::try_from(length + 4)?.to_le_bytes());
             stream.extend_from_slice(b"[\"");
@@ -70,13 +70,13 @@ impl RetentionShape {
             stream.extend_from_slice(b"\"]");
         }
         ensure!(
-            stream.len() == self.native_bytes(),
-            "independent Native row length differs"
+            stream.len() == self.bytes(),
+            "independent row length differs"
         );
         let second = stream.split_off(SEGMENT_BYTES);
         ensure!(
             stream.len() == SEGMENT_BYTES && second.len() == self.second_segment_bytes(),
-            "independent Native segment geometry differs"
+            "independent segment geometry differs"
         );
         Ok([stream, second])
     }
@@ -139,12 +139,12 @@ mod tests {
     }
 
     #[test]
-    fn normal_trino_literal_keeps_original_sql_and_two_native_segments() {
+    fn normal_trino_literal_keeps_original_sql_and_two_segments() {
         let shape = RetentionShape::Normal;
         let [first, second] = shape.independent_segments().unwrap();
         assert_eq!(first.len(), SEGMENT_BYTES);
         assert_eq!(second, [b'x', b'x', b'x', b'x', b'x', b'x', b'"', b']']);
-        assert_eq!(shape.native_bytes(), SEGMENT_BYTES + 8);
+        assert_eq!(shape.bytes(), SEGMENT_BYTES + 8);
         assert_eq!(shape.value_lengths(), [SEGMENT_BYTES]);
     }
 }

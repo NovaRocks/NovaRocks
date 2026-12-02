@@ -63,7 +63,7 @@ pub enum BlindSpot {
     /// region. Only the region it obtained is visible, and only if it obtained
     /// it through the process allocator; the sub-allocations inside it are not.
     CustomAllocator,
-    /// A linked native library, or an embedded runtime such as a JVM, that
+    /// A linked library, or an embedded runtime such as a JVM, that
     /// allocates through its own allocator entirely.
     NativeLibrary,
     /// Memory taken straight from the operating system — `mmap`, `VirtualAlloc`,
@@ -95,7 +95,7 @@ impl BlindSpot {
         match self {
             Self::DirectSystemAllocation => "direct-system-allocation",
             Self::CustomAllocator => "custom-allocator",
-            Self::NativeLibrary => "native-library",
+            Self::NativeLibrary => "library",
             Self::DirectMapping => "direct-mapping",
             Self::AllocatorRetentionAndFragmentation => "allocator-retention-and-fragmentation",
         }
@@ -114,7 +114,7 @@ impl BlindSpot {
                  the region itself was counted."
             }
             Self::NativeLibrary => {
-                "A linked native library or embedded runtime allocates through its own \
+                "A linked library or embedded runtime allocates through its own \
                  allocator, so none of its bytes pass through the counting wrapper."
             }
             Self::DirectMapping => {
@@ -163,7 +163,7 @@ pub enum MeasuredSource {
     AllocatorInternals,
     /// A subsystem's own published counter for the arena or pool it manages.
     CustomAllocator,
-    /// A native library's or embedded runtime's own published counter.
+    /// A library's or embedded runtime's own published counter.
     NativeLibrary,
     /// The operating system's process-level reading, such as the resident set
     /// size or the working set.
@@ -177,7 +177,7 @@ impl MeasuredSource {
             Self::RustGlobalAllocator => "rust-global-allocator",
             Self::AllocatorInternals => "allocator-internals",
             Self::CustomAllocator => "custom-allocator",
-            Self::NativeLibrary => "native-library",
+            Self::NativeLibrary => "library",
             Self::OperatingSystemResident => "operating-system-resident",
         }
     }

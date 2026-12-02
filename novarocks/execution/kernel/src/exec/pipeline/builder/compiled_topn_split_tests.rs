@@ -261,7 +261,7 @@ fn dop(max: u32) -> PipelineDopDomain {
     }
 }
 
-/// A native-exchange hash scheme over `b` alone.
+/// A exchange hash scheme over `b` alone.
 fn hash(key: ValueId) -> Distribution {
     Distribution::Hash {
         keys: Box::from([key]),
@@ -275,7 +275,7 @@ fn hash(key: ValueId) -> Distribution {
                     requires_power_of_two: true,
                 },
             },
-            definition: HashDefinition::native_exchange(),
+            definition: HashDefinition::exchange(),
         },
     }
 }
@@ -585,7 +585,7 @@ fn compile(package: FragmentPackage, pipeline_dop: usize, result: bool) -> Arc<L
     )
 }
 
-/// Delivers every encoded frame to the receiver port, as the native data plane
+/// Delivers every encoded frame to the receiver port, as the data plane
 /// does after its wire hop, and records the rows each frame carried between
 /// each sender and destination instance.
 struct RecordingTransmitter {

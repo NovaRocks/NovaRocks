@@ -1,4 +1,4 @@
-//! Validated, role-neutral values a native query addresses a backend with.
+//! Validated, role-neutral values a query addresses a backend with.
 //!
 //! `QueryControlEndpoint` is the endpoint half of a backend descriptor;
 //! `RuntimeFilterContribution` is the runtime-filter installation a query

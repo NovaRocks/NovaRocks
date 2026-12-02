@@ -46,8 +46,8 @@ use novarocks_execution::task_execution::{
     ExchangeTopology, FrozenBytes, OperationEnvelope, ParticipationRef, PlanNodeId, TaskDescriptor,
     TaskIdentity,
 };
-use novarocks_proto_codec::lifecycle::ScanRangeParams;
 use novarocks_proto::novarocks as proto;
+use novarocks_proto_codec::lifecycle::ScanRangeParams;
 use novarocks_spi::connector::CatalogHandle;
 use novarocks_task_codec::creation::{create_task_operation_encoded_len, encode_creation_metadata};
 use novarocks_types::UniqueId;
@@ -55,7 +55,7 @@ use prost::Message;
 
 use super::error::TaskExecutionError;
 use super::intent::OPERATION_FIXED_BYTES;
-use crate::native::fragment_encoder::frozen::FragmentArtifact;
+use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
 
 /// One producer of a shared exchange edge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -318,7 +318,7 @@ pub(crate) struct TaskTopologyView {
 }
 
 impl TaskTopologyView {
-    pub(crate) fn check_native_cardinality(
+    pub(crate) fn check_cardinality(
         outbound_edges: usize,
         inbound_nodes: usize,
     ) -> Result<(), TaskExecutionError> {
@@ -330,7 +330,7 @@ impl TaskTopologyView {
         ] {
             if count > MAX_TOPOLOGY_ENTRIES {
                 return Err(TaskExecutionError::Schedule(format!(
-                    "task topology has {count} {entries}, exceeding the native limit of {MAX_TOPOLOGY_ENTRIES}"
+                    "task topology has {count} {entries}, exceeding the limit of {MAX_TOPOLOGY_ENTRIES}"
                 )));
             }
         }
@@ -649,10 +649,7 @@ impl TaskCreationSeed {
                 .ok_or_else(failure)?
         );
         if let Some(handles) = self.catalog_handles.as_deref() {
-            array!(
-                novarocks_proto::catalog::CatalogHandle,
-                handles.len()
-            );
+            array!(novarocks_proto::catalog::CatalogHandle, handles.len());
             for handle in handles {
                 array!(
                     u8,
@@ -878,7 +875,7 @@ impl Clone for CreateTaskIntent {
         let retention = self.retention.as_ref().map(|lease| {
             lease
                 .try_clone()
-                .expect("original Native input alias count remains representable")
+                .expect("original Input alias count remains representable")
         });
         Self {
             original: Arc::clone(&self.original),
@@ -988,7 +985,7 @@ pub(crate) mod tests {
     use prost::Message;
 
     use super::*;
-    use crate::native::fragment_encoder::frozen::FragmentArtifact;
+    use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
 
     thread_local! {
         static METADATA_FREEZES: Cell<usize> = const { Cell::new(0) };
@@ -1023,7 +1020,7 @@ pub(crate) mod tests {
     }
 
     fn producer_artifact() -> Arc<FragmentArtifact> {
-        crate::native::fragment_encoder::frozen::tests::frozen_package(
+        crate::rpc::fragment_encoder::frozen::tests::frozen_package(
             1,
             0,
             [5; 16],

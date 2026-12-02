@@ -8,10 +8,8 @@ use base64::{
     alphabet::URL_SAFE,
     engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
 };
+use novarocks_query::session_value::{PreparedStatementDefinition, PreparedStatementSnapshot};
 use novarocks_sql_parser::parser::validate_statement_syntax;
-use novarocks_query::session_value::{
-    PreparedStatementDefinition, PreparedStatementSnapshot,
-};
 use std::{collections::BTreeMap, sync::Arc};
 use zstd_safe::{DCtx, InBuffer, OutBuffer};
 

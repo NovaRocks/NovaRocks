@@ -21,7 +21,6 @@
 use super::{PumpRecordError, project_task_error};
 use crate::{
     control_runtime::actor::{FrontendActor, FrontendInput},
-    native::data_runtime::FrontendDataRuntime,
     query_execution::{
         connector_domain::TaskUpdateRequest,
         split_assignment::{
@@ -35,6 +34,7 @@ use crate::{
             },
         },
     },
+    rpc::data_runtime::FrontendDataRuntime,
     task_execution::{error::TaskExecutionError, pump_health::PumpCloseUnresolved},
     wake::StatusIntakeWake,
 };
@@ -56,8 +56,8 @@ use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_contract::{
     PlanNodeId, SplitAssignmentIntent, TaskDomainUpdate, TaskIdentity, TaskOperationId,
 };
-use novarocks_proto_codec::{FieldPath, lifecycle::QueryExecutionId};
 use novarocks_proto::connector_read as wire;
+use novarocks_proto_codec::{FieldPath, lifecycle::QueryExecutionId};
 use novarocks_query::execution_error::ExecutionFailureInput;
 use novarocks_spi::connector::read_stack::SplitSourceProfile;
 use novarocks_task_codec::domain::{WireContent, split_offer, wire_split_assignment};

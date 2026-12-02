@@ -535,10 +535,7 @@ fn service_error(
 ) -> TrinoQueryError {
     if let Some(input) = error.execution_failure() {
         let publication =
-            novarocks_query::execution_error::data_mutation_publication_effect(
-                error,
-                "add_files",
-            );
+            novarocks_query::execution_error::data_mutation_publication_effect(error, "add_files");
         let public_effect = StatementExternalEffectDisposition::combine(
             StatementExternalEffectDisposition::combine(
                 error.external_effect_disposition(),

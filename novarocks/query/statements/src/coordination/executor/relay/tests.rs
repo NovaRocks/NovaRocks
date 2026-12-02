@@ -830,9 +830,7 @@ async fn accepted_failure_beats_queued_segment_and_window_exits_with_actual_payl
     let original = protocol("original accepted governed cancellation");
     consumer
         .execute(
-            novarocks_logical_execution::effect::ConsumerEffect::PublishFailure(
-                original.clone(),
-            ),
+            novarocks_logical_execution::effect::ConsumerEffect::PublishFailure(original.clone()),
         )
         .await;
     assert_eq!(capacity.snapshot().held_positions.iter().sum::<usize>(), 1);
@@ -987,7 +985,7 @@ async fn supervised_failure_drains_original_relay_reply_once_and_rejects_late_re
 
 // Data-plane component tier: Core's replacement policy/qualification is covered
 // by its public tests. This uses one original client transport and two passive
-// activation identities; it never claims an actual Native/AP Scope exited.
+// activation identities; it never claims an actual Backend/AP Scope exited.
 #[tokio::test]
 async fn successor_segment_uses_same_original_global_client_stream_while_predecessor_cleanup_is_held()
  {

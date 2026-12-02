@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 mod runtime_control;
 
-use crate::backend_task_execution::NativeQueryExecutionResourceSnapshot;
+use crate::backend_task_execution::RpcQueryExecutionResourceSnapshot;
 use crate::management_http::RoleMetricsRenderer;
 use novarocks_memory::attribution::readout::{
     AttributionSnapshot, CLASS_LABELS, PRODUCTION_LABELS,
@@ -36,8 +36,8 @@ use prometheus::{
 /// leak a foreign role's metric families through the BE management endpoint.
 pub struct BackendMetricsRegistry {
     registry: Registry,
-    native_query_resources:
-        Option<std::sync::Arc<dyn Fn() -> NativeQueryExecutionResourceSnapshot + Send + Sync>>,
+    rpc_query_resources:
+        Option<std::sync::Arc<dyn Fn() -> RpcQueryExecutionResourceSnapshot + Send + Sync>>,
     worker_node: Option<novarocks_worker::WorkerTaskControl>,
     worker_node_gauges: IntGaugeVec,
     worker_node_snapshot_available: IntGauge,
@@ -589,9 +589,9 @@ fn signed_gauge_value(bytes: i128) -> i64 {
     bytes.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
-// Native query resource gauges are process-global. Serialize their owner
+// query resource gauges are process-global. Serialize their owner
 // snapshot, gauge update, and collection across concurrent management scrapes.
-pub(crate) static NATIVE_QUERY_RESOURCE_SCRAPE_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static RPC_QUERY_RESOURCE_SCRAPE_LOCK: Mutex<()> = Mutex::new(());
 
 impl BackendMetricsRegistry {
     pub fn new() -> Result<Self, String> {
@@ -714,28 +714,28 @@ impl BackendMetricsRegistry {
             Box::new(Lazy::force(&BACKEND_QUERY_EXECUTION_RESOURCES).clone())
                 as Box<dyn prometheus::core::Collector>,
             Box::new(Lazy::force(&BACKEND_TASK_EXECUTION_TASKS_CREATED).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_AUTHENTICATION_FAILURES).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_TLS_FAILURES).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_AUTHENTICATION_FAILURES).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_TLS_FAILURES).clone()),
             Box::new(Lazy::force(&BACKEND_CONNECTOR_WRITE_WRITER_OPENS).clone()),
             Box::new(Lazy::force(&BACKEND_CONNECTOR_WRITE_WRITER_TOTALS).clone()),
             Box::new(Lazy::force(&BACKEND_CONNECTOR_WRITE_WRITER_ABORTS).clone()),
             Box::new(Lazy::force(&BACKEND_CONNECTOR_WRITE_ROOT_SET_PEAK).clone()),
             Box::new(Lazy::force(&BACKEND_TASK_RESULT_TERMINALS).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_INGRESS_SLOTS).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_INGRESS_WAIT_OLDEST_SINCE).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_INGRESS_LAST_PROGRESS).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_INGRESS_REJECTIONS).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_INGRESS_WAIT_MICROSECONDS).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_INGRESS_REQUEST_BYTES).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_INGRESS_FRAME_LIMIT_BYTES).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_RESPONSE_BACKINGS).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_TRANSPORT_POSITIONS).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_TRANSPORT_REFUSED).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_LANE_CONNECTIONS).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_LANE_STREAMS).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_BLOCKING_QUEUE_WAIT).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_INGRESS_SLOTS).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_INGRESS_LAST_PROGRESS).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_INGRESS_REJECTIONS).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_INGRESS_WAIT_MICROSECONDS).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_INGRESS_REQUEST_BYTES).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_INGRESS_FRAME_LIMIT_BYTES).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_RESPONSE_BACKINGS).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_TRANSPORT_POSITIONS).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_TRANSPORT_REFUSED).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_LANE_CONNECTIONS).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_LANE_STREAMS).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_BLOCKING_QUEUE_WAIT).clone()),
             Box::new(Lazy::force(&BACKEND_EXCHANGE_GRANT_EVENTS).clone()),
-            Box::new(Lazy::force(&BACKEND_NATIVE_ASYNC_FIRST_POLL_LAG).clone()),
+            Box::new(Lazy::force(&BACKEND_RPC_ASYNC_FIRST_POLL_LAG).clone()),
             Box::new(Lazy::force(&BACKEND_SATURATION_SOURCE_AVAILABLE).clone()),
         ];
         for collector in collectors {
@@ -763,7 +763,7 @@ impl BackendMetricsRegistry {
         Ok(Self {
             runtime_control: runtime_control::RuntimeControlMetrics::new(&registry)?,
             registry,
-            native_query_resources: None,
+            rpc_query_resources: None,
             worker_node: None,
             worker_node_gauges,
             worker_node_snapshot_available,
@@ -868,13 +868,13 @@ impl BackendMetricsRegistry {
     ) -> Result<Self, String> {
         if let Some(owner) = owner {
             let bytes = IntGauge::new(
-                "novarocks_backend_native_transport_attributed_bytes",
-                "Signed tagged allocation bytes observed for the shared Native transport service.",
+                "novarocks_backend_rpc_transport_attributed_bytes",
+                "Signed tagged allocation bytes observed for the shared RPC transport service.",
             )
             .map_err(|error| error.to_string())?;
             let covered = IntGauge::new(
-                "novarocks_backend_native_transport_attribution_covered",
-                "Whether the shared Native transport service obtained observation lanes.",
+                "novarocks_backend_rpc_transport_attribution_covered",
+                "Whether the shared RPC transport service obtained observation lanes.",
             )
             .map_err(|error| error.to_string())?;
             self.registry
@@ -896,11 +896,11 @@ impl BackendMetricsRegistry {
         self
     }
 
-    pub fn with_native_query_resources(
+    pub fn with_rpc_query_resources(
         mut self,
-        observation: std::sync::Arc<dyn Fn() -> NativeQueryExecutionResourceSnapshot + Send + Sync>,
+        observation: std::sync::Arc<dyn Fn() -> RpcQueryExecutionResourceSnapshot + Send + Sync>,
     ) -> Self {
-        self.native_query_resources = Some(observation);
+        self.rpc_query_resources = Some(observation);
         self
     }
 
@@ -1083,10 +1083,10 @@ impl BackendMetricsRegistry {
                 }
             }
         }
-        let _query_resource_scrape_guard = self.native_query_resources.as_ref().map(|_| {
-            NATIVE_QUERY_RESOURCE_SCRAPE_LOCK
+        let _query_resource_scrape_guard = self.rpc_query_resources.as_ref().map(|_| {
+            RPC_QUERY_RESOURCE_SCRAPE_LOCK
                 .lock()
-                .expect("native query resource scrape lock")
+                .expect("query resource scrape lock")
         });
         if let Some((observation, gauges)) = &self.process_memory {
             let (counted, physical) = (observation.sample)();
@@ -1100,7 +1100,7 @@ impl BackendMetricsRegistry {
         // Contexts leave only through the original instance resource teardown. The owner is
         // the only source for these gauges, and the lock keeps concurrent
         // scrapes from publishing snapshots out of order.
-        if let Some(observation) = &self.native_query_resources {
+        if let Some(observation) = &self.rpc_query_resources {
             let snapshot = observation();
             publish_backend_query_execution_resource(
                 "native_query_contexts_active",
@@ -1347,205 +1347,204 @@ static BACKEND_QUERY_EXECUTION_RESOURCES: Lazy<IntGaugeVec> = Lazy::new(|| {
     .expect("construct novarocks_backend_query_execution_resources")
 });
 
-static BACKEND_NATIVE_INGRESS_SLOTS: Lazy<IntGaugeVec> = Lazy::new(|| {
+static BACKEND_RPC_INGRESS_SLOTS: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_native_ingress_slots",
-            "Current and configured Native ingress slots by method class and phase.",
+            "novarocks_backend_rpc_ingress_slots",
+            "Current and configured RPC ingress slots by method class and phase.",
         ),
         &["class", "phase", "dimension"],
     )
-    .expect("construct Native ingress slot gauge")
+    .expect("construct RPC ingress slot gauge")
 });
 
-static BACKEND_NATIVE_INGRESS_WAIT_OLDEST_SINCE: Lazy<IntGaugeVec> = Lazy::new(|| {
+static BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_native_ingress_oldest_wait_since_unixtime_seconds",
-            "Start time of the oldest currently waiting Native request, or zero when none.",
+            "novarocks_backend_rpc_ingress_oldest_wait_since_unixtime_seconds",
+            "Start time of the oldest currently waiting Request, or zero when none.",
         ),
         &["class"],
     )
-    .expect("construct Native oldest wait gauge")
+    .expect("construct RPC oldest wait gauge")
 });
 
-static BACKEND_NATIVE_INGRESS_LAST_PROGRESS: Lazy<IntGaugeVec> = Lazy::new(|| {
+static BACKEND_RPC_INGRESS_LAST_PROGRESS: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_native_ingress_last_progress_unixtime_seconds",
-            "Last Native gate transition, as Unix time seconds.",
+            "novarocks_backend_rpc_ingress_last_progress_unixtime_seconds",
+            "Last RPC gate transition, as Unix time seconds.",
         ),
         &["class"],
     )
-    .expect("construct Native ingress progress gauge")
+    .expect("construct RPC ingress progress gauge")
 });
 
-static BACKEND_NATIVE_INGRESS_REJECTIONS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
+static BACKEND_RPC_INGRESS_REJECTIONS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
     prometheus::IntCounterVec::new(
         Opts::new(
-            "novarocks_backend_native_ingress_rejections_total",
-            "Cumulative Native gate and frame rejections.",
+            "novarocks_backend_rpc_ingress_rejections_total",
+            "Cumulative RPC gate and frame rejections.",
         ),
         &["class", "reason"],
     )
-    .expect("construct Native ingress rejection counter")
+    .expect("construct RPC ingress rejection counter")
 });
 
-static BACKEND_NATIVE_INGRESS_WAIT_MICROSECONDS: Lazy<prometheus::IntCounterVec> =
-    Lazy::new(|| {
-        prometheus::IntCounterVec::new(
-            Opts::new(
-                "novarocks_backend_native_ingress_wait_microseconds_total",
-                "Cumulative wait for a Native running slot, in microseconds.",
-            ),
-            &["class"],
-        )
-        .expect("construct Native ingress wait counter")
-    });
+static BACKEND_RPC_INGRESS_WAIT_MICROSECONDS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
+    prometheus::IntCounterVec::new(
+        Opts::new(
+            "novarocks_backend_rpc_ingress_wait_microseconds_total",
+            "Cumulative wait for an RPC running slot, in microseconds.",
+        ),
+        &["class"],
+    )
+    .expect("construct RPC ingress wait counter")
+});
 
-static BACKEND_NATIVE_INGRESS_REQUEST_BYTES: Lazy<HistogramVec> = Lazy::new(|| {
+static BACKEND_RPC_INGRESS_REQUEST_BYTES: Lazy<HistogramVec> = Lazy::new(|| {
     HistogramVec::new(
-        HistogramOpts::new("novarocks_backend_native_ingress_request_body_bytes", "Observed Native unary request body bytes before Prost construction; incomplete bodies are recorded separately.")
+        HistogramOpts::new("novarocks_backend_rpc_ingress_request_body_bytes", "Observed RPC unary request body bytes before Prost construction; incomplete bodies are recorded separately.")
             .buckets(vec![4096.0, 65536.0, 1048576.0, 4194304.0, 16777216.0, 50331648.0, 67108869.0]),
         &["class", "outcome"],
-    ).expect("construct Native request body histogram")
+    ).expect("construct RPC request body histogram")
 });
 
-static BACKEND_NATIVE_INGRESS_FRAME_LIMIT_BYTES: Lazy<IntGaugeVec> = Lazy::new(|| {
+static BACKEND_RPC_INGRESS_FRAME_LIMIT_BYTES: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
-        Opts::new("novarocks_backend_native_ingress_frame_limit_bytes", "Configured per-message decoded request limit; this is a rule, not concurrent utilization."),
+        Opts::new("novarocks_backend_rpc_ingress_frame_limit_bytes", "Configured per-message decoded request limit; this is a rule, not concurrent utilization."),
         &["class"],
-    ).expect("construct Native frame limit gauge")
+    ).expect("construct RPC frame limit gauge")
 });
 
-static BACKEND_NATIVE_RESPONSE_BACKINGS: Lazy<IntGaugeVec> = Lazy::new(|| {
+static BACKEND_RPC_RESPONSE_BACKINGS: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_native_response_backings",
+            "novarocks_backend_rpc_response_backings",
             "Response bodies and handed-off DATA backings still retaining their ingress permit.",
         ),
         &["class", "kind"],
     )
-    .expect("construct Native response backing gauge")
+    .expect("construct Response backing gauge")
 });
 
-static BACKEND_NATIVE_TRANSPORT_POSITIONS: Lazy<IntGaugeVec> = Lazy::new(|| {
+static BACKEND_RPC_TRANSPORT_POSITIONS: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_native_transport_positions",
-            "Native connection admission positions by class and kind: live connections \
+            "novarocks_backend_rpc_transport_positions",
+            "RPC connection admission positions by class and kind: live connections \
              (until their IO is dropped) and bootstrapping handshakes, used and limit.",
         ),
         &["class", "kind", "dimension"],
     )
-    .expect("construct Native transport position gauge")
+    .expect("construct RPC transport position gauge")
 });
 
-static BACKEND_NATIVE_TRANSPORT_REFUSED: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
+static BACKEND_RPC_TRANSPORT_REFUSED: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
     prometheus::IntCounterVec::new(
         Opts::new(
-            "novarocks_backend_native_transport_refused_connections_total",
-            "Native connections accepted or dialed and refused for lack of a position.",
+            "novarocks_backend_rpc_transport_refused_connections_total",
+            "RPC connections accepted or dialed and refused for lack of a position.",
         ),
         &["class"],
     )
-    .expect("construct Native transport refusal counter")
+    .expect("construct RPC transport refusal counter")
 });
 
-static BACKEND_NATIVE_LANE_CONNECTIONS: Lazy<IntGaugeVec> = Lazy::new(|| {
+static BACKEND_RPC_LANE_CONNECTIONS: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_native_lane_connections",
-            "Live Native connections bound to a lane: sealed incoming and established outgoing.",
+            "novarocks_backend_rpc_lane_connections",
+            "Live RPC connections bound to a lane: sealed incoming and established outgoing.",
         ),
         &["lane"],
     )
-    .expect("construct Native lane connection gauge")
+    .expect("construct RPC lane connection gauge")
 });
 
-static BACKEND_NATIVE_LANE_STREAMS: Lazy<IntGaugeVec> = Lazy::new(|| {
+static BACKEND_RPC_LANE_STREAMS: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_native_lane_streams",
-            "Native stream positions by lane and direction, held until the response body ends \
+            "novarocks_backend_rpc_lane_streams",
+            "RPC stream positions by lane and direction, held until the response body ends \
              or is dropped; used and limit (an outgoing limit is per connection).",
         ),
         &["lane", "direction", "dimension"],
     )
-    .expect("construct Native lane stream gauge")
+    .expect("construct RPC lane stream gauge")
 });
 
-/// Publishes the Backend's Native admission transitions. It only writes
+/// Publishes the Backend's Admission transitions. It only writes
 /// gauges; admission never reads them.
 #[derive(Debug, Default)]
-pub struct BackendNativeTransportMetrics;
+pub struct BackendRpcTransportMetrics;
 
-impl crate::native_lane::NativeTransportObserver for BackendNativeTransportMetrics {
+impl crate::rpc_lane::RpcTransportObserver for BackendRpcTransportMetrics {
     fn positions(
         &self,
-        class: crate::native_transport_admission::TransportClass,
-        kind: crate::native_lane::PositionKind,
+        class: crate::rpc_transport_admission::TransportClass,
+        kind: crate::rpc_lane::PositionKind,
         used: usize,
         limit: usize,
     ) {
         for (dimension, value) in [("used", used), ("limit", limit)] {
-            BACKEND_NATIVE_TRANSPORT_POSITIONS
+            BACKEND_RPC_TRANSPORT_POSITIONS
                 .with_label_values(&[class.label(), kind.label(), dimension])
                 .set(i64::try_from(value).unwrap_or(i64::MAX));
         }
     }
 
-    fn refused(&self, class: crate::native_transport_admission::TransportClass) {
-        BACKEND_NATIVE_TRANSPORT_REFUSED
+    fn refused(&self, class: crate::rpc_transport_admission::TransportClass) {
+        BACKEND_RPC_TRANSPORT_REFUSED
             .with_label_values(&[class.label()])
             .inc();
     }
 
-    fn lane_connections(&self, lane: crate::native_lane::NativeLane, delta: i64) {
-        BACKEND_NATIVE_LANE_CONNECTIONS
+    fn lane_connections(&self, lane: crate::rpc_lane::RpcLane, delta: i64) {
+        BACKEND_RPC_LANE_CONNECTIONS
             .with_label_values(&[lane.label()])
             .add(delta);
     }
 
     fn lane_streams(
         &self,
-        lane: crate::native_lane::NativeLane,
-        direction: crate::native_lane::StreamDirection,
+        lane: crate::rpc_lane::RpcLane,
+        direction: crate::rpc_lane::StreamDirection,
         delta: i64,
     ) {
-        BACKEND_NATIVE_LANE_STREAMS
+        BACKEND_RPC_LANE_STREAMS
             .with_label_values(&[lane.label(), direction.label(), "used"])
             .add(delta);
     }
 
     fn lane_stream_limit(
         &self,
-        lane: crate::native_lane::NativeLane,
-        direction: crate::native_lane::StreamDirection,
+        lane: crate::rpc_lane::RpcLane,
+        direction: crate::rpc_lane::StreamDirection,
         limit: usize,
     ) {
-        BACKEND_NATIVE_LANE_STREAMS
+        BACKEND_RPC_LANE_STREAMS
             .with_label_values(&[lane.label(), direction.label(), "limit"])
             .set(i64::try_from(limit).unwrap_or(i64::MAX));
     }
 }
 
 /// The observer a Backend installs on its process transport admission.
-pub fn backend_native_transport_observer()
--> std::sync::Arc<dyn crate::native_lane::NativeTransportObserver> {
-    std::sync::Arc::new(BackendNativeTransportMetrics)
+pub fn backend_rpc_transport_observer() -> std::sync::Arc<dyn crate::rpc_lane::RpcTransportObserver>
+{
+    std::sync::Arc::new(BackendRpcTransportMetrics)
 }
 
-static BACKEND_NATIVE_BLOCKING_QUEUE_WAIT: Lazy<HistogramVec> = Lazy::new(|| {
+static BACKEND_RPC_BLOCKING_QUEUE_WAIT: Lazy<HistogramVec> = Lazy::new(|| {
     HistogramVec::new(
         HistogramOpts::new(
-            "novarocks_backend_native_blocking_queue_wait_seconds",
-            "Time from ordinary Native spawn_blocking submission to closure start.",
+            "novarocks_backend_rpc_blocking_queue_wait_seconds",
+            "Time from ordinary RPC spawn_blocking submission to closure start.",
         )
         .buckets(vec![0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 300.0]),
         &["method"],
     )
-    .expect("construct Native blocking queue wait histogram")
+    .expect("construct RPC blocking queue wait histogram")
 });
 
 static BACKEND_EXCHANGE_GRANT_EVENTS: Lazy<IntCounterVec> = Lazy::new(|| {
@@ -1561,16 +1560,16 @@ pub(crate) fn exchange_grant_event(event: &'static str) {
         .inc();
 }
 
-static BACKEND_NATIVE_ASYNC_FIRST_POLL_LAG: Lazy<HistogramVec> = Lazy::new(|| {
+static BACKEND_RPC_ASYNC_FIRST_POLL_LAG: Lazy<HistogramVec> = Lazy::new(|| {
     HistogramVec::new(
         HistogramOpts::new(
-            "novarocks_backend_native_async_first_poll_lag_seconds",
-            "Delay between the Native Tower call and first poll of its admission future.",
+            "novarocks_backend_rpc_async_first_poll_lag_seconds",
+            "Delay between the RPC Tower call and first poll of its admission future.",
         )
         .buckets(vec![0.0001, 0.001, 0.01, 0.1, 1.0, 10.0]),
         &["class"],
     )
-    .expect("construct Native async first-poll lag histogram")
+    .expect("construct RPC async first-poll lag histogram")
 });
 
 static BACKEND_SATURATION_SOURCE_AVAILABLE: Lazy<IntGaugeVec> = Lazy::new(|| {
@@ -1647,13 +1646,13 @@ static BACKEND_CONNECTOR_WRITE_DEBUG_FAULTS: Lazy<prometheus::IntCounterVec> = L
     .expect("construct novarocks_backend_connector_write_debug_faults_total")
 });
 
-/// Native task result sessions that reached one accepted terminal.
+/// Task result sessions that reached one accepted terminal.
 /// `finished` is the owner-side publication of successful Root EOF.
 static BACKEND_TASK_RESULT_TERMINALS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
     prometheus::IntCounterVec::new(
         Opts::new(
             "novarocks_backend_task_result_terminals_total",
-            "Cumulative accepted native task result terminals, by terminal.",
+            "Cumulative accepted task result terminals, by terminal.",
         ),
         &["terminal"],
     )
@@ -1676,30 +1675,30 @@ static BACKEND_CONNECTOR_WRITE_ROOT_SET_PEAK: Lazy<IntGaugeVec> = Lazy::new(|| {
 static BACKEND_CONNECTOR_WRITE_ROOT_SET_PEAK_BYTES: AtomicU64 = AtomicU64::new(0);
 static BACKEND_CONNECTOR_WRITE_ROOT_SET_PEAK_ENTRIES: AtomicU64 = AtomicU64::new(0);
 
-static BACKEND_NATIVE_AUTHENTICATION_FAILURES: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
+static BACKEND_RPC_AUTHENTICATION_FAILURES: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
     prometheus::IntCounterVec::new(
         Opts::new(
-            "novarocks_native_authentication_failures_total",
-            "Cumulative rejected Native caller authentication attempts.",
+            "novarocks_rpc_authentication_failures_total",
+            "Cumulative rejected Caller authentication attempts.",
         ),
         &["reason"],
     )
-    .expect("construct novarocks_native_authentication_failures_total")
+    .expect("construct novarocks_rpc_authentication_failures_total")
 });
 
-static BACKEND_NATIVE_TLS_FAILURES: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
+static BACKEND_RPC_TLS_FAILURES: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
     prometheus::IntCounterVec::new(
         Opts::new(
-            "novarocks_native_tls_failures_total",
-            "Cumulative Native TLS handshake failures.",
+            "novarocks_rpc_tls_failures_total",
+            "Cumulative RPC TLS handshake failures.",
         ),
         &["phase", "reason"],
     )
-    .expect("construct novarocks_native_tls_failures_total")
+    .expect("construct novarocks_rpc_tls_failures_total")
 });
 
-static BACKEND_NATIVE_AUTH_FAILURE_LOG_SAMPLE: AtomicU64 = AtomicU64::new(0);
-static BACKEND_NATIVE_TLS_FAILURE_LOG_SAMPLE: AtomicU64 = AtomicU64::new(0);
+static BACKEND_RPC_AUTH_FAILURE_LOG_SAMPLE: AtomicU64 = AtomicU64::new(0);
+static BACKEND_RPC_TLS_FAILURE_LOG_SAMPLE: AtomicU64 = AtomicU64::new(0);
 
 /// One driver attempted to open its own connector writer. `outcome` is a
 /// closed vocabulary: `opened` or `failed`.
@@ -1771,27 +1770,27 @@ fn publish_monotonic_peak(peak: &AtomicU64, gauge: &prometheus::IntGauge, value:
     }
 }
 
-pub fn record_backend_native_authentication_failure() {
-    BACKEND_NATIVE_AUTHENTICATION_FAILURES
+pub fn record_backend_rpc_authentication_failure() {
+    BACKEND_RPC_AUTHENTICATION_FAILURES
         .with_label_values(&["authentication"])
         .inc();
-    if BACKEND_NATIVE_AUTH_FAILURE_LOG_SAMPLE
+    if BACKEND_RPC_AUTH_FAILURE_LOG_SAMPLE
         .fetch_add(1, Ordering::Relaxed)
         .is_multiple_of(64)
     {
         tracing::warn!(
             role = "be",
             reason = "authentication",
-            "rejected native caller authentication"
+            "rejected caller authentication"
         );
     }
 }
 
-pub fn record_backend_native_tls_handshake_failure() {
-    BACKEND_NATIVE_TLS_FAILURES
+pub fn record_backend_rpc_tls_handshake_failure() {
+    BACKEND_RPC_TLS_FAILURES
         .with_label_values(&["handshake", "transport_configuration"])
         .inc();
-    if BACKEND_NATIVE_TLS_FAILURE_LOG_SAMPLE
+    if BACKEND_RPC_TLS_FAILURE_LOG_SAMPLE
         .fetch_add(1, Ordering::Relaxed)
         .is_multiple_of(64)
     {
@@ -1799,7 +1798,7 @@ pub fn record_backend_native_tls_handshake_failure() {
             role = "be",
             phase = "handshake",
             reason = "transport_configuration",
-            "rejected native TLS handshake"
+            "rejected RPC TLS handshake"
         );
     }
 }
@@ -1818,84 +1817,84 @@ fn unix_time_seconds() -> i64 {
         .map_or(0, |elapsed| elapsed.as_secs().min(i64::MAX as u64) as i64)
 }
 
-/// The Native listener owns these slots. Each transition is published at its
+/// The RPC listener owns these slots. Each transition is published at its
 /// owner, so management collection never acquires the gate or Worker locks.
-pub(crate) fn initialize_native_ingress_class(
+pub(crate) fn initialize_rpc_ingress_class(
     class: &'static str,
     running_limit: usize,
     waiting_limit: usize,
     request_limit: usize,
 ) {
     for (phase, limit) in [("running", running_limit), ("waiting", waiting_limit)] {
-        BACKEND_NATIVE_INGRESS_SLOTS
+        BACKEND_RPC_INGRESS_SLOTS
             .with_label_values(&[class, phase, "limit"])
             .set(limit as i64);
-        let _ = BACKEND_NATIVE_INGRESS_SLOTS.get_metric_with_label_values(&[class, phase, "used"]);
+        let _ = BACKEND_RPC_INGRESS_SLOTS.get_metric_with_label_values(&[class, phase, "used"]);
     }
-    BACKEND_NATIVE_INGRESS_FRAME_LIMIT_BYTES
+    BACKEND_RPC_INGRESS_FRAME_LIMIT_BYTES
         .with_label_values(&[class])
         .set(request_limit as i64);
-    let _ = BACKEND_NATIVE_INGRESS_WAIT_OLDEST_SINCE.get_metric_with_label_values(&[class]);
-    let _ = BACKEND_NATIVE_INGRESS_LAST_PROGRESS.get_metric_with_label_values(&[class]);
+    let _ = BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE.get_metric_with_label_values(&[class]);
+    let _ = BACKEND_RPC_INGRESS_LAST_PROGRESS.get_metric_with_label_values(&[class]);
     for kind in ["body", "data_backing"] {
-        let _ = BACKEND_NATIVE_RESPONSE_BACKINGS.get_metric_with_label_values(&[class, kind]);
+        let _ = BACKEND_RPC_RESPONSE_BACKINGS.get_metric_with_label_values(&[class, kind]);
     }
     BACKEND_SATURATION_SOURCE_AVAILABLE
         .with_label_values(&["native_ingress"])
         .set(1);
 }
 
-pub(crate) fn native_ingress_slot_change(class: &'static str, phase: &'static str, delta: i64) {
-    BACKEND_NATIVE_INGRESS_SLOTS
+pub(crate) fn rpc_ingress_slot_change(class: &'static str, phase: &'static str, delta: i64) {
+    BACKEND_RPC_INGRESS_SLOTS
         .with_label_values(&[class, phase, "used"])
         .add(delta);
-    BACKEND_NATIVE_INGRESS_LAST_PROGRESS
+    BACKEND_RPC_INGRESS_LAST_PROGRESS
         .with_label_values(&[class])
         .set(unix_time_seconds());
 }
 
-pub(crate) fn native_ingress_oldest_wait_since(class: &'static str, since: i64) {
-    BACKEND_NATIVE_INGRESS_WAIT_OLDEST_SINCE
+pub(crate) fn rpc_ingress_oldest_wait_since(class: &'static str, since: i64) {
+    BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE
         .with_label_values(&[class])
         .set(since);
 }
 
-pub(crate) fn native_ingress_waited(class: &'static str, duration: std::time::Duration) {
-    BACKEND_NATIVE_INGRESS_WAIT_MICROSECONDS
+pub(crate) fn rpc_ingress_waited(class: &'static str, duration: std::time::Duration) {
+    BACKEND_RPC_INGRESS_WAIT_MICROSECONDS
         .with_label_values(&[class])
         .inc_by(duration.as_micros().min(u64::MAX as u128) as u64);
 }
 
-pub(crate) fn native_ingress_rejected(class: &'static str, reason: &'static str) {
-    BACKEND_NATIVE_INGRESS_REJECTIONS
+pub(crate) fn rpc_ingress_rejected(class: &'static str, reason: &'static str) {
+    BACKEND_RPC_INGRESS_REJECTIONS
         .with_label_values(&[class, reason])
         .inc();
 }
 
-pub(crate) fn native_ingress_request_body_bytes(
+pub(crate) fn rpc_ingress_request_body_bytes(
     class: &'static str,
     outcome: &'static str,
     bytes: usize,
 ) {
-    BACKEND_NATIVE_INGRESS_REQUEST_BYTES
+    BACKEND_RPC_INGRESS_REQUEST_BYTES
         .with_label_values(&[class, outcome])
         .observe(bytes as f64);
 }
 
-pub(crate) fn native_response_backing_change(class: &'static str, kind: &'static str, delta: i64) {
-    BACKEND_NATIVE_RESPONSE_BACKINGS
+pub(crate) fn rpc_response_backing_change(class: &'static str, kind: &'static str, delta: i64) {
+    BACKEND_RPC_RESPONSE_BACKINGS
         .with_label_values(&[class, kind])
         .add(delta);
 }
 
-pub(crate) fn native_blocking_queue_wait(method: &'static str, duration: std::time::Duration) {
-    BACKEND_NATIVE_BLOCKING_QUEUE_WAIT
+pub(crate) fn rpc_blocking_queue_wait(method: &'static str, duration: std::time::Duration) {
+    BACKEND_RPC_BLOCKING_QUEUE_WAIT
         .with_label_values(&[method])
         .observe(duration.as_secs_f64());
 }
 
-pub(crate) fn native_async_first_poll_lag(class: &'static str, duration: std::time::Duration) {
-    BACKEND_NATIVE_ASYNC_FIRST_POLL_LAG
+pub(crate) fn rpc_async_first_poll_lag(class: &'static str, duration: std::time::Duration) {
+    BACKEND_RPC_ASYNC_FIRST_POLL_LAG
         .with_label_values(&[class])
         .observe(duration.as_secs_f64());
 }
@@ -1989,11 +1988,11 @@ fn ensure_backend_metric_label_families() {
     for source in ["native_ingress", "exchange_slot", "memory_charge"] {
         let _ = BACKEND_SATURATION_SOURCE_AVAILABLE.get_metric_with_label_values(&[source]);
     }
-    for lane in crate::native_lane::NativeLane::ALL {
-        let _ = BACKEND_NATIVE_LANE_CONNECTIONS.get_metric_with_label_values(&[lane.label()]);
+    for lane in crate::rpc_lane::RpcLane::ALL {
+        let _ = BACKEND_RPC_LANE_CONNECTIONS.get_metric_with_label_values(&[lane.label()]);
     }
     for class in ["data", "control"] {
-        let _ = BACKEND_NATIVE_TRANSPORT_REFUSED.get_metric_with_label_values(&[class]);
+        let _ = BACKEND_RPC_TRANSPORT_REFUSED.get_metric_with_label_values(&[class]);
     }
     for resource in ["catalog_query_pins", "catalog_handle_pins"] {
         let _ = BACKEND_QUERY_EXECUTION_RESOURCES.get_metric_with_label_values(&[resource]);
@@ -2056,7 +2055,7 @@ mod tests {
                     2,
                     std::time::Duration::from_millis(7),
                     std::num::NonZeroUsize::new(
-                        novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES,
+                        novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
                     )
                     .expect("unit bound"),
                 )
@@ -2203,12 +2202,11 @@ mod tests {
         }
     }
 
-    fn preparation_owner() -> crate::backend_task_execution::tests::node_fixture::NativeNodeFixture
-    {
+    fn preparation_owner() -> crate::backend_task_execution::tests::node_fixture::RpcNodeFixture {
         use crate::backend_task_execution::tests::node_fixture::{
-            NativeNodeFixture, factory_from_host,
+            RpcNodeFixture, factory_from_host,
         };
-        NativeNodeFixture::start(
+        RpcNodeFixture::start(
             novarocks_types::BackendProcessId::new_v7(),
             factory_from_host(Arc::new(UnusedPreparationHost)),
             Arc::new(UnusedPreparationHost),
@@ -2383,7 +2381,7 @@ mod tests {
         let observed = Arc::clone(&active);
         let backend = BackendMetricsRegistry::new()
             .expect("construct Backend registry")
-            .with_native_query_resources(Arc::new(move || NativeQueryExecutionResourceSnapshot {
+            .with_rpc_query_resources(Arc::new(move || RpcQueryExecutionResourceSnapshot {
                 active_contexts: observed.load(AtomicOrdering::Relaxed),
                 active_fragments: 0,
             }));
@@ -3106,14 +3104,14 @@ mod tests {
 
     #[test]
     fn async_and_blocking_queue_samples_are_rendered() {
-        native_async_first_poll_lag("ordinary", std::time::Duration::from_millis(2));
-        native_blocking_queue_wait("apply_task_operations", std::time::Duration::from_millis(3));
+        rpc_async_first_poll_lag("ordinary", std::time::Duration::from_millis(2));
+        rpc_blocking_queue_wait("apply_task_operations", std::time::Duration::from_millis(3));
         let backend = BackendMetricsRegistry::new().expect("construct Backend registry");
         let rendered = render_metrics(&backend).expect("render Backend metrics");
         assert!(rendered.contains(
-            "novarocks_backend_native_async_first_poll_lag_seconds_count{class=\"ordinary\"}"
+            "novarocks_backend_rpc_async_first_poll_lag_seconds_count{class=\"ordinary\"}"
         ));
-        assert!(rendered.contains("novarocks_backend_native_blocking_queue_wait_seconds_count{method=\"apply_task_operations\"}"));
+        assert!(rendered.contains("novarocks_backend_rpc_blocking_queue_wait_seconds_count{method=\"apply_task_operations\"}"));
     }
 
     #[test]

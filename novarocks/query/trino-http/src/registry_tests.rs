@@ -1321,7 +1321,10 @@ async fn page_bounds_are_derived_from_the_original_window_and_refuse_oversized_r
     assert!(!pipeline.has_rows());
     assert!(pipeline.at_row_boundary());
     drop(pipeline);
-    assert!(matches!(owner.seal_success_visibility(), novarocks_query::session_control::GovernedStatementVisibilitySealOutcome::Sealed));
+    assert!(matches!(
+        owner.seal_success_visibility(),
+        novarocks_query::session_control::GovernedStatementVisibilitySealOutcome::Sealed
+    ));
     owner.finish();
     drop(lease);
     assert_eq!(fixture.state.capacity.snapshot().held_positions, [0; 4]);
@@ -1678,7 +1681,7 @@ async fn partial_row_survives_page_cut_and_backing_reclaims_only_after_actual_re
         crate::paging::ResultSourceBacking::RootSegments,
     )
     .unwrap();
-    // The first native body ends inside the second JSON row. Expectations do
+    // The first RPC body ends inside the second JSON row. Expectations do
     // not use a JSON parser or the adapter's page serialization helper.
     let mut first = Vec::from(3u32.to_le_bytes());
     first.extend_from_slice(b"[1]");

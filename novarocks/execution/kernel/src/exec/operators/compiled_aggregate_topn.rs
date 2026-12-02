@@ -25,7 +25,7 @@ use novarocks_functions::{KernelDiagnostic, KernelEvaluationControl, KernelFailu
 use novarocks_local_program::{AggregateTopNFilter, LocalProgram, ProgramNodeId, ProgramNodeKind};
 
 use super::aggregate::AGGREGATE_TOPN_PUBLISH_ROWS;
-use super::aggregate::native_runtime_filter::{
+use super::aggregate::rpc_runtime_filter::{
     AggregateTopNProducerSession, AggregateTopNProducerSessionFactory,
 };
 use super::aggregate::topn_boundary::{

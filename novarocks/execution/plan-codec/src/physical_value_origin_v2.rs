@@ -645,9 +645,7 @@ fn decode_decision<'a>(
         wire::value_origin::Kind::Expression(value) => (
             physical::ValueOrigin::Expr {
                 node: physical::NodeId::new(required(value.node_id)?),
-                root: novarocks_expression_types::RootOrdinal::new(required(
-                    value.root_ordinal,
-                )?),
+                root: novarocks_expression_types::RootOrdinal::new(required(value.root_ordinal)?),
             },
             2,
         ),

@@ -131,9 +131,9 @@ impl CatalogCommandExecutor {
             .connector_control
             .acquire_current(&instance_id)
             .map_err(|cause| {
-                CommandError::from_failure_cause(
-                    novarocks_failure_types::SharedFailureCause::new(cause),
-                )
+                CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
+                    cause,
+                ))
             })?;
         novarocks_query::api::CatalogTableReadBinding::try_new(
             novarocks_spi::connector::ConnectorTableIdentity {
@@ -149,8 +149,7 @@ impl CatalogCommandExecutor {
         &self,
         name: &ObjectName,
         request_context: &novarocks_query::admitted_query_context::RequestContext,
-    ) -> Result<novarocks_query::api::CatalogNamespacePropertyBinding, CommandError>
-    {
+    ) -> Result<novarocks_query::api::CatalogNamespacePropertyBinding, CommandError> {
         use novarocks_failure_types::SharedFailureCause;
         let target = crate::catalog_application::resolver::resolve_namespace_target(
             self,
@@ -191,9 +190,9 @@ impl CatalogCommandExecutor {
             .connector_control
             .acquire_current(&instance_id)
             .map_err(|cause| {
-                CommandError::from_failure_cause(
-                    novarocks_failure_types::SharedFailureCause::new(cause),
-                )
+                CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
+                    cause,
+                ))
             })?;
         novarocks_query::api::CatalogTablePropertyBinding::try_new(
             novarocks_spi::connector::ConnectorTableIdentity {
@@ -221,12 +220,13 @@ impl CatalogCommandExecutor {
         match command {
             CatalogSqlCommand::CreateCatalog(command) => {
                 let command = lower_semantic_create_catalog(command)?;
-                novarocks_catalog::validate_catalog_create_name(&command.instance_id)
-                    .map_err(|error| {
-                    CommandError::from_failure_cause(
-                        novarocks_failure_types::SharedFailureCause::new(error),
-                    )
-                })?;
+                novarocks_catalog::validate_catalog_create_name(&command.instance_id).map_err(
+                    |error| {
+                        CommandError::from_failure_cause(
+                            novarocks_failure_types::SharedFailureCause::new(error),
+                        )
+                    },
+                )?;
                 self.execute_create_catalog(command)
             }
             CatalogSqlCommand::DropCatalog { name, if_exists } => {
@@ -686,9 +686,9 @@ fn execute_show_create_table(
     let connector_context =
         crate::connector::context_for_planning_pin_typed(&lease, connector_context.clone())
             .map_err(|error| {
-                CommandError::from_failure_cause(
-                    novarocks_failure_types::SharedFailureCause::new(error),
-                )
+                CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
+                    error,
+                ))
             })?;
     let metadata = lease.binding().metadata();
     let loaded = metadata

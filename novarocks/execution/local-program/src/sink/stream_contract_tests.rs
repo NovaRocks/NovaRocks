@@ -74,7 +74,7 @@ fn stream(key_type: DataType, conditional: bool) -> Result<StaticSinkProgram, St
 fn hierarchical_and_conditional_sender_refuse_keys_outside_their_signed_algorithm_domain() {
     for conditional in [false, true] {
         stream(DataType::Int64, conditional)
-            .expect("a canonical native key is valid before fault injection");
+            .expect("a canonical key is valid before fault injection");
         {
             assert!(
                 matches!(

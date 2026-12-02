@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Real FE package, Native creator and independently retained expression owners.
+// Real FE package, RPC creator and independently retained expression owners.
 // This leaf is registered inside execution_host::tests::compiled_package_host.
 use super::*;
 use crate::backend_task_execution::compiled_package::{CompiledTypeScope, CompiledTypeScopes};
-use crate::native_type_construction::{
-    NativeTypeConstruction, NativeTypeConstructionError, NativeTypeScope,
+use crate::type_construction::{
+    TypeConstruction, TypeConstructionError, TypeScope,
 };
 use novarocks_execution::runtime::mem_tracker::MemTracker;
 use novarocks_expression::{
@@ -53,9 +53,9 @@ fn compiled_in_source(sql: &str, scratch_len: usize) -> CompiledInSource {
     let (package, _) = sql_fragment_package(sql, false, false);
     let bytes = encode_sql_fixture_package(&package);
     let tracker = MemTracker::new_root("actual expression source");
-    let actual = NativeTypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+    let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
     let scratch_owner = (scratch_len != 0).then(|| {
-        let owner = NativeTypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+        let owner = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
         owner
             .request_layout(Layout::array::<u64>(scratch_len).unwrap())
             .unwrap();
@@ -78,7 +78,7 @@ fn compiled_in_source(sql: &str, scratch_len: usize) -> CompiledInSource {
             &scopes,
             &Unbounded,
         )
-        .expect("real FE IN package compiles on its Native creator");
+        .expect("real FE IN package compiles on its backend creator");
     drop(creation);
     {
         let _scopes = scopes;
@@ -103,12 +103,12 @@ impl InSite {
     fn recipe(
         self,
         program: &LocalProgram,
-    ) -> &novarocks_functions::native_inlist::PreparedMembership {
+    ) -> &novarocks_functions::inlist::PreparedMembership {
         let unit = program.unit(self.unit).unwrap();
         let novarocks_functions::PreparedPureKernel::Membership(prepared) =
             unit.calls()[&self.use_id].prepared()
         else {
-            panic!("selected native membership owner")
+            panic!("selected backend membership owner")
         };
         prepared
     }
@@ -181,7 +181,7 @@ fn late_in(
     scratch: usize,
     expected_calls: usize,
 ) -> (
-    novarocks_functions::native_inlist::PreparedMembership,
+    novarocks_functions::inlist::PreparedMembership,
     Arc<MemTracker>,
 ) {
     let CompiledInSource {
@@ -243,7 +243,7 @@ struct TraceState {
     scopes: AtomicUsize,
     controls: AtomicUsize,
     refused: AtomicBool,
-    original: Mutex<Option<NativeTypeConstructionError>>,
+    original: Mutex<Option<TypeConstructionError>>,
     refused_at: Mutex<Option<(usize, usize)>>,
 }
 impl PureCompileControl for TraceState {
@@ -278,8 +278,8 @@ impl TraceState {
     }
     fn result<T>(
         &self,
-        result: Result<T, NativeTypeConstructionError>,
-    ) -> Result<T, NativeTypeConstructionError> {
+        result: Result<T, TypeConstructionError>,
+    ) -> Result<T, TypeConstructionError> {
         if let Err(cause) = &result {
             assert!(
                 !self.refused.swap(true, Ordering::SeqCst),
@@ -294,7 +294,7 @@ impl TraceState {
         result
     }
 }
-// These stack wrappers only trace/delegate the real Native factory. Their
+// These stack wrappers only trace/delegate the real RPC factory. Their
 // storage getter returns the original scope's finite reservation unchanged.
 struct TracedFactory<'borrow, 'control> {
     inner: CompiledTypeScopes<'borrow, 'control>,
@@ -309,11 +309,11 @@ struct TracedScope<'borrow> {
     scope: usize,
     fail_at: Option<usize>,
 }
-impl ValueSchemaCreationScope<NativeTypeConstructionError> for TracedScope<'_> {
+impl ValueSchemaCreationScope<TypeConstructionError> for TracedScope<'_> {
     fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
         self.inner.storage_lifetime()
     }
-    fn request_layout(&mut self, layout: Layout) -> Result<(), NativeTypeConstructionError> {
+    fn request_layout(&mut self, layout: Layout) -> Result<(), TypeConstructionError> {
         self.trace.before(
             self.scope,
             layout.size(),
@@ -326,7 +326,7 @@ impl ValueSchemaCreationScope<NativeTypeConstructionError> for TracedScope<'_> {
     fn observe_opaque_upper_bound(
         &mut self,
         bytes: usize,
-    ) -> Result<(), NativeTypeConstructionError> {
+    ) -> Result<(), TypeConstructionError> {
         self.trace
             .before(self.scope, bytes, "opaque", self.tracker, self.fail_at);
         self.trace
@@ -334,16 +334,16 @@ impl ValueSchemaCreationScope<NativeTypeConstructionError> for TracedScope<'_> {
     }
 }
 struct TracedTemporary<'borrow> {
-    inner: NativeTypeScope<'borrow>,
+    inner: TypeScope<'borrow>,
     trace: &'borrow TraceState,
     tracker: &'borrow MemTracker,
     fail_at: Option<usize>,
 }
-impl ValueSchemaCreationScope<NativeTypeConstructionError> for TracedTemporary<'_> {
+impl ValueSchemaCreationScope<TypeConstructionError> for TracedTemporary<'_> {
     fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
         self.inner.storage_lifetime()
     }
-    fn request_layout(&mut self, layout: Layout) -> Result<(), NativeTypeConstructionError> {
+    fn request_layout(&mut self, layout: Layout) -> Result<(), TypeConstructionError> {
         self.trace.before(
             usize::MAX,
             layout.size(),
@@ -356,23 +356,23 @@ impl ValueSchemaCreationScope<NativeTypeConstructionError> for TracedTemporary<'
     fn observe_opaque_upper_bound(
         &mut self,
         bytes: usize,
-    ) -> Result<(), NativeTypeConstructionError> {
+    ) -> Result<(), TypeConstructionError> {
         self.trace
             .before(usize::MAX, bytes, "temporary", self.tracker, self.fail_at);
         self.trace
             .result(self.inner.observe_opaque_upper_bound(bytes))
     }
 }
-impl ValueSchemaCreationFactory<NativeTypeConstructionError> for TracedFactory<'_, '_> {
+impl ValueSchemaCreationFactory<TypeConstructionError> for TracedFactory<'_, '_> {
     type Scope<'a>
         = TracedScope<'a>
     where
         Self: 'a;
-    fn begin_scope(&self) -> Result<Self::Scope<'_>, NativeTypeConstructionError> {
+    fn begin_scope(&self) -> Result<Self::Scope<'_>, TypeConstructionError> {
         let scope = self.trace.scopes.fetch_add(1, Ordering::SeqCst);
         self.trace.before(
             scope,
-            NativeTypeScope::reservation_allocation_layout()?.size(),
+            TypeScope::reservation_allocation_layout()?.size(),
             "scope",
             self.tracker,
             self.fail_at,
@@ -389,11 +389,11 @@ impl ValueSchemaCreationFactory<NativeTypeConstructionError> for TracedFactory<'
     fn begin_scope_observed<O>(
         &self,
         observe: &mut dyn FnMut(Layout) -> Result<(), O>,
-    ) -> Result<Self::Scope<'_>, ValueSchemaScopeBeginFailure<O, NativeTypeConstructionError>> {
+    ) -> Result<Self::Scope<'_>, ValueSchemaScopeBeginFailure<O, TypeConstructionError>> {
         let scope = self.trace.scopes.fetch_add(1, Ordering::SeqCst);
         self.trace.before(
             scope,
-            NativeTypeScope::reservation_allocation_layout()
+            TypeScope::reservation_allocation_layout()
                 .map_err(ValueSchemaScopeBeginFailure::Creator)?
                 .size(),
             "scope",
@@ -425,7 +425,7 @@ fn compile_traced_in(
     site: InSite,
     temporary: &mut TracedTemporary<'_>,
     factory: &TracedFactory<'_, '_>,
-) -> Result<Arc<CompiledExprSet>, ExprCompileFailure<NativeTypeConstructionError>> {
+) -> Result<Arc<CompiledExprSet>, ExprCompileFailure<TypeConstructionError>> {
     let program = source.compiled.program();
     let compiled = program.unit(site.unit).unwrap();
     let root = compiled.root_of_use(site.use_id).unwrap();
@@ -502,7 +502,7 @@ fn actual_host_expression_all_family_and_final_arc_scopes_exit_independently() {
     assert_eq!(sites.len(), 1);
     let tracker = MemTracker::new_root("actual expression entity scopes");
     let trace = TraceState::default();
-    let actual = NativeTypeConstruction::try_with_control(tracker.clone(), &trace).unwrap();
+    let actual = TypeConstruction::try_with_control(tracker.clone(), &trace).unwrap();
     let mut temporary = TracedTemporary {
         inner: actual.begin_scope().unwrap(),
         trace: &trace,
@@ -567,7 +567,7 @@ fn actual_host_expression_all_family_and_final_arc_scopes_exit_independently() {
 fn actual_constructor_events(source: &CompiledInSource, site: InSite) -> Vec<ActualScopeEvent> {
     let tracker = MemTracker::new_root("expression request prefix discovery");
     let trace = TraceState::default();
-    let actual = NativeTypeConstruction::try_with_control(tracker.clone(), &trace).unwrap();
+    let actual = TypeConstruction::try_with_control(tracker.clone(), &trace).unwrap();
     let mut temporary = TracedTemporary {
         inner: actual.begin_scope().unwrap(),
         trace: &trace,
@@ -606,7 +606,7 @@ fn actual_host_expression_each_first_tracker_refusal_preserves_cause_and_has_no_
         }
         let tracker = MemTracker::new_root("expression original tracker refusal");
         let trace = TraceState::default();
-        let actual = NativeTypeConstruction::try_with_control(tracker.clone(), &trace).unwrap();
+        let actual = TypeConstruction::try_with_control(tracker.clone(), &trace).unwrap();
         let mut temporary = TracedTemporary {
             inner: actual.begin_scope().unwrap(),
             trace: &trace,
@@ -622,9 +622,9 @@ fn actual_host_expression_each_first_tracker_refusal_preserves_cause_and_has_no_
         };
         let error = compile_traced_in(&source, sites[0], &mut temporary, &factory).unwrap_err();
         let ExprCompileFailure::Creator(original) = error else {
-            panic!("original Native tracker cause must remain typed");
+            panic!("original backend tracker cause must remain typed");
         };
-        assert!(matches!(original, NativeTypeConstructionError::Capacity(_)));
+        assert!(matches!(original, TypeConstructionError::Capacity(_)));
         assert_eq!(Some(original), *trace.original.lock().unwrap());
         assert_eq!(
             Some((

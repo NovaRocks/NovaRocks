@@ -17,9 +17,7 @@
 
 use std::mem::size_of;
 
-use novarocks_state_store::{
-    Precondition, StateStoreError, StateStoreErrorKind, StateStoreLimits,
-};
+use novarocks_state_store::{Precondition, StateStoreError, StateStoreErrorKind, StateStoreLimits};
 
 const MUTATION_KIND_BYTES: usize = 1;
 const PRECONDITION_KIND_BYTES: usize = 1;

@@ -27,12 +27,12 @@ use crate::mv::domain::application::{
     MvRepartitionFields,
 };
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
-use novarocks_sql_parser::ast::ObjectName;
 use novarocks_query::admitted_query_context::RequestContext;
 use novarocks_query::api::{CommandContext, CommandError, CommandErrorKind};
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_query::sql::PreparedMaintenanceCall;
 use novarocks_spi::connector::{DdlPropertyChange, DdlPropertyValue};
+use novarocks_sql_parser::ast::ObjectName;
 
 use super::FrontendMvProductAdapter;
 use std::sync::Arc;
@@ -68,10 +68,8 @@ impl MvCommandExecutor {
         level: novarocks_sql::compiler::ExplainLevel,
         context: &RequestContext,
         command_context: &CommandContext,
-    ) -> Result<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-        CommandError,
-    > {
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
         let services = self.execution_services.clone().ok_or_else(|| {
             CommandError::new(
                 CommandErrorKind::Unsupported,
@@ -112,10 +110,8 @@ impl MvCommandExecutor {
         context: &RequestContext,
         command_context: &CommandContext,
         control: &novarocks_sql::compiler::SqlCompileControl,
-    ) -> Result<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-        CommandError,
-    > {
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
         use novarocks_query::sql::table_procedure::{
             TableProcedureKind, bind_materialized_view_execute,
         };
@@ -175,10 +171,8 @@ impl MvCommandExecutor {
         explain: bool,
         context: &RequestContext,
         command_context: &CommandContext,
-    ) -> Result<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-        CommandError,
-    > {
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
         let (_, target) = trino::resolve_trino_target(
             &refresh.table.name,
             context.session().current_catalog(),
@@ -219,10 +213,8 @@ impl MvCommandExecutor {
         rename: novarocks_sql_parser::ast::TrinoRenameMaterializedView,
         context: &RequestContext,
         command_context: &CommandContext,
-    ) -> Result<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-        CommandError,
-    > {
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
         use crate::query::mv_action::{MvCommandRequest, MvControlRequest, PublicMvDdl};
         let (_, source) = trino::resolve_trino_target(
             &rename.source,
@@ -251,10 +243,8 @@ impl MvCommandExecutor {
         mut comment: novarocks_sql_parser::ast::TrinoComment,
         context: &RequestContext,
         command_context: &CommandContext,
-    ) -> Result<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-        CommandError,
-    > {
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
         use crate::query::mv_action::{MvCommandRequest, MvControlRequest, PublicMvDdl};
         let value = comment.comment.map(Arc::from);
         let action = if comment.kind == novarocks_sql_parser::ast::CommentKind::Column {
@@ -292,10 +282,8 @@ impl MvCommandExecutor {
         drop: novarocks_sql_parser::ast::TrinoDropMaterializedView,
         context: &RequestContext,
         command_context: &CommandContext,
-    ) -> Result<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-        CommandError,
-    > {
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
         let (_, target) = trino::resolve_trino_target(
             &drop.name,
             context.session().current_catalog(),
@@ -329,9 +317,7 @@ impl MvCommandExecutor {
         novarocks_spi::connector::ConnectorControlPlanningPin,
         novarocks_query::session_error::QueryServiceError,
     > {
-        use novarocks_query::session_error::{
-            QueryServiceError, QueryServiceErrorKind,
-        };
+        use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
         use novarocks_spi::connector::{ConnectorControlResolver, ConnectorInstanceId};
         let (_, target) = trino::resolve_trino_target(
             name,
@@ -372,10 +358,8 @@ impl MvCommandExecutor {
         statement: MvCreateStatement,
         context: &RequestContext,
         command_context: &CommandContext,
-    ) -> Result<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-        CommandError,
-    > {
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
         use crate::query::mv_action::{CreateRequest, MvCommandRequest};
         let target = &statement.storage.target;
         let target = novarocks_sql::planning::mv::SqlMvTarget {
@@ -397,10 +381,8 @@ impl MvCommandExecutor {
         statement: MvAlterStatement,
         context: &RequestContext,
         command_context: &CommandContext,
-    ) -> Result<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-        CommandError,
-    > {
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
         let request = alter_command_for_target(target, statement)?;
         self.prepare_command_request(request, context, command_context)
     }
@@ -410,10 +392,8 @@ impl MvCommandExecutor {
         request: crate::query::mv_action::MvCommandRequest,
         context: &RequestContext,
         command_context: &CommandContext,
-    ) -> Result<
-        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
-        CommandError,
-    > {
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
         let catalog = context.session().current_catalog();
         let database = context.session().current_database();
         let services = self.execution_services.clone().ok_or_else(|| {
@@ -553,12 +533,8 @@ fn mv_command_error(
             )
         }
         novarocks_sql::compiler::SqlCompileError::Analyze(error) => match error.control_error() {
-            Some(error) => {
-                novarocks_query::api::CommandError::from_compile_control(error)
-            }
-            None => novarocks_query::api::CommandError::from_user_error(
-                error.to_user_error(None),
-            ),
+            Some(error) => novarocks_query::api::CommandError::from_compile_control(error),
+            None => novarocks_query::api::CommandError::from_user_error(error.to_user_error(None)),
         },
         error => novarocks_query::api::CommandError::new(
             novarocks_query::api::CommandErrorKind::Failed,

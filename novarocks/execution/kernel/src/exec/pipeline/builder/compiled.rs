@@ -570,7 +570,7 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
     if graph
         .nodes()
         .iter()
-        .any(|node| node.legacy_native_node_id().is_some())
+        .any(|node| node.legacy_node_id().is_some())
     {
         return Err(program_failure(
             FragmentBindingErrorKind::InvalidAssignment,
@@ -1608,7 +1608,7 @@ fn place_compiled_aggregate_groups(
     use novarocks_type_contract::PartitionHashAlgorithm;
     let algorithm = PartitionHashAlgorithm::for_grouping_value_types(keys.iter().map(|(_, ty)| ty));
     Ok(match algorithm {
-        PartitionHashAlgorithm::NativeVariantGroupingV1 => shuffle_local_partition(
+        PartitionHashAlgorithm::VariantGroupingV1 => shuffle_local_partition(
             build,
             ctx,
             node_id,
@@ -1616,7 +1616,7 @@ fn place_compiled_aggregate_groups(
             Distribution::Any,
             partitions,
         ),
-        PartitionHashAlgorithm::NativeExchangeV2 => {
+        PartitionHashAlgorithm::ExchangeV2 => {
             shuffle_compiled_map_group_keys(build, ctx, node_id, keys, partitions)
         }
         _ => shuffle_compiled_group_input_slots(build, ctx, node_id, slots, partitions),

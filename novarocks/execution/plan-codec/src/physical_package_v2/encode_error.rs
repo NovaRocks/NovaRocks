@@ -74,11 +74,7 @@ impl From<novarocks_functions::FunctionBindingError> for PhysicalEncodeError {
 impl PhysicalEncodeError {
     pub fn from_domain<E>(source: E) -> Self
     where
-        E: std::error::Error
-            + novarocks_failure_types::FailureProjection
-            + Send
-            + Sync
-            + 'static,
+        E: std::error::Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
     {
         Self::Source(novarocks_failure_types::SharedFailureCause::new(source))
     }

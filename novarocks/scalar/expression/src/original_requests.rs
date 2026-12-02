@@ -65,24 +65,22 @@ pub(crate) fn materialize_call_request_created<
         CallRequestMaterializationFailure as Materialization,
     };
     match creation {
-        Some((factory, _)) => {
-            novarocks_expression_types::materialize_call_request_with_factory_in(
-                source,
-                pools,
-                factory,
-                work,
-                MAX_CALL_EFFECT_ARGUMENTS,
-            )
-            .map_err(|error| match error {
-                Materialization::Control(cause) => Failure::Control(cause),
-                Materialization::Creator(cause) => Failure::Creator(cause),
-                Materialization::Owner(Owner::Control(cause)) => Failure::Control(cause),
-                Materialization::Owner(Owner::Reference(cause)) => cause.into(),
-                Materialization::Owner(Owner::Invalid(cause)) => {
-                    ExprCompileError::Invalid(cause).into()
-                }
-            })
-        }
+        Some((factory, _)) => novarocks_expression_types::materialize_call_request_with_factory_in(
+            source,
+            pools,
+            factory,
+            work,
+            MAX_CALL_EFFECT_ARGUMENTS,
+        )
+        .map_err(|error| match error {
+            Materialization::Control(cause) => Failure::Control(cause),
+            Materialization::Creator(cause) => Failure::Creator(cause),
+            Materialization::Owner(Owner::Control(cause)) => Failure::Control(cause),
+            Materialization::Owner(Owner::Reference(cause)) => cause.into(),
+            Materialization::Owner(Owner::Invalid(cause)) => {
+                ExprCompileError::Invalid(cause).into()
+            }
+        }),
         None => materialize_call_request_observed(source, pools, work).map_err(Into::into),
     }
 }

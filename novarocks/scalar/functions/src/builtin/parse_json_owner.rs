@@ -103,7 +103,7 @@ impl ParseJsonOwner {
             });
         }
         let implementation = PureImplementationId::try_new(format!(
-            "builtin.scalar/{}/native-json-v1",
+            "builtin.scalar/{}/json-value-v1",
             operation.name()
         ))?;
         let implementations = declaration

@@ -16,7 +16,7 @@
 // under the License.
 
 //! The neutral Window schema callback and its actual Hosted graph consumer.
-//! These tests grant no Native metadata provenance or allocation capacity.
+//! These tests grant no metadata provenance or allocation capacity.
 use super::window_fixture::{Call, Shape, compile, installed_catalog, package};
 use super::*;
 use crate::exec::chunk::ChunkSchema;

@@ -30,7 +30,7 @@ use crate::query::session_property_computation::{
 use crate::query_execution::completion_facts::FrontendPlanningCpuSource;
 use crate::query_execution::planning::sql_cancellation_observation;
 use crate::query_execution::required_constant_eval::RequiredConstantInterpreter;
-use novarocks_query::api::StatementNativeHealthFailure;
+use novarocks_query::api::StatementBackendHealthFailure;
 use novarocks_query::session_control::{
     GovernedActionContext, GovernedQueryStatementOwner, GovernedStatementAction,
     GovernedStatementResidual, GovernedStatementVisibilitySealOutcome, StatementActionValue,
@@ -51,7 +51,7 @@ type Preparation = Pin<
         dyn Future<
                 Output = Result<
                     Result<PreparedSessionProperties, QueryServiceError>,
-                    StatementNativeHealthFailure,
+                    StatementBackendHealthFailure,
                 >,
             > + Send,
     >,
@@ -59,13 +59,13 @@ type Preparation = Pin<
 
 /// The same future is polled to its real receive/exit even if the client waiter
 /// is cancelled. No borrowed wait owns or replaces the submitted CPU job.
-struct SetNativeTail {
+struct SetTail {
     planning_cpu: Arc<FrontendPlanningCpuSource>,
     preparation: Option<Preparation>,
     prepared: Option<Result<PreparedSessionProperties, QueryServiceError>>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
 }
-impl SetNativeTail {
+impl SetTail {
     fn start(&mut self, input: SessionPropertyCpuInput) {
         assert!(
             self.preparation.is_none() && self.prepared.is_none(),
@@ -75,7 +75,7 @@ impl SetNativeTail {
         self.preparation = Some(Box::pin(async move { cpu.session_properties(input).await }));
     }
 
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.planning_cpu.local_health_failure())
@@ -110,11 +110,11 @@ impl SetNativeTail {
         }
     }
 }
-impl GovernedStatementResidual for SetNativeTail {
+impl GovernedStatementResidual for SetTail {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(health) = self.local_health_failure() {
             return Poll::Ready(Err(health));
         }
@@ -135,7 +135,7 @@ struct SetStatementAction {
     registry: Arc<SessionPropertyRegistry>,
     interpreter: Arc<RequiredConstantInterpreter>,
     control: SqlCompileControl,
-    tail: Option<Box<SetNativeTail>>,
+    tail: Option<Box<SetTail>>,
     error: Option<QueryServiceError>,
     delivered: bool,
 }
@@ -240,7 +240,7 @@ impl SetStatementAction {
     }
 }
 impl GovernedStatementAction for SetStatementAction {
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.tail
             .as_ref()
             .and_then(|tail| tail.local_health_failure())
@@ -248,10 +248,10 @@ impl GovernedStatementAction for SetStatementAction {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if self.delivered {
             if target.is_some() {
-                return Err(StatementNativeHealthFailure::actual_exit_unproven(
+                return Err(StatementBackendHealthFailure::actual_exit_unproven(
                     "SET residual receiver is occupied",
                     Arc::new(WorkError::Conflict),
                 ));
@@ -279,9 +279,8 @@ impl FrontendQuerySession {
         statement: GovernedQueryStatementOwner,
         statement_time: novarocks_type_contract::StatementTimeEnvironment,
     ) -> Result<StatementResult, QueryServiceError> {
-        let catalogs: Arc<
-            dyn novarocks_query::sql::session::registry::SessionCatalogPropertyPort,
-        > = self.service.session_catalog_resolver.clone();
+        let catalogs: Arc<dyn novarocks_query::sql::session::registry::SessionCatalogPropertyPort> =
+            self.service.session_catalog_resolver.clone();
         self.execute_observed_session_mutation(
             source,
             SessionPropertyMutation {
@@ -318,7 +317,7 @@ impl FrontendQuerySession {
             registry: Arc::clone(&self.service.session_properties),
             interpreter: Arc::clone(&self.service.required_constant_interpreter),
             control,
-            tail: Some(Box::new(SetNativeTail {
+            tail: Some(Box::new(SetTail {
                 planning_cpu: self.service.query_compiler.new_planning_cpu_source(),
                 preparation: None,
                 prepared: None,

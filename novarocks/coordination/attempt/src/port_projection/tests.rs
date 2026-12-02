@@ -247,8 +247,7 @@ fn roundtrip_failure(original: ExecutionFailure) {
     else {
         unreachable!()
     };
-    let novarocks_coordination_types::LogicalToAttemptBody::Stop { failure, .. } =
-        projected.body
+    let novarocks_coordination_types::LogicalToAttemptBody::Stop { failure, .. } = projected.body
     else {
         unreachable!()
     };

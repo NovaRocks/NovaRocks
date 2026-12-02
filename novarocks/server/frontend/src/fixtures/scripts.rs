@@ -16,7 +16,7 @@
 // under the License.
 
 //! Scripted application contracts. Governance is always the real WC owner;
-//! Native scripts own no opaque Native resources and never assert their exit.
+//! scripts own no opaque resources and never assert their exit.
 use super::*;
 use novarocks_coordination_types::logical_port::LogicalToAttempt;
 use novarocks_coordination_types::{
@@ -27,9 +27,9 @@ use novarocks_execution_contract::{
     LeaseValidFor, ParticipationAdmissionTicketReceipt, ParticipationRef,
 };
 use novarocks_logical_execution::{
-    effect::{ConsumerEffect, NativeEffect},
+    effect::{BackendEffect, ConsumerEffect},
     input::{
-        ActionResult, ConsumerFact, NativeFact, QualificationSettlement, QualifiedAdmission,
+        ActionResult, BackendFact, ConsumerFact, QualificationSettlement, QualifiedAdmission,
         QualifiedReplacementFacts,
     },
     start::{
@@ -39,7 +39,7 @@ use novarocks_logical_execution::{
 };
 use novarocks_query::{
     api::LogicalFuture,
-    coordination::executor::{NativeCleanupActive, NativeCleanupInventory},
+    coordination::executor::{BackendCleanupActive, BackendCleanupInventory},
 };
 use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId};
 use novarocks_workload_control::{Stage, WorkClass, WorkRequest, WorkloadControl};
@@ -91,7 +91,7 @@ pub(crate) struct LogicalScript {
     pub(crate) core_panic: Arc<AtomicBool>,
     pub(crate) successors: Arc<Mutex<VecDeque<SuccessorScript>>>,
     seen: Arc<Mutex<Vec<LogicalEffectBody>>>,
-    native_calls: Arc<Mutex<Vec<NativeEffect>>>,
+    calls: Arc<Mutex<Vec<BackendEffect>>>,
     governor_seen: Arc<Mutex<Vec<GovernanceObligationSnapshot>>>,
     prepared_rosters: Arc<Mutex<PreparedRosters>>,
 }
@@ -170,15 +170,15 @@ impl LogicalScript {
     pub(crate) fn effects(&self) -> Vec<LogicalEffectBody> {
         self.seen.lock().unwrap().clone()
     }
-    pub(crate) fn native_cleanup(&self) -> Vec<NativeEffect> {
-        self.native_calls.lock().unwrap().clone()
+    pub(crate) fn cleanup(&self) -> Vec<BackendEffect> {
+        self.calls.lock().unwrap().clone()
     }
     pub(crate) fn governor_snapshot(&self) -> Vec<GovernanceObligationSnapshot> {
         self.governor_seen.lock().unwrap().clone()
     }
     pub(crate) fn successor_activation(&self) -> Option<AttemptActivationIdentity> {
         self.effects().iter().rev().find_map(|e| match e {
-            LogicalEffectBody::Native(NativeEffect::ActivateAttempt { activation, .. }) => {
+            LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { activation, .. }) => {
                 Some(*activation)
             }
             _ => None,
@@ -206,8 +206,8 @@ pub(super) fn governor(
         cancellation,
     )
 }
-struct NativeState {
-    active: Vec<NativeCleanupActive>,
+struct State {
+    active: Vec<BackendCleanupActive>,
     preparation_retired: bool,
     body_closed: bool,
 }
@@ -218,7 +218,7 @@ struct ScriptOriginals {
     cancel: Arc<novarocks_query::coordination::executor::CancelObserver>,
     links: Arc<LogicalAttemptLinks>,
     initial: AttemptActivationIdentity,
-    native: Mutex<NativeState>,
+    backend: Mutex<State>,
     failure: Mutex<Option<QueryExecutionError>>,
     installed_at: Instant,
     started_at: MonotonicInstant,
@@ -228,14 +228,10 @@ impl ScriptOriginals {
     fn remember_governor(&self) {
         *self.script.governor_seen.lock().unwrap() = self.governor.cleanup_inventory();
     }
-    async fn native(&self, effect: NativeEffect) -> NativeFact {
-        self.script
-            .native_calls
-            .lock()
-            .unwrap()
-            .push(effect.clone());
+    async fn backend(&self, effect: BackendEffect) -> BackendFact {
+        self.script.calls.lock().unwrap().push(effect.clone());
         match effect {
-            NativeEffect::ActivateAttempt { activation, .. } => {
+            BackendEffect::ActivateAttempt { activation, .. } => {
                 let changes = self.links.changes();
                 loop {
                     let changed = changes.notified();
@@ -247,11 +243,11 @@ impl ScriptOriginals {
                             .wait_initialized()
                             .await
                             .expect("same original AP bootstrap exited");
-                        self.native
+                        self.backend
                             .lock()
                             .unwrap()
                             .active
-                            .push(NativeCleanupActive {
+                            .push(BackendCleanupActive {
                                 activation,
                                 read_root: None,
                                 read_closing: false,
@@ -261,7 +257,7 @@ impl ScriptOriginals {
                                 dormant_retired: false,
                                 terminal_cut: None,
                             });
-                        return NativeFact::AttemptActivated {
+                        return BackendFact::AttemptActivated {
                             activation,
                             root: None,
                         };
@@ -269,10 +265,10 @@ impl ScriptOriginals {
                     changed.await;
                 }
             }
-            NativeEffect::RunAttempt { activation } => {
+            BackendEffect::RunAttempt { activation } => {
                 assert!(
                     !self.script.panic_run.load(Ordering::Acquire),
-                    "scripted original Native run factory panic"
+                    "scripted original backend run factory panic"
                 );
                 self.links
                     .endpoint(activation)
@@ -281,9 +277,9 @@ impl ScriptOriginals {
                     .release_protocol(&self.runtime)
                     .expect("original LP RunAttempt releases initialized AP");
                 self.script.run.wait().await;
-                NativeFact::RunCompleted { activation }
+                BackendFact::RunCompleted { activation }
             }
-            NativeEffect::PrepareSuccessor { replacement, .. } => {
+            BackendEffect::PrepareSuccessor { replacement, .. } => {
                 let original = self
                     .script
                     .successors
@@ -301,12 +297,12 @@ impl ScriptOriginals {
                     .lock()
                     .unwrap()
                     .push((replacement, roster.clone()));
-                NativeFact::SuccessorPrepared {
+                BackendFact::SuccessorPrepared {
                     execution: replacement,
                     participations: roster,
                 }
             }
-            NativeEffect::DispatchQualification {
+            BackendEffect::DispatchQualification {
                 identity,
                 operation_id,
                 replacement_participations,
@@ -339,7 +335,7 @@ impl ScriptOriginals {
                     })
                     .collect::<Vec<_>>()
                     .into_boxed_slice();
-                NativeFact::QualificationSettled {
+                BackendFact::QualificationSettled {
                     identity,
                     operation_id,
                     dispatched_at: Some(novarocks_coordination_types::MonotonicClock::now(
@@ -353,19 +349,19 @@ impl ScriptOriginals {
                     }),
                 }
             }
-            NativeEffect::ActivateReservation {
+            BackendEffect::ActivateReservation {
                 identity,
                 operation_id,
-            } => NativeFact::ReservationActivated {
+            } => BackendFact::ReservationActivated {
                 identity,
                 operation_id,
             },
-            NativeEffect::SealRootRead { .. } => {
-                panic!("Script Native backend declares no original root read port")
+            BackendEffect::SealRootRead { .. } => {
+                panic!("Script Backend declares no original root read port")
             }
-            NativeEffect::FinishResources { activation }
-            | NativeEffect::AbandonResources { activation } => {
-                let mut state = self.native.lock().unwrap();
+            BackendEffect::FinishResources { activation }
+            | BackendEffect::AbandonResources { activation } => {
+                let mut state = self.backend.lock().unwrap();
                 let original = state
                     .active
                     .iter_mut()
@@ -373,15 +369,15 @@ impl ScriptOriginals {
                     .expect("same activated script owner");
                 original.resources_exited = true;
                 self.remember_governor();
-                NativeFact::Applied
+                BackendFact::Applied
             }
-            NativeEffect::RecordTerminalCut {
+            BackendEffect::RecordTerminalCut {
                 activation,
                 cut,
                 remote_deadline,
             } => {
                 if let Some(original) = self
-                    .native
+                    .backend
                     .lock()
                     .unwrap()
                     .active
@@ -390,19 +386,19 @@ impl ScriptOriginals {
                 {
                     original.terminal_cut = Some((cut, remote_deadline));
                 }
-                NativeFact::Applied
+                BackendFact::Applied
             }
-            NativeEffect::ConvergeDormant { execution, .. } => {
-                NativeFact::DormantConverged { execution }
+            BackendEffect::ConvergeDormant { execution, .. } => {
+                BackendFact::DormantConverged { execution }
             }
-            NativeEffect::RetirePreparation => {
-                self.native.lock().unwrap().preparation_retired = true;
-                NativeFact::Applied
+            BackendEffect::RetirePreparation => {
+                self.backend.lock().unwrap().preparation_retired = true;
+                BackendFact::Applied
             }
-            NativeEffect::CancelQualification { .. }
-            | NativeEffect::AbandonReservation { .. }
-            | NativeEffect::RecordStreamingSuccess { .. }
-            | NativeEffect::RecordComputationReady { .. } => NativeFact::Applied,
+            BackendEffect::CancelQualification { .. }
+            | BackendEffect::AbandonReservation { .. }
+            | BackendEffect::RecordStreamingSuccess { .. }
+            | BackendEffect::RecordComputationReady { .. } => BackendFact::Applied,
         }
     }
 }
@@ -413,7 +409,7 @@ impl LogicalFailureOriginals for ScriptOriginals {
     ) -> Result<Option<novarocks_coordination_types::AttemptComputationCut>, QueryExecutionError>
     {
         // This backend has no Internal Ready publisher. P12 real-source
-        // composition supplies the actual consumer/Native original cuts.
+        // composition supplies the actual consumer/original cuts.
         Ok(None)
     }
     fn governance(&self) -> Arc<GovernanceExecutor> {
@@ -428,19 +424,19 @@ impl LogicalFailureOriginals for ScriptOriginals {
     fn fail_one_pending_request(&self) -> bool {
         false
     }
-    fn cleanup_inventory(&self) -> Result<NativeCleanupInventory, QueryExecutionError> {
-        Ok(NativeCleanupInventory {
+    fn cleanup_inventory(&self) -> Result<BackendCleanupInventory, QueryExecutionError> {
+        Ok(BackendCleanupInventory {
             initial_activation: self.initial,
             preparations: Vec::new(),
-            active: self.native.lock().unwrap().active.clone(),
+            active: self.backend.lock().unwrap().active.clone(),
             qualifications: Vec::new(),
         })
     }
     fn original_cleanup_deadline(&self, deadline: MonotonicInstant) -> Instant {
         self.installed_at + deadline.saturating_duration_since(self.started_at)
     }
-    fn execute_native(&self, effect: NativeEffect) -> LogicalFuture<'_, NativeFact> {
-        Box::pin(self.native(effect))
+    fn execute_backend(&self, effect: BackendEffect) -> LogicalFuture<'_, BackendFact> {
+        Box::pin(self.backend(effect))
     }
     fn close_registry_ingress_after_owner_failure(
         &self,
@@ -471,7 +467,7 @@ impl LogicalFailureOriginals for ScriptOriginals {
         &self,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
         Box::pin(async {
-            let mut state = self.native.lock().unwrap();
+            let mut state = self.backend.lock().unwrap();
             assert!(state.preparation_retired && state.active.iter().all(|a| a.resources_exited));
             state.body_closed = true;
             self.remember_governor();
@@ -508,7 +504,7 @@ impl ScriptExecutor {
                 cancel,
                 links: parts.links.clone(),
                 initial: start.first_attempt.activation,
-                native: Mutex::new(NativeState {
+                backend: Mutex::new(State {
                     active: Vec::new(),
                     preparation_retired: false,
                     body_closed: false,
@@ -588,7 +584,7 @@ impl LogicalJobExecutor for ScriptExecutor {
                 .unwrap()
                 .push(effect.body.clone());
             match effect.body {
-                LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+                LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
                     if self
                         .originals
                         .script
@@ -597,8 +593,8 @@ impl LogicalJobExecutor for ScriptExecutor {
                 {
                     None
                 }
-                LogicalEffectBody::Native(effect) => {
-                    Some(ActionResult::Native(self.originals.native(effect).await))
+                LogicalEffectBody::Backend(effect) => {
+                    Some(ActionResult::Backend(self.originals.backend(effect).await))
                 }
                 LogicalEffectBody::Governance(effect) => {
                     let fact = self.originals.governor.execute(effect).await;

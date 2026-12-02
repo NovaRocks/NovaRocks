@@ -19,10 +19,10 @@
 
 use std::sync::Arc;
 
-use novarocks_sql_parser::ast::ObjectName as ParsedObjectName;
 use novarocks_proto_codec::lifecycle::QueryOptions;
 use novarocks_sql::planning::dml::IcebergRefSuffix;
 use novarocks_sql::semantic::ObjectName;
+use novarocks_sql_parser::ast::ObjectName as ParsedObjectName;
 
 /// The write target before Catalog lookup, independent of parser syntax.
 #[derive(Clone, Debug)]

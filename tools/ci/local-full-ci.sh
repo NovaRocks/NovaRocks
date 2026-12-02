@@ -120,8 +120,8 @@ Cargo doctests run as a separate execution domain.
 Cargo check/clippy/build/test/run stages use NOVA_CI_CARGO_PROFILE, defaulting to dev.
 Clippy runs in warning-only mode until the repository has a clean strict-clippy
 baseline.
-Selected SQL suites run once on a native 1FE+3BE cross-process cluster by
-default. Set NOVA_CI_NATIVE_CROSS_PROCESS_CORE=1 to append the focused native
+Selected SQL suites run once on a 1FE+3BE cross-process cluster by
+default. Set NOVA_CI_NATIVE_CROSS_PROCESS_CORE=1 to append the focused
 cross-process matrix, NOVA_CI_NATIVE_CROSS_PROCESS_FULL=1 to append the stable
 full-suite matrix, and NOVA_CI_NATIVE_CROSS_PROCESS_REQUIRED=1 to make failures
 in an appended matrix fail CI.
@@ -139,13 +139,13 @@ Options:
   --from <run-dir>      Reclassify an existing logs/ci-full run without rerun.
   --skip-cargo-test     Skip the Rust test stages. Only for runner debugging.
   --skip-system-scenarios
-                        Skip the native 1FE+3BE System Scenario stage. Only for
+                        Skip the 1FE+3BE System Scenario stage. Only for
                         runner debugging; the stable default runs every
                         registered scenario and records a skip as SKIP.
   --cluster-mode <mode> SQL runner cluster mode. Default: cross-process.
   --cluster-size <n>    Number of BE processes. Default: 3, or 1 for all-in-one.
   --cluster-launch-profile <fault-scenario|performance>
-                        Pass an explicit native launch profile to every SQL round.
+                        Pass an explicit launch profile to every SQL round.
   --keep-runtime        Keep this worktree's docker/iceberg-rest runtime entry.
   -h, --help            Show this help text.
 EOF
@@ -323,7 +323,7 @@ parse_args() {
     [ "$SQL_CLUSTER_MODE" != cross-process ] || [ "$SQL_CLUSTER_SIZE" -ne 3 ] ||
     [ "$SYSTEM_SCENARIO_CLUSTER_SIZE" -ne 3 ];
   }; then
-    echo "error: --collect-all requires the complete default set and native 1FE+3BE" >&2
+    echo "error: --collect-all requires the complete default set and 1FE+3BE" >&2
     exit 2
   fi
 
@@ -886,16 +886,16 @@ ci_suite_cluster_size() {
   esac
 }
 
-ci_native_cross_process_enabled() {
+ci_cross_process_enabled() {
   [ "$NOVA_CI_NATIVE_CROSS_PROCESS_CORE" = "1" ] || [ "$NOVA_CI_NATIVE_CROSS_PROCESS_FULL" = "1" ]
 }
 
-ci_native_cross_process_suite_cluster_mode() {
+ci_cross_process_suite_cluster_mode() {
   local suite="$1"
   printf "cross-process\n"
 }
 
-ci_native_cross_process_suite_cluster_size() {
+ci_cross_process_suite_cluster_size() {
   local suite="$1"
   printf "3\n"
 }
@@ -1075,7 +1075,7 @@ MATERIALS
   fi
 }
 
-run_native_cross_process_sql_suites() {
+run_cross_process_sql_suites() {
   local failed=0
   local suite
   local log_path
@@ -1086,12 +1086,12 @@ run_native_cross_process_sql_suites() {
   local novarocks_bin
   local suite_cluster_mode
   local suite_cluster_size
-  local -a native_cross_process_suites
+  local -a cross_process_suites
   local -a suite_query_timeout_args
   local -a suite_launch_profile_args
   local suites_output
 
-  if ! ci_native_cross_process_enabled; then
+  if ! ci_cross_process_enabled; then
     return 0
   fi
 
@@ -1100,27 +1100,27 @@ run_native_cross_process_sql_suites() {
   local sql_runner
   sql_runner="$(ci_bound_binary novarocks-sql-test)" || return $?
 
-  if ! suites_output="$(ci_native_cross_process_suites)"; then
-    echo "error: failed to resolve native cross-process SQL suites" >&2
+  if ! suites_output="$(ci_cross_process_suites)"; then
+    echo "error: failed to resolve cross-process SQL suites" >&2
     exit 2
   fi
 
-  native_cross_process_suites=()
+  cross_process_suites=()
   while IFS= read -r suite; do
     [ -n "$suite" ] || continue
     if ! ci_suite_exists "$REPO_ROOT" "$suite"; then
-      echo "error: native cross-process SQL suite does not exist: $suite" >&2
+      echo "error: cross-process SQL suite does not exist: $suite" >&2
       exit 2
     fi
-    native_cross_process_suites+=("$suite")
+    cross_process_suites+=("$suite")
   done <<<"$suites_output"
 
-  if [ "${#native_cross_process_suites[@]}" -eq 0 ]; then
-    echo "error: no native cross-process SQL suites selected" >&2
+  if [ "${#cross_process_suites[@]}" -eq 0 ]; then
+    echo "error: no cross-process SQL suites selected" >&2
     exit 2
   fi
 
-  for suite in "${native_cross_process_suites[@]}"; do
+  for suite in "${cross_process_suites[@]}"; do
     log_path="$CI_RUN_DIR/sql-native-cross-process/${suite}.log"
     start="$(ci_epoch)"
     suite_query_timeout_args=()
@@ -1129,8 +1129,8 @@ run_native_cross_process_sql_suites() {
       suite_launch_profile_args=(--cluster-launch-profile "$SQL_CLUSTER_LAUNCH_PROFILE")
     fi
     query_timeout="${SQL_QUERY_TIMEOUT_SECONDS:-60}"
-    suite_cluster_mode="$(ci_native_cross_process_suite_cluster_mode "$suite")"
-    suite_cluster_size="$(ci_native_cross_process_suite_cluster_size "$suite")"
+    suite_cluster_mode="$(ci_cross_process_suite_cluster_mode "$suite")"
+    suite_cluster_size="$(ci_cross_process_suite_cluster_size "$suite")"
     case "$suite" in
       complex-type)
         query_timeout="${SQL_QUERY_TIMEOUT_SECONDS:-120}"
@@ -1189,7 +1189,7 @@ MATERIALS
       if [ "$NOVA_CI_NATIVE_CROSS_PROCESS_REQUIRED" = "1" ]; then
         ci_record_sql_suite "native-cross-process:$suite" "FAIL" "$duration" "$log_path"
         if [ -z "$CI_FAILURE_TAIL" ]; then
-          ci_mark_failure_tail "native cross-process SQL suite failed: $suite" "$log_path"
+          ci_mark_failure_tail "cross-process SQL suite failed: $suite" "$log_path"
         fi
       else
         ci_record_sql_suite "native-cross-process:$suite" "DISCOVERY_FAIL" "$duration" "$log_path"
@@ -1325,10 +1325,10 @@ main() {
   fi
   if [ "$CI_COLLECT_ALL" = true ]; then
     run_sql_suites || return $?
-    run_native_cross_process_sql_suites || return $?
+    run_cross_process_sql_suites || return $?
   else
     run_sql_suites || return $?
-    run_native_cross_process_sql_suites
+    run_cross_process_sql_suites
   fi
 
   CI_RUN_REACHED_END=true

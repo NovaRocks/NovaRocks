@@ -264,9 +264,7 @@ pub(crate) struct CommittedMvMarker {
 pub(crate) async fn install_marked_current_projection_async_in(
     services: CurrentProjectionServices<'_>,
     catalog: CatalogHandle,
-    expected: Arc<
-        novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
-    >,
+    expected: Arc<novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection>,
     marker: CommittedMvMarker,
     context: ConnectorRequestContext,
     public: &novarocks_spi::connector::ConnectorCurrentView,
@@ -314,8 +312,7 @@ enum MvConvergence {
     /// reopens.
     CommittedEffect,
     CommittedMarker {
-        expected:
-            Arc<novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection>,
+        expected: Arc<novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection>,
         marker: Box<CommittedMvMarker>,
     },
 }
@@ -423,7 +420,7 @@ impl CurrentProjectionCapture {
 
     pub(crate) fn local_health_failure(
         &self,
-    ) -> Option<novarocks_query::api::StatementNativeHealthFailure> {
+    ) -> Option<novarocks_query::api::StatementBackendHealthFailure> {
         self.capture.local_health_failure()
     }
 
@@ -553,9 +550,7 @@ impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource
 
 #[cfg(novarocks_dev_controls)]
 #[async_trait::async_trait]
-impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource
-    for ManagedTargetCurrentSource<'_>
-{
+impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource for ManagedTargetCurrentSource<'_> {
     async fn observe_current_keyed(
         &self,
         request: novarocks_mv::readiness::MvCurrentProjectionRequest,
@@ -652,8 +647,7 @@ pub(crate) struct AdmittedMvPublication {
     definition: DefinitionDocument,
     interpretation: InterpretationDocument,
     versions: novarocks_mv::persistence::keyed_documents::MvKeyedVersions,
-    public_view:
-        Option<novarocks_mv::persistence::keyed_documents::MvPublicViewObservation>,
+    public_view: Option<novarocks_mv::persistence::keyed_documents::MvPublicViewObservation>,
     repartitioned: bool,
     replacement: Option<novarocks_mv::persistence::keyed_documents::MvKeyedVersions>,
     markers_remove: std::collections::BTreeSet<novarocks_spi::connector::ConnectorMarkerKey>,
@@ -765,8 +759,7 @@ impl AdmittedMvPublication {
                 .map_err(|error| {
                     // The producer owns every Connector/Keyed failure fact. Pure
                     // document validation remains a domain refusal without a source.
-                    let projection =
-                        novarocks_mv::readiness::MvProjectionError::from(error);
+                    let projection = novarocks_mv::readiness::MvProjectionError::from(error);
                     let failure = domain(projection.to_string());
                     match projection.original_failure() {
                         Some(original) => failure.with_original_failure(original.clone()),
@@ -776,10 +769,8 @@ impl AdmittedMvPublication {
         self.validate_current_dependency_documents(&documents)
             .map_err(domain)?;
         let released =
-            novarocks_mv::persistence::keyed_documents::released_pending_marker_keys(
-                &documents,
-            )
-            .map_err(|error| domain(error.to_string()))?;
+            novarocks_mv::persistence::keyed_documents::released_pending_marker_keys(&documents)
+                .map_err(|error| domain(error.to_string()))?;
         self.released_pending.set(released).map_err(|_| {
             domain("MV publication rechecked its released Pending markers twice".into())
         })
@@ -850,9 +841,7 @@ impl AdmittedMvPublication {
             .map_err(|error| format!("dispatch the MV publication effect: {error:?}"))
     }
 
-    fn publication_binding(
-        &self,
-    ) -> &novarocks_mv::persistence::codec::BindingDocument {
+    fn publication_binding(&self) -> &novarocks_mv::persistence::codec::BindingDocument {
         &self
             .replacement
             .as_ref()
@@ -940,23 +929,21 @@ impl AdmittedMvPublication {
         {
             return Err("MV publication D/L identities changed after admission".into());
         }
-        let publication =
-            novarocks_mv::persistence::codec::keyed::KeyedPublicationDocument {
-                publication_prepared_at_ms: match aggregate_state {
-                    Some(state) => state.prepared_at_ms,
-                    None => now_unix_millis()?,
-                },
-                publication_id:
-                    novarocks_mv::persistence::identity::PublicationIdentity::try_new(
-                        publication_id.to_bytes().to_vec(),
-                    )
-                    .map_err(|e| e.to_string())?,
-                definition_revision: versions.definition_revision(),
-                interpretation_revision: versions.interpretation_revision(),
-                inputs: inputs.inputs().to_vec(),
-                logical_result_rows,
-                state_snapshot: aggregate_state.map(|state| state.snapshot_id),
-            };
+        let publication = novarocks_mv::persistence::codec::keyed::KeyedPublicationDocument {
+            publication_prepared_at_ms: match aggregate_state {
+                Some(state) => state.prepared_at_ms,
+                None => now_unix_millis()?,
+            },
+            publication_id: novarocks_mv::persistence::identity::PublicationIdentity::try_new(
+                publication_id.to_bytes().to_vec(),
+            )
+            .map_err(|e| e.to_string())?,
+            definition_revision: versions.definition_revision(),
+            interpretation_revision: versions.interpretation_revision(),
+            inputs: inputs.inputs().to_vec(),
+            logical_result_rows,
+            state_snapshot: aggregate_state.map(|state| state.snapshot_id),
+        };
         use novarocks_mv::persistence::keyed_documents::{
             keyed_publication_document_set, keyed_recovery_publication_document_set,
         };
@@ -1214,8 +1201,7 @@ struct MvPublicationAdmissionParts {
     definition: DefinitionDocument,
     interpretation: InterpretationDocument,
     versions: novarocks_mv::persistence::keyed_documents::MvKeyedVersions,
-    public_view:
-        Option<novarocks_mv::persistence::keyed_documents::MvPublicViewObservation>,
+    public_view: Option<novarocks_mv::persistence::keyed_documents::MvPublicViewObservation>,
     configuration_slot_update: Option<ConnectorDocumentPublicationSlotUpdate>,
 }
 
@@ -1502,17 +1488,16 @@ mod tests {
         );
         let source = facts.source_revision();
         let entrance = ManagementEntrance::new(
-            novarocks_mv::management::DeploymentOwner::parse("test-deployment")
-                .unwrap(),
+            novarocks_mv::management::DeploymentOwner::parse("test-deployment").unwrap(),
             ProcessIncarnation::parse("test-process").unwrap(),
         );
         let instance = source.target.instance_id.clone();
-        let binding = novarocks_catalog::test_support::test_control_binding_for(
-            instance.clone(),
-            8,
-        )
-        .with_catalog_properties(super::super::test_admission::catalog_properties(&instance))
-        .unwrap();
+        let binding =
+            novarocks_catalog::test_support::test_control_binding_for(instance.clone(), 8)
+                .with_catalog_properties(super::super::test_admission::catalog_properties(
+                    &instance,
+                ))
+                .unwrap();
         let planning = ConnectorControlPlanningPin::new(Arc::new(binding), || {});
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),

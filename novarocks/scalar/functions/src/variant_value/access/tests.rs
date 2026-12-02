@@ -19,7 +19,7 @@ use super::*;
 use novarocks_value_arrays::variant::EMPTY_METADATA;
 
 #[test]
-fn variant_named_access_preserves_exact_native_null_and_absence() {
+fn variant_named_access_preserves_exact_null_and_absence() {
     let metadata = [1, 2, 0, 1, 2, b'a', b'b'];
     // Name order a, b differs from physical payload order b, a.
     let object = [2, 2, 0, 1, 2, 0, 3, 12, 9, 0];

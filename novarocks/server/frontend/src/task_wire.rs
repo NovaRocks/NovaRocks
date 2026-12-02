@@ -15,15 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Public passive projections used by Native execution and deterministic worlds.
+//! Public passive projections used by execution and deterministic worlds.
 //! These functions create no work, schedule no transport, and observe no metrics.
 //! Request identities, original permits and payload custody remain with callers.
 
-pub use crate::native::task_result_transport::wire::{
+pub use crate::rpc::task_result_transport::wire::{
     classify_dynamic_filter_status, decode_dynamic_filter_response, encode_dynamic_filter_request,
 };
-pub use crate::native::task_result_transport::{DynamicFilterRead, DynamicFilterReadError};
-pub use crate::native::task_transport::wire::{
+pub use crate::rpc::task_result_transport::{DynamicFilterRead, DynamicFilterReadError};
+pub use crate::rpc::task_transport::wire::{
     AckAddress, AckPayloadProjection, AckTerminationDiagnostic, AcknowledgementProjection,
     ChannelFailureClass, CoveredEventValidationError, CoveredRequestedVersions, EncodedMethodBatch,
     EncodedMethodRequest, SentOperation, classify_apply_status, classify_channel_failure,

@@ -394,7 +394,7 @@ impl DirectRewriteAction {
     fn poll_exit(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(state) = self.state.as_mut() {
             std::task::ready!(state.poll_close(cx))?;
             drop(self.activity.take());
@@ -433,7 +433,7 @@ impl GovernedStatementAction for DirectRewriteAction {
             .and_then(|s| s.disposition)
             .map(crate::query::external_effect_from_lake)
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.state
             .as_ref()
             .and_then(RewriteActionState::local_health)
@@ -442,7 +442,7 @@ impl GovernedStatementAction for DirectRewriteAction {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() {
             return Err(health(
                 "direct Rewrite residual receiver is occupied",
@@ -470,7 +470,7 @@ impl GovernedStatementResidual for DirectResidual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.original.poll_exit(cx)
     }
 }
@@ -748,7 +748,11 @@ mod tests {
             .begin_query_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
         let scope = root.owner.scope();
-        let internal = novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(&root.owner).unwrap();
+        let internal =
+            novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(
+                &root.owner,
+            )
+            .unwrap();
         let query_permit = scope.admit_query().unwrap().await.unwrap();
         assert!(internal.is_root_backed_internal());
         assert!(

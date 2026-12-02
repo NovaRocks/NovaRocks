@@ -192,11 +192,9 @@ pub(crate) fn cast_time_units(
     }
 }
 fn time_contract() -> TemporalCastFailure {
-    TemporalCastFailure::Contract(
-        novarocks_failure_types::BoundedDetail::truncating_display(
-            "TIME unit conversion has a foreign frozen carrier",
-        ),
-    )
+    TemporalCastFailure::Contract(novarocks_failure_types::BoundedDetail::truncating_display(
+        "TIME unit conversion has a foreign frozen carrier",
+    ))
 }
 fn time_units<S, T>(
     source: &arrow_array::PrimitiveArray<S>,
@@ -221,7 +219,7 @@ where
     // try_unary visits active values only and preserves the original NULL mask.
     let out = source.try_unary::<_, T, _>(|value| {
         let value = value.into();
-        // i64 * 10^9 fits i128. A native-width conversion checks both scaling
+        // i64 * 10^9 fits i128. A width conversion checks both scaling
         // and narrowing after division toward zero; no day-range rule applies.
         let ticks = if from >= to {
             i128::from(value) / (from / to)

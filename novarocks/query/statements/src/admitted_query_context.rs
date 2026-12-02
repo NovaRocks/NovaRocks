@@ -208,7 +208,7 @@ impl StatementAdmissionContext {
 }
 
 /// Exact runtime capacity supplied by admission. It is never projected into
-/// a completed plan, frozen semantic description, or native plan DTO.
+/// a completed plan, frozen semantic description, or plan DTO.
 #[derive(Clone)]
 pub struct QueryResultCapacityBinding {
     scope: WorkScope,
@@ -228,14 +228,14 @@ struct ResultCapacityActivityState {
     streamed: Option<StreamedComputationCustody>,
 }
 struct StreamedComputationCustody {
-    // The sole positive streamed computation; Window/Native tails carry no pin.
+    // The sole positive streamed computation; Window/tails carry no pin.
     grant: Option<novarocks_workload_control::joint_admission::InternalComputationGrant>,
     sealed: bool,
     producer_exited: bool,
     retiring: bool,
     retired: bool,
 }
-/// Private original-source observation. Only the real streaming pump/Native
+/// Private original-source observation. Only the real streaming pump/RPC
 /// body exit authors may close it; a Work identity or success enum cannot.
 #[derive(Clone)]
 pub(crate) struct StreamedComputationCutHandle {
@@ -243,7 +243,7 @@ pub(crate) struct StreamedComputationCutHandle {
     scope: WorkScope,
 }
 /// One inline custody reference to the existing activity allocation in the
-/// original Native body. It prevents incidental capacity-alias Drop from
+/// original RPC body. It prevents incidental capacity-alias Drop from
 /// retiring the computation before the real local producer frame exits.
 pub(crate) struct StreamedComputationProducer {
     activity: std::sync::Arc<ResultCapacityActivity>,
@@ -257,8 +257,8 @@ impl StreamedComputationProducer {
         }
     }
 
-    pub(crate) fn native_body_exited(&self) -> Result<(), WorkError> {
-        self.cut_handle().native_body_exited()
+    pub(crate) fn body_exited(&self) -> Result<(), WorkError> {
+        self.cut_handle().body_exited()
     }
 }
 impl StreamedComputationCutHandle {
@@ -333,9 +333,9 @@ impl StreamedComputationCutHandle {
         }
     }
     /// OriginalLogicalExit invokes this only after its real local role frame
-    /// and Native-body destructors have normally exited. Failure/timeout alone
+    /// and body destructors have normally exited. Failure/timeout alone
     /// never calls it; held activities still keep the same grant charged.
-    pub(crate) fn native_body_exited(&self) -> Result<(), WorkError> {
+    pub(crate) fn body_exited(&self) -> Result<(), WorkError> {
         self.producer_exited().map(|_| ())
     }
 }
@@ -407,21 +407,20 @@ impl QueryResultCapacityBinding {
         .map_err(|_| WorkError::ArithmeticOverflow)
     }
 
-    pub fn native_action_authority(
+    pub fn backend_action_authority(
         &self,
-    ) -> Result<novarocks_workload_control::joint_admission::NativeAsyncActionAuthority, WorkError>
+    ) -> Result<novarocks_workload_control::joint_admission::RpcAsyncActionAuthority, WorkError>
     {
-        self.window.native_action_authority()
+        self.window.backend_action_authority()
     }
     /// Pure delegation from the same original Root result owner. The returned
-    /// source is not a new budget, Native dispatch or physical grant.
-    pub fn native_action_source(
+    /// source is not a new budget, dispatch or physical grant.
+    pub fn backend_action_source(
         &self,
         lane: novarocks_workload_control::joint_admission::JointLane,
-        quote: novarocks_workload_control::joint_admission::NativeAsyncActionQuote,
-    ) -> Result<novarocks_workload_control::joint_admission::NativeAsyncActionSource, WorkError>
-    {
-        self.window.native_action_source(lane, quote)
+        quote: novarocks_workload_control::joint_admission::RpcAsyncActionQuote,
+    ) -> Result<novarocks_workload_control::joint_admission::RpcAsyncActionSource, WorkError> {
+        self.window.backend_action_source(lane, quote)
     }
     pub fn try_new(scope: &WorkScope, window: ResultWindowAlias) -> Result<Self, WorkError> {
         if !window.is_for_scope(scope)
@@ -438,7 +437,7 @@ impl QueryResultCapacityBinding {
         })
     }
     /// Retain the original active Root's data budget without reserving any
-    /// computation position or deriving Native/manifest execution authority.
+    /// computation position or deriving manifest execution authority.
     pub fn from_root_owner(
         owner: &novarocks_workload_control::WorkOwner,
     ) -> Result<Self, WorkError> {
@@ -701,7 +700,7 @@ impl QueryResultCapacityBinding {
     }
 }
 
-/// Execution inputs which must remain identical from planning through native
+/// Execution inputs which must remain identical from planning through
 /// coordinator submission.
 ///
 /// CLS-R2 boundary: request admission — deciding these inputs once per
@@ -1136,17 +1135,15 @@ mod tests {
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings::default(),
             novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(
-                novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_types::TrinoJsonFacts {
-                        parametric_datetime: true,
-                        parametric_interval: false,
-                        variant: true,
-                        variant_binary: true,
-                        number: false,
-                    },
-                ),
-            ),
+            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: false,
+                },
+            )),
         ))
         .with_result_capacity(
             QueryResultCapacityBinding::try_new(&root.owner.scope(), window.retain_alias())
@@ -1168,17 +1165,15 @@ mod tests {
             execution.cancellation().clone(),
             execution.optimizer_settings().clone(),
             execution.sql_semantics().clone(),
-            Some(
-                novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_types::TrinoJsonFacts {
-                        parametric_datetime: true,
-                        parametric_interval: false,
-                        variant: true,
-                        variant_binary: true,
-                        number: false,
-                    },
-                ),
-            ),
+            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: false,
+                },
+            )),
         )
         .for_topology(topology(8, 1));
         assert!(replacement.execution().result_capacity().is_none());
@@ -1305,17 +1300,15 @@ mod tests {
                 "db1".to_string(),
                 SessionOptimizerSettings::default(),
                 novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-                Some(
-                    novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                        novarocks_result_types::TrinoJsonFacts {
-                            parametric_datetime: true,
-                            parametric_interval: false,
-                            variant: true,
-                            variant_binary: true,
-                            number: false,
-                        },
-                    ),
-                ),
+                Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                    novarocks_result_types::TrinoJsonFacts {
+                        parametric_datetime: true,
+                        parametric_interval: false,
+                        variant: true,
+                        variant_binary: true,
+                        number: false,
+                    },
+                )),
             ),
             QueryExecutionContext::new(
                 ClusterRole::Fe,
@@ -1348,17 +1341,15 @@ mod tests {
                 "db1".to_string(),
                 admitted_settings.clone(),
                 novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-                Some(
-                    novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                        novarocks_result_types::TrinoJsonFacts {
-                            parametric_datetime: true,
-                            parametric_interval: false,
-                            variant: true,
-                            variant_binary: true,
-                            number: false,
-                        },
-                    ),
-                ),
+                Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                    novarocks_result_types::TrinoJsonFacts {
+                        parametric_datetime: true,
+                        parametric_interval: false,
+                        variant: true,
+                        variant_binary: true,
+                        number: false,
+                    },
+                )),
             ),
             QueryExecutionContext::new(
                 ClusterRole::Fe,
@@ -1458,17 +1449,15 @@ mod tests {
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings::default(),
             novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(
-                novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_types::TrinoJsonFacts {
-                        parametric_datetime: true,
-                        parametric_interval: false,
-                        variant: true,
-                        variant_binary: true,
-                        number: true,
-                    },
-                ),
-            ),
+            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: true,
+                },
+            )),
         ));
         let statement = StatementAdmissionContext::new(
             None,
@@ -1478,17 +1467,15 @@ mod tests {
             first.execution().cancellation().clone(),
             first.execution().optimizer_settings().clone(),
             first.execution().sql_semantics().clone(),
-            Some(
-                novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_types::TrinoJsonFacts {
-                        parametric_datetime: true,
-                        parametric_interval: false,
-                        variant: true,
-                        variant_binary: true,
-                        number: true,
-                    },
-                ),
-            ),
+            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: true,
+                },
+            )),
         );
         let replacement = statement.for_topology(topology(8, 1));
         assert_eq!(
@@ -1530,17 +1517,15 @@ mod tests {
                 ..SessionOptimizerSettings::default()
             },
             novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(
-                novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_types::TrinoJsonFacts {
-                        parametric_datetime: true,
-                        parametric_interval: false,
-                        variant: true,
-                        variant_binary: true,
-                        number: false,
-                    },
-                ),
-            ),
+            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: false,
+                },
+            )),
         ));
         let statement = StatementAdmissionContext::new(
             None,
@@ -1550,17 +1535,15 @@ mod tests {
             first.execution().cancellation().clone(),
             first.execution().optimizer_settings().clone(),
             first.execution().sql_semantics().clone(),
-            Some(
-                novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_types::TrinoJsonFacts {
-                        parametric_datetime: true,
-                        parametric_interval: false,
-                        variant: true,
-                        variant_binary: true,
-                        number: false,
-                    },
-                ),
-            ),
+            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: false,
+                },
+            )),
         );
         let replacement = statement.for_topology(topology(8, 1));
 
@@ -1596,17 +1579,15 @@ mod tests {
                 ..SessionOptimizerSettings::default()
             },
             novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(
-                novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_types::TrinoJsonFacts {
-                        parametric_datetime: true,
-                        parametric_interval: false,
-                        variant: true,
-                        variant_binary: true,
-                        number: false,
-                    },
-                ),
-            ),
+            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: false,
+                },
+            )),
         ));
 
         assert_eq!(
@@ -1632,17 +1613,15 @@ mod tests {
                 ..SessionOptimizerSettings::default()
             },
             novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(
-                novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_types::TrinoJsonFacts {
-                        parametric_datetime: true,
-                        parametric_interval: false,
-                        variant: true,
-                        variant_binary: true,
-                        number: false,
-                    },
-                ),
-            ),
+            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: false,
+                },
+            )),
         ));
 
         assert_eq!(
@@ -1665,17 +1644,15 @@ mod tests {
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings::default(),
             novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(
-                novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_types::TrinoJsonFacts {
-                        parametric_datetime: true,
-                        parametric_interval: false,
-                        variant: true,
-                        variant_binary: true,
-                        number: false,
-                    },
-                ),
-            ),
+            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: false,
+                },
+            )),
         ));
 
         assert_eq!(
@@ -1703,17 +1680,15 @@ mod tests {
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings::default(),
             mode.clone(),
-            Some(
-                novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_types::TrinoJsonFacts {
-                        parametric_datetime: true,
-                        parametric_interval: false,
-                        variant: true,
-                        variant_binary: true,
-                        number: false,
-                    },
-                ),
-            ),
+            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: false,
+                },
+            )),
         ));
         assert_eq!(first.session().sql_semantics(), &mode);
         assert_eq!(first.execution().sql_semantics(), &mode);
@@ -1725,17 +1700,15 @@ mod tests {
             first.execution().cancellation().clone(),
             first.execution().optimizer_settings().clone(),
             first.session().sql_semantics().clone(),
-            Some(
-                novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_types::TrinoJsonFacts {
-                        parametric_datetime: true,
-                        parametric_interval: false,
-                        variant: true,
-                        variant_binary: true,
-                        number: false,
-                    },
-                ),
-            ),
+            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: false,
+                },
+            )),
         );
         let replacement = statement.for_topology(topology(8, 1));
         assert_eq!(replacement.session().sql_semantics(), &mode);

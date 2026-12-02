@@ -25,9 +25,7 @@ use crate::api::logical_runtime::{
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionEffect, IdSeed, MonotonicInstant, RecoveryMode,
 };
-use novarocks_logical_execution::{
-    LogicalSourceId, cancel::LogicalCancellationReason, start::*,
-};
+use novarocks_logical_execution::{LogicalSourceId, cancel::LogicalCancellationReason, start::*};
 use novarocks_types::identity::AttemptId;
 use std::{
     future::Future,
@@ -608,9 +606,9 @@ fn install_for_original(
     (installed._registration, port)
 }
 
-/// Reuse the explicit scripted runtime contract for Native component tests.
+/// Reuse the explicit scripted runtime contract for Backend component tests.
 /// Its exit is supplied by the caller; it certifies no real FA Source exit.
-pub(in crate::coordination) fn install_native_component_runtime(
+pub(in crate::coordination) fn install_backend_component_runtime(
     handle: &LogicalExecutionRuntimeRegistryHandle,
     execution: QueryExecutionId,
     participations: Vec<ParticipationRef>,
@@ -619,11 +617,11 @@ pub(in crate::coordination) fn install_native_component_runtime(
     AttemptActivationIdentity,
     impl FnOnce() + Send + use<>,
 ) {
-    install_native_component_runtime_for_original(handle, execution, participations, None)
+    install_backend_component_runtime_for_original(handle, execution, participations, None)
 }
 /// The same scripted commit seam may retain the exact original QA body. This
 /// helper still supplies no actual FA/AP resource-exit proof.
-pub(in crate::coordination) fn install_native_component_runtime_for_original(
+pub(in crate::coordination) fn install_backend_component_runtime_for_original(
     handle: &LogicalExecutionRuntimeRegistryHandle,
     execution: QueryExecutionId,
     participations: Vec<ParticipationRef>,
@@ -788,12 +786,12 @@ fn participation(execution: QueryExecutionId) -> ParticipationRef {
     )
 }
 
-fn return_only_native(
+fn return_only_backend(
     handle: &LogicalExecutionRuntimeRegistryHandle,
     registration: &LogicalExecutionRegistration,
     participation: ParticipationRef,
-) -> crate::coordination::native_active_custody::NativeActivationReturnObligation {
-    // This component owns no physical Native/AP work. Its actual runtime
+) -> crate::coordination::backend_active_custody::BackendActivationReturnObligation {
+    // This component owns no physical Backend/AP work. Its actual runtime
     // result is supplied by the same scripted InstalledRuntime as before.
     let activation = AttemptActivationIdentity::from_parts(
         registration.generation,
@@ -801,7 +799,7 @@ fn return_only_native(
         1,
     );
     let mut reservation = handle
-        .reserve_active_native_owner(
+        .reserve_active_backend_owner(
             registration,
             participation.query_execution_id(),
             &[participation],
@@ -810,7 +808,7 @@ fn return_only_native(
     let mut pending = None;
     reservation.receive_activated_in(
         &mut pending,
-        crate::api::ActivatedNativeAttempt::completion(activation),
+        crate::api::ActivatedAttempt::completion(activation),
     );
     let root = novarocks_execution_contract::TaskIdentity::new(
         participation.query_execution_id(),
@@ -827,7 +825,7 @@ fn return_only_native(
 }
 
 #[tokio::test]
-async fn runtime_exit_and_ready_cannot_retire_held_original_native_return() {
+async fn runtime_exit_and_ready_cannot_retire_held_original_backend_return() {
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let handle = registry.handle();
     let member = participation(execution());
@@ -838,7 +836,7 @@ async fn runtime_exit_and_ready_cannot_retire_held_original_native_return() {
         install_for_original(&handle, execution(), vec![member], Some(source));
     port.state.lock().unwrap().allow_fact = true;
     port.state.lock().unwrap().exit = Some(LogicalExit::Completed);
-    let mut original = return_only_native(&handle, &registration, member);
+    let mut original = return_only_backend(&handle, &registration, member);
     // Explicit component input tests the neutral fact delivery. A local
     // activation return never authors remote NeverEstablished evidence.
     handle
@@ -859,23 +857,23 @@ async fn runtime_exit_and_ready_cannot_retire_held_original_native_return() {
             Some(RegistryEntry::RuntimeInstalled(entry))
             if Arc::ptr_eq(&entry.registration, &registration)));
     }
-    assert_eq!(handle.active_native_custody_count(), 1);
+    assert_eq!(handle.active_backend_custody_count(), 1);
     assert_eq!(handle.entry_count(), 2);
-    assert_eq!(observer.view().unwrap().pending_native_returns(), 1);
+    assert_eq!(observer.view().unwrap().pending_backend_returns(), 1);
     // Task-free component return qualification only: no physical resource
     // exit or rich capture destruction is claimed by this call.
     let changed = original.retire_local();
-    assert_eq!(observer.view().unwrap().pending_native_returns(), 0);
+    assert_eq!(observer.view().unwrap().pending_backend_returns(), 0);
     changed.notify_waiters();
     let receipt = joined.await.unwrap();
     assert_eq!(receipt.generation, registration.generation);
-    assert_eq!(handle.active_native_custody_count(), 0);
+    assert_eq!(handle.active_backend_custody_count(), 0);
     assert_eq!(handle.lock().entries.len(), 1);
     assert_eq!(handle.entry_count(), 1);
     handle.retire(receipt).unwrap();
     assert_eq!(handle.entry_count(), 0);
     drop(original);
-    assert_eq!(handle.active_native_custody_count(), 0);
+    assert_eq!(handle.active_backend_custody_count(), 0);
     assert!(matches!(port.state.lock().unwrap().facts.as_slice(),
         [LogicalHostFact::RegistryParticipation { participation: found, .. }] if *found == member));
     registry
@@ -885,7 +883,7 @@ async fn runtime_exit_and_ready_cannot_retire_held_original_native_return() {
 }
 
 #[tokio::test]
-async fn unproven_original_native_return_keeps_registration_while_healthy_runtime_retires() {
+async fn unproven_original_backend_return_keeps_registration_while_healthy_runtime_retires() {
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let handle = registry.handle();
     let member = participation(execution());
@@ -895,9 +893,9 @@ async fn unproven_original_native_return_keeps_registration_while_healthy_runtim
     let (registration, port) =
         install_for_original(&handle, execution(), vec![member], Some(source));
     port.state.lock().unwrap().exit = Some(LogicalExit::Completed);
-    let original = return_only_native(&handle, &registration, member);
+    let original = return_only_backend(&handle, &registration, member);
     drop(original); // Unproven original return remains in its canonical slot.
-    assert_eq!(observer.view().unwrap().pending_native_returns(), 1);
+    assert_eq!(observer.view().unwrap().pending_backend_returns(), 1);
     let other = QueryExecutionId::new(QueryId::new(81, 8), AttemptId::new(1).unwrap()).unwrap();
     let (healthy, healthy_port) = install_for(&handle, other, vec![]);
     healthy_port.state.lock().unwrap().exit = Some(LogicalExit::Completed);
@@ -911,17 +909,17 @@ async fn unproven_original_native_return_keeps_registration_while_healthy_runtim
             if Arc::ptr_eq(&entry.registration, &registration)));
         assert!(!state.entries.contains_key(&other.query_id()));
     }
-    assert_eq!(handle.active_native_custody_count(), 1);
+    assert_eq!(handle.active_backend_custody_count(), 1);
     assert_eq!(handle.entry_count(), 2);
-    assert_eq!(observer.view().unwrap().pending_native_returns(), 1);
+    assert_eq!(observer.view().unwrap().pending_backend_returns(), 1);
     assert!(
         handle
-            .active_native_registration_health(&registration)
+            .active_backend_registration_health(&registration)
             .is_some()
     );
     registry.abandon_for_process_exit();
     assert_eq!(handle.lock().entries.len(), 0);
-    assert_eq!(handle.active_native_custody_count(), 0);
+    assert_eq!(handle.active_backend_custody_count(), 0);
     assert_eq!(handle.entry_count(), 0);
     // No fake owner or generic capture was created. The removed Box's actual
     // rich-resource Drop/UNKNOWN oracle remains a real FA integration duty.

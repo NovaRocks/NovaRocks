@@ -31,11 +31,11 @@ use novarocks_query::{
 };
 
 use super::domain_state::{InternalDomainFailure, InternalDomainSlot, InternalDomainState};
-use crate::native::data_runtime::FrontendDataRuntime;
 use crate::query_execution::internal_result_cpu::{
     InternalResultCpu, InternalResultCpuJob, InternalResultOperation as Operation,
     InternalResultValue,
 };
+use crate::rpc::data_runtime::FrontendDataRuntime;
 use crate::wake::NotifyWake;
 
 type Job = InternalResultCpuJob<Result<InternalDomainSlot, InternalDomainFailure>>;
@@ -497,7 +497,7 @@ impl DomainCpuCustody {
         self.poll_original_closed(cx, CloseObserver::Supervisor)
     }
 
-    /// The governed statement's own fixed close position. Its Native exit
+    /// The governed statement's own fixed close position. Its exit
     /// wait must not replace the logical supervisor's local-close observer.
     pub(crate) fn poll_statement_closed(
         &self,
@@ -953,9 +953,7 @@ pub(crate) mod root_action_tests {
     use super::*;
     use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
     use crate::query_execution::statistics::StatisticsRootResultDecoder;
-    use novarocks_query::cancellation::{
-        QueryCancellationReason, QueryCancellationSource,
-    };
+    use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
     use novarocks_resource_contract::SharedDependency;
     use novarocks_workload_control::joint_admission::*;
     use novarocks_workload_control::{
@@ -1388,7 +1386,7 @@ pub(crate) mod root_action_tests {
                         let before_statement_close = statement_count.load(Ordering::Acquire);
                         release.send(()).unwrap();
                         // Let Statement win the actual forwarder join and
-                        // publish Closed. It now proceeds to NativeExit and
+                        // publish Closed. It now proceeds to Exit and
                         // stops polling this CPU, exactly as the governed path.
                         with_driver(
                             &control,
@@ -1508,7 +1506,7 @@ pub(crate) mod root_action_tests {
             assert!(custody.state.lock().unwrap().computation.is_none());
             assert!(custody.start(Operation::End(end)).is_err());
             // This is only local compute closure: both real Work owners and
-            // the old Root payload remain live. No Native receipt is forged.
+            // the old Root payload remain live. No receipt is forged.
             stage_scope.check().unwrap();
             root_scope.check().unwrap();
             let original_payload = payload.as_ref().unwrap().retain_alias().unwrap();

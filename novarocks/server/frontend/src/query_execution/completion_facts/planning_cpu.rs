@@ -27,7 +27,7 @@ use crate::task_execution::blocking_io::{
 };
 use async_trait::async_trait;
 use novarocks_query::{
-    api::StatementNativeHealthFailure,
+    api::StatementBackendHealthFailure,
     preparation::{
         CompletedPhysicalPlanCandidate, FinalPlanCompletionError, FinalPlanRuntimeAccess,
         OutputContract, SqlCompletionCpuPort, SqlCompletionCpuResult, SqlCompletionPureSteps,
@@ -97,8 +97,7 @@ fn root_output_for_read(
 }
 
 pub(crate) struct ReadEncodingInput {
-    pub(crate) capacity:
-        novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+    pub(crate) capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     pub(crate) purpose: ReadEncodingPurpose,
     pub(crate) version: novarocks_physical_plan::PlanVersionId,
     pub(crate) options: Option<novarocks_proto_codec::lifecycle::QueryOptions>,
@@ -623,17 +622,29 @@ impl PlanningCpuOriginal {
                 &observation.statement_run_token,
             );
         }
-        let description = novarocks_query::preparation::FrozenExecutionDescription::for_completed_plan(
-            novarocks_query::api::QueryExecutionKind::Read,
-            prepared.candidate().clone(),
-            prepared.scheduling_facts(input.version).map_err(FrontendQueryCompilerError::Engine)?.fragments.iter().flat_map(|fragment| fragment.scans.iter().map(|scan| scan.scan)).collect(),
-            output,
-            novarocks_coordination_types::ExecutionEffect::None,
-            novarocks_coordination_types::RecoveryMode::RestartAttemptBeforeVisibility,
-            Vec::new(),
-            novarocks_query::preparation::FrozenCostEstimate::unknown(novarocks_query::preparation::FrozenEstimateUnknownReason::NotProjected),
-            novarocks_query::preparation::ExecutionResourceRequirements::unknown(novarocks_query::preparation::FrozenEstimateUnknownReason::NotProjected),
-        ).map_err(FrontendQueryCompilerError::Engine)?;
+        let description =
+            novarocks_query::preparation::FrozenExecutionDescription::for_completed_plan(
+                novarocks_query::api::QueryExecutionKind::Read,
+                prepared.candidate().clone(),
+                prepared
+                    .scheduling_facts(input.version)
+                    .map_err(FrontendQueryCompilerError::Engine)?
+                    .fragments
+                    .iter()
+                    .flat_map(|fragment| fragment.scans.iter().map(|scan| scan.scan))
+                    .collect(),
+                output,
+                novarocks_coordination_types::ExecutionEffect::None,
+                novarocks_coordination_types::RecoveryMode::RestartAttemptBeforeVisibility,
+                Vec::new(),
+                novarocks_query::preparation::FrozenCostEstimate::unknown(
+                    novarocks_query::preparation::FrozenEstimateUnknownReason::NotProjected,
+                ),
+                novarocks_query::preparation::ExecutionResourceRequirements::unknown(
+                    novarocks_query::preparation::FrozenEstimateUnknownReason::NotProjected,
+                ),
+            )
+            .map_err(FrontendQueryCompilerError::Engine)?;
         #[cfg(novarocks_dev_controls)]
         if let Some(rewrite) = &input.rewrite {
             rewrite
@@ -680,7 +691,7 @@ impl PlanningCpuOriginal {
 struct PlanningCpuDriver {
     job: Option<ConnectorOperationJob<()>>,
     response: Option<Result<(), ConnectorBlockingIoError>>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
     closing: bool,
 }
 pub(crate) struct FrontendPlanningCpuSource {
@@ -740,7 +751,7 @@ impl FrontendPlanningCpuSource {
         let body = self.driver.lock().unwrap_or_else(|p| p.into_inner()).take();
         PlanningDriverLoan { source: self, body }
     }
-    pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.driver
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -847,7 +858,7 @@ impl FrontendPlanningCpuSource {
     pub(crate) fn poll_quiescent(
         &self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         let mut loan = self.driver_loan();
         let driver = loan.body.as_mut().expect("original planning driver");
         if let Some(health) = &driver.health {
@@ -864,7 +875,7 @@ impl FrontendPlanningCpuSource {
             Poll::Ready(r) => r,
         };
         if let Err(error) = &result {
-            let health = StatementNativeHealthFailure::actual_exit_unproven(
+            let health = StatementBackendHealthFailure::actual_exit_unproven(
                 "original planning CPU turn is unhealthy",
                 error.health_cause(),
             );
@@ -879,7 +890,7 @@ impl FrontendPlanningCpuSource {
         driver.response = Some(result);
         Poll::Ready(Ok(()))
     }
-    async fn drive(&self) -> Result<(), StatementNativeHealthFailure> {
+    async fn drive(&self) -> Result<(), StatementBackendHealthFailure> {
         std::future::poll_fn(|cx| self.poll_quiescent(cx)).await
     }
     fn retire_received(&self) {
@@ -900,7 +911,7 @@ impl FrontendPlanningCpuSource {
         // No foreign input/result destructor runs under the driver lock.
         drop(retired);
     }
-    async fn receive(&self) -> Result<PlanningCpuOutput, StatementNativeHealthFailure> {
+    async fn receive(&self) -> Result<PlanningCpuOutput, StatementBackendHealthFailure> {
         self.drive().await?;
         assert!(
             !self.original.in_foreign.load(Ordering::Acquire),
@@ -920,7 +931,7 @@ impl FrontendPlanningCpuSource {
     }
     pub(crate) async fn prepare_read_in(
         &self,
-    ) -> Result<Result<(), FrontendQueryCompilerError>, StatementNativeHealthFailure> {
+    ) -> Result<Result<(), FrontendQueryCompilerError>, StatementBackendHealthFailure> {
         self.drive().await?;
         assert!(
             !self.original.in_foreign.load(Ordering::Acquire),
@@ -982,7 +993,7 @@ impl FrontendPlanningCpuSource {
     }
     pub(crate) async fn prepare_profile_in(
         &self,
-    ) -> Result<Result<(), FrontendQueryCompilerError>, StatementNativeHealthFailure> {
+    ) -> Result<Result<(), FrontendQueryCompilerError>, StatementBackendHealthFailure> {
         self.drive().await?;
         assert!(
             !self.original.in_foreign.load(Ordering::Acquire),
@@ -1085,7 +1096,7 @@ impl FrontendPlanningCpuSource {
         control: SqlCompileControl,
     ) -> Result<
         Result<(), novarocks_query::system_tables::SystemTableError>,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         let mut driver_loan = self.driver_loan();
         let driver = driver_loan.body.as_mut().expect("original planning driver");
@@ -1142,11 +1153,8 @@ impl FrontendPlanningCpuSource {
         &self,
         values: &[crate::system_tables::SystemValueRef<'_>],
     ) -> Result<
-        Result<
-            crate::system_tables::RowStage,
-            novarocks_query::system_tables::SystemTableError,
-        >,
-        StatementNativeHealthFailure,
+        Result<crate::system_tables::RowStage, novarocks_query::system_tables::SystemTableError>,
+        StatementBackendHealthFailure,
     > {
         let mut driver_loan = self.driver_loan();
         let driver = driver_loan.body.as_mut().expect("original planning driver");
@@ -1180,7 +1188,7 @@ impl FrontendPlanningCpuSource {
         needs: Vec<novarocks_sql::compiler::TableSequenceArgumentNeed>,
     ) -> Result<
         Result<Vec<novarocks_sql::compiler::TableSequenceArgumentFact>, SqlCompileError>,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::TableSequenceArguments(Box::new(
             TableSequenceArgumentsInput {
@@ -1199,7 +1207,7 @@ impl FrontendPlanningCpuSource {
         &self,
     ) -> Result<
         Result<(), novarocks_query::system_tables::SystemTableError>,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::SystemTableBatch);
         let PlanningCpuOutput::SystemTableBatch(result) = self.receive().await? else {
@@ -1214,7 +1222,7 @@ impl FrontendPlanningCpuSource {
             novarocks_query::system_tables::SystemTableSnapshot,
             novarocks_query::system_tables::SystemTableError,
         >,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::SystemTableFinish);
         let PlanningCpuOutput::SystemTableSnapshot(result) = self.receive().await? else {
@@ -1230,7 +1238,7 @@ impl FrontendPlanningCpuSource {
             crate::statistics::application::StatisticsColumnIntent,
             novarocks_query::session_error::QueryServiceError,
         >,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::AnalyzeProperties(Box::new(input)));
         let PlanningCpuOutput::AnalyzeColumns(result) = self.receive().await? else {
@@ -1247,7 +1255,7 @@ impl FrontendPlanningCpuSource {
             novarocks_sql::semantic::command::CatalogCreateCommand,
             novarocks_query::session_error::QueryServiceError,
         >,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::CatalogProperties(Box::new(input)));
         let PlanningCpuOutput::CatalogProperties(result) = self.receive().await? else {
@@ -1263,7 +1271,7 @@ impl FrontendPlanningCpuSource {
             crate::query::table_property_computation::TrinoTablePropertyOutput,
             novarocks_query::session_error::QueryServiceError,
         >,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::TrinoTableProperties(Box::new(input)));
         let PlanningCpuOutput::TrinoTableProperties(result) = self.receive().await? else {
@@ -1281,7 +1289,7 @@ impl FrontendPlanningCpuSource {
             crate::query::table_mutation_action::PreparedTableMutationInput,
             novarocks_query::session_error::QueryServiceError,
         >,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::FinishTrinoTableLike { table, columns });
         let PlanningCpuOutput::TableProperties(result) = self.receive().await? else {
@@ -1298,7 +1306,7 @@ impl FrontendPlanningCpuSource {
             crate::query::table_mutation_action::PreparedTableMutationInput,
             novarocks_query::session_error::QueryServiceError,
         >,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::SchemaProperties(Box::new(input)));
         let PlanningCpuOutput::SchemaProperties(result) = self.receive().await? else {
@@ -1314,7 +1322,7 @@ impl FrontendPlanningCpuSource {
             crate::query::mv_property_action::PreparedMvProperties,
             novarocks_query::session_error::QueryServiceError,
         >,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::MvProperties(Box::new(input)));
         let PlanningCpuOutput::MvProperties(result) = self.receive().await? else {
@@ -1330,7 +1338,7 @@ impl FrontendPlanningCpuSource {
             crate::query_execution::dml::ctas::CtasCommand,
             novarocks_query::session_error::QueryServiceError,
         >,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::CtasProperties(Box::new(input)));
         let PlanningCpuOutput::CtasProperties(result) = self.receive().await? else {
@@ -1346,7 +1354,7 @@ impl FrontendPlanningCpuSource {
             Vec<novarocks_sql::semantic::TableColumnDef>,
             novarocks_query::session_error::QueryServiceError,
         >,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::LikeColumns(Box::new(input)));
         let PlanningCpuOutput::LikeColumns(result) = self.receive().await? else {
@@ -1362,7 +1370,7 @@ impl FrontendPlanningCpuSource {
             novarocks_query::api::OwnedLocalResult,
             novarocks_query::session_error::QueryServiceError,
         >,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::PreparedDescription(Box::new(input)));
         let PlanningCpuOutput::PreparedDescription(result) = self.receive().await? else {
@@ -1379,7 +1387,7 @@ impl FrontendPlanningCpuSource {
             crate::query::session_property_computation::PreparedQuerySession,
             novarocks_query::session_error::QueryServiceError,
         >,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::QueryContexts(Box::new(input)));
         let PlanningCpuOutput::QuerySessionProperties(result) = self.receive().await? else {
@@ -1396,7 +1404,7 @@ impl FrontendPlanningCpuSource {
             crate::query::session_property_computation::PreparedQuerySession,
             novarocks_query::session_error::QueryServiceError,
         >,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::QuerySessionProperties(Box::new(input)));
         let PlanningCpuOutput::QuerySessionProperties(result) = self.receive().await? else {
@@ -1412,7 +1420,7 @@ impl FrontendPlanningCpuSource {
             crate::query::session_property_computation::PreparedSessionProperties,
             novarocks_query::session_error::QueryServiceError,
         >,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::SessionProperties(Box::new(input)));
         let PlanningCpuOutput::SessionProperties(result) = self.receive().await? else {
@@ -1425,7 +1433,7 @@ impl FrontendPlanningCpuSource {
         input: novarocks_sql::compiler::SqlStatementInput,
         session: SqlSessionContext,
         control: SqlCompileControl,
-    ) -> Result<Result<SqlLogicalExplainCatalog, SqlCompileError>, StatementNativeHealthFailure>
+    ) -> Result<Result<SqlLogicalExplainCatalog, SqlCompileError>, StatementBackendHealthFailure>
     {
         self.install(PlanningCpuInput::LogicalCatalog(Box::new(
             LogicalCatalogInput {
@@ -1443,7 +1451,7 @@ impl FrontendPlanningCpuSource {
         &self,
         logical: SqlLogicalExplainCatalog,
         facts: Box<[CatalogRelationFact]>,
-    ) -> Result<Result<SqlLogicalExplainCatalog, SqlCompileError>, StatementNativeHealthFailure>
+    ) -> Result<Result<SqlLogicalExplainCatalog, SqlCompileError>, StatementBackendHealthFailure>
     {
         self.install(PlanningCpuInput::LogicalContinue {
             logical: Box::new(logical),
@@ -1457,7 +1465,7 @@ impl FrontendPlanningCpuSource {
     pub(crate) async fn logical_finish(
         &self,
         input: LogicalFinishInput,
-    ) -> Result<Result<Vec<String>, SqlCompileError>, StatementNativeHealthFailure> {
+    ) -> Result<Result<Vec<String>, SqlCompileError>, StatementBackendHealthFailure> {
         self.install(PlanningCpuInput::LogicalFinish(Box::new(input)));
         let PlanningCpuOutput::LogicalLines(result) = self.receive().await? else {
             panic!("logical finish returned another phase")
@@ -1467,7 +1475,7 @@ impl FrontendPlanningCpuSource {
     pub(crate) fn poll_closed(
         &self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         {
             let mut loan = self.driver_loan();
             loan.body
@@ -1477,7 +1485,7 @@ impl FrontendPlanningCpuSource {
         }
         self.poll_quiescent(cx)
     }
-    pub(crate) async fn close(&self) -> Result<(), StatementNativeHealthFailure> {
+    pub(crate) async fn close(&self) -> Result<(), StatementBackendHealthFailure> {
         std::future::poll_fn(|cx| self.poll_closed(cx)).await
     }
 }
@@ -1548,9 +1556,7 @@ mod client_render_error_tests {
 
     #[test]
     fn client_rows_require_and_preserve_the_original_explicit_presentation() {
-        use novarocks_result_types::{
-            ClientPresentationFamily, FrozenRootOutput, TrinoJsonFacts,
-        };
+        use novarocks_result_types::{ClientPresentationFamily, FrozenRootOutput, TrinoJsonFacts};
         let port = result_port(novarocks_physical_plan::ValueType::new(
             arrow::datatypes::DataType::Int64,
             true,
@@ -1609,7 +1615,7 @@ mod client_render_error_tests {
         let error = client_render_schema_error(
             novarocks_sql::compiler::ClientRenderSchemaError::UnsupportedClientType {
                 column: "wide_result".into(),
-                native_type: novarocks_result_types::NativeRenderType::LargeInt,
+                render_type: novarocks_result_types::RenderType::LargeInt,
             },
         );
         let FrontendQueryCompilerError::Application(error) = error else {

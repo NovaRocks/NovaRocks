@@ -1577,7 +1577,7 @@ impl GovernedQueryStatementOwner {
     }
 
     /// Retain the statement's original result author. Internal retention alone
-    /// cannot create computation, manifest, or Native action authority.
+    /// cannot create computation, manifest, or action authority.
     pub fn result_window_alias(&self) -> Option<ResultWindowAlias> {
         self.result_window
             .as_ref()

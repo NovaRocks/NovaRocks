@@ -19,7 +19,7 @@
 
 use crate::{
     control_runtime::transport_withdrawal::AttemptEffectEnvelope,
-    native::task_result_transport::{FinalTaskInfoRead, TaskResultTransport},
+    rpc::task_result_transport::{FinalTaskInfoRead, TaskResultTransport},
     task_execution::host::{
         custody::{TransportRetirements, tests::WithdrawalInbox},
         pumps::{AttemptPumpSource, DiagnosticRecords},

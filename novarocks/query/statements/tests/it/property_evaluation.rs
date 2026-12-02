@@ -27,7 +27,6 @@ use arrow::{
 };
 use novarocks_constant_contract::{ConstantPool, ConstantValue};
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_sql_parser::{SYNTHETIC, Span, ast::Expr, parser::parse_expression};
 use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
     sql::{property_admit::DdlPropertyScope, property_evaluation::*},
@@ -36,6 +35,7 @@ use novarocks_spi::connector::{
     DdlPropertyDeclaration, DdlPropertyType as Type, DdlPropertyValue as Value,
 };
 use novarocks_sql::compiler::RequiredConstantTarget as Target;
+use novarocks_sql_parser::{SYNTHETIC, Span, ast::Expr, parser::parse_expression};
 use novarocks_type_contract::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
 };
@@ -1348,8 +1348,8 @@ fn trino_catalog_refuses_authorization_and_delimited_provider_names() {
 
 #[test]
 fn trino_schema_properties_use_the_scope_declaration_and_original_value_slot() {
-    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
     use novarocks_sql::semantic::CatalogSqlCommand;
+    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     // Independent declaration fixture of the Iceberg provider's current
     // location profile. The provider's own REST/Hadoop tests own publication.
@@ -1443,7 +1443,6 @@ fn trino_schema_properties_use_the_scope_declaration_and_original_value_slot() {
 
 #[test]
 fn trino_column_and_comment_commands_keep_parser_name_segments() {
-    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
     use novarocks_query::sql::trino_table_command::*;
     use novarocks_sql::semantic::{
         CatalogSqlCommand,
@@ -1452,6 +1451,7 @@ fn trino_column_and_comment_commands_keep_parser_name_segments() {
             IcebergTableSqlAction,
         },
     };
+    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
     use novarocks_types::schema::SqlType;
 
     let source =
@@ -1520,9 +1520,9 @@ fn trino_column_and_comment_commands_keep_parser_name_segments() {
 
 #[test]
 fn trino_analyze_properties_preserve_omission_and_array_custody() {
-    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
     use novarocks_query::sql::trino_table_command::prepare_trino_analyze;
     use novarocks_sql::semantic::StatisticsSqlCommand;
+    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let declared = [declaration("columns", Type::ArrayVarchar, Value::Null)];
     let control = Control::default();
@@ -1601,12 +1601,12 @@ fn trino_analyze_properties_preserve_omission_and_array_custody() {
 
 #[test]
 fn trino_branch_uses_the_authentic_bigint_expression_and_original_ref_command() {
-    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
     use novarocks_query::sql::trino_table_command::*;
     use novarocks_sql::semantic::{
         CatalogSqlCommand,
         command::{IcebergReferenceKindSql, IcebergReferenceSqlAction, IcebergTableSqlAction},
     };
+    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let source =
         r#"CREATE BRANCH IF NOT EXISTS "b.next" WITH (snapshot_id = 100 + 23) IN TABLE lake.ns.t"#;
@@ -1662,12 +1662,12 @@ fn trino_branch_uses_the_authentic_bigint_expression_and_original_ref_command() 
 
 #[test]
 fn trino_table_execute_resolves_provider_and_where_before_evaluating_arguments() {
-    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
     use novarocks_query::sql::{
         table_procedure::{BoundProcedureArgument, TableProcedureKind},
         trino_table_command::bind_trino_table_execute,
     };
     use novarocks_spi::connector::ConnectorProviderId;
+    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let provider = ConnectorProviderId::parse("iceberg").unwrap();
     let control = Control::default();
@@ -1723,9 +1723,9 @@ fn trino_table_execute_resolves_provider_and_where_before_evaluating_arguments()
 
 #[test]
 fn iceberg_maintenance_rejects_the_retired_absolute_time_before_evaluation() {
-    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
     use novarocks_query::sql::trino_table_command::bind_trino_table_execute;
     use novarocks_spi::connector::ConnectorProviderId;
+    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let provider = ConnectorProviderId::parse("iceberg").unwrap();
     let control = Control::default();
@@ -1759,9 +1759,9 @@ fn iceberg_maintenance_rejects_the_retired_absolute_time_before_evaluation() {
 
 #[test]
 fn add_files_enum_binding_preserves_trino_property_messages() {
-    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
     use novarocks_query::sql::trino_table_command::bind_trino_table_execute;
     use novarocks_spi::connector::ConnectorProviderId;
+    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let provider = ConnectorProviderId::parse("iceberg").unwrap();
     for (name, value, cause) in [

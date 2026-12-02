@@ -30,8 +30,8 @@ use novarocks_functions::KernelFailure;
 use novarocks_functions::json_value::{JsonError, JsonWork, TextCursor, TextEvent};
 use novarocks_functions::variant_value::presentation::{JsonPrimitive, write_json_primitive};
 use novarocks_result_types::{
-    CharacterKind, CharacterType, ClientRenderSchema, FrozenRootOutput, NativeRenderType as N,
-    RenderField, RenderTimeUnit, RootOutputContract, RootProfileV1 as V,
+    CharacterKind, CharacterType, ClientRenderSchema, FrozenRootOutput, RenderField,
+    RenderTimeUnit, RenderType as N, RootOutputContract, RootProfileV1 as V,
 };
 use std::mem::size_of;
 use std::ops::Range;
@@ -113,7 +113,7 @@ impl Path {
         let mut f = &s.columns()[self.column as usize].field;
         for i in 0..self.depth as usize {
             let n = self.children[i] as usize;
-            f = match &f.native_type {
+            f = match &f.render_type {
                 N::List(child) if n == 0 => child,
                 N::Map { key, .. } if n == 0 => key,
                 N::Map { value, .. } if n == 1 => value,
@@ -177,7 +177,7 @@ enum Mode {
     Json,
     RawUtf8,
     Base64,
-    NativeJson { escape: bool },
+    JsonValue { escape: bool },
 }
 struct Stream {
     source: Source,
@@ -315,7 +315,7 @@ fn stream_next(
     data: &[u8],
     b: &mut Budget,
     elements: &mut usize,
-    mut native_json: Option<&mut TextCursor>,
+    mut json_value: Option<&mut TextCursor>,
 ) -> Result<Poll, RenderError> {
     loop {
         if stream.pending_at < stream.pending_len {
@@ -324,11 +324,11 @@ fn stream_next(
             b.scan(1);
             return Ok(Poll::Byte(byte));
         }
-        if let Mode::NativeJson { escape } = stream.mode {
+        if let Mode::JsonValue { escape } = stream.mode {
             if !b.room(4096) || b.cells == V::CELLS_PER_TURN {
                 return Ok(Poll::Yield);
             }
-            let event = native_json
+            let event = json_value
                 .as_deref_mut()
                 .ok_or_else(invalid)?
                 .advance(
@@ -338,7 +338,7 @@ fn stream_next(
                         prepaid_scratch: 0,
                     },
                 )
-                .map_err(native_json_error)?;
+                .map_err(json_value_error)?;
             match event {
                 TextEvent::EnteredItem => {
                     b.cell();
@@ -406,12 +406,12 @@ fn stream_next(
                 }
                 stream.queue_json_escape(c);
             }
-            Mode::NativeJson { .. } => unreachable!("native JSON uses the document cursor"),
+            Mode::JsonValue { .. } => unreachable!("JSON value uses the document cursor"),
         }
     }
 }
 
-fn native_json_error(cause: JsonError) -> RenderError {
+fn json_value_error(cause: JsonError) -> RenderError {
     match cause {
         JsonError::Value(_) | JsonError::InvalidText(_) | JsonError::Depth => error(E::InvalidJson),
         JsonError::Host(KernelFailure::ResourceExhausted) => error(E::WorkStackLimit),
@@ -546,7 +546,7 @@ struct CellCursor {
     escaped_at: usize,
     escaped_len: usize,
     stack: Vec<EncodeStep>,
-    native_json: Option<TextCursor>,
+    json_value: Option<TextCursor>,
     elements: usize,
     legacy_keys: Option<(ArrayRef, usize, usize, Path)>,
 }
@@ -558,7 +558,7 @@ impl CellCursor {
             escaped_at: 0,
             escaped_len: 0,
             stack: Vec::with_capacity(CELL_TASK_CAPACITY),
-            native_json: None,
+            json_value: None,
             elements: 0,
             legacy_keys: None,
         }
@@ -651,7 +651,7 @@ impl CellCursor {
                         data,
                         b,
                         &mut self.elements,
-                        self.native_json.as_mut(),
+                        self.json_value.as_mut(),
                     )? {
                         Poll::Byte(byte) => {
                             if let Some(out) = output.as_deref_mut() {
@@ -733,7 +733,7 @@ impl CellCursor {
                     source.data()?,
                     b,
                     &mut self.elements,
-                    self.native_json.as_mut(),
+                    self.json_value.as_mut(),
                 )? {
                     Poll::Done => {
                         self.stack.pop();
@@ -794,7 +794,7 @@ impl CellCursor {
                     let field = path.field(s)?;
                     let (array, row) = resolve_dictionary(array, row)?;
                     if array.is_null(row) {
-                        if !field.nullable && !matches!(field.native_type, N::Null) {
+                        if !field.nullable && !matches!(field.render_type, N::Null) {
                             return Err(error(E::SchemaMismatch));
                         }
                         self.literal(b"null")?;
@@ -903,7 +903,7 @@ impl CellCursor {
                     next,
                     object_text,
                 } => {
-                    let fields = if let N::Struct(fields) = &path.field(s)?.native_type {
+                    let fields = if let N::Struct(fields) = &path.field(s)?.render_type {
                         fields
                     } else {
                         return Err(invalid());
@@ -1189,7 +1189,7 @@ fn time_raw(array: &ArrayRef, row: usize) -> Result<i64, RenderError> {
     }
 }
 fn scalar_atom(array: &ArrayRef, row: usize, field: &RenderField) -> Result<Atom, RenderError> {
-    Ok(match field.native_type {
+    Ok(match field.render_type {
         N::SignedInteger(8) => atom!("{}", down::<Int8Array>(array)?.value(row)),
         N::SignedInteger(16) => atom!("{}", down::<Int16Array>(array)?.value(row)),
         N::SignedInteger(32) => atom!("{}", down::<Int32Array>(array)?.value(row)),
@@ -1211,7 +1211,7 @@ fn validate_field(f: &RenderField, d: &DataType, nested: bool) -> Result<(), Ren
     if let DataType::Dictionary(k, v) = d {
         if matches!(k.as_ref(), DataType::Int32)
             && matches!(
-                (&f.native_type, v.as_ref()),
+                (&f.render_type, v.as_ref()),
                 (
                     N::String | N::BoundedCharacter(_),
                     DataType::Utf8 | DataType::LargeUtf8
@@ -1222,7 +1222,7 @@ fn validate_field(f: &RenderField, d: &DataType, nested: bool) -> Result<(), Ren
         }
         return Err(error(E::UnsupportedCarrier));
     }
-    let good = match (&f.native_type, d) {
+    let good = match (&f.render_type, d) {
         (N::Null, DataType::Null)
         | (N::Boolean, DataType::Boolean)
         | (N::SignedInteger(8), DataType::Int8)
@@ -1306,7 +1306,7 @@ fn validate_field(f: &RenderField, d: &DataType, nested: bool) -> Result<(), Ren
     };
     if !good {
         return Err(error(
-            if matches!(f.native_type, N::Decimal { bits: 256, .. }) && !nested {
+            if matches!(f.render_type, N::Decimal { bits: 256, .. }) && !nested {
                 E::UnsupportedPresentation
             } else {
                 E::UnsupportedCarrier
@@ -1486,12 +1486,12 @@ impl ArrowClientRowEncoder {
         let legacy_keys = LegacyMapKeys::for_schema(&schema)?;
         let mut cursor = CellCursor::new();
         if schema_contains_json(&schema) {
-            cursor.native_json = Some(
+            cursor.json_value = Some(
                 TextCursor::with_preallocated_scratch(&mut JsonRenderWork {
                     budget: &mut Budget::new(),
                     prepaid_scratch: TextCursor::<()>::preallocated_scratch_bytes(),
                 })
-                .map_err(native_json_error)?,
+                .map_err(json_value_error)?,
             );
         }
         Ok(Self {
@@ -1851,7 +1851,7 @@ impl BoundedClientRowEncoder for ArrowClientRowEncoder {
             + self.cursor.stack.capacity() * size_of::<EncodeStep>()
             + self
                 .cursor
-                .native_json
+                .json_value
                 .as_ref()
                 .map_or(0, TextCursor::scratch_capacity_bytes)
             + self
@@ -1875,17 +1875,17 @@ pub(super) fn scratch_capacity_bound_for_schema(schema: &ClientRenderSchema) -> 
     } else {
         0
     };
-    let native_json = if schema_contains_json(schema) {
+    let json_value = if schema_contains_json(schema) {
         TextCursor::<()>::preallocated_scratch_bytes()
     } else {
         0
     };
-    basic_scratch_capacity_bound_bytes() + legacy + native_json
+    basic_scratch_capacity_bound_bytes() + legacy + json_value
 }
 
 fn schema_contains_json(schema: &ClientRenderSchema) -> bool {
     fn field_contains_json(field: &RenderField) -> bool {
-        match &field.native_type {
+        match &field.render_type {
             N::Json => true,
             N::List(child) => field_contains_json(child),
             N::Map { key, value } => field_contains_json(key) || field_contains_json(value),

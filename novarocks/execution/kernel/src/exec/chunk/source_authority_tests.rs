@@ -37,7 +37,7 @@ pub(crate) fn input() -> RecordBatch {
     .unwrap()
 }
 
-fn native_chunk(tracker: &Arc<MemTracker>) -> Chunk {
+fn chunk(tracker: &Arc<MemTracker>) -> Chunk {
     let batch = input();
     let schema =
         ChunkSchema::try_ref_from_schema_and_slot_ids(batch.schema().as_ref(), &[SlotId(1)])
@@ -48,9 +48,9 @@ fn native_chunk(tracker: &Arc<MemTracker>) -> Chunk {
 }
 
 #[test]
-fn native_capture_keeps_original_charge_until_last_cross_thread_drop() {
-    let tracker = MemTracker::new_root("native-source-capture");
-    let chunk = native_chunk(&tracker);
+fn capture_keeps_original_charge_until_last_cross_thread_drop() {
+    let tracker = MemTracker::new_root("source-capture");
+    let chunk = chunk(&tracker);
     let bytes = tracker.current();
     assert!(bytes > 0);
     let captured = chunk.source_authority().capture().unwrap();
@@ -86,11 +86,11 @@ fn provider_capture_keeps_original_token_until_last_cross_thread_drop() {
 }
 
 #[test]
-fn borrow_does_not_change_native_or_provider_exclusivity() {
+fn borrow_does_not_change_or_provider_exclusivity() {
     let tracker = MemTracker::new_root("borrow-exclusivity");
-    let native = native_chunk(&tracker);
+    let accounted = chunk(&tracker);
     let (provider, _) = provider_chunk_with_original_token(input(), &tracker);
-    for mut chunk in [native, provider] {
+    for mut chunk in [accounted, provider] {
         let before = chunk.source_authority().strong_counts();
         let borrowed = chunk.source_authority();
         assert!(borrowed.is_attached());
@@ -171,9 +171,9 @@ fn direct_capture_last_buffer(chunk: Chunk, source_tracker: Arc<MemTracker>, sto
     assert_eq!(wrap_tracker.allocated(), wrap_tracker.deallocated());
 }
 #[test]
-fn source_authority_direct_native_capture_is_held_by_last_cross_thread_buffer() {
-    let tracker = MemTracker::new_root("direct native input");
-    let chunk = native_chunk(&tracker);
+fn source_authority_direct_capture_is_held_by_last_cross_thread_buffer() {
+    let tracker = MemTracker::new_root("direct input");
+    let chunk = chunk(&tracker);
     let stock = tracker.current();
     direct_capture_last_buffer(chunk, tracker, stock);
 }
@@ -194,7 +194,7 @@ fn source_authority_direct_constructor_refusal_preserves_the_paid_raw_source_ali
         let chunk = if provider {
             provider_chunk_with_original_token(input(), &tracker).0
         } else {
-            native_chunk(&tracker)
+            chunk(&tracker)
         };
         let stock = tracker.current();
         let raw = chunk.record_batch().column(0).clone();

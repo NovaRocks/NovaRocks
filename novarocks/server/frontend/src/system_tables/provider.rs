@@ -74,9 +74,7 @@ fn manageability_parts(
     manageability: &novarocks_mv::readiness::MvListedManageability,
     phase: novarocks_mv::management::MvManagementPhase,
 ) -> (&'static str, Option<&str>) {
-    use novarocks_mv::{
-        management::MvManagementPhase as P, readiness::MvListedManageability as R,
-    };
+    use novarocks_mv::{management::MvManagementPhase as P, readiness::MvListedManageability as R};
     match manageability {
         R::ReadOnly(reason) => ("READ_ONLY", Some(reason)),
         R::Unavailable(reason) => ("UNAVAILABLE", Some(reason)),
@@ -285,11 +283,15 @@ impl SystemTableProvider for FrontendSystemTableProvider {
                         continue;
                     }
                     let Some(state) = facts.state.as_ref() else {
-                        let (manageability, reason) = facts.manageability.as_ref()
-                            .map(|state| manageability_parts(
-                                state,
-                                novarocks_mv::management::MvManagementPhase::NotObserved,
-                            ))
+                        let (manageability, reason) = facts
+                            .manageability
+                            .as_ref()
+                            .map(|state| {
+                                manageability_parts(
+                                    state,
+                                    novarocks_mv::management::MvManagementPhase::NotObserved,
+                                )
+                            })
                             .unwrap_or(("UNAVAILABLE", None));
                         batches
                             .push_values(&[

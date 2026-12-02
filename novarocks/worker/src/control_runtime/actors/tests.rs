@@ -16,7 +16,7 @@
 // under the License.
 
 //! These tests drive the actual common runtime and synchronous capacity port.
-//! The host records neutral effects; they do not claim Native/Execution wiring.
+//! The host records neutral effects; they do not claim Execution wiring.
 use super::*;
 use crate::control_admission::Dimension;
 use crate::control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits, StorageNeed};
@@ -100,7 +100,7 @@ pub(in crate::control_runtime) fn initial_establishment()
     }
 }
 /// Symbolic credential slot supplied by the metadata-only materialization
-/// fixture. Native resource creation and physical exit are separate tests.
+/// fixture. Runtime resource creation and physical exit are separate tests.
 pub(in crate::control_runtime) fn initial_materialized()
 -> novarocks_worker_decisions::participation::ParticipationMaterialized {
     novarocks_worker_decisions::participation::ParticipationMaterialized {
@@ -791,7 +791,8 @@ impl Fixture {
                     assert!(self.jobs.insert(reservation, (work, capacity)).is_none());
                 }
                 if let WorkerAction::Control {
-                    effect: novarocks_worker_decisions::control::ControlEffect::RetireReservation(id),
+                    effect:
+                        novarocks_worker_decisions::control::ControlEffect::RetireReservation(id),
                     ..
                 } = &ticket.effect
                 {

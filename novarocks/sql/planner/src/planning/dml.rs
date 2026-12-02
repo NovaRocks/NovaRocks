@@ -1316,7 +1316,7 @@ pub enum DmlChangeStreamKind {
 #[derive(Clone, Debug)]
 pub struct DmlPreExpandKeyedAssert {
     pub declared_violation: Option<novarocks_failure_types::FailureReason>,
-    /// Exact output occurrence in the native ChangeEventExpand child.
+    /// Exact output occurrence in the ChangeEventExpand child.
     /// None explicitly preserves the existing all-row assertion.
     /// Some names an already materialized Boolean; SQL never reevaluates it.
     pub applicability_output_ordinal: Option<usize>,
@@ -1535,18 +1535,20 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
     let functions = crate::compiler::admit_owned_function_catalog(functions, &sealed_functions);
     let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(expand) = &producer.op
     else {
-        return Err(
-            "change-stream producer root must be the native ChangeEventExpand"
-                .to_string()
-                .into(),
-        );
+        return Err("change-stream producer root must be the ChangeEventExpand"
+            .to_string()
+            .into());
     };
     let effect_output = producer
         .output_columns
         .get(effect_output_ordinal)
         .ok_or_else(|| "change-stream effect output ordinal is out of bounds".to_string())?;
     if effect_output.column_id != expand.effect_column_id {
-        return Err("change-stream effect output ordinal does not identify the native ChangeEventExpand effect".to_string().into());
+        return Err(
+            "change-stream effect output ordinal does not identify the ChangeEventExpand effect"
+                .to_string()
+                .into(),
+        );
     }
     let auxiliary = plan_change_stream_writer_statistics(
         &routes,
@@ -1800,11 +1802,9 @@ pub(crate) fn seal_final_change_stream_producer(
     attach_change_write_inputs(&mut producer, &routes, control)?;
     let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(expand) = &producer.op
     else {
-        return Err(
-            "change-stream producer root must be the native ChangeEventExpand"
-                .to_string()
-                .into(),
-        );
+        return Err("change-stream producer root must be the ChangeEventExpand"
+            .to_string()
+            .into());
     };
     let effect_output_ordinal = producer
         .output_columns
@@ -1853,11 +1853,9 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
     let functions = crate::compiler::admit_owned_function_catalog(functions, &sealed_functions);
     let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(expand) = &producer.op
     else {
-        return Err(
-            "change-stream producer root must be the native ChangeEventExpand"
-                .to_string()
-                .into(),
-        );
+        return Err("change-stream producer root must be the ChangeEventExpand"
+            .to_string()
+            .into());
     };
     let effect_output = producer
         .output_columns
@@ -1865,8 +1863,10 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
         .ok_or_else(|| "change-stream effect output ordinal is out of bounds".to_string())?;
     if effect_output.column_id != expand.effect_column_id {
         return Err(
-            "change-stream effect output ordinal does not identify the native ChangeEventExpand effect"
-                .to_string().into());
+            "change-stream effect output ordinal does not identify the ChangeEventExpand effect"
+                .to_string()
+                .into(),
+        );
     }
     let auxiliary = plan_change_stream_writer_statistics(
         &routes,

@@ -21,7 +21,7 @@
 
 use super::*;
 use novarocks_query::{
-    api::StatementNativeHealthFailure,
+    api::StatementBackendHealthFailure,
     preparation::{CompletedPlanWithAccess, FinalPlanCompletionDriver, FinalPlanCompletionFailure},
 };
 use std::sync::Mutex;
@@ -44,9 +44,9 @@ struct ProviderCompletionState {
     provider: Option<Arc<FrontendProviderReadFacts>>,
     owned_catalog_cpu: Option<Arc<FrontendPlanningCpuSource>>,
     system: Option<Arc<super::system_source::FrontendSystemTableFacts>>,
-    provider_close_outcome: Option<Result<(), StatementNativeHealthFailure>>,
+    provider_close_outcome: Option<Result<(), StatementBackendHealthFailure>>,
     outcome: Option<CompletionResult>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
     joined: bool,
 }
 
@@ -256,7 +256,7 @@ impl FrontendCompletionCustody {
         source.resolve_system_tables(needs).await
     }
 
-    pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         let (owned_catalog_cpu, system) = {
             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(health) = &state.health {
@@ -269,7 +269,7 @@ impl FrontendCompletionCustody {
             .or_else(|| system.and_then(|source| source.local_health_failure()))
     }
 
-    fn retain_health(&self, failure: StatementNativeHealthFailure) {
+    fn retain_health(&self, failure: StatementBackendHealthFailure) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.health.is_none() {
             state.health = Some(failure);
@@ -284,7 +284,7 @@ impl FrontendCompletionCustody {
         scope: &novarocks_workload_control::WorkScope,
         cpu: &dyn novarocks_query::preparation::SqlCompletionCpuPort,
         bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         let facts = {
             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             Arc::clone(state.facts.as_ref().expect("installed original facts"))
@@ -357,7 +357,7 @@ impl FrontendCompletionCustody {
         }
         destination.install_completed_in(&mut state.outcome, input)
     }
-    pub(crate) async fn close(&self) -> Result<(), StatementNativeHealthFailure> {
+    pub(crate) async fn close(&self) -> Result<(), StatementBackendHealthFailure> {
         let (provider, owned_catalog_cpu, system) = {
             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if state.joined {
@@ -388,7 +388,7 @@ impl FrontendCompletionCustody {
                 Some(outcome) => outcome,
                 None => {
                     let outcome = provider.join_local_closed().await.map_err(|cause| {
-                        StatementNativeHealthFailure::actual_exit_unproven(
+                        StatementBackendHealthFailure::actual_exit_unproven(
                             "completion Provider creator actual exit is unproven",
                             cause,
                         )
@@ -488,13 +488,13 @@ mod owned_catalog_cpu_tests {
     }
     #[tokio::test]
     async fn retained_health_cannot_skip_the_owned_catalog_cpu_actual_close() {
-        let health = StatementNativeHealthFailure::actual_exit_unproven(
+        let health = StatementBackendHealthFailure::actual_exit_unproven(
             "fixture retains an earlier independent owner failure",
             Arc::new(std::io::Error::other("original fixture health cause")),
         );
         assert_owned_catalog_cpu_close(Some(health)).await;
     }
-    async fn assert_owned_catalog_cpu_close(health: Option<StatementNativeHealthFailure>) {
+    async fn assert_owned_catalog_cpu_close(health: Option<StatementBackendHealthFailure>) {
         let (mut owners, supervisor) =
             crate::task_execution::blocking_io::tests::original_executors(
                 tokio::runtime::Handle::current(),

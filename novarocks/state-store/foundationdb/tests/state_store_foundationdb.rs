@@ -629,7 +629,7 @@ async fn cancellation_safe_supervisor_scenarios(harness: &FoundationDbProviderTe
         .expect("open supervisor keyspace");
 
     let cancellation_control =
-        arm_next_foundationdb_commit(true, false, false).expect("arm pre-native gate");
+        arm_next_foundationdb_commit(true, false, false).expect("arm pre gate");
     let (mut cancellation, cancellation_observation) = begin(&store, "cancel commit waiter").await;
     cancellation
         .put(
@@ -640,7 +640,7 @@ async fn cancellation_safe_supervisor_scenarios(harness: &FoundationDbProviderTe
         .await
         .expect("stage cancellation transaction");
     let waiter = tokio::spawn(async move { cancellation.commit().await });
-    cancellation_control.wait_pre_native().await;
+    cancellation_control.wait_pre().await;
     assert_eq!(
         cancellation_observation
             .outcome()
@@ -663,7 +663,7 @@ async fn cancellation_safe_supervisor_scenarios(harness: &FoundationDbProviderTe
             .expect("resolve after cancellation"),
         AttemptOutcome::Unresolved
     );
-    cancellation_control.release_pre_native();
+    cancellation_control.release_pre();
     cancellation_control.wait_response().await;
     assert!(matches!(
         await_terminal(&cancellation_observation).await,
@@ -797,7 +797,7 @@ struct FoundationDbPostDispatchControl {
 impl PostDispatchControl for FoundationDbPostDispatchControl {
     async fn wait_dispatched(&self) {
         match self.scenario {
-            PostDispatchScenario::CancelWaiterBeforeApply => self.gate.wait_pre_native().await,
+            PostDispatchScenario::CancelWaiterBeforeApply => self.gate.wait_pre().await,
             PostDispatchScenario::LoseCommittedResponse => self.gate.wait_response().await,
         }
     }
@@ -810,7 +810,7 @@ impl PostDispatchControl for FoundationDbPostDispatchControl {
 
     async fn allow_provider_progress(&self) {
         if self.scenario == PostDispatchScenario::CancelWaiterBeforeApply {
-            self.gate.release_pre_native();
+            self.gate.release_pre();
         }
     }
 

@@ -66,7 +66,7 @@ pub(crate) enum ProviderReadError {
     Contract(String),
     /// Raw health stays in the same original job and completion Source. This
     /// variant does not invent a domain failure fact or certify actual exit.
-    ActualExit(novarocks_query::api::StatementNativeHealthFailure),
+    ActualExit(novarocks_query::api::StatementBackendHealthFailure),
 }
 impl ProviderReadError {
     pub(crate) fn context(mut self, context: impl Into<String>) -> Self {

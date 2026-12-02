@@ -1212,7 +1212,16 @@ pub(crate) mod tests {
                     .unwrap()
                 })
                 .collect();
-            registry.bind_unit_receiver(key, streams.clone(), state.error_state(), novarocks_execution_contract::native_result_support::NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES as u64, None).unwrap();
+            registry
+                .bind_unit_receiver(
+                    key,
+                    streams.clone(),
+                    state.error_state(),
+                    novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
+                        as u64,
+                    None,
+                )
+                .unwrap();
             Self {
                 kind,
                 registry,
@@ -2171,7 +2180,7 @@ mod source_failure_tests {
             )
             .unwrap();
             // Exercise the same receiver-metadata boundary used by poll, without
-            // teaching the native receiver to admit an unauthorized stream.
+            // teaching the receiver to admit an unauthorized stream.
             for received in [Some(sources[2]), None] {
                 let error = input
                     .read_summary(received, &zero)

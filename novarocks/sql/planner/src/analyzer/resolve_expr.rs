@@ -1778,7 +1778,9 @@ impl<'a> super::AnalyzerContext<'a> {
             span,
         )?;
         let else_expr = else_result.map(|_| {
-            novarocks_sql_parser::ast::AstBox::new(children.pop().expect("searched CASE has an ELSE"))
+            novarocks_sql_parser::ast::AstBox::new(
+                children.pop().expect("searched CASE has an ELSE"),
+            )
         });
         let mut operands = children.into_iter();
         let when_then = std::iter::from_fn(|| {
@@ -2183,7 +2185,7 @@ impl<'a> super::AnalyzerContext<'a> {
         // Check for DISTINCT
         let is_distinct = func.distinct;
 
-        // `*` is parser-native syntax inside a function call, not a column.
+        // `*` is parser syntax inside a function call, not a column.
         // Keep it out of ordinary argument resolution: the empty aggregate
         // argument list is the analyzer representation of COUNT(*).
         let is_count_star = name == "count"
@@ -6962,8 +6964,9 @@ mod tests {
         assert_eq!(negate.value_type.logical_type(), ValueLogicalType::LargeInt);
         assert!(!negate.value_type.nullable());
 
-        let query = novarocks_sql_parser::parser::parse_query("select bitwise_not(k) from unary_input")
-            .unwrap();
+        let query =
+            novarocks_sql_parser::parser::parse_query("select bitwise_not(k) from unary_input")
+                .unwrap();
         let error = super::super::analyze_with_function_catalog(
             &query,
             &catalog,
@@ -7031,8 +7034,9 @@ mod tests {
                     nullable,
                     logical_type: None,
                 };
-                let query = &novarocks_sql_parser::parser::parse_query("SELECT k, +k FROM unary_input")
-                    .unwrap();
+                let query =
+                    &novarocks_sql_parser::parser::parse_query("SELECT k, +k FROM unary_input")
+                        .unwrap();
                 let (resolved, ctes, mut factory) =
                     super::super::analyze(query, &catalog, "default").unwrap();
                 let fields = resolved.output_columns.clone();
@@ -7354,7 +7358,9 @@ mod tests {
             );
         }
         for literal in ["9223372036854775808", "-9223372036854775809"] {
-            assert!(novarocks_sql_parser::parser::parse_query(&format!("select {literal}")).is_err());
+            assert!(
+                novarocks_sql_parser::parser::parse_query(&format!("select {literal}")).is_err()
+            );
         }
     }
 
@@ -7667,8 +7673,8 @@ mod tests {
         name: &str,
         sql: &str,
     ) -> Result<crate::analysis::TypedExpr, String> {
-        let query =
-            &mut novarocks_sql_parser::parser::parse_query(sql).map_err(|error| error.to_string())?;
+        let query = &mut novarocks_sql_parser::parser::parse_query(sql)
+            .map_err(|error| error.to_string())?;
         let ast::SetExpr::Select(select) = query.body.as_mut() else {
             return Err("expected select".to_string());
         };

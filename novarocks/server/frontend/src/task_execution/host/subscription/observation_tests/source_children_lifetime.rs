@@ -18,8 +18,8 @@
 //! Same paid WC cohort/child and actual credentialed subscription work.
 //! Legacy per-RPC child tables/reapers are deliberately not reconstructed.
 use super::*;
-use crate::query_execution::native_execution_adapter::source_cohort::{
-    NativeSourceCohort, tests as wc,
+use crate::query_execution::backend_execution_adapter::source_cohort::{
+    BackendSourceCohort, tests as wc,
 };
 use crate::task_execution::{
     blocking_io::{ConnectorBlockingIoAdmission, ConnectorBlockingIoResponsibility},
@@ -74,10 +74,7 @@ impl CoveredSubscriptionStream for Eof {
         &mut self,
     ) -> SubscriptionIoFuture<
         '_,
-        Result<
-            Option<novarocks_proto::novarocks::TaskStatusStreamEvent>,
-            ObservationFailure,
-        >,
+        Result<Option<novarocks_proto::novarocks::TaskStatusStreamEvent>, ObservationFailure>,
     > {
         Box::pin(async { Ok(None) })
     }
@@ -128,7 +125,7 @@ impl SubscriptionFailureCustody for NoWire {
     fn conflicting(
         &self,
         _: StreamKey,
-        _: crate::native::task_transport::wire::CoveredEventValidationError,
+        _: crate::rpc::task_transport::wire::CoveredEventValidationError,
     ) -> ObservationFailure {
         panic!("no fixture wire conflict")
     }
@@ -148,7 +145,7 @@ struct Case {
     root: Option<novarocks_workload_control::RootWork>,
     driver: Option<novarocks_workload_control::joint_admission::JointProgressDriver>,
     capacity: Option<novarocks_workload_control::ResultCapacityHandle>,
-    cohort: Option<NativeSourceCohort>,
+    cohort: Option<BackendSourceCohort>,
     source: Option<Arc<SubscriptionSource<Recorder>>>,
     window: Option<novarocks_workload_control::ResultWindowGrant>,
     scan: Option<ConnectorBlockingIoResponsibility>,
@@ -376,7 +373,7 @@ struct StableReceiverWake {
     receiver: Mutex<Option<Weak<SubscriptionSource<Recorder>>>>,
     observation: novarocks_workload_control::WorkloadObservationHandle,
     parent: novarocks_workload_control::WorkId,
-    cohort: NativeSourceCohort,
+    cohort: BackendSourceCohort,
     calls: AtomicUsize,
 }
 impl StableReceiverWake {

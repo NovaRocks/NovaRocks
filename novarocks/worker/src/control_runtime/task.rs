@@ -987,7 +987,7 @@ impl TaskHostRecord {
         Ok(true)
     }
     /// Failure publication order and actual producer exit are distinct gates.
-    /// Native preparation records Some before exposing its unique job and
+    /// Runtime preparation records Some before exposing its unique job and
     /// never clears that original custody. Here a missing producer is therefore
     /// meaningful only after the same failed scope has closed fresh issuers:
     /// old EnqueuePreparation guards fail their generation check, while any

@@ -56,10 +56,7 @@ impl Expressions for EncodedExpressions<'_, '_, '_> {
     }
     fn scalar(&self, id: u32, w: &mut CompileCheckpoints<'_>) -> Result<(), Error> {
         let constant = self.root_expression_observed(id, w)?.is_some_and(|expr| {
-            matches!(
-                expr.kind,
-                novarocks_expression_types::ExprKind::Constant(_)
-            )
+            matches!(expr.kind, novarocks_expression_types::ExprKind::Constant(_))
         });
         w.step()?;
         if constant {

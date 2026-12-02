@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native wire fixtures and focused tests for Worker typed scan execution.
+//! RPC wire fixtures and focused tests for Worker typed scan execution.
 
 /// Wire fixtures shared by this module's tests and the typed scan decoder's.
 ///
@@ -23,9 +23,9 @@
 /// decoder tests assert what the decoder does with exactly that carrier.
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod test_support {
+    use novarocks_proto::connector_read as dto;
     use novarocks_proto_codec::connector_common::encode_connector_payload_message;
     use novarocks_proto_codec::connector_read::{ConnectorReadDecoder, encode_value_type};
-    use novarocks_proto::connector_read as dto;
     use novarocks_spi::connector::ConnectorExecutionReadBinding;
     use novarocks_spi::connector::read_stack::ConnectorValueType;
     use novarocks_worker::read_attempt::TaskReadBindingRegistry;
@@ -561,10 +561,10 @@ mod tests {
 
     use arrow::array::{ArrayRef, Int64Array};
     use novarocks_execution::connector::{SplitQueueConfig, SplitQueueKey, SplitQueueRegistry};
+    use novarocks_proto::connector_read as dto;
     use novarocks_proto_codec::FieldPath;
     use novarocks_proto_codec::connector_read::ConnectorReadDecoder;
     use novarocks_proto_codec::connector_read::ConnectorTableScanSource;
-    use novarocks_proto::connector_read as dto;
     use novarocks_spi::connector::read_stack::{
         ConnectorPageStream, ConnectorPollBudget, ConnectorPreparationControl,
         ConnectorPreparationProgress, ConnectorPreparationStart, ConnectorPreparedPageSource,

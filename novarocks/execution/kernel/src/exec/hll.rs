@@ -94,7 +94,7 @@ mod tests {
     }
 
     #[test]
-    fn native_hll_roundtrip_merges_without_cpp() {
+    fn hll_roundtrip_merges_without_cpp() {
         let mut left =
             HllAccumulator::new_unreserved(10, HllTargetType::Hll6).expect("left accumulator");
         for value in 0_u64..64 {
@@ -123,7 +123,7 @@ mod tests {
     }
 
     #[test]
-    fn native_hll4_roundtrip_merges_without_cpp() {
+    fn hll4_roundtrip_merges_without_cpp() {
         let mut sparse =
             HllAccumulator::new_unreserved(10, HllTargetType::Hll4).expect("sparse accumulator");
         for value in 0_u64..7 {

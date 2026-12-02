@@ -397,12 +397,7 @@ pub(crate) fn invalid_procedure_error(
         return None;
     }
     let message = error.public_failure_detail()?;
-    Some(
-        novarocks_query::sql::table_procedure::invalid_procedure_request(
-            cause.clone(),
-            message,
-        ),
-    )
+    Some(novarocks_query::sql::table_procedure::invalid_procedure_request(cause.clone(), message))
 }
 
 fn procedure_mutation_terminal(

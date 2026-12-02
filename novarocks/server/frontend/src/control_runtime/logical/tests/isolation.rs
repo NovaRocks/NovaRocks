@@ -27,7 +27,7 @@ use novarocks_coordination_types::{
     logical_port::{AttemptToLogicalBody, LogicalToAttemptBody},
 };
 use novarocks_execution_contract::failure::FailureClass;
-use novarocks_logical_execution::effect::NativeEffect;
+use novarocks_logical_execution::effect::BackendEffect;
 use novarocks_query::coordination::executor::GovernanceObligationState;
 use std::{sync::atomic::Ordering, time::Duration};
 
@@ -68,13 +68,13 @@ async fn assert_original_deadline_abandons(fixture: &mut FrontendFixture, logica
             .any(|row| row.state == GovernanceObligationState::Resolved)
     );
     assert!(
-        actual.native_cleanup.iter().any(|call| matches!(call,
-        NativeEffect::AbandonResources { activation }
+        actual.cleanup.iter().any(|call| matches!(call,
+        BackendEffect::AbandonResources { activation }
         if *activation == logical.start.first_attempt.activation)),
-        "the same scripted Native owner must actually receive Abandon, not a predicted Core effect"
+        "the same scripted Owner must actually receive Abandon, not a predicted Core effect"
     );
-    assert!(!actual.native_cleanup.iter().any(|call| matches!(call,
-        NativeEffect::FinishResources { activation }
+    assert!(!actual.cleanup.iter().any(|call| matches!(call,
+        BackendEffect::FinishResources { activation }
         if *activation == logical.start.first_attempt.activation)));
 }
 

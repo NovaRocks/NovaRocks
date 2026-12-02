@@ -88,8 +88,9 @@ impl TrinoCaseSession {
     fn set_database_context(state: &mut ClientSession, database: &str) -> Result<()> {
         use novarocks_sql_parser::ast::TrinoStatement;
 
-        let statement = novarocks_sql_parser::parser::parse_statement(&format!("USE {database}"))
-            .map_err(|error| anyhow::anyhow!("invalid runner database context: {error:?}"))?;
+        let statement =
+            novarocks_sql_parser::parser::parse_statement(&format!("USE {database}"))
+                .map_err(|error| anyhow::anyhow!("invalid runner database context: {error:?}"))?;
         let TrinoStatement::Use(context) = statement else {
             bail!("runner database context must be exactly one USE namespace");
         };
@@ -4184,7 +4185,7 @@ mod session_tests {
     }
 
     // Exercise the real outer dispatch and local REST hold, not a direct call
-    // with a synthetic successful SqlStepOutcome. No native FE is claimed here.
+    // with a synthetic successful SqlStepOutcome. No FE execution is claimed here.
     fn run_publication_kill_boundary(
         reply: PublicationKillReply,
         owner: PublicationKillOwner,

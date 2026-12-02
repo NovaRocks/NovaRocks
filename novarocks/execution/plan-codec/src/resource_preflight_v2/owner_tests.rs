@@ -150,8 +150,7 @@ fn original_bytes_request_and_copy_geometry_have_independent_delta_oracle() {
     assert_eq!(bytes.copied_bytes_upper - empty.copied_bytes_upper, 3 * 16);
     assert_eq!(
         bytes.initialization_bytes_upper - empty.initialization_bytes_upper,
-        size_of::<novarocks_proto::physical_package_v2::FragmentPackage>()
-            + size_of::<Vec<u8>>()
+        size_of::<novarocks_proto::physical_package_v2::FragmentPackage>() + size_of::<Vec<u8>>()
     );
     assert_eq!(bytes.scalar_elements, 1);
     assert_eq!(bytes.message_occurrences, 1);

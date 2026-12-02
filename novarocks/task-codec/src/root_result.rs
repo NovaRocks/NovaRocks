@@ -16,7 +16,7 @@
 // under the License.
 
 //! Context root request/reply projection. Body allocations are byte carriers;
-//! Native transport must preflight envelope and hold physical leases separately.
+//! RPC transport must preflight envelope and hold physical leases separately.
 use crate::identity::{decode_task_identity, encode_task_identity};
 use crate::status::{
     decode_failure_fact, decode_resource_facts, decode_safe_detail, encode_failure_fact,
@@ -27,9 +27,9 @@ use novarocks_execution_contract::root_result::{
     RootReadDeferral, RootReadDeferred, RootReadOutcome, RootReadRefusal, RootReadResponse,
     RootResultData, RootResultEnd, RootResultRead, RootResultReply,
 };
+use novarocks_proto::{novarocks as wire, result as result_wire};
 use novarocks_proto_codec::root_result::{decode_kind, decode_profile, encode_kind};
 use novarocks_proto_codec::{FieldPath, ProtocolError};
-use novarocks_proto::{novarocks as wire, result as result_wire};
 use std::num::NonZeroU64;
 use std::time::Duration;
 

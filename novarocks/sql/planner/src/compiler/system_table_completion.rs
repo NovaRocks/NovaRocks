@@ -30,7 +30,7 @@ use crate::planner::system_relation::PhysicalSystemTableState;
 use crate::system_table::{
     SystemTableKeyConstraint, SystemTableKeyValues, SystemTableOccurrenceId,
 };
-use novarocks_functions::native_like::{self, LikeError, LikeObservation};
+use novarocks_functions::like::{self, LikeError, LikeObservation};
 use novarocks_spi::connector::read_stack::{
     ConnectorValue, ConnectorValueType, MAX_CONNECTOR_VALUE_BYTES,
 };
@@ -153,7 +153,7 @@ fn exact_like_literal(
     escape: Option<&str>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Option<String>, SqlCompileError> {
-    match native_like::exact_literal_observed(pattern, escape, &mut |event| match event {
+    match like::exact_literal_observed(pattern, escape, &mut |event| match event {
         LikeObservation::Step => work.step(),
         LikeObservation::OpaqueBoundary => work.flush(),
     }) {

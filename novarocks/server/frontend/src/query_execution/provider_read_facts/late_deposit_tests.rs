@@ -913,8 +913,7 @@ fn original_provider_completion_fixture(
         assert_eq!(access.len(), 1);
         let input =
             StatisticsPlanCpuInput::fixture_with_access(binding, facts.pop().unwrap(), access);
-        let cancellation =
-            novarocks_query::cancellation::QueryCancellationSource::new();
+        let cancellation = novarocks_query::cancellation::QueryCancellationSource::new();
         let wake = Arc::new(ProviderCreatorWake(AtomicWaker::new()));
         let mut plan = provider_cpu.runtime().submit_statistics_plan_fixture(
             input,
@@ -1045,11 +1044,11 @@ fn original_provider_completion_fixture(
     // retained in this concrete failure packet through test-harness disposition.
     struct CloseFailure {
         _join: tokio::task::JoinHandle<
-            Result<(), novarocks_query::api::StatementNativeHealthFailure>,
+            Result<(), novarocks_query::api::StatementBackendHealthFailure>,
         >,
         _outcome: Result<
             Result<
-                Result<(), novarocks_query::api::StatementNativeHealthFailure>,
+                Result<(), novarocks_query::api::StatementBackendHealthFailure>,
                 tokio::task::JoinError,
             >,
             tokio::time::error::Elapsed,

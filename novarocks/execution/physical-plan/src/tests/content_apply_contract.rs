@@ -410,7 +410,7 @@ fn content_apply_requires_the_same_partition_space_for_both_ports() {
     assert!(errors.into_vec().iter().any(|error| {
         error
             .message()
-            .contains("shared native exchange hash partition space")
+            .contains("shared exchange hash partition space")
     }));
 }
 

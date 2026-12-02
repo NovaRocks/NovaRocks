@@ -98,10 +98,10 @@ fn pending_original_read_close_does_not_spin_or_block_successor_qualification() 
     // Preparing the successor may proceed while the predecessor's original
     // close is pending. Neither its callback result nor Abort is fabricated.
     let (_dispatch, _) = r.prepare(roster(2));
-    let close = r.f.take(|body| matches!(body, LogicalEffectBody::Native(NativeEffect::SealRootRead { activation: held, .. }) if *held == activation(1)));
+    let close = r.f.take(|body| matches!(body, LogicalEffectBody::Backend(BackendEffect::SealRootRead { activation: held, .. }) if *held == activation(1)));
     assert!(!r.f.effects.iter().any(|effect| matches!(&effect.body, LogicalEffectBody::AttemptPort(port) if matches!(port.body, LogicalToAttemptBody::Abort { .. }))));
     assert_ne!(r.f.core.next_deadline(), Some(r.f.now));
-    r.f.result(close.action, ActionResult::Native(NativeFact::Applied));
+    r.f.result(close.action, ActionResult::Backend(BackendFact::Applied));
     assert!(r.f.effects.iter().any(|effect| matches!(&effect.body, LogicalEffectBody::AttemptPort(port) if matches!(port.body, LogicalToAttemptBody::Abort { .. }))));
 }
 fn assert_old_failure(r: &RecoveryFixture, original: &ExecutionFailure) {
@@ -123,8 +123,8 @@ fn two_real_recoveries_reuse_first_preparation_deadline_and_never_activate_expir
     r.f.now = at(20);
     let second = backend_failure(2, "second attempt original failure");
     r.fail(a2, second.clone());
-    let pending=r.f.take(|b|matches!(b,LogicalEffectBody::Native(NativeEffect::PrepareSuccessor{replacement,..})if *replacement==activation(3).execution()));
-    let LogicalEffectBody::Native(NativeEffect::PrepareSuccessor {
+    let pending=r.f.take(|b|matches!(b,LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor{replacement,..})if *replacement==activation(3).execution()));
+    let LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor {
         failed,
         replacement,
         deadline,
@@ -151,11 +151,11 @@ fn two_real_recoveries_reuse_first_preparation_deadline_and_never_activate_expir
     r.f.send(LogicalInput::Timer);
     let expected = novarocks_logical_execution::failure::query_failure(
         QueryFailureReason::RecoveryPreparationBudgetExceeded,
-        "Native replacement preparation exceeded its recovery budget",
+        "Replacement preparation exceeded its recovery budget",
     );
     assert_eq!(r.f.core.facts().failure(), Some(&expected));
     assert_eq!(r.f.core.facts().attempts_started(), 2);
-    assert!(!r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Native(NativeEffect::ActivateAttempt{activation,..}|NativeEffect::RunAttempt{activation})if activation.execution()==replacement)));
+    assert!(!r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Backend(BackendEffect::ActivateAttempt{activation,..}|BackendEffect::RunAttempt{activation})if activation.execution()==replacement)));
     assert_old_failure(&r, &first);
     assert_eq!(
         r.f.core
@@ -264,7 +264,7 @@ fn malformed_nonempty_qualification_cannot_activate_or_erase_old_attempt_cause()
         r.f.now = at(10);
         r.f.ack(
             d.action,
-            ActionResult::Native(NativeFact::QualificationSettled {
+            ActionResult::Backend(BackendFact::QualificationSettled {
                 identity: d.identity,
                 operation_id: d.operation,
                 dispatched_at: Some(at(5)),
@@ -286,8 +286,8 @@ fn malformed_nonempty_qualification_cannot_activate_or_erase_old_attempt_cause()
         assert_old_failure(&r, &first);
         assert!(!r.f.effects.iter().any(|e| matches!(
             e.body,
-            LogicalEffectBody::Native(
-                NativeEffect::ActivateReservation { .. } | NativeEffect::ActivateAttempt { .. }
+            LogicalEffectBody::Backend(
+                BackendEffect::ActivateReservation { .. } | BackendEffect::ActivateAttempt { .. }
             )
         )));
     }
@@ -309,7 +309,7 @@ fn preparation_and_qualification_refusals_become_logical_cause_without_rewriting
             let (d, _) = r.prepare(roster(2));
             r.f.ack(
                 d.action,
-                ActionResult::Native(NativeFact::QualificationSettled {
+                ActionResult::Backend(BackendFact::QualificationSettled {
                     identity: d.identity,
                     operation_id: d.operation,
                     dispatched_at: None,
@@ -320,12 +320,12 @@ fn preparation_and_qualification_refusals_become_logical_cause_without_rewriting
             let prepare = r.f.take(|b| {
                 matches!(
                     b,
-                    LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+                    LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
                 )
             });
             r.f.ack(
                 prepare.action,
-                ActionResult::Native(NativeFact::Failed {
+                ActionResult::Backend(BackendFact::Failed {
                     execution: activation(2).execution(),
                     failure: FailureReport {
                         error: original.clone(),
@@ -404,7 +404,7 @@ fn accepted_scope_cancellation_wins_over_late_initial_activation_failure() {
     let activate = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::ActivateAttempt { .. })
+            LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
         )
     });
     f.send(LogicalInput::Cancelled(novarocks_logical_execution::cancel::LogicalCancellationReason::FrontendDrainDeadlineExceeded));
@@ -412,7 +412,7 @@ fn accepted_scope_cancellation_wins_over_late_initial_activation_failure() {
     let late = backend_failure(1, "late activation failure");
     f.ack(
         activate.action,
-        ActionResult::Native(NativeFact::Failed {
+        ActionResult::Backend(BackendFact::Failed {
             execution: activation(1).execution(),
             failure: FailureReport::from_attempt(&late),
         }),
@@ -420,11 +420,11 @@ fn accepted_scope_cancellation_wins_over_late_initial_activation_failure() {
     assert_eq!(f.core.facts().failure(), Some(&original));
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+        LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
     )));
 }
 #[test]
-fn native_backend_failure_without_any_root_status_excludes_its_original_process() {
+fn backend_failure_without_any_root_status_excludes_its_original_process() {
     let mut r = RecoveryFixture::new(LogicalOutputMode::ResultStream);
     assert!(
         r.f.core
@@ -435,11 +435,11 @@ fn native_backend_failure_without_any_root_status_excludes_its_original_process(
             .root_projection
             .is_none()
     );
-    let original = backend_failure(1, "native original connection failure before root status");
+    let original = backend_failure(1, "original connection failure before root status");
     let run = r.f.run.take().unwrap();
     r.f.result(
         run,
-        ActionResult::Native(NativeFact::Failed {
+        ActionResult::Backend(BackendFact::Failed {
             execution: activation(1).execution(),
             failure: FailureReport::from_attempt(&original),
         }),
@@ -447,11 +447,11 @@ fn native_backend_failure_without_any_root_status_excludes_its_original_process(
     let prepare = r.f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+            LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
         )
     });
     assert!(
-        matches!(prepare.body,LogicalEffectBody::Native(NativeEffect::PrepareSuccessor{failed,topology:SuccessorTopology::ExcludeProcess(process),..})if failed==activation(1).execution() && process==root(1).backend_process_id())
+        matches!(prepare.body,LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor{failed,topology:SuccessorTopology::ExcludeProcess(process),..})if failed==activation(1).execution() && process==root(1).backend_process_id())
     );
     assert_old_failure(&r, &original);
     assert_eq!(r.f.core.facts().conclusion(), None);
@@ -531,12 +531,12 @@ fn witness_needs_observed_parent_and_cannot_override_recovery_policy_or_external
         assert_eq!(r.f.core.facts().failure(), Some(original.error()));
         assert!(!r.f.effects.iter().any(|e| matches!(
             e.body,
-            LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+            LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
         )));
     }
 }
 #[test]
-fn external_effect_restart_is_refused_before_a_core_or_native_side_effect_exists() {
+fn external_effect_restart_is_refused_before_a_core_or_backend_side_effect_exists() {
     let mut original = start(LogicalOutputMode::InternalResultStream);
     original.first_attempt.participations = roster(1).into_boxed_slice();
     original.policy.effect = ExecutionEffect::External;
@@ -592,7 +592,7 @@ fn visible_nonempty_attempt_failure_never_prepares_a_successor() {
     assert_eq!(r.f.core.facts().attempts_started(), 1);
     assert!(!r.f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+        LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
     )));
     assert_old_failure(&r, &original);
 }
@@ -604,7 +604,7 @@ fn late_parent_refusal_during_preparation_revokes_witness_before_dispatch() {
     let prepare = r.f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+            LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
         )
     });
     r.settle(
@@ -614,7 +614,7 @@ fn late_parent_refusal_during_preparation_revokes_witness_before_dispatch() {
     .unwrap();
     r.f.ack(
         prepare.action,
-        ActionResult::Native(NativeFact::SuccessorPrepared {
+        ActionResult::Backend(BackendFact::SuccessorPrepared {
             execution: activation(2).execution(),
             participations: Arc::from(vec![participant(2, 3), participant(2, 4)]),
         }),
@@ -623,11 +623,11 @@ fn late_parent_refusal_during_preparation_revokes_witness_before_dispatch() {
     assert_old_failure(&r, &original);
     assert!(!r.f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(
-            NativeEffect::DispatchQualification { .. } | NativeEffect::ActivateAttempt { .. }
+        LogicalEffectBody::Backend(
+            BackendEffect::DispatchQualification { .. } | BackendEffect::ActivateAttempt { .. }
         )
     )));
-    assert!(r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Native(NativeEffect::ConvergeDormant{execution,..})if execution==activation(2).execution())));
+    assert!(r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Backend(BackendEffect::ConvergeDormant{execution,..})if execution==activation(2).execution())));
 }
 #[test]
 fn qualification_ticket_expiry_cannot_activate_with_a_renewed_lifetime() {
@@ -644,13 +644,13 @@ fn qualification_ticket_expiry_cannot_activate_with_a_renewed_lifetime() {
     let activate = r.f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::ActivateReservation { .. })
+            LogicalEffectBody::Backend(BackendEffect::ActivateReservation { .. })
         )
     });
     r.f.now = at(25);
     r.f.ack(
         activate.action,
-        ActionResult::Native(NativeFact::ReservationActivated {
+        ActionResult::Backend(BackendFact::ReservationActivated {
             identity: d.identity,
             operation_id: d.operation,
         }),
@@ -663,14 +663,12 @@ fn qualification_ticket_expiry_cannot_activate_with_a_renewed_lifetime() {
     assert_old_failure(&r, &first);
     assert!(!r.f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(NativeEffect::ActivateAttempt { .. })
+        LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
     )));
 }
 #[test]
 fn accepted_cancellation_during_issued_preparation_closes_late_dormant_without_qualification() {
-    use novarocks_logical_execution::cancel::{
-        LogicalCancellationReason, cancellation_decision,
-    };
+    use novarocks_logical_execution::cancel::{LogicalCancellationReason, cancellation_decision};
     for reason in [
         LogicalCancellationReason::Requested,
         LogicalCancellationReason::DeadlineExceeded,
@@ -679,7 +677,7 @@ fn accepted_cancellation_during_issued_preparation_closes_late_dormant_without_q
         let prepare = r.f.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+                LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
             )
         });
         r.f.send(LogicalInput::Cancelled(reason));
@@ -690,22 +688,22 @@ fn accepted_cancellation_during_issued_preparation_closes_late_dormant_without_q
         assert_old_failure(&r, &first);
         assert!(!r.f.effects.iter().any(|e| matches!(
             e.body,
-            LogicalEffectBody::Native(
-                NativeEffect::DispatchQualification { .. } | NativeEffect::ActivateAttempt { .. }
+            LogicalEffectBody::Backend(
+                BackendEffect::DispatchQualification { .. } | BackendEffect::ActivateAttempt { .. }
             )
         )));
         r.f.ack(
             prepare.action,
-            ActionResult::Native(NativeFact::SuccessorPrepared {
+            ActionResult::Backend(BackendFact::SuccessorPrepared {
                 execution: activation(2).execution(),
                 participations: Arc::from(roster(2)),
             }),
         );
-        assert!(r.f.effects.iter().any(|e| matches!(e.body, LogicalEffectBody::Native(NativeEffect::ConvergeDormant { execution, .. }) if execution == activation(2).execution())));
+        assert!(r.f.effects.iter().any(|e| matches!(e.body, LogicalEffectBody::Backend(BackendEffect::ConvergeDormant { execution, .. }) if execution == activation(2).execution())));
         assert!(!r.f.effects.iter().any(|e| matches!(
             e.body,
-            LogicalEffectBody::Native(
-                NativeEffect::DispatchQualification { .. } | NativeEffect::ActivateAttempt { .. }
+            LogicalEffectBody::Backend(
+                BackendEffect::DispatchQualification { .. } | BackendEffect::ActivateAttempt { .. }
             )
         )));
         assert_eq!(r.f.core.facts().attempts_started(), 1);
@@ -719,7 +717,7 @@ fn qualification_unknown_is_its_own_failure_and_cannot_claim_backend_loss() {
     r.f.now = at(10);
     r.f.ack(
         d.action,
-        ActionResult::Native(NativeFact::QualificationSettled {
+        ActionResult::Backend(BackendFact::QualificationSettled {
             identity: d.identity,
             operation_id: d.operation,
             dispatched_at: Some(at(5)),
@@ -736,10 +734,10 @@ fn qualification_unknown_is_its_own_failure_and_cannot_claim_backend_loss() {
     assert_old_failure(&r, &first);
     assert!(!r.f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(
-            NativeEffect::ActivateReservation { .. }
-                | NativeEffect::ActivateAttempt { .. }
-                | NativeEffect::PrepareSuccessor { .. }
+        LogicalEffectBody::Backend(
+            BackendEffect::ActivateReservation { .. }
+                | BackendEffect::ActivateAttempt { .. }
+                | BackendEffect::PrepareSuccessor { .. }
         )
     )));
 }
@@ -776,7 +774,7 @@ fn assert_client_setup_failure_keeps_original_input(qualification: bool) {
         let (d, _) = r.prepare(roster(2));
         r.f.ack(
             d.action,
-            ActionResult::Native(NativeFact::QualificationSettled {
+            ActionResult::Backend(BackendFact::QualificationSettled {
                 identity: d.identity,
                 operation_id: d.operation,
                 dispatched_at: None,
@@ -787,12 +785,12 @@ fn assert_client_setup_failure_keeps_original_input(qualification: bool) {
         let prepare = r.f.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+                LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
             )
         });
         r.f.ack(
             prepare.action,
-            ActionResult::Native(NativeFact::Failed {
+            ActionResult::Backend(BackendFact::Failed {
                 execution: activation(2).execution(),
                 failure: FailureReport {
                     error: later.clone(),
@@ -831,7 +829,7 @@ fn internal_replacement_setup_failure_publishes_the_actual_setup_error() {
             let (d, _) = r.prepare(roster(2));
             r.f.ack(
                 d.action,
-                ActionResult::Native(NativeFact::QualificationSettled {
+                ActionResult::Backend(BackendFact::QualificationSettled {
                     identity: d.identity,
                     operation_id: d.operation,
                     dispatched_at: None,
@@ -842,12 +840,12 @@ fn internal_replacement_setup_failure_publishes_the_actual_setup_error() {
             let prepare = r.f.take(|b| {
                 matches!(
                     b,
-                    LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+                    LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
                 )
             });
             r.f.ack(
                 prepare.action,
-                ActionResult::Native(NativeFact::Failed {
+                ActionResult::Backend(BackendFact::Failed {
                     execution: activation(2).execution(),
                     failure: FailureReport {
                         error: later.clone(),
@@ -864,9 +862,7 @@ fn internal_replacement_setup_failure_publishes_the_actual_setup_error() {
 }
 #[test]
 fn accepted_scope_cancellation_during_recovery_overrides_client_fallback_exactly_once() {
-    use novarocks_logical_execution::cancel::{
-        LogicalCancellationReason, cancellation_decision,
-    };
+    use novarocks_logical_execution::cancel::{LogicalCancellationReason, cancellation_decision};
     for reason in [
         LogicalCancellationReason::Requested,
         LogicalCancellationReason::DeadlineExceeded,
@@ -881,7 +877,7 @@ fn accepted_scope_cancellation_during_recovery_overrides_client_fallback_exactly
                 let prepare = r.f.take(|b| {
                     matches!(
                         b,
-                        LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+                        LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
                     )
                 });
                 (prepare.action, None)
@@ -895,7 +891,7 @@ fn accepted_scope_cancellation_during_recovery_overrides_client_fallback_exactly
             if let Some(d) = pending.1 {
                 r.f.ack(
                     pending.0,
-                    ActionResult::Native(NativeFact::QualificationSettled {
+                    ActionResult::Backend(BackendFact::QualificationSettled {
                         identity: d.identity,
                         operation_id: d.operation,
                         dispatched_at: None,
@@ -905,7 +901,7 @@ fn accepted_scope_cancellation_during_recovery_overrides_client_fallback_exactly
             } else {
                 r.f.ack(
                     pending.0,
-                    ActionResult::Native(NativeFact::Failed {
+                    ActionResult::Backend(BackendFact::Failed {
                         execution: activation(2).execution(),
                         failure: FailureReport {
                             error: late,
@@ -927,7 +923,7 @@ fn successor_catalog_placement_refusal_is_published_and_keeps_predecessor_failur
     let prepare = r.f.take(|body| {
         matches!(
             body,
-            LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+            LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
         )
     });
     let input = ExecutionFailureInput::new(
@@ -938,7 +934,7 @@ fn successor_catalog_placement_refusal_is_published_and_keeps_predecessor_failur
     let error = QueryExecutionError::from_execution(input.clone());
     r.f.ack(
         prepare.action,
-        ActionResult::Native(NativeFact::Failed {
+        ActionResult::Backend(BackendFact::Failed {
             execution: activation(2).execution(),
             failure: FailureReport {
                 error: error.clone(),
@@ -1019,12 +1015,12 @@ fn successor_instantiation_failure_already_owns_the_client_result_after_logical_
     let reservation = r.f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::ActivateReservation { .. })
+            LogicalEffectBody::Backend(BackendEffect::ActivateReservation { .. })
         )
     });
     r.f.ack(
         reservation.action,
-        ActionResult::Native(NativeFact::ReservationActivated {
+        ActionResult::Backend(BackendFact::ReservationActivated {
             identity: d.identity,
             operation_id: d.operation,
         }),
@@ -1043,7 +1039,7 @@ fn successor_instantiation_failure_already_owns_the_client_result_after_logical_
             kind: ObligationKind::RunningWork,
         }),
     );
-    let activation = r.f.take(|b| matches!(b, LogicalEffectBody::Native(NativeEffect::ActivateAttempt { activation, .. }) if *activation == a));
+    let activation = r.f.take(|b| matches!(b, LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { activation, .. }) if *activation == a));
     let own = ExecutionFailure::from_input(ExecutionFailureInput::new(
         QueryFailureReason::PreparationProtocol.failure_fact(),
         SafeDetail::truncating("successor original activation failure"),
@@ -1051,7 +1047,7 @@ fn successor_instantiation_failure_already_owns_the_client_result_after_logical_
     ));
     r.f.ack(
         activation.action,
-        ActionResult::Native(NativeFact::Failed {
+        ActionResult::Backend(BackendFact::Failed {
             execution: a.execution(),
             failure: FailureReport::from_attempt(&own),
         }),
@@ -1128,7 +1124,7 @@ fn settle_replacement_setup_error(
         let (d, _) = r.prepare(roster(2));
         r.f.ack(
             d.action,
-            ActionResult::Native(NativeFact::QualificationSettled {
+            ActionResult::Backend(BackendFact::QualificationSettled {
                 identity: d.identity,
                 operation_id: d.operation,
                 dispatched_at: None,
@@ -1139,12 +1135,12 @@ fn settle_replacement_setup_error(
         let prepare = r.f.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+                LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
             )
         });
         r.f.ack(
             prepare.action,
-            ActionResult::Native(NativeFact::Failed {
+            ActionResult::Backend(BackendFact::Failed {
                 execution: activation(2).execution(),
                 failure: FailureReport {
                     error,
@@ -1160,21 +1156,19 @@ fn settle_replacement_setup_error(
 fn original_setup_scope_cancellation_waits_for_observer_to_select_exact_reason_and_stop() {
     use novarocks_coordination_types::AttemptFailureClass;
     use novarocks_execution_contract::failure::FailureEvidence;
-    use novarocks_logical_execution::cancel::{
-        LogicalCancellationReason, cancellation_decision,
-    };
+    use novarocks_logical_execution::cancel::{LogicalCancellationReason, cancellation_decision};
     for (reason, observer, expected_class, detail) in [
         (
             QueryFailureReason::Cancelled,
             LogicalCancellationReason::Requested,
             AttemptFailureClass::Cancelled,
-            "Native replacement preparation was cancelled",
+            "Replacement preparation was cancelled",
         ),
         (
             QueryFailureReason::DeadlineExceeded,
             LogicalCancellationReason::DeadlineExceeded,
             AttemptFailureClass::DeadlineExceeded,
-            "Native replacement qualification was cancelled by original deadline",
+            "Replacement qualification was cancelled by original deadline",
         ),
         (
             QueryFailureReason::DeadlineExceeded,
@@ -1196,7 +1190,7 @@ fn original_setup_scope_cancellation_waits_for_observer_to_select_exact_reason_a
             assert_eq!(original.attempt_class(), expected_class);
             let error = QueryExecutionError::from_execution(original.clone());
             assert!(published_result_errors(&r).is_empty());
-            // The Native original cancellation wait settles first. The scope
+            // The Backend original cancellation wait settles first. The scope
             // observer has not delivered its separate cancellation input yet.
             assert_eq!(error.execution_failure(), Some(&original));
             settle_replacement_setup_error(&mut r, qualification, error);
@@ -1208,11 +1202,11 @@ fn original_setup_scope_cancellation_waits_for_observer_to_select_exact_reason_a
             assert!(!r.f.effects.iter().any(|effect| matches!(effect.body, LogicalEffectBody::AttemptPort(ref message) if matches!(message.body, LogicalToAttemptBody::Stop { .. }))));
             assert!(!r.f.effects.iter().any(|effect| matches!(
                 effect.body,
-                LogicalEffectBody::Native(
-                    NativeEffect::PrepareSuccessor { .. }
-                        | NativeEffect::DispatchQualification { .. }
-                        | NativeEffect::ActivateReservation { .. }
-                        | NativeEffect::ActivateAttempt { .. }
+                LogicalEffectBody::Backend(
+                    BackendEffect::PrepareSuccessor { .. }
+                        | BackendEffect::DispatchQualification { .. }
+                        | BackendEffect::ActivateReservation { .. }
+                        | BackendEffect::ActivateAttempt { .. }
                 )
             )));
             assert_old_failure(&r, &first);
@@ -1316,8 +1310,9 @@ fn task_control_derived_stop_and_recovery_budget_are_not_original_scope_cancella
             assert_eq!(r.f.core.facts().attempts_started(), 1);
             assert!(!r.f.effects.iter().any(|effect| matches!(
                 effect.body,
-                LogicalEffectBody::Native(
-                    NativeEffect::ActivateReservation { .. } | NativeEffect::ActivateAttempt { .. }
+                LogicalEffectBody::Backend(
+                    BackendEffect::ActivateReservation { .. }
+                        | BackendEffect::ActivateAttempt { .. }
                 )
             )));
         }
@@ -1345,12 +1340,12 @@ fn recovery_with_running_obligation_held() -> (RecoveryFixture, LogicalActionId)
     let activate = r.f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::ActivateAttempt { .. })
+            LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
         )
     });
     r.f.ack(
         activate.action,
-        ActionResult::Native(NativeFact::AttemptActivated {
+        ActionResult::Backend(BackendFact::AttemptActivated {
             activation: activation(1),
             root: Some(root(1)),
         }),
@@ -1358,7 +1353,7 @@ fn recovery_with_running_obligation_held() -> (RecoveryFixture, LogicalActionId)
     let run = r.f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::RunAttempt { .. })
+            LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
         )
     });
     r.f.run = Some(run.action);
@@ -1390,15 +1385,15 @@ fn qualified_nonempty_successor_waits_for_original_running_work_registration() {
     assert_eq!(r.f.core.facts().attempts_started(), 1);
     assert!(!r.f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(
-            NativeEffect::ActivateReservation { .. } | NativeEffect::ActivateAttempt { .. }
+        LogicalEffectBody::Backend(
+            BackendEffect::ActivateReservation { .. } | BackendEffect::ActivateAttempt { .. }
         )
     )));
     assert_old_failure(&r, &first);
     r.f.send(LogicalInput::Timer);
     assert!(!r.f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(NativeEffect::ActivateReservation { .. })
+        LogicalEffectBody::Backend(BackendEffect::ActivateReservation { .. })
     )));
     r.f.ack(
         registration,
@@ -1407,7 +1402,7 @@ fn qualified_nonempty_successor_waits_for_original_running_work_registration() {
             kind: ObligationKind::RunningWork,
         }),
     );
-    assert_eq!(r.f.effects.iter().filter(|e| matches!(e.body, LogicalEffectBody::Native(NativeEffect::ActivateReservation { identity, .. }) if identity == d.identity)).count(), 1);
+    assert_eq!(r.f.effects.iter().filter(|e| matches!(e.body, LogicalEffectBody::Backend(BackendEffect::ActivateReservation { identity, .. }) if identity == d.identity)).count(), 1);
     let (a, inherited) = r.activate(&d);
     assert_eq!(inherited.len(), 2);
     assert_eq!(r.f.core.facts().current_activation(), Some(a));
@@ -1570,10 +1565,10 @@ fn public_recovery_refusal_matrix_keeps_original_failure_and_starts_no_successor
         assert_eq!(published_result_errors(&r), vec![input.error().clone()]);
         assert!(!r.f.effects.iter().any(|effect| matches!(
             effect.body,
-            LogicalEffectBody::Native(
-                NativeEffect::PrepareSuccessor { .. }
-                    | NativeEffect::DispatchQualification { .. }
-                    | NativeEffect::ActivateAttempt { .. }
+            LogicalEffectBody::Backend(
+                BackendEffect::PrepareSuccessor { .. }
+                    | BackendEffect::DispatchQualification { .. }
+                    | BackendEffect::ActivateAttempt { .. }
             )
         )));
         assert_old_failure(&r, &input);
@@ -1581,9 +1576,7 @@ fn public_recovery_refusal_matrix_keeps_original_failure_and_starts_no_successor
 }
 #[test]
 fn cancellation_of_qualified_or_issued_activation_abandons_once_without_releasing_old_residual() {
-    use novarocks_logical_execution::cancel::{
-        LogicalCancellationReason, cancellation_decision,
-    };
+    use novarocks_logical_execution::cancel::{LogicalCancellationReason, cancellation_decision};
     for activation_issued in [false, true] {
         for reason in [
             LogicalCancellationReason::Requested,
@@ -1607,7 +1600,7 @@ fn cancellation_of_qualified_or_issued_activation_abandons_once_without_releasin
                 Some(r.f.take(|b| {
                     matches!(
                         b,
-                        LogicalEffectBody::Native(NativeEffect::ActivateReservation { .. })
+                        LogicalEffectBody::Backend(BackendEffect::ActivateReservation { .. })
                     )
                 }))
             } else {
@@ -1621,7 +1614,7 @@ fn cancellation_of_qualified_or_issued_activation_abandons_once_without_releasin
             if let Some(effect) = reservation {
                 r.f.ack(
                     effect.action,
-                    ActionResult::Native(NativeFact::ReservationActivated {
+                    ActionResult::Backend(BackendFact::ReservationActivated {
                         identity: d.identity,
                         operation_id: d.operation,
                     }),
@@ -1637,20 +1630,20 @@ fn cancellation_of_qualified_or_issued_activation_abandons_once_without_releasin
                 );
             }
             r.f.send(LogicalInput::Timer);
-            assert!(!r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Native(NativeEffect::ActivateAttempt{activation:a,..}|NativeEffect::RunAttempt{activation:a})if a.execution()==activation(2).execution())));
-            assert_eq!(r.f.effects.iter().filter(|e|matches!(e.body,LogicalEffectBody::Native(NativeEffect::AbandonReservation{identity})if identity==d.identity)).count(),1);
-            assert_eq!(r.f.effects.iter().filter(|e|matches!(e.body,LogicalEffectBody::Native(NativeEffect::ConvergeDormant{execution,..})if execution==activation(2).execution())).count(),1);
-            let abandon=r.f.take(|b|matches!(b,LogicalEffectBody::Native(NativeEffect::AbandonReservation{identity})if *identity==d.identity));
-            r.f.ack(abandon.action, ActionResult::Native(NativeFact::Applied));
+            assert!(!r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Backend(BackendEffect::ActivateAttempt{activation:a,..}|BackendEffect::RunAttempt{activation:a})if a.execution()==activation(2).execution())));
+            assert_eq!(r.f.effects.iter().filter(|e|matches!(e.body,LogicalEffectBody::Backend(BackendEffect::AbandonReservation{identity})if identity==d.identity)).count(),1);
+            assert_eq!(r.f.effects.iter().filter(|e|matches!(e.body,LogicalEffectBody::Backend(BackendEffect::ConvergeDormant{execution,..})if execution==activation(2).execution())).count(),1);
+            let abandon=r.f.take(|b|matches!(b,LogicalEffectBody::Backend(BackendEffect::AbandonReservation{identity})if *identity==d.identity));
+            r.f.ack(abandon.action, ActionResult::Backend(BackendFact::Applied));
             let dormant = r.f.take(|b| {
                 matches!(
                     b,
-                    LogicalEffectBody::Native(NativeEffect::ConvergeDormant { .. })
+                    LogicalEffectBody::Backend(BackendEffect::ConvergeDormant { .. })
                 )
             });
             r.f.ack(
                 dormant.action,
-                ActionResult::Native(NativeFact::DormantConverged {
+                ActionResult::Backend(BackendFact::DormantConverged {
                     execution: activation(2).execution(),
                 }),
             );
@@ -1668,8 +1661,9 @@ fn cancellation_of_qualified_or_issued_activation_abandons_once_without_releasin
             assert_old_failure(&r, &first);
             assert!(!r.f.effects.iter().any(|e| matches!(
                 e.body,
-                LogicalEffectBody::Native(
-                    NativeEffect::AbandonReservation { .. } | NativeEffect::ConvergeDormant { .. }
+                LogicalEffectBody::Backend(
+                    BackendEffect::AbandonReservation { .. }
+                        | BackendEffect::ConvergeDormant { .. }
                 )
             )));
         }
@@ -1707,7 +1701,7 @@ fn every_qualification_header_axis_is_a_typed_business_refusal_for_the_original_
             r.f.now = at(10);
             r.f.ack(
                 d.action,
-                ActionResult::Native(NativeFact::QualificationSettled {
+                ActionResult::Backend(BackendFact::QualificationSettled {
                     identity: if inner_header { d.identity } else { identity },
                     operation_id: if inner_header {
                         d.operation
@@ -1736,13 +1730,14 @@ fn every_qualification_header_axis_is_a_typed_business_refusal_for_the_original_
             assert_eq!(published_result_errors(&r), vec![first.error().clone()]);
             assert!(!r.f.effects.iter().any(|e| matches!(
                 e.body,
-                LogicalEffectBody::Native(
-                    NativeEffect::ActivateReservation { .. } | NativeEffect::ActivateAttempt { .. }
+                LogicalEffectBody::Backend(
+                    BackendEffect::ActivateReservation { .. }
+                        | BackendEffect::ActivateAttempt { .. }
                 )
             )));
-            assert!(r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Native(NativeEffect::AbandonReservation{identity})if identity==d.identity)));
-            assert!(r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Native(NativeEffect::ConvergeDormant{execution,..})if execution==d.identity.replacement)));
-            assert!(!r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Native(NativeEffect::AbandonReservation{identity})if identity!=d.identity)));
+            assert!(r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Backend(BackendEffect::AbandonReservation{identity})if identity==d.identity)));
+            assert!(r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Backend(BackendEffect::ConvergeDormant{execution,..})if execution==d.identity.replacement)));
+            assert!(!r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Backend(BackendEffect::AbandonReservation{identity})if identity!=d.identity)));
         }
     }
 }
@@ -1754,7 +1749,7 @@ fn qualification_domain_refusal_preserves_its_original_fact_and_separate_client_
     let expected = ReplacementQualificationFailure::DomainRefused(domain_fact).error();
     r.f.ack(
         d.action,
-        ActionResult::Native(NativeFact::QualificationSettled {
+        ActionResult::Backend(BackendFact::QualificationSettled {
             identity: d.identity,
             operation_id: d.operation,
             dispatched_at: None,
@@ -1782,13 +1777,13 @@ fn duplicate_successor_roster_fails_before_qualification_without_overwriting_old
     let prepare = r.f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::PrepareSuccessor { .. })
+            LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
         )
     });
     let duplicate = participant(2, 1);
     r.f.ack(
         prepare.action,
-        ActionResult::Native(NativeFact::SuccessorPrepared {
+        ActionResult::Backend(BackendFact::SuccessorPrepared {
             execution: activation(2).execution(),
             participations: Arc::from([duplicate, duplicate]),
         }),
@@ -1816,13 +1811,13 @@ fn duplicate_successor_roster_fails_before_qualification_without_overwriting_old
     assert_eq!(published_result_errors(&r), vec![first.error().clone()]);
     assert!(!r.f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(
-            NativeEffect::DispatchQualification { .. }
-                | NativeEffect::ActivateReservation { .. }
-                | NativeEffect::ActivateAttempt { .. }
+        LogicalEffectBody::Backend(
+            BackendEffect::DispatchQualification { .. }
+                | BackendEffect::ActivateReservation { .. }
+                | BackendEffect::ActivateAttempt { .. }
         )
     )));
-    assert_eq!(r.f.effects.iter().filter(|e|matches!(e.body,LogicalEffectBody::Native(NativeEffect::ConvergeDormant{execution,..})if execution==activation(2).execution())).count(),1);
+    assert_eq!(r.f.effects.iter().filter(|e|matches!(e.body,LogicalEffectBody::Backend(BackendEffect::ConvergeDormant{execution,..})if execution==activation(2).execution())).count(),1);
 }
 #[test]
 fn foreign_prepared_successor_cannot_replace_the_cores_seeded_identity() {
@@ -1845,13 +1840,13 @@ fn foreign_prepared_successor_cannot_replace_the_cores_seeded_identity() {
         }
     }
     let (mut r, _, first) = first_unknown();
-    let prepare=r.f.take(|b|matches!(b,LogicalEffectBody::Native(NativeEffect::PrepareSuccessor{replacement,..})if *replacement==activation(2).execution()));
+    let prepare=r.f.take(|b|matches!(b,LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor{replacement,..})if *replacement==activation(2).execution()));
     let mut effects = CapturedEffects::default();
     let result = r.f.core.handle(
         r.f.now,
         LogicalInput::ActionResult {
             action: prepare.action,
-            result: ActionResult::Native(NativeFact::SuccessorPrepared {
+            result: ActionResult::Backend(BackendFact::SuccessorPrepared {
                 execution: activation(3).execution(),
                 participations: Arc::from(roster(3)),
             }),
@@ -1915,7 +1910,7 @@ fn mandatory_output_failure_discards_queued_activation_and_refuses_new_business_
     one_bounded_turn(&mut r, LogicalInput::Started, 2);
     assert!(!r.f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(NativeEffect::ActivateAttempt { .. })
+        LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
     )));
     let expose = r.f.take(|b| {
         matches!(
@@ -1933,8 +1928,8 @@ fn mandatory_output_failure_discards_queued_activation_and_refuses_new_business_
     assert!(r.f.core.facts().failure().is_none());
     assert!(!r.f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Native(
-            NativeEffect::ActivateAttempt { .. } | NativeEffect::RunAttempt { .. }
+        LogicalEffectBody::Backend(
+            BackendEffect::ActivateAttempt { .. } | BackendEffect::RunAttempt { .. }
         )
     )));
     assert!(!r.f.core.facts().attempts().next().unwrap().authority_open);
@@ -2094,7 +2089,7 @@ fn supervision_failure_rejects_queued_permissions_but_keeps_original_settlements
     let run = r.f.run.take().unwrap();
     r.f.ack(
         run,
-        ActionResult::Native(NativeFact::RunCompleted {
+        ActionResult::Backend(BackendFact::RunCompleted {
             activation: activation(1),
         }),
     );
@@ -2190,13 +2185,13 @@ fn supervision_failure_after_committed_success_keeps_the_original_queued_end_obl
     let record = r.f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Native(NativeEffect::RecordStreamingSuccess { .. })
+            LogicalEffectBody::Backend(BackendEffect::RecordStreamingSuccess { .. })
         )
     });
     let error = mandatory_failure();
     r.f.ack(
         record.action,
-        ActionResult::Native(NativeFact::Failed {
+        ActionResult::Backend(BackendFact::Failed {
             execution: activation(1).execution(),
             failure: FailureReport {
                 error: error.clone(),

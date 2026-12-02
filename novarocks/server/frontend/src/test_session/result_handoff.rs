@@ -264,10 +264,8 @@ mod tests {
     fn statement() -> StatementToken {
         StatementToken::new(
             SessionToken::new(
-                novarocks_query::session_control::ClientSessionKey::new(
-                    (17_u64 << 32) | 3_u64,
-                )
-                .expect("nonzero fixture session"),
+                novarocks_query::session_control::ClientSessionKey::new((17_u64 << 32) | 3_u64)
+                    .expect("nonzero fixture session"),
             ),
             9,
         )

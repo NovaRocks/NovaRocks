@@ -52,7 +52,7 @@ pub const MAX_CONNECTOR_STATISTICS_COLUMNS: usize = 1024;
 /// [`StatisticsMetric::RowCount`] metric.
 pub const MAX_CONNECTOR_STATISTICS_METRICS: usize = MAX_CONNECTOR_STATISTICS_COLUMNS * 5;
 
-/// One artifact body must fit an ordinary native result packet.
+/// One artifact body must fit an ordinary result packet.
 pub const MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 /// Output budget for one Arrow batch carrying statistics artifact rows.

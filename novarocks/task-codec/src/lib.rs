@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Central codec for the native task protocol.
+//! Central codec for the task protocol.
 //!
 //! This module is the only place that converts between the transport-neutral
 //! task domain and the generated wire messages. It validates structure,
@@ -112,8 +112,8 @@ mod tests {
         TaskStatusVersion, TerminationDetail,
     };
     use novarocks_execution_contract::task_execution::transition::ParticipationState;
-    use novarocks_proto_codec::{FieldPath, ProtocolErrorKind};
     use novarocks_proto::{common, filter, novarocks};
+    use novarocks_proto_codec::{FieldPath, ProtocolErrorKind};
     use novarocks_types::identity::{
         AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };

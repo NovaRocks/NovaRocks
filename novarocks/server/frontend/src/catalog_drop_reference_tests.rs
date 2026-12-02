@@ -36,9 +36,7 @@ use novarocks_mv::dependency::{
 };
 use novarocks_mv::state_family::MV_ACCELERATOR_STATE_FAMILY;
 use novarocks_mv::state_store_repository::StateStoreMvRepository;
-use novarocks_mv::state_store_repository::key::{
-    dependency_by_upstream_key, target_lookup_key,
-};
+use novarocks_mv::state_store_repository::key::{dependency_by_upstream_key, target_lookup_key};
 use novarocks_spi::connector::{
     ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorControlResolver, ConnectorError,
     ConnectorErrorKind, ConnectorExecutionDistribution, ConnectorInstanceDescriptor,

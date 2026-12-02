@@ -245,45 +245,31 @@ fn conditional_wire_reference(input: &wire::Distribution) -> usize {
 
 pub(super) fn encode_hash(value: PartitionHashAlgorithm) -> i32 {
     match value {
-        PartitionHashAlgorithm::NativeExchangeV1 => {
-            wire::PartitionHashAlgorithm::NativeExchangeV1 as i32
+        PartitionHashAlgorithm::ExchangeV1 => wire::PartitionHashAlgorithm::ExchangeV1 as i32,
+        PartitionHashAlgorithm::ExchangeV2 => wire::PartitionHashAlgorithm::ExchangeV2 as i32,
+        PartitionHashAlgorithm::HierarchicalV1 => {
+            wire::PartitionHashAlgorithm::HierarchicalV1 as i32
         }
-        PartitionHashAlgorithm::NativeExchangeV2 => {
-            wire::PartitionHashAlgorithm::NativeExchangeV2 as i32
-        }
-        PartitionHashAlgorithm::NativeHierarchicalV1 => {
-            wire::PartitionHashAlgorithm::NativeHierarchicalV1 as i32
-        }
-        PartitionHashAlgorithm::NativeBucketCrc32V1 => {
-            wire::PartitionHashAlgorithm::NativeBucketCrc32V1 as i32
-        }
-        PartitionHashAlgorithm::NativeVariantV1 => {
-            wire::PartitionHashAlgorithm::NativeVariantV1 as i32
-        }
-        PartitionHashAlgorithm::NativeVariantGroupingV1 => {
-            wire::PartitionHashAlgorithm::NativeVariantGroupingV1 as i32
+        PartitionHashAlgorithm::BucketCrc32V1 => wire::PartitionHashAlgorithm::BucketCrc32V1 as i32,
+        PartitionHashAlgorithm::VariantV1 => wire::PartitionHashAlgorithm::VariantV1 as i32,
+        PartitionHashAlgorithm::VariantGroupingV1 => {
+            wire::PartitionHashAlgorithm::VariantGroupingV1 as i32
         }
     }
 }
 pub(super) fn decode_hash(value: i32) -> Result<PartitionHashAlgorithm, Error> {
     match wire::PartitionHashAlgorithm::try_from(value) {
-        Ok(wire::PartitionHashAlgorithm::NativeExchangeV1) => {
-            Ok(PartitionHashAlgorithm::NativeExchangeV1)
+        Ok(wire::PartitionHashAlgorithm::ExchangeV1) => Ok(PartitionHashAlgorithm::ExchangeV1),
+        Ok(wire::PartitionHashAlgorithm::ExchangeV2) => Ok(PartitionHashAlgorithm::ExchangeV2),
+        Ok(wire::PartitionHashAlgorithm::VariantV1) => Ok(PartitionHashAlgorithm::VariantV1),
+        Ok(wire::PartitionHashAlgorithm::VariantGroupingV1) => {
+            Ok(PartitionHashAlgorithm::VariantGroupingV1)
         }
-        Ok(wire::PartitionHashAlgorithm::NativeExchangeV2) => {
-            Ok(PartitionHashAlgorithm::NativeExchangeV2)
+        Ok(wire::PartitionHashAlgorithm::HierarchicalV1) => {
+            Ok(PartitionHashAlgorithm::HierarchicalV1)
         }
-        Ok(wire::PartitionHashAlgorithm::NativeVariantV1) => {
-            Ok(PartitionHashAlgorithm::NativeVariantV1)
-        }
-        Ok(wire::PartitionHashAlgorithm::NativeVariantGroupingV1) => {
-            Ok(PartitionHashAlgorithm::NativeVariantGroupingV1)
-        }
-        Ok(wire::PartitionHashAlgorithm::NativeHierarchicalV1) => {
-            Ok(PartitionHashAlgorithm::NativeHierarchicalV1)
-        }
-        Ok(wire::PartitionHashAlgorithm::NativeBucketCrc32V1) => {
-            Ok(PartitionHashAlgorithm::NativeBucketCrc32V1)
+        Ok(wire::PartitionHashAlgorithm::BucketCrc32V1) => {
+            Ok(PartitionHashAlgorithm::BucketCrc32V1)
         }
         Ok(wire::PartitionHashAlgorithm::Unspecified) | Err(_) => Err(invalid(
             "physical property hash algorithm is unknown or unspecified",

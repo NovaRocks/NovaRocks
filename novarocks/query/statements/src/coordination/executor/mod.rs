@@ -24,28 +24,29 @@ use std::sync::Arc;
 /// retains this exact set through cleanup; no process-global executor registry.
 #[derive(Clone)]
 pub struct LogicalExecutors {
-    pub native: Arc<NativeExecutor>,
+    pub backend: Arc<BackendExecutor>,
     pub relay: Arc<RelayExecutor>,
     pub consumer: Arc<ConsumerExecutor>,
     pub cancel: Arc<CancelObserver>,
     pub governance: Arc<GovernanceExecutor>,
 }
 
+pub(crate) mod backend;
 pub(crate) mod cancel;
 pub(crate) mod consumer;
 pub(crate) mod governance;
-pub(crate) mod native;
 
+pub use backend::{
+    BackendCleanupActive, BackendCleanupInventory, BackendCleanupPreparation,
+    BackendCleanupPreparationPhase, BackendCleanupQualification, BackendExecutor,
+    LogicalOwnerFailureObserver, OriginalTailJoinObligation, OriginalTailKind,
+    OriginalTailWorkObligation,
+};
 pub use cancel::CancelObserver;
 pub use consumer::{ConsumerExecutor, ConsumerObservationPort};
 pub use governance::{
     GovernanceExecutor, GovernanceInstallRefusal, GovernanceObligationSnapshot,
     GovernanceObligationState, GovernanceOwnerState,
-};
-pub use native::{
-    LogicalOwnerFailureObserver, NativeCleanupActive, NativeCleanupInventory,
-    NativeCleanupPreparation, NativeCleanupPreparationPhase, NativeCleanupQualification,
-    NativeExecutor, OriginalTailJoinObligation, OriginalTailKind, OriginalTailWorkObligation,
 };
 
 pub(crate) mod relay;

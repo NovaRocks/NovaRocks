@@ -16,13 +16,13 @@
 // under the License.
 
 use super::{
-    CustodyError, CustodyRefusal, NativeDisposalCompletion, OriginalDisposalObligation,
+    BackendDisposalCompletion, CustodyError, CustodyRefusal, OriginalDisposalObligation,
     OriginalTransportJoinObligation, PhysicalInputRetirementObligation, PhysicalReturnError,
     SharedApplyJoinCompletion, actor_result::ReturnedActorTransportResult,
 };
 use crate::{
-    native::apply_send_owner::{
-        NativeDisposalRequest, RegistrationFailure, SharedApplyFunding, SharedApplyRetirement,
+    rpc::apply_send_owner::{
+        RegistrationFailure, RpcDisposalRequest, SharedApplyFunding, SharedApplyRetirement,
         complete_shared_join,
     },
     task_execution::host::transport::{
@@ -50,10 +50,10 @@ use tokio::{runtime::Handle, sync::futures::OwnedNotified};
 pub(crate) enum TransportRetirementError {
     Custody(CustodyError),
     JoinFunding(CustodyError, SharedApplyJoinCompletion),
-    NativeJoin(SharedApplyJoinCompletion, SharedApplyFunding),
-    MissingCleanup(NativeDisposalRequest),
-    StartCleanup(CustodyRefusal, NativeDisposalRequest),
-    NativeCleanup(NativeDisposalCompletion),
+    BackendJoin(SharedApplyJoinCompletion, SharedApplyFunding),
+    MissingCleanup(RpcDisposalRequest),
+    StartCleanup(CustodyRefusal, RpcDisposalRequest),
+    BackendCleanup(BackendDisposalCompletion),
     Physical(PhysicalReturnError),
     ReportInput(ActorTurnError),
 }
@@ -72,13 +72,13 @@ pub(crate) enum TransportRetirementStep {
 
 /// One original transport record driven by bounded Source turns. The caller
 /// provides its real host waker and already admitted disposal roles. A
-/// returned actor result can leave before Native reply aliases drain.
+/// returned actor result can leave before Backend reply aliases drain.
 #[must_use = "drive or retain the original transport and cleanup custody"]
 pub(crate) struct TransportRetirement {
     original: OriginalTransportJoinObligation,
     joining: bool,
-    native: Option<SharedApplyRetirement>,
-    native_wake: Option<Pin<Box<OwnedNotified>>>,
+    apply_retirement: Option<SharedApplyRetirement>,
+    backend_wake: Option<Pin<Box<OwnedNotified>>>,
     cleanup: VecDeque<ReportedWork>,
     observer: ConsumerId,
     disposal: Option<OriginalDisposalObligation>,
@@ -103,8 +103,8 @@ impl TransportRetirement {
         Self {
             original,
             joining: true,
-            native: None,
-            native_wake: None,
+            apply_retirement: None,
+            backend_wake: None,
             cleanup,
             observer,
             disposal: None,
@@ -123,7 +123,7 @@ impl TransportRetirement {
     }
 
     pub(crate) fn scope(&self) -> &ScopeHandle {
-        &self.original.native.scope
+        &self.original.transport_registration.scope
     }
 
     pub(super) fn retain_unresolved(&mut self) {
@@ -153,7 +153,7 @@ impl TransportRetirement {
         }
     }
 
-    /// One charged continuation. Pending depends on original Join/Native
+    /// One charged continuation. Pending depends on original Join/Backend
     /// wakes or on the caller's original input/Work retirement progress.
     pub(crate) fn poll_step(
         &mut self,
@@ -188,9 +188,9 @@ impl TransportRetirement {
                     Ok(funding) => funding,
                     Err(error) => return Poll::Ready(Err(Error::JoinFunding(error, completion))),
                 };
-                self.native = Some(
+                self.apply_retirement = Some(
                     complete_shared_join(completion, funding)
-                        .map_err(|(completion, funding)| Error::NativeJoin(completion, funding))?,
+                        .map_err(|(completion, funding)| Error::BackendJoin(completion, funding))?,
                 );
             } else if let Some((rejected, physical)) = self
                 .original
@@ -211,11 +211,11 @@ impl TransportRetirement {
         if let Some(disposal) = self.disposal.as_mut() {
             let completion =
                 std::task::ready!(disposal.poll_complete(cx)).map_err(Error::Custody)?;
-            self.native
+            self.apply_retirement
                 .as_mut()
-                .expect("active original Native row")
+                .expect("active original backend row")
                 .complete_disposal(completion)
-                .map_err(Error::NativeCleanup)?;
+                .map_err(Error::BackendCleanup)?;
             self.disposal = None;
             return Poll::Ready(Ok(Advanced));
         }
@@ -233,7 +233,7 @@ impl TransportRetirement {
                 }
                 SendReportRetirementStep::Pending => {
                     // This pass only inspected busy or closed positions.
-                    // Check Native readiness, then wait for an actual wake.
+                    // Check Backend readiness, then wait for an actual wake.
                     self.report_scan_remaining = reports.positions();
                 }
                 SendReportRetirementStep::Retired => {
@@ -242,21 +242,21 @@ impl TransportRetirement {
                 }
             }
         }
-        if let Some(native) = self.native.as_mut() {
+        if let Some(apply_retirement) = self.apply_retirement.as_mut() {
             let wait = self
-                .native_wake
-                .get_or_insert_with(|| Box::pin(native.notified()));
+                .backend_wake
+                .get_or_insert_with(|| Box::pin(apply_retirement.notified()));
             if wait.as_mut().poll(cx).is_ready() {
-                wait.as_mut().set(native.notified());
+                wait.as_mut().set(apply_retirement.notified());
                 if wait.as_mut().poll(cx).is_ready() {
                     cx.waker().wake_by_ref();
                 }
             }
-            if let Some(returned) = native.take_physical_return() {
+            if let Some(returned) = apply_retirement.take_physical_return() {
                 self.physical = Some(PhysicalInputRetirementObligation::new(returned));
                 return Poll::Ready(Ok(Advanced));
             }
-            if let Some(request) = native.take_disposal_request() {
+            if let Some(request) = apply_retirement.take_disposal_request() {
                 let Some(work) = self.cleanup.pop_front() else {
                     return Poll::Ready(Err(Error::MissingCleanup(request)));
                 };
@@ -266,11 +266,11 @@ impl TransportRetirement {
                 );
                 return Poll::Ready(Ok(Advanced));
             }
-            if let Err(original) = self.native.take().unwrap().try_retire() {
-                self.native = Some(original);
+            if let Err(original) = self.apply_retirement.take().unwrap().try_retire() {
+                self.apply_retirement = Some(original);
                 return Poll::Pending;
             }
-            self.native_wake = None;
+            self.backend_wake = None;
             return Poll::Ready(Ok(Advanced));
         }
         if let Some(unused) = &self.unused {
@@ -294,7 +294,7 @@ impl TransportRetirement {
         }
         let reaped = self
             .original
-            .native
+            .transport_registration
             .scope
             .reap_ready(1)
             .map_err(CustodyError::from)

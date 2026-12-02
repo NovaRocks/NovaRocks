@@ -16,7 +16,7 @@
 // under the License.
 
 //! Executes the actual FE storage leaf with real WorkloadControl accounts.
-//! This proves only storage admission/rollback, not native dependency capture.
+//! This proves only storage admission/rollback, not dependency capture.
 #[path = "../../../../../server/frontend/src/query_execution/dependency_artifact_storage.rs"]
 mod storage;
 use novarocks_query::session_control::{SessionToken, StatementToken};
@@ -82,10 +82,8 @@ impl Drop for PrivateDirectory {
 fn token(generation: u64) -> StatementToken {
     StatementToken::new(
         SessionToken::new(
-            novarocks_query::session_control::ClientSessionKey::new(
-                (7_u64 << 32) | 11_u64,
-            )
-            .expect("nonzero fixture session"),
+            novarocks_query::session_control::ClientSessionKey::new((7_u64 << 32) | 11_u64)
+                .expect("nonzero fixture session"),
         ),
         generation,
     )

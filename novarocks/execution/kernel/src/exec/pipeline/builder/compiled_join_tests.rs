@@ -2584,7 +2584,7 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
         );
     }
     assert_eq!(frame.completion.published().unwrap().unwrap().rows, 600);
-    // Exercise the original native projection: it drops info strings and
+    // Exercise the original projection: it drops info strings and
     // sums counters across drivers. P must remain the artifact's actual P,
     // while contributors must count only F that really advanced K.
     let task_profile = crate::runtime::profile::RuntimeProfile::new("actual task");
@@ -2593,9 +2593,8 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
             .child(format!("actual driver {id}"))
             .add_child(profile.operator.clone());
     }
-    let projection = crate::runtime::operator_statistics::project_operator_statistics(
-        &task_profile.to_native_tree(),
-    );
+    let projection =
+        crate::runtime::operator_statistics::project_operator_statistics(&task_profile.to_tree());
     let [statistics] = projection.statistics() else {
         panic!("original task projection must merge copies of the same F operator");
     };

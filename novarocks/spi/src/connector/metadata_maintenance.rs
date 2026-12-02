@@ -1217,7 +1217,7 @@ mod tests {
         );
     }
 
-    // Native SPI boundary coverage: provider attempt facts remain opaque, but
+    // SPI boundary coverage: provider attempt facts remain opaque, but
     // the lease must bind the fixed intent and all plan identities exactly.
     struct Metadata(ConnectorInstanceId);
     impl ConnectorMetadata for Metadata {

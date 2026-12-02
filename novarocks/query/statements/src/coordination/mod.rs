@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod backend_active_custody;
 mod clock;
-mod native_active_custody;
 mod original_exit;
 mod replacement;
 mod root_relay;
@@ -24,8 +24,8 @@ mod runtime_registry;
 mod schedule;
 mod supervisor;
 
+pub(crate) use backend_active_custody::*;
 pub use clock::ProcessMonotonicClock;
-pub(crate) use native_active_custody::*;
 pub use original_exit::{
     LocalExecutionDisposition, LogicalActorExitPhase, LogicalExecutionExitGeometry,
     LogicalExecutionExitObserver, LogicalExecutionExitReceipt, LogicalExecutionExitView,

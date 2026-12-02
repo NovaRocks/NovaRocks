@@ -49,8 +49,7 @@ impl TestActor for OwnerActor {
     ) {
         assert!(step.charge(1));
         if let FrontendInput::Logical(input) = input {
-            let novarocks_logical_execution::input::LogicalInput::AttemptPort(message) =
-                *input
+            let novarocks_logical_execution::input::LogicalInput::AttemptPort(message) = *input
             else {
                 panic!("original AP fact expected")
             };
@@ -61,7 +60,22 @@ impl TestActor for OwnerActor {
         let messages = std::mem::take(&mut *self.next.lock().unwrap());
         for (i, message) in messages.into_iter().enumerate() {
             let n = (i + 1) as u64;
-            step.effect(descriptor(n,step.input_work().unwrap(),EffectKind::Settlement),FrontendEffect::Logical(Arc::new(LogicalEffectEnvelope{body:LogicalHostEffect::Protocol(Box::new(novarocks_logical_execution::effect::LogicalEffect{action:novarocks_logical_execution::LogicalActionId::new(positive(n)),body:novarocks_logical_execution::effect::LogicalEffectBody::AttemptPort(Box::new(message))})),reservation:self.reservation}))).unwrap();
+            step.effect(
+                descriptor(n, step.input_work().unwrap(), EffectKind::Settlement),
+                FrontendEffect::Logical(Arc::new(LogicalEffectEnvelope {
+                    body: LogicalHostEffect::Protocol(Box::new(
+                        novarocks_logical_execution::effect::LogicalEffect {
+                            action: novarocks_logical_execution::LogicalActionId::new(positive(n)),
+                            body:
+                                novarocks_logical_execution::effect::LogicalEffectBody::AttemptPort(
+                                    Box::new(message),
+                                ),
+                        },
+                    )),
+                    reservation: self.reservation,
+                })),
+            )
+            .unwrap();
         }
     }
 }
@@ -89,8 +103,8 @@ struct Fixture {
     root: novarocks_execution_contract::TaskIdentity,
     roles: Vec<StandingInputObligation<FrontendActor>>,
     owners: [Owner; 2],
-    native_inputs: Vec<InputId>,
-    native_count: usize,
+    backend_inputs: Vec<InputId>,
+    backend_count: usize,
     parked: Vec<EffectTicket<FrontendEffect>>,
 }
 fn failure() -> ExecutionFailure {
@@ -99,7 +113,7 @@ fn failure() -> ExecutionFailure {
 impl Fixture {
     fn new(inherited: bool) -> Self {
         let layout =
-            NativeTransportCapacity::from_transport(novarocks_task_codec::TransportBudget::DEFAULT)
+            RpcTransportCapacity::from_transport(novarocks_task_codec::TransportBudget::DEFAULT)
                 .unwrap();
         let ledger =
             RuntimeLedger::with_keyed_families(layout.process_limits(), layout.keyed_families())
@@ -134,9 +148,9 @@ impl Fixture {
         // ActorStep refunds its unused per-step allowance. Size the finite
         // prefix against actual turn units, including owner-ticket creation,
         // rather than assuming every cheap stale ACK spends max_step_work.
-        let native_count = 4 * turn_budget;
-        start.sources.mailbox = [native_count + 16; 4];
-        let (mut work, payer) = reserve(&scope, WorkKind::Settlement, native_count + 64);
+        let backend_count = 4 * turn_budget;
+        start.sources.mailbox = [backend_count + 16; 4];
+        let (mut work, payer) = reserve(&scope, WorkKind::Settlement, backend_count + 64);
         work.start().unwrap();
         start.sources.owner = AttemptSourceId(positive(11));
         start.sources.qa = start.sources.owner;
@@ -177,7 +191,7 @@ impl Fixture {
             layout,
             ActorConfig {
                 mailbox: sources.mailbox,
-                max_batches: native_count + 64,
+                max_batches: backend_count + 64,
                 max_effects_per_step: OUTPUT_UNITS,
                 max_dependencies_per_effect: 0,
                 turn_budget,
@@ -279,8 +293,8 @@ impl Fixture {
             root,
             roles: vec![author, root_reply],
             owners,
-            native_inputs: Vec::new(),
-            native_count,
+            backend_inputs: Vec::new(),
+            backend_count,
             parked: Vec::new(),
         };
         let bootstrap = f.role(f.registration.actor(), InputClass::Lifecycle);
@@ -399,23 +413,23 @@ impl Fixture {
             failure: failure(),
         }
     }
-    fn park_native(&mut self) {
-        for n in 0..self.native_count {
+    fn park_backend(&mut self) {
+        for n in 0..self.backend_count {
             let id = self.fill(
-                self.sources.native,
+                self.sources.backend_source,
                 AttemptInput::Executor(ExecutorFact::SendStarted {
                     effect: AttemptActionId::new(positive(900 + n as u64)),
                     started_at: MonotonicInstant::ORIGIN,
                 }),
             );
-            self.native_inputs.push(id);
+            self.backend_inputs.push(id);
         }
         self.poll();
-        assert!(self.native_pending());
+        assert!(self.backend_pending());
         assert_eq!(self.runtime.next_deadline(), None);
     }
-    fn native_pending(&self) -> bool {
-        self.native_inputs.iter().any(|&id| {
+    fn backend_pending(&self) -> bool {
+        self.backend_inputs.iter().any(|&id| {
             self.runtime
                 .input_custody(self.registration.actor(), id)
                 .unwrap()
@@ -483,7 +497,7 @@ impl Fixture {
         let actor = self.registration.actor();
         let inputs = self
             .runtime
-            .input_inventory(actor, None, self.native_count + 64);
+            .input_inventory(actor, None, self.backend_count + 64);
         let mut batches = Vec::new();
         for input in self.runtime.pending_batches(actor, None, 64).unwrap() {
             let effects = self
@@ -523,7 +537,7 @@ impl Fixture {
     fn claim_parked_metadata(&mut self) {
         for input in self
             .runtime
-            .pending_batches(self.registration.actor(), None, self.native_count + 64)
+            .pending_batches(self.registration.actor(), None, self.backend_count + 64)
             .unwrap()
         {
             for (descriptor, state) in self
@@ -565,14 +579,13 @@ impl Fixture {
                 assert!(
                     matches!(original.body,novarocks_attempt::port_output::AttemptToLogicalBody::TerminalControlResult{token,result:Ok(())} if token==AttemptRequestToken::new(positive(40)))
                 );
-                let projected =
-                    novarocks_attempt::port_projection::project_attempt_message(
-                        original,
-                        &mut |_| None,
-                        &mut |_, _| None,
-                        &mut |_, _, _| None,
-                    )
-                    .unwrap();
+                let projected = novarocks_attempt::port_projection::project_attempt_message(
+                    original,
+                    &mut |_| None,
+                    &mut |_, _| None,
+                    &mut |_, _, _| None,
+                )
+                .unwrap();
                 let mut position = self
                     .runtime
                     .reserve_admitted_input_for(
@@ -721,7 +734,7 @@ impl Fixture {
         }
         for input in self
             .runtime
-            .pending_batches(self.registration.actor(), None, self.native_count + 64)
+            .pending_batches(self.registration.actor(), None, self.backend_count + 64)
             .unwrap()
         {
             for (descriptor, state) in self
@@ -820,16 +833,16 @@ impl Fixture {
     }
 }
 #[test]
-fn owner_stop_reaches_actual_adapter_during_frozen_native_prefix() {
+fn owner_stop_reaches_actual_adapter_during_frozen_backend_prefix() {
     let mut f = Fixture::new(false);
-    f.park_native();
+    f.park_backend();
     let stop = f.stop();
     let inputs = f.send_batch(0, vec![stop]);
     f.poll();
     f.assert_stop(inputs[0]);
     assert!(
-        f.native_pending(),
-        "owner Stop does not await Native prefix retirement"
+        f.backend_pending(),
+        "owner Stop does not await RPC prefix retirement"
     );
     f.finish();
 }
@@ -880,7 +893,7 @@ fn owner_lifecycle_head_precedes_stop_across_classes_without_starving_control() 
         f.assert_stop(inputs[1]);
         let committed = f
             .runtime
-            .committed_batches(f.registration.actor(), None, f.native_count + 64)
+            .committed_batches(f.registration.actor(), None, f.backend_count + 64)
             .unwrap();
         let ordinal = |input| committed.iter().find(|(_, id)| *id == input).unwrap().0;
         assert!(

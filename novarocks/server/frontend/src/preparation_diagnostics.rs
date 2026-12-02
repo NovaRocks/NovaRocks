@@ -339,7 +339,7 @@ impl StatementObservers {
                 .transpose()?;
         let snapshot = run.snapshot.as_deref().map(|snapshot| {
             debug_assert_eq!(run.execution, Some(snapshot.execution_id));
-            crate::native::report_server::lifecycle_convergence_debug_json(snapshot.clone())
+            crate::rpc::report_server::lifecycle_convergence_debug_json(snapshot.clone())
         });
         Ok(StatementObservationResponse {
             schema_version: 1,
@@ -965,10 +965,8 @@ mod authorization_tests {
                     sql_sha256: format!("{:x}", Sha256::digest(b"SELECT 1")),
                 },
                 SessionToken::new(
-                    novarocks_query::session_control::ClientSessionKey::new(
-                        (91_u64 << 32) | 1_u64,
-                    )
-                    .expect("nonzero fixture session"),
+                    novarocks_query::session_control::ClientSessionKey::new((91_u64 << 32) | 1_u64)
+                        .expect("nonzero fixture session"),
                 ),
             )
             .expect("the authorized statement owner remains available");
@@ -1181,10 +1179,8 @@ mod statement_observation_tests {
             .arm(
                 arm_request("selected", 7, "SELECT k FROM t"),
                 SessionToken::new(
-                    novarocks_query::session_control::ClientSessionKey::new(
-                        session_key,
-                    )
-                    .expect("nonzero fixture session"),
+                    novarocks_query::session_control::ClientSessionKey::new(session_key)
+                        .expect("nonzero fixture session"),
                 ),
             )
             .unwrap();
@@ -1249,10 +1245,8 @@ mod statement_observation_tests {
             .arm(
                 arm_request("selected", 7, "SELECT k FROM t"),
                 SessionToken::new(
-                    novarocks_query::session_control::ClientSessionKey::new(
-                        (7_u64 << 32) | 9_u64,
-                    )
-                    .expect("nonzero fixture session"),
+                    novarocks_query::session_control::ClientSessionKey::new((7_u64 << 32) | 9_u64)
+                        .expect("nonzero fixture session"),
                 ),
             )
             .unwrap();
@@ -1374,10 +1368,8 @@ mod statement_observation_tests {
             .arm(
                 arm_request("run-1", 1, "SELECT 1"),
                 SessionToken::new(
-                    novarocks_query::session_control::ClientSessionKey::new(
-                        (1_u64 << 32) | 1_u64,
-                    )
-                    .expect("nonzero fixture session"),
+                    novarocks_query::session_control::ClientSessionKey::new((1_u64 << 32) | 1_u64)
+                        .expect("nonzero fixture session"),
                 ),
             )
             .unwrap();
@@ -1462,11 +1454,8 @@ mod session_owner_tests {
         )
         .unwrap()
         .unwrap();
-        let control = Arc::new(
-            novarocks_query::query_control::QueryApplicationControl::default(),
-        );
-        let service =
-            novarocks_query::session_control::QueryControlService::new(control.clone());
+        let control = Arc::new(novarocks_query::query_control::QueryApplicationControl::default());
+        let service = novarocks_query::session_control::QueryControlService::new(control.clone());
         let weak = Arc::downgrade(&owner);
         control
             .install_client_statement_observer(Arc::new(move |query, session| {
@@ -1565,12 +1554,10 @@ mod session_owner_tests {
             )
             .unwrap()
             .unwrap();
-            let control = Arc::new(
-                novarocks_query::query_control::QueryApplicationControl::default(),
-            );
-            let service = novarocks_query::session_control::QueryControlService::new(
-                control.clone(),
-            );
+            let control =
+                Arc::new(novarocks_query::query_control::QueryApplicationControl::default());
+            let service =
+                novarocks_query::session_control::QueryControlService::new(control.clone());
             let observer = Arc::downgrade(&owner);
             control
                 .install_client_statement_observer(Arc::new(move |query, session| {

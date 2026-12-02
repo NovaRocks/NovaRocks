@@ -1393,9 +1393,8 @@ impl FrontendQuerySession {
             input,
         } = entry;
         if !crate::mv::command::MvCommandExecutor::owns_typed_call(&syntax.name) {
-            let error = novarocks_query::sql::trino_admission::procedure_not_registered(
-                &syntax.name,
-            );
+            let error =
+                novarocks_query::sql::trino_admission::procedure_not_registered(&syntax.name);
             return Ok(self.governed_typed_error(error, statement));
         }
         let command = match PreparedMaintenanceCall::from_trino(&syntax) {

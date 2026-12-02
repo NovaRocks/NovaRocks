@@ -202,9 +202,7 @@ fn router_graph(projection: RouteProjection) -> Result<LocalProgramGraph, LocalP
             BindingRequirement::ExchangeOutput {
                 branch: 1,
                 layout: summary_layout,
-                role: ProgramOutputRole::Summary(
-                    novarocks_result_types::SummaryKind::WriteCounts,
-                ),
+                role: ProgramOutputRole::Summary(novarocks_result_types::SummaryKind::WriteCounts),
                 delivery: ExchangeDeliveryRequirement::MustDrain,
             },
         ])

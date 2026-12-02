@@ -283,7 +283,7 @@ pub(crate) fn encode_checked_package(
         other => PackageFreezeError::Encode(other),
     })?;
     let bytes = wire.encode_to_vec();
-    // Qualify these exact final bytes before any Native artifact/Task exists.
+    // Qualify these exact final bytes before any artifact/Task exists.
     // The original statement owns control and progress; the model is startup
     // metadata and grants neither a resource budget nor a dispatch capability.
     carrier

@@ -700,7 +700,7 @@ fn utf8_map<T: AsRef<str>>(
 }
 
 /// Borrow the existing frozen protocol; strings are never recopied to share
-/// the constructor with the native generic Unpivot source.
+/// the constructor with the generic Unpivot source.
 pub(crate) enum FixedLiteralView<'a, T: AsRef<str>> {
     Int32List(&'a [i32]),
     Utf8Map(&'a [(T, T)]),

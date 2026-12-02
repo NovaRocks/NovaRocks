@@ -570,13 +570,9 @@ fn rewrite_window_calls(
             value_type: expr.value_type.clone(),
         },
         ExprKind::Nested(inner) => TypedExpr {
-            kind: ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(rewrite_window_calls(
-                inner,
-                base_name,
-                output_ids,
-                window_exprs,
-                counter,
-            ))),
+            kind: ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(
+                rewrite_window_calls(inner, base_name, output_ids, window_exprs, counter),
+            )),
             value_type: expr.value_type.clone(),
         },
         // For any other node types, return as-is (no window calls inside)

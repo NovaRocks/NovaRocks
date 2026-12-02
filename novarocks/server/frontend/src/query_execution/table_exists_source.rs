@@ -23,7 +23,7 @@ use crate::{
 };
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
-    api::{CatalogTableReadBinding, CommandContext, CommandError, StatementNativeHealthFailure},
+    api::{CatalogTableReadBinding, CommandContext, CommandError, StatementBackendHealthFailure},
     cancellation::QueryCancellationView,
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
@@ -58,7 +58,7 @@ pub(crate) struct TableExistsSource {
     progress_failure: Option<WorkError>,
     delivered: bool,
     in_foreign: bool,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
 }
 
 impl TableExistsSource {
@@ -100,7 +100,7 @@ impl TableExistsSource {
         self
     }
 
-    pub(crate) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.io.as_ref().and_then(|io| io.health_failure()))
@@ -308,6 +308,6 @@ fn work(error: WorkError) -> QueryServiceError {
 fn connector(error: ConnectorError) -> QueryServiceError {
     product_command_service_error(command_error_from_connector(error))
 }
-fn unproven(message: &'static str, error: WorkError) -> StatementNativeHealthFailure {
-    StatementNativeHealthFailure::actual_exit_unproven(message, Arc::new(error))
+fn unproven(message: &'static str, error: WorkError) -> StatementBackendHealthFailure {
+    StatementBackendHealthFailure::actual_exit_unproven(message, Arc::new(error))
 }

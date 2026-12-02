@@ -21,7 +21,7 @@
 //! inputs still require their actual retirement and close_after_exit.
 
 use super::actor::{FrontendActor, FrontendInput};
-use crate::native::data_runtime::FrontendDataRuntime;
+use crate::rpc::data_runtime::FrontendDataRuntime;
 use novarocks_attempt::input::{MembershipObservation, MembershipView};
 use novarocks_control_runtime::{
     actor_turn::{ActorRegistration, ActorTurnError},

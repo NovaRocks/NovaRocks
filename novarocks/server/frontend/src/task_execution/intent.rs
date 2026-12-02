@@ -52,10 +52,10 @@ pub const OPERATION_FIXED_BYTES: usize = 256;
 
 /// Proven queued-carrier bounds from the original intent author. Each
 /// request has at most the codec's existing operation/domain/edge counts;
-/// payload bytes occur inside its protobuf bytes, while native arrays and
+/// payload bytes occur inside its protobuf bytes, while backend arrays and
 /// per-operation queue metadata may be larger than their wire representation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NativeRequestWindows {
+pub struct RequestWindows {
     pub ordinary_queued_max_bytes: usize,
     pub control_queued_max_bytes: usize,
     pub ordinary_request_max_bytes: usize,
@@ -65,11 +65,11 @@ pub struct NativeRequestWindows {
     pub target_retained_bytes: usize,
 }
 
-impl NativeRequestWindows {
+impl RequestWindows {
     pub fn for_transport(transport: novarocks_task_codec::TransportBudget) -> Result<Self, String> {
         use novarocks_task_codec::domain::{MAX_DOMAIN_UPDATES, MAX_OPEN_EDGES};
         let limits = transport.message_limits();
-        let overflow = || "Native request window arithmetic overflow".to_owned();
+        let overflow = || "Request window arithmetic overflow".to_owned();
         let close = size_of::<novarocks_execution::task_execution::TaskIdentity>()
             .checked_add(size_of::<u32>())
             .ok_or_else(overflow)?;
@@ -105,7 +105,7 @@ impl NativeRequestWindows {
         if transport.max_backend_queued_bytes() < process
             || transport.max_query_backend_queued_bytes() < ordinary
         {
-            return Err("Native request windows must fit queued and encoded forms of one maximum ordinary request and one reserved control request".to_owned());
+            return Err("Request windows must fit queued and encoded forms of one maximum ordinary request and one reserved control request".to_owned());
         }
         Ok(Self {
             ordinary_queued_max_bytes,
@@ -136,7 +136,7 @@ impl NativeRequestWindows {
 pub enum OperationIntent {
     AcquireParticipationAdmissionTicket(AcquireParticipationAdmissionTicket),
     /// The exact allocation authorized by the logical-execution actor and
-    /// transferred to Native transport.
+    /// transferred to RPC transport.
     EstablishParticipation(Arc<EstablishParticipation>),
     /// One task's create, holding its frozen parts. Every send of the create
     /// holds the same parts.
@@ -210,13 +210,13 @@ impl OperationIntent {
         }
     }
 
-    /// Whether this operation must retain progress when ordinary Native I/O
+    /// Whether this operation must retain progress when ordinary RPC I/O
     /// is saturated.
     ///
     /// Lifecycle operations and `CancelTask` consume the process transport's
     /// control reserve even though they retain independent dispatcher lanes.
     /// Exact destination closes keep the Task's one-at-a-time Update lane.
-    pub(crate) fn native_method(&self) -> novarocks_proto_codec::native_rpc::NativeRpcMethod {
+    pub(crate) fn method(&self) -> novarocks_proto_codec::rpc::RpcMethod {
         let only_close = match self {
             Self::UpdateTask(request) => {
                 !request.domains().is_empty()
@@ -224,16 +224,13 @@ impl OperationIntent {
             }
             _ => false,
         };
-        novarocks_proto_codec::native_rpc::operation_method(self.shape(), only_close)
+        novarocks_proto_codec::rpc::operation_method(self.shape(), only_close)
     }
     /// Original immutable grouping fact before dispatcher dequeue. This
     /// neither encodes a DTO nor reserves any local or Joint capacity.
-    pub(crate) fn native_run_key(
+    pub(crate) fn backend_run_key(
         &self,
-    ) -> (
-        novarocks_proto_codec::native_rpc::NativeRpcMethod,
-        std::time::Duration,
-    ) {
+    ) -> (novarocks_proto_codec::rpc::RpcMethod, std::time::Duration) {
         let wait = match self {
             Self::AcquireParticipationAdmissionTicket(request) => {
                 request.envelope().max_wait().get()
@@ -250,12 +247,12 @@ impl OperationIntent {
             #[cfg(test)]
             Self::FetchTaskDynamicFilters(_) => std::time::Duration::ZERO,
         };
-        (self.native_method(), wait)
+        (self.method(), wait)
     }
     pub(crate) fn requires_control_progress(&self) -> bool {
-        use novarocks_proto_codec::native_rpc::{FrontendNativeLane, NativeTrafficClass};
-        self.native_method().contract().traffic
-            == NativeTrafficClass::Frontend(FrontendNativeLane::LifecycleControl)
+        use novarocks_proto_codec::rpc::{FrontendRpcLane, RpcTrafficClass};
+        self.method().contract().traffic
+            == RpcTrafficClass::Frontend(FrontendRpcLane::LifecycleControl)
     }
 
     /// The backend process this request is addressed to.
@@ -360,7 +357,7 @@ impl OperationIntent {
             control_progress: self.requires_control_progress(),
             queued_bytes: self.queued_bytes(),
             encoded_bytes: self.encoded_protobuf_bytes(),
-            native_input: crate::native::task_transport::queued_intent_quote(self).ok(),
+            input: crate::rpc::task_transport::queued_intent_quote(self).ok(),
         }
     }
 }
@@ -402,8 +399,7 @@ pub struct TaskOperationQueueRequest {
     control_progress: bool,
     queued_bytes: usize,
     encoded_bytes: novarocks_task_codec::operation::wire_size::SizeResult,
-    pub(crate) native_input:
-        Option<novarocks_workload_control::joint_admission::NativeQueuedInputQuote>,
+    pub(crate) input: Option<novarocks_workload_control::joint_admission::RpcQueuedInputQuote>,
 }
 
 #[cfg(test)]
@@ -422,16 +418,16 @@ impl TaskOperationQueueRequest {
             control_progress: false,
             queued_bytes,
             encoded_bytes,
-            native_input: None,
+            input: None,
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn with_native_input(
+    pub(crate) fn with_input(
         mut self,
-        quote: novarocks_workload_control::joint_admission::NativeQueuedInputQuote,
+        quote: novarocks_workload_control::joint_admission::RpcQueuedInputQuote,
     ) -> Self {
-        self.native_input = Some(quote);
+        self.input = Some(quote);
         self
     }
 
@@ -466,15 +462,15 @@ impl TaskOperationQueueRequest {
 pub struct TaskOperationQueuePreparation {
     pub(crate) request: Option<TaskOperationQueueRequest>,
     pub(crate) admission:
-        Option<novarocks_workload_control::joint_admission::NativeQueuedInputAdmission>,
-    pub(crate) ready: Option<novarocks_workload_control::joint_admission::NativeQueuedInputReady>,
-    pub(crate) grant: Option<novarocks_workload_control::joint_admission::NativeQueuedInputGrant>,
+        Option<novarocks_workload_control::joint_admission::RpcQueuedInputAdmission>,
+    pub(crate) ready: Option<novarocks_workload_control::joint_admission::RpcQueuedInputReady>,
+    pub(crate) grant: Option<novarocks_workload_control::joint_admission::RpcQueuedInputGrant>,
     pub(crate) failure: Option<novarocks_workload_control::WorkError>,
 }
 #[cfg(test)]
 impl std::fmt::Debug for TaskOperationQueuePreparation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OriginalNativeQueuePreparation")
+        f.debug_struct("OriginalQueuePreparation")
             .field("request", &self.request)
             .field("waiting", &self.admission.is_some())
             .field("granted", &self.grant.is_some())
@@ -536,7 +532,7 @@ impl TaskOperationQueuePreparation {
 struct UnpublishedQueueCleanupFailure {
     // Same original grant remains queued if cleanup did not prove exit.
     _cause: Box<dyn std::any::Any + Send>,
-    _grant: Option<novarocks_workload_control::joint_admission::NativeQueuedInputGrant>,
+    _grant: Option<novarocks_workload_control::joint_admission::RpcQueuedInputGrant>,
 }
 
 /// The receipt an acknowledgement carries.
@@ -572,7 +568,7 @@ pub struct OperationAcknowledgement {
     operation_id: TaskOperationId,
     kind: OperationKind,
     result: OperationAcknowledgementResult,
-    canonical: Option<crate::native::apply_send_owner::CanonicalAcknowledgement>,
+    canonical: Option<crate::rpc::apply_send_owner::CanonicalAcknowledgement>,
 }
 #[derive(Clone, Debug, PartialEq)]
 #[expect(
@@ -685,7 +681,7 @@ impl OperationAcknowledgement {
     }
     pub(crate) fn from_canonical(
         original: &Self,
-        canonical: crate::native::apply_send_owner::CanonicalAcknowledgement,
+        canonical: crate::rpc::apply_send_owner::CanonicalAcknowledgement,
     ) -> Self {
         Self {
             operation_id: original.operation_id,
@@ -933,7 +929,7 @@ impl OperationAcknowledgement {
 /// One batch of intents the dispatcher released for one backend and lane.
 #[derive(Debug)]
 pub struct DispatchBatch {
-    pub(crate) native_pending: Option<crate::native::task_transport::NativeBatchAdmission>,
+    pub(crate) backend_pending: Option<crate::rpc::task_transport::RpcBatchAdmission>,
     backend: BackendProcessId,
     lane: DispatchLane,
     operations: Vec<OperationIntent>,
@@ -1000,7 +996,7 @@ impl DispatchBatch {
         let batch = Self {
             backend,
             lane,
-            native_pending: None,
+            backend_pending: None,
             operations,
             queue_permits,
             queued_bytes,
@@ -1037,7 +1033,7 @@ impl DispatchBatch {
         self.queued_bytes
     }
 
-    /// Transfers every queue reservation into accepted Native I/O ownership.
+    /// Transfers every queue reservation into accepted RPC I/O ownership.
     pub(crate) fn commit_queue_permits(mut self) -> Vec<Box<dyn TaskOperationQueuePermit>> {
         self.assert_exact_queued_capacity();
         for permit in &mut self.queue_permits {
@@ -1061,7 +1057,7 @@ pub enum TaskOperationSubmit {
     /// batch and may restore it without recreating any intent.
     Backpressured(DispatchBatch),
     /// The asynchronous actor gate permanently refused this exact batch
-    /// before Native transport ownership. The caller still owns the carrier
+    /// before RPC transport ownership. The caller still owns the carrier
     /// and must roll every operation back as definitely unsent.
     Rejected {
         batch: DispatchBatch,
@@ -1077,12 +1073,12 @@ pub enum TaskOperationSubmit {
 #[cfg(test)]
 pub trait TaskOperationQueuePermit: std::fmt::Debug + Send {
     fn mark_in_flight(&mut self);
-    /// Borrow the original Native queue capability for the same batch's
+    /// Borrow the original Backend queue capability for the same batch's
     /// actual dispatch cut. Absence is not permission to omit governance.
     /// Call outside WC State while the original queue holder stays stable.
-    fn native_dispatch_input(
+    fn rpc_dispatch_input(
         &self,
-    ) -> Option<&novarocks_workload_control::joint_admission::NativeQueuedInputGrant> {
+    ) -> Option<&novarocks_workload_control::joint_admission::RpcQueuedInputGrant> {
         None
     }
 }

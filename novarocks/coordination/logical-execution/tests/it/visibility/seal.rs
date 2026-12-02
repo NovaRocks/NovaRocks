@@ -86,13 +86,13 @@ fn original_ap_seal_refusal() -> ExecutionFailure {
 }
 
 #[test]
-fn finished_native_completed_and_local_end_cannot_replace_original_success_seal() {
+fn finished_backend_completed_and_local_end_cannot_replace_original_success_seal() {
     let (mut f, token) = running_end();
     f.finished_root();
     let run = f.run.take().unwrap();
     f.ack(
         run,
-        ActionResult::Native(NativeFact::RunCompleted {
+        ActionResult::Backend(BackendFact::RunCompleted {
             activation: activation(1),
         }),
     );

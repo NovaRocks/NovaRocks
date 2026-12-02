@@ -432,7 +432,7 @@ impl AttemptProtocolFactsPublisher {
             return Ok(false);
         }
         let activation = self.activation.ok_or_else(|| {
-            protocol_error("protocol facts are not bound to the actual Native drive")
+            protocol_error("protocol facts are not bound to the actual backend drive")
         })?;
         if self
             .last_owner_revision

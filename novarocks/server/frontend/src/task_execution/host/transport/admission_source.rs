@@ -63,7 +63,7 @@ use novarocks_control_runtime_core::{
 use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_contract::TaskIdentity;
 use novarocks_resource_contract::{ExistingOwnerRetentionPin, RetentionPinError};
-use novarocks_workload_control::joint_admission::NativeAsyncActionAuthority;
+use novarocks_workload_control::joint_admission::RpcAsyncActionAuthority;
 use std::{
     collections::{BTreeMap, VecDeque},
     num::NonZeroU64,
@@ -132,7 +132,7 @@ pub(crate) struct AdmissionSource {
     parent: ReservationId,
     generation: Generation,
     observer: ConsumerId,
-    authority: NativeAsyncActionAuthority,
+    authority: RpcAsyncActionAuthority,
     idle: [VecDeque<Position>; 2],
     results: VecDeque<(usize, ReturnedActorTransportResult)>,
     pending: Option<Pending>,
@@ -150,7 +150,7 @@ impl AdmissionSource {
         payer: &ReservationObligation,
         generation: Generation,
         observer: ConsumerId,
-        authority: NativeAsyncActionAuthority,
+        authority: RpcAsyncActionAuthority,
         idle: [VecDeque<Position>; 2],
     ) -> Result<Self, [VecDeque<Position>; 2]> {
         let scope = original_parent.scope();
@@ -393,7 +393,7 @@ impl AdmissionSource {
         encoded: novarocks_task_codec::operation::wire_size::SizeResult,
         transport: novarocks_task_codec::TransportBudget,
     ) -> Result<usize, TaskExecutionError> {
-        use crate::task_execution::{error::CapacityBound, intent::NativeRequestWindows};
+        use crate::task_execution::{error::CapacityBound, intent::RequestWindows};
         use novarocks_task_codec::operation::wire_size::WireSizeError;
         use novarocks_workload_control::WorkError;
         let encoded = encoded.map_err(|error| {
@@ -411,8 +411,8 @@ impl AdmissionSource {
             }
             .into());
         }
-        let windows = NativeRequestWindows::for_transport(transport).map_err(|_| {
-            TaskExecutionError::Workload(WorkError::InvalidConfig("Native request windows"))
+        let windows = RequestWindows::for_transport(transport).map_err(|_| {
+            TaskExecutionError::Workload(WorkError::InvalidConfig("Request windows"))
         })?;
         let limit = windows.empty_queue_capacity(control);
         let actual = operation.queued_bytes();
@@ -984,7 +984,7 @@ mod tests {
                 }
             ))
         );
-        let limit = crate::task_execution::intent::NativeRequestWindows::for_transport(transport)
+        let limit = crate::task_execution::intent::RequestWindows::for_transport(transport)
             .unwrap()
             .empty_queue_capacity(false);
         assert_eq!(

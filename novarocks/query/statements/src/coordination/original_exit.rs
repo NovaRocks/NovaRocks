@@ -59,19 +59,19 @@ struct State {
     phase: LogicalActorExitPhase,
     association: Option<OriginalAssociation>,
     runtime: Option<LogicalExit>,
-    pending_native_returns: u64,
-    native_pre_actor_started: bool,
-    native_body_exited: bool,
+    pending_backend_returns: u64,
+    backend_pre_actor_started: bool,
+    body_exited: bool,
     runtime_installed: bool,
-    native_failure: Option<Box<dyn std::any::Any + Send>>,
-    native_body_cleanup_panic: Option<Box<dyn std::any::Any + Send>>,
+    failure: Option<Box<dyn std::any::Any + Send>>,
+    backend_body_cleanup_panic: Option<Box<dyn std::any::Any + Send>>,
     run_panic: Option<Box<dyn std::any::Any + Send>>,
     run_cleanup_panic: Option<Box<dyn std::any::Any + Send>>,
     owner_failure: Option<QueryExecutionError>,
     consumer_failed: bool,
-    native_dormant_failed: bool,
-    native_closure_seen: bool,
-    native_return_disposition: Option<LocalExecutionDisposition>,
+    backend_dormant_failed: bool,
+    backend_closure_seen: bool,
+    backend_return_disposition: Option<LocalExecutionDisposition>,
     role: Option<RoleResult>,
     role_ended: bool,
     role_failed: bool,
@@ -80,29 +80,29 @@ struct State {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum OriginalNativeBodyCloseRefusal {
+pub(super) enum OriginalBackendBodyCloseRefusal {
     ForeignSource,
     NotRuntimeFailure,
     LocalWorkPending,
     BodyUnproven,
     BodyDropPanicked,
 }
-impl OriginalNativeBodyCloseRefusal {
+impl OriginalBackendBodyCloseRefusal {
     pub(super) const fn detail(self) -> &'static str {
         match self {
-            Self::ForeignSource => "Native body cleanup belongs to another original source",
+            Self::ForeignSource => "backend body cleanup belongs to another original source",
             Self::NotRuntimeFailure => {
-                "Native body cleanup requires the original runtime owner failure"
+                "backend body cleanup requires the original runtime owner failure"
             }
-            Self::LocalWorkPending => "Native body cleanup still owns original local work",
-            Self::BodyUnproven => "original Native body destruction remains unproven",
-            Self::BodyDropPanicked => "original Native body destruction panicked",
+            Self::LocalWorkPending => "backend body cleanup still owns original local work",
+            Self::BodyUnproven => "original backend body destruction remains unproven",
+            Self::BodyDropPanicked => "original backend body destruction panicked",
         }
     }
 }
 pub(super) struct OriginalLogicalExit {
     state: Mutex<State>,
-    pub(super) native: Arc<tokio::sync::Mutex<OriginalNativePreparation>>,
+    pub(super) backend: Arc<tokio::sync::Mutex<OriginalBackendPreparation>>,
     pub(super) background: Option<Arc<crate::session_control::StatementActionSource>>,
     changed: futures::task::AtomicWaker,
     owner_failure_changed: futures::task::AtomicWaker,
@@ -126,26 +126,28 @@ impl OriginalLogicalExit {
                 phase: LogicalActorExitPhase::Unreserved,
                 association: None,
                 runtime: None,
-                pending_native_returns: 0,
-                native_pre_actor_started: false,
-                native_body_exited: true,
+                pending_backend_returns: 0,
+                backend_pre_actor_started: false,
+                body_exited: true,
                 runtime_installed: false,
-                native_failure: None,
-                native_body_cleanup_panic: None,
+                failure: None,
+                backend_body_cleanup_panic: None,
                 run_panic: None,
                 run_cleanup_panic: None,
                 owner_failure: None,
                 consumer_failed: false,
-                native_dormant_failed: false,
-                native_closure_seen: false,
-                native_return_disposition: None,
+                backend_dormant_failed: false,
+                backend_closure_seen: false,
+                backend_return_disposition: None,
                 role: None,
                 role_ended: false,
                 role_failed: false,
                 health_published: false,
                 health_disposed: false,
             }),
-            native: Arc::new(tokio::sync::Mutex::new(OriginalNativePreparation::default())),
+            backend: Arc::new(tokio::sync::Mutex::new(
+                OriginalBackendPreparation::default(),
+            )),
             background: None,
             changed: futures::task::AtomicWaker::new(),
             owner_failure_changed: futures::task::AtomicWaker::new(),
@@ -162,42 +164,42 @@ impl OriginalLogicalExit {
         Arc::get_mut(&mut original).unwrap().background = Some(source);
         original
     }
-    pub(super) fn with_native(
+    pub(super) fn with_backend(
         request: crate::api::QueryExecutionRequest,
-        port: Arc<dyn crate::api::LogicalExecutionNativePort>,
+        port: Arc<dyn crate::api::LogicalExecutionBackendPort>,
     ) -> Arc<Self> {
         let mut source = Self::new();
         let original = Arc::get_mut(&mut source).unwrap();
-        original.state.get_mut().unwrap().native_body_exited = false;
-        // Only this source owns the new Native body before publication.
-        let body = Arc::get_mut(&mut original.native).unwrap().get_mut();
+        original.state.get_mut().unwrap().body_exited = false;
+        // Only this source owns the new RPC body before publication.
+        let body = Arc::get_mut(&mut original.backend).unwrap().get_mut();
         body.start = Some(request);
         body.port = Some(port);
         source
     }
-    /// Called only after the real role frame cleared. The private Native-body
+    /// Called only after the real role frame cleared. The private body
     /// mutex serializes its own borrow; no Source/Registry/WC/health lock is
     /// held across a first-party destructor or callback.
-    pub(super) fn retire_native_body_silent(&self) {
+    pub(super) fn retire_backend_body_silent(&self) {
         {
             let state = self.lock();
             if !state.role_ended
-                || state.native_body_exited
+                || state.body_exited
                 || state.runtime_installed && state.phase != LogicalActorExitPhase::Joined
             {
                 return;
             }
         }
         let role_failed = self.lock().role_failed;
-        let Ok(mut body) = self.native.try_lock() else {
+        let Ok(mut body) = self.backend.try_lock() else {
             return;
         };
         if body.dormant.has_failure() && !body.dormant.owner_retired_for_cleanup() {
             // The original two causes remain beside their original owner.
-            // Publish only this failure fact, never copy into native_failure.
+            // Publish only this failure fact, never copy into failure.
             drop(body);
             let mut state = self.lock();
-            state.native_dormant_failed = true;
+            state.backend_dormant_failed = true;
             state.role_failed = true;
             return;
         }
@@ -207,7 +209,7 @@ impl OriginalLogicalExit {
             || body
                 .session
                 .as_ref()
-                .is_some_and(crate::api::LogicalNativeSession::preparation_drop_unproven)
+                .is_some_and(crate::api::LogicalBackendSession::preparation_drop_unproven)
             || body.dormant.drop_unproven()
         {
             return;
@@ -217,18 +219,18 @@ impl OriginalLogicalExit {
         let mut state = self.lock();
         match result {
             Ok(Ok(())) => {
-                state.native_body_exited = true;
-                state.native_pre_actor_started = false;
+                state.body_exited = true;
+                state.backend_pre_actor_started = false;
             }
             Ok(Err(())) => {
-                state.native_dormant_failed = true;
+                state.backend_dormant_failed = true;
                 state.role_failed = true;
             }
             Err(original) => {
                 // A failed real Drop is not a successful local return. This
                 // fixed source keeps the original opaque cause for health.
-                assert!(state.native_failure.is_none());
-                state.native_failure = Some(original);
+                assert!(state.failure.is_none());
+                state.failure = Some(original);
                 state.role_failed = true;
             }
         }
@@ -238,20 +240,21 @@ impl OriginalLogicalExit {
     /// Its local-exit qualifier runs under this original body loan, never a
     /// Registry/state lock. Only a real successful Drop records body exit;
     /// role/actor joins and retained health remain independent.
-    pub(super) async fn close_runtime_native_body_for_cleanup<F>(
+    pub(super) async fn close_runtime_backend_body_for_cleanup<F>(
         &self,
-        original_body: &Arc<tokio::sync::Mutex<OriginalNativePreparation>>,
+        original_body: &Arc<tokio::sync::Mutex<OriginalBackendPreparation>>,
         initial: QueryExecutionId,
         qualify_local_exit: F,
-    ) -> Result<(), OriginalNativeBodyCloseRefusal>
+    ) -> Result<(), OriginalBackendBodyCloseRefusal>
     where
-        F: FnOnce(&OriginalNativePreparation) -> Result<(), OriginalNativeBodyCloseRefusal> + Send,
+        F: FnOnce(&OriginalBackendPreparation) -> Result<(), OriginalBackendBodyCloseRefusal>
+            + Send,
     {
-        use OriginalNativeBodyCloseRefusal as Refusal;
-        if !Arc::ptr_eq(&self.native, original_body) {
+        use OriginalBackendBodyCloseRefusal as Refusal;
+        if !Arc::ptr_eq(&self.backend, original_body) {
             return Err(Refusal::ForeignSource);
         }
-        let mut body = self.native.lock().await;
+        let mut body = self.backend.lock().await;
         {
             let state = self.lock();
             if !state
@@ -266,13 +269,13 @@ impl OriginalLogicalExit {
             {
                 return Err(Refusal::NotRuntimeFailure);
             }
-            if !state.role_ended || state.pending_native_returns != 0 {
+            if !state.role_ended || state.pending_backend_returns != 0 {
                 return Err(Refusal::LocalWorkPending);
             }
-            if state.native_body_exited {
+            if state.body_exited {
                 return Ok(());
             }
-            if state.native_body_cleanup_panic.is_some() {
+            if state.backend_body_cleanup_panic.is_some() {
                 return Err(Refusal::BodyUnproven);
             }
         }
@@ -283,7 +286,7 @@ impl OriginalLogicalExit {
             || body
                 .session
                 .as_ref()
-                .is_some_and(crate::api::LogicalNativeSession::preparation_drop_unproven)
+                .is_some_and(crate::api::LogicalBackendSession::preparation_drop_unproven)
         {
             return Err(Refusal::BodyUnproven);
         }
@@ -294,14 +297,14 @@ impl OriginalLogicalExit {
         let mut state = self.lock();
         match result {
             Ok(Ok(())) => {
-                state.native_body_exited = true;
-                state.native_pre_actor_started = false;
+                state.body_exited = true;
+                state.backend_pre_actor_started = false;
             }
             Ok(Err(())) => return Err(Refusal::BodyUnproven),
             Err(original) => {
-                // A separate fixed slot preserves an earlier native_failure.
+                // A separate fixed slot preserves an earlier failure.
                 // body.exiting stays set and no later call retries its Drop.
-                state.native_body_cleanup_panic = Some(original);
+                state.backend_body_cleanup_panic = Some(original);
                 return Err(Refusal::BodyDropPanicked);
             }
         }
@@ -328,7 +331,7 @@ impl OriginalLogicalExit {
     }
 
     /// Commit the SAME source's install-only runtime affiliation. Ending
-    /// its role frame cannot close the Native body still used by that actor.
+    /// its role frame cannot close the RPC body still used by that actor.
     pub(super) fn runtime_installed_silent(&self, association: OriginalAssociation) {
         let mut s = self.lock();
         assert_eq!(s.association, Some(association));
@@ -342,35 +345,35 @@ impl OriginalLogicalExit {
     pub(super) fn logical_runtime_installed(&self) -> bool {
         self.lock().runtime_installed
     }
-    pub(super) fn native_pre_actor_started_silent(&self) {
-        self.lock().native_pre_actor_started = true;
+    pub(super) fn backend_pre_actor_started_silent(&self) {
+        self.lock().backend_pre_actor_started = true;
     }
-    pub(super) fn native_reserved_silent(&self) {
+    pub(super) fn backend_reserved_silent(&self) {
         let mut s = self.lock();
-        s.pending_native_returns = s
-            .pending_native_returns
+        s.pending_backend_returns = s
+            .pending_backend_returns
             .checked_add(1)
-            .expect("finite original Native reservations cannot overflow");
+            .expect("finite original backend reservations cannot overflow");
     }
 
     /// Called solely by the exact original ActiveSlot's successful remove.
     /// A replayed remote closure cannot invoke this once-return author.
-    pub(super) fn native_return_silent(
+    pub(super) fn backend_return_silent(
         &self,
-        key: super::NativeActiveCustodyKey,
+        key: super::BackendActiveCustodyKey,
         local: LocalExecutionDisposition,
     ) {
         let mut s = self.lock();
         let association = s
             .association
-            .expect("original Native slot retains its source association");
+            .expect("original backend slot retains its source association");
         assert_eq!(association.initial, key.initial);
         assert_eq!(association.generation, key.generation);
-        s.pending_native_returns = s
-            .pending_native_returns
+        s.pending_backend_returns = s
+            .pending_backend_returns
             .checked_sub(1)
-            .expect("same original Native slot returns once");
-        s.native_return_disposition = Some(match (s.native_return_disposition, local) {
+            .expect("same original backend slot returns once");
+        s.backend_return_disposition = Some(match (s.backend_return_disposition, local) {
             (Some(LocalExecutionDisposition::OriginalPaidOwnerReturn), _)
             | (_, LocalExecutionDisposition::OriginalPaidOwnerReturn) => {
                 LocalExecutionDisposition::OriginalPaidOwnerReturn
@@ -378,7 +381,7 @@ impl OriginalLogicalExit {
             _ => LocalExecutionDisposition::ActualSourcesExited,
         });
     }
-    /// Only the original join author calls this after its exact native barrier.
+    /// Only the original join author calls this after its exact backend barrier.
     pub(super) fn runtime_joined_silent(
         &self,
         association: OriginalAssociation,
@@ -402,15 +405,12 @@ impl OriginalLogicalExit {
     }
     pub(super) fn retain_local_consumer_failure_silent(
         &self,
-        failure: crate::api::StatementNativeHealthFailure,
+        failure: crate::api::StatementBackendHealthFailure,
     ) {
         let original = Box::new(failure);
         let mut state = self.lock();
-        assert!(
-            state.native_failure.is_none(),
-            "one original local close failure"
-        );
-        state.native_failure = Some(original);
+        assert!(state.failure.is_none(), "one original local close failure");
+        state.failure = Some(original);
         state.role_failed = true;
     }
     pub(super) fn health_published(&self) -> bool {
@@ -440,7 +440,7 @@ impl OriginalLogicalExit {
         self.lock().consumer_failed = true;
     }
     /// Keep the original typed owner failure on the same outer statement/job
-    /// source. This is an isolated owner verdict; role, Native and actor exits remain
+    /// source. This is an isolated owner verdict; role, Backend and actor exits remain
     /// independently required by disposition().
     pub(super) fn retain_owner_failure_silent(&self, error: QueryExecutionError) -> bool {
         let mut state = self.lock();
@@ -472,8 +472,8 @@ impl OriginalLogicalExit {
         let s = self.lock();
         !s.health_disposed
             && (s.role_failed
-                || s.native_failure.is_some()
-                || s.native_body_cleanup_panic.is_some()
+                || s.failure.is_some()
+                || s.backend_body_cleanup_panic.is_some()
                 || s.run_panic.is_some()
                 || s.run_cleanup_panic.is_some()
                 || s.consumer_failed)
@@ -508,8 +508,8 @@ impl OriginalLogicalExit {
         let s = self.lock();
         s.role_failed
             || s.owner_failure.is_some()
-            || s.native_failure.is_some()
-            || s.native_body_cleanup_panic.is_some()
+            || s.failure.is_some()
+            || s.backend_body_cleanup_panic.is_some()
             || s.run_panic.is_some()
             || s.run_cleanup_panic.is_some()
             || s.consumer_failed
@@ -542,21 +542,21 @@ impl OriginalLogicalExit {
             Some(PollCompletion::Panicked(p)) => p.value().cleanup().is_none(),
             None => false,
         };
-        if !cleared || !s.native_body_exited {
+        if !cleared || !s.body_exited {
             return None;
         }
         match s.phase {
             LogicalActorExitPhase::Unreserved
-                if !s.native_pre_actor_started && s.pending_native_returns == 0 =>
+                if !s.backend_pre_actor_started && s.pending_backend_returns == 0 =>
             {
                 Some(LocalExecutionDisposition::ActualSourcesExited)
             }
             LogicalActorExitPhase::Unreserved => None,
             LogicalActorExitPhase::Joined
-                if !s.native_pre_actor_started && s.pending_native_returns == 0 =>
+                if !s.backend_pre_actor_started && s.pending_backend_returns == 0 =>
             {
                 Some(
-                    s.native_return_disposition
+                    s.backend_return_disposition
                         .unwrap_or(LocalExecutionDisposition::ActualSourcesExited),
                 )
             }
@@ -565,31 +565,31 @@ impl OriginalLogicalExit {
         }
     }
 }
-/// The original source's Native body, never owned by a caught/cancelled role
+/// The original source's RPC body, never owned by a caught/cancelled role
 /// Future. Its private mutex protects only this original local body.
 #[derive(Default)]
-pub(super) struct OriginalNativePreparation {
+pub(super) struct OriginalBackendPreparation {
     pub(super) start: Option<crate::api::QueryExecutionRequest>,
-    pub(super) port: Option<Arc<dyn crate::api::LogicalExecutionNativePort>>,
-    pub(super) seed: Option<crate::api::NativeLogicalExecutionSeed>,
-    pub(super) open: Option<crate::api::LogicalNativeOpenRequest>,
-    pub(super) acceptance: Option<crate::api::LogicalNativeOpenAcceptance>,
-    pub(super) session: Option<crate::api::LogicalNativeSession>,
-    pub(super) dormant: crate::api::NativeDormantCustody,
+    pub(super) port: Option<Arc<dyn crate::api::LogicalExecutionBackendPort>>,
+    pub(super) seed: Option<crate::api::BackendLogicalExecutionSeed>,
+    pub(super) open: Option<crate::api::LogicalBackendOpenRequest>,
+    pub(super) acceptance: Option<crate::api::LogicalBackendOpenAcceptance>,
+    pub(super) session: Option<crate::api::LogicalBackendSession>,
+    pub(super) dormant: crate::api::BackendDormantCustody,
     // A successful activation becomes stable before dormant Drop. The Box
     // stays in its ORIGINAL slot; Source holds rows and only a Weak receipt.
     pub(super) pending_activated:
-        Option<super::native_active_custody::PendingNativeActivationObligation>,
+        Option<super::backend_active_custody::PendingBackendActivationObligation>,
     pub(super) description: Option<Arc<crate::preparation::FrozenExecutionDescription>>,
     pub(super) consumer: Option<Arc<dyn crate::api::InternalComputationConsumer>>,
     pub(super) capacity: Option<crate::admitted_query_context::QueryResultCapacityBinding>,
     pub(super) streamed_computation:
         Option<crate::admitted_query_context::StreamedComputationProducer>,
-    pub(super) native_actions:
-        Option<novarocks_workload_control::joint_admission::NativeAsyncActionAuthority>,
+    pub(super) backend_actions:
+        Option<novarocks_workload_control::joint_admission::RpcAsyncActionAuthority>,
     pub(super) exiting: bool,
 }
-impl OriginalNativePreparation {
+impl OriginalBackendPreparation {
     fn close(&mut self) -> Result<(), ()> {
         self.exiting = true;
         // This actual Drop, not None or an empty converge future, is the local
@@ -600,13 +600,13 @@ impl OriginalNativePreparation {
         drop(self.seed.take());
         drop(self.acceptance.take());
         drop(self.session.take());
-        drop(self.native_actions.take());
+        drop(self.backend_actions.take());
         drop(self.capacity.take());
         drop(self.consumer.take());
         drop(self.description.take());
         drop(self.port.take());
         if let Some(streamed) = self.streamed_computation.as_ref() {
-            streamed.native_body_exited().map_err(|_| ())?;
+            streamed.body_exited().map_err(|_| ())?;
         }
         drop(self.streamed_computation.take());
         self.exiting = false;
@@ -700,13 +700,13 @@ impl LogicalExecutionExitView<'_> {
         self.state.role.as_ref()
     }
     /// Diagnostic facts only; none substitutes for an actual local return.
-    pub fn native_preparation_failure(&self) -> Option<&(dyn std::any::Any + Send)> {
-        self.state.native_failure.as_deref()
+    pub fn backend_preparation_failure(&self) -> Option<&(dyn std::any::Any + Send)> {
+        self.state.failure.as_deref()
     }
     /// The SAME body's failed final destructor, separate from an earlier
     /// preparation cause. This observation never grants a local exit.
-    pub fn native_body_cleanup_panic(&self) -> Option<&(dyn std::any::Any + Send)> {
-        self.state.native_body_cleanup_panic.as_deref()
+    pub fn backend_body_cleanup_panic(&self) -> Option<&(dyn std::any::Any + Send)> {
+        self.state.backend_body_cleanup_panic.as_deref()
     }
     /// Health fact only; each raw consumer cause stays in its original attempt slot.
     pub fn internal_consumer_failed(&self) -> bool {
@@ -714,31 +714,31 @@ impl LogicalExecutionExitView<'_> {
     }
     /// Raw run causes stay in this Source independently of a positive Active
     /// close. These borrows never transfer the original payload or its charge.
-    pub fn native_run_panic(&self) -> Option<&(dyn std::any::Any + Send)> {
+    pub fn backend_run_panic(&self) -> Option<&(dyn std::any::Any + Send)> {
         self.state.run_panic.as_deref()
     }
-    pub fn native_run_cleanup_panic(&self) -> Option<&(dyn std::any::Any + Send)> {
+    pub fn backend_run_cleanup_panic(&self) -> Option<&(dyn std::any::Any + Send)> {
         self.state.run_cleanup_panic.as_deref()
     }
     /// A diagnostic failure fact, never an actual-exit receipt. Raw causes
-    /// remain in the original Native body beside the dormant owner.
-    pub fn native_dormant_failed(&self) -> bool {
-        self.state.native_dormant_failed
+    /// remain in the original RPC body beside the dormant owner.
+    pub fn backend_dormant_failed(&self) -> bool {
+        self.state.backend_dormant_failed
     }
-    pub fn native_preparation_exited(&self) -> bool {
-        self.state.native_body_exited
+    pub fn backend_preparation_exited(&self) -> bool {
+        self.state.body_exited
     }
-    pub fn native_action_started(&self) -> bool {
-        self.state.native_pre_actor_started
+    pub fn backend_action_started(&self) -> bool {
+        self.state.backend_pre_actor_started
     }
-    pub fn pending_native_returns(&self) -> u64 {
-        self.state.pending_native_returns
+    pub fn pending_backend_returns(&self) -> u64 {
+        self.state.pending_backend_returns
     }
-    pub fn native_closure_observed(&self) -> bool {
-        self.state.native_closure_seen
+    pub fn backend_closure_observed(&self) -> bool {
+        self.state.backend_closure_seen
     }
-    pub fn native_return_disposition(&self) -> Option<LocalExecutionDisposition> {
-        self.state.native_return_disposition
+    pub fn backend_return_disposition(&self) -> Option<LocalExecutionDisposition> {
+        self.state.backend_return_disposition
     }
 }
 impl LogicalExecutionExitObserver {
@@ -850,7 +850,7 @@ impl LogicalExecutionExitReceipt {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LogicalExecutionExitGeometry {
     pub source: Layout,
-    pub native_body: Layout,
+    pub backend_body: Layout,
     pub observer: Layout,
     pub receipt: Layout,
     pub input_header: Layout,
@@ -885,7 +885,7 @@ impl LogicalExecutionExitGeometry {
         novarocks_workload_control::PollRoleSourceBacking::from_layouts(
             &[
                 self.source,
-                self.native_body,
+                self.backend_body,
                 self.health_wrapper,
                 mutex_backing,
                 background.source,
@@ -913,8 +913,8 @@ impl LogicalExecutionExitObserver {
             source: novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
                 OriginalLogicalExit,
             >())?,
-            native_body: novarocks_type_contract::owned_resources::layout::arc_layout(
-                Layout::new::<tokio::sync::Mutex<OriginalNativePreparation>>(),
+            backend_body: novarocks_type_contract::owned_resources::layout::arc_layout(
+                Layout::new::<tokio::sync::Mutex<OriginalBackendPreparation>>(),
             )?,
             observer: Layout::new::<Self>(),
             receipt: Layout::new::<LogicalExecutionExitReceipt>(),

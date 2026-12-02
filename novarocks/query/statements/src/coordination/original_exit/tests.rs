@@ -169,7 +169,7 @@ fn runtime_failure_retains_original_typed_cause_without_forging_join_error() {
 }
 
 #[test]
-fn runtime_completion_is_distinct_from_role_and_native_actual_exit() {
+fn runtime_completion_is_distinct_from_role_and_backend_actual_exit() {
     let source = OriginalLogicalExit::new();
     let association = OriginalAssociation {
         registry: 1,
@@ -179,10 +179,10 @@ fn runtime_completion_is_distinct_from_role_and_native_actual_exit() {
     source.reserve_silent(association);
     source.runtime_installed_silent(association);
     // Model the original pre-actor body still retained by its source.
-    source.lock().native_body_exited = false;
+    source.lock().body_exited = false;
     source.runtime_joined_silent(association, LogicalExit::Completed);
     let state = source.lock();
-    assert!(!state.native_body_exited);
+    assert!(!state.body_exited);
     assert!(!state.role_ended);
     assert!(state.role.is_none());
     drop(state);
@@ -213,7 +213,7 @@ fn isolated_owner_failure_keeps_original_verdict_without_process_health_or_inven
     assert!(!source.has_unhandled_failure());
     assert!(
         !source.run_failed(),
-        "a typed owner failure is not a fabricated Native panic"
+        "a typed owner failure is not a fabricated backend panic"
     );
     let state = source.lock();
     assert_eq!(state.phase, LogicalActorExitPhase::Installed);
@@ -237,7 +237,7 @@ fn isolated_owner_failure_keeps_original_verdict_without_process_health_or_inven
 }
 
 #[test]
-fn install_only_role_completion_keeps_nonempty_native_body_until_actual_runtime_join() {
+fn install_only_role_completion_keeps_nonempty_backend_body_until_actual_runtime_join() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     #[derive(Debug)]
     struct Consumer(Arc<AtomicUsize>);
@@ -251,7 +251,7 @@ fn install_only_role_completion_keeps_nonempty_native_body_until_actual_runtime_
         fn poll_local_closed(
             &self,
             _: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Result<(), crate::api::StatementNativeHealthFailure>> {
+        ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>> {
             std::task::Poll::Ready(Ok(())) // This fixture issues no local work.
         }
         fn consume(
@@ -263,8 +263,8 @@ fn install_only_role_completion_keeps_nonempty_native_body_until_actual_runtime_
     }
     let drops = Arc::new(AtomicUsize::new(0));
     let source = OriginalLogicalExit::new();
-    source.native.try_lock().unwrap().consumer = Some(Arc::new(Consumer(drops.clone())));
-    source.lock().native_body_exited = false; // Initial fixture now owns an actual nonempty body.
+    source.backend.try_lock().unwrap().consumer = Some(Arc::new(Consumer(drops.clone())));
+    source.lock().body_exited = false; // Initial fixture now owns an actual nonempty body.
     let association = OriginalAssociation {
         registry: 1,
         initial: QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
@@ -273,21 +273,21 @@ fn install_only_role_completion_keeps_nonempty_native_body_until_actual_runtime_
     source.reserve_silent(association);
     source.runtime_installed_silent(association);
     source.role_ended_silent(false);
-    source.retire_native_body_silent();
+    source.retire_backend_body_silent();
     assert_eq!(drops.load(Ordering::SeqCst), 0);
-    assert!(source.native.try_lock().unwrap().consumer.is_some());
-    assert!(!source.lock().native_body_exited);
+    assert!(source.backend.try_lock().unwrap().consumer.is_some());
+    assert!(!source.lock().body_exited);
     assert!(
         !source.pending_actor(),
         "a runtime installation is not legacy role-owned actor cleanup"
     );
     // The model's independent original actor author now reports its exit.
-    // This is a source-state unit oracle, not native/HostExit evidence.
+    // This is a source-state unit oracle, not backend/HostExit evidence.
     source.runtime_joined_silent(association, LogicalExit::Completed);
-    source.retire_native_body_silent();
+    source.retire_backend_body_silent();
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert!(source.lock().native_body_exited);
-    source.retire_native_body_silent();
+    assert!(source.lock().body_exited);
+    source.retire_backend_body_silent();
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
@@ -320,7 +320,7 @@ impl crate::api::InternalComputationConsumer for BodyConsumerProbe {
     fn poll_local_closed(
         &self,
         _: &mut Context<'_>,
-    ) -> Poll<Result<(), crate::api::StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), crate::api::StatementBackendHealthFailure>> {
         Poll::Ready(Ok(())) // This unit fixture never issues consumer work.
     }
     fn consume(
@@ -346,18 +346,18 @@ fn original_body_fixture(
     };
     let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let unlocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    source.native.try_lock().unwrap().consumer = Some(Arc::new(BodyConsumerProbe {
+    source.backend.try_lock().unwrap().consumer = Some(Arc::new(BodyConsumerProbe {
         source: Arc::downgrade(&source),
         drops: drops.clone(),
         state_unlocked: unlocked.clone(),
         panics,
     }));
     // This source-state unit owns one real nonempty body and no Session,
-    // Native task, AP child or consumer future. It does not model HostExit.
-    source.lock().native_body_exited = false;
+    // task, AP child or consumer future. It does not model HostExit.
+    source.lock().body_exited = false;
     source.reserve_silent(association);
     source.runtime_installed_silent(association);
-    source.native_pre_actor_started_silent();
+    source.backend_pre_actor_started_silent();
     (source, association, drops, unlocked)
 }
 
@@ -371,10 +371,10 @@ async fn explicit_body_close_records_actual_drop_without_actor_join_or_health_re
     );
     source.retain_owner_failure_silent(owner_error.clone());
     source.role_ended_silent(false); // Independent original role-frame unit author.
-    source.lock().native_failure = Some(Box::new("earlier Native cause"));
+    source.lock().failure = Some(Box::new("earlier backend cause"));
     assert_eq!(
         source
-            .close_runtime_native_body_for_cleanup(&source.native, association.initial, |body| {
+            .close_runtime_backend_body_for_cleanup(&source.backend, association.initial, |body| {
                 assert!(body.consumer.is_some());
                 Ok(())
             },)
@@ -388,26 +388,24 @@ async fn explicit_body_close_records_actual_drop_without_actor_join_or_health_re
     );
     {
         let state = source.lock();
-        assert!(state.native_body_exited && !state.native_pre_actor_started);
+        assert!(state.body_exited && !state.backend_pre_actor_started);
         assert_eq!(state.phase, LogicalActorExitPhase::Installed);
         assert!(state.runtime.is_none() && state.role.is_none());
         assert!(state.role_ended && !state.role_failed);
         assert_eq!(state.owner_failure.as_ref(), Some(&owner_error));
         assert_eq!(
-            state
-                .native_failure
-                .as_ref()
-                .unwrap()
-                .downcast_ref::<&str>(),
-            Some(&"earlier Native cause")
+            state.failure.as_ref().unwrap().downcast_ref::<&str>(),
+            Some(&"earlier backend cause")
         );
     }
     assert!(source.has_unhandled_failure() && source.disposition().is_none());
     assert_eq!(
         source
-            .close_runtime_native_body_for_cleanup(&source.native, association.initial, |_| panic!(
-                "completed original body must not be qualified/dropped twice"
-            ),)
+            .close_runtime_backend_body_for_cleanup(
+                &source.backend,
+                association.initial,
+                |_| panic!("completed original body must not be qualified/dropped twice"),
+            )
             .await,
         Ok(())
     );
@@ -415,7 +413,7 @@ async fn explicit_body_close_records_actual_drop_without_actor_join_or_health_re
 }
 
 #[tokio::test]
-async fn body_drop_panic_is_sticky_and_preserves_the_earlier_native_cause() {
+async fn body_drop_panic_is_sticky_and_preserves_the_earlier_backend_cause() {
     use std::sync::atomic::Ordering;
     let (source, association, drops, unlocked) = original_body_fixture(true);
     source.role_ended_silent(false);
@@ -423,16 +421,20 @@ async fn body_drop_panic_is_sticky_and_preserves_the_earlier_native_cause() {
         QueryExecutionErrorKind::Failed,
         "owner failed",
     ));
-    source.lock().native_failure = Some(Box::new("earlier Native cause"));
+    source.lock().failure = Some(Box::new("earlier backend cause"));
     assert_eq!(
         source
-            .close_runtime_native_body_for_cleanup(&source.native, association.initial, |_| Ok(()),)
+            .close_runtime_backend_body_for_cleanup(
+                &source.backend,
+                association.initial,
+                |_| Ok(()),
+            )
             .await,
-        Err(OriginalNativeBodyCloseRefusal::BodyDropPanicked)
+        Err(OriginalBackendBodyCloseRefusal::BodyDropPanicked)
     );
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert!(unlocked.load(Ordering::SeqCst));
-    let body = source.native.lock().await;
+    let body = source.backend.lock().await;
     assert!(
         body.exiting && body.consumer.is_none(),
         "an empty field is not a Drop receipt"
@@ -440,32 +442,30 @@ async fn body_drop_panic_is_sticky_and_preserves_the_earlier_native_cause() {
     drop(body);
     {
         let state = source.lock();
-        assert!(!state.native_body_exited && state.native_pre_actor_started);
+        assert!(!state.body_exited && state.backend_pre_actor_started);
         assert!(
             state
-                .native_body_cleanup_panic
+                .backend_body_cleanup_panic
                 .as_ref()
                 .unwrap()
                 .is::<BodyDropCause>()
         );
         assert_eq!(
-            state
-                .native_failure
-                .as_ref()
-                .unwrap()
-                .downcast_ref::<&str>(),
-            Some(&"earlier Native cause")
+            state.failure.as_ref().unwrap().downcast_ref::<&str>(),
+            Some(&"earlier backend cause")
         );
         assert_eq!(state.phase, LogicalActorExitPhase::Installed);
         assert!(state.runtime.is_none());
     }
     assert_eq!(
         source
-            .close_runtime_native_body_for_cleanup(&source.native, association.initial, |_| panic!(
-                "unproven destruction must not retry"
-            ),)
+            .close_runtime_backend_body_for_cleanup(
+                &source.backend,
+                association.initial,
+                |_| panic!("unproven destruction must not retry"),
+            )
             .await,
-        Err(OriginalNativeBodyCloseRefusal::BodyUnproven)
+        Err(OriginalBackendBodyCloseRefusal::BodyUnproven)
     );
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert!(source.has_unhandled_failure() && source.disposition().is_none());
@@ -479,25 +479,27 @@ async fn body_close_rejects_foreign_body_and_missing_original_owner_failure() {
     let foreign = OriginalLogicalExit::new();
     assert_eq!(
         source
-            .close_runtime_native_body_for_cleanup(
-                &foreign.native,
+            .close_runtime_backend_body_for_cleanup(
+                &foreign.backend,
                 association.initial,
                 |_| panic!("foreign original"),
             )
             .await,
-        Err(OriginalNativeBodyCloseRefusal::ForeignSource)
+        Err(OriginalBackendBodyCloseRefusal::ForeignSource)
     );
     assert_eq!(
         source
-            .close_runtime_native_body_for_cleanup(&source.native, association.initial, |_| panic!(
-                "not a failure cleanup"
-            ),)
+            .close_runtime_backend_body_for_cleanup(
+                &source.backend,
+                association.initial,
+                |_| panic!("not a failure cleanup"),
+            )
             .await,
-        Err(OriginalNativeBodyCloseRefusal::NotRuntimeFailure)
+        Err(OriginalBackendBodyCloseRefusal::NotRuntimeFailure)
     );
     assert_eq!(drops.load(Ordering::SeqCst), 0);
-    assert!(source.native.lock().await.consumer.is_some());
-    assert!(!source.lock().native_body_exited);
+    assert!(source.backend.lock().await.consumer.is_some());
+    assert!(!source.lock().body_exited);
 }
 
 #[tokio::test]
@@ -510,27 +512,33 @@ async fn body_close_keeps_original_fields_until_local_exit_qualification_succeed
     ));
     assert_eq!(
         source
-            .close_runtime_native_body_for_cleanup(&source.native, association.initial, |_| panic!(
-                "role still owns its frame"
-            ),)
+            .close_runtime_backend_body_for_cleanup(
+                &source.backend,
+                association.initial,
+                |_| panic!("role still owns its frame"),
+            )
             .await,
-        Err(OriginalNativeBodyCloseRefusal::LocalWorkPending)
+        Err(OriginalBackendBodyCloseRefusal::LocalWorkPending)
     );
     source.role_ended_silent(false);
     assert_eq!(
         source
-            .close_runtime_native_body_for_cleanup(&source.native, association.initial, |_| Err(
-                OriginalNativeBodyCloseRefusal::LocalWorkPending
+            .close_runtime_backend_body_for_cleanup(&source.backend, association.initial, |_| Err(
+                OriginalBackendBodyCloseRefusal::LocalWorkPending
             ),)
             .await,
-        Err(OriginalNativeBodyCloseRefusal::LocalWorkPending)
+        Err(OriginalBackendBodyCloseRefusal::LocalWorkPending)
     );
     assert_eq!(drops.load(Ordering::SeqCst), 0);
-    assert!(!source.native.lock().await.exiting);
-    assert!(!source.lock().native_body_exited);
+    assert!(!source.backend.lock().await.exiting);
+    assert!(!source.lock().body_exited);
     assert_eq!(
         source
-            .close_runtime_native_body_for_cleanup(&source.native, association.initial, |_| Ok(()),)
+            .close_runtime_backend_body_for_cleanup(
+                &source.backend,
+                association.initial,
+                |_| Ok(()),
+            )
             .await,
         Ok(())
     );

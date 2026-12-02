@@ -50,7 +50,7 @@ fn cast(
 }
 
 #[test]
-fn casts_native_json_scalars_on_demand_with_original_data_boundary() {
+fn casts_json_scalars_on_demand_with_original_data_boundary() {
     let host = Arc::new(Host::default());
     let allocator: Arc<dyn AggregateStateAllocator> = host.clone();
     let data: ArrayRef = Arc::new(StringArray::from(vec![Some("null"), Some("réf"), None]));
@@ -100,7 +100,7 @@ fn casts_native_json_scalars_on_demand_with_original_data_boundary() {
 }
 
 #[test]
-fn native_json_cast_publishes_the_exact_view_with_original_text_and_try_errors() {
+fn json_value_cast_publishes_the_exact_view_with_original_text_and_try_errors() {
     let host = Arc::new(Host::default());
     let allocator: Arc<dyn AggregateStateAllocator> = host.clone();
     let view = FunctionValueType::new(DataType::Utf8View, true);

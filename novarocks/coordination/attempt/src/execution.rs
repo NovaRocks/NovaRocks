@@ -191,7 +191,7 @@ enum OperationTarget {
     /// dispatch permit and nothing else; the owner learns the outcome through
     /// the runner's acknowledgement-observer seam, which sees every
     /// acknowledgement before it is settled.
-    /// An actor-owned Abort projected into this attempt's Native lifecycle
+    /// An actor-owned Abort projected into this attempt's Backend lifecycle
     /// lane. The dispatcher owns only carrier capacity; TaskRound settles the
     /// actor's exact effect from the same acknowledgement intake.
     ActorAbort,
@@ -938,11 +938,11 @@ impl QueryTaskExecution {
     pub(crate) fn queue_deadline(&self) -> Option<MonotonicInstant> {
         self.dispatcher.queue_deadline()
     }
-    pub(crate) fn has_released_native_input(&self) -> bool {
+    pub(crate) fn has_released_input(&self) -> bool {
         self.dispatcher.has_released_grant()
     }
 
-    pub(crate) fn take_released_native_input(&mut self) -> Option<QueuedInputGrantRef> {
+    pub(crate) fn take_released_input(&mut self) -> Option<QueuedInputGrantRef> {
         self.dispatcher.take_released_grant()
     }
 
@@ -1168,7 +1168,7 @@ impl QueryTaskExecution {
                     && !task.normally_stood_down())))
     }
     /// Checks the original immutable input, never a caller-supplied class.
-    /// The concrete driver uses this before both Native admission and dispatch.
+    /// The concrete driver uses this before both Backend admission and dispatch.
     pub(crate) fn task_operation_allowed(
         &self,
         operation: &OperationIntent,
@@ -1211,7 +1211,7 @@ impl QueryTaskExecution {
             .create_candidate(now)
     }
     /// Recheck the SAME owner before releasing this original passive request.
-    /// This is not a Native input grant or a physical-send authorization.
+    /// This is not a Backend input grant or a physical-send authorization.
     pub(crate) fn release_create_for_task(
         &mut self,
         identity: TaskIdentity,
@@ -1495,7 +1495,7 @@ impl QueryTaskExecution {
                         self.discard_unsent_split(
                             operation,
                             crate::split_delivery::SplitDeliverySettlement::Unknown(
-                                "split assignment stopped before Native dispatch".to_owned(),
+                                "split assignment stopped before Dispatch".to_owned(),
                             ),
                         );
                         self.operation_targets.remove(&operation);
@@ -2491,7 +2491,7 @@ impl QueryTaskExecution {
 
     /// Original stage-demand derivation, charged one Stage/consumer/Task at a
     /// time. The accepted stage cut precedes fanout and remains independent
-    /// of Native admission debt, so Full cannot occupy the unique proof or
+    /// of Backend admission debt, so Full cannot occupy the unique proof or
     /// block another producer's eligibility traversal.
     pub(crate) fn has_pending_stage_propagation(&self) -> bool {
         !self.terminal_cleanup_started
@@ -2525,7 +2525,7 @@ impl QueryTaskExecution {
                     .expect("real coalesced Stage change");
                 if let Some(debt) = self.stage_parent_debts.get_mut(&parent) {
                     // Do not lose this actual new release while the old pass
-                    // waits on a different Cancel's original Native input.
+                    // waits on a different Cancel's original Backend input.
                     debt.rescan_requested = true;
                 } else if !self.released_children_of.contains(&parent)
                     && self
@@ -2686,7 +2686,7 @@ impl QueryTaskExecution {
     }
     /// A read-only original request position. Full leaves this SAME request
     /// and parent debt here. The concrete driver correlates any outstanding
-    /// Native preparation; repeatedly reading this value cannot mint Work.
+    /// Backend preparation; repeatedly reading this value cannot mint Work.
     pub(crate) fn next_stage_cancel_admission(
         &self,
         after: Option<TaskOperationId>,
@@ -2721,7 +2721,7 @@ impl QueryTaskExecution {
         next.map(|(&operation, debt)| (operation, debt.request))
     }
     /// Settles logical stage debt only AFTER this exact original Cancel was
-    /// admitted into its canonical dispatcher with the original Native grant.
+    /// admitted into its canonical dispatcher with the original Backend grant.
     /// This proves neither transport handoff nor RPC/capture actual exit.
     pub(crate) fn stage_cancel_queued(
         &mut self,
@@ -2747,7 +2747,7 @@ impl QueryTaskExecution {
         self.settle_stage_cancel_debt(operation)
     }
     /// Cleanup consumes the original withdrawal result; a passive operation
-    /// identity alone cannot erase an in-flight Native preparation or grant.
+    /// identity alone cannot erase an in-flight Backend preparation or grant.
     pub(crate) fn stage_cancel_unused(
         &mut self,
         operation: TaskOperationId,
@@ -3149,11 +3149,9 @@ mod bounded_drain_tests {
     fn grant(value: u64) -> QueuedInputGrantRef {
         QueuedInputGrantRef::new(
             NonZeroU64::new(value).unwrap(),
-            crate::input::SendGeneration::new(
-                novarocks_coordination_types::AttemptActionId::new(
-                    NonZeroU64::new(value).unwrap(),
-                ),
-            ),
+            crate::input::SendGeneration::new(novarocks_coordination_types::AttemptActionId::new(
+                NonZeroU64::new(value).unwrap(),
+            )),
             64,
         )
     }
@@ -3853,7 +3851,7 @@ mod bounded_drain_tests {
                 panic!("expected the original lifecycle send");
             };
             let EffectBody::SendBatch { batch, .. } = effect.body else {
-                panic!("expected a Native batch");
+                panic!("expected a backend batch");
             };
             assert_eq!(effect.id, send);
             assert_eq!(batch.queued_inputs.as_ref(), [input]);
@@ -6171,7 +6169,7 @@ mod bounded_drain_tests {
         assert!(execution.operation_targets.contains_key(&future_op));
         assert_eq!(execution.dispatcher.queued_items(), 1);
         assert_eq!(released, [grant(2), grant(1)]);
-        assert_eq!(execution.take_released_native_input(), None);
+        assert_eq!(execution.take_released_input(), None);
         assert_eq!(
             execution.queue_deadline(),
             Some(MonotonicInstant::from_origin(Duration::from_secs(9)))
@@ -6190,7 +6188,7 @@ mod bounded_drain_tests {
             matches!(result, Err(TaskExecutionError::QueueResidenceExpired { operation_id, waited, .. })
             if operation_id == future_op && waited == Duration::from_secs(96))
         );
-        assert_eq!(execution.take_released_native_input(), None);
+        assert_eq!(execution.take_released_input(), None);
     }
     #[test]
     fn expired_actor_abort_returns_its_exact_unsent_fact_with_same_grant_without_accumulation() {
@@ -6230,7 +6228,7 @@ mod bounded_drain_tests {
             QueueExpiryProgress::Complete(Err(TaskExecutionError::QueueResidenceExpired { operation_id, kind: OperationKind::AbortParticipation, .. }))
             if operation_id == abort)
         );
-        assert_eq!(execution.take_released_native_input(), None);
+        assert_eq!(execution.take_released_input(), None);
     }
     #[test]
     fn no_expired_deadline_finishes_without_scanning_or_moving_original_grants() {
@@ -6245,7 +6243,7 @@ mod bounded_drain_tests {
             QueueExpiryProgress::Complete(Ok(()))
         ));
         assert_eq!(execution.dispatcher.queued_items(), 100);
-        assert_eq!(execution.take_released_native_input(), None);
+        assert_eq!(execution.take_released_input(), None);
         assert!(execution.advance_queue_expiry(&mut Turn(1)).is_err());
     }
     #[test]
@@ -6550,7 +6548,7 @@ mod bounded_drain_tests {
         assert_eq!(batch.queued_inputs.as_ref(), &[grant(1)]);
     }
     #[test]
-    fn original_late_native_grant_observes_failure_cut_before_cleanup_cursor_reaches_its_task() {
+    fn original_late_grant_observes_failure_cut_before_cleanup_cursor_reaches_its_task() {
         let mut execution = many_tasks(64);
         let task = identity(&execution, 64);
         let update = TaskDomainUpdate::TaskDynamicFilter {

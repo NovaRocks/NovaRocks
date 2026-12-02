@@ -32,7 +32,7 @@ use crate::{
 };
 use novarocks_mv::{activity::MvActivityOwner, ports::MvProviderFailure};
 use novarocks_query::{
-    api::{StatementExternalEffectDisposition, StatementNativeHealthFailure},
+    api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     cancellation::QueryCancellationView,
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
@@ -106,7 +106,7 @@ pub(super) struct MvControlStepOriginal {
     published: bool,
     projected: bool,
     selected: Option<Result<(), MvPhaseFailure>>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
     progress_refusal: Option<novarocks_workload_control::WorkError>,
 }
 impl MvControlStepOriginal {
@@ -162,7 +162,7 @@ impl MvControlStepOriginal {
             .as_ref()
             .and_then(|s| s.external_effect_disposition())
     }
-    pub(super) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(super) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.source.as_ref().and_then(|s| s.local_health_failure()))
@@ -207,7 +207,7 @@ impl MvControlStepOriginal {
         }
         if let Err(cause) = store.poll_progress(cx) {
             self.health.get_or_insert_with(|| {
-                StatementNativeHealthFailure::actual_exit_unproven(
+                StatementBackendHealthFailure::actual_exit_unproven(
                     "MV control StateStore actual progress is unproven",
                     Arc::new(cause),
                 )
@@ -316,7 +316,7 @@ impl MvControlStepOriginal {
     pub(super) fn poll_closed(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         let Some(source) = &self.source else {
             return Poll::Ready(Ok(()));
         };

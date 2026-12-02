@@ -52,7 +52,6 @@ use arrow::array::{ArrayRef, StringArray};
 use arrow::datatypes::DataType;
 
 use crate::mv::domain::readiness::MvReadinessPort;
-use novarocks_sql_parser::ast::LiteralKind;
 use novarocks_query::api::{
     QueryResult, ResultField as QueryResultColumn, build_arrow_query_result,
 };
@@ -62,6 +61,7 @@ use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorError, ConnectorErrorKind,
     ConnectorInstanceId, ConnectorRequestContext, ConnectorViewIdentity,
 };
+use novarocks_sql_parser::ast::LiteralKind;
 use novarocks_types::naming::normalize_identifier;
 
 pub const PROCEDURE_NAME: &str = "novarocks_imv_stateless_rebuild";
@@ -281,10 +281,7 @@ fn observe_current_documents(
     planning: &ConnectorControlPlanningPin,
     identity: ConnectorViewIdentity,
     context: ConnectorRequestContext,
-) -> Result<
-    novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-    String,
-> {
+) -> Result<novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments, String> {
     use crate::catalog_application::query_catalog::relation::{
         NamedViewStorage, observe_public_view, observe_public_view_storage,
     };
@@ -470,8 +467,8 @@ mod tests {
 
     #[test]
     fn trino_rebuild_arguments_use_the_original_request_decoder() {
-        use novarocks_sql_parser::{ast::TrinoStatement, parser};
         use novarocks_query::api::CommandErrorKind;
+        use novarocks_sql_parser::{ast::TrinoStatement, parser};
 
         let legacy = parse_request(
             "CALL ice.system.novarocks_imv_stateless_rebuild(\"table\" => 'orders', level => 'provenance')",

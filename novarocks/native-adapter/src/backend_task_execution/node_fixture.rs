@@ -95,13 +95,13 @@ struct ComponentIngressBacking {
 }
 impl novarocks_worker::WorkerIngressBacking for ComponentIngressBacking {}
 
-pub struct NativeNodeFixture {
+pub struct RpcNodeFixture {
     owner: Option<WorkerNodeRuntime>,
     pub control: WorkerTaskControl,
     clock: Arc<ManualClock>,
     ingress: Arc<tokio::sync::Semaphore>,
 }
-impl NativeNodeFixture {
+impl RpcNodeFixture {
     pub fn start(
         backend: novarocks_types::BackendProcessId,
         factory: Arc<dyn ParticipationHostFactory>,
@@ -137,7 +137,7 @@ impl NativeNodeFixture {
             preparing_bytes: nz(64 << 20),
 
             policy,
-            native_root_data_holders: nz(2),
+            rpc_root_data_holders: nz(2),
         })
         .unwrap();
         let requests = geometry.request_positions().get();
@@ -194,7 +194,7 @@ impl NativeNodeFixture {
         }
     }
     /// A real component ingress position follows the original rich input.
-    /// Listener admission is exercised separately by Native system scenarios.
+    /// Listener admission is exercised separately by RPC system scenarios.
     pub fn ingress_responsibility(&self) -> novarocks_worker::WorkerIngressResponsibility {
         let permit = self
             .ingress
@@ -345,7 +345,7 @@ impl NativeNodeFixture {
         );
     }
 }
-impl Drop for NativeNodeFixture {
+impl Drop for RpcNodeFixture {
     fn drop(&mut self) {
         let Some(owner) = self.owner.take() else {
             return;
@@ -354,7 +354,7 @@ impl Drop for NativeNodeFixture {
         // This in-process fixture never opened a listener or transport handle.
         owner
             .confirm_ingress_closed()
-            .expect("no Native ingress remains");
+            .expect("no RPC ingress remains");
         let deadline = Instant::now() + Duration::from_secs(10);
         while !owner.is_drained() {
             if Instant::now() >= deadline {
@@ -517,7 +517,7 @@ impl novarocks_execution_contract::failure::FailureProjection for MetadataTurnFi
         use novarocks_execution_contract::failure::*;
         FailureFact::new(
             FailureClass::Control,
-            FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(60045).unwrap()),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(60045).unwrap()),
         )
     }
 }
@@ -606,15 +606,15 @@ pub enum PreparationStop {
     Cancel(CancelReason),
     Abort(AbortCause),
 }
-pub struct NativeNodePreparation {
+pub struct RpcNodePreparation {
     view: TaskPreparationView,
     gate: Arc<PreparationGate>,
-    node: Rc<NativeNodeFixture>,
+    node: Rc<RpcNodeFixture>,
     task: TaskIdentity,
     participation: ParticipationRef,
     writer: novarocks_worker::TaskDynamicFilterWriter,
 }
-impl NativeNodePreparation {
+impl RpcNodePreparation {
     pub fn new(task: TaskIdentity) -> Self {
         let participation = ParticipationRef::new(
             task.query_execution_id(),
@@ -667,7 +667,7 @@ impl NativeNodePreparation {
             })
             .collect();
         assert_eq!(gates.len(), tasks.len());
-        let node = Rc::new(NativeNodeFixture::start(
+        let node = Rc::new(RpcNodeFixture::start(
             participation.backend_process_id(),
             factory,
             Arc::new(MetadataExecution(gates.clone())),
@@ -902,7 +902,7 @@ impl NativeNodePreparation {
         true
     }
 }
-impl Drop for NativeNodePreparation {
+impl Drop for RpcNodePreparation {
     fn drop(&mut self) {
         let mut state = self.gate.state.lock().unwrap();
         state.2 = true;
@@ -1010,7 +1010,7 @@ pub fn inspect_install(
         completed: AtomicBool::new(false),
         foreign_descriptor,
     });
-    let node = NativeNodeFixture::start(
+    let node = RpcNodeFixture::start(
         task.backend_process_id(),
         factory,
         execution.clone(),
@@ -1043,7 +1043,7 @@ pub fn inspect_install(
     while !execution.completed.load(Ordering::Acquire) {
         assert!(
             Instant::now() < deadline,
-            "the original Native install assertion did not return"
+            "the original backend install assertion did not return"
         );
         std::thread::yield_now();
     }

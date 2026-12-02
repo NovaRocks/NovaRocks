@@ -19,11 +19,11 @@
 
 pub mod refresh_property;
 
-use novarocks_sql_parser::ast::{Ident, Query, Relation, SetExpr};
 use novarocks_sql::planning::mv::{
     SqlMvOutputColumnFacts, SqlResolvedMvRefreshInput, strip_catalog_from_three_part_names,
 };
 use novarocks_sql::semantic::{ObjectName, TableColumnDef};
+use novarocks_sql_parser::ast::{Ident, Query, Relation, SetExpr};
 use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub(crate) enum ResolvedTableRef {
         namespace: String,
         table: String,
     },
-    UnsupportedNative {
+    Unsupported {
         display_name: String,
     },
 }
@@ -436,7 +436,7 @@ fn collect_table_refs_from_factor(
                         namespace: current_database.to_ascii_lowercase(),
                         table: table.clone(),
                     },
-                    None => ResolvedTableRef::UnsupportedNative {
+                    None => ResolvedTableRef::Unsupported {
                         display_name: format!(
                             "{}.{}",
                             current_database.to_ascii_lowercase(),
@@ -450,11 +450,11 @@ fn collect_table_refs_from_factor(
                         namespace: database.clone(),
                         table: table.clone(),
                     },
-                    None => ResolvedTableRef::UnsupportedNative {
+                    None => ResolvedTableRef::Unsupported {
                         display_name: format!("{database}.{table}"),
                     },
                 },
-                _ => ResolvedTableRef::UnsupportedNative {
+                _ => ResolvedTableRef::Unsupported {
                     display_name: parts.join("."),
                 },
             };

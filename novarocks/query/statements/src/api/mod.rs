@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod backend;
 mod backend_topology;
 mod binding_receipt;
 mod command;
@@ -23,12 +24,12 @@ mod internal_result;
 mod local_owned;
 mod local_result;
 mod local_result_buffer;
-mod native;
 mod plan_scheduling;
 pub(crate) mod result;
 mod root_delivery;
-mod statement_native;
+mod statement;
 
+pub use backend::*;
 pub use backend_topology::*;
 pub use binding_receipt::*;
 pub use command::*;
@@ -36,11 +37,10 @@ pub use execution::*;
 pub use internal_result::*;
 pub use local_owned::*;
 pub use local_result::*;
-pub use native::*;
 pub use plan_scheduling::*;
 pub use result::*;
 pub use root_delivery::*;
-pub use statement_native::*;
+pub use statement::*;
 
 pub use crate::execution_error::{
     ExecutionFailureInput, ExecutionFailurePresentation, ExecutionFailureSite,

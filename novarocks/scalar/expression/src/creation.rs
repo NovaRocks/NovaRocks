@@ -190,10 +190,8 @@ impl<H> novarocks_type_contract::ValueSchemaCreationFactory<H> for NoFactory {
     }
 }
 
-impl<
-    C: novarocks_failure_types::FailureProjection,
-    H: novarocks_failure_types::FailureProjection,
-> novarocks_failure_types::FailureProjection for ProgramCreationFailure<C, H>
+impl<C: novarocks_failure_types::FailureProjection, H: novarocks_failure_types::FailureProjection>
+    novarocks_failure_types::FailureProjection for ProgramCreationFailure<C, H>
 {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         use novarocks_failure_types::*;

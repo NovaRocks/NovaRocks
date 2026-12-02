@@ -175,8 +175,7 @@ pub(crate) struct FrontendProviderReadFacts {
     control: Arc<ConnectorControlHost>,
     bindings: Arc<QueryTableBindingStore>,
     session: ConnectorSession,
-    session_properties:
-        Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
+    session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
     context: ConnectorRequestContext,
     blocking: ConnectorBlockingIoSupervisor,
     capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
@@ -216,9 +215,7 @@ impl FrontendProviderReadFacts {
         control: Arc<ConnectorControlHost>,
         bindings: Arc<QueryTableBindingStore>,
         session: ConnectorSession,
-        session_properties: Arc<
-            novarocks_query::sql::session::registry::SessionPropertyInputs,
-        >,
+        session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
         context: ConnectorRequestContext,
         blocking: ConnectorBlockingIoSupervisor,
         capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
@@ -286,7 +283,7 @@ impl FrontendProviderReadFacts {
     #[cfg(test)]
     pub(crate) async fn take_joined_for_fixture_disposition(
         &self,
-        observed: &novarocks_query::api::StatementNativeHealthFailure,
+        observed: &novarocks_query::api::StatementBackendHealthFailure,
     ) -> Result<super::internal_result_cpu::ProviderCreatorFixtureDisposition, &'static str> {
         let mut source = self.source.lock().await;
         source
@@ -325,9 +322,10 @@ impl FrontendProviderReadFacts {
                     .and_then(ProviderReadCpuJob::health_failure)
                 {
                     return Err(ProviderReadError::ActualExit(
-                        novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                            "completion Provider creator actual exit is unproven", cause,
-                        )
+                        novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                            "completion Provider creator actual exit is unproven",
+                            cause,
+                        ),
                     ));
                 }
                 return Err("provider read source has an unresolved creator".into());
@@ -496,11 +494,10 @@ impl FrontendProviderReadFacts {
             );
             let window = responsibility.window().map_err(ProviderReadError::from)?;
             let backing = responsibility.retain_backing();
-            let cancellation =
-                novarocks_query::cancellation::QueryCancellationView::governed(
-                    scope.cancellation().map_err(ProviderReadError::from)?,
-                    None,
-                );
+            let cancellation = novarocks_query::cancellation::QueryCancellationView::governed(
+                scope.cancellation().map_err(ProviderReadError::from)?,
+                None,
+            );
             let input = ProviderReadCreatorInput::new(
                 source.prepared.take().expect("stable prepared input"),
                 session,
@@ -524,11 +521,14 @@ impl FrontendProviderReadFacts {
                     .poll_finish_in(cx, result)
             })
             .await
-            .map_err(|cause| ProviderReadError::ActualExit(
-                novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                    "completion Provider creator actual exit is unproven", cause,
+            .map_err(|cause| {
+                ProviderReadError::ActualExit(
+                    novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                        "completion Provider creator actual exit is unproven",
+                        cause,
+                    ),
                 )
-            ))?;
+            })?;
             // Result is already stable before input/worker retirement callbacks.
             // Only a genuinely joined, healthy original job is removed here.
             source.job.take();

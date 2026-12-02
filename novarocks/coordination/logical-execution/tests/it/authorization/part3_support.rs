@@ -214,7 +214,7 @@ pub(crate) fn no_finish(f: &Fixture) {
         e.body,
         LogicalEffectBody::Governance(
             GovernanceEffect::ResolveObligation { .. } | GovernanceEffect::CompleteWorkOwner
-        ) | LogicalEffectBody::Native(NativeEffect::FinishResources { .. })
+        ) | LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
     )));
     assert!(!f.core.facts().protocol_join_ready());
 }
@@ -224,15 +224,15 @@ pub(crate) fn ack_housekeeping(f: &mut Fixture) {
             e.body,
             LogicalEffectBody::Consumer(
                 ConsumerEffect::PublishFailure(_) | ConsumerEffect::PublishCompletion
-            ) | LogicalEffectBody::Native(
-                NativeEffect::RecordTerminalCut { .. } | NativeEffect::RetirePreparation
+            ) | LogicalEffectBody::Backend(
+                BackendEffect::RecordTerminalCut { .. } | BackendEffect::RetirePreparation
             )
         )
     }) {
         let effect = f.effects.remove(index);
         let result = match effect.body {
             LogicalEffectBody::Consumer(_) => ActionResult::Consumer(ConsumerFact::Applied),
-            _ => ActionResult::Native(NativeFact::Applied),
+            _ => ActionResult::Backend(BackendFact::Applied),
         };
         f.ack(effect.action, result);
     }

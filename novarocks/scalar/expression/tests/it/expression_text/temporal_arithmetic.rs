@@ -18,9 +18,7 @@
 use super::*;
 use arrow::array::FixedSizeBinaryArray;
 use novarocks_expression::typing::temporal_function_value_type;
-use novarocks_function_types::kernel_failure::{
-    INVALID_FUNCTION_ARGUMENT, NUMERIC_OUT_OF_RANGE,
-};
+use novarocks_function_types::kernel_failure::{INVALID_FUNCTION_ARGUMENT, NUMERIC_OUT_OF_RANGE};
 use novarocks_type_contract::{
     StatementStartUtc, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue, TimeZoneKey,
 };

@@ -491,8 +491,7 @@ async fn original_system_gate_resolves_declarations_without_provider_data_work()
             )
             .with_local_views(QueryViewService::new().catalog_snapshot().unwrap())
             .with_system_relations(Arc::new(
-                novarocks_query::system_tables::SystemTableRegistry::try_new([])
-                    .unwrap(),
+                novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap(),
             ));
             let preparation = system_definition("SELECT * FROM information_schema.schemata");
             let [need] = preparation.needs() else {

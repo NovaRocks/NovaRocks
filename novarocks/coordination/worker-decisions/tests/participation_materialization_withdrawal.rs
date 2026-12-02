@@ -169,7 +169,7 @@ fn withdrawal_preserves_the_original_lease_expiry_instead_of_a_host_guessed_term
         step(&mut core, 30, ParticipationInput::Tick);
         assert_eq!(core.state(), ParticipationState::Aborting);
         if host_released {
-            // A pure environment fact, not a fabricated Native call or Work exit.
+            // A pure environment fact, not a fabricated Backend call or Work exit.
             step(&mut core, 30, ParticipationInput::HostReleased);
             assert_eq!(core.state(), ParticipationState::TerminalRetained);
         }

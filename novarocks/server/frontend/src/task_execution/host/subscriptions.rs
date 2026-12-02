@@ -20,11 +20,11 @@
 //! generation selection remain in the pure attempt owner.
 
 use super::observations::{ObservationError, OrderedObservationInput, StreamKey};
-use crate::native::task_transport::wire::{
+#[cfg(test)]
+use crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort;
+use crate::rpc::task_transport::wire::{
     self, CoveredEventValidationError, CoveredRequestedVersions,
 };
-#[cfg(test)]
-use crate::query_execution::native_execution_adapter::source_cohort::NativeSourceCohort;
 use novarocks_attempt::{
     input::{
         AttemptInput, ExecutorFact, ObservationEvent, ObservationFact, ObservationFailure,
@@ -40,8 +40,8 @@ use novarocks_control_runtime::{
 use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::MonotonicInstant;
 use novarocks_execution_contract::ParticipationRef;
-use novarocks_proto_codec::{FieldPath, ProtocolError};
 use novarocks_proto::novarocks::TaskStatusStreamEvent;
+use novarocks_proto_codec::{FieldPath, ProtocolError};
 use novarocks_task_codec::operation::{
     CoveredStatusStreamEvent, CoveredStatusStreamFact, DecodedCoveredSubscription,
     QuiesceObservationCursor,
@@ -68,14 +68,14 @@ mod failure;
 pub(crate) use failure::OriginalSubscriptionFailure;
 pub(crate) use failure::SubscriptionFailureRecord;
 
-#[path = "subscription/native_io.rs"]
-mod native_io;
+#[path = "subscription/backend_io.rs"]
+mod backend_io;
 
-pub(in crate::task_execution::host) use native_io::native_subscription_io_backing_bytes;
-pub(crate) use native_io::{NativeSubscriptionFailure, NativeSubscriptionFailureCustody};
+pub(in crate::task_execution::host) use backend_io::backend_subscription_io_backing_bytes;
+pub(crate) use backend_io::{BackendSubscriptionFailure, BackendSubscriptionFailureCustody};
 
 pub(crate) type SubscriptionIoFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-/// The native owner implements this thin port with its SAME cached channel,
+/// The backend owner implements this thin port with its SAME cached channel,
 /// deployment authentication and exact typed connection-loss classifier. An
 /// error already references the retained original cause; no string classifier
 /// or second client exists in this executor. Constructing the returned future
@@ -331,7 +331,7 @@ impl<A: Actor> SubscriptionSource<A> {
     pub(crate) fn from_cohort(
         participation: ParticipationRef,
         parent: &WorkScope,
-        cohort: &NativeSourceCohort,
+        cohort: &BackendSourceCohort,
         ingress: OrderedObservationInput<A>,
     ) -> Result<Arc<Self>, SubscriptionSourceError> {
         let mut owner = None;

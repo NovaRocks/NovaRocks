@@ -1193,7 +1193,9 @@ impl TextNode {
                             request,
                             work.control(),
                         )
-                        .map_err(|cause| typing_error(cause.into(), novarocks_sql_parser::SYNTHETIC))?;
+                        .map_err(|cause| {
+                            typing_error(cause.into(), novarocks_sql_parser::SYNTHETIC)
+                        })?;
                     let FunctionResultType::Scalar(result) = &revised.selected.result_type else {
                         unreachable!("the exact scalar overload has a scalar result")
                     };

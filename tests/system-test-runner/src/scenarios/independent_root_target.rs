@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Independent original-BE marker observation for the original Native root.
+//! Independent original-BE marker observation for the original Root.
 //! Prepared markers are source observations, never Installed or body/ACK authority.
 use super::result_delivery_root_protocol::parse_created_task_candidates;
 use crate::scenario::ScenarioContext;
@@ -112,7 +112,7 @@ pub(crate) struct IndependentRootTarget {
 fn before_deadline(deadline: Instant) -> Result<()> {
     ensure!(
         Instant::now() < deadline,
-        "original Native root observation deadline expired"
+        "original Root observation deadline expired"
     );
     Ok(())
 }

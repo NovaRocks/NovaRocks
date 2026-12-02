@@ -26,14 +26,14 @@ use crate::planner::distributed::write::auxiliary::{
 };
 use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
 use arrow::datatypes::{Field, Schema};
-use novarocks_iceberg_functions::{
-    ICEBERG_THETA_AGGREGATE_NAME, ICEBERG_THETA_STATE_FORMAT_IDENTITY, iceberg_theta_registration,
-};
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionArgument, FunctionBindingError, FunctionBindingRequest,
     FunctionBindingSelection, FunctionId, FunctionKind, FunctionOverloadId,
     FunctionResolutionError, FunctionResultType, FunctionVolatility, ResolvedAggregateSignature,
     ResolvedFunctionSignature,
+};
+use novarocks_iceberg_functions::{
+    ICEBERG_THETA_AGGREGATE_NAME, ICEBERG_THETA_STATE_FORMAT_IDENTITY, iceberg_theta_registration,
 };
 use novarocks_physical_plan::{PhysicalCallSite, PhysicalNode};
 use novarocks_spi::connector::{

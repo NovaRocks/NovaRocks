@@ -16,8 +16,8 @@
 // under the License.
 
 use super::*;
-use crate::native_type_construction::{
-    NativeTypeConstruction, NativeTypeConstructionError, NativeTypeFactory,
+use crate::type_construction::{
+    TypeConstruction, TypeConstructionError, TypeFactory,
 };
 use novarocks_execution::runtime::mem_tracker::MemTracker;
 use novarocks_plan_codec::{
@@ -128,7 +128,7 @@ fn selected_schema_after_exit(
 ) {
     let (bytes, selected_id) = authored_schema_package(unrelated);
     let tracker = MemTracker::new_root("candidate selected source schema");
-    let actual = NativeTypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+    let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
     actual
         .request_layout(std::alloc::Layout::array::<u64>(scratch).unwrap())
         .unwrap();
@@ -154,7 +154,7 @@ fn selected_schema_after_exit(
         .unwrap()
         .checked_add(usage.peak_requested_heap_bytes_upper)
         .unwrap();
-    let factory = NativeTypeFactory::new(&actual);
+    let factory = TypeFactory::new(&actual);
     let mut exact = |layout| actual.request_layout(layout);
     let mut opaque = |bytes| actual.request_opaque_upper_bound(bytes);
     let mut creator = ValueSchemaCreation::new(actual.storage_lifetime(), &mut exact, &mut opaque);
@@ -306,7 +306,7 @@ fn candidate_schema_original_namespace_gate_precedes_first_real_scope_refusal() 
     let (bytes, _) = authored_schema_package(true);
     let control = Control(AtomicUsize::new(0));
     let tracker = MemTracker::new_root("schema first real scope refusal");
-    let actual = NativeTypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
+    let actual = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
     let model = FragmentDecodeResourceModel::try_new(&control).unwrap();
     let prepared = prepare_package_wire_in(
@@ -328,7 +328,7 @@ fn candidate_schema_original_namespace_gate_precedes_first_real_scope_refusal() 
         .unwrap()
         .checked_add(usage.peak_requested_heap_bytes_upper)
         .unwrap();
-    let factory = NativeTypeFactory::new(&actual);
+    let factory = TypeFactory::new(&actual);
     let mut exact = |layout| actual.request_layout(layout);
     let mut opaque = |bytes| actual.request_opaque_upper_bound(bytes);
     let mut creator = ValueSchemaCreation::new(actual.storage_lifetime(), &mut exact, &mut opaque);
@@ -384,7 +384,7 @@ fn candidate_schema_original_namespace_gate_precedes_first_real_scope_refusal() 
         &mut work,
     );
     assert!(
-        matches!(result,Err(ProjectionFailure::Host(NativeTypeConstructionError::Capacity(ref error))) if error.detail().contains("schema first real scope refusal"))
+        matches!(result,Err(ProjectionFailure::Host(TypeConstructionError::Capacity(ref error))) if error.detail().contains("schema first real scope refusal"))
     );
     let stopped = control.0.load(Ordering::SeqCst);
     drop(result);
@@ -393,7 +393,7 @@ fn candidate_schema_original_namespace_gate_precedes_first_real_scope_refusal() 
         stopped,
         "returned first typed H has no finish/control tail"
     );
-    let header = crate::native_type_construction::NativeTypeScope::reservation_allocation_layout()
+    let header = crate::type_construction::TypeScope::reservation_allocation_layout()
         .unwrap()
         .size() as i64;
     assert_eq!(tracker.allocated() - allocated, header);

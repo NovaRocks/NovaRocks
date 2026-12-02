@@ -34,8 +34,8 @@ use novarocks_execution_contract::task_execution::descriptor::{
     TaskDescriptor,
 };
 use novarocks_execution_contract::task_execution::domain::{ExchangeEdgeId, PlanNodeId};
-use novarocks_proto_codec::catalog::{decode_catalog_handles, encode_catalog_handles};
 use novarocks_proto::novarocks;
+use novarocks_proto_codec::catalog::{decode_catalog_handles, encode_catalog_handles};
 
 use crate::identity::{decode_task_identity, encode_task_identity};
 use crate::{duplicate, inconsistent, invalid, invalid_enum, missing, out_of_range};

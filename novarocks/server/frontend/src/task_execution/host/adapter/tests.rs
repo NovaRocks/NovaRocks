@@ -137,7 +137,7 @@ pub(crate) fn start() -> AttemptStart {
             publication: source(2),
             qa: source(3),
             process: source(4),
-            native: source(5),
+            backend_source: source(5),
             observation: source(6),
             capacity: source(7),
             membership: source(8),
@@ -166,7 +166,7 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         Duration::from_secs(1),
     )
     .unwrap();
-    let layout = NativeTransportCapacity::from_transport(transport).unwrap();
+    let layout = RpcTransportCapacity::from_transport(transport).unwrap();
     let ledger =
         RuntimeLedger::with_keyed_families(layout.process_limits(), layout.keyed_families())
             .unwrap();
@@ -605,7 +605,7 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         generation: SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN)),
     };
     let mut receipt = registered
-        .reserve_native_receipt(&runtime, &original_work, key, OperationKind::CreateTask)
+        .reserve_backend_receipt(&runtime, &original_work, key, OperationKind::CreateTask)
         .unwrap();
     let original_ack =
         OperationAcknowledgement::transport_unknown(key.operation, OperationKind::CreateTask);
@@ -618,7 +618,7 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
             .unwrap()
             .iter()
             .any(|row| {
-                row.source == runtime_source(sources.native)
+                row.source == runtime_source(sources.backend_source)
                     && row.class == InputClass::Lifecycle
                     && row.in_flight.is_none()
             })
@@ -745,7 +745,7 @@ fn bound_observation_backing_waits_for_actual_strong_weak_and_progress_aliases()
 
     let runtime = ActorRuntime::<FrontendActor>::new();
     let layout =
-        NativeTransportCapacity::from_transport(novarocks_task_codec::TransportBudget::DEFAULT)
+        RpcTransportCapacity::from_transport(novarocks_task_codec::TransportBudget::DEFAULT)
             .unwrap();
     let budget = ObservationBudget::for_task_attempt();
     let quota = budget

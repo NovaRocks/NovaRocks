@@ -16,7 +16,7 @@
 // under the License.
 
 //! A readiness hint only. Usage, limits, domains and real releases remain in
-//! RuntimeLedger. WC reobserve/native wakes cannot manufacture this flag.
+//! RuntimeLedger. WC reobserve/backend wakes cannot manufacture this flag.
 use std::{
     sync::{
         Arc, Mutex,

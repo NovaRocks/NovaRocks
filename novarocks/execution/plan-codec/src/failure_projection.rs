@@ -16,7 +16,7 @@
 // under the License.
 
 //! Each codec projects its own errors. Composite receivers delegate the
-//! original facts; Native must not inspect nested codec variants.
+//! original facts; the runtime must not inspect nested codec variants.
 
 use crate::{
     ipc_flat_stream_v2::{FlatPoolResourceError, FlatReaderError},

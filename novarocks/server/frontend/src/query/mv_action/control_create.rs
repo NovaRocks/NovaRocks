@@ -54,7 +54,7 @@ use novarocks_mv::{
     service::MvCreateTransition,
 };
 use novarocks_query::{
-    api::{StatementExternalEffectDisposition, StatementNativeHealthFailure},
+    api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     cancellation::QueryCancellationView,
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
@@ -104,10 +104,10 @@ pub(super) struct MvCreateStepOriginal {
     primary: Option<MvPhaseFailure>,
     selected: Option<Result<(), MvPhaseFailure>>,
     progress_refusal: Option<WorkError>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
     in_foreign: bool,
     closed: bool,
-    exit_unproven: StatementNativeHealthFailure,
+    exit_unproven: StatementBackendHealthFailure,
 }
 #[derive(Debug)]
 struct CreateStepExitUnproven;
@@ -170,7 +170,7 @@ impl MvCreateStepOriginal {
             health: None,
             in_foreign: false,
             closed: false,
-            exit_unproven: StatementNativeHealthFailure::actual_exit_unproven(
+            exit_unproven: StatementBackendHealthFailure::actual_exit_unproven(
                 "original CREATE phase actual exit is unproven",
                 Arc::new(CreateStepExitUnproven),
             ),
@@ -197,7 +197,7 @@ impl MvCreateStepOriginal {
                 .as_ref()
                 .is_some_and(|source| source.physical_exit_observed())
     }
-    pub(super) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(super) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         if self.in_foreign {
             return Some(self.exit_unproven.clone());
         }
@@ -222,7 +222,7 @@ impl MvCreateStepOriginal {
         }
         if let Err(error) = store.poll_progress(cx) {
             self.health.get_or_insert_with(|| {
-                StatementNativeHealthFailure::actual_exit_unproven(
+                StatementBackendHealthFailure::actual_exit_unproven(
                     "CREATE StateStore physical progress is unproven",
                     Arc::new(error),
                 )
@@ -534,7 +534,7 @@ impl MvCreateStepOriginal {
     pub(super) fn poll_closed(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(health) = self.local_health_failure() {
             return Poll::Ready(Err(health));
         }
@@ -1478,9 +1478,7 @@ mod create_contract_tests {
     #[test]
     fn settled_product_domain_does_not_replace_the_raw_execution_input() {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-        use novarocks_query::execution_error::{
-            ExecutionFailureInput, ExecutionFailureSite,
-        };
+        use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
         let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
             "original CPU capacity fact",
         ));

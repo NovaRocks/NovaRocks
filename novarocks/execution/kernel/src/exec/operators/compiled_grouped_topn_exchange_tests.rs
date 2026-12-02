@@ -17,7 +17,7 @@
 
 //! Real compiled exchange/Partial/gather/Grouped stages and joined execution.
 //! Local literal rows and original loopback ports supply declared inputs, not
-//! Native process evidence. Execution owns this affected-change component lane.
+//! Distributed process evidence. Execution owns this affected-change component lane.
 //! The independent complete-group oracle protects all cross-instance states;
 //! actual per-family pipeline DOP protects parallel placement without a source
 //! token/count guard, scheduler assumption, extra controller or performance gate.
@@ -183,8 +183,7 @@ fn grouped_stage(
                 reduction: TopNReduction::GroupedStates {
                     group_by: Box::from([(group_key, columns[0])]),
                     calls: calls.into_boxed_slice(),
-                    comparator:
-                        novarocks_type_contract::OrderedComparisonAlgorithm::NativeScalarOrderV1,
+                    comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
                 },
             },
         })

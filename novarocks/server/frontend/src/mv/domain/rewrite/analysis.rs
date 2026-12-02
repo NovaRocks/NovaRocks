@@ -248,8 +248,7 @@ fn partition_facts(
 fn target_physical_field<'a>(
     bindings: &'a MvRuntimeBindings,
     id: &novarocks_mv::persistence::identity::FieldIdentity,
-) -> Result<&'a novarocks_mv::persistence::runtime_bindings::MvPhysicalFieldFacts, String>
-{
+) -> Result<&'a novarocks_mv::persistence::runtime_bindings::MvPhysicalFieldFacts, String> {
     let mut matched = bindings
         .outputs
         .iter()

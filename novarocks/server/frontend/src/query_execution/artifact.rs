@@ -17,16 +17,16 @@
 
 //! Opaque owned handoffs and neutral scheduling projections.
 
-pub(crate) mod native_submission;
+pub(crate) mod submission;
 #[allow(
     dead_code,
-    reason = "The dormant-attempt binding is consumed through the Native execution adapter."
+    reason = "The dormant-attempt binding is consumed through the Execution adapter."
 )]
 mod task_manifest_binding;
 
 #[allow(
     unused_imports,
-    reason = "These move-only bindings form the internal Native adapter contract."
+    reason = "These move-only bindings form the internal RPC adapter contract."
 )]
 pub(crate) use task_manifest_binding::{
     BoundManifestBackend, BoundManifestEdge, BoundManifestFrozenUnits, BoundManifestParticipation,
@@ -35,9 +35,8 @@ pub(crate) use task_manifest_binding::{
     TaskManifestBinding,
 };
 
-pub use native_submission::{
-    NativeSubmissionAttachment, NativeSubmissionEncodingView, NativeSubmissionFragmentRole,
-    NativeSubmissionKey,
+pub use submission::{
+    SubmissionAttachment, SubmissionEncodingView, SubmissionFragmentRole, SubmissionKey,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,15 +48,15 @@ use sha2::{Digest, Sha256};
 use crate::query_execution::attempt_plan_facts::PlanOutputColumn;
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::lifecycle_plan::{QueryCatalogPin, QueryInitOptions};
-use crate::query_execution::native_fragment::NativeFragmentAttachment;
 use crate::query_execution::preparation::runtime_filter_view::RuntimeFilterDeploymentFactsView;
 use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
+use crate::query_execution::static_fragment::FragmentAttachment;
 #[cfg(test)]
 use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
+use novarocks_proto::novarocks;
 use novarocks_proto_codec::catalog::CatalogSet;
 use novarocks_proto_codec::lifecycle::QueryExecutionId;
-use novarocks_proto::novarocks;
 use novarocks_query::api::{BackendTopologySnapshot, LiveBackendTarget};
 #[cfg(test)]
 use novarocks_query::api::{QueryResult, ResultField as QueryResultColumn};
@@ -94,19 +93,19 @@ impl RuntimeFilterDeploymentAttachment {
     }
 }
 
-/// Static Native plan/projection shared by every attempt of one logical
+/// Static plan/projection shared by every attempt of one logical
 /// execution. It owns no Connector access capability or planning pin.
-pub(crate) struct PreparedDistributedNativeTemplate {
+pub(crate) struct PreparedDistributedTemplate {
     identity: PreparedDistributedTemplateIdentity,
     plan_facts: Arc<crate::query_execution::attempt_plan_facts::AttemptPlanFacts>,
-    native_template: Arc<NativeFragmentAttachment>,
+    compiled_template: Arc<FragmentAttachment>,
 }
 
 struct PreparedDistributedTemplateAffinity;
 
 /// Private identity shared only by the two siblings minted from one prepared
 /// logical execution. Scalar equality is insufficient: the pointer identity
-/// prevents an access factory from being spliced onto an isomorphic Native
+/// prevents an access factory from being spliced onto an isomorphic
 /// template assembled elsewhere.
 #[derive(Clone)]
 struct PreparedDistributedTemplateIdentity {
@@ -133,19 +132,19 @@ impl PreparedDistributedTemplateIdentity {
 
 #[cfg(test)]
 fn validate_prepared_template_affinity(
-    native: &PreparedDistributedTemplateIdentity,
+    distributed_template: &PreparedDistributedTemplateIdentity,
     access: &PreparedDistributedTemplateIdentity,
 ) -> Result<(), DistributedQueryError> {
-    if native.exactly_matches(access) {
+    if distributed_template.exactly_matches(access) {
         Ok(())
     } else {
         Err(contract_error(
-            "Connector attempt access belongs to another prepared Native template",
+            "Connector attempt access belongs to another prepared Template",
         ))
     }
 }
 
-impl PreparedDistributedNativeTemplate {
+impl PreparedDistributedTemplate {
     /// Which plan this template was built from.
     pub(crate) const fn plan(&self) -> novarocks_query::api::PlanSeal {
         self.identity.plan
@@ -157,9 +156,9 @@ impl PreparedDistributedNativeTemplate {
         &self.plan_facts
     }
 
-    /// The fragments this template has an encoded native payload for.
-    pub(crate) fn native_fragment_ids(&self) -> impl Iterator<Item = FragmentId> + '_ {
-        self.native_template.fragment_ids()
+    /// The fragments this template has an encoded payload for.
+    pub(crate) fn fragment_ids(&self) -> impl Iterator<Item = FragmentId> + '_ {
+        self.compiled_template.fragment_ids()
     }
 
     /// What the owner that places tasks reads about this plan.
@@ -175,7 +174,7 @@ impl PreparedDistributedNativeTemplate {
             .attempt_scheduling_facts(self.identity.plan)
     }
 
-    /// Bind the static Native template to the exact move-only attempt request
+    /// Bind the static template to the exact move-only attempt request
     /// while the request is still available. The resulting typestate is what
     /// the dormant owner carries into activation after `request.bind` consumes
     /// the Query Application ticket.
@@ -183,17 +182,17 @@ impl PreparedDistributedNativeTemplate {
         Self {
             identity: self.identity.clone(),
             plan_facts: Arc::clone(&self.plan_facts),
-            native_template: Arc::clone(&self.native_template),
+            compiled_template: Arc::clone(&self.compiled_template),
         }
     }
 
     fn bind_request(
         self,
-        request: &novarocks_query::api::NativeAttemptPreparationRequest,
+        request: &novarocks_query::api::AttemptPreparationRequest,
         affinity: Arc<PreparedDistributedAttemptAffinity>,
-    ) -> Result<RequestBoundNativeTemplate, DistributedQueryError> {
-        validate_native_request_match(request.matches_plan_seal(self.plan()))?;
-        Ok(RequestBoundNativeTemplate {
+    ) -> Result<RequestBoundTemplate, DistributedQueryError> {
+        validate_request_match(request.matches_plan_seal(self.plan()))?;
+        Ok(RequestBoundTemplate {
             execution: request.execution(),
             template: self,
             affinity,
@@ -203,15 +202,15 @@ impl PreparedDistributedNativeTemplate {
 
 struct PreparedDistributedAttemptAffinity;
 
-/// Move-only proof that one Native template was checked against the exact
+/// Move-only proof that one template was checked against the exact
 /// Query Application attempt request before that request was consumed.
-pub(crate) struct RequestBoundNativeTemplate {
+pub(crate) struct RequestBoundTemplate {
     execution: QueryExecutionId,
-    template: PreparedDistributedNativeTemplate,
+    template: PreparedDistributedTemplate,
     affinity: Arc<PreparedDistributedAttemptAffinity>,
 }
 
-/// Per-attempt Connector access owner minted beside the request-bound Native
+/// Per-attempt Connector access owner minted beside the request-bound
 /// template. It is reusable within that attempt, but cannot be paired with a
 /// sibling from another attempt or logical template.
 pub(crate) struct PreparedDistributedAttemptAccessOwner {
@@ -226,10 +225,10 @@ impl PreparedDistributedAttemptAccessOwner {
         &self,
         manifest: &TaskManifestBinding,
     ) -> Result<PreparedDistributedQuery, DistributedQueryError> {
-        let native = manifest.request_bound_native();
-        validate_bound_attempt_affinity(native, self)?;
-        Ok(project_static_native_attempt(
-            &native.template,
+        let distributed_template = manifest.request_bound();
+        validate_bound_attempt_affinity(distributed_template, self)?;
+        Ok(project_static_attempt(
+            &distributed_template.template,
             &self.attempt_access,
         ))
     }
@@ -238,45 +237,42 @@ impl PreparedDistributedAttemptAccessOwner {
 /// Project the original static fragments after the caller has checked the
 /// applicable template or request-bound affinity. This pure projection creates
 /// no request ticket, execution identity, manifest or activation authority.
-fn project_static_native_attempt(
-    native: &PreparedDistributedNativeTemplate,
+fn project_static_attempt(
+    distributed_template: &PreparedDistributedTemplate,
     attempt_access: &Arc<crate::query_execution::preparation::ConnectorAttemptAccessPlan>,
 ) -> PreparedDistributedQuery {
     PreparedDistributedQuery {
-        handoff_id: native.identity.handoff_id,
-        plan_facts: Arc::clone(&native.plan_facts),
-        native_bundle: Arc::clone(&native.native_template),
+        handoff_id: distributed_template.identity.handoff_id,
+        plan_facts: Arc::clone(&distributed_template.plan_facts),
+        bundle: Arc::clone(&distributed_template.compiled_template),
         attempt_access: Arc::clone(attempt_access),
     }
 }
 
 /// One request-bound attempt handoff. Consuming it separates the dormant
-/// Native owner from the exact Connector access owner without exposing Clone
+/// owner from the exact Connector access owner without exposing Clone
 /// on either capability.
 pub(crate) struct PreparedDistributedBoundAttempt {
-    native: RequestBoundNativeTemplate,
+    distributed_template: RequestBoundTemplate,
     access: PreparedDistributedAttemptAccessOwner,
 }
 
 impl PreparedDistributedBoundAttempt {
-    pub(crate) fn into_native_and_access(
+    pub(crate) fn into_and_access(
         self,
-    ) -> (
-        RequestBoundNativeTemplate,
-        PreparedDistributedAttemptAccessOwner,
-    ) {
-        (self.native, self.access)
+    ) -> (RequestBoundTemplate, PreparedDistributedAttemptAccessOwner) {
+        (self.distributed_template, self.access)
     }
 }
 
-/// Dormant Native inputs bound to the exact topology snapshot used to expose
+/// Dormant inputs bound to the exact topology snapshot used to expose
 /// eligible backend identities to Query Application scheduling.
 ///
 /// The snapshot projection remains move-only until activation consumes it
-/// together with the request-bound Native template. A caller cannot pass a
+/// together with the request-bound template. A caller cannot pass a
 /// replacement snapshot to manifest binding later.
 pub(crate) struct SnapshotBoundDormantAttemptInputs {
-    native: RequestBoundNativeTemplate,
+    distributed_template: RequestBoundTemplate,
     access: PreparedDistributedAttemptAccessOwner,
     topology: FrozenAttemptTopology,
 }
@@ -285,7 +281,7 @@ impl std::fmt::Debug for SnapshotBoundDormantAttemptInputs {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("SnapshotBoundDormantAttemptInputs")
-            .field("execution", &self.native.execution)
+            .field("execution", &self.distributed_template.execution)
             .field("topology", &self.topology)
             .finish_non_exhaustive()
     }
@@ -294,15 +290,15 @@ impl std::fmt::Debug for SnapshotBoundDormantAttemptInputs {
 impl SnapshotBoundDormantAttemptInputs {
     pub(crate) fn capture(
         template: &PreparedDistributedAttemptTemplate,
-        request: &novarocks_query::api::NativeAttemptPreparationRequest,
+        request: &novarocks_query::api::AttemptPreparationRequest,
         snapshot: BackendTopologySnapshot,
     ) -> Result<Self, DistributedQueryError> {
         let topology =
             FrozenAttemptTopology::capture_for_candidate(snapshot, request.topology_requirement())?;
         let bound = template.bind_attempt(request)?;
-        let (native, access) = bound.into_native_and_access();
+        let (distributed_template, access) = bound.into_and_access();
         Ok(Self {
-            native,
+            distributed_template,
             access,
             topology,
         })
@@ -321,10 +317,11 @@ impl SnapshotBoundDormantAttemptInputs {
     pub(crate) fn bind_manifest(
         self,
         schedule: &novarocks_query::coordination::AttemptSchedule,
-    ) -> Result<ManifestBoundNativeAttemptInputs, DistributedQueryError> {
-        let manifest = TaskManifestBinding::bind(self.native, schedule, self.topology)?;
-        Ok(ManifestBoundNativeAttemptInputs {
-            original: Some(ManifestBoundNativeAttemptOriginals {
+    ) -> Result<ManifestBoundAttemptInputs, DistributedQueryError> {
+        let manifest =
+            TaskManifestBinding::bind(self.distributed_template, schedule, self.topology)?;
+        Ok(ManifestBoundAttemptInputs {
+            original: Some(ManifestBoundAttemptOriginals {
                 manifest,
                 access: self.access,
             }),
@@ -333,22 +330,22 @@ impl SnapshotBoundDormantAttemptInputs {
 }
 
 /// Exact activation inputs after the Query Application schedule has been
-/// joined to its originating topology and Native template.
-pub(crate) struct ManifestBoundNativeAttemptOriginals {
+/// joined to its originating topology and template.
+pub(crate) struct ManifestBoundAttemptOriginals {
     manifest: TaskManifestBinding,
     access: PreparedDistributedAttemptAccessOwner,
 }
 
 /// The same dormant shell remains stable while its concrete original inputs
 /// transfer once to the installed AP Source. An empty shell grants no access.
-pub(crate) struct ManifestBoundNativeAttemptInputs {
-    original: Option<ManifestBoundNativeAttemptOriginals>,
+pub(crate) struct ManifestBoundAttemptInputs {
+    original: Option<ManifestBoundAttemptOriginals>,
 }
 
-impl std::fmt::Debug for ManifestBoundNativeAttemptInputs {
+impl std::fmt::Debug for ManifestBoundAttemptInputs {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("ManifestBoundNativeAttemptInputs")
+            .debug_struct("ManifestBoundAttemptInputs")
             .field(
                 "manifest",
                 &self.original.as_ref().map(|original| &original.manifest),
@@ -357,16 +354,16 @@ impl std::fmt::Debug for ManifestBoundNativeAttemptInputs {
     }
 }
 
-impl ManifestBoundNativeAttemptInputs {
+impl ManifestBoundAttemptInputs {
     pub(crate) fn manifest(&self) -> &TaskManifestBinding {
         &self
             .original
             .as_ref()
-            .expect("original Native inputs have not transferred to their Source")
+            .expect("original backend inputs have not transferred to their Source")
             .manifest
     }
 
-    pub(crate) fn take_for_source(&mut self) -> ManifestBoundNativeAttemptOriginals {
+    pub(crate) fn take_for_source(&mut self) -> ManifestBoundAttemptOriginals {
         self.original
             .take()
             .expect("one original manifest and access transfer to its Source")
@@ -388,13 +385,13 @@ impl ManifestBoundNativeAttemptInputs {
     /// error, cancellation, or unwind cannot strand the sole dormant inputs.
     pub(crate) fn begin_activation(
         &mut self,
-    ) -> Result<ManifestBoundNativeAttemptActivation<'_>, DistributedQueryError> {
+    ) -> Result<ManifestBoundAttemptActivation<'_>, DistributedQueryError> {
         let original = self
             .original
             .as_mut()
-            .expect("activation retains original Native inputs");
+            .expect("activation retains original backend inputs");
         let prepared = original.access.instantiate(&original.manifest)?;
-        Ok(ManifestBoundNativeAttemptActivation {
+        Ok(ManifestBoundAttemptActivation {
             inputs: self,
             prepared: Some(prepared),
         })
@@ -406,22 +403,22 @@ impl ManifestBoundNativeAttemptInputs {
 /// Dropping this value simply drops the derived prepared view. The manifest
 /// and access owner were never moved, which is the rollback path for every
 /// early return and panic during activation.
-pub(crate) struct ManifestBoundNativeAttemptActivation<'a> {
-    inputs: &'a mut ManifestBoundNativeAttemptInputs,
+pub(crate) struct ManifestBoundAttemptActivation<'a> {
+    inputs: &'a mut ManifestBoundAttemptInputs,
     prepared: Option<PreparedDistributedQuery>,
 }
 
-impl std::fmt::Debug for ManifestBoundNativeAttemptActivation<'_> {
+impl std::fmt::Debug for ManifestBoundAttemptActivation<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("ManifestBoundNativeAttemptActivation")
+            .debug_struct("ManifestBoundAttemptActivation")
             .field("manifest", self.inputs.manifest())
             .field("prepared_available", &self.prepared.is_some())
             .finish()
     }
 }
 
-impl<'a> ManifestBoundNativeAttemptActivation<'a> {
+impl<'a> ManifestBoundAttemptActivation<'a> {
     pub(crate) fn into_prepared_and_manifest(
         mut self,
     ) -> (PreparedDistributedQuery, &'a TaskManifestBinding) {
@@ -435,13 +432,13 @@ impl<'a> ManifestBoundNativeAttemptActivation<'a> {
 }
 
 fn validate_bound_attempt_affinity(
-    native: &RequestBoundNativeTemplate,
+    distributed_template: &RequestBoundTemplate,
     access: &PreparedDistributedAttemptAccessOwner,
 ) -> Result<(), DistributedQueryError> {
     validate_bound_attempt_identity(
-        native.execution,
-        &native.template.identity,
-        &native.affinity,
+        distributed_template.execution,
+        &distributed_template.template.identity,
+        &distributed_template.affinity,
         access.execution,
         &access.template_identity,
         &access.affinity,
@@ -449,31 +446,31 @@ fn validate_bound_attempt_affinity(
 }
 
 fn validate_bound_attempt_identity(
-    native_execution: QueryExecutionId,
-    native_template: &PreparedDistributedTemplateIdentity,
-    native_affinity: &Arc<PreparedDistributedAttemptAffinity>,
+    execution: QueryExecutionId,
+    compiled_template: &PreparedDistributedTemplateIdentity,
+    affinity: &Arc<PreparedDistributedAttemptAffinity>,
     access_execution: QueryExecutionId,
     access_template: &PreparedDistributedTemplateIdentity,
     access_affinity: &Arc<PreparedDistributedAttemptAffinity>,
 ) -> Result<(), DistributedQueryError> {
-    if native_execution == access_execution
-        && native_template.exactly_matches(access_template)
-        && Arc::ptr_eq(native_affinity, access_affinity)
+    if execution == access_execution
+        && compiled_template.exactly_matches(access_template)
+        && Arc::ptr_eq(affinity, access_affinity)
     {
         Ok(())
     } else {
         Err(contract_error(
-            "Connector attempt access belongs to another request-bound Native attempt",
+            "Connector attempt access belongs to another request-bound Attempt",
         ))
     }
 }
 
-fn validate_native_request_match(matches: bool) -> Result<(), DistributedQueryError> {
+fn validate_request_match(matches: bool) -> Result<(), DistributedQueryError> {
     if matches {
         Ok(())
     } else {
         Err(contract_error(
-            "attempt Native template belongs to another sealed preparation plan",
+            "attempt Template belongs to another sealed preparation plan",
         ))
     }
 }
@@ -495,32 +492,32 @@ impl PreparedDistributedAttemptAccessFactory {
     }
 }
 
-/// Immutable logical-execution owner of both static Native facts and the
+/// Immutable logical-execution owner of both static facts and the
 /// separately held attempt-resource factory.
 pub(crate) struct PreparedDistributedAttemptTemplate {
-    native: PreparedDistributedNativeTemplate,
+    distributed_template: PreparedDistributedTemplate,
     access: PreparedDistributedAttemptAccessFactory,
 }
 
 impl PreparedDistributedAttemptTemplate {
     /// The same template, for a plan that was completed rather than sealed.
     ///
-    /// The encoding produces the native fragments and scheduling facts
+    /// The encoding produces the fragments and scheduling facts
     /// together; the scheduling facts carry this template's handoff identity,
     /// and the single completed-plan owner moves both products here.
     pub(crate) fn for_completed_plan(
         plan: novarocks_query::api::PlanSeal,
         plan_facts: crate::query_execution::attempt_plan_facts::AttemptPlanFacts,
-        native_template: NativeFragmentAttachment,
+        compiled_template: FragmentAttachment,
         attempt_access: crate::query_execution::preparation::ConnectorAttemptAccessPlan,
     ) -> Self {
         let identity =
             PreparedDistributedTemplateIdentity::new(plan_facts.scheduling().handoff_id, plan);
         Self {
-            native: PreparedDistributedNativeTemplate {
+            distributed_template: PreparedDistributedTemplate {
                 identity: identity.clone(),
                 plan_facts: Arc::new(plan_facts),
-                native_template: Arc::new(native_template),
+                compiled_template: Arc::new(compiled_template),
             },
             access: PreparedDistributedAttemptAccessFactory {
                 identity,
@@ -529,15 +526,15 @@ impl PreparedDistributedAttemptTemplate {
         }
     }
 
-    pub(crate) const fn native_manifest_template(&self) -> &PreparedDistributedNativeTemplate {
-        &self.native
+    pub(crate) const fn manifest_template(&self) -> &PreparedDistributedTemplate {
+        &self.distributed_template
     }
 
     /// What the owner that places tasks reads about this plan.
     pub(crate) fn attempt_scheduling_facts(
         &self,
     ) -> Result<novarocks_query::api::ExecutionSchedulingFacts, String> {
-        self.native.attempt_scheduling_facts()
+        self.distributed_template.attempt_scheduling_facts()
     }
 
     /// Exercise only static-fragment sharing at the encoding unit boundary.
@@ -545,20 +542,23 @@ impl PreparedDistributedAttemptTemplate {
     /// this fixture does not mint or bypass either of those authorities.
     #[cfg(test)]
     pub(crate) fn instantiate_static_fragment_fixture(&self) -> PreparedDistributedQuery {
-        validate_prepared_template_affinity(&self.native.identity, &self.access.identity)
-            .expect("one encoded template retains its exact sibling affinity");
-        project_static_native_attempt(&self.native, &self.access.attempt_access)
+        validate_prepared_template_affinity(
+            &self.distributed_template.identity,
+            &self.access.identity,
+        )
+        .expect("one encoded template retains its exact sibling affinity");
+        project_static_attempt(&self.distributed_template, &self.access.attempt_access)
     }
 
     /// Mint one fresh pair of request-bound attempt owners while retaining the
     /// logical template for later recovery attempts.
     pub(crate) fn bind_attempt(
         &self,
-        request: &novarocks_query::api::NativeAttemptPreparationRequest,
+        request: &novarocks_query::api::AttemptPreparationRequest,
     ) -> Result<PreparedDistributedBoundAttempt, DistributedQueryError> {
         let affinity = Arc::new(PreparedDistributedAttemptAffinity);
-        let native = self
-            .native
+        let distributed_template = self
+            .distributed_template
             .fork_for_attempt()
             .bind_request(request, Arc::clone(&affinity))?;
         let access_factory = self.access.fork_for_attempt();
@@ -568,27 +568,30 @@ impl PreparedDistributedAttemptTemplate {
             affinity,
             attempt_access: access_factory.attempt_access,
         };
-        Ok(PreparedDistributedBoundAttempt { native, access })
+        Ok(PreparedDistributedBoundAttempt {
+            distributed_template,
+            access,
+        })
     }
 }
 
-/// One attempt's owned prepared/native typestate. It can only be instantiated
+/// One attempt's owned prepared/typestate. It can only be instantiated
 /// from the logical execution's immutable attempt template.
 ///
-/// Its native payload is the template's own, shared: an attempt holds the
+/// Its payload is the template's own, shared: an attempt holds the
 /// static plans the completed plan froze and never a copy of them.
 pub struct PreparedDistributedQuery {
     handoff_id: u64,
     plan_facts: Arc<crate::query_execution::attempt_plan_facts::AttemptPlanFacts>,
-    native_bundle: Arc<NativeFragmentAttachment>,
+    bundle: Arc<FragmentAttachment>,
     attempt_access: Arc<crate::query_execution::preparation::ConnectorAttemptAccessPlan>,
 }
 
 impl PreparedDistributedQuery {
     /// Whether two attempts create their tasks from the same frozen plans.
     #[cfg(test)]
-    pub(crate) fn shares_native_fragments_with(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.native_bundle, &other.native_bundle)
+    pub(crate) fn shares_fragments_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.bundle, &other.bundle)
     }
 
     /// The facts scheduling reads, as a value rather than a borrow of the
@@ -672,16 +675,16 @@ impl PreparedDistributedQuery {
     }
 
     /// Project the exact application-owned Task manifest into the existing
-    /// Native carrier encoder input. This is a one-way representation change:
+    /// carrier encoder input. This is a one-way representation change:
     /// every placement, scan unit and exchange route is copied from the
     /// manifest, and no scheduler or live topology capability is consulted.
-    pub(crate) fn native_schedule_from_manifest(
+    pub(crate) fn schedule_from_manifest(
         &self,
         manifest: &TaskManifestBinding,
     ) -> Result<ValidatedFragmentSchedule, DistributedQueryError> {
-        if self.handoff_id != manifest.request_bound_native().template.identity.handoff_id {
+        if self.handoff_id != manifest.request_bound().template.identity.handoff_id {
             return Err(contract_error(
-                "Task manifest belongs to another prepared Native query",
+                "Task manifest belongs to another prepared Query",
             ));
         }
 
@@ -790,14 +793,14 @@ impl PreparedDistributedQuery {
         })
     }
 
-    /// Whether this attempt's native payload still needs its runtime-filter
+    /// Whether this attempt's payload still needs its runtime-filter
     /// binding tables written into it.
     ///
     /// Completed fragments are encoded with their tables using the same
     /// binding numbering everything else joins on. A missing table is a
     /// contract error at the execution boundary.
     pub fn needs_runtime_filter_bindings(&self) -> bool {
-        !self.native_bundle.carries_runtime_filter_bindings()
+        !self.bundle.carries_runtime_filter_bindings()
     }
 
     /// The payload already carries its binding tables, so this attempt moves
@@ -808,7 +811,7 @@ impl PreparedDistributedQuery {
         RuntimeFilterBoundPreparedDistributedQuery {
             handoff_id: self.handoff_id,
             plan_facts: self.plan_facts,
-            native_bundle: self.native_bundle,
+            bundle: self.bundle,
             attempt_access: self.attempt_access,
         }
     }
@@ -818,10 +821,10 @@ impl PreparedDistributedQuery {
 /// distributed-query typestate and the only state that may bind a schedule.
 pub struct RuntimeFilterBoundPreparedDistributedQuery {
     handoff_id: u64,
-    /// Carried only so the native-submission encoder at the end of this
+    /// Carried only so the submission encoder at the end of this
     /// chain can read it; nothing in between reads the plan through it.
     plan_facts: Arc<crate::query_execution::attempt_plan_facts::AttemptPlanFacts>,
-    native_bundle: Arc<NativeFragmentAttachment>,
+    bundle: Arc<FragmentAttachment>,
     attempt_access: Arc<crate::query_execution::preparation::ConnectorAttemptAccessPlan>,
 }
 
@@ -838,7 +841,7 @@ impl RuntimeFilterBoundPreparedDistributedQuery {
         Ok(ScheduleBoundDistributedQuery {
             handoff_id: self.handoff_id,
             plan_facts: self.plan_facts,
-            native_bundle: self.native_bundle,
+            bundle: self.bundle,
             schedule,
             attempt_access: self.attempt_access,
         })
@@ -849,10 +852,10 @@ impl RuntimeFilterBoundPreparedDistributedQuery {
 /// readiness and the connector install/ACK barrier must first complete.
 pub struct ScheduleBoundDistributedQuery {
     handoff_id: u64,
-    /// Carried only so the native-submission encoder at the end of this
+    /// Carried only so the submission encoder at the end of this
     /// chain can read it; nothing in between reads the plan through it.
     plan_facts: Arc<crate::query_execution::attempt_plan_facts::AttemptPlanFacts>,
-    native_bundle: Arc<NativeFragmentAttachment>,
+    bundle: Arc<FragmentAttachment>,
     schedule: ValidatedFragmentSchedule,
     attempt_access: Arc<crate::query_execution::preparation::ConnectorAttemptAccessPlan>,
 }
@@ -901,10 +904,7 @@ impl ScheduleBoundDistributedQuery {
     pub fn seal_runtime_filter_deployment(
         &self,
         contributions: impl IntoIterator<
-            Item = (
-                usize,
-                novarocks_proto::novarocks::RuntimeFilterContribution,
-            ),
+            Item = (usize, novarocks_proto::novarocks::RuntimeFilterContribution),
         >,
     ) -> Result<RuntimeFilterDeploymentAttachment, DistributedQueryError> {
         self.runtime_filter_scheduled_view()?.seal(contributions)
@@ -925,7 +925,7 @@ impl ScheduleBoundDistributedQuery {
         Ok(RuntimeFilterDeploymentReadyDistributedQuery {
             handoff_id: self.handoff_id,
             plan_facts: self.plan_facts,
-            native_bundle: self.native_bundle,
+            bundle: self.bundle,
             schedule: self.schedule,
             runtime_filter_contributions: attachment.contributions,
             attempt_access: self.attempt_access,
@@ -993,10 +993,7 @@ impl<'a> RuntimeFilterScheduledView<'a> {
     pub fn seal(
         self,
         contributions: impl IntoIterator<
-            Item = (
-                usize,
-                novarocks_proto::novarocks::RuntimeFilterContribution,
-            ),
+            Item = (usize, novarocks_proto::novarocks::RuntimeFilterContribution),
         >,
     ) -> Result<RuntimeFilterDeploymentAttachment, DistributedQueryError> {
         let mut by_backend = BTreeMap::new();
@@ -1058,10 +1055,10 @@ impl RuntimeFilterBackendTopologyEntry {
 /// transition entrypoint while owner-local deployment compilation migrates.
 pub struct RuntimeFilterDeploymentReadyDistributedQuery {
     handoff_id: u64,
-    /// Carried only so the native-submission encoder at the end of this
+    /// Carried only so the submission encoder at the end of this
     /// chain can read it; nothing in between reads the plan through it.
     plan_facts: Arc<crate::query_execution::attempt_plan_facts::AttemptPlanFacts>,
-    native_bundle: Arc<NativeFragmentAttachment>,
+    bundle: Arc<FragmentAttachment>,
     schedule: ValidatedFragmentSchedule,
     runtime_filter_contributions:
         BTreeMap<usize, novarocks_proto::novarocks::RuntimeFilterContribution>,
@@ -1105,7 +1102,7 @@ impl RuntimeFilterDeploymentReadyDistributedQuery {
         Ok(TaskExecutionPreparedQuery {
             handoff_id: self.handoff_id,
             plan_facts: self.plan_facts,
-            native_bundle: self.native_bundle,
+            bundle: self.bundle,
             schedule: self.schedule,
             options,
             _catalog_pin: catalog_pin,
@@ -1125,7 +1122,7 @@ impl RuntimeFilterDeploymentReadyDistributedQuery {
 pub struct TaskExecutionPreparedQuery {
     handoff_id: u64,
     plan_facts: Arc<crate::query_execution::attempt_plan_facts::AttemptPlanFacts>,
-    native_bundle: Arc<NativeFragmentAttachment>,
+    bundle: Arc<FragmentAttachment>,
     schedule: ValidatedFragmentSchedule,
     options: QueryInitOptions,
     /// Held, never read: the FE control leases inside it are released when it
@@ -1138,18 +1135,16 @@ pub struct TaskExecutionPreparedQuery {
 }
 
 impl TaskExecutionPreparedQuery {
-    /// Stable placement identity facts for the owner-local native submission
+    /// Stable placement identity facts for the owner-local submission
     /// mapper, exactly as the lifecycle path's own typestate exposes them.
-    pub fn native_submission_view(
-        &self,
-    ) -> Result<NativeSubmissionEncodingView<'_>, DistributedQueryError> {
-        native_submission_encoding_view(
+    pub fn submission_view(&self) -> Result<SubmissionEncodingView<'_>, DistributedQueryError> {
+        submission_encoding_view(
             self.handoff_id,
             self.schedule.execution_id,
             self.plan_facts.submission(),
-            &self.native_bundle,
+            &self.bundle,
             &self.schedule.inner,
-            self.options.native_submission_options(),
+            self.options.submission_options(),
         )
     }
 
@@ -1182,18 +1177,18 @@ impl TaskExecutionPreparedQuery {
         self.options.take_credential_leases().into_storage()
     }
 
-    /// Consume a matching native submission attachment.
+    /// Consume a matching submission attachment.
     ///
     /// The attachment is validated against this exact handoff for the same
     /// reason the lifecycle path validates it: a submission set produced for
     /// another artifact would place tasks this schedule never admitted.
     pub fn seal_task_submission(
         &self,
-        attachment: NativeSubmissionAttachment,
+        attachment: SubmissionAttachment,
     ) -> Result<TaskExecutionSubmission, DistributedQueryError> {
         if !attachment.matches(self.handoff_id, self.schedule.execution_id) {
             return Err(contract_error(
-                "native submission attachment does not belong to this task execution handoff",
+                "submission attachment does not belong to this task execution handoff",
             ));
         }
         let (submissions, root_fetch) = attachment.into_parts();
@@ -1212,12 +1207,12 @@ impl TaskExecutionPreparedQuery {
 /// release planning ownership of a catalog the backends are still reading
 /// through.
 pub struct TaskExecutionSubmission {
-    submissions: Vec<ValidatedNativeSubmission>,
+    submissions: Vec<ValidatedSubmission>,
     root_fetch: RootFetchMetadata,
 }
 
 impl TaskExecutionSubmission {
-    pub(crate) fn into_parts(self) -> (Vec<ValidatedNativeSubmission>, RootFetchMetadata) {
+    pub(crate) fn into_parts(self) -> (Vec<ValidatedSubmission>, RootFetchMetadata) {
         (self.submissions, self.root_fetch)
     }
 }
@@ -1407,13 +1402,13 @@ pub fn task_key_for_contract_test(
 /// topology come from the task graph, and query-wide options from the
 /// established participation, so none of them is repeated here.
 #[derive(Clone, Debug)]
-pub(crate) struct NativePlacementAssignment {
+pub(crate) struct PlacementAssignment {
     instance_ordinal: u32,
     pipeline_dop: std::num::NonZeroUsize,
     initial_scan_ranges: BTreeMap<i32, Vec<novarocks_proto_codec::lifecycle::ScanRangeParams>>,
 }
 
-impl NativePlacementAssignment {
+impl PlacementAssignment {
     pub(crate) fn new(
         instance_ordinal: u32,
         pipeline_dop: std::num::NonZeroUsize,
@@ -1449,21 +1444,21 @@ impl NativePlacementAssignment {
     }
 }
 
-pub struct ValidatedNativeSubmission {
+pub struct ValidatedSubmission {
     backend_idx: usize,
     task_key: UniqueId,
     execution_id: QueryExecutionId,
-    fragment: Arc<crate::native::fragment_encoder::frozen::FragmentArtifact>,
-    assignment: NativePlacementAssignment,
+    fragment: Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+    assignment: PlacementAssignment,
 }
 
-impl ValidatedNativeSubmission {
+impl ValidatedSubmission {
     pub(crate) fn new(
         backend_idx: usize,
         submission_task_key: UniqueId,
         execution_id: QueryExecutionId,
-        fragment: Arc<crate::native::fragment_encoder::frozen::FragmentArtifact>,
-        assignment: NativePlacementAssignment,
+        fragment: Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+        assignment: PlacementAssignment,
     ) -> Self {
         Self {
             backend_idx,
@@ -1499,8 +1494,8 @@ impl ValidatedNativeSubmission {
     pub(crate) fn into_creation_parts(
         self,
     ) -> (
-        Arc<crate::native::fragment_encoder::frozen::FragmentArtifact>,
-        NativePlacementAssignment,
+        Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
+        PlacementAssignment,
     ) {
         (self.fragment, self.assignment)
     }
@@ -1565,17 +1560,17 @@ impl ExpectedOutputSchema {
     }
 }
 
-fn native_submission_encoding_view<'a>(
+fn submission_encoding_view<'a>(
     handoff_id: u64,
     execution_id: QueryExecutionId,
-    plan: &'a crate::query_execution::artifact::native_submission::SubmissionPlanFacts,
-    native_bundle: &'a NativeFragmentAttachment,
+    plan: &'a crate::query_execution::artifact::submission::SubmissionPlanFacts,
+    bundle: &'a FragmentAttachment,
     schedule: &'a SchedulingPlan,
     options: &'a novarocks_execution::runtime::query_options::QueryOptions,
-) -> Result<NativeSubmissionEncodingView<'a>, DistributedQueryError> {
+) -> Result<SubmissionEncodingView<'a>, DistributedQueryError> {
     crate::query_execution::assembly::validate_artifact_fragment_sets(
         &plan.fragment_ids(),
-        native_bundle,
+        bundle,
         schedule,
     )
     .map_err(contract_error)?;
@@ -1586,11 +1581,11 @@ fn native_submission_encoding_view<'a>(
         .iter()
         .flat_map(|(&fragment_id, placements)| {
             placements.iter().map(move |placement| {
-                NativeSubmissionKey::new(placement.backend_idx, fragment_id, placement.task_key)
+                SubmissionKey::new(placement.backend_idx, fragment_id, placement.task_key)
             })
         })
         .collect::<Vec<_>>();
-    let root = NativeSubmissionKey::new(
+    let root = SubmissionKey::new(
         schedule.root_backend_idx,
         schedule.root_fragment_id,
         schedule.root_task_key,
@@ -1608,13 +1603,13 @@ fn native_submission_encoding_view<'a>(
         uses_result_buffer: plan_root.role().uses_result_buffer(),
     };
     validate_root_output_columns(plan_root.output_columns())?;
-    NativeSubmissionEncodingView::new(
+    SubmissionEncodingView::new(
         handoff_id,
         execution_id,
         keys,
         root,
         plan.clone(),
-        native_bundle,
+        bundle,
         schedule,
         options,
         root_fetch,
@@ -1715,17 +1710,17 @@ mod tests {
     ) -> Result<Vec<Option<Vec<u8>>>, novarocks_failure_types::FailureFact> {
         use novarocks_failure_types::FailureProjection;
         use novarocks_physical_plan::ResultValueDomain as D;
-        use novarocks_result_types::{
-            ClientRenderSchema, NativeRenderType as N, OpaqueRenderType as O, RenderColumn,
-            RenderField, RenderPresentation as P,
-        };
         use novarocks_result_render::{
             BoundedClientRowEncoder, ClientRowEncoder, RenderTurnStatus,
+        };
+        use novarocks_result_types::{
+            ClientRenderSchema, OpaqueRenderType as O, RenderColumn, RenderField,
+            RenderPresentation as P, RenderType as N,
         };
         assert_eq!(result.columns.len(), 1);
         assert_eq!(result.batches.len(), 1);
         let field = &result.columns[0];
-        let (native_type, presentation) = match domain {
+        let (render_type, presentation) = match domain {
             D::Hll => (N::Opaque(O::Hll), P::TrinoValue),
             D::Bitmap => (N::Opaque(O::Bitmap), P::TrinoValue),
             D::Object => (N::Opaque(O::Object), P::TrinoValue),
@@ -1754,7 +1749,7 @@ mod tests {
                 source_slot: None,
                 name: field.name().into(),
                 field: RenderField {
-                    native_type,
+                    render_type,
                     presentation,
                     nullable: field.nullable(),
                 },
@@ -1923,8 +1918,8 @@ mod tests {
     use super::{
         PreparedDistributedAttemptAffinity, PreparedDistributedTemplateIdentity,
         RuntimeFilterArtifactId, RuntimeFilterDeploymentAttachment, derive_task_key,
-        merge_catalog_properties, validate_bound_attempt_identity, validate_native_request_match,
-        validate_prepared_template_affinity,
+        merge_catalog_properties, validate_bound_attempt_identity,
+        validate_prepared_template_affinity, validate_request_match,
     };
     use novarocks_proto_codec::catalog::CatalogSet;
     use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
@@ -1949,27 +1944,27 @@ mod tests {
         let plan_seal = novarocks_query::api::PlanSeal::Version(
             novarocks_physical_plan::PlanVersionId::try_new([41; 16]).expect("plan version"),
         );
-        let native_identity = PreparedDistributedTemplateIdentity::new(41, plan_seal);
-        let exact_access_identity = native_identity.clone();
+        let identity = PreparedDistributedTemplateIdentity::new(41, plan_seal);
+        let exact_access_identity = identity.clone();
         let foreign_access_identity = PreparedDistributedTemplateIdentity::new(41, plan_seal);
 
-        validate_prepared_template_affinity(&native_identity, &exact_access_identity)
+        validate_prepared_template_affinity(&identity, &exact_access_identity)
             .expect("siblings minted together retain the same private token");
-        let error = validate_prepared_template_affinity(&native_identity, &foreign_access_identity)
+        let error = validate_prepared_template_affinity(&identity, &foreign_access_identity)
             .expect_err("equal scalar identities from separate assemblies must be rejected");
-        assert!(error.message().contains("another prepared Native template"));
+        assert!(error.message().contains("another prepared Template"));
     }
 
     #[test]
     fn request_binding_rejects_a_foreign_plan_seal_match() {
-        validate_native_request_match(true).expect("an exact request seal match is accepted");
-        let error = validate_native_request_match(false)
+        validate_request_match(true).expect("an exact request seal match is accepted");
+        let error = validate_request_match(false)
             .expect_err("a foreign request seal must not produce a bound typestate");
         assert!(error.message().contains("another sealed preparation plan"));
     }
 
     #[test]
-    fn attempt_access_rejects_a_cross_attempt_native_splice() {
+    fn attempt_access_rejects_a_cross_attempt_backend_splice() {
         let query_id = QueryId::new(43, 79);
         let first_execution =
             QueryExecutionId::new(query_id, AttemptId::new(1).expect("valid first attempt"))
@@ -2003,12 +1998,8 @@ mod tests {
             &exact_template,
             &foreign_affinity,
         )
-        .expect_err("access from another attempt must not splice onto the Native owner");
-        assert!(
-            error
-                .message()
-                .contains("another request-bound Native attempt")
-        );
+        .expect_err("access from another attempt must not splice onto the Owner");
+        assert!(error.message().contains("another request-bound Attempt"));
     }
 
     #[test]
@@ -2224,17 +2215,13 @@ mod tests {
                 use novarocks_failure_types::FailureProjection;
                 assert_eq!(
                     rows.unwrap_err(),
-                    novarocks_result_types::RootContractError::UnsupportedRenderType
-                        .failure_fact()
+                    novarocks_result_types::RootContractError::UnsupportedRenderType.failure_fact()
                 );
             } else if domain == D::Variant {
                 // IPC preserves the exact nominal bytes; arbitrary bytes do not
                 // become a valid Variant document when projected for a client.
                 let failure = rows.unwrap_err();
-                assert_eq!(
-                    failure.class(),
-                    novarocks_failure_types::FailureClass::Data
-                );
+                assert_eq!(failure.class(), novarocks_failure_types::FailureClass::Data);
                 assert_eq!(
                     failure.reason().domain(),
                     novarocks_failure_types::domain::RESULT.get()

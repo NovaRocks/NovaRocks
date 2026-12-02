@@ -148,7 +148,7 @@ impl OrderedQueue {
         request_max: usize,
     ) -> Option<BatchPrefix> {
         let head = self.front()?;
-        let run = head.intent.native_run_key();
+        let run = head.intent.backend_run_key();
         let mut prefix = BatchPrefix {
             items: 0,
             bytes: 0,
@@ -157,7 +157,7 @@ impl OrderedQueue {
         };
         let mut encoded_bytes = 0_usize;
         for entry in self.entries.values().take(allowance) {
-            if entry.intent.native_run_key() != run {
+            if entry.intent.backend_run_key() != run {
                 break;
             }
             let Some(bytes) = prefix.bytes.checked_add(entry.queued_bytes) else {
@@ -990,11 +990,9 @@ mod indexed_queue_tests {
     fn grant(value: u64) -> QueuedInputGrantRef {
         QueuedInputGrantRef::new(
             NonZeroU64::new(value).unwrap(),
-            crate::input::SendGeneration::new(
-                novarocks_coordination_types::AttemptActionId::new(
-                    NonZeroU64::new(value).unwrap(),
-                ),
-            ),
+            crate::input::SendGeneration::new(novarocks_coordination_types::AttemptActionId::new(
+                NonZeroU64::new(value).unwrap(),
+            )),
             64,
         )
     }
@@ -1306,10 +1304,10 @@ mod indexed_queue_tests {
             .advance(&mut dispatcher, effect, &mut turn, |_| Ok(()))
             .unwrap()
         else {
-            panic!("the configured atomic step must emit the whole Native batch");
+            panic!("the configured atomic step must emit the whole backend batch");
         };
         let EffectBody::SendBatch { batch, reservation } = emitted.body else {
-            panic!("expected the exact Native send batch");
+            panic!("expected the exact Send batch");
         };
         assert_eq!(reservation, ReservationToken(NonZeroU64::MIN));
         assert_eq!(

@@ -117,7 +117,7 @@ pub(super) fn validate_content_apply(
             "content application requires exact live positions and its own ordered data outputs",
         ));
     }
-    let route_type = PartitionHashAlgorithm::NativeExchangeV1;
+    let route_type = PartitionHashAlgorithm::ExchangeV1;
     if spec.route_keys.is_empty()
         || spec.route_keys.iter().collect::<BTreeSet<_>>().len() != spec.route_keys.len()
         || !spec.route_keys.iter().all(|&ordinal| {
@@ -129,7 +129,7 @@ pub(super) fn validate_content_apply(
     {
         errors.push(ValidationError::new(
             path,
-            "content application requires distinct native exchange hash content ordinals",
+            "content application requires distinct exchange hash content ordinals",
         ));
     }
     let summary = fragment.summaries().iter().find(|summary| {
@@ -183,7 +183,7 @@ pub(super) fn routes_agree(
     weighted.row_multiplicity == RowMultiplicity::SingleCopy
         && target.row_multiplicity == RowMultiplicity::SingleCopy
         && weighted_scheme == target_scheme
-        && weighted_scheme.definition.algorithm == PartitionHashAlgorithm::NativeExchangeV1
+        && weighted_scheme.definition.algorithm == PartitionHashAlgorithm::ExchangeV1
         && weighted_keys.len() == spec.route_keys.len()
         && target_keys.len() == spec.route_keys.len()
         && spec

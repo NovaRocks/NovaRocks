@@ -310,7 +310,7 @@ fn node() -> p::PhysicalNode {
                         output: p::ValueId::new(0),
                     },
                 ]),
-                comparator: OrderedComparisonAlgorithm::NativeScalarOrderV1,
+                comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
             },
         },
     }
@@ -447,7 +447,7 @@ fn expected() -> wire::PhysicalNode {
                                 output_value_id: Some(0),
                             },
                         ],
-                        comparator: wire::OrderedComparisonAlgorithm::NativeScalarOrderV1 as i32,
+                        comparator: wire::OrderedComparisonAlgorithm::ScalarOrderV1 as i32,
                     },
                 )),
             }),

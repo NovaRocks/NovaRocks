@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Explicit, development-only action loan from the Native Task host.
+//! Explicit, development-only action loan from the Task host.
 //! Observation cannot install this capability or release a publication.
 use crate::runtime::task::ExecutionResult;
 
 pub trait JoinBuildPublicationControl: Send + Sync {
     /// Called only at the existing sole data-publication point, outside its lock.
     fn before_publish(&self, node: usize) -> ExecutionResult<bool>;
-    /// A held development action uses the native action-control observation cadence.
+    /// A held development action uses the action-control observation cadence.
     fn is_held(&self) -> bool;
 }

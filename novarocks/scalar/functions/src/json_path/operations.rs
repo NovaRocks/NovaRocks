@@ -106,7 +106,7 @@ impl<'a, C, W: JsonWork> PathOperations<'a, C, W> for PreparedPathOperations<'a,
         if *op == JsonPathUnary::Plus {
             return Ok(if numeric(operand.as_native()) {
                 Ok(match operand {
-                    PathScalar::Native(value) => PathItem::Scalar(value),
+                    PathScalar::JsonValue(value) => PathItem::Scalar(value),
                     PathScalar::Number(value) => PathItem::Number(value),
                 })
             } else {
@@ -169,7 +169,7 @@ impl<'a, C, W: JsonWork> PathOperations<'a, C, W> for PreparedPathOperations<'a,
             JsonPathMethod::Floor(_) => unary_numeric(operand, ItemMethod::Floor, work),
             JsonPathMethod::Abs(_) => unary_numeric(operand, ItemMethod::Abs, work),
             JsonPathMethod::Datetime { template, .. } => {
-                let PathScalar::Native(Scalar::String(text)) = operand else {
+                let PathScalar::JsonValue(Scalar::String(text)) = operand else {
                     return Ok(Err(PathDataError::Type("character string")));
                 };
                 let result = if template.is_some() {
@@ -564,7 +564,7 @@ fn compare(
 }
 
 /// The same Functions rules determine static SQL recipes and validate the
-/// received program before a native task can install it.
+/// received program before a task can install it.
 pub fn resolve_path_operation(
     operation: PathOperation<'_>,
     arguments: &[Option<&FunctionValueType>],

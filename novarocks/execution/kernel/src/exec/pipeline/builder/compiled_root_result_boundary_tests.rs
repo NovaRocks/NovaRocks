@@ -80,12 +80,10 @@ pub(crate) fn boundary_program(project: Option<bool>) -> Arc<LocalProgram> {
     let fragment = builder
         .finish_definition(
             root,
-            FragmentSink::RootResult(Box::new(
-                novarocks_result_types::RootOutputContract::new(
-                    novarocks_result_types::RootProfileId::V1,
-                    novarocks_result_types::FrozenRootOutput::CountOnly,
-                ),
-            )),
+            FragmentSink::RootResult(Box::new(novarocks_result_types::RootOutputContract::new(
+                novarocks_result_types::RootProfileId::V1,
+                novarocks_result_types::FrozenRootOutput::CountOnly,
+            ))),
             PipelineDopDomain {
                 min: 1,
                 max: 1,

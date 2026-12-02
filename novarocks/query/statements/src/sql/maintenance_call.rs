@@ -17,11 +17,11 @@
 
 use std::collections::BTreeSet;
 
+use novarocks_sql::semantic::command::ProcedureArgumentModeSql;
 use novarocks_sql_parser::{
     Span,
     ast::{Expr, FunctionCall, Ident, Literal, LiteralKind, ObjectName, TrinoCall},
 };
-use novarocks_sql::semantic::command::ProcedureArgumentModeSql;
 
 use crate::api::{CommandError, CommandErrorKind};
 

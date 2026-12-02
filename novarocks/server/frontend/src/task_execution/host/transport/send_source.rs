@@ -28,12 +28,10 @@ use crate::{
         host::PreparedEffectJob,
         transport_withdrawal::AttemptEffectEnvelope,
     },
-    native::{
+    rpc::{
         apply_send_owner::{ApplySendPort, shared_apply_layouts},
         transport::Client,
-        transport_capacity::{
-            NativeTransportCapacity, TransportCapacityError, TransportCapacityLane,
-        },
+        transport_capacity::{RpcTransportCapacity, TransportCapacityError, TransportCapacityLane},
     },
     task_execution::host::{custody::storage_layouts, failure_lifecycle::LifecycleStarts},
 };
@@ -52,16 +50,16 @@ use novarocks_control_runtime_core::{
     scope::{ScopeError, WorkKind},
 };
 use novarocks_coordination_types::MonotonicClock;
-use novarocks_native_adapter::native_codec::NativeUnaryEncodingPlan;
+use novarocks_native_adapter::rpc_codec::UnaryEncodingPlan;
 use novarocks_task_codec::TransportBudget;
 use novarocks_types::BackendProcessId;
 use novarocks_workload_control::{
     WorkError,
-    joint_admission::{NativeAsyncActionAuthority, NativeAsyncActionQuote},
+    joint_admission::{RpcAsyncActionAuthority, RpcAsyncActionQuote},
 };
 use std::{alloc::Layout, collections::VecDeque, sync::Arc};
 
-/// Native, Physical, Action and Reply each dispose under an actual role.
+/// Backend, Physical, Action and Reply each dispose under an actual role.
 pub(super) const APPLY_DISPOSAL_ROLES: usize = 4;
 const ROLE_STORAGE: OwnedSlotNeed = OwnedSlotNeed {
     work_headers: 1,
@@ -73,7 +71,7 @@ const ROLE_STORAGE: OwnedSlotNeed = OwnedSlotNeed {
 /// The Core pays the exact transport quotas and the bound report/capture
 /// positions together, before emitting the passive reservation address.
 pub(crate) fn send_queue_resources(
-    layout: &NativeTransportCapacity,
+    layout: &RpcTransportCapacity,
     backend: BackendProcessId,
     lane: TransportCapacityLane,
     items: usize,
@@ -89,9 +87,9 @@ pub(crate) struct SendContext {
     pub(crate) registration: ActorRegistration,
     pub(crate) ledger: RuntimeLedger,
     pub(crate) scope: ScopeHandle,
-    pub(crate) layout: NativeTransportCapacity,
+    pub(crate) layout: RpcTransportCapacity,
     pub(crate) transport: TransportBudget,
-    pub(crate) authority: NativeAsyncActionAuthority,
+    pub(crate) authority: RpcAsyncActionAuthority,
     pub(crate) client: Client,
     pub(crate) apply: ApplySendPort,
     pub(crate) clock: Arc<dyn MonotonicClock>,
@@ -129,8 +127,8 @@ pub(crate) struct PreparedActorSend {
     effect: Arc<AttemptEffectEnvelope>,
     batch: PreparedSendBatch,
     context: SendContext,
-    quote: NativeAsyncActionQuote,
-    encoding: NativeUnaryEncodingPlan,
+    quote: RpcAsyncActionQuote,
+    encoding: UnaryEncodingPlan,
     reports: Arc<ActorSendReports>,
     lifecycle: Option<LifecycleStarts>,
 }
@@ -356,7 +354,7 @@ pub(super) fn cleanup_role(
 fn quote(
     operations: &[crate::task_execution::intent::OperationIntent],
     budget: TransportBudget,
-) -> Result<(NativeAsyncActionQuote, NativeUnaryEncodingPlan), WorkError> {
+) -> Result<(RpcAsyncActionQuote, UnaryEncodingPlan), WorkError> {
     let [effect, handoff, bound, result, retirement, send] =
         actor_transport_layouts(true).map_err(|_| WorkError::ArithmeticOverflow)?;
     let mut layouts = Vec::from([effect, handoff, bound, result, retirement, send]);
@@ -366,12 +364,12 @@ fn quote(
 
 pub(super) fn shared_source_layouts() -> Result<[Layout; 15], WorkError> {
     let local = storage_layouts().map_err(|_| WorkError::ArithmeticOverflow)?;
-    let native = shared_apply_layouts()?;
+    let apply_layouts = shared_apply_layouts()?;
     let disposal_value = [
-        native.native_value,
-        native.physical_value,
-        native.action_value,
-        native.reply_value,
+        apply_layouts.rpc_value,
+        apply_layouts.physical_value,
+        apply_layouts.action_value,
+        apply_layouts.reply_value,
     ]
     .into_iter()
     .max_by_key(Layout::size)
@@ -387,11 +385,11 @@ pub(super) fn shared_source_layouts() -> Result<[Layout; 15], WorkError> {
         local.panic_sink,
         Layout::array::<ReportedWork>(APPLY_DISPOSAL_ROLES)
             .map_err(|_| WorkError::ArithmeticOverflow)?,
-        native.origin,
-        native.reply_backing,
-        native.physical_return_cell,
-        native.disposal_input,
-        native.disposal_input,
+        apply_layouts.origin,
+        apply_layouts.reply_backing,
+        apply_layouts.physical_return_cell,
+        apply_layouts.disposal_input,
+        apply_layouts.disposal_input,
         disposal_value,
     ])
 }

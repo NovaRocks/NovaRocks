@@ -2,8 +2,8 @@ use anyhow::{Context, Result, bail};
 use novarocks_cluster_harness::reference_inputs::{ReferenceInput, ResolvedReference};
 use novarocks_cluster_harness::{
     CrossProcessChildEnvironment, CrossProcessCluster, CrossProcessConfigOverlay,
-    CrossProcessNativeFaultProxyConfig, CrossProcessRootReplyFaultConfig, LaunchProfile,
-    NativeTrustFixture, PrelaunchConfigCheck, TestClusterOwner,
+    CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, LaunchProfile,
+    PrelaunchConfigCheck, RpcTrustFixture, TestClusterOwner,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -121,16 +121,16 @@ pub struct ScenarioHeavyReason {
 #[derive(Debug, Clone, Default)]
 pub struct ScenarioLaunchConfig {
     /// Optional fixture-frozen startup limit. The enclosing work budget also
-    /// applies and remains available to independent post-native fixture work.
-    pub native_startup_deadline: Option<Instant>,
+    /// applies and remains available to independent post fixture work.
+    pub startup_deadline: Option<Instant>,
     pub child_environment: CrossProcessChildEnvironment,
     pub config_overlay: CrossProcessConfigOverlay,
-    /// Opt-in bounded Native TCP proxies keyed by BE index. Empty preserves
+    /// Opt-in bounded TCP fault proxies keyed by BE index. Empty preserves
     /// direct production endpoints for ordinary scenarios.
-    pub native_fault_proxies: CrossProcessNativeFaultProxyConfig,
-    /// Opt-in complete Native RootReply message faults; None preserves TCP routing.
-    pub native_root_reply_fault: Option<CrossProcessRootReplyFaultConfig>,
-    pub native_trust_fixture: NativeTrustFixture,
+    pub fault_proxies: CrossProcessRpcFaultProxyConfig,
+    /// Opt-in complete RootReply RPC faults; None preserves TCP routing.
+    pub rpc_root_reply_fault: Option<CrossProcessRootReplyFaultConfig>,
+    pub rpc_trust_fixture: RpcTrustFixture,
 }
 
 pub struct ScenarioContext {
@@ -170,7 +170,7 @@ struct ScenarioEvidence<'a> {
     source_revision: String,
     source_dirty: bool,
     source_tree_sha256: String,
-    runner_native_build_identity: String,
+    runner_build_identity: String,
     runner_executable: String,
     cargo_lock_sha256: String,
     platform: ScenarioPlatformIdentity,
@@ -457,7 +457,7 @@ impl ScenarioContext {
             source_revision: source.revision,
             source_dirty: source.dirty,
             source_tree_sha256: source.tree_sha256,
-            runner_native_build_identity: self.build.native_build_identity.to_string(),
+            runner_build_identity: self.build.build_identity.to_string(),
             runner_executable,
             cargo_lock_sha256: sha256_file(&repository.join("Cargo.lock"))?,
             platform: scenario_platform_identity()?,
@@ -492,7 +492,7 @@ impl ScenarioContext {
         TestClusterOwner::shutdown(&mut self.handle)
     }
 
-    /// Launch a peer native cluster for a focused multi-cluster scenario.
+    /// Launch a peer cluster for a focused multi-cluster scenario.
     /// The peer shares the runner binary and base configuration, while the
     /// caller owns an isolated runtime directory and its explicit overlay.
     pub fn launch_peer_cluster(
@@ -554,7 +554,7 @@ impl ScenarioContext {
                 .min(self.deadline.saturating_duration_since(Instant::now())),
             child_environment: launch_config.child_environment,
             config_overlay: launch_config.config_overlay,
-            native_trust_fixture: launch_config.native_trust_fixture,
+            rpc_trust_fixture: launch_config.rpc_trust_fixture,
         };
         // Peer roles inherit the same admitted run, work clock and cleanup
         // reserve. An ordinary role still receives no test-session authority.
@@ -562,7 +562,7 @@ impl ScenarioContext {
         let mut handle = CrossProcessCluster::launch_with_fixture_budget(
             options,
             plan,
-            CrossProcessNativeFaultProxyConfig::default(),
+            CrossProcessRpcFaultProxyConfig::default(),
             None,
             prelaunch_check,
             None,

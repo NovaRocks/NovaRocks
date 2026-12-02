@@ -50,7 +50,7 @@ fn no_stop_or_abort(f: &Fixture, activation: AttemptActivationIdentity) {
 fn no_resolve_or_finish(f: &Fixture, activation: AttemptActivationIdentity) {
     assert!(!f.effects.iter().any(|e| matches!(e.body,
         LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { activation: a, .. })
-        | LogicalEffectBody::Native(NativeEffect::FinishResources { activation: a }) if a == activation)));
+        | LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
 }
 fn take_aborts(
     f: &mut Fixture,
@@ -135,7 +135,7 @@ fn positive(
     assert!(!attempt(f, activation).cleanup_complete);
     assert!(!f.effects.iter().any(|effect| matches!(effect.body,
         LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTracking { activation: a, .. })
-        | LogicalEffectBody::Native(NativeEffect::AbandonResources { activation: a }) if a == activation)));
+        | LogicalEffectBody::Backend(BackendEffect::AbandonResources { activation: a }) if a == activation)));
     if f.core.facts().supervision_failure().is_none() {
         assert_eq!(
             attempt(f, activation).cleanup_path,
@@ -171,10 +171,13 @@ fn finish_positive(
             kind: ObligationKind::RunningWork,
         }),
     );
-    assert!(!f.effects.iter().any(|e| matches!(e.body, LogicalEffectBody::Native(NativeEffect::FinishResources { activation: a }) if a == activation)));
+    assert!(!f.effects.iter().any(|e| matches!(e.body, LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
     f.exit(resolve.action);
-    let resources = f.take(|b| matches!(b, LogicalEffectBody::Native(NativeEffect::FinishResources { activation: a }) if *a == activation));
-    f.result(resources.action, ActionResult::Native(NativeFact::Applied));
+    let resources = f.take(|b| matches!(b, LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if *a == activation));
+    f.result(
+        resources.action,
+        ActionResult::Backend(BackendFact::Applied),
+    );
     assert!(!attempt(f, activation).cleanup_complete);
     f.exit(resources.action);
     if !local_already_exited {
@@ -187,7 +190,7 @@ fn finish_positive(
     assert!(attempt(f, activation).cleanup_complete);
     assert!(
         !f.core.facts().protocol_join_ready(),
-        "the original Native Run action is still held"
+        "the original backend Run action is still held"
     );
 }
 fn established_completion() -> (Fixture, Vec<ParticipationRef>) {

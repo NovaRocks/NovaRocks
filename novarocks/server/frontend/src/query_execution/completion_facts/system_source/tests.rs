@@ -65,9 +65,7 @@ async fn source_in(
     source_in_registry(
         blocking,
         scope,
-        Arc::new(
-            novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap(),
-        ),
+        Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
     )
     .await
 }
@@ -157,7 +155,7 @@ async fn raw_provider_failure_and_cursor_remain_when_independent_health_is_unpro
     let mut borrowed = Box::pin(source.next_inventory());
     assert!(futures::poll!(borrowed.as_mut()).is_pending());
     drop(borrowed);
-    let health = StatementNativeHealthFailure::actual_exit_unproven(
+    let health = StatementBackendHealthFailure::actual_exit_unproven(
         "independent original health",
         Arc::new(std::io::Error::other("held health cause")),
     );

@@ -20,7 +20,6 @@
 use super::{
     property_cpu_context::PropertyCpuContext, table_mutation_action::PreparedTableMutationInput,
 };
-use novarocks_sql_parser::ast::{AstVec, StatementProperty, TrinoCreateTable};
 use novarocks_query::{
     api::{CatalogTablePropertyBinding, CommandContext},
     session_error::{QueryServiceError, QueryServiceErrorKind},
@@ -37,6 +36,7 @@ use novarocks_sql::{
     compiler::SqlCompileControl,
     semantic::{TableColumnDef, command::CreateTableSqlCommand},
 };
+use novarocks_sql_parser::ast::{AstVec, StatementProperty, TrinoCreateTable};
 use novarocks_type_contract::{CompilePhase, PureCompileControl};
 use std::sync::Arc;
 

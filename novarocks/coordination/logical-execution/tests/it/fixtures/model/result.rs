@@ -595,7 +595,9 @@ impl ResultPort {
     pub(crate) fn cancel(&mut self, f: &mut Fixture) {
         self.history.0.push(Event::Cancelled);
         self.client_winner.get_or_insert(ClientWinner::Cancelled);
-        f.send(LogicalInput::Cancelled(novarocks_logical_execution::cancel::LogicalCancellationReason::ClientDisconnected));
+        f.send(LogicalInput::Cancelled(
+            novarocks_logical_execution::cancel::LogicalCancellationReason::ClientDisconnected,
+        ));
     }
     pub(crate) fn close_consumer(&mut self, f: &mut Fixture) {
         self.closed = true;

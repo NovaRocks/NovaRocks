@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native kernel-instance projection for fragment submission.
+//! RPC kernel-instance projection for fragment submission.
 //!
 //! The execution kernel prepares one fragment instance from a small set of
 //! facts: its query, its kernel key, its instance ordinal, its initial scan
@@ -35,14 +35,14 @@ use novarocks_execution::runtime::task::{
 };
 use novarocks_execution_contract::task_execution::descriptor::TaskDescriptor;
 use novarocks_execution_contract::{FragmentNodeId, FragmentSinkKind};
+use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::lifecycle::ScanRangeParams;
 use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_proto::novarocks as proto;
 use novarocks_types::{BackendProcessId, QueryId};
 
 /// The immutable Execution facts of one fragment instance.
 #[derive(Debug)]
-pub struct NativeTaskInstanceInput {
+pub struct RpcTaskInstanceInput {
     pub query_id: QueryId,
     pub backend_process_id: BackendProcessId,
     pub task_key: TaskKey,
@@ -95,7 +95,7 @@ pub fn project_task_instance(
     assignment: proto::TaskAssignment,
     query_options: QueryOptions,
     sink_kind: FragmentSinkKind,
-) -> Result<NativeTaskInstanceInput, ProtocolError> {
+) -> Result<RpcTaskInstanceInput, ProtocolError> {
     let path = assignment_path();
     let ordinal = i32::try_from(assignment.instance_ordinal).map_err(|_| {
         error(
@@ -163,7 +163,7 @@ pub fn project_task_instance(
         .collect::<BTreeMap<_, _>>();
 
     let identity = descriptor.identity();
-    Ok(NativeTaskInstanceInput {
+    Ok(RpcTaskInstanceInput {
         query_id: identity.query_execution_id().query_id(),
         backend_process_id: identity.backend_process_id(),
         task_key: TaskKey::new(descriptor.task_key()),
@@ -177,7 +177,7 @@ pub fn project_task_instance(
     })
 }
 
-/// Decodes one native scan-range payload outside a complete task assignment.
+/// Decodes one RPC scan-range payload outside a complete task assignment.
 ///
 /// This is used by role-local fixtures which construct otherwise validated
 /// fragment inputs. A task's own initial scan ranges are decoded by
@@ -197,14 +197,14 @@ fn decode_scan_range_params_at(
         error(
             path.clone().field("range"),
             ProtocolErrorKind::MissingField,
-            "native ScanRangeParams requires range",
+            "ScanRangeParams requires range",
         )
     })?;
     range.kind.as_ref().ok_or_else(|| {
         error(
             path.clone().field("range").field("kind"),
             ProtocolErrorKind::MissingField,
-            "native ScanRange requires kind",
+            "ScanRange requires kind",
         )
     })?;
     ScanRangeParams::parse(src.clone())

@@ -229,7 +229,7 @@ fn original_component_range_value_comparison_keeps_unknown_false_and_equality_mo
 }
 
 #[test]
-fn value_comparison_uses_original_native_float_canonical_equality() {
+fn value_comparison_uses_original_float_canonical_equality() {
     let (owner, tracker) = owner_with_tracker();
     let types = [FunctionValueType::new(DataType::Float64, true)];
     let spec = KeySpec::new(&types, &[NullPolicy::Unmatchable], owner.as_ref(), &|| {

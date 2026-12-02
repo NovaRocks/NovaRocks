@@ -438,9 +438,7 @@ mod tests {
         internal_result_cpu::InternalResultCpuOwner, maintenance::io_admission::MetadataIoAdmission,
     };
     use crate::wake::StatusIntakeWake;
-    use novarocks_query::{
-        cancellation::QueryCancellationView, cpu::QueryBlockingExecutorConfig,
-    };
+    use novarocks_query::{cancellation::QueryCancellationView, cpu::QueryBlockingExecutorConfig};
     use novarocks_state_store::{
         StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreExecutionRequests,
         StateStoreReadExecution,
@@ -588,10 +586,7 @@ mod tests {
         let (_product, repository) = crate::mv::domain::test_admission::keyed_product().await;
         let entrance = crate::mv::domain::test_admission::management_entrance();
         let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-            novarocks_mv::readiness::MvKeyedReadinessService::new(
-                repository,
-                Arc::default(),
-            ),
+            novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default()),
             tokio::runtime::Handle::current(),
             entrance.clone(),
         ));
@@ -621,12 +616,10 @@ mod tests {
         };
         let sql = "SELECT 1 AS id FROM ice.db.orders";
         let planning = ConnectorControlPlanningPin::new(
-            Arc::new(
-                novarocks_catalog::test_support::test_control_binding_for(
-                    novarocks_spi::connector::ConnectorInstanceId::parse("ice").unwrap(),
-                    8,
-                ),
-            ),
+            Arc::new(novarocks_catalog::test_support::test_control_binding_for(
+                novarocks_spi::connector::ConnectorInstanceId::parse("ice").unwrap(),
+                8,
+            )),
             || {},
         );
         let owner = novarocks_spi::connector::ConnectorProviderBindingKey {

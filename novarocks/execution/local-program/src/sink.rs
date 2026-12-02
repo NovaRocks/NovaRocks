@@ -732,7 +732,7 @@ fn validate_branch_core<E: From<StaticSinkError>>(
                 }
                 StaticStreamRouting::HierarchicalHashV1
                 | StaticStreamRouting::ConditionalKeyV1 { .. } => {
-                    PartitionHashAlgorithm::NativeHierarchicalV1.supports_partition_value_type(node)
+                    PartitionHashAlgorithm::HierarchicalV1.supports_partition_value_type(node)
                 }
             }
         });

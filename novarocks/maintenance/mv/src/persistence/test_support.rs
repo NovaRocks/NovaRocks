@@ -632,7 +632,7 @@ pub use keyed_fixture::{
 ///
 /// Each branch has its own occurrence and shares the physical branch field.
 /// The first branch's final output concatenates an owned literal to `k`.
-/// These are real document/Current codec inputs, not a native CREATE execution.
+/// These are real document/Current codec inputs, not a CREATE execution.
 pub fn union_all_keyed_projection_fixture(
     target: crate::product::MvTarget,
     snapshot: Option<i64>,

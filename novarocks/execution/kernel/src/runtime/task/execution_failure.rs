@@ -279,10 +279,7 @@ impl ExecutionFailure {
         &self,
         fact: novarocks_failure_types::FailureFact,
     ) -> novarocks_execution_contract::status::SafeDetail {
-        struct Summary<'a>(
-            &'a ExecutionFailure,
-            novarocks_failure_types::FailureFact,
-        );
+        struct Summary<'a>(&'a ExecutionFailure, novarocks_failure_types::FailureFact);
         impl fmt::Display for Summary<'_> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 let fact = self.1;

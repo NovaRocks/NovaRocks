@@ -17,10 +17,10 @@
 
 //! Profile handoff and original diagnostic observation boundaries.
 
-use crate::native::task_result_transport::{FinalTaskInfoRead, TaskResultTransport};
 use crate::query_execution::internal_consumer::profile::{
     ReadyProfileComputation, profile_computation_consumer,
 };
+use crate::rpc::task_result_transport::{FinalTaskInfoRead, TaskResultTransport};
 use crate::task_execution::profile_diagnostics::{
     ProfileDiagnosticClosure, ProfileDiagnosticMissing, ProfileTaskDiagnostic,
 };
@@ -89,7 +89,7 @@ struct OriginalProfileProgressTrace<'a> {
     stage: &'static str,
     binding: &'a crate::query_execution::logical_binding::LogicalAttemptBindingCell,
     installed: &'a crate::task_execution::host::install::InstalledAttemptHost,
-    peer: &'a crate::native::task_transport::tests::Loopback,
+    peer: &'a crate::rpc::task_transport::tests::Loopback,
 }
 impl OriginalProfileProgressTrace<'_> {
     fn report(&self) {
@@ -174,7 +174,7 @@ async fn drive_original_profile_source_with_trace<F: Future>(
     let mut future = Box::pin(future);
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            crate::query_execution::native_execution_adapter::source_cohort::tests::drive(joint);
+            crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(joint);
             if let Poll::Ready(result) = futures::poll!(future.as_mut()) {
                 return result;
             }
@@ -217,12 +217,12 @@ async fn drive_original_profile_source_with_trace<F: Future>(
 /// Same actual recipe/consumer/Root/Source for both original named tests.
 /// The held transport is a component I/O stub, never a real BE/RPC claim.
 async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool) {
-    use crate::fixtures::native_recipe::{
+    use crate::fixtures::recipe::{
         OriginalRecipeContext, OriginalRecipeDiagnostics, OriginalRecipeOperands,
         PreparedOriginalRecipeProcess, RecipeRoot, count_description,
         install_original_recipe_with_diagnostics, prepare_original_recipe_process_with_budgets,
     };
-    use crate::native::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
+    use crate::rpc::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
     use novarocks_coordination_types::MonotonicClock;
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
     use novarocks_workload_control::{
@@ -505,18 +505,18 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         .unwrap();
     drop(fixture);
     business.release();
-    crate::query_execution::native_execution_adapter::source_cohort::tests::drive(&mut joint);
+    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(&mut joint);
     tokio::time::timeout(Duration::from_secs(5), scope.wait_released())
         .await
         .unwrap();
     drop(scope);
     workload.close_admission();
-    crate::query_execution::native_execution_adapter::source_cohort::tests::drive(&mut joint);
+    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(&mut joint);
     assert!(workload.shutdown().is_ok());
     data.drain_original_apply_until(std::time::Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
-    data.drain_native_outgoing_until(std::time::Instant::now() + Duration::from_secs(5))
+    data.drain_rpc_outgoing_until(std::time::Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
     assert!(peer.settle().await);
@@ -536,8 +536,8 @@ async fn fixed_profile_deadline_freezes_pending_before_the_original_rpc_returns_
 /// Explicit caller custody of one existing actual process/recipe. This groups
 /// originals only; every installation/progress/exit uses the shared fixture.
 struct IndependentProfileSource {
-    data: crate::native::data_runtime::FrontendDataRuntime,
-    peer: crate::native::task_transport::tests::Loopback,
+    data: crate::rpc::data_runtime::FrontendDataRuntime,
+    peer: crate::rpc::task_transport::tests::Loopback,
     fixture: crate::fixtures::FrontendFixture,
     process: Arc<crate::control_runtime::FrontendAttemptRuntime>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
@@ -545,9 +545,9 @@ struct IndependentProfileSource {
     workload: novarocks_workload_control::WorkloadControl,
     supervisor: novarocks_query::coordination::LogicalExecutionSupervisor,
     capacity: novarocks_workload_control::ResultCapacityHandle,
-    logical: crate::fixtures::native_recipe::ActualLogicalCase,
+    logical: crate::fixtures::recipe::ActualLogicalCase,
     installed: Arc<crate::task_execution::host::install::InstalledAttemptHost>,
-    cohort: crate::query_execution::native_execution_adapter::source_cohort::NativeSourceCohort,
+    cohort: crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
     output: crate::query_execution::internal_consumer::profile::ProfileComputationOutput,
     consumer: Arc<dyn InternalComputationConsumer>,
     scope: novarocks_workload_control::WorkScope,
@@ -561,12 +561,12 @@ impl IndependentProfileSource {
         namespace: novarocks_types::identity::QueryProcessNamespace,
         consumer_for_actual_source: Option<Arc<dyn InternalComputationConsumer>>,
     ) -> Self {
-        use crate::fixtures::native_recipe::{
+        use crate::fixtures::recipe::{
             OriginalRecipeContext, OriginalRecipeOperands, PreparedOriginalRecipeProcess,
             RecipeRoot, count_description, install_original_recipe,
             prepare_original_recipe_process_with_namespace,
         };
-        use crate::native::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
+        use crate::rpc::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
         use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
         use novarocks_workload_control::{
             ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
@@ -639,10 +639,7 @@ impl IndependentProfileSource {
         let graph = logical.probe.graph_capture.lock().unwrap().take().unwrap();
         let root = graph.root;
         let expected = graph.tasks.iter().map(|task| task.identity()).collect();
-        peer.enable_single_root_lifecycle(
-            root,
-            novarocks_result_types::RootOutputKind::CountOnly,
-        );
+        peer.enable_single_root_lifecycle(root, novarocks_result_types::RootOutputKind::CountOnly);
         Self {
             data,
             peer,
@@ -667,8 +664,7 @@ impl IndependentProfileSource {
     }
     async fn original_ready(
         &mut self,
-    ) -> Result<novarocks_query::api::ExecutionOutputObligation, QueryExecutionError>
-    {
+    ) -> Result<novarocks_query::api::ExecutionOutputObligation, QueryExecutionError> {
         let ready = self.logical.ready.take().unwrap();
         drive_original_profile_source_with_trace(
             &mut self.fixture,
@@ -745,7 +741,7 @@ impl IndependentProfileSource {
             .unwrap();
         drop(self.fixture);
         self.business.release();
-        crate::query_execution::native_execution_adapter::source_cohort::tests::drive(
+        crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
             &mut self.joint,
         );
         watchdog(
@@ -755,7 +751,7 @@ impl IndependentProfileSource {
         .await;
         drop(self.scope);
         self.workload.close_admission();
-        crate::query_execution::native_execution_adapter::source_cohort::tests::drive(
+        crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
             &mut self.joint,
         );
         assert!(self.workload.shutdown().is_ok());
@@ -764,7 +760,7 @@ impl IndependentProfileSource {
             .await
             .unwrap();
         self.data
-            .drain_native_outgoing_until(std::time::Instant::now() + Duration::from_secs(5))
+            .drain_rpc_outgoing_until(std::time::Instant::now() + Duration::from_secs(5))
             .await
             .unwrap();
         assert!(self.peer.settle().await);
@@ -787,7 +783,7 @@ async fn actual_foreign_old_claim_and_cut_cannot_consume_new_profile_custody() {
         .await;
 
     let mut next = IndependentProfileSource::new(QueryProcessNamespace::new(7102), None).await;
-    // Its original offer is already staged/bound, while the existing Native
+    // Its original offer is already staged/bound, while the existing
     // release_activation gate prevents this actual source's consumer starting.
     let mut stale = IndependentProfileSource::new(
         QueryProcessNamespace::new(7103),

@@ -368,7 +368,8 @@ mod tests {
 
     #[test]
     fn last_sql_mode_assignment_wins_without_mutating_session() {
-        let query = |sql: &str| novarocks_sql_parser::parser::parse_query(sql).expect("fixture parses");
+        let query =
+            |sql: &str| novarocks_sql_parser::parser::parse_query(sql).expect("fixture parses");
         let session = semantics("ERROR_IF_OVERFLOW,ALLOW_THROW_EXCEPTION");
         for sql in [
             "WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW', sql_mode = 32 SELECT 1",

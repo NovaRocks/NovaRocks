@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Role-neutral native submission assembly helpers.
+//! Role-neutral submission assembly helpers.
 
 use std::collections::BTreeSet;
 #[cfg(test)]
@@ -31,8 +31,8 @@ use arrow::record_batch::RecordBatch;
 use crate::query_execution::artifact::FragmentId;
 #[cfg(test)]
 use crate::query_execution::attempt_plan_facts::PlanOutputColumn;
-use crate::query_execution::native_fragment::NativeFragmentAttachment;
 use crate::query_execution::schedule::SchedulingPlan;
+use crate::query_execution::static_fragment::FragmentAttachment;
 #[cfg(test)]
 use novarocks_execution::exec::chunk::Chunk;
 
@@ -231,7 +231,7 @@ fn same_unit_timestamp_metadata_mismatch(expected: &DataType, actual: &DataType)
 }
 
 /// Validate the submitted fragment owns a supported static sink.
-pub fn ensure_native_fragment_sink_supported(
+pub fn ensure_fragment_sink_supported(
     fragment_id: FragmentId,
     is_root: bool,
     has_stream_edge: bool,
@@ -242,19 +242,23 @@ pub fn ensure_native_fragment_sink_supported(
 
     let dynamic_sink = "unowned fragment sink";
     Err(format!(
-        "native submission cannot encode {dynamic_sink} for fragment {fragment_id}; \
+        "submission cannot encode {dynamic_sink} for fragment {fragment_id}; \
          the completed plan must declare a supported static sink"
     ))
 }
 
 pub(crate) fn validate_artifact_fragment_sets(
     expected: &BTreeSet<FragmentId>,
-    native_bundle: &NativeFragmentAttachment,
+    bundle: &FragmentAttachment,
     scheduling: &SchedulingPlan,
 ) -> Result<(), String> {
-    let native = native_bundle.fragment_ids().collect::<BTreeSet<_>>();
-    if &native != expected {
-        return Err(fragment_set_mismatch("native", expected, &native));
+    let compiled_fragment_ids = bundle.fragment_ids().collect::<BTreeSet<_>>();
+    if &compiled_fragment_ids != expected {
+        return Err(fragment_set_mismatch(
+            "native",
+            expected,
+            &compiled_fragment_ids,
+        ));
     }
     let scheduled = scheduling.fragment_ids().collect::<BTreeSet<_>>();
     if &scheduled != expected {
@@ -279,13 +283,13 @@ pub(crate) fn validate_scheduling_placements(plan: &SchedulingPlan) -> Result<()
     for (&fragment_id, placements) in &plan.by_fragment {
         if placements.is_empty() {
             return Err(format!(
-                "native scheduling plan fragment {fragment_id} has no placements"
+                "scheduling plan fragment {fragment_id} has no placements"
             ));
         }
         for (placement_index, placement) in placements.iter().enumerate() {
             if placement.fragment_id != fragment_id {
                 return Err(format!(
-                    "native scheduling plan map key {fragment_id} does not match placement \
+                    "scheduling plan map key {fragment_id} does not match placement \
                      {placement_index} fragment_id {}",
                     placement.fragment_id
                 ));
@@ -324,10 +328,10 @@ mod tests {
     }
 
     #[test]
-    fn validates_native_sink_and_output_roles() {
-        ensure_native_fragment_sink_supported(7, false, true).expect("stream sink is supported");
+    fn validates_sink_and_output_roles() {
+        ensure_fragment_sink_supported(7, false, true).expect("stream sink is supported");
         assert!(
-            ensure_native_fragment_sink_supported(10, false, false)
+            ensure_fragment_sink_supported(10, false, false)
                 .expect_err("unowned dynamic sink must be rejected")
                 .contains("unowned fragment sink")
         );

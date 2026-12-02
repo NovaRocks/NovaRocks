@@ -238,9 +238,9 @@ impl TerminalTrace {
                 AttemptInputClaim {
                     source,
                     input: id,
-                    native_cut: Some(AttemptSourceCut {
-                        source: sources.native,
-                        tail: (source == sources.native).then_some(id),
+                    backend_cut: Some(AttemptSourceCut {
+                        source: sources.backend_source,
+                        tail: (source == sources.backend_source).then_some(id),
                     }),
                     selected_cut: Some(AttemptSourceCut {
                         source: sources.observation,
@@ -327,9 +327,9 @@ impl TerminalTrace {
     ) -> Result<(), AttemptFailure> {
         let input = AttemptInputId(self.next_id());
         let now = self.core.execution.monotonic_now();
-        let source = self.core.sources.native;
+        let source = self.core.sources.backend_source;
         self.core
-            .begin_native_prefix(
+            .begin_prefix(
                 now,
                 AttemptSourceCut {
                     source,
@@ -340,7 +340,7 @@ impl TerminalTrace {
         if let Some(receipt) = receipt {
             assert!(
                 self.core
-                    .apply_native(
+                    .apply_backend(
                         now,
                         source,
                         input,
@@ -685,7 +685,7 @@ fn current_identity_violation_remains_fatal(root_finished: bool) {
         kind,
         cause: HostProjectedFailure {
             original: HostFailureRef(id(open.get())),
-            kind: HostFailureKind::NativeTransport,
+            kind: HostFailureKind::RpcTransport,
             class,
             site: AttemptFailureSite::Participation(participation),
         },
@@ -782,7 +782,7 @@ fn current_identity_violation_remains_fatal(root_finished: bool) {
         AttemptFailureClass::ContractViolation,
     );
     let expected =
-        AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::NativeTransport(fatal.cause)));
+        AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::RpcTransport(fatal.cause)));
     let (result, mut effects) = observe(
         &mut trace,
         reopen_at,
@@ -926,7 +926,7 @@ fn covered_exhaustion_follows_required_unproven_task_and_exact_terminal_control(
                         },
                         cause: HostProjectedFailure {
                             original: HostFailureRef(id(open.get())),
-                            kind: HostFailureKind::NativeTransport,
+                            kind: HostFailureKind::RpcTransport,
                             class: AttemptFailureClass::ExecutionFailure,
                             site: AttemptFailureSite::Participation(participation),
                         },
@@ -1317,7 +1317,7 @@ fn covered_exhaustion_preserves_healthy_sibling_phases_and_deadlines() {
                         },
                         cause: HostProjectedFailure {
                             original: HostFailureRef(id(second_peer.0.get())),
-                            kind: HostFailureKind::NativeTransport,
+                            kind: HostFailureKind::RpcTransport,
                             class: AttemptFailureClass::ExecutionFailure,
                             site: AttemptFailureSite::Participation(peer),
                         },
@@ -1514,7 +1514,7 @@ fn covered_exhaustion_respects_the_exact_root_terminal_before_seal() {
                         },
                         cause: HostProjectedFailure {
                             original: HostFailureRef(trace.next_id()),
-                            kind: HostFailureKind::NativeTransport,
+                            kind: HostFailureKind::RpcTransport,
                             class: AttemptFailureClass::ExecutionFailure,
                             site: AttemptFailureSite::Participation(participation),
                         },
@@ -1713,7 +1713,7 @@ fn accepted_failing_task_takes_precedence_over_its_covered_exhaustion() {
                         },
                         cause: HostProjectedFailure {
                             original: HostFailureRef(trace.next_id()),
-                            kind: HostFailureKind::NativeTransport,
+                            kind: HostFailureKind::RpcTransport,
                             class: AttemptFailureClass::ExecutionFailure,
                             site: AttemptFailureSite::Participation(participation),
                         },
@@ -1792,7 +1792,7 @@ fn accepted_failing_task_takes_precedence_over_its_covered_exhaustion() {
                     {
                         (sources.actor, AttemptInput::Timer)
                     }
-                    (InputSelection::Prefer(source), None) if source == sources.native => {
+                    (InputSelection::Prefer(source), None) if source == sources.backend_source => {
                         control_ready = true;
                         break;
                     }
@@ -1844,7 +1844,7 @@ fn accepted_failing_task_takes_precedence_over_its_covered_exhaustion() {
 }
 
 #[test]
-fn successful_seal_releases_queued_startup_without_native_dispatch() {
+fn successful_seal_releases_queued_startup_without_backend_dispatch() {
     use crate::port_output::{AttemptTerminal, AttemptToLogicalBody};
     use novarocks_coordination_types::{
         AttemptAuthorizationDecision, AttemptAuthorizationRef, AttemptIssueSettlement,
@@ -2342,7 +2342,7 @@ fn create_identity_mismatch_asks_qa_about_original_process_replacement() {
         }));
         let step = trace.handle_input(
             now,
-            sources.native,
+            sources.backend_source,
             AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
                 generation,
                 reply: OperationReply {
@@ -2361,7 +2361,7 @@ fn create_identity_mismatch_asks_qa_about_original_process_replacement() {
             },
         ] = effects.as_slice()
         else {
-            panic!("the failed Native prefix must issue the original QA replacement question");
+            panic!("the failed backend prefix must issue the original QA replacement question");
         };
         let AttemptToLogicalBody::PreReadyReplacementQuery {
             token,
@@ -2489,9 +2489,9 @@ fn root_read_projection_waits_for_exact_installation_not_create_reply() {
                 AttemptInputClaim {
                     source,
                     input: current,
-                    native_cut: Some(AttemptSourceCut {
-                        source: sources.native,
-                        tail: (source == sources.native).then_some(current),
+                    backend_cut: Some(AttemptSourceCut {
+                        source: sources.backend_source,
+                        tail: (source == sources.backend_source).then_some(current),
                     }),
                     selected_cut: Some(AttemptSourceCut {
                         source: sources.observation,
@@ -2548,7 +2548,7 @@ fn root_read_projection_waits_for_exact_installation_not_create_reply() {
                     {
                         (sources.actor, AttemptInput::Timer)
                     }
-                    (InputSelection::Prefer(source), None) if source == sources.native => {
+                    (InputSelection::Prefer(source), None) if source == sources.backend_source => {
                         assert_eq!(pending.round_result, Some(Ok(())));
                         return roots;
                     }
@@ -2578,7 +2578,7 @@ fn root_read_projection_waits_for_exact_installation_not_create_reply() {
         let reply = |core: &mut Core, reply| {
             let pending = step(
                 core,
-                sources.native,
+                sources.backend_source,
                 AttemptInput::Executor(ExecutorFact::Operation(reply)),
             );
             finish(core, pending)
@@ -2677,10 +2677,10 @@ fn pending_seal_recovers_only_after_exact_terminal_and_new_catch_up() {
     let start = core.execution.monotonic_now();
     let at = |seconds| start.saturating_add(Duration::from_secs(seconds));
     let source = core.observation_source;
-    core.begin_native_prefix(
+    core.begin_prefix(
         start,
         AttemptSourceCut {
-            source: core.sources.native,
+            source: core.sources.backend_source,
             tail: None,
         },
     )

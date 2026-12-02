@@ -423,8 +423,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
     fn require_catalog_admission(
         &self,
         catalog: &str,
-    ) -> CatalogResolutionResult<Option<novarocks_catalog::CatalogRuntimeObservation>>
-    {
+    ) -> CatalogResolutionResult<Option<novarocks_catalog::CatalogRuntimeObservation>> {
         self.catalog_admission(catalog, CatalogAdmissionPhase::InitialLookup)
     }
 
@@ -432,8 +431,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
         &self,
         catalog: &str,
         phase: CatalogAdmissionPhase,
-    ) -> CatalogResolutionResult<Option<novarocks_catalog::CatalogRuntimeObservation>>
-    {
+    ) -> CatalogResolutionResult<Option<novarocks_catalog::CatalogRuntimeObservation>> {
         let Some(application) = self.catalog_application else {
             return Ok(None);
         };
@@ -447,10 +445,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
         // Only an initial authoritative absence is a SQL missing-relation fact.
         // A later absence must retain its original generation-check failure.
         if phase == CatalogAdmissionPhase::InitialLookup
-            && matches!(
-                &admission,
-                novarocks_catalog::CatalogAdmission::Absent
-            )
+            && matches!(&admission, novarocks_catalog::CatalogAdmission::Absent)
         {
             return Err(CatalogResolutionError::missing(format!(
                 "unknown catalog `{}`",
@@ -1944,9 +1939,7 @@ mod tests {
     }
 
     impl ChangingCatalogApplication {
-        fn observation(
-            generation: u64,
-        ) -> novarocks_catalog::CatalogRuntimeObservation {
+        fn observation(generation: u64) -> novarocks_catalog::CatalogRuntimeObservation {
             novarocks_catalog::CatalogRuntimeObservation {
                 attachment_id: if generation == 1 {
                     uuid::Uuid::from_u128(1)
@@ -1985,9 +1978,11 @@ mod tests {
             _instance_id: &novarocks_spi::connector::ConnectorInstanceId,
         ) -> novarocks_catalog::CatalogAdmission {
             let attempt = self.admissions.fetch_add(1, Ordering::SeqCst);
-            novarocks_catalog::CatalogAdmission::Ready(Self::observation(
-                if attempt == 0 { 1 } else { 2 },
-            ))
+            novarocks_catalog::CatalogAdmission::Ready(Self::observation(if attempt == 0 {
+                1
+            } else {
+                2
+            }))
         }
     }
 
@@ -2495,7 +2490,8 @@ mod async_observation_tests {
             }),
         );
         let key = QueryTableBindingKey::strict_base("ice", "db", "orders");
-        let query = novarocks_sql_parser::parser::parse_query("SELECT * FROM ice.db.orders").unwrap();
+        let query =
+            novarocks_sql_parser::parser::parse_query("SELECT * FROM ice.db.orders").unwrap();
         let preparation = novarocks_sql::compiler::SqlCapturedCatalogPreparation::try_new(
             query.clone(),
             Some("ice"),

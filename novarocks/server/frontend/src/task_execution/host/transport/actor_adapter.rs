@@ -152,7 +152,7 @@ impl ActorTransportWork {
 }
 
 /// The Source quotes the actual allocations, including the selected boxed
-/// native binding and the distinct actor-result wrapper.
+/// Backend binding and the distinct actor-result wrapper.
 pub(crate) fn actor_transport_layouts(
     send: bool,
 ) -> Result<[Layout; 6], novarocks_type_contract::owned_resources::layout::LayoutResourceError> {
@@ -174,7 +174,7 @@ pub(crate) fn actor_transport_layouts(
 
 /// Backing that remains with one admitted subscription open through its
 /// original Join and result retirement. The Source separately owns the
-/// envelope, boxed binding and native stream I/O backing.
+/// envelope, boxed binding and backend stream I/O backing.
 pub(super) fn covered_open_job_backing_bytes() -> Result<usize, ObservationError> {
     fn body_bytes<F: Future>(_: fn(BoundSubscription) -> F) -> usize {
         Layout::new::<F>().size()

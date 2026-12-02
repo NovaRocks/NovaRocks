@@ -19,7 +19,7 @@
 //! A separate complete BTreeMap/SQL key order oracle proves all contributions;
 //! the N bound is checked during consumption, not inferred from final output.
 //! Declared local Values/catalog/tracker inputs need no external fixture or
-//! processes. Execution owns this affected-change component lane. Native SQL,
+//! processes. Execution owns this affected-change component lane. SQL,
 //! remaining key domains and variable state resources have separate gates.
 
 use super::aggregate_fixture::{
@@ -442,8 +442,7 @@ fn fixture_with_source_parameters(
                 reduction: TopNReduction::GroupedStates {
                     group_by,
                     calls: calls.into_boxed_slice(),
-                    comparator:
-                        novarocks_type_contract::OrderedComparisonAlgorithm::NativeScalarOrderV1,
+                    comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
                 },
             },
         })
@@ -1228,7 +1227,7 @@ fn key_domains() -> Vec<(FunctionValueType, Vec<novarocks_functions::ConstantVal
     domains
 }
 
-/// Lowest sufficient lane for the complete NativeScalarOrderV1 domain and
+/// Lowest sufficient lane for the complete ScalarOrderV1 domain and
 /// group/rank permutation: local Values, real Partial/Intermediate/Final owners, full-map
 /// oracle, no processes or external input. Run with affected Execution changes;
 /// the small Cartesian declarations add semantic boundaries, no performance gate.

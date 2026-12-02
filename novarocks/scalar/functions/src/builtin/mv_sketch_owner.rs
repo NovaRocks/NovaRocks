@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Sealed native carriers of the selected ordinary Trino approximate count.
+//! Sealed carriers of the selected ordinary Trino approximate count.
 
 use super::approx_distinct_kernel::{ApproxProfile, fixed_distinct_precision};
 use super::mv_sketch_kernel::{
@@ -200,7 +200,7 @@ impl MvSketchKernel {
     }
 
     /// Plan-time authoring checks the original persisted invocation before
-    /// freezing the separate native program call. The native checked owner
+    /// freezing the separate program call. The checked owner
     /// independently reconstructs the same ordinary overload from its inputs.
     pub fn bind(
         self,

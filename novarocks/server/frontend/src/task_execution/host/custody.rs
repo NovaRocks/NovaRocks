@@ -16,13 +16,13 @@
 // under the License.
 
 //! Source-owned actual transport and disposal Joins. Only these spawn paths
-//! install a Join. A Native completion consumes its original row obligation
+//! install a Join. A Backend completion consumes its original row obligation
 //! after the same Join and original role observations, never a numeric hint.
 
 use super::transport::{ReturnedQueuedInput, ReturnedQuota, SendKey};
-use crate::native::apply_send_owner::{
-    ApplySlot, JoinFacts, NativeDisposalBody, NativeDisposalRequest, NativeDisposalReturn,
-    RegistrationFailure, SharedApplyFunding, SharedApplyJoinObligation, SharedApplyPreparation,
+use crate::rpc::apply_send_owner::{
+    ApplySlot, JoinFacts, RegistrationFailure, RpcDisposalBody, RpcDisposalRequest,
+    RpcDisposalReturn, SharedApplyFunding, SharedApplyJoinObligation, SharedApplyPreparation,
 };
 use novarocks_control_runtime::{
     completion::ReportSlot,
@@ -36,7 +36,7 @@ use novarocks_control_runtime_core::{
     completion::ConsumerKind,
     identity::{ConsumerId, ReservationId, WorkId},
 };
-use novarocks_workload_control::joint_admission::NativeQueuedInputGrant;
+use novarocks_workload_control::joint_admission::RpcQueuedInputGrant;
 use std::{
     future::Future,
     mem::ManuallyDrop,
@@ -252,7 +252,7 @@ impl<T> OriginalRole<T> {
     fn resolve_local_report(&self) -> Result<(), CustodyError> {
         // These local flags are authored only after original body/captures
         // teardown. actual_exit_ready waits for children and would deadlock
-        // the Native physical cleanup that must release those same children.
+        // the Backend physical cleanup that must release those same children.
         if self.custody.phase() != ExitCustodyPhase::Exited
             || !self.custody.body_exited()
             || !self.custody.captures_exited()
@@ -318,28 +318,28 @@ impl<T> Drop for JoinPollLoan<T> {
     }
 }
 
-#[must_use = "consume only through its matching original Native row"]
-pub(crate) struct NativeDisposalCompletion {
-    original: NativeDisposalReturn,
+#[must_use = "consume only through its matching original backend row"]
+pub(crate) struct BackendDisposalCompletion {
+    original: RpcDisposalReturn,
 }
-impl NativeDisposalCompletion {
-    pub(crate) fn original(&self) -> &NativeDisposalReturn {
+impl BackendDisposalCompletion {
+    pub(crate) fn original(&self) -> &RpcDisposalReturn {
         &self.original
     }
-    pub(crate) fn into_original(self) -> NativeDisposalReturn {
+    pub(crate) fn into_original(self) -> RpcDisposalReturn {
         self.original
     }
 }
 /// Checked by the original Work/report/Join path; dropping this obligation
-/// retains unresolved originals and cannot advance the Native row.
+/// retains unresolved originals and cannot advance the Backend row.
 #[must_use = "retain the actual cleanup Join and unresolved original value"]
 pub(crate) struct OriginalDisposalObligation {
     role: Arc<OriginalRole<Result<(), ExitWorkError>>>,
-    original: Option<NativeDisposalReturn>,
+    original: Option<RpcDisposalReturn>,
 }
 fn disposal_work(
     exit: ExitObligation,
-    body: NativeDisposalBody,
+    body: RpcDisposalBody,
     panic: PanicSink,
 ) -> impl FnOnce() -> Result<(), ExitWorkError> {
     let work = run_blocking(exit, move || body.dispose(), panic);
@@ -425,7 +425,7 @@ impl<T: Send + 'static> HostDisposal<T> {
     }
 
     /// Only first-party passive metadata returns use this mode. Rich Drop,
-    /// provider close and Native IO continue through the blocking launch.
+    /// provider close and RPC IO continue through the blocking launch.
     pub(crate) fn start_future<F>(
         runtime: &Handle,
         original: ReportedWork,
@@ -545,8 +545,8 @@ impl OriginalDisposalObligation {
         runtime: &Handle,
         original: ReportedWork,
         observer: ConsumerId,
-        request: NativeDisposalRequest,
-    ) -> Result<Self, (CustodyRefusal, NativeDisposalRequest)> {
+        request: RpcDisposalRequest,
+    ) -> Result<Self, (CustodyRefusal, RpcDisposalRequest)> {
         let panic = PanicSink::new();
         let (role, exit) = match OriginalRole::new(original, observer, panic.clone()) {
             Ok(value) => value,
@@ -555,7 +555,7 @@ impl OriginalDisposalObligation {
         let (body, original) = request.into_parts();
         let work = disposal_work(exit, body, panic);
         // The same obligated wrapper already exists before carrier handoff.
-        // A never-started callback cannot claim its Native value was disposed.
+        // A never-started callback cannot claim its value was disposed.
         // Establish the owner before crossing the carrier boundary. Runtime
         // spawn panic retains this same Return and raw cause in a reachable
         // original Source object, with no fabricated Join or completion.
@@ -574,12 +574,12 @@ impl OriginalDisposalObligation {
     pub(crate) fn poll_complete(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<NativeDisposalCompletion, CustodyError>> {
+    ) -> Poll<Result<BackendDisposalCompletion, CustodyError>> {
         if self.original.is_none() {
             return Poll::Ready(Err(CustodyError::CompletionAlreadyIssued));
         }
         match self.role.poll_disposal(cx) {
-            Poll::Ready(Ok(())) => Poll::Ready(Ok(NativeDisposalCompletion {
+            Poll::Ready(Ok(())) => Poll::Ready(Ok(BackendDisposalCompletion {
                 original: self.original.take().unwrap(),
             })),
             Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
@@ -661,7 +661,7 @@ pub(crate) struct TransportJoinRegistration {
 pub(crate) type SharedApplyAttachRefusal = (
     RegistrationFailure,
     ApplySlot,
-    Vec<NativeQueuedInputGrant>,
+    Vec<RpcQueuedInputGrant>,
     StepRegistration,
 );
 impl TransportJoinRegistration {
@@ -795,7 +795,7 @@ impl TransportJoinRegistration {
     pub(crate) fn attach_send(
         &self,
         slot: ApplySlot,
-        inputs: Vec<NativeQueuedInputGrant>,
+        inputs: Vec<RpcQueuedInputGrant>,
         encoding: StepRegistration,
     ) -> Result<SharedApplyPreparation, RegistrationFailure> {
         let refused = match self.attach_shared(slot, inputs, encoding) {
@@ -826,7 +826,7 @@ impl TransportJoinRegistration {
     pub(crate) fn attach_shared(
         &self,
         slot: ApplySlot,
-        inputs: Vec<NativeQueuedInputGrant>,
+        inputs: Vec<RpcQueuedInputGrant>,
         encoding: StepRegistration,
     ) -> Result<SharedApplyPreparation, SharedApplyAttachRefusal> {
         let Some(record) = self.original.upgrade() else {
@@ -852,7 +852,7 @@ impl TransportJoinRegistration {
             }
             *state = TransportRegistrationState::Attaching;
         }
-        // Native may wake its own owner here. An unwind leaves the original
+        // Backend may wake its own owner here. An unwind leaves the original
         // attachment unresolved, so an observed Join cannot clear the row.
         let encoding_id = encoding.reservation_id();
         let attached = slot.prepare_shared(inputs, encoding);
@@ -939,7 +939,7 @@ impl SharedApplyJoinCompletion {
 #[must_use = "retain parent custody until physical returns and all children exit"]
 pub(crate) struct OriginalTransportJoinObligation {
     role: Arc<OriginalRole<()>>,
-    native: Arc<TransportRegistration>,
+    transport_registration: Arc<TransportRegistration>,
 }
 /// The only authority to install the original transport Join. It stays with
 /// the prepared job until the executor accepts that job for real.
@@ -1029,7 +1029,7 @@ impl OriginalTransportJoinObligation {
         let scope = original.work().scope().clone();
         let parent = original.work().id();
         let (role, exit) = OriginalRole::new(original, observer, panic)?;
-        let native = Arc::new(TransportRegistration {
+        let transport_registration = Arc::new(TransportRegistration {
             scope,
             parent,
             state: Mutex::new(TransportRegistrationState::Unattached),
@@ -1038,19 +1038,29 @@ impl OriginalTransportJoinObligation {
             actor_result: Mutex::new(actor_result::ActorResultState::Unbound),
             retained: Mutex::new(None),
         });
-        *native.retained.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&native));
+        *transport_registration
+            .retained
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&transport_registration));
         let handoff = TransportJoinHandoff {
             role: role.clone(),
             registration: TransportJoinRegistration {
-                original: Arc::downgrade(&native),
+                original: Arc::downgrade(&transport_registration),
             },
         };
-        Ok((Self { role, native }, exit, handoff))
+        Ok((
+            Self {
+                role,
+                transport_registration,
+            },
+            exit,
+            handoff,
+        ))
     }
 
     pub(crate) fn registration(&self) -> TransportJoinRegistration {
         TransportJoinRegistration {
-            original: Arc::downgrade(&self.native),
+            original: Arc::downgrade(&self.transport_registration),
         }
     }
 
@@ -1064,13 +1074,17 @@ impl OriginalTransportJoinObligation {
         &mut self,
     ) -> Result<Option<ReservationObligation>, CustodyError> {
         if !matches!(
-            *self.native.state.lock().unwrap_or_else(|e| e.into_inner()),
+            *self
+                .transport_registration
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
             TransportRegistrationState::PhysicalRetiring
         ) {
             return Err(CustodyError::OriginalAttachmentUnresolved);
         }
         let Some(mut child) = self
-            .native
+            .transport_registration
             .encoding
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1080,7 +1094,7 @@ impl OriginalTransportJoinObligation {
         };
         let result = child.take_partition().map(Some);
         *self
-            .native
+            .transport_registration
             .encoding
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(child);
@@ -1110,7 +1124,11 @@ impl OriginalTransportJoinObligation {
         if let Err(e) = self.role.resolve_local_report() {
             return Poll::Ready(Err(e));
         }
-        let mut state = self.native.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self
+            .transport_registration
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         match &mut *state {
             TransportRegistrationState::Refused(refused) if !refused.join_observed => {
                 refused.join_observed = true;
@@ -1130,7 +1148,7 @@ impl OriginalTransportJoinObligation {
         let next = if matches!(*state, TransportRegistrationState::Attached(..)) {
             TransportRegistrationState::PhysicalRetiring
         } else if self
-            .native
+            .transport_registration
             .send
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1154,12 +1172,14 @@ impl OriginalTransportJoinObligation {
             .unwrap();
         Poll::Ready(Ok(original.map(|original| SharedApplyJoinCompletion {
             original,
-            physical_retirement: TransportPhysicalRetirement(Arc::downgrade(&self.native)),
+            physical_retirement: TransportPhysicalRetirement(Arc::downgrade(
+                &self.transport_registration,
+            )),
             facts,
         })))
     }
     /// Transfer the original queue and any encoding partition to the same
-    /// attached Native row, after its actual Join and capture exit.
+    /// attached Backend row, after its actual Join and capture exit.
     pub(crate) fn take_apply_funding(
         &mut self,
         completion: &SharedApplyJoinCompletion,
@@ -1167,12 +1187,12 @@ impl OriginalTransportJoinObligation {
         if !completion
             .physical_retirement
             .0
-            .ptr_eq(&Arc::downgrade(&self.native))
+            .ptr_eq(&Arc::downgrade(&self.transport_registration))
         {
             return Err(CustodyError::WrongObserver);
         }
         if !self
-            .native
+            .transport_registration
             .send
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1182,7 +1202,11 @@ impl OriginalTransportJoinObligation {
             return Err(CustodyError::OriginalCapturesUnresolved);
         }
         let encoding = self.take_encoding_return()?;
-        let mut send = self.native.send.lock().unwrap_or_else(|e| e.into_inner());
+        let mut send = self
+            .transport_registration
+            .send
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let queue = send
             .as_mut()
             .and_then(OriginalSendQueue::take_quota)
@@ -1205,13 +1229,21 @@ impl OriginalTransportJoinObligation {
         )>,
         CustodyError,
     > {
-        let mut state = self.native.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self
+            .transport_registration
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let refused = match &*state {
             TransportRegistrationState::UnattachedJoined => false,
             TransportRegistrationState::Refused(refusal) if refusal.join_observed => true,
             _ => return Ok(None),
         };
-        let mut queue_owner = self.native.send.lock().unwrap_or_else(|e| e.into_inner());
+        let mut queue_owner = self
+            .transport_registration
+            .send
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let send = queue_owner
             .as_mut()
             .expect("joined send owns its original queue");
@@ -1230,7 +1262,7 @@ impl OriginalTransportJoinObligation {
         let returned = std::mem::take(&mut send.returned);
         drop(queue_owner);
         drop(state);
-        let retirement = TransportPhysicalRetirement(Arc::downgrade(&self.native));
+        let retirement = TransportPhysicalRetirement(Arc::downgrade(&self.transport_registration));
         let (error, obligation) = match previous {
             TransportRegistrationState::Refused(refusal) => {
                 let (error, slot, inputs, encoding) = ManuallyDrop::into_inner(refusal.original);
@@ -1260,8 +1292,8 @@ impl OriginalTransportJoinObligation {
     }
 
     /// Retire only the original unused local role after factory/spawn failed
-    /// without returning a Join. This emits no Native completion and releases
-    /// no staged financial/input packet. Native rows, if any, remain UNKNOWN.
+    /// without returning a Join. This emits no Backend completion and releases
+    /// no staged financial/input packet. Backend rows, if any, remain UNKNOWN.
     #[cfg(test)]
     pub(crate) fn retire_unused_without_join(&self) -> Result<bool, CustodyError> {
         {
@@ -1271,10 +1303,14 @@ impl OriginalTransportJoinObligation {
             }
         }
         if !matches!(
-            *self.native.state.lock().unwrap_or_else(|e| e.into_inner()),
+            *self
+                .transport_registration
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
             TransportRegistrationState::Unattached
         ) || self
-            .native
+            .transport_registration
             .send
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1287,7 +1323,11 @@ impl OriginalTransportJoinObligation {
         }
         self.role.resolve_local_report()?;
         if self.actor_result_held() {
-            let mut state = self.native.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self
+                .transport_registration
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if matches!(*state, TransportRegistrationState::Unattached) {
                 *state = TransportRegistrationState::Issued;
             }
@@ -1295,7 +1335,7 @@ impl OriginalTransportJoinObligation {
         }
         if self.role.retire()? {
             let retained = self
-                .native
+                .transport_registration
                 .retained
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1310,7 +1350,11 @@ impl OriginalTransportJoinObligation {
     /// report consumer. Local Join completion alone cannot retire the parent.
     pub(crate) fn try_retire(&self) -> Result<bool, CustodyError> {
         if !matches!(
-            *self.native.state.lock().unwrap_or_else(|e| e.into_inner()),
+            *self
+                .transport_registration
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
             TransportRegistrationState::Issued
         ) {
             return Ok(false);
@@ -1319,7 +1363,7 @@ impl OriginalTransportJoinObligation {
             return Ok(false);
         }
         let encoding = self
-            .native
+            .transport_registration
             .encoding
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1332,7 +1376,7 @@ impl OriginalTransportJoinObligation {
         }
         if self.role.retire()? {
             let retained = self
-                .native
+                .transport_registration
                 .retained
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1359,7 +1403,7 @@ pub(crate) fn storage_layouts()
 -> Result<CustodyLayouts, novarocks_type_contract::owned_resources::layout::LayoutResourceError> {
     use novarocks_type_contract::owned_resources::layout::arc_layout;
     use std::alloc::Layout;
-    fn carrier_layout<F>(_: fn(ExitObligation, NativeDisposalBody, PanicSink) -> F) -> Layout {
+    fn carrier_layout<F>(_: fn(ExitObligation, RpcDisposalBody, PanicSink) -> F) -> Layout {
         Layout::new::<F>()
     }
     Ok(CustodyLayouts {

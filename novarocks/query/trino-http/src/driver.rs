@@ -39,10 +39,10 @@ use novarocks_query::{
     session_effects::SessionEffects,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
+use novarocks_result_render::RenderTurnStatus;
 use novarocks_result_types::{
     BorrowedPayloadSpan, ClientRowProfile, ClientRowStreamCursor, RootProfileV1,
 };
-use novarocks_result_render::RenderTurnStatus;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 
@@ -258,9 +258,9 @@ pub(crate) async fn run(
                 novarocks_query::session_control::StatementCommandCompletion::Empty => {
                     StatementOutputShape::Empty
                 }
-                novarocks_query::session_control::StatementCommandCompletion::Rows(
-                    _,
-                ) => StatementOutputShape::Rows,
+                novarocks_query::session_control::StatementCommandCompletion::Rows(_) => {
+                    StatementOutputShape::Rows
+                }
             }),
             QuerySessionOutput::Ok => None,
             QuerySessionOutput::GovernedQuery(_) | QuerySessionOutput::StreamingQuery(_) => {
@@ -335,14 +335,11 @@ pub(crate) async fn run(
         QuerySessionOutput::GovernedCompletion(result) => {
             let (completion, local, protocol) = result.into_parts_with_rows();
             let produced = match (completion, local) {
+                (novarocks_query::session_control::StatementCommandCompletion::Empty, None) => {
+                    Ok(())
+                }
                 (
-                    novarocks_query::session_control::StatementCommandCompletion::Empty,
-                    None,
-                ) => Ok(()),
-                (
-                    novarocks_query::session_control::StatementCommandCompletion::Rows(
-                        _,
-                    ),
+                    novarocks_query::session_control::StatementCommandCompletion::Rows(_),
                     Some(local),
                 ) => {
                     entry

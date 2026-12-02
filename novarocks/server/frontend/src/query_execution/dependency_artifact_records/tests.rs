@@ -139,9 +139,7 @@ fn source<T>(f: impl FnOnce(&EncodedTypeTable<'_>, &[FunctionBindingInput<'_>]) 
         .flat_map(|node| node.expressions.iter())
         .flat_map(|unit| unit.definitions())
         .find_map(|source| match &source.kind {
-            novarocks_expression_types::ExprKind::FunctionCall { function, .. } => {
-                Some(function)
-            }
+            novarocks_expression_types::ExprKind::FunctionCall { function, .. } => Some(function),
             _ => None,
         })
         .unwrap();
@@ -477,7 +475,15 @@ fn sql_dependency_original_binding_record_every_control_refusal_has_no_footer_or
                 .unwrap();
                 let artifact = factory
                     .begin(
-                        StatementToken::new(SessionToken::new(novarocks_query::session_control::ClientSessionKey::new((7_u64 << 32) | 11_u64).expect("nonzero fixture session")), 13),
+                        StatementToken::new(
+                            SessionToken::new(
+                                novarocks_query::session_control::ClientSessionKey::new(
+                                    (7_u64 << 32) | 11_u64,
+                                )
+                                .expect("nonzero fixture session"),
+                            ),
+                            13,
+                        ),
                         &[42; 32],
                         &task.owner.scope(),
                     )

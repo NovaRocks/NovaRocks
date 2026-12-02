@@ -14,12 +14,12 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Native catalog-reachability wire projection.
+//! RPC catalog-reachability wire projection.
 
 use std::collections::BTreeSet;
 
-use novarocks_proto_codec::catalog::{PruneCatalogsRequest, PruneCatalogsResponse};
 use novarocks_proto::catalog;
+use novarocks_proto_codec::catalog::{PruneCatalogsRequest, PruneCatalogsResponse};
 use novarocks_spi::connector::CatalogHandle;
 use novarocks_worker::CatalogPruneResult;
 
@@ -33,7 +33,7 @@ pub trait CatalogReachabilityAuthority: Send + Sync + 'static {
 const STALE_SNAPSHOT_DETAIL: &str = "catalog reachability snapshot omits one or more live catalogs";
 
 /// Decodes a prune request, invokes its BE-local authority, and projects the
-/// verdict back to the closed Native response vocabulary.
+/// verdict back to the closed RPC response vocabulary.
 pub fn handle_prune_catalogs(
     authority: &dyn CatalogReachabilityAuthority,
     raw: catalog::PruneCatalogsRequest,

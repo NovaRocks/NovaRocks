@@ -24,14 +24,14 @@ use crate::view::{
     CreateExternalViewRequest, CreateViewCommand, ViewEngine, ViewRequestContext,
     ViewStatementResult, ViewTarget,
 };
+use novarocks_spi::connector::{
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorObjectKind, DropPolicy,
+};
 use novarocks_sql_parser::{
     Span,
     ast::{ObjectName, TrinoDropView},
     build::{ident_from_catalog, object_name},
     printer::print_create_view_definition,
-};
-use novarocks_spi::connector::{
-    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorObjectKind, DropPolicy,
 };
 use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 

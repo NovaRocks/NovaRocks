@@ -364,8 +364,7 @@ fn table_decode_root_model(
     )?;
     if roots {
         decode_header_requests(source, port, &mut model)?;
-        model
-            .request::<novarocks_expression_types::RootOrdinal>(body.argument_roots.len(), 2)?;
+        model.request::<novarocks_expression_types::RootOrdinal>(body.argument_roots.len(), 2)?;
         model.request::<p::TableFunctionOutput>(body.outputs.len(), 2)?;
     }
     Ok((model, backing))
@@ -509,8 +508,7 @@ fn prepare_decode_core<'a, 'parent>(
     )?;
     if !roots_prepared {
         decode_header_requests(source, port, &mut model)?;
-        model
-            .request::<novarocks_expression_types::RootOrdinal>(body.argument_roots.len(), 2)?;
+        model.request::<novarocks_expression_types::RootOrdinal>(body.argument_roots.len(), 2)?;
         model.request::<p::TableFunctionOutput>(body.outputs.len(), 2)?;
     }
     node_facts(

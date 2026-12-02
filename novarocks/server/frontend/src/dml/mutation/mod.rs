@@ -24,11 +24,11 @@ use crate::query_execution::dml::mutation_flow::{
     PreparedMergeStatement, PreparedMutationAssignment, PreparedMutationSource,
     PreparedUpdateStatement,
 };
+use novarocks_query::sql::dml_admission::DmlAdmissionError;
 use novarocks_sql_parser::{
     Span,
     ast::{self, TrinoMerge, TrinoMergeCase, TrinoUpdate},
 };
-use novarocks_query::sql::dml_admission::DmlAdmissionError;
 
 enum MergeCaseShape {
     Matched { supported: bool },

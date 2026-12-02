@@ -103,8 +103,8 @@ impl AggregateStateLayoutReference {
 /// 64-bit result use the frozen ordinary exchange definitions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AggregateStateHash {
-    NativeExchangeV1,
-    NativeExchangeV2,
+    ExchangeV1,
+    ExchangeV2,
 }
 
 impl AggregateStateHash {
@@ -123,16 +123,16 @@ impl AggregateStateHash {
 
     pub fn from_algorithm(algorithm: PartitionHashAlgorithm) -> Result<Self, MvDocumentError> {
         match algorithm {
-            PartitionHashAlgorithm::NativeExchangeV1 => Ok(Self::NativeExchangeV1),
-            PartitionHashAlgorithm::NativeExchangeV2 => Ok(Self::NativeExchangeV2),
+            PartitionHashAlgorithm::ExchangeV1 => Ok(Self::ExchangeV1),
+            PartitionHashAlgorithm::ExchangeV2 => Ok(Self::ExchangeV2),
             _ => contract("aggregate state requires an ordinary grouping hash"),
         }
     }
 
     pub const fn algorithm(self) -> PartitionHashAlgorithm {
         match self {
-            Self::NativeExchangeV1 => PartitionHashAlgorithm::NativeExchangeV1,
-            Self::NativeExchangeV2 => PartitionHashAlgorithm::NativeExchangeV2,
+            Self::ExchangeV1 => PartitionHashAlgorithm::ExchangeV1,
+            Self::ExchangeV2 => PartitionHashAlgorithm::ExchangeV2,
         }
     }
 

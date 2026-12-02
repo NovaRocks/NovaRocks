@@ -1,4 +1,4 @@
-//! Runtime-filter table acceptance for completed Native fragments.
+//! Runtime-filter table acceptance for completed fragments.
 
 use crate::query_execution::artifact::{
     PreparedDistributedQuery, RuntimeFilterBoundPreparedDistributedQuery,
@@ -13,7 +13,7 @@ pub fn bind_runtime_filters(
     if artifacts.needs_runtime_filter_bindings() {
         return Err(DistributedQueryError::new(
             DistributedQueryErrorKind::ContractViolation,
-            "completed Native fragment is missing its runtime-filter binding table",
+            "completed Fragment is missing its runtime-filter binding table",
         ));
     }
     Ok(artifacts.retain_encoded_runtime_filter_bindings())

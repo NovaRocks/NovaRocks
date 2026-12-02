@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Cross-layer Current-source regression tests using native retained leases.
+//! Cross-layer Current-source regression tests using retained leases.
 
 use super::{ManagedTargetCurrentSource, MvConvergence};
 use bytes::Bytes;
@@ -25,9 +25,7 @@ use novarocks_mv::management::{
 use novarocks_mv::persistence::keyed_documents::{
     MvKeyedObservedCurrentDocuments, keyed_view_fixture,
 };
-use novarocks_mv::persistence::test_support::{
-    KeyedProjectionFixture, observed_current_keyed,
-};
+use novarocks_mv::persistence::test_support::{KeyedProjectionFixture, observed_current_keyed};
 use novarocks_mv::product::MvTarget;
 use novarocks_mv::readiness::{
     MvCurrentProjectionRequest, MvKeyedCurrentProjectionSource, MvProjectionError,

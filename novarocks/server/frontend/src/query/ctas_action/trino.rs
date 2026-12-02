@@ -38,13 +38,8 @@ use crate::{
         table_exists_source::TableExistsSource,
     },
 };
-use novarocks_sql_parser::{
-    Span,
-    ast::{StatementSaveMode, TrinoCreateTableAsSelect},
-    build,
-};
 use novarocks_query::{
-    api::{CommandContext, StatementExternalEffectDisposition, StatementNativeHealthFailure},
+    api::{CommandContext, StatementBackendHealthFailure, StatementExternalEffectDisposition},
     session_control::{
         GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
         StatementActionValue,
@@ -65,6 +60,11 @@ use novarocks_spi::connector::{
     ConnectorTableResolution,
 };
 use novarocks_sql::compiler::{SqlCompileControl, SqlDescribedColumn};
+use novarocks_sql_parser::{
+    Span,
+    ast::{StatementSaveMode, TrinoCreateTableAsSelect},
+    build,
+};
 use novarocks_workload_control::WorkScope;
 use std::{
     sync::Arc,
@@ -382,7 +382,7 @@ pub(crate) fn prepare(
     }))
 }
 
-type PropertyResult = Result<Result<CtasCommand, QueryServiceError>, StatementNativeHealthFailure>;
+type PropertyResult = Result<Result<CtasCommand, QueryServiceError>, StatementBackendHealthFailure>;
 
 struct Action {
     kernel: DmlExecutionKernel,
@@ -401,7 +401,7 @@ struct Action {
     preflight: Option<PreparedCtasTargetPreflight>,
     cpu: Option<Arc<FrontendPlanningCpuSource>>,
     properties: PhaseSlot<PropertyResult>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
     inner: Option<Box<dyn GovernedStatementAction>>,
 }
 
@@ -476,7 +476,7 @@ impl Action {
 }
 
 impl GovernedStatementAction for Action {
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.properties.busy.then(super::health))
@@ -502,7 +502,7 @@ impl GovernedStatementAction for Action {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if let Some(inner) = self.inner.as_mut() {
             inner.handoff_residual_in(target)?;
         }

@@ -9,6 +9,6 @@
 
 旧writer receipt及附件校验器只核对已有输入；缺项和hash不匹配直接失败，不下载或合成另一writer。旧远端对象是否存在另由当前typed消费者验证。作用域cleanup只能移除本次task-private namespace/对象，不能删除FS corpus或共享READY。
 
-当前入口与环境变量见 [range输入](../README.md)，planning多文件显式prepare/verify见 [planning输入](../../uea4a4/README.md)。相关input/provider/FS合同变更必跑对应canonical owner；本地FS沿Rust CI，native功能组每周手工领域轮次，缺输入不记通过。
+当前入口与环境变量见 [range输入](../README.md)，planning多文件显式prepare/verify见 [planning输入](../../uea4a4/README.md)。相关input/provider/FS合同变更必跑对应canonical owner；本地FS沿Rust CI，分布式功能组每周手工领域轮次，缺输入不记通过。
 
 Trino 语料与两份 `trino-manifest.json` 已冻结为来源证据，原生成脚本已退役。清单中的生成器名称、版本与校验值保留历史事实；现有校验器只读取冻结语料，不启动 Trino，也不重新生成数据。

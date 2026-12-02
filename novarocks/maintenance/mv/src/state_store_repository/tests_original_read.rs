@@ -114,10 +114,8 @@ impl StateStore for OriginalReadStore {
         attempt: WriteAttempt,
         purpose: &str,
         execution: &StateStoreExecutionContext,
-    ) -> Result<
-        Box<dyn novarocks_state_store::OriginalWriteTransaction>,
-        StateStoreExecutionFailure,
-    > {
+    ) -> Result<Box<dyn novarocks_state_store::OriginalWriteTransaction>, StateStoreExecutionFailure>
+    {
         assert!(execution.shares_owner(&self.expected));
         assert!(execution.deadline() <= self.expected.deadline());
         self.trace.original_writes.fetch_add(1, Ordering::SeqCst);

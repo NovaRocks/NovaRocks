@@ -161,7 +161,7 @@ fn formatted_input(
     span: Span,
 ) -> Result<JsonPathInputFormat, PathAnalysisError> {
     if format == ast::JsonFormat::Json && is_json(source) {
-        Ok(JsonPathInputFormat::Native)
+        Ok(JsonPathInputFormat::JsonValue)
     } else if format == ast::JsonFormat::Json && (is_character(source) || is_unknown(source)) {
         Ok(JsonPathInputFormat::Text)
     } else if is_binary(source) || is_unknown(source) {
@@ -310,7 +310,7 @@ pub(super) fn prepare_result(
                 ));
             }
             let output = if is_json(&result) && encoding_format == ast::JsonFormat::Json {
-                JsonPathOutput::Native
+                JsonPathOutput::JsonValue
             } else if is_character(&result) && encoding_format == ast::JsonFormat::Json {
                 JsonPathOutput::Text { omit_quotes }
             } else if is_binary(&result) {

@@ -40,7 +40,7 @@ pub enum LogicalWorkKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogicalLane {
     Attempt(AttemptActivationIdentity),
-    Native,
+    Backend,
     Relay(AttemptActivationIdentity),
     Consumer,
     Governance,
@@ -48,7 +48,7 @@ pub enum LogicalLane {
 }
 
 #[derive(Clone, Debug)]
-pub enum NativeEffect {
+pub enum BackendEffect {
     ActivateAttempt {
         activation: AttemptActivationIdentity,
         inherited_admissions: Vec<AttemptInheritedAdmission>,
@@ -221,7 +221,7 @@ pub struct AttemptLifecycleDiagnostic {
 #[derive(Clone, Debug)]
 pub enum LogicalEffectBody {
     AttemptPort(Box<LogicalToAttempt>),
-    Native(NativeEffect),
+    Backend(BackendEffect),
     Relay(RelayEffect),
     Consumer(ConsumerEffect),
     Governance(GovernanceEffect),
@@ -252,7 +252,7 @@ impl LogicalEffect {
     pub fn lane(&self) -> LogicalLane {
         match &self.body {
             LogicalEffectBody::AttemptPort(message) => LogicalLane::Attempt(message.activation),
-            LogicalEffectBody::Native(_) | LogicalEffectBody::Retirable => LogicalLane::Native,
+            LogicalEffectBody::Backend(_) | LogicalEffectBody::Retirable => LogicalLane::Backend,
             LogicalEffectBody::Relay(effect) => LogicalLane::Relay(match effect {
                 RelayEffect::Start { activation }
                 | RelayEffect::Stop { activation }
@@ -270,12 +270,12 @@ impl LogicalEffect {
 
     pub fn work_kind(&self) -> LogicalWorkKind {
         match &self.body {
-            LogicalEffectBody::Native(
-                NativeEffect::ActivateAttempt { .. }
-                | NativeEffect::RunAttempt { .. }
-                | NativeEffect::PrepareSuccessor { .. }
-                | NativeEffect::DispatchQualification { .. }
-                | NativeEffect::ActivateReservation { .. },
+            LogicalEffectBody::Backend(
+                BackendEffect::ActivateAttempt { .. }
+                | BackendEffect::RunAttempt { .. }
+                | BackendEffect::PrepareSuccessor { .. }
+                | BackendEffect::DispatchQualification { .. }
+                | BackendEffect::ActivateReservation { .. },
             )
             | LogicalEffectBody::Relay(RelayEffect::Start { .. })
             | LogicalEffectBody::Consumer(
@@ -288,17 +288,17 @@ impl LogicalEffect {
                 LogicalWorkKind::Business
             }
             LogicalEffectBody::AttemptPort(_)
-            | LogicalEffectBody::Native(
-                NativeEffect::CancelQualification { .. }
-                | NativeEffect::AbandonReservation { .. }
-                | NativeEffect::SealRootRead { .. }
-                | NativeEffect::FinishResources { .. }
-                | NativeEffect::AbandonResources { .. }
-                | NativeEffect::ConvergeDormant { .. }
-                | NativeEffect::RecordTerminalCut { .. }
-                | NativeEffect::RecordStreamingSuccess { .. }
-                | NativeEffect::RecordComputationReady { .. }
-                | NativeEffect::RetirePreparation,
+            | LogicalEffectBody::Backend(
+                BackendEffect::CancelQualification { .. }
+                | BackendEffect::AbandonReservation { .. }
+                | BackendEffect::SealRootRead { .. }
+                | BackendEffect::FinishResources { .. }
+                | BackendEffect::AbandonResources { .. }
+                | BackendEffect::ConvergeDormant { .. }
+                | BackendEffect::RecordTerminalCut { .. }
+                | BackendEffect::RecordStreamingSuccess { .. }
+                | BackendEffect::RecordComputationReady { .. }
+                | BackendEffect::RetirePreparation,
             )
             | LogicalEffectBody::Relay(RelayEffect::Stop { .. } | RelayEffect::Reply { .. })
             | LogicalEffectBody::Consumer(

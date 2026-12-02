@@ -79,7 +79,7 @@ impl fmt::Display for ExchangeUnitSenderError {
                 f.write_str("exchange sender count does not cover its exact stream")
             }
             Self::EmptyPayload => f.write_str("exchange data unit must contain wire bytes"),
-            Self::UnitTooLarge => f.write_str("exchange unit exceeds its grantable Native bound"),
+            Self::UnitTooLarge => f.write_str("exchange unit exceeds its grantable bound"),
             Self::Stopped => f.write_str("exchange stream sender has stopped"),
             Self::AfterEnd => f.write_str("exchange stream cannot publish after End"),
             Self::RetentionBacking(error) => error.fmt(f),

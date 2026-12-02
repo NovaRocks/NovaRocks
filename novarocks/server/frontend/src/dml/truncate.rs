@@ -227,9 +227,7 @@ fn unknown_after_adjudication(
 fn publication_failure(failure: TruncateFailure, terminal: LakePublicationTerminal) -> DmlError {
     match failure.authored_commit_cause() {
         Some(cause) => DmlError::from_application(
-            novarocks_query::session_error::QueryServiceError::from_failure_cause(
-                cause.clone(),
-            ),
+            novarocks_query::session_error::QueryServiceError::from_failure_cause(cause.clone()),
         ),
         None => {
             DmlError::commit(&failure.message).with_compile_control(failure.compile_control_error())

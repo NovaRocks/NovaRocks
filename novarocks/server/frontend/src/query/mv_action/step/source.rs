@@ -60,7 +60,7 @@ use crate::query_execution::{
             turn_custody::{MvRefreshTurnCustody, MvTurnFailure},
         },
     },
-    mv_native_write::PreparedMvNativeWriteAssembly,
+    mv_write::PreparedMvWriteAssembly,
     write_session::{ConnectorWriteSession, WriteBeginReceiving},
 };
 use novarocks_mv::{
@@ -71,7 +71,7 @@ use novarocks_mv::{
 };
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
-    api::{StatementExternalEffectDisposition, StatementNativeHealthFailure},
+    api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     cancellation::QueryCancellationView,
     session_error::QueryServiceError,
 };
@@ -121,8 +121,8 @@ pub(super) struct StepSource {
     response: Mutex<Option<Result<(), MvPhaseFailure>>>,
     active: AtomicBool,
     poisoned: AtomicBool,
-    health: Mutex<Option<StatementNativeHealthFailure>>,
-    exit_unproven: StatementNativeHealthFailure,
+    health: Mutex<Option<StatementBackendHealthFailure>>,
+    exit_unproven: StatementBackendHealthFailure,
     io: Arc<MvRefreshPreparationIo>,
     begin: Arc<WriteBeginReceiving>,
     state_begin: Arc<WriteBeginReceiving>,
@@ -182,7 +182,7 @@ struct Body {
     initial: Option<InitialComputationReservation>,
     session: Option<Arc<ConnectorWriteSession>>,
     write: Option<MvWritePreparationCustody>,
-    assembly: Option<PreparedMvNativeWriteAssembly>,
+    assembly: Option<PreparedMvWriteAssembly>,
     needed: Option<Arc<ConnectorWriteNeededReady>>,
     published: Option<MvRefreshPublicationFinalizationFacts>,
     commit_result: Option<Result<(), MvPhaseFailure>>,
@@ -368,7 +368,7 @@ impl StepSource {
             active: AtomicBool::new(false),
             poisoned: AtomicBool::new(false),
             health: Mutex::new(None),
-            exit_unproven: StatementNativeHealthFailure::actual_exit_unproven(
+            exit_unproven: StatementBackendHealthFailure::actual_exit_unproven(
                 "original MV step phase exit is unproven",
                 Arc::new(PhaseExitUnproven),
             ),
@@ -604,7 +604,7 @@ impl StepSource {
         let initial = body
             .initial
             .take()
-            .ok_or_else(|| service("Aggregate prefix lost its Native reservation"))?;
+            .ok_or_else(|| service("Aggregate prefix lost its backend reservation"))?;
         *receiver = Some((initial, assembly));
         Ok(())
     }
@@ -652,12 +652,12 @@ impl StepSource {
         // The original begin receiver also covers failures before normal begin return.
         Ok(self.begin.session())
     }
-    pub(super) fn take_native_in(
+    pub(super) fn take_in(
         &self,
-        target: &mut Option<(InitialComputationReservation, PreparedMvNativeWriteAssembly)>,
+        target: &mut Option<(InitialComputationReservation, PreparedMvWriteAssembly)>,
     ) -> Result<(), QueryServiceError> {
         if target.is_some() {
-            return Err(service("MV Native receiver is occupied"));
+            return Err(service("MV Receiver is occupied"));
         }
         if self.active.load(Ordering::Acquire) {
             return Err(service("MV activation Future has not exited"));
@@ -668,9 +668,7 @@ impl StepSource {
             || body.initial.is_none()
             || body.assembly.is_none()
         {
-            return Err(service(
-                "MV activation has no complete original Native handoff",
-            ));
+            return Err(service("MV activation has no complete original Handoff"));
         }
         *target = Some((body.initial.take().unwrap(), body.assembly.take().unwrap()));
         Ok(())
@@ -825,13 +823,13 @@ impl StepSource {
         let state = super::super::fold_effect(self.state_create.effect(), retired);
         super::super::fold_effect(state, self.io.reset_effect())
     }
-    fn retain_health(&self, health: StatementNativeHealthFailure) {
+    fn retain_health(&self, health: StatementBackendHealthFailure) {
         let mut slot = self.health.lock().unwrap_or_else(|p| p.into_inner());
         if slot.is_none() {
             *slot = Some(health);
         }
     }
-    pub(super) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    pub(super) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         if self.poisoned.load(Ordering::Acquire)
             || self.state_create.foreign_exit_unproven()
             || self.io.reset_foreign_exit_unproven()
@@ -853,7 +851,7 @@ impl StepSource {
     pub(super) fn poll_closed(
         &self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(health) = self.local_health_failure() {
             return Poll::Ready(Err(health));
         }
@@ -1115,9 +1113,11 @@ impl Body {
         );
         self.state_attempt = Some(attempt.clone());
         let initial = InitialComputationReservation::new(
-            self.input.services.launcher.reserve_identity().map_err(
-                novarocks_query::session_outcome::governed_query_execution_error,
-            )?,
+            self.input
+                .services
+                .launcher
+                .reserve_identity()
+                .map_err(novarocks_query::session_outcome::governed_query_execution_error)?,
         )
         .map_err(distributed_error)?;
         let context = initial
@@ -1152,7 +1152,7 @@ impl Body {
             .state_write
             .as_ref()
             .unwrap()
-            .prepare_native(private, &attempt, &session, source.io.captured_sources())
+            .prepare(private, &attempt, &session, source.io.captured_sources())
             .map_err(connector_error)?;
         let turn = self.turn(&source.io);
         self.state_write_preparation = Some(self.input.activation.prepare_write_source(
@@ -1276,9 +1276,11 @@ impl Body {
             .ok_or_else(|| phase_service("Aggregate prefix lost its prepared state plan"))?;
         let basis = AggregatePrefixBasis::from_prepared(&private, window).map_err(domain_error)?;
         let initial = InitialComputationReservation::new(
-            self.input.services.launcher.reserve_identity().map_err(
-                novarocks_query::session_outcome::governed_query_execution_error,
-            )?,
+            self.input
+                .services
+                .launcher
+                .reserve_identity()
+                .map_err(novarocks_query::session_outcome::governed_query_execution_error)?,
         )
         .map_err(distributed_error)?;
         let context = initial
@@ -1501,8 +1503,14 @@ impl Body {
                         })?;
                 }
 
-                self.initial = Some(InitialComputationReservation::new(self.input.services.launcher.reserve_identity()
-                    .map_err(novarocks_query::session_outcome::governed_query_execution_error)?).map_err(distributed_error)?);
+                self.initial = Some(
+                    InitialComputationReservation::new(
+                        self.input.services.launcher.reserve_identity().map_err(
+                            novarocks_query::session_outcome::governed_query_execution_error,
+                        )?,
+                    )
+                    .map_err(distributed_error)?,
+                );
                 self.context = self
                     .initial
                     .as_ref()
@@ -2035,7 +2043,7 @@ impl Body {
         source: &StepSource,
         settle_local_uncommitted: bool,
     ) -> Result<(), MvPhaseFailure> {
-        // The outer Step waits for Native and its publication Call first. These
+        // The outer Step waits for and its publication Call first. These
         // are only this Source's concrete CPU, Provider and registration tails.
         if let Some(write) = self.write.as_mut() {
             write
@@ -2189,7 +2197,7 @@ fn turn_error(source: &StepSource, error: MvTurnFailure) -> MvPhaseFailure {
         MvTurnFailure::Health(health) => health_error(source, health).into(),
     }
 }
-fn health_error(source: &StepSource, health: StatementNativeHealthFailure) -> QueryServiceError {
+fn health_error(source: &StepSource, health: StatementBackendHealthFailure) -> QueryServiceError {
     source.retain_health(health);
     service("MV original local exit is unproven")
 }

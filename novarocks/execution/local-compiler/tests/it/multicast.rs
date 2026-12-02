@@ -85,7 +85,7 @@ fn hash(keys: Box<[ValueId]>, algorithm: PartitionHashAlgorithm) -> Distribution
 fn producer_input() -> FragmentPackageInput {
     producer_input_with_hash(
         ValueType::new(DataType::Int64, false),
-        PartitionHashAlgorithm::NativeExchangeV1,
+        PartitionHashAlgorithm::ExchangeV1,
     )
 }
 
@@ -397,7 +397,7 @@ fn multicast_retained_aliases_use_a_narrow_union_and_keep_explicit_empty_project
 fn multicast_compiles_retained_partition_keys_against_actual_compact_ordinals() {
     let mut input = producer_input();
     let cut = &mut input.cuts.outbound[0];
-    let algorithm = PartitionHashAlgorithm::NativeExchangeV1;
+    let algorithm = PartitionHashAlgorithm::ExchangeV1;
     let b = cut.projection[0].clone();
     let import = cut.destination_imports[0].clone();
     cut.kind = EdgeKind::CteMulticast(CteDeliveryMode::Retained);
@@ -486,7 +486,7 @@ fn multicast_receivers_lower_to_exact_exchange_channels() {
         (
             0,
             CompiledExchangeRouting::Hash {
-                algorithm: PartitionHashAlgorithm::NativeExchangeV1,
+                algorithm: PartitionHashAlgorithm::ExchangeV1,
             },
         ),
         (2, CompiledExchangeRouting::RoundRobin),
@@ -539,7 +539,7 @@ fn multicast_preserves_the_frozen_map_hash_on_both_ends() {
         )),
         false,
     );
-    let algorithm = PartitionHashAlgorithm::NativeExchangeV2;
+    let algorithm = PartitionHashAlgorithm::ExchangeV2;
     let input = producer_input_with_hash(ValueType::new(map.clone(), false), algorithm);
     let consumer = consumer_input(&input.cuts.outbound[0]);
     let functions = numeric_catalogue();

@@ -44,7 +44,7 @@ use novarocks_workload_control::{
 };
 use tokio::sync::oneshot;
 
-use crate::native::data_runtime::FrontendDataRuntime;
+use crate::rpc::data_runtime::FrontendDataRuntime;
 use crate::wake::StatusIntakeWake;
 use novarocks_workload_control::joint_admission::{
     InternalComputationGrant, InternalCpuActionAdmission, InternalCpuActionSource,
@@ -328,8 +328,7 @@ impl InternalResultCpuOwner {
 pub(crate) struct InternalResultValue<T> {
     value: T,
     window: ResultWindowAlias,
-    activity:
-        Option<novarocks_query::admitted_query_context::ResultCapacityActivityLease>,
+    activity: Option<novarocks_query::admitted_query_context::ResultCapacityActivityLease>,
 }
 impl<T> InternalResultValue<T> {
     /// Check coverage before invoking a constructor that may grow the graph.
@@ -510,8 +509,7 @@ struct InternalCpuRetirementState<T> {
     // These original sources never become a worker-unwind local. In the
     // healthy case they retire after the same actual receipt/forwarder join.
     window: Option<ResultWindowAlias>,
-    activity:
-        Option<novarocks_query::admitted_query_context::ResultCapacityActivityLease>,
+    activity: Option<novarocks_query::admitted_query_context::ResultCapacityActivityLease>,
 }
 pub(crate) struct InternalCpuRetired<T> {
     _closed_input: Option<InternalResultValue<InternalDomainSlot>>,
@@ -520,15 +518,12 @@ pub(crate) struct InternalCpuRetired<T> {
     _admission_failure: Option<WorkError>,
     _outcome: Option<Result<InternalResultValue<T>, ExecutionFailureInput>>,
     _window: Option<ResultWindowAlias>,
-    _activity:
-        Option<novarocks_query::admitted_query_context::ResultCapacityActivityLease>,
+    _activity: Option<novarocks_query::admitted_query_context::ResultCapacityActivityLease>,
 }
 impl<T> InternalCpuRetirement<T> {
     fn new(
         window: ResultWindowAlias,
-        activity: Option<
-            novarocks_query::admitted_query_context::ResultCapacityActivityLease,
-        >,
+        activity: Option<novarocks_query::admitted_query_context::ResultCapacityActivityLease>,
     ) -> Self {
         Self {
             state: std::sync::Mutex::new(InternalCpuRetirementState {
@@ -768,7 +763,7 @@ impl<T: Send + 'static> InternalResultCpuJob<T> {
 }
 impl<T: Send + 'static> Drop for InternalResultCpuJob<T> {
     fn drop(&mut self) {
-        // Detached fallback is not exit proof. A Native aggregate retaining
+        // Detached fallback is not exit proof. A aggregate retaining
         // this job uses the original join and result activity independently.
         self.begin_close();
     }
@@ -809,7 +804,7 @@ impl ProviderReadCpuJob {
     #[cfg(test)]
     pub(crate) fn take_joined_for_fixture_disposition(
         &mut self,
-        observed: &novarocks_query::api::StatementNativeHealthFailure,
+        observed: &novarocks_query::api::StatementBackendHealthFailure,
     ) -> Result<ProviderCreatorFixtureDisposition, &'static str> {
         let job = self.job.as_ref().ok_or("fixture job already moved")?;
         if job.forwarder.is_some() || !matches!(&job.closed, Some(Ok(()))) {
@@ -1991,12 +1986,11 @@ pub(crate) fn admitted_internal_fixture() -> (
             ResultWindowClass::Internal,
         )
         .unwrap();
-    let binding =
-        novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
-            &root.owner.scope(),
-            window.retain_alias(),
-        )
-        .unwrap();
+    let binding = novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
+        &root.owner.scope(),
+        window.retain_alias(),
+    )
+    .unwrap();
     drop(window);
     (control, root, binding, capacity)
 }
@@ -2008,9 +2002,7 @@ mod tests {
 
     use super::*;
     use crate::wake::TestIntakeWake;
-    use novarocks_query::cancellation::{
-        QueryCancellationReason, QueryCancellationSource,
-    };
+    use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
     use novarocks_workload_control::{
         ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
@@ -2978,7 +2970,11 @@ mod tests {
                 ResultWindowClass::Internal,
             )
             .unwrap();
-        let binding = novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(&root.owner.scope(), window.retain_alias()).unwrap();
+        let binding = novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
+            &root.owner.scope(),
+            window.retain_alias(),
+        )
+        .unwrap();
         let mut owner = InternalResultCpuOwner::try_new_for_test().unwrap();
         let runtime = FrontendDataRuntime::new(tokio::runtime::Handle::current());
         let (entered, started) = mpsc::channel();
@@ -3013,10 +3009,8 @@ mod tests {
         .await
         .unwrap();
         cancellation.request(QueryCancellationReason::ExplicitKill {
-            requester_session: novarocks_query::session_control::ClientSessionKey::new(
-                1,
-            )
-            .expect("nonzero fixture requester"),
+            requester_session: novarocks_query::session_control::ClientSessionKey::new(1)
+                .expect("nonzero fixture requester"),
         });
         assert!(take(&mut job).await.is_err());
         drop(job);
@@ -3057,9 +3051,7 @@ mod tests {
 mod actual_close_tests {
     use super::*;
     use novarocks_query::api::ExecutionFailurePresentation;
-    use novarocks_query::cancellation::{
-        QueryCancellationReason, QueryCancellationSource,
-    };
+    use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
     use std::{
         sync::{
             atomic::{AtomicBool, Ordering},
@@ -3073,9 +3065,8 @@ mod actual_close_tests {
         close_case(None).await;
         for reason in [
             QueryCancellationReason::ExplicitKill {
-                requester_session:
-                    novarocks_query::session_control::ClientSessionKey::new(1)
-                        .expect("nonzero fixture requester"),
+                requester_session: novarocks_query::session_control::ClientSessionKey::new(1)
+                    .expect("nonzero fixture requester"),
             },
             QueryCancellationReason::DeadlineExceeded { timeout_ms: 91 },
             QueryCancellationReason::FrontendDrainDeadlineExceeded { timeout_ms: 92 },
@@ -3214,9 +3205,7 @@ mod actual_close_tests {
 #[cfg(test)]
 mod original_failure_tests {
     use super::*;
-    use novarocks_query::cancellation::{
-        QueryCancellationReason, QueryCancellationSource,
-    };
+    use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
     use std::{
         sync::{
             atomic::{AtomicUsize, Ordering},
@@ -3254,23 +3243,22 @@ mod original_failure_tests {
     }
     fn original_runtime() -> FrontendDataRuntime {
         use novarocks_rpc_trust::{
-            DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust,
-            ValidatedSharedSecret,
+            DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
         };
-        let trust = NativeTrust::new(
+        let trust = RpcTrust::new(
             DeploymentId::parse("internal-cpu-original-failure").unwrap(),
             ValidatedSharedSecret::new(novarocks_secret::SecretValue::new(
                 "0123456789abcdef0123456789abcdef",
             ))
             .unwrap(),
-            NativeCallerSubject::parse("fe@127.0.0.1:19040").unwrap(),
-            NativeTransportMode::Disabled,
+            RpcCallerSubject::parse("fe@127.0.0.1:19040").unwrap(),
+            RpcTransportMode::Disabled,
         );
         // No subscription/reaper service and no socket is started by this owner.
-        FrontendDataRuntime::new_with_native_trust(
+        FrontendDataRuntime::new_with_rpc_trust(
             tokio::runtime::Handle::current(),
             Arc::new(trust),
-            novarocks_native_adapter::FrontendNativeTransport::plaintext(),
+            novarocks_native_adapter::FrontendRpcTransport::plaintext(),
             novarocks_task_codec::TransportBudget::DEFAULT,
         )
         .unwrap()
@@ -3324,9 +3312,8 @@ mod original_failure_tests {
             .await;
             if early_cancel {
                 cancellation.request(QueryCancellationReason::ExplicitKill {
-                    requester_session:
-                        novarocks_query::session_control::ClientSessionKey::new(1)
-                            .expect("nonzero fixture requester"),
+                    requester_session: novarocks_query::session_control::ClientSessionKey::new(1)
+                        .expect("nonzero fixture requester"),
                 });
             } else {
                 let _ = release.send(());
@@ -3367,9 +3354,12 @@ mod original_failure_tests {
                 )
             };
             let no_forwarder_panic = job.join_failure().is_none();
-            let health = job.health_failure().map(|original|
-                novarocks_query::api::StatementNativeHealthFailure::actual_exit_unproven(
-                    "Original Internal CPU failure remains in custody", original));
+            let health = job.health_failure().map(|original| {
+                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                    "Original Internal CPU failure remains in custody",
+                    original,
+                )
+            });
             let abnormal_join = matches!(&joined, Ok(Err(_)));
             drop(joined);
             drop(outcome);

@@ -630,9 +630,7 @@ fn approx_top_k_owner_empty_struct_setup_is_original_whole_data_before_rows() {
     );
     assert_eq!(
         data.projected_fact(),
-        novarocks_failure_types::FailureProjection::failure_fact(
-            &DataFailureReason::InvalidValue
-        )
+        novarocks_failure_types::FailureProjection::failure_fact(&DataFailureReason::InvalidValue)
     );
     assert!(data.original_source().is_some());
     assert_eq!(data.batch_rows(), 0);

@@ -26,13 +26,13 @@
 use std::sync::Arc;
 
 #[cfg(any(test, novarocks_dev_controls))]
-use novarocks_rpc_trust::NativeTrust;
+use novarocks_rpc_trust::RpcTrust;
 
 #[cfg(any(test, novarocks_dev_controls))]
 use novarocks_memory::MemoryAuthority;
 
 #[cfg(any(test, novarocks_dev_controls))]
-use crate::{BackendDataRuntime, BackendNativeTransport};
+use crate::{BackendDataRuntime, BackendRpcTransport};
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn test_backend_data_runtime() -> BackendDataRuntime {
@@ -48,25 +48,25 @@ pub fn test_backend_data_runtime() -> BackendDataRuntime {
     // process-bound trust and channel generation.
     BackendDataRuntime::new(
         TEST_RUNTIME.handle().clone(),
-        test_backend_native_trust(),
-        BackendNativeTransport::Plaintext,
+        test_backend_rpc_trust(),
+        BackendRpcTransport::Plaintext,
         crate::TransportMessageLimits::DEFAULT,
     )
 }
 
 #[cfg(any(test, novarocks_dev_controls))]
-pub fn test_backend_native_trust() -> Arc<NativeTrust> {
+pub fn test_backend_rpc_trust() -> Arc<RpcTrust> {
     use novarocks_rpc_trust::{
-        DeploymentId, NativeCallerSubject, NativeTransportMode, ValidatedSharedSecret,
+        DeploymentId, RpcCallerSubject, RpcTransportMode, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;
 
-    Arc::new(NativeTrust::new(
+    Arc::new(RpcTrust::new(
         DeploymentId::parse("backend-test").expect("valid deployment"),
         ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
             .expect("valid secret"),
-        NativeCallerSubject::parse("be@127.0.0.1:9070").expect("valid subject"),
-        NativeTransportMode::Disabled,
+        RpcCallerSubject::parse("be@127.0.0.1:9070").expect("valid subject"),
+        RpcTransportMode::Disabled,
     ))
 }
 
@@ -88,7 +88,7 @@ pub fn test_process_memory() -> crate::backend_metrics::ProcessMemoryObservation
     }
 }
 
-/// The runtime Native adapter tests poll typed scan streams in, standing in
+/// The runtime RPC adapter tests poll typed scan streams in, standing in
 /// for the Server's scan I/O runtime.
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn test_scan_stream_runtime() -> tokio::runtime::Handle {
@@ -106,7 +106,7 @@ pub fn test_scan_stream_runtime() -> tokio::runtime::Handle {
         .clone()
 }
 
-/// A real, small memory authority for Native adapter tests and Backend role
+/// A real, small memory authority for RPC adapter tests and Backend role
 /// tests that construct the adapter's query runtime.
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn test_memory_authority() -> Arc<MemoryAuthority> {
@@ -157,7 +157,7 @@ impl novarocks_type_contract::PureCompileControl for PureConnectorCompileControl
 
 #[cfg(test)]
 mod tests {
-    use super::{BackendDataRuntime, BackendNativeTransport, test_backend_native_trust};
+    use super::{BackendDataRuntime, BackendRpcTransport, test_backend_rpc_trust};
 
     #[test]
     fn cloned_adapter_shares_one_role_cache_and_distinct_adapters_do_not() {
@@ -168,15 +168,15 @@ mod tests {
             .expect("build adapter test runtime");
         let first = BackendDataRuntime::new(
             runtime.handle().clone(),
-            test_backend_native_trust(),
-            BackendNativeTransport::Plaintext,
+            test_backend_rpc_trust(),
+            BackendRpcTransport::Plaintext,
             crate::TransportMessageLimits::DEFAULT,
         );
         let clone = first.clone();
         let second = BackendDataRuntime::new(
             runtime.handle().clone(),
-            test_backend_native_trust(),
-            BackendNativeTransport::Plaintext,
+            test_backend_rpc_trust(),
+            BackendRpcTransport::Plaintext,
             crate::TransportMessageLimits::DEFAULT,
         );
 
@@ -193,8 +193,8 @@ mod tests {
             .expect("build adapter test runtime");
         let adapter = BackendDataRuntime::new(
             runtime.handle().clone(),
-            test_backend_native_trust(),
-            BackendNativeTransport::Plaintext,
+            test_backend_rpc_trust(),
+            BackendRpcTransport::Plaintext,
             crate::TransportMessageLimits::DEFAULT,
         );
 

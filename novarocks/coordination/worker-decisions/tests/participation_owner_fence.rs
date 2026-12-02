@@ -16,7 +16,7 @@
 // under the License.
 
 //! Pure lifecycle decisions from the Participation's already-bound owner-fence
-//! input. Explicit model host facts prove no physical Native/Scope exit.
+//! input. Explicit model host facts prove no physical Backend/Scope exit.
 
 use novarocks_control_runtime_core::identity::{
     Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,
@@ -288,7 +288,7 @@ fn establishing_and_active_fences_close_once_without_rpc_and_do_not_reopen_termi
             1
         );
         assert!(model.fence(2).effects.is_empty());
-        // This explicit pure environment fact is not a Native or Work exit
+        // This explicit pure environment fact is not a Backend or Work exit
         // receipt. It exercises the existing TerminalRetained protocol state.
         model.fact(2, ParticipationInput::HostReleased);
         assert_eq!(model.core.state(), ParticipationState::TerminalRetained);

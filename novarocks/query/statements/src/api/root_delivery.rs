@@ -30,7 +30,7 @@ use novarocks_execution_contract::{
 use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError};
 use std::{future::Future, num::NonZeroU64, pin::Pin};
 
-/// Native adapters implement the wire call, while the application retains
+/// RPC adapters implement the wire call, while the application retains
 /// one exact read owner and serializes both fetch and optional ACK-only calls.
 /// The physical guard follows the body/codec/connection until actual exit.
 pub trait BoundedRootReadPort: Send + Sync + 'static {
@@ -54,7 +54,7 @@ pub trait BoundedRootReadPort: Send + Sync + 'static {
 }
 
 /// A bounded reply cannot expose an independently clonable Bytes backing.
-/// Native decoding transfers the response and its actual physical guard here;
+/// Backend decoding transfers the response and its actual physical guard here;
 /// protocol adapters receive only borrowed payload slices with exact sequence.
 pub struct RetainedRootReply {
     response: RootReadResponse,

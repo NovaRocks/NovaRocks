@@ -14,7 +14,7 @@ uses the existing `--skip` option below, retaining the original SQL, goldens,
 SDK inputs and every failed attempt. No maximum-depth expansion is required.
 
 SQL tests are the lowest layer that can cover the complete
-catalog, FE planning, native 1FE+3BE, Parquet reading and commit paths together;
+catalog, FE planning, 1FE+3BE, Parquet reading and commit paths together;
 the FS and Connector unit tests separately protect policy/cache behavior.
 
 `fixture.scala` is composed after the existing
@@ -35,7 +35,7 @@ The expected data is fixed before NovaRocks reads or writes it:
 - The depth schema has 63 optional ARRAY containers and an `INT` leaf,
   exactly logical depth 64. Its schema JSON is 66 containers deep, within the
   SDK manifest reader's 127-container boundary. The SDK writes `(1, -128)`,
-  `(1, -128)`, `(2, NULL-parent)`. Native appends add `(3, NULL-parent)` and
+  `(1, -128)`, `(2, NULL-parent)`. NovaRocks appends add `(3, NULL-parent)` and
   `(5, 7)` in separate commits; CTAS preserves the same five-row bag. Each
   non-NULL scalar is wrapped in 63 singleton arrays. The Java SDK checks both
   complete bags, depth, table identities and actual Parquet footer IDs. After
@@ -54,8 +54,8 @@ The expected data is fixed before NovaRocks reads or writes it:
   rejection expectations were replaced with this existing behavior rather
   than introducing a new write prohibition. The expected snapshot count is
   three (initial append, UPDATE and MERGE).
-- The Hadoop case uses the same ARRAY shape and ordinary `INT` leaf. Native
-  id-only append writes `1,1,2` with NULL parents; another native append writes
+- The Hadoop case uses the same ARRAY shape and ordinary `INT` leaf. A NovaRocks
+  id-only append writes `1,1,2` with NULL parents; a second append writes
   `(4, 7)` with 63 singleton arrays. After DROP and append `3`, current IDs are
   `1,1,2,3,4`; the saved tag retains the complete four-row deep bag. The SDK
   checks all three snapshots, both complete bags, retained schema depth/IDs
@@ -71,7 +71,7 @@ The expected data is fixed before NovaRocks reads or writes it:
 Typed goldens are derived from these SDK declarations and fixed rows: `id`
 and counts are `bigint`, `future` is `integer`, `typeof` is `varchar`; `deep`
 is 63 nested Trino `array` types around `integer`. Values are the corresponding
-63 nested JSON arrays or SQL `NULL`; leaf `typeof` is `int`. Native historical
+63 nested JSON arrays or SQL `NULL`; leaf `typeof` is `int`. Historical
 queries read `deep` as well as `id`, and the SDK independently validates their
 complete historical bags. These checked-in expectations do not claim that the
 current product or fixture has already passed.
@@ -90,7 +90,7 @@ fixture publication and explicit `NOVAROCKS_BIN`:
 `--only` with the ordinary history case is useful for diagnosis; complete suite
 runs with the two declared depth exclusions remain the B combination scope.
 Restoring the depth cases requires a separate capability review after the
-upstream manifest API/version is suitable, followed by complete native
+upstream manifest API/version is suitable, followed by complete FE/BE
 1FE+3BE verification and cleanup. The unresolved Hadoop DML Invariant is
 retained as unconfirmed; do not attribute it to the SDK or Writer32 without
 evidence. Shell logs and SDK receipts

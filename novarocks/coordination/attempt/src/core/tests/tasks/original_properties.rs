@@ -39,7 +39,7 @@ fn original_edge_open_waits_for_its_own_producer_create_receipt() {
     assert_eq!(trace.producer_opens, 0);
     assert_eq!(trace.core.execution.dispatcher().queued_items(), 0);
 
-    // The original Native Create acknowledgement changes this producer,
+    // The original Backend Create acknowledgement changes this producer,
     // while its already-recorded edge-open decision and identity remain.
     trace.acknowledge_create(TaskStatus::created(producer).with_installed());
     trace.run_round(None);
@@ -158,7 +158,7 @@ fn original_excluding_quiesce_refuses_the_same_late_accepted_create() {
 
 // Keep the original two leaf producers and one middle destination. This only
 // freezes neutral graph metadata; all requests use the existing trace's real
-// Core, Native prefix, round tail, queue admission, and exact reply authors.
+// Core, Backend prefix, round tail, queue admission, and exact reply authors.
 fn original_two_producer_trace() -> (DrainTrace, TaskIdentity) {
     let mut start = start();
     let graph = &mut start.plan.graph;

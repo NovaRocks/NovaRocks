@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native observation while the original group leader remains unreaped.
+//! Execution observation while the original group leader remains unreaped.
 use std::{io, process::Child};
 
 #[cfg(target_os = "linux")]
@@ -44,15 +44,15 @@ pub fn running(child: &Child) -> io::Result<bool> {
 fn linux_stat_in_live_group(text: &str, expected_group: u32) -> io::Result<bool> {
     let (_, fields) = text
         .rsplit_once(')')
-        .ok_or_else(|| super::error("invalid native process stat"))?;
+        .ok_or_else(|| super::error("invalid process stat"))?;
     let fields: Vec<_> = fields.split_whitespace().collect();
     let group: i32 = fields
         .get(2)
-        .ok_or_else(|| super::error("missing native process group"))?
+        .ok_or_else(|| super::error("missing process group"))?
         .parse()
         .map_err(super::error)?;
     if group < -1 {
-        return Err(super::error("invalid native process group"));
+        return Err(super::error("invalid process group"));
     }
     Ok(i64::from(group) == i64::from(expected_group)
         && !matches!(fields.first(), Some(&"Z" | &"X")))
@@ -94,7 +94,7 @@ pub fn running(child: &Child) -> io::Result<bool> {
             continue;
         }
         if bytes % size_of::<i32>() as i32 != 0 {
-            return Err(super::error("invalid native process group enumeration"));
+            return Err(super::error("invalid process group enumeration"));
         }
         for pid in pids
             .into_iter()
@@ -113,7 +113,7 @@ pub fn running(child: &Child) -> io::Result<bool> {
                     continue;
                 }
                 return Err(super::error(format!(
-                    "observe native process group member: {error}"
+                    "observe process group member: {error}"
                 )));
             }
             if info.group == child.id() && info.status != 5 {

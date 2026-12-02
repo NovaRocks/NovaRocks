@@ -40,16 +40,15 @@ pub use root_domains::{
     RootDomainInitialSource,
 };
 mod typed_custody;
-pub(crate) use paid_proposal::{capture_native_action, delegate_native_actions};
+pub(crate) use paid_proposal::{capture_backend_action, delegate_backend_actions};
 use typed_custody::ClaimCustody;
 pub use typed_custody::{
-    InternalComputationAlias, InternalComputationGrant, NativeAsyncActionGrant,
-    NativeDispatchFrozen, NativeDispatchSource, NativeQueuedInputGrant, NativeReplyGrant,
-    RetainedPayloadAlias, RetainedPayloadGrant, UnreceivedProductionAdmission,
-    UnreceivedProductionGrant, UnreceivedProductionOwner, UnreceivedProductionQuote,
-    UnreceivedProductionReady,
+    InternalComputationAlias, InternalComputationGrant, RetainedPayloadAlias, RetainedPayloadGrant,
+    RpcAsyncActionGrant, RpcDispatchFrozen, RpcDispatchSource, RpcQueuedInputGrant, RpcReplyGrant,
+    UnreceivedProductionAdmission, UnreceivedProductionGrant, UnreceivedProductionOwner,
+    UnreceivedProductionQuote, UnreceivedProductionReady,
 };
-pub(crate) use typed_custody::{validate_native_computation_fence, validate_native_payload_fence};
+pub(crate) use typed_custody::{validate_rpc_computation_fence, validate_rpc_payload_fence};
 mod control_binding;
 pub use control_binding::ControlBindingProposal;
 use control_binding::{validate_active_control_node, validate_control_binding_shape};
@@ -60,15 +59,14 @@ mod paid_proposal;
 pub(crate) mod retained_claim;
 pub use paid_proposal::{
     AsyncActionAdmission, AsyncActionGrant, AsyncActionSource, BlockingActionAdmission,
-    BlockingActionSource, NativeAsyncActionAdmission, NativeAsyncActionAuthority,
-    NativeAsyncActionQuote, NativeAsyncActionSource, NativeQueuedInputAdmission,
-    NativeQueuedInputQuote, NativeQueuedInputReady, RootPayloadInitialAdmission,
-    RootPayloadInitialSource,
+    BlockingActionSource, RootPayloadInitialAdmission, RootPayloadInitialSource,
+    RpcAsyncActionAdmission, RpcAsyncActionAuthority, RpcAsyncActionQuote, RpcAsyncActionSource,
+    RpcQueuedInputAdmission, RpcQueuedInputQuote, RpcQueuedInputReady,
 };
 use paid_proposal::{
-    ControlActionFence, CpuActionFence, NativeActionFence, RootPayloadFence,
-    validate_control_action, validate_control_productions, validate_cpu_action,
-    validate_native_action, validate_root_payload, validate_root_stage,
+    BackendActionFence, ControlActionFence, CpuActionFence, RootPayloadFence,
+    validate_backend_action, validate_control_action, validate_control_productions,
+    validate_cpu_action, validate_root_payload, validate_root_stage,
 };
 pub use paid_proposal::{
     InternalCpuActionAdmission, InternalCpuActionSource, InternalCpuFactoryBinding,
@@ -156,7 +154,7 @@ pub(super) struct ClaimRecord {
     /// Only closed Root initial/Stage Ready contains these uninstalled raws.
     /// No caller can extract them before the same atomic domain install.
     domain_birth: Option<u64>,
-    native_dispatch: Option<typed_custody::NativeDispatchOrigin>,
+    rpc_dispatch: Option<typed_custody::RpcDispatchOrigin>,
     dispatch_staging: Option<u64>,
     custody: ClaimCustody,
     production: Option<typed_custody::unreceived::ProductionRecord>,
@@ -257,7 +255,7 @@ pub(super) struct RequestRecord {
     root_payload: Option<RootPayloadFence>,
     cpu_action: Option<CpuActionFence>,
     control_action: Option<ControlActionFence>,
-    native_action: Option<NativeActionFence>,
+    backend_action: Option<BackendActionFence>,
     pub(super) owner: WorkId,
     pub(super) changes: ChangeBody,
     source_cohort: bool,
@@ -557,7 +555,7 @@ impl JointAdmissionHandle {
             root_payload: None,
             cpu_action: None,
             control_action: None,
-            native_action: None,
+            backend_action: None,
             scope: scope.clone(),
             changes: self.store_proposal(&custody, vec![change])?,
             custody,
@@ -684,7 +682,7 @@ impl JointAdmissionHandle {
             root_payload: None,
             cpu_action: None,
             control_action: None,
-            native_action: None,
+            backend_action: None,
             scope: scope.clone(),
             changes: self.store_proposal(&custody, records)?,
             custody,
@@ -728,8 +726,8 @@ impl JointAdmissionHandle {
             if control_only {
                 validate_control_binding_shape(state, scope, records)?;
             }
-            if let Some(fence) = prepared.native_action.as_ref() {
-                validate_native_action(state, scope.id, fence, records)?;
+            if let Some(fence) = prepared.backend_action.as_ref() {
+                validate_backend_action(state, scope.id, fence, records)?;
             }
             if let Some(fence) = prepared.control_action {
                 validate_control_action(state, scope.id, fence, records)?;
@@ -791,7 +789,7 @@ impl JointAdmissionHandle {
             }
             if requires_business_active(
                 records,
-                prepared.native_action.as_ref(),
+                prepared.backend_action.as_ref(),
                 prepared.root_payload,
             ) {
                 node.check(&state.cancellations)?;
@@ -829,7 +827,7 @@ impl JointAdmissionHandle {
                     root_payload: prepared.root_payload,
                     cpu_action: prepared.cpu_action,
                     control_action: prepared.control_action,
-                    native_action: prepared.native_action,
+                    backend_action: prepared.backend_action,
                     owner: scope.id,
                     changes: records.clone(),
                     source_cohort: prepared
@@ -879,7 +877,7 @@ pub(super) struct PreparedRequest {
     root_payload: Option<RootPayloadFence>,
     cpu_action: Option<CpuActionFence>,
     control_action: Option<ControlActionFence>,
-    native_action: Option<NativeActionFence>,
+    backend_action: Option<BackendActionFence>,
     scope: WorkScope,
     changes: ChangeBody,
     custody: Option<ProposalConstruction>,
@@ -1095,8 +1093,8 @@ pub(super) fn validate_waiting(
     let request = ledger.requests.get(&id).ok_or(WorkError::Released)?;
     let work = request.owner;
     validate_control_productions(state, changes)?;
-    if let Some(fence) = request.native_action.as_ref() {
-        validate_native_action(state, work, fence, changes)?;
+    if let Some(fence) = request.backend_action.as_ref() {
+        validate_backend_action(state, work, fence, changes)?;
     }
     if let Some(fence) = request.control_action {
         validate_control_action(state, work, fence, changes)?;
@@ -1639,11 +1637,11 @@ pub(super) fn grant_request(state: &mut State, id: u64) -> Result<(), WorkError>
     let owner = request.owner;
     let root_domain = request.root_domain.clone();
     let physical_owner = request.root_stage.map_or(owner, |fence| fence.stage);
-    let native_action = request.native_action.clone();
+    let backend_action = request.backend_action.clone();
     let new_count = changes.iter().filter(|c| c.old.is_none()).count();
     for (index, change) in changes.iter().enumerate() {
         if change.old.is_none() {
-            let holder = native_action
+            let holder = backend_action
                 .as_ref()
                 .map_or(physical_owner, |fence| fence.physical_owner(index));
             state
@@ -1677,7 +1675,7 @@ pub(super) fn grant_request(state: &mut State, id: u64) -> Result<(), WorkError>
     }
     let mut new_ids = Vec::with_capacity(new_count);
     for (index, change) in changes.iter().enumerate() {
-        let physical_owner = native_action
+        let physical_owner = backend_action
             .as_ref()
             .map_or(physical_owner, |fence| fence.physical_owner(index));
         if let Some(old) = change.old {
@@ -1725,7 +1723,7 @@ pub(super) fn grant_request(state: &mut State, id: u64) -> Result<(), WorkError>
                         .then(|| computation_window.clone())
                         .flatten(),
                     domain_birth: root_domain.as_ref().map(|_| id),
-                    native_dispatch: native_action
+                    rpc_dispatch: backend_action
                         .as_ref()
                         .map(|fence| fence.dispatch_origin(id, index)),
                     dispatch_staging: None,
@@ -1800,12 +1798,12 @@ pub struct JointAdmission {
 }
 fn requires_business_active(
     changes: &[ChangeRecord],
-    native: Option<&NativeActionFence>,
+    backend_fence: Option<&BackendActionFence>,
     root_payload: Option<RootPayloadFence>,
 ) -> bool {
     root_payload.map_or_else(
         || {
-            !native.is_some_and(NativeActionFence::permits_original_settlement)
+            !backend_fence.is_some_and(BackendActionFence::permits_original_settlement)
                 && changes
                     .iter()
                     .any(|change| change.claim.facts.lane != JointLane::Settlement)
@@ -1817,7 +1815,7 @@ impl RequestRecord {
     pub(super) fn requires_business_active(&self) -> bool {
         requires_business_active(
             &self.changes,
-            self.native_action.as_ref(),
+            self.backend_action.as_ref(),
             self.root_payload,
         )
     }
@@ -2114,8 +2112,8 @@ impl JointAdmission {
                         return Err(WorkError::Conflict);
                     }
                 }
-                if let Some(fence) = request.native_action.as_ref() {
-                    validate_native_action(state, request.owner, fence, &request.changes)?;
+                if let Some(fence) = request.backend_action.as_ref() {
+                    validate_backend_action(state, request.owner, fence, &request.changes)?;
                 }
                 if request.root_payload.is_some() || request.root_domain.is_some() {
                     return Err(WorkError::Conflict);
@@ -2171,7 +2169,7 @@ impl JointAdmission {
 }
 impl JointLocalOffer<'_> {
     /// Dispose the original local physical attempt outside State, then return
-    /// the same request/body/Q to Waiting. A Native Pending attempt passes None
+    /// the same request/body/Q to Waiting. A Pending attempt passes None
     /// only after its original try has really dropped every partial holder.
     /// A destructor unwind leaves this original offer and its claims charged.
     /// No caller may retain an alias of P's reservation beyond this operation.
@@ -2288,8 +2286,8 @@ impl JointLocalOffer<'_> {
             if let Some(error) = failure {
                 return Err(error.clone());
             }
-            if let Some(fence) = request.native_action.as_ref() {
-                validate_native_action(state, request.owner, fence, &request.changes)?;
+            if let Some(fence) = request.backend_action.as_ref() {
+                validate_backend_action(state, request.owner, fence, &request.changes)?;
             }
             if request.root_payload.is_some() {
                 return Err(WorkError::Conflict);

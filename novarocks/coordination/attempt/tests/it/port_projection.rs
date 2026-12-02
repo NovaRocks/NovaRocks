@@ -124,12 +124,9 @@ fn attempt_owner_failure_and_worker_owner_failure_keep_distinct_original_facts()
     assert_eq!(attempt.input().fact().class(), FailureClass::Unexpected);
     assert_eq!(
         attempt.input().fact(),
-        QueryFailureReason::NativeFuturePanicked.failure_fact()
+        QueryFailureReason::BackendFuturePanicked.failure_fact()
     );
-    assert_eq!(
-        attempt.input().detail().as_str(),
-        "Native attempt Core failed"
-    );
+    assert_eq!(attempt.input().detail().as_str(), "Attempt Core failed");
     let worker = operation_failure_input(
         participation(),
         operation(100),
@@ -158,9 +155,7 @@ fn attempt_owner_failure_and_worker_owner_failure_keep_distinct_original_facts()
 
 #[test]
 fn host_projection_requires_the_exact_original_reference_without_reclassification() {
-    use novarocks_attempt::failure::{
-        AttemptFailureSite, HostFailureKind, HostProjectedFailure,
-    };
+    use novarocks_attempt::failure::{AttemptFailureSite, HostFailureKind, HostProjectedFailure};
     use novarocks_coordination_types::AttemptFailureClass;
     let reference = HostFailureRef(NonZeroU64::new(7).unwrap());
     let original = ExecutionFailureInput::new(

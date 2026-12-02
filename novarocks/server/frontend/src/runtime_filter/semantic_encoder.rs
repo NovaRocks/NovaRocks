@@ -1,7 +1,7 @@
 //! Frontend-owned runtime-filter semantic encoding.
 //!
 //! Core exposes sealed SQL facts only.  This module is the sole owner of the
-//! native runtime-filter plan-contract construction used by both fragment
+//! Runtime-filter plan-contract construction used by both fragment
 //! bindings and participant deployment/install contributions.
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
@@ -120,7 +120,7 @@ pub(crate) fn encode_logical_domain(
                     ));
                 }
             } else {
-                validate_native_type(value_type.data_type())?;
+                validate_type(value_type.data_type())?;
             }
             let execution_null_semantics = match null_semantics {
                 RuntimeFilterNullSemantics::NeverMatches => {
@@ -204,7 +204,7 @@ pub(crate) fn encode_logical_domain(
                         ));
                     }
                     encode_membership_schema_type(data_type, &mut canonical_keys)?;
-                    validate_native_type(data_type)?;
+                    validate_type(data_type)?;
                 }
                 canonical_keys.push(match key.direction {
                     RuntimeFilterSortDirection::Ascending => 1,
@@ -236,7 +236,7 @@ pub(crate) fn encode_logical_domain(
                 });
             }
             // SQL seals the comparator digest with its ordering semantics.  It is
-            // deliberately opaque here: Frontend validates the remaining native
+            // deliberately opaque here: Frontend validates the remaining
             // contract shape and carries this sealed fact into the v1 order digest.
             let mut order = Sha256::new();
             order.update(ORDER_CONTRACT_DOMAIN);
@@ -271,9 +271,9 @@ pub(crate) fn encode_logical_domain(
     }
 }
 
-// The original native RF carrier capability is independent of its complete
+// The original RF carrier capability is independent of its complete
 // declaration. Retain that capability gate without authoring semantics from it.
-fn validate_native_type(data_type: &DataType) -> Result<(), DistributedQueryError> {
+fn validate_type(data_type: &DataType) -> Result<(), DistributedQueryError> {
     match data_type {
         DataType::Boolean
         | DataType::Int8
@@ -288,7 +288,7 @@ fn validate_native_type(data_type: &DataType) -> Result<(), DistributedQueryErro
         DataType::FixedSizeBinary(width) if *width == LARGEINT_BYTE_WIDTH => Ok(()),
         DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, _) => Ok(()),
         DataType::Timestamp(unit, _) => Err(contract_error(format!(
-            "runtime filter native type does not support timestamp unit {unit:?}"
+            "runtime filter type does not support timestamp unit {unit:?}"
         ))),
         DataType::Decimal128(precision, scale)
             if *precision != 0
@@ -299,7 +299,7 @@ fn validate_native_type(data_type: &DataType) -> Result<(), DistributedQueryErro
             Ok(())
         }
         _ => Err(contract_error(format!(
-            "runtime filter native type does not support {data_type:?}"
+            "runtime filter type does not support {data_type:?}"
         ))),
     }
 }
@@ -684,7 +684,7 @@ mod tests {
     }
 
     #[test]
-    fn native_json_is_rejected_as_a_runtime_filter_membership_carrier() {
+    fn json_value_is_rejected_as_a_runtime_filter_membership_carrier() {
         use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
         for nullable in [false, true] {
             let json = FunctionValueType::try_with_logical_type(
@@ -697,13 +697,13 @@ mod tests {
                 value_type: json,
                 null_semantics: RuntimeFilterNullSemantics::NeverMatches,
             }) else {
-                panic!("JSON is not an admitted native runtime filter carrier");
+                panic!("JSON is not an admitted runtime filter carrier");
             };
             assert_eq!(error.kind(), DistributedQueryErrorKind::ContractViolation);
             assert!(
                 error
                     .to_string()
-                    .contains("runtime filter native type does not support LargeBinary")
+                    .contains("runtime filter type does not support LargeBinary")
             );
         }
     }
@@ -734,7 +734,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("runtime filter native type does not support Binary")
+                .contains("runtime filter type does not support Binary")
         );
 
         let membership = encode_logical_domain(RuntimeFilterLogicalDomainFacts::Membership {

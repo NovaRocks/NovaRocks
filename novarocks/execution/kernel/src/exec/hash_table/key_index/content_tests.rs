@@ -753,12 +753,12 @@ fn content_identity_survives_bulk_capture_partition_build_read_and_export() {
 }
 
 #[test]
-fn content_equal_values_keep_the_same_native_routing_hash() {
+fn content_equal_values_keep_the_same_routing_hash() {
     for kind in 0..4 {
         let owner = owner();
         let array = nested(kind);
         let ty = FunctionValueType::new(array.data_type().clone(), true);
-        let hashes = crate::exec::hash_table::partition_keys::native_tuple_hashes_observed(
+        let hashes = crate::exec::hash_table::partition_keys::exchange_v1_hashes_observed(
             &[array],
             &[ty],
             &ReachableRows::all(6),

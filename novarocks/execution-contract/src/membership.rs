@@ -17,7 +17,7 @@
 
 //! Transport-neutral backend membership facts.
 //!
-//! Native adapters validate and project their generated membership messages
+//! RPC adapters validate and project their generated membership messages
 //! into these values. Role-local topology owners and query coordination retain
 //! only this immutable vocabulary, never a protobuf wrapper.
 
@@ -27,7 +27,7 @@ use std::sync::Arc;
 use novarocks_types::BackendProcessId;
 
 use crate::RuntimeEndpoint;
-use crate::native_result_support::BoundedRootSupport;
+use crate::result_support::BoundedRootSupport;
 
 mod catalog_manifest;
 
@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn root_support_is_explicit_and_immutable_for_one_process() {
-        use crate::native_result_support::BoundedRootSupport;
+        use crate::result_support::BoundedRootSupport;
         use novarocks_result_types::RootProfileId;
         let base = BackendProcessDescriptor::try_new(
             BackendProcessId::new_v7(),
@@ -444,7 +444,7 @@ mod tests {
         assert_ne!(first, replacement);
         assert!(first.bounded_root_support().is_none());
         assert_eq!(
-            first.with_bounded_root_support(crate::native_result_support::BoundedRootSupport::new(
+            first.with_bounded_root_support(crate::result_support::BoundedRootSupport::new(
                 RuntimeEndpoint::new("be", 9062).unwrap(),
                 novarocks_result_types::RootProfileId::V1,
             )),

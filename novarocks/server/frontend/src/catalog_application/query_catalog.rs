@@ -88,9 +88,7 @@ impl CatalogResolutionError {
         use novarocks_sql::compiler::SqlCompileError;
         let message = error.to_string();
         let source = std::error::Error::source(&error)
-            .and_then(|source| {
-                source.downcast_ref::<novarocks_failure_types::SharedFailureCause>()
-            })
+            .and_then(|source| source.downcast_ref::<novarocks_failure_types::SharedFailureCause>())
             .cloned();
         let original_source = source
             .clone()

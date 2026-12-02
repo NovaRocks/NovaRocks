@@ -981,9 +981,7 @@ mod tests {
 
     #[test]
     fn codec_domain_keeps_exact_resource_fact_source_and_bounded_path_context() {
-        use novarocks_failure_types::{
-            FailureProjection, ResourceDimension, SharedFailureCause,
-        };
+        use novarocks_failure_types::{FailureProjection, ResourceDimension, SharedFailureCause};
         let original = capacity("bytes", ResourceDimension::Bytes, 2, 7, 8);
         let fact = original.failure_fact();
         let codec = ConnectorCodecError::from_domain(

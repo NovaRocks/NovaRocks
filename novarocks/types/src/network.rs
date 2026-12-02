@@ -22,10 +22,10 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// Canonical ASCII DNS reference identity for a Native endpoint.
+/// Canonical ASCII DNS reference identity for a RPC endpoint.
 ///
 /// This is intentionally an A-label-only type. Callers must perform any IDNA
-/// conversion before crossing the Native endpoint boundary; a U-label cannot
+/// conversion before crossing the RPC endpoint boundary; a U-label cannot
 /// silently become a different TLS reference identity inside a role runtime.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CanonicalDnsName(String);
@@ -33,27 +33,25 @@ pub struct CanonicalDnsName(String);
 impl CanonicalDnsName {
     pub fn parse(value: &str) -> Result<Self, String> {
         if value.is_empty() || value.len() > 253 {
-            return Err("native DNS reference host must contain 1..=253 ASCII bytes".to_string());
+            return Err("DNS reference host must contain 1..=253 ASCII bytes".to_string());
         }
         if !value.is_ascii() {
-            return Err("native DNS reference host must be an ASCII A-label".to_string());
+            return Err("DNS reference host must be an ASCII A-label".to_string());
         }
         if value.ends_with('.') {
-            return Err("native DNS reference host must not have a trailing dot".to_string());
+            return Err("DNS reference host must not have a trailing dot".to_string());
         }
 
         let canonical = value.to_ascii_lowercase();
         for label in canonical.split('.') {
             if label.is_empty() || label.len() > 63 {
-                return Err(
-                    "native DNS reference host labels must contain 1..=63 ASCII bytes".to_string(),
-                );
+                return Err("DNS reference host labels must contain 1..=63 ASCII bytes".to_string());
             }
             let bytes = label.as_bytes();
             if !bytes[0].is_ascii_alphanumeric() || !bytes[bytes.len() - 1].is_ascii_alphanumeric()
             {
                 return Err(
-                    "native DNS reference host labels must start and end with alphanumeric bytes"
+                    "DNS reference host labels must start and end with alphanumeric bytes"
                         .to_string(),
                 );
             }
@@ -62,7 +60,7 @@ impl CanonicalDnsName {
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
             {
                 return Err(
-                    "native DNS reference host labels may contain only ASCII alphanumeric bytes or hyphen"
+                    "DNS reference host labels may contain only ASCII alphanumeric bytes or hyphen"
                         .to_string(),
                 );
             }
@@ -81,18 +79,18 @@ impl fmt::Display for CanonicalDnsName {
     }
 }
 
-/// Reference host used for Native connection identity and TLS verification.
+/// Reference host used for RPC connection identity and TLS verification.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum NativeReferenceHost {
+pub enum ReferenceHost {
     Ip(IpAddr),
     Dns(CanonicalDnsName),
 }
 
-impl NativeReferenceHost {
+impl ReferenceHost {
     pub fn parse(value: &str) -> Result<Self, String> {
         if value.is_empty() || value.trim() != value {
             return Err(
-                "native reference host must not be empty or contain surrounding whitespace"
+                "RPC reference host must not be empty or contain surrounding whitespace"
                     .to_string(),
             );
         }
@@ -111,7 +109,7 @@ impl NativeReferenceHost {
     }
 }
 
-impl fmt::Display for NativeReferenceHost {
+impl fmt::Display for ReferenceHost {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ip(address) => address.fmt(formatter),
@@ -120,20 +118,20 @@ impl fmt::Display for NativeReferenceHost {
     }
 }
 
-/// Canonical Native endpoint. Its reference host is deliberately distinct
+/// Canonical RPC endpoint. Its reference host is deliberately distinct
 /// from a later DNS dial result so a TLS verifier and Channel cache keep the
 /// same identity that topology admitted.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct NativeEndpoint {
-    reference_host: NativeReferenceHost,
+pub struct RpcEndpoint {
+    reference_host: ReferenceHost,
     port: NonZeroU16,
     canonical_host: String,
 }
 
-impl NativeEndpoint {
-    pub fn new(reference_host: NativeReferenceHost, port: u16) -> Result<Self, String> {
+impl RpcEndpoint {
+    pub fn new(reference_host: ReferenceHost, port: u16) -> Result<Self, String> {
         let port = NonZeroU16::new(port)
-            .ok_or_else(|| "native endpoint port must be in 1..=65535".to_string())?;
+            .ok_or_else(|| "RPC endpoint port must be in 1..=65535".to_string())?;
         let canonical_host = reference_host.to_string();
         Ok(Self {
             reference_host,
@@ -143,15 +141,15 @@ impl NativeEndpoint {
     }
 
     pub fn from_host_port(host: &str, port: u16) -> Result<Self, String> {
-        Self::new(NativeReferenceHost::parse(host)?, port)
+        Self::new(ReferenceHost::parse(host)?, port)
     }
 
     pub fn from_socket_addr(address: SocketAddr) -> Self {
-        Self::new(NativeReferenceHost::Ip(address.ip()), address.port())
-            .expect("SocketAddr always has a nonzero port when used as a Native endpoint")
+        Self::new(ReferenceHost::Ip(address.ip()), address.port())
+            .expect("SocketAddr always has a nonzero port when used as a RPC endpoint")
     }
 
-    pub fn reference_host(&self) -> &NativeReferenceHost {
+    pub fn reference_host(&self) -> &ReferenceHost {
         &self.reference_host
     }
 
@@ -172,47 +170,47 @@ impl NativeEndpoint {
     }
 }
 
-impl fmt::Display for NativeEndpoint {
+impl fmt::Display for RpcEndpoint {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.reference_host {
-            NativeReferenceHost::Ip(IpAddr::V6(_)) => {
+            ReferenceHost::Ip(IpAddr::V6(_)) => {
                 write!(formatter, "[{}]:{}", self.canonical_host, self.port)
             }
-            NativeReferenceHost::Ip(IpAddr::V4(_)) | NativeReferenceHost::Dns(_) => {
+            ReferenceHost::Ip(IpAddr::V4(_)) | ReferenceHost::Dns(_) => {
                 write!(formatter, "{}:{}", self.canonical_host, self.port)
             }
         }
     }
 }
 
-impl FromStr for NativeEndpoint {
+impl FromStr for RpcEndpoint {
     type Err = String;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         if value.is_empty() || value.trim() != value {
             return Err(
-                "native endpoint must not be empty or contain surrounding whitespace".to_string(),
+                "RPC endpoint must not be empty or contain surrounding whitespace".to_string(),
             );
         }
         if let Ok(address) = value.parse::<SocketAddr>() {
-            return Self::new(NativeReferenceHost::Ip(address.ip()), address.port());
+            return Self::new(ReferenceHost::Ip(address.ip()), address.port());
         }
         let (host, port) = value
             .rsplit_once(':')
-            .ok_or_else(|| format!("native endpoint must be host:port, got '{value}'"))?;
+            .ok_or_else(|| format!("RPC endpoint must be host:port, got '{value}'"))?;
         if host.contains(':') {
             return Err(format!(
-                "native endpoint IPv6 reference must use brackets, got '{value}'"
+                "RPC endpoint IPv6 reference must use brackets, got '{value}'"
             ));
         }
         let port = port
             .parse::<u16>()
-            .map_err(|error| format!("native endpoint has invalid port '{value}': {error}"))?;
+            .map_err(|error| format!("RPC endpoint has invalid port '{value}': {error}"))?;
         Self::from_host_port(host, port)
     }
 }
 
-impl Serialize for NativeEndpoint {
+impl Serialize for RpcEndpoint {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
@@ -221,7 +219,7 @@ impl Serialize for NativeEndpoint {
     }
 }
 
-impl<'de> Deserialize<'de> for NativeEndpoint {
+impl<'de> Deserialize<'de> for RpcEndpoint {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
@@ -247,7 +245,7 @@ pub fn format_host_for_url(host: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CanonicalDnsName, NativeEndpoint, NativeReferenceHost, format_host_for_url};
+    use super::{CanonicalDnsName, ReferenceHost, RpcEndpoint, format_host_for_url};
 
     #[test]
     fn format_host_for_url_wraps_ipv6() {
@@ -256,35 +254,35 @@ mod tests {
     }
 
     #[test]
-    fn native_endpoint_round_trips_ipv4_ipv6_and_dns() {
+    fn rpc_endpoint_round_trips_ipv4_ipv6_and_dns() {
         for (input, host, port) in [
             ("10.0.0.9:8060", "10.0.0.9", 8060),
             ("[2001:db8::9]:8060", "2001:db8::9", 8060),
             ("BE-1.Example.Internal:8060", "be-1.example.internal", 8060),
         ] {
-            let endpoint: NativeEndpoint = input.parse().expect("valid endpoint");
+            let endpoint: RpcEndpoint = input.parse().expect("valid endpoint");
             assert_eq!(endpoint.host(), host);
             assert_eq!(endpoint.port(), port);
-            assert_eq!(endpoint.to_string().parse::<NativeEndpoint>(), Ok(endpoint));
+            assert_eq!(endpoint.to_string().parse::<RpcEndpoint>(), Ok(endpoint));
         }
     }
 
     #[test]
-    fn native_endpoint_dns_identity_does_not_collapse_to_ip() {
-        let first: NativeEndpoint = "be-a.example:8060".parse().expect("first endpoint");
-        let second: NativeEndpoint = "be-b.example:8060".parse().expect("second endpoint");
+    fn rpc_endpoint_dns_identity_does_not_collapse_to_ip() {
+        let first: RpcEndpoint = "be-a.example:8060".parse().expect("first endpoint");
+        let second: RpcEndpoint = "be-b.example:8060".parse().expect("second endpoint");
 
         assert_ne!(first, second);
         assert!(first.reference_host().is_dns());
         assert!(
-            NativeReferenceHost::parse("127.0.0.1")
+            ReferenceHost::parse("127.0.0.1")
                 .expect("IP reference")
                 .is_ip()
         );
     }
 
     #[test]
-    fn native_endpoint_rejects_ambiguous_dns_and_unbracketed_ipv6() {
+    fn rpc_endpoint_rejects_ambiguous_dns_and_unbracketed_ipv6() {
         for input in [
             "",
             " be.example:8060",
@@ -297,19 +295,19 @@ mod tests {
             "127.0.0.1:0",
             "[2001:db8::1]:0",
         ] {
-            assert!(input.parse::<NativeEndpoint>().is_err(), "{input}");
+            assert!(input.parse::<RpcEndpoint>().is_err(), "{input}");
         }
         assert!(CanonicalDnsName::parse("be-1.example").is_ok());
     }
 
     #[test]
-    fn native_endpoint_serde_uses_canonical_host_port() {
-        let endpoint: NativeEndpoint = "BE.EXAMPLE:8060".parse().expect("endpoint");
+    fn rpc_endpoint_serde_uses_canonical_host_port() {
+        let endpoint: RpcEndpoint = "BE.EXAMPLE:8060".parse().expect("endpoint");
         let encoded = serde_json::to_string(&endpoint).expect("serialize endpoint");
 
         assert_eq!(encoded, "\"be.example:8060\"");
         assert_eq!(
-            serde_json::from_str::<NativeEndpoint>(&encoded).expect("deserialize endpoint"),
+            serde_json::from_str::<RpcEndpoint>(&encoded).expect("deserialize endpoint"),
             endpoint
         );
     }

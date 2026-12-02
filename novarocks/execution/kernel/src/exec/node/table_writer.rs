@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native runtime binding and value obligations of a compiled TableWriter.
+//! Runtime binding and value obligations of a compiled TableWriter.
 //!
 //! `TableWriter` is an ordinary unary processor *with output*, not a terminal
 //! sink. Every pipeline driver opens, owns, appends to, and finishes or aborts

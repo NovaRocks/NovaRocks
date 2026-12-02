@@ -16,13 +16,9 @@ use crate::{
     },
     query_execution::planning::sql_cancellation_observation,
 };
-use novarocks_sql_parser::{
-    Span,
-    ast::{AstVec, ObjectName, StatementProperty, TrinoCreateMaterializedView},
-};
 use novarocks_query::{
     admitted_query_context::RequestContext,
-    api::{CommandContext, StatementExternalEffectDisposition, StatementNativeHealthFailure},
+    api::{CommandContext, StatementBackendHealthFailure, StatementExternalEffectDisposition},
     session_control::{
         GovernedActionContext, GovernedQueryStatementOwner, GovernedStatementAction,
         GovernedStatementResidual, StatementActionValue,
@@ -30,6 +26,10 @@ use novarocks_query::{
 };
 use novarocks_spi::connector::ConnectorControlPlanningPin;
 use novarocks_sql::{compiler::SqlCompileControl, planning::mv::SqlMvTarget};
+use novarocks_sql_parser::{
+    Span,
+    ast::{AstVec, ObjectName, StatementProperty, TrinoCreateMaterializedView},
+};
 use std::{
     sync::Arc,
     task::{Context, Poll},
@@ -158,14 +158,14 @@ impl GovernedStatementAction for MvPropertyAction {
             .external_effect_disposition()
     }
 
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.tail.as_ref()?.local_health()
     }
 
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if self.delivered {
             PropertyActionTail::handoff(&mut self.tail, target)?;
         }

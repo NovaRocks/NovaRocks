@@ -177,9 +177,9 @@ pub struct HashDefinition {
 }
 
 impl HashDefinition {
-    pub const fn native_exchange() -> Self {
+    pub const fn exchange() -> Self {
         Self {
-            algorithm: novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV1,
+            algorithm: novarocks_type_contract::PartitionHashAlgorithm::ExchangeV1,
         }
     }
 }
@@ -1575,7 +1575,7 @@ impl EdgePartitioning {
             ) || matches!(&self.source, Distribution::Hash { keys, scheme }
                     if !keys.is_empty()
                         && (scheme.definition.algorithm.is_ordinary_exchange()
-                            || scheme.definition.algorithm == Hash::NativeHierarchicalV1)))
+                            || scheme.definition.algorithm == Hash::HierarchicalV1)))
     }
 
     pub fn destination_output_distribution(&self) -> Distribution {
@@ -2231,8 +2231,7 @@ mod conditional_partition_contract_tests {
                     },
                 },
                 definition: HashDefinition {
-                    algorithm:
-                        novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1,
+                    algorithm: novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1,
                 },
             },
         }

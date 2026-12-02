@@ -17,8 +17,8 @@
 
 use std::sync::Arc;
 
-use novarocks_sql_parser::ast::Query;
 use novarocks_proto_codec::lifecycle::QueryOptions;
+use novarocks_sql_parser::ast::Query;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::catalog_application::query_catalog::QueryCatalogService;
@@ -826,9 +826,7 @@ fn test_request_context_with_role(
     role: novarocks_types::ClusterRole,
 ) -> novarocks_query::admitted_query_context::RequestContext {
     use novarocks_execution_contract::{BackendProcessDescriptor, RuntimeEndpoint};
-    use novarocks_query::admitted_query_context::{
-        QueryExecutionContext, RequestContext,
-    };
+    use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
     use novarocks_query::api::{BackendTopologySnapshot, LiveBackendTarget};
     use novarocks_query::cancellation::QueryCancellationSource;
     use novarocks_query::request_session::RequestSessionContext;
@@ -841,17 +839,15 @@ fn test_request_context_with_role(
             current_database.to_string(),
             novarocks_sql::compiler::SessionOptimizerSettings::default(),
             novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(
-                novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_types::TrinoJsonFacts {
-                        parametric_datetime: true,
-                        parametric_interval: false,
-                        variant: true,
-                        variant_binary: true,
-                        number: false,
-                    },
-                ),
-            ),
+            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: false,
+                },
+            )),
         ),
         QueryExecutionContext::new(
             role,
@@ -1240,7 +1236,7 @@ impl PreparedDmlWriteAssembly {
 
     /// Consume the same completed write through the closed internal consumer.
     /// The original reservation and stable session cross once into the common
-    /// logical execution path; this does not start a Native attempt.
+    /// logical execution path; this does not start an attempt.
     pub(crate) fn prepare_computation(
         self,
         initial: crate::query_execution::logical_execution::InitialComputationReservation,
@@ -1292,23 +1288,18 @@ fn finish_prepared_iceberg_write_assembly(
         completion_control,
     )?;
     let version = plan.plan().version();
-    let candidate =
-        novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
-            plan,
-            completion_control,
-        )
-        .and_then(|candidate| {
-            candidate.freeze_root_output(
-                novarocks_result_types::FrozenRootOutput::InternalFacts(
-                    novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
-                ),
-            )
-        })
-        .map_err(crate::dml::error::DmlExecutionError::from_completion)?;
-    let paired = novarocks_query::preparation::CompletedPlanWithAccess::try_pair(
-        candidate, access,
+    let candidate = novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
+        plan,
+        completion_control,
     )
-    .map_err(|(error, _returned)| error.to_string())?;
+    .and_then(|candidate| {
+        candidate.freeze_root_output(novarocks_result_types::FrozenRootOutput::InternalFacts(
+            novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
+        ))
+    })
+    .map_err(crate::dml::error::DmlExecutionError::from_completion)?;
+    let paired = novarocks_query::preparation::CompletedPlanWithAccess::try_pair(candidate, access)
+        .map_err(|(error, _returned)| error.to_string())?;
     let encoded = crate::query_execution::physical_encoding::encode_completed_plan(
         paired,
         DmlQueryExecutionKernel::static_plan_carrier(state),
@@ -1354,7 +1345,7 @@ pub(crate) fn install_all_in_one_loopback_backend_for_test() -> StandaloneLoopba
     reason = "All-in-one integration fixture retains the in-process exchange endpoint sentinel."
 )]
 const fn in_process_exchange_endpoint_sentinel() -> u16 {
-    // The test coordinator is in-process and never opens a native listener.
+    // The test coordinator is in-process and never opens a RPC listener.
     // The lifetime-held TestSerializationGuard keeps this nonzero topology
     // marker isolated from concurrent standalone semantic tests.
     1
@@ -1366,8 +1357,8 @@ const fn in_process_exchange_endpoint_sentinel() -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_proto_codec::lifecycle::QueryOptions;
     use novarocks_proto::novarocks;
+    use novarocks_proto_codec::lifecycle::QueryOptions;
 
     #[test]
     fn explain_analyze_query_options_only_enable_profile() {

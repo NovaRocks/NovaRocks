@@ -872,7 +872,7 @@ fn lower_with_creation<
                         &input.output_properties.distribution,
                         Distribution::Hash { scheme, .. }
                             if scheme.definition.algorithm
-                                == PartitionHashAlgorithm::NativeVariantGroupingV1
+                                == PartitionHashAlgorithm::VariantGroupingV1
                     )
             });
         // A join's rows are placed where its probe rows are: every instance
@@ -2381,15 +2381,11 @@ fn lower_with_creation<
                         work.step()?;
                     }
                     work.flush()?;
-                    let bound = contract
-                        .as_ref()
-                        .clone()
-                        .bind_native_slots(&slots)
-                        .map_err(|_| {
-                            FragmentCompileError::Invalid(
-                                "root result slots differ from its actual local output",
-                            )
-                        })?;
+                    let bound = contract.as_ref().clone().bind_slots(&slots).map_err(|_| {
+                        FragmentCompileError::Invalid(
+                            "root result slots differ from its actual local output",
+                        )
+                    })?;
                     work.flush()?;
                     StaticSinkProgram::RootResult(Arc::new(bound))
                 }

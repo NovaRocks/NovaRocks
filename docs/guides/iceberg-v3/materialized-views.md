@@ -19,7 +19,7 @@ under the License.
 
 # Iceberg 物化视图与增量刷新
 
-NovaRocks 的受管物化视图以 Iceberg 表保存结果。本文说明当前支持的入口和边界；部署中 FE 与 BE 使用正常的原生角色，测试采用 1 FE + 3 BE。
+NovaRocks 的受管物化视图以 Iceberg 表保存结果。本文说明当前支持的入口和边界；部署中 FE 与 BE 使用各自的部署角色，测试采用 1 FE + 3 BE。
 
 ## 使用前提
 

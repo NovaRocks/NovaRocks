@@ -53,9 +53,7 @@ use novarocks_execution_contract::{
     TaskIdentity, TaskOperationId, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
     TerminationDetail, failure::FailureProjection,
 };
-use novarocks_logical_execution::cancel::{
-    LogicalCancellationReason, cancellation_decision,
-};
+use novarocks_logical_execution::cancel::{LogicalCancellationReason, cancellation_decision};
 use novarocks_physical_plan::PlanVersionId;
 use novarocks_query::{
     api::{PlanSeal, QueryExecutionError},
@@ -133,9 +131,9 @@ impl StrictTail {
                 AttemptInputClaim {
                     source,
                     input: input_id,
-                    native_cut: Some(AttemptSourceCut {
-                        source: self.sources.native,
-                        tail: (source == self.sources.native).then_some(input_id),
+                    backend_cut: Some(AttemptSourceCut {
+                        source: self.sources.backend_source,
+                        tail: (source == self.sources.backend_source).then_some(input_id),
                     }),
                     selected_cut: Some(AttemptSourceCut {
                         source: self.sources.observation,
@@ -183,7 +181,7 @@ impl StrictTail {
         }
         let effect = effect?;
         let EffectBody::Port(port) = effect.body else {
-            panic!("unexpected Native work in the strict-tail fixture: {effect:?}");
+            panic!("unexpected Work in the strict-tail fixture: {effect:?}");
         };
         let AttemptToLogicalBody::SealResult { token, result } = &port.body else {
             panic!("expected the original Seal reply");
@@ -295,7 +293,9 @@ impl StrictTail {
                     step = self.input(self.sources.actor, AttemptInput::Timer);
                 }
                 InputSelection::Only(source) if source == self.sources.observation => return None,
-                InputSelection::Prefer(source) if source == self.sources.native => return None,
+                InputSelection::Prefer(source) if source == self.sources.backend_source => {
+                    return None;
+                }
                 selection => panic!("unexpected strict-tail continuation: {selection:?}"),
             }
         }
@@ -323,7 +323,7 @@ impl StrictTail {
             }),
         );
         assert!(step.effect.is_none());
-        let no_terminal = |port| panic!("the Native input has yet to settle: {port:?}");
+        let no_terminal = |port| panic!("the Input has yet to settle: {port:?}");
         let successful = |round| assert_eq!(round, Ok(()));
         let timer = self.input(self.sources.actor, AttemptInput::Timer);
         let admit = self.advance(timer, successful, no_terminal).unwrap();
@@ -355,7 +355,7 @@ impl StrictTail {
         let waiting = self.input(self.sources.actor, AttemptInput::Timer);
         assert!(self.advance(waiting, successful, no_terminal).is_none());
         let started = self.input(
-            self.sources.native,
+            self.sources.backend_source,
             AttemptInput::Executor(ExecutorFact::SendStarted {
                 effect: send.id,
                 started_at: MonotonicInstant::ORIGIN,
@@ -377,13 +377,13 @@ impl StrictTail {
             AckPayload::None,
         )
         .with_detail(Some(SafeDetail::truncating(
-            "original residual Native Abort owner failed",
+            "original residual backend Abort owner failed",
         )));
         let observation = original
             .attempt_observation(operation, generation, None, None)
             .unwrap();
         let step = self.input(
-            self.sources.native,
+            self.sources.backend_source,
             AttemptInput::Executor(ExecutorFact::Operation(observation)),
         );
         assert!(step.stop_producing);
@@ -467,11 +467,11 @@ enum TailCase {
     StrictCancellation,
     OrdinaryCompletion,
     RunningRootBeforeSeal,
-    SealVsNativeFailure { seal_first: bool },
+    SealVsBackendFailure { seal_first: bool },
 }
 
 #[tokio::test]
-async fn strict_tail_keeps_native_completion_behind_both_original_task_terminals() {
+async fn strict_tail_keeps_backend_completion_behind_both_original_task_terminals() {
     run_tail_cases([true, false].map(|writer_first| TailCase::StrictCompletion { writer_first }))
         .await;
 }
@@ -492,8 +492,8 @@ async fn same_root_seal_waits_for_running_flushing_and_exact_finished_with_live_
 }
 
 #[tokio::test]
-async fn original_root_seal_reply_and_native_advance_failure_follow_their_cut_order() {
-    run_tail_cases([true, false].map(|seal_first| TailCase::SealVsNativeFailure { seal_first }))
+async fn original_root_seal_reply_and_backend_advance_failure_follow_their_cut_order() {
+    run_tail_cases([true, false].map(|seal_first| TailCase::SealVsBackendFailure { seal_first }))
         .await;
 }
 
@@ -503,7 +503,7 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
             case,
             TailCase::OrdinaryCompletion
                 | TailCase::RunningRootBeforeSeal
-                | TailCase::SealVsNativeFailure { .. }
+                | TailCase::SealVsBackendFailure { .. }
         );
         let graph = delivery_chain_graph(if strict {
             ExchangeDeliveryRequirement::MustDrain
@@ -650,7 +650,10 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
             publication: PublicationRecord::new(activation, publisher, None, None),
         };
         let started = tail.input(sources.actor, AttemptInput::Bootstrap);
-        assert_eq!(started.selection, InputSelection::Prefer(sources.native));
+        assert_eq!(
+            started.selection,
+            InputSelection::Prefer(sources.backend_source)
+        );
         let root_initial = if matches!(case, TailCase::RunningRootBeforeSeal) {
             TaskStatus::try_new(
                 root,
@@ -695,7 +698,7 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
             .copied()
             .find(|part| part.backend_process_id() == root.backend_process_id())
             .unwrap();
-        let residual = matches!(case, TailCase::SealVsNativeFailure { .. })
+        let residual = matches!(case, TailCase::SealVsBackendFailure { .. })
             .then(|| tail.issue_residual_abort(activation, residual_participation));
         let token = AttemptRequestToken::new(id(1000));
         let seal_request = || {
@@ -704,7 +707,7 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
                 body: LogicalToAttemptBody::SealRequest { token },
             })
         };
-        if matches!(case, TailCase::SealVsNativeFailure { seal_first: false }) {
+        if matches!(case, TailCase::SealVsBackendFailure { seal_first: false }) {
             let (step, failure) =
                 tail.residual_abort_failure(residual_participation, residual.unwrap());
             let mut observed_round = None;
@@ -732,11 +735,11 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
             for terminal in observed_terminal {
                 tail.record_terminal(terminal);
             }
-            let Some(PassiveTerminal::Failed(native)) = tail.terminal() else {
-                panic!("the Native error preceded Seal acceptance");
+            let Some(PassiveTerminal::Failed(backend_failure)) = tail.terminal() else {
+                panic!("the backend error preceded Seal acceptance");
             };
             assert_eq!(
-                native.input().site(),
+                backend_failure.input().site(),
                 ExecutionFailureSite::Operation {
                     participation: residual_participation,
                     operation_id: residual.unwrap().0,
@@ -754,7 +757,7 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
                 .advance(
                     requested,
                     |round| assert_eq!(round, Ok(())),
-                    |port| panic!("the original Native terminal was already published: {port:?}"),
+                    |port| panic!("the original Terminal was already published: {port:?}"),
                 )
                 .unwrap();
             let EffectBody::Port(port) = reply.body else {
@@ -873,7 +876,7 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
         // The same actual Seal output/token/Arc was inspected above. This
         // exact-action feedback tests AP AwaitSeal; it is not a Host receipt.
         let applied = tail.applied(reply.action, PublicationApplied::SealResult);
-        if matches!(case, TailCase::SealVsNativeFailure { seal_first: true }) {
+        if matches!(case, TailCase::SealVsBackendFailure { seal_first: true }) {
             let mut completed = None;
             assert!(
                 tail.advance(
@@ -1030,7 +1033,7 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
                     assert!(delta.selected_failure().is_none());
                 }
             }
-            TailCase::SealVsNativeFailure { .. } => {}
+            TailCase::SealVsBackendFailure { .. } => {}
             TailCase::OrdinaryCompletion | TailCase::RunningRootBeforeSeal => {
                 assert!(matches!(tail.terminal(), Some(PassiveTerminal::Completed)));
                 assert!(sealed.tasks().iter().all(|change| {

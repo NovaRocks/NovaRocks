@@ -78,9 +78,7 @@ impl MvRepositoryError {
     pub fn commit_observation(&self) -> Option<&novarocks_state_store::CommitObservation> {
         self.observation.as_ref()
     }
-    pub fn take_commit_observation(
-        &mut self,
-    ) -> Option<novarocks_state_store::CommitObservation> {
+    pub fn take_commit_observation(&mut self) -> Option<novarocks_state_store::CommitObservation> {
         self.observation.take()
     }
     pub const fn kind(&self) -> MvRepositoryErrorKind {

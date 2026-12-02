@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Native static sink projection against the task's frozen outbound edges.
+//! RPC static sink projection against the task's frozen outbound edges.
 
 use crate::task_instance::task_sink_edge_ids_path;
 use novarocks_execution::runtime::endpoint::TaskDestination;
@@ -31,7 +31,7 @@ use std::collections::BTreeSet;
 
 /// Binds a compiled sink without package-owned multicast branches.
 ///
-/// Native multicast requires the original package's ordered physical edges.
+/// RPC multicast requires the original package's ordered physical edges.
 pub fn compiled_task_sink_assignment(
     sink: &novarocks_local_program::StaticSinkProgram,
     summaries: &[novarocks_local_program::StaticSummaryBranch],
@@ -714,7 +714,7 @@ mod tests {
     }
 
     #[test]
-    fn split_remains_unavailable_through_native_sink_binding() {
+    fn split_remains_unavailable_through_rpc_sink_binding() {
         let stream = compiled_stream(9, DataStreamPartitionType::Unpartitioned);
         let split = novarocks_local_program::StaticSinkProgram::SplitDataStream {
             branches: stream.branches().to_vec().into(),

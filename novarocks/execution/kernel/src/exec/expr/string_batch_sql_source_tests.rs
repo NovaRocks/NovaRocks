@@ -40,7 +40,8 @@ const REMAINING_MEASUREMENT: &str = "SELECT codepoint('A') AS a, chr(BIGINT '65'
 pub(super) const NAMES: [&str; 5] = ["chr", "codepoint", "length", "lpad", "rpad"];
 
 pub(super) fn first_corpus_query(sql: &str) -> &str {
-    let frames = novarocks_sql_parser::parser::frame_statements(sql).expect("frame string SQL corpus");
+    let frames =
+        novarocks_sql_parser::parser::frame_statements(sql).expect("frame string SQL corpus");
     let first = frames.first().expect("positive first string query").source;
     &sql[first.start()..first.end()]
 }

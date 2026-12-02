@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Fixed semantic debt from one frozen Native ACK prefix. Registration prices
+//! Fixed semantic debt from one frozen Backend ACK prefix. Registration prices
 //! and allocates these rows from the actual mailbox's existing queued bound.
 //! This stores no raw input, permit, rich payload or input-retirement role.
 //! Recording precedes domain folding; QA ownership is selected only later at
@@ -153,8 +153,8 @@ impl ObserverJournal {
             phase: Phase::Idle,
         })
     }
-    /// The caller fixes the actual pre-pop Native Source tail exactly once and
-    /// admits no subsequent Native cut until this journal has fully drained.
+    /// The caller fixes the actual pre-pop Backend Source tail exactly once and
+    /// admits no subsequent Backend cut until this journal has fully drained.
     pub(crate) fn begin_cut(&mut self) -> Result<(), JournalError> {
         if self.phase != Phase::Idle {
             return Err(JournalError::WrongPhase);

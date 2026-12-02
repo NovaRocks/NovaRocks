@@ -57,7 +57,7 @@ fn memory_thread_roles() -> MemoryThreadRoles {
             "driver",
             "root_producer",
             "worker_host",
-            "native_rpc",
+            "rpc",
             "management_http",
             "scan_control",
         ] {
@@ -143,7 +143,7 @@ fn run_frontend(
     )?;
     let frontend = composition::compose_frontend_role_config(
         &role.config,
-        &role.native_trust,
+        &role.rpc_trust,
         &role.http,
         started_at,
         node_version,
@@ -190,7 +190,7 @@ fn run_backend(
     let backend = match composition::compose_backend_server_config(
         &role.config,
         build,
-        &role.native_trust,
+        &role.rpc_trust,
         &role.http,
         started_at,
         node_version,
@@ -215,8 +215,8 @@ fn run_backend(
     let data_runtime = novarocks_native_adapter::BackendDataRuntime::new(
         runtime.handle().clone(),
         std::sync::Arc::clone(&backend.native_trust),
-        backend.native_transport.clone(),
-        backend.native_ingress.message_limits(),
+        backend.rpc_transport.clone(),
+        backend.rpc_ingress.message_limits(),
     )
     .with_transport_memory_observation(backend.memory_authority.root().create_lane_shards());
     let primary = runtime
@@ -261,7 +261,7 @@ async fn run_all_in_one(
         composition::compose_backend_file_resources(runtime.clone(), &memory_authority)?;
     let frontend = composition::compose_frontend_role_config(
         &fe.config,
-        &fe.native_trust,
+        &fe.rpc_trust,
         &fe.http,
         fe_started_at,
         node_version.clone(),
@@ -279,7 +279,7 @@ async fn run_all_in_one(
     let backend = match composition::compose_backend_server_config(
         &be.config,
         build,
-        &be.native_trust,
+        &be.rpc_trust,
         &be.http,
         be_started_at,
         node_version,
@@ -302,8 +302,8 @@ async fn run_all_in_one(
     let backend_runtime = novarocks_native_adapter::BackendDataRuntime::new(
         runtime.clone(),
         std::sync::Arc::clone(&backend.native_trust),
-        backend.native_transport.clone(),
-        backend.native_ingress.message_limits(),
+        backend.rpc_transport.clone(),
+        backend.rpc_ingress.message_limits(),
     )
     .with_transport_memory_observation(backend.memory_authority.root().create_lane_shards());
     let backend_scan_io = scan_io.services();
@@ -426,8 +426,8 @@ fn run(
     let static_plan = ServerStaticPlan::compose(&function_set, &provider_manifest)?;
     tracing::info!(
         node_version = node_version.as_str(),
-        build_identity = build.native_build_identity,
-        "Resolved native node version"
+        build_identity = build.build_identity,
+        "Resolved node version"
     );
     let termination = {
         let _entered = runtime.enter();
@@ -631,7 +631,7 @@ mod tests {
         assert!(actual.contains(&"iceberg/theta-stat/binary/v1"));
         assert!(
             value.to_string().len() < 64 * 1024,
-            "native harness role capture reads a bounded 64 KiB build report"
+            "harness role capture reads a bounded 64 KiB build report"
         );
     }
 

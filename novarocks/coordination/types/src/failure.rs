@@ -187,7 +187,7 @@ pub enum QueryFailureReason {
     TaskAborted,
     TaskLeaseExpired,
     TaskCancelled,
-    NativeFuturePanicked,
+    BackendFuturePanicked,
     InternalConsumerPanicked,
     SplitAssignmentFailed,
     PreparationFailed,
@@ -217,7 +217,7 @@ impl FailureProjection for QueryFailureReason {
             Self::TaskAborted => (FailureClass::Control, 11),
             Self::TaskLeaseExpired => (FailureClass::Control, 12),
             Self::TaskCancelled => (FailureClass::Control, 27),
-            Self::NativeFuturePanicked => (FailureClass::Unexpected, 33),
+            Self::BackendFuturePanicked => (FailureClass::Unexpected, 33),
             Self::InternalConsumerPanicked => (FailureClass::Unexpected, 175),
             Self::SplitAssignmentFailed => (FailureClass::Unexpected, 176),
             Self::PreparationFailed => (FailureClass::Unexpected, 34),
@@ -303,7 +303,7 @@ impl fmt::Display for QueryExecutionError {
 impl Error for QueryExecutionError {}
 
 /// Independent exact process-replacement evidence retained beside an original
-/// pre-ready Establish or Create refusal. Native must have correlated a real
+/// pre-ready Establish or Create refusal. Backend must have correlated a real
 /// Worker IdentityMismatch with its original operation and Task/participation; QA
 /// retains the parent Establish and current recovery policy. The producer must
 /// also observe a different process at its frozen endpoint within the ORIGINAL

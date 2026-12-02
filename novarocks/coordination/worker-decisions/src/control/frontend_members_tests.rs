@@ -246,7 +246,7 @@ impl Fixture {
             ParticipationState::TerminalRetained
         );
         // The explicit fact models the original Participation timer; Root does not
-        // manufacture H from a second TTL. No Native exit is claimed here.
+        // manufacture H from a second TTL. No Backend exit is claimed here.
         self.now += 120;
         let due = self.event(ControlInput::ParticipationExpired {
             participation,

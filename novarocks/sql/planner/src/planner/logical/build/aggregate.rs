@@ -1066,12 +1066,14 @@ fn rewrite_expr_children_with<E>(
             .into(),
             else_expr: else_expr
                 .as_ref()
-                .map(|else_expr| rewrite_child(else_expr).map(novarocks_sql_parser::ast::AstBox::new))
+                .map(|else_expr| {
+                    rewrite_child(else_expr).map(novarocks_sql_parser::ast::AstBox::new)
+                })
                 .transpose()?,
         },
-        ExprKind::Nested(inner) => {
-            ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(rewrite_child(inner)?))
-        }
+        ExprKind::Nested(inner) => ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(
+            rewrite_child(inner)?,
+        )),
         ExprKind::WindowCall {
             name,
             args,

@@ -849,7 +849,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     if let Err(original) = scene.node.begin_drain() {
         scene.fail("Node begin_drain", original);
     }
-    // This fixture exposes no Native listener. Match the production role's
+    // This fixture exposes no RPC listener. Match the production role's
     // explicit ingress-close confirmation before waiting for Root retirement.
     if let Err(original) = scene.node.confirm_ingress_closed() {
         scene.fail("Node actual ingress close", original);

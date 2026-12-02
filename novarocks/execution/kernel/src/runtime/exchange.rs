@@ -85,13 +85,13 @@ impl ExchangeKey {
 
 /// The sender whose schema and end-of-stream facts this receiver observes.
 ///
-/// Native frames use the immutable source fragment identity and the ordinal
-/// frozen by the task graph. Local execution has no native fragment identity,
+/// RemoteTask frames use the immutable source fragment identity and the ordinal
+/// frozen by the task graph. Local execution has no fragment identity,
 /// so it remains an explicit, disjoint identity instead of overloading a
-/// native sender field.
+/// remote_task sender field.
 #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ExchangeSenderIdentity {
-    Native {
+    RemoteTask {
         source_task_key: UniqueId,
         sender_ordinal: u32,
     },
@@ -102,8 +102,8 @@ pub enum ExchangeSenderIdentity {
 }
 
 impl ExchangeSenderIdentity {
-    pub const fn native(source_task_key: UniqueId, sender_ordinal: u32) -> Self {
-        Self::Native {
+    pub const fn remote_task(source_task_key: UniqueId, sender_ordinal: u32) -> Self {
+        Self::RemoteTask {
             source_task_key,
             sender_ordinal,
         }
@@ -120,12 +120,12 @@ impl ExchangeSenderIdentity {
 impl std::fmt::Display for ExchangeSenderIdentity {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Native {
+            Self::RemoteTask {
                 source_task_key,
                 sender_ordinal,
             } => write!(
                 formatter,
-                "native(source_task_key={}, ordinal={sender_ordinal})",
+                "remote_task(source_task_key={}, ordinal={sender_ordinal})",
                 format_uuid(source_task_key.high(), source_task_key.low())
             ),
             Self::Local {
@@ -2344,7 +2344,7 @@ mod typed_receiver_header_tests {
     }
     fn dictionary_batch(rows: usize) -> RecordBatch {
         // Only dictionary key 0 is selected. The unused NULL belongs to
-        // the ordinary text encoding; native JSON is a separate column.
+        // the ordinary text encoding; JSON value is a separate column.
         let text: ArrayRef = Arc::new(
             DictionaryArray::<Int32Type>::try_new(
                 Int32Array::from(vec![0; rows]),

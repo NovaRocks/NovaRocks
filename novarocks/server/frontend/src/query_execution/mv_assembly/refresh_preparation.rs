@@ -253,7 +253,7 @@ fn baseline_previous_sources(baseline: &RefreshStateBaseline) -> &[RefreshStateB
 }
 
 /// Prepare the value-only non-join incremental handoff.  This is deliberately
-/// limited to change-stream shapes that already have one generic native
+/// limited to change-stream shapes that already have one generic
 /// writer contract.  Join branches and policy-driven full rebuilds retain
 /// their explicit preparation boundary until their distinct physical artifacts
 /// are extracted; treating either as an append would be incorrect.

@@ -145,7 +145,8 @@ pub fn encode_state_argument_contract(contract: AggregateStateArgumentContract) 
             novarocks_proto::common::AggregateStateArgumentContract::ExactSignature as i32
         }
         AggregateStateArgumentContract::ValueRootNullabilityIndependent => {
-            novarocks_proto::common::AggregateStateArgumentContract::ValueRootNullabilityIndependent as i32
+            novarocks_proto::common::AggregateStateArgumentContract::ValueRootNullabilityIndependent
+                as i32
         }
     }
 }

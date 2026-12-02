@@ -73,9 +73,9 @@ pub(super) trait LogicalJobExecutor: Send + Sync {
     fn failure_executors(&self) -> Option<Arc<dyn super::failure::LogicalFailureOriginals>> {
         None
     }
-    fn native_executor(
+    fn backend_executor(
         &self,
-    ) -> Option<Arc<novarocks_query::coordination::executor::NativeExecutor>> {
+    ) -> Option<Arc<novarocks_query::coordination::executor::BackendExecutor>> {
         None
     }
     fn take_joined_relay_cut(
@@ -201,7 +201,7 @@ impl LogicalWorkObligation {
                 };
                 let required = matches!(&effect.body, LogicalHostEffect::Protocol(effect) if matches!(
                     effect.body,
-                    novarocks_logical_execution::effect::LogicalEffectBody::Native(_)
+                    novarocks_logical_execution::effect::LogicalEffectBody::Backend(_)
                     | novarocks_logical_execution::effect::LogicalEffectBody::Relay(_)
                     | novarocks_logical_execution::effect::LogicalEffectBody::Consumer(_)
                     | novarocks_logical_execution::effect::LogicalEffectBody::Governance(_)));

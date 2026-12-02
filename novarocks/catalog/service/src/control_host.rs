@@ -1056,16 +1056,16 @@ pub(crate) mod tests {
 
     use arrow::datatypes::{DataType, Field, Schema};
     use bytes::Bytes;
-    use novarocks_starrocks::{
-        StarRocksCapabilitySnapshot, StarRocksConnectorConfig, StarRocksControlGeneration,
-        StarRocksMetadataSource, StarRocksResolvedTable,
-    };
     use novarocks_spi::connector::{
         ConnectorBeginScanRequest, ConnectorError, ConnectorExecutionDistribution,
         ConnectorInstanceDescriptor, ConnectorListTablesRequest, ConnectorMetadata,
         ConnectorNamespaceRequest, ConnectorProviderBinding, ConnectorProviderId, ConnectorScan,
         ConnectorScanHandle, ConnectorScanPlanning, ConnectorSplitPlanningRequest,
         ConnectorTableHandle, ConnectorTableMetadata, ConnectorTableRequest, ProviderBindingEpoch,
+    };
+    use novarocks_starrocks::{
+        StarRocksCapabilitySnapshot, StarRocksConnectorConfig, StarRocksControlGeneration,
+        StarRocksMetadataSource, StarRocksResolvedTable,
     };
 
     use super::*;
@@ -1117,8 +1117,7 @@ pub(crate) mod tests {
     fn starrocks_binding() -> ConnectorControlBinding {
         let config = StarRocksConnectorConfig::new(
             ConnectorInstanceId::parse("catalog.starrocks").expect("instance ID"),
-            novarocks_starrocks::StarRocksLocalBindingRef::parse("test")
-                .expect("binding"),
+            novarocks_starrocks::StarRocksLocalBindingRef::parse("test").expect("binding"),
         );
         StarRocksControlGeneration::try_new(config, Arc::new(StarRocksFixtureSource))
             .expect("StarRocks control binding")

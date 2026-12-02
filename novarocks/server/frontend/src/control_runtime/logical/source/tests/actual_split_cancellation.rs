@@ -20,9 +20,9 @@
 use crate::control_runtime::{FrontendAttemptRuntime, actor::FrontendEffect};
 use crate::fixtures::{
     history::{CapturedHistory, InputDisposition, WorkExpectation},
-    native_recipe::{OriginalFixture, install_original_fixture, split::OriginalSplitObservation},
+    recipe::{OriginalFixture, install_original_fixture, split::OriginalSplitObservation},
 };
-use crate::native::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
+use crate::rpc::{data_runtime::FrontendDataRuntime, task_transport::tests::Loopback};
 use crate::task_execution::clock::ManualClock;
 use crate::task_execution::host::transport::OriginalSendRelease;
 use novarocks_attempt::{
@@ -89,9 +89,8 @@ impl OriginalObservations {
         if self.values.contains(terminal) {
             return;
         }
-        if let AttemptTerminal::Failed(novarocks_attempt::failure::AttemptFailure::Host(
-            failure,
-        )) = terminal
+        if let AttemptTerminal::Failed(novarocks_attempt::failure::AttemptFailure::Host(failure)) =
+            terminal
         {
             assert_eq!(
                 failure.kind,
@@ -131,9 +130,9 @@ impl OriginalConnectorExecutorOwners
     }
 }
 type CleanupAliases = (
-    crate::fixtures::native_recipe::ActualLogicalCase,
+    crate::fixtures::recipe::ActualLogicalCase,
     crate::query_execution::internal_consumer::profile::ProfileComputationOutput,
-    crate::query_execution::native_execution_adapter::source_cohort::NativeSourceCohort,
+    crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
     novarocks_workload_control::ResultWindowGrant,
     novarocks_workload_control::WorkCancellationRequester,
     novarocks_workload_control::ResultCapacityHandle,
@@ -212,7 +211,7 @@ async fn drive<F: Future>(
     let mut future = Box::pin(future);
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            crate::query_execution::native_execution_adapter::source_cohort::tests::drive(joint);
+            crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(joint);
             process
                 .actor_runtime()
                 .advance_time(process.clock.now(), 64)
@@ -618,15 +617,12 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
     assert!(!terminals.values.is_empty());
     assert!(terminals.values.iter().all(|terminal| {
         match terminal {
-            AttemptTerminal::Failed(
-                novarocks_attempt::failure::AttemptFailure::Logical(failure),
-            ) => failure.error() == &error,
-            AttemptTerminal::Failed(novarocks_attempt::failure::AttemptFailure::Host(
+            AttemptTerminal::Failed(novarocks_attempt::failure::AttemptFailure::Logical(
                 failure,
-            )) => {
+            )) => failure.error() == &error,
+            AttemptTerminal::Failed(novarocks_attempt::failure::AttemptFailure::Host(failure)) => {
                 failure.kind == novarocks_attempt::failure::HostFailureKind::Workload
-                    && failure.site
-                        == novarocks_attempt::failure::AttemptFailureSite::Attempt
+                    && failure.site == novarocks_attempt::failure::AttemptFailureSite::Attempt
                     && failure.class
                         == novarocks_coordination_types::AttemptFailureClass::ExecutionFailure
                     && terminals.workloads.iter().any(|(reference, original)| {
@@ -644,11 +640,11 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
         let view = receipt.view();
         assert!(!view.role_failed());
         assert!(!view.internal_consumer_failed());
-        assert!(view.native_preparation_failure().is_none());
-        assert!(view.native_run_panic().is_none());
-        assert!(view.native_run_cleanup_panic().is_none());
-        assert!(view.native_body_cleanup_panic().is_none());
-        assert!(!view.native_dormant_failed());
+        assert!(view.backend_preparation_failure().is_none());
+        assert!(view.backend_run_panic().is_none());
+        assert!(view.backend_run_cleanup_panic().is_none());
+        assert!(view.backend_body_cleanup_panic().is_none());
+        assert!(!view.backend_dormant_failed());
     }
     assert_eq!(observed.closes.load(Ordering::Acquire), 1);
     assert_eq!(observed.drops.load(Ordering::Acquire), 1);
@@ -723,7 +719,7 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
         .unwrap();
     captured.check_child_scope_removed(child, parent).unwrap();
     cleanup.business.take().unwrap().release();
-    crate::query_execution::native_execution_adapter::source_cohort::tests::drive(
+    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
         &mut cleanup.joint,
     );
     tokio::time::timeout(
@@ -734,7 +730,7 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
     .unwrap();
     drop(cleanup.scope.take());
     cleanup.workload.as_ref().unwrap().close_admission();
-    crate::query_execution::native_execution_adapter::source_cohort::tests::drive(
+    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
         &mut cleanup.joint,
     );
     let shutdown_error = match cleanup.workload.take().unwrap().shutdown() {
@@ -754,7 +750,7 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
         .await
         .unwrap();
     run.data
-        .drain_native_outgoing_until(Instant::now() + Duration::from_secs(5))
+        .drain_rpc_outgoing_until(Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
     assert!(run.peer.as_mut().unwrap().settle().await);

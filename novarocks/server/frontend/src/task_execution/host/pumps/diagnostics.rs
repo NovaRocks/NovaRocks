@@ -19,7 +19,7 @@
 //! terminal validation, window closure and the immutable diagnostic cut.
 
 use super::{OriginalJobRecord, PumpRecordError};
-use crate::native::task_result_transport::{FinalTaskInfoRead, TaskResultTransport};
+use crate::rpc::task_result_transport::{FinalTaskInfoRead, TaskResultTransport};
 use novarocks_attempt::{
     failure::HostFailureRef,
     input::{DiagnosticRead, ExecutorFact, FinalTaskInfoProjection, FinalTaskInfoRef},

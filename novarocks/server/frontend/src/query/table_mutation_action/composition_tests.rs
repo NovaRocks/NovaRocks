@@ -391,8 +391,7 @@ impl Fixture {
             TrinoStatementAction, TrinoStatementPreparation,
         };
         let admitted =
-            novarocks_query::sql::trino_admission::admit_trino_statement(sql, parsed)
-                .unwrap();
+            novarocks_query::sql::trino_admission::admit_trino_statement(sql, parsed).unwrap();
         let TrinoStatementAction::Prepare(TrinoStatementPreparation::SetTableProperties {
             name,
             properties,

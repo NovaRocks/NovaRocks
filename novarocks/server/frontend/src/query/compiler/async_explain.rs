@@ -23,7 +23,7 @@ use crate::query_execution::completion_facts::{
     CompletedReadCpuInput, FrontendPlanningCpuSource, LogicalFinishInput, ReadEncodingInput,
     ReadEncodingPurpose,
 };
-use novarocks_query::api::StatementNativeHealthFailure;
+use novarocks_query::api::StatementBackendHealthFailure;
 
 pub(crate) struct ExplainPreparationPorts<'a> {
     pub(crate) provider: &'a crate::query_execution::completion_facts::FrontendCompletionCustody,
@@ -59,7 +59,7 @@ impl FrontendQueryCompiler {
         mut ports: ExplainPreparationPorts<'_>,
     ) -> Result<
         Result<PreparedAsyncExplain, FrontendQueryCompilerError>,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         let planning_cpu = ports.cpu;
         let execution = context.execution();
@@ -219,7 +219,7 @@ impl FrontendQueryCompiler {
         ports: ExplainPreparationPorts<'_>,
     ) -> Result<
         Result<PreparedAsyncExplain, FrontendQueryCompilerError>,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         let ExplainPreparationPorts {
             provider: provider_source,
@@ -329,7 +329,7 @@ impl FrontendQueryCompiler {
         ports: ExplainPreparationPorts<'_>,
     ) -> Result<
         Result<PreparedAsyncExplain, FrontendQueryCompilerError>,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         let execution = context.execution();
         let current_catalog = context.session().current_catalog();

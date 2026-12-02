@@ -35,7 +35,7 @@ pub enum HostFailureKind {
     Execution,
     SplitAssignment,
     LogicalActor,
-    NativeTransport,
+    RpcTransport,
     EstablishAuthorization,
 }
 

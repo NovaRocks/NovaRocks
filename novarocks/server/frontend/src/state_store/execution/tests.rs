@@ -1522,7 +1522,7 @@ fn admitted_metadata(
     root: &novarocks_workload_control::WorkOwner,
     driver: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
 ) -> Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission> {
-    use crate::query_execution::native_execution_adapter::source_cohort::tests::drive;
+    use crate::query_execution::backend_execution_adapter::source_cohort::tests::drive;
     let io = crate::query_execution::maintenance::io_admission::MetadataIoAdmission::for_original_source(
         root, vec![novarocks_resource_contract::SharedDependency::LocalHost],
     ).unwrap();
@@ -1540,7 +1540,7 @@ fn admitted_metadata(
 
 #[tokio::test(flavor = "current_thread")]
 async fn existing_metadata_obligation_uses_same_root_queue_and_receives_post_stop_footer() {
-    use crate::query_execution::native_execution_adapter::source_cohort::tests as cohort;
+    use crate::query_execution::backend_execution_adapter::source_cohort::tests as cohort;
     use novarocks_spi::connector::{
         ConnectorIoAdmissionPort, ConnectorOperationControl, ConnectorRequestContext,
         ConnectorStopOwner,
@@ -1720,7 +1720,7 @@ async fn existing_metadata_obligation_uses_same_root_queue_and_receives_post_sto
 
 #[tokio::test(flavor = "current_thread")]
 async fn obligation_stop_wakes_full_queue_and_normally_returns_same_unpublished_input() {
-    use crate::query_execution::native_execution_adapter::source_cohort::tests as cohort;
+    use crate::query_execution::backend_execution_adapter::source_cohort::tests as cohort;
     use novarocks_spi::connector::{
         ConnectorIoAdmissionPort, ConnectorOperationControl, ConnectorRequestContext,
         ConnectorStopOwner,

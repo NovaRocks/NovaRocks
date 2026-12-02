@@ -56,7 +56,7 @@ pub struct CompiledExpressionInstance {
     /// role is consulted by the evaluator, including for an empty scope.
     input: RootScope,
     instances: BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
-    json_constants: novarocks_functions::native_inlist::JsonConstantKeyCache,
+    json_constants: novarocks_functions::inlist::JsonConstantKeyCache,
     has_invocation_data: bool,
     effects: BTreeMap<ExpressionUseId, ScopedExpressionEffects>,
     failed: bool,

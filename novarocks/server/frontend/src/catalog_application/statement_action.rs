@@ -20,12 +20,10 @@
 use super::command::{CatalogCommandExecutor, lower_semantic_create_catalog};
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
 use crate::state_store::execution::{StateStoreOriginalBinding, StateStoreOriginalOwner};
-use novarocks_catalog::{
-    CatalogApplicationError, CatalogApplicationErrorKind, CatalogDropCommand,
-};
+use novarocks_catalog::{CatalogApplicationError, CatalogApplicationErrorKind, CatalogDropCommand};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
-    api::{CommandContext, StatementNativeHealthFailure},
+    api::{CommandContext, StatementBackendHealthFailure},
     session_control::{
         GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
         StatementActionValue,
@@ -59,7 +57,7 @@ struct State {
     future: Option<Business>,
     outcome: Option<Result<(), CatalogApplicationError>>,
     progress_failure: Option<SharedFailureCause>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
     started: bool,
     closed: bool,
 }
@@ -75,8 +73,8 @@ fn invalid(message: impl Into<String>) -> SharedFailureCause {
         message,
     ))
 }
-fn health(cause: SharedFailureCause) -> StatementNativeHealthFailure {
-    StatementNativeHealthFailure::actual_exit_unproven(
+fn health(cause: SharedFailureCause) -> StatementBackendHealthFailure {
+    StatementBackendHealthFailure::actual_exit_unproven(
         "catalog StateStore original exit is unproven",
         Arc::new(cause),
     )
@@ -94,8 +92,7 @@ pub(crate) fn admit_create_catalog_name(
 ) -> Result<novarocks_spi::connector::ConnectorInstanceId, SharedFailureCause> {
     let instance = novarocks_spi::connector::ConnectorInstanceId::parse(name)
         .map_err(|error| invalid(error.to_string()))?;
-    novarocks_catalog::validate_catalog_create_name(&instance)
-        .map_err(SharedFailureCause::new)?;
+    novarocks_catalog::validate_catalog_create_name(&instance).map_err(SharedFailureCause::new)?;
     Ok(instance)
 }
 
@@ -179,9 +176,7 @@ pub(crate) fn prepare_for_application(
     }))
 }
 impl State {
-    fn external_effect(
-        &self,
-    ) -> Option<novarocks_query::api::StatementExternalEffectDisposition> {
+    fn external_effect(&self) -> Option<novarocks_query::api::StatementExternalEffectDisposition> {
         use novarocks_query::api::StatementExternalEffectDisposition as Effect;
         self.receipt
             .has_committed_effect()
@@ -209,7 +204,7 @@ impl State {
     fn poll_close(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if self.closed {
             return Poll::Ready(Ok(()));
         }
@@ -237,7 +232,7 @@ impl State {
         self.closed = true;
         Poll::Ready(Ok(()))
     }
-    fn local_health(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| {
@@ -403,13 +398,13 @@ impl GovernedStatementAction for Action {
     ) -> Option<novarocks_query::api::StatementExternalEffectDisposition> {
         self.state.as_ref().and_then(State::external_effect)
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.state.as_ref().and_then(State::local_health)
     }
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() {
             return Err(health(SharedFailureCause::new(WorkError::Conflict)));
         }
@@ -425,7 +420,7 @@ impl GovernedStatementResidual for Residual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.state.poll_close(cx)
     }
 }

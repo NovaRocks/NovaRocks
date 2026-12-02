@@ -18,7 +18,7 @@
 //! Actual checked Scan/Partial/Grouped producer integration. The original
 //! aggregate fixture authors every state call; the session only records the
 //! original public port requests and canonical contributions. This component
-//! does not attest a native process or execute the future ordered scan lane.
+//! does not attest execution in FE/BE processes or execute the future ordered scan lane.
 use super::*;
 use crate::exec::operators::compiled_expression::RuntimeKernelControl;
 use crate::exec::pipeline::operator::InputConstructionFactory;
@@ -62,7 +62,7 @@ pub(super) fn physical_filter(
                 null_ordering,
             },
             inclusive: true,
-            comparator: novarocks_type_contract::OrderedComparisonAlgorithm::NativeScalarOrderV1,
+            comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
         },
         lifecycle: RuntimeFilterLifecycle::MonotonicUpdates,
         reduction: RuntimeFilterReduction::TightenOrderedBound,

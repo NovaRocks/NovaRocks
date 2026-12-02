@@ -174,15 +174,33 @@ impl LogicalInfrastructureFailure {
     #[cfg(test)]
     pub(super) fn original_diagnostic_for_fixture(&self) -> String {
         let typed = self.error.lock().unwrap().clone();
-        let raw = self.originals.lock().unwrap().iter().map(|original| {
-            let original: &dyn std::any::Any = original.as_ref();
-            if let Some(value) = original.downcast_ref::<&'static str>() { return (*value).to_owned(); }
-            if let Some(value) = original.downcast_ref::<String>() { return value.clone(); }
-            if let Some(value) = original.downcast_ref::<ActorTurnError>() { return format!("{value:?}"); }
-            if let Some(value) = original.downcast_ref::<QueryExecutionError>() { return format!("{value:?}"); }
-            if let Some(value) = original.downcast_ref::<novarocks_logical_execution::effect::LogicalEffectBody>() { return format!("{value:?}"); }
-            format!("retained original type {:?}", original.type_id())
-        }).collect::<Vec<_>>();
+        let raw = self
+            .originals
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|original| {
+                let original: &dyn std::any::Any = original.as_ref();
+                if let Some(value) = original.downcast_ref::<&'static str>() {
+                    return (*value).to_owned();
+                }
+                if let Some(value) = original.downcast_ref::<String>() {
+                    return value.clone();
+                }
+                if let Some(value) = original.downcast_ref::<ActorTurnError>() {
+                    return format!("{value:?}");
+                }
+                if let Some(value) = original.downcast_ref::<QueryExecutionError>() {
+                    return format!("{value:?}");
+                }
+                if let Some(value) = original
+                    .downcast_ref::<novarocks_logical_execution::effect::LogicalEffectBody>()
+                {
+                    return format!("{value:?}");
+                }
+                format!("retained original type {:?}", original.type_id())
+            })
+            .collect::<Vec<_>>();
         let cleanup = self.cleanup_observation.lock().unwrap().clone();
         format!("typed={typed:?}, raw={raw:?}, cleanup_observation={cleanup:?}")
     }

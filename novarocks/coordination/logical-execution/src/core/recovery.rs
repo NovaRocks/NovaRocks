@@ -41,8 +41,7 @@ impl LogicalExecutionCore {
             .as_deref()
             .or(report.error.execution_failure())
             .is_some_and(|input| {
-                input.fact().evidence()
-                    == novarocks_failure_types::FailureEvidence::StopObservation
+                input.fact().evidence() == novarocks_failure_types::FailureEvidence::StopObservation
             })
         {
             // A control observer is not the original failure author, even if
@@ -112,7 +111,7 @@ impl LogicalExecutionCore {
             deadline_reached: false,
         });
         if self.state.require_running(activation).is_err()
-            || self.attempt_mut(activation)?.native_run_failed
+            || self.attempt_mut(activation)?.backend_run_failed
             || decision != RecoveryDecision::BeginReplacement
             || self.scope_cancellation_requested
         {
@@ -175,12 +174,14 @@ impl LogicalExecutionCore {
             abandoning: false,
             dormant_converged: false,
         });
-        self.queue(LogicalEffectBody::Native(NativeEffect::PrepareSuccessor {
-            failed: activation.execution(),
-            replacement,
-            topology,
-            deadline,
-        }));
+        self.queue(LogicalEffectBody::Backend(
+            BackendEffect::PrepareSuccessor {
+                failed: activation.execution(),
+                replacement,
+                topology,
+                deadline,
+            },
+        ));
         Ok(())
     }
     pub(super) fn pre_ready_opportunity(&self) -> PreReadyOpportunity {
@@ -271,7 +272,7 @@ impl LogicalExecutionCore {
         if self
             .attempts
             .get(&r.failed.execution())
-            .is_some_and(|a| a.native_run_failed)
+            .is_some_and(|a| a.backend_run_failed)
         {
             return Err(r.failure.error().clone());
         }
@@ -300,7 +301,7 @@ impl LogicalExecutionCore {
                 .attempts
                 .get(&r.failed.execution())
                 .expect("recovering predecessor remains owned");
-            if failed.native_run_failed
+            if failed.backend_run_failed
                 || r.failure.pre_ready_replacement().is_some_and(|w| {
                     !failed.establish.correlates(r.failure.input())
                         || !w.matches_input(r.failure.input())
@@ -352,8 +353,8 @@ impl LogicalExecutionCore {
             r.qualification = Some(QualificationState::new(request).map_err(|e| e.error())?);
             r.identity = Some(identity);
             let request = r.qualification.as_ref().unwrap().request();
-            self.queue(LogicalEffectBody::Native(
-                NativeEffect::DispatchQualification {
+            self.queue(LogicalEffectBody::Backend(
+                BackendEffect::DispatchQualification {
                     identity: request.identity,
                     operation_id: request.operation_id,
                     failed_participations: Arc::clone(&request.failed_participations),
@@ -406,8 +407,8 @@ impl LogicalExecutionCore {
                     .begin_activation(self.now, prerequisites)
                     .map_err(|e| e.error())?;
                 let request = qualification.request();
-                self.queue(LogicalEffectBody::Native(
-                    NativeEffect::ActivateReservation {
+                self.queue(LogicalEffectBody::Backend(
+                    BackendEffect::ActivateReservation {
                         identity: request.identity,
                         operation_id: request.operation_id,
                     },
@@ -486,7 +487,7 @@ impl LogicalExecutionCore {
                         kind: ObligationKind::RunningWork,
                     },
                 ));
-                self.queue(LogicalEffectBody::Native(NativeEffect::ActivateAttempt {
+                self.queue(LogicalEffectBody::Backend(BackendEffect::ActivateAttempt {
                     activation: accepted,
                     inherited_admissions: std::mem::take(&mut r.inherited),
                 }));
@@ -507,7 +508,7 @@ impl LogicalExecutionCore {
     fn preparation_expired() -> QueryExecutionError {
         crate::failure::query_failure(
             novarocks_coordination_types::QueryFailureReason::RecoveryPreparationBudgetExceeded,
-            "Native replacement preparation exceeded its recovery budget",
+            "Replacement preparation exceeded its recovery budget",
         )
     }
 }

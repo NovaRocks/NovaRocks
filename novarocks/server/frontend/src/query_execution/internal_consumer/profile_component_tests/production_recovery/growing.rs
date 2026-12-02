@@ -16,7 +16,7 @@
 // under the License.
 
 //! Explicit empty component program; no SQL/BE execution capability is claimed.
-//! Its original frozen Spread leaf is scheduled by the production Native owner.
+//! Its original frozen Spread leaf is scheduled by the production owner.
 
 pub(super) fn description(
     carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
@@ -91,12 +91,10 @@ pub(super) fn description(
     let root = root
         .finish_definition(
             receiving,
-            p::FragmentSink::RootResult(Box::new(
-                novarocks_result_types::RootOutputContract::new(
-                    novarocks_result_types::RootProfileId::V1,
-                    novarocks_result_types::FrozenRootOutput::CountOnly,
-                ),
-            )),
+            p::FragmentSink::RootResult(Box::new(novarocks_result_types::RootOutputContract::new(
+                novarocks_result_types::RootProfileId::V1,
+                novarocks_result_types::FrozenRootOutput::CountOnly,
+            ))),
             dop,
             p::StagePlacementPolicy::Singleton,
         )

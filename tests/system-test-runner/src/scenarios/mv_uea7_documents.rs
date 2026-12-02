@@ -3,7 +3,7 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
-//! Explicit native acceptance scenarios with independent REST/wire side effects.
+//! Explicit acceptance scenarios with independent REST/wire side effects.
 pub(super) mod wire;
 use super::mv_recovery::control_plan::{self, FeLaunchIntent};
 use super::mv_recovery::protobuf_bytes_field;

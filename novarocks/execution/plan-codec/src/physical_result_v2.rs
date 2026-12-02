@@ -793,8 +793,8 @@ fn emit_decode(
         scalar_schema: match &input.scalar_schema {
             Some(schema) => {
                 w.flush()?;
-                // ResultPort carries a compiler semantic tree before native
-                // slots exist. Already-bound inputs retain the native decoder;
+                // ResultPort carries a compiler semantic tree before
+                // slots exist. Already-bound inputs retain the RPC decoder;
                 // neither branch retries or invents a slot from a ValueId.
                 let path = novarocks_proto_codec::FieldPath::root("result.scalar_schema");
                 let output = match schema.source_slot {

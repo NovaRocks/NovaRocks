@@ -281,7 +281,7 @@ impl StorageAccessRequest {
 
 /// Process-local, query-attempt-bound storage access authority.
 ///
-/// The native wire never contains this trait object. A request context receives
+/// The RPC wire never contains this trait object. A request context receives
 /// it only after the BE has admitted the exact query attempt and captured its
 /// lifecycle lease state.
 pub trait ConnectorStorageResolver: Send + Sync {

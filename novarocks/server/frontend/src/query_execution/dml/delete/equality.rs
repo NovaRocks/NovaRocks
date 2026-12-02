@@ -25,8 +25,6 @@ use crate::query_execution::kernels::DmlExecutionKernel;
 use crate::query_execution::planning::write_sink::{
     admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
 };
-use novarocks_sql_parser::ast::{Expr, LiteralKind, Query};
-use novarocks_sql_parser::{ast, build};
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_spi::connector::{
     ConnectorWriteAdmissionPurpose, ConnectorWriteFieldRequest, ConnectorWriteInputRequest,
@@ -36,6 +34,8 @@ use novarocks_sql::literal::{parse_date_string_to_days, parse_datetime_string_to
 use novarocks_sql::planning::dml::DmlWriteSinkMode;
 use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
 use novarocks_sql::semantic::Literal as SqlLiteral;
+use novarocks_sql_parser::ast::{Expr, LiteralKind, Query};
+use novarocks_sql_parser::{ast, build};
 
 type Literal = SqlLiteral;
 
@@ -997,7 +997,8 @@ pub(in crate::query_execution) mod tests {
         let Some(novarocks_sql_parser::ast::Relation::Aliased(alias)) = &select.from else {
             panic!("VALUES alias");
         };
-        let novarocks_sql_parser::ast::Relation::TableSubquery(node) = alias.relation.as_ref() else {
+        let novarocks_sql_parser::ast::Relation::TableSubquery(node) = alias.relation.as_ref()
+        else {
             panic!("derived VALUES");
         };
         let subquery = &node.query;
@@ -1420,8 +1421,8 @@ pub(in crate::query_execution) mod tests {
         statement: &Arc<novarocks_sql_parser::ast::TrinoTableExecute>,
         prepared: &super::PreparedEqualityDelete,
     ) {
-        use novarocks_sql_parser::ast::{Expr, LiteralKind, SelectItem, SetExpr, SyntaxEq};
         use novarocks_spi::connector::ConnectorWriteFieldRequest;
+        use novarocks_sql_parser::ast::{Expr, LiteralKind, SelectItem, SetExpr, SyntaxEq};
         use novarocks_type_contract::FunctionValueType;
 
         assert!(Arc::ptr_eq(&prepared.statement, statement));

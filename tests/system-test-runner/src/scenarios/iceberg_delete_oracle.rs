@@ -487,12 +487,8 @@ async fn observe_manifests(
     let snapshot = metadata
         .snapshot_by_id(snapshot_id)
         .context("snapshot missing")?;
-    let list = novarocks_iceberg::manifest::load_manifest_list(
-        snapshot,
-        table.file_io(),
-        metadata,
-    )
-    .await?;
+    let list = novarocks_iceberg::manifest::load_manifest_list(snapshot, table.file_io(), metadata)
+        .await?;
     let mut seen = BTreeSet::new();
     let mut observed = Vec::new();
     for manifest_file in list.entries() {
@@ -500,8 +496,7 @@ async fn observe_manifests(
             continue;
         }
         let manifest =
-            novarocks_iceberg::manifest::load_manifest(manifest_file, table.file_io())
-                .await?;
+            novarocks_iceberg::manifest::load_manifest(manifest_file, table.file_io()).await?;
         let spec = metadata
             .partition_spec_by_id(manifest_file.partition_spec_id)
             .context("unknown manifest spec")?;

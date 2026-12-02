@@ -3,12 +3,12 @@
 use super::property_cpu_context::PropertyCpuContext;
 use crate::query_execution::completion_facts::FrontendPlanningCpuSource;
 use crate::statistics::application::StatisticsColumnIntent;
-use novarocks_sql_parser::ast::TrinoAnalyze;
 use novarocks_query::{
     session_error::QueryServiceError, sql::trino_table_command::prepare_trino_analyze,
 };
 use novarocks_spi::connector::ConnectorStatisticsSession;
 use novarocks_sql::semantic::StatisticsSqlCommand;
+use novarocks_sql_parser::ast::TrinoAnalyze;
 use std::sync::Arc;
 
 pub(crate) struct AnalyzeProperties {

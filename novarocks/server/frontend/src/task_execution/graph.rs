@@ -25,12 +25,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use crate::native::fragment_encoder::frozen::{FragmentArtifact, StaticSinkTarget};
 use crate::query_execution::artifact::FragmentId;
-use crate::query_execution::artifact::NativePlacementAssignment;
-use novarocks_attempt::start::{
-    FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef,
-};
+use crate::query_execution::artifact::PlacementAssignment;
+use crate::rpc::fragment_encoder::frozen::{FragmentArtifact, StaticSinkTarget};
+use novarocks_attempt::start::{FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef};
 use novarocks_execution::exec::fragment::program::FragmentNodeId;
 use novarocks_execution::exec::fragment::sink::DataStreamPartitionType;
 use novarocks_execution::task_execution::{
@@ -54,7 +52,7 @@ use crate::query_execution::artifact::{BoundManifestPartitionKind, TaskManifestB
 #[derive(Debug)]
 pub struct TaskPlanFacts {
     pub(crate) fragment: Arc<FragmentArtifact>,
-    pub(crate) assignment: NativePlacementAssignment,
+    pub(crate) assignment: PlacementAssignment,
 }
 
 /// Binds each static sink branch of one producer fragment to the logical edge
@@ -99,12 +97,12 @@ fn bind_sink_edges(
         let physical_id = target.edge().get();
         let expected = ExchangeEdgeId::from_physical_ordinal(physical_id).ok_or_else(|| {
             TaskExecutionError::Schedule(format!(
-                "physical edge {physical_id} does not fit the native exchange edge space"
+                "physical edge {physical_id} does not fit the exchange edge space"
             ))
         })?;
         if edge.edge_id() != expected {
             return Err(TaskExecutionError::Schedule(format!(
-                "static sink physical edge {physical_id} expects native edge {expected}, found {}",
+                "static sink physical edge {physical_id} expects task edge {expected}, found {}",
                 edge.edge_id()
             )));
         }
@@ -466,7 +464,7 @@ fn task_topology_views(
         .map(|&task_id| {
             let outbound = outbound.remove(&task_id).unwrap_or_default();
             let inbound = inbound.remove(&task_id).unwrap_or_default();
-            TaskTopologyView::check_native_cardinality(outbound.len(), inbound.len())?;
+            TaskTopologyView::check_cardinality(outbound.len(), inbound.len())?;
             Ok((task_id, TaskTopologyView::new(outbound, inbound)))
         })
         .collect()
@@ -770,7 +768,7 @@ pub(crate) fn build_task_graph_from_manifest(
                     .and_then(|task_id| task_plans.get(task_id))
                     .ok_or_else(|| {
                         TaskExecutionError::Schedule(format!(
-                            "position-shard producer {producer} has no native placement",
+                            "position-shard producer {producer} has no backend placement",
                         ))
                     })?;
                 u32::try_from(task.assignment.pipeline_dop().get())
@@ -778,7 +776,7 @@ pub(crate) fn build_task_graph_from_manifest(
                     .and_then(std::num::NonZeroU32::new)
                     .ok_or_else(|| {
                         TaskExecutionError::Schedule(format!(
-                            "position-shard producer {producer} DOP does not fit the native roster",
+                            "position-shard producer {producer} DOP does not fit the backend roster",
                         ))
                     })
             })?;

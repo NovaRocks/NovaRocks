@@ -75,7 +75,7 @@ impl CompiledRuntimeFilterConsumers {
                 let key = root_value_type(&program, site)?;
                 let RuntimeFilterExecutionContract::Membership(schema) = contract.contract() else {
                     return Err(super::contract_failure(format!(
-                        "native {owner} runtime-filter binding_id={} requires a membership SetUnion contract",
+                        "{owner} runtime-filter binding_id={} requires a membership SetUnion contract",
                         contract.binding_id().get()
                     )));
                 };

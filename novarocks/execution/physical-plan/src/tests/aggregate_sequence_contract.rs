@@ -1290,7 +1290,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
                 values[0],
             )]),
             calls,
-            comparator: OrderedComparisonAlgorithm::NativeScalarOrderV1,
+            comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
         }
     };
     let order = if matches!(fixture, GroupedReductionFixture::StateRanking) {
@@ -1511,7 +1511,7 @@ pub(super) fn runtime_filter_grouped_utf8_fragment(nullable: bool) -> Fragment {
 
 #[test]
 fn grouped_state_topn_key_domain_matches_comparison_and_partitioning() {
-    let comparator = OrderedComparisonAlgorithm::NativeScalarOrderV1;
+    let comparator = OrderedComparisonAlgorithm::ScalarOrderV1;
     for data_type in [
         DataType::Boolean,
         DataType::Int64,

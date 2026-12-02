@@ -16,7 +16,7 @@
 // under the License.
 
 // Included as a child of attempt_handoff; all product payloads stay concrete.
-use crate::native::task_result_transport::{FinalTaskInfoRead, TaskResultTransport};
+use crate::rpc::task_result_transport::{FinalTaskInfoRead, TaskResultTransport};
 use novarocks_execution_contract::{OperationOutcome, TaskIdentity};
 
 struct UnavailableFinalInfo;

@@ -271,7 +271,7 @@ fn json_path_fold_uses_original_authority_and_retains_nominal_json() {
     let mut arena = ScalarArena::new();
     let input = analyzed_path(
         &mut arena,
-        r#"SELECT JSON_QUERY('["funded native JSON value"]', 'lax $' RETURNING JSON)"#,
+        r#"SELECT JSON_QUERY('["funded JSON value"]', 'lax $' RETURNING JSON)"#,
     );
     let unfunded = fold_node(input, &arena, &context()).unwrap();
     assert!(matches!(unfunded.outcome, FoldNodeOutcome::Kept));
@@ -300,7 +300,7 @@ fn json_path_fold_uses_original_authority_and_retains_nominal_json() {
     assert_eq!(array.len(), 1);
     assert!(matches!(
         array.get(0).unwrap().unwrap().value.kind().unwrap(),
-        Kind::Scalar(Scalar::String("funded native JSON value"))
+        Kind::Scalar(Scalar::String("funded JSON value"))
     ));
     assert!(allocator.0.load(Ordering::Relaxed) > 0);
     drop(arena);

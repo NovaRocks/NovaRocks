@@ -17,7 +17,7 @@
 
 //! Ordered original Scan residuals use the existing conjunction consumer.
 //! This isolated required predicate preserves an explicit optimizer variant;
-//! it does not claim native whole-case or provider execution acceptance.
+//! it does not claim whole-case or provider execution acceptance.
 use novarocks_sql_testkit::{inspect_ordered_scan_source, ordered_scan_source};
 
 #[test]

@@ -309,9 +309,9 @@ async fn failed_ap_recovery_keeps_unobserved_actual_reply_after_post_commit_call
                     &f.runtime,
                     &ticket,
                     None,
-                    FrontendInput::Attempt(Box::new(
-                        novarocks_attempt::input::AttemptInput::Port(message.clone()),
-                    )),
+                    FrontendInput::Attempt(Box::new(novarocks_attempt::input::AttemptInput::Port(
+                        message.clone(),
+                    ))),
                 )
                 .unwrap(),
         );

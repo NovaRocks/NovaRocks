@@ -351,10 +351,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
             }),
         }
     }
-    fn remember_worker_failure(
-        &mut self,
-        cause: novarocks_query::cpu::QueryBlockingFailure,
-    ) {
+    fn remember_worker_failure(&mut self, cause: novarocks_query::cpu::QueryBlockingFailure) {
         let same = |error: &ConnectorBlockingIoError| match &error.original.cause {
             OriginalFailureCause::Preserving(old) => old.shares_original_with(&cause),
             _ => false,
@@ -452,14 +449,24 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
                             }
                             Poll::Ready(Ok(offer)) => offer,
                         };
-                        let mut raw=match executors.blocking.try_reserve(){
-                            Ok(raw)=>Some(raw),Err(novarocks_query::cpu::QueryBlockingReserveRefusal::Full)=> {
-                                let mut absent:Option<QueryBlockingReservation>=None;
-                                offer.reobserve_after_drop(&mut absent).map_err(OriginalFailureCause::Admission)?.notify();
+                        let mut raw = match executors.blocking.try_reserve() {
+                            Ok(raw) => Some(raw),
+                            Err(novarocks_query::cpu::QueryBlockingReserveRefusal::Full) => {
+                                let mut absent: Option<QueryBlockingReservation> = None;
+                                offer
+                                    .reobserve_after_drop(&mut absent)
+                                    .map_err(OriginalFailureCause::Admission)?
+                                    .notify();
                                 return Ok(false);
                             }
-                            Err(novarocks_query::cpu::QueryBlockingReserveRefusal::Closed)=>return Err(OriginalFailureCause::Admission(WorkError::Closed)),
-                            Err(other)=>return Err(OriginalFailureCause::BlockingReserve { _refusal: other }),
+                            Err(novarocks_query::cpu::QueryBlockingReserveRefusal::Closed) => {
+                                return Err(OriginalFailureCause::Admission(WorkError::Closed));
+                            }
+                            Err(other) => {
+                                return Err(OriginalFailureCause::BlockingReserve {
+                                    _refusal: other,
+                                });
+                            }
                         };
                         let notification = match offer.accept_in(&mut raw, grant) {
                             Ok(notification) => notification,

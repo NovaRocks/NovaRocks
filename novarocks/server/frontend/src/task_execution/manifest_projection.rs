@@ -123,7 +123,7 @@ impl ManifestAttemptInputs {
     }
 
     /// Reserve the one public status and protocol-fact projections while the
-    /// dormant owner still holds the same frozen Native manifest. The active
+    /// dormant owner still holds the same frozen Backend manifest. The active
     /// owner will bind their publishers to the original QA drive.
     pub(crate) fn prepare_publications(
         self,
@@ -182,7 +182,7 @@ pub(crate) struct AttemptActivationInputs<'a> {
     pub(crate) observe_lifecycle_diagnostics: bool,
 }
 
-/// The original Native values are fully projected before an AP Scope opens.
+/// The original values are fully projected before an AP Scope opens.
 /// Binding real paid sources below performs only concrete metadata moves.
 pub(crate) struct AttemptManifestProjection {
     start: FrozenManifestStart,
@@ -319,7 +319,7 @@ impl AttemptManifestProjection {
         let (graph, creations) = graph.into_attempt_graph(&mut next)?;
         let (establish_material, establish) = establish.take_material(&mut next)?;
         let establish = Arc::new(establish);
-        let windows = super::intent::NativeRequestWindows::for_transport(transport)
+        let windows = super::intent::RequestWindows::for_transport(transport)
             .map_err(TaskExecutionError::Schedule)?;
         let message_limits = transport.message_limits();
         let start = FrozenManifestStart {

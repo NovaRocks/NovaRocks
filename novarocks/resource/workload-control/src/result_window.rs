@@ -420,13 +420,13 @@ impl ResultWindowGrant {
 pub struct ResultWindowAlias {
     backing: AliasBacking,
 }
-type NativeComputationStamp = (WorkId, [u64; 2]);
+type RpcComputationStamp = (WorkId, [u64; 2]);
 
 enum AliasBacking {
     Window {
         holder: Arc<WindowHolder>,
         execution_scope: Option<Arc<WindowExecutionScope>>,
-        client_computation: Option<NativeComputationStamp>,
+        client_computation: Option<RpcComputationStamp>,
         manifest: Option<(
             crate::joint_admission::InternalManifestBinding,
             crate::joint_admission::RetainedPayloadAlias,
@@ -443,7 +443,7 @@ enum AliasBacking {
         root: WorkScope,
         execution: WorkScope,
         binding: Option<crate::joint_admission::InternalManifestBinding>,
-        streamed_computation: Option<NativeComputationStamp>,
+        streamed_computation: Option<RpcComputationStamp>,
     },
 }
 
@@ -473,7 +473,7 @@ fn internal_pin_error(error: novarocks_resource_contract::RetentionPinError) -> 
     }
 }
 #[derive(Clone)]
-pub(crate) enum NativeCapacityFence {
+pub(crate) enum RpcCapacityFence {
     Window(std::sync::Weak<WindowHolder>),
     ClientWindow {
         holder: std::sync::Weak<WindowHolder>,
@@ -482,10 +482,10 @@ pub(crate) enum NativeCapacityFence {
     },
     InternalPayload {
         payload: [u64; 2],
-        computation: Option<NativeComputationStamp>,
+        computation: Option<RpcComputationStamp>,
     },
 }
-impl NativeCapacityFence {
+impl RpcCapacityFence {
     pub(crate) fn validate(&self, state: &State, root: WorkId) -> Result<(), WorkError> {
         match self {
             Self::Window(holder) => {
@@ -500,7 +500,7 @@ impl NativeCapacityFence {
                 if holder.strong_count() == 0 {
                     return Err(WorkError::Released);
                 }
-                crate::joint_admission::ledger::validate_native_computation_fence(
+                crate::joint_admission::ledger::validate_rpc_computation_fence(
                     state, root, *stage, *key,
                 )
             }
@@ -508,11 +508,9 @@ impl NativeCapacityFence {
                 payload,
                 computation,
             } => {
-                crate::joint_admission::ledger::validate_native_payload_fence(
-                    state, root, *payload,
-                )?;
+                crate::joint_admission::ledger::validate_rpc_payload_fence(state, root, *payload)?;
                 if let Some((stage, key)) = computation {
-                    crate::joint_admission::ledger::validate_native_computation_fence(
+                    crate::joint_admission::ledger::validate_rpc_computation_fence(
                         state, root, *stage, *key,
                     )?;
                 }
@@ -588,9 +586,9 @@ impl ResultWindowAlias {
         }
     }
 
-    pub fn native_action_authority(
+    pub fn backend_action_authority(
         &self,
-    ) -> Result<crate::joint_admission::NativeAsyncActionAuthority, WorkError> {
+    ) -> Result<crate::joint_admission::RpcAsyncActionAuthority, WorkError> {
         let fence = match &self.backing {
             AliasBacking::Window {
                 holder,
@@ -604,13 +602,13 @@ impl ResultWindowAlias {
                     if self.execution_scope().id != *stage {
                         return Err(WorkError::Conflict);
                     }
-                    NativeCapacityFence::ClientWindow {
+                    RpcCapacityFence::ClientWindow {
                         holder: Arc::downgrade(holder),
                         stage: *stage,
                         key: *key,
                     }
                 } else {
-                    NativeCapacityFence::Window(Arc::downgrade(holder))
+                    RpcCapacityFence::Window(Arc::downgrade(holder))
                 }
             }
             AliasBacking::RootRetention { .. } => return Err(WorkError::Conflict),
@@ -623,13 +621,13 @@ impl ResultWindowAlias {
                 if streamed_computation.is_some_and(|(stage, _)| execution.id != stage) {
                     return Err(WorkError::Conflict);
                 }
-                NativeCapacityFence::InternalPayload {
-                    payload: payload.native_source_key()?,
+                RpcCapacityFence::InternalPayload {
+                    payload: payload.rpc_source_key()?,
                     computation: *streamed_computation,
                 }
             }
         };
-        crate::joint_admission::ledger::delegate_native_actions(
+        crate::joint_admission::ledger::delegate_backend_actions(
             self.root_scope(),
             self.execution_scope(),
             fence,
@@ -637,11 +635,11 @@ impl ResultWindowAlias {
     }
     /// Delegates only from the original result owner, never from a numeric
     /// window size. Neither capture nor its weak fence adds a position/pin.
-    pub fn native_action_source(
+    pub fn backend_action_source(
         &self,
         lane: crate::joint_admission::JointLane,
-        quote: crate::joint_admission::NativeAsyncActionQuote,
-    ) -> Result<crate::joint_admission::NativeAsyncActionSource, WorkError> {
+        quote: crate::joint_admission::RpcAsyncActionQuote,
+    ) -> Result<crate::joint_admission::RpcAsyncActionSource, WorkError> {
         let fence = match &self.backing {
             AliasBacking::Window {
                 holder,
@@ -655,13 +653,13 @@ impl ResultWindowAlias {
                     if self.execution_scope().id != *stage {
                         return Err(WorkError::Conflict);
                     }
-                    NativeCapacityFence::ClientWindow {
+                    RpcCapacityFence::ClientWindow {
                         holder: Arc::downgrade(holder),
                         stage: *stage,
                         key: *key,
                     }
                 } else {
-                    NativeCapacityFence::Window(Arc::downgrade(holder))
+                    RpcCapacityFence::Window(Arc::downgrade(holder))
                 }
             }
             AliasBacking::RootRetention { .. } => return Err(WorkError::Conflict),
@@ -674,13 +672,13 @@ impl ResultWindowAlias {
                 if streamed_computation.is_some_and(|(stage, _)| execution.id != stage) {
                     return Err(WorkError::Conflict);
                 }
-                NativeCapacityFence::InternalPayload {
-                    payload: payload.native_source_key()?,
+                RpcCapacityFence::InternalPayload {
+                    payload: payload.rpc_source_key()?,
                     computation: *streamed_computation,
                 }
             }
         };
-        crate::joint_admission::ledger::capture_native_action(
+        crate::joint_admission::ledger::capture_backend_action(
             self.root_scope(),
             self.execution_scope(),
             fence,
@@ -759,7 +757,7 @@ impl ResultWindowAlias {
         *target = Some(binding);
         Ok(alias)
     }
-    /// Attach only the same positive computation's weak Native liveness fence.
+    /// Attach only the same positive computation's weak Backend liveness fence.
     /// This borrows the original grants; ownership moves only in the receiving
     /// QA custody author. Plain/borrowed Internal payloads keep their contract.
     pub fn from_streamed_internal_computation(
@@ -846,7 +844,7 @@ impl ResultWindowAlias {
                 binding.validate_alias(
                     self.root_scope(),
                     self.execution_scope(),
-                    payload.native_source_key()?,
+                    payload.rpc_source_key()?,
                 )?;
                 Ok(Some(binding))
             }
@@ -857,7 +855,7 @@ impl ResultWindowAlias {
                 payload,
                 ..
             } => {
-                binding.validate_alias(root, execution, payload.native_source_key()?)?;
+                binding.validate_alias(root, execution, payload.rpc_source_key()?)?;
                 Ok(Some(binding))
             }
             _ => Ok(None),
@@ -916,7 +914,7 @@ impl ResultWindowAlias {
                 *execution = root.clone();
                 *binding = None;
                 // Keep any streamed marker: retention does not reopen the
-                // old stage's Native Foreground computation authority.
+                // old stage's Backend Foreground computation authority.
             }
             AliasBacking::Window { .. } => return Err(WorkError::Conflict),
         }

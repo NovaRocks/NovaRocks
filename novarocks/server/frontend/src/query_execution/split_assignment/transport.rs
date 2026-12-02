@@ -19,7 +19,7 @@
 //!
 //! Keeping this a port rather than a concrete client is what lets the driver
 //! be tested for ack, backpressure, terminal, and cancellation behavior without
-//! a live backend, and keeps native transport ownership with the coordinator.
+//! a live backend, and keeps RPC transport ownership with the coordinator.
 
 use std::fmt;
 

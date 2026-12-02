@@ -446,12 +446,10 @@ fn schema_metadata_duplicate_unsorted_and_duplicate_ids_never_normalize() {
             source_shape_schema_id: Some(0),
             schema_attributes: keys
                 .into_iter()
-                .map(
-                    |key| novarocks_proto::arrow_type::ArrowFieldMetadataEntry {
-                        key: key.into(),
-                        value: "".into(),
-                    },
-                )
+                .map(|key| novarocks_proto::arrow_type::ArrowFieldMetadataEntry {
+                    key: key.into(),
+                    value: "".into(),
+                })
                 .collect(),
             field_facts: vec![],
         }];

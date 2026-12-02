@@ -79,7 +79,7 @@ pub enum PreparedMvRefreshWork {
 /// first-refresh and incremental artifact shapes. Frontend lifecycle code can
 /// validate its operation, cohort, and publication facts, but only the
 /// query-assembly activation adapter may recover the exact artifact needed to
-/// construct a native write.
+/// construct a write.
 pub struct PreparedMvRefreshWrite {
     artifact: PreparedMvRefreshWriteArtifact,
     sources: std::sync::Arc<super::refresh_preparation::captured_sources::CapturedRefreshSources>,
@@ -103,8 +103,7 @@ pub(crate) struct PreparedAggregateDeltaWrite {
 
 pub(crate) enum AggregateDeltaKind {
     Result {
-        stored:
-            Box<novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection>,
+        stored: Box<novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection>,
         schema: novarocks_mv::persistence::runtime_bindings::MvExactTargetSchemaFacts,
         prefix: Option<super::aggregate_prefix::AggregatePrefixBasis>,
     },
@@ -231,9 +230,7 @@ impl PreparedMvRefreshWrite {
         context: novarocks_spi::connector::ConnectorRequestContext,
         exact_lease: &novarocks_spi::connector::ConnectorWrite,
         planning_pin: &novarocks_spi::connector::ConnectorControlPlanningPin,
-        typed_connector_control: &std::sync::Arc<
-            novarocks_catalog::ConnectorControlHost,
-        >,
+        typed_connector_control: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
         target: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
         receiving: &crate::query_execution::write_session::WriteBeginReceiving,
     ) -> Result<
@@ -352,8 +349,7 @@ mod tests {
     use super::*;
 
     fn attempt() -> MvRefreshAttemptIdentity {
-        novarocks_mv::service::MvKeyedProductService::default()
-            .reserve_refresh_attempt()
+        novarocks_mv::service::MvKeyedProductService::default().reserve_refresh_attempt()
     }
 
     #[test]

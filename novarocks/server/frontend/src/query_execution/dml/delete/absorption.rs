@@ -19,7 +19,6 @@
 
 use std::sync::Arc;
 
-use novarocks_sql_parser::{ast, build};
 use novarocks_query::admitted_query_context::RequestContext;
 use novarocks_spi::connector::read_stack::ConnectorDeleteConditionOutcome;
 use novarocks_spi::connector::{
@@ -30,6 +29,7 @@ use novarocks_sql::compiler::{
     DeleteAbsorption, RootDistributionRequirement, SqlCompileIntent, SqlDmlCatalogPreparation,
     SqlSessionContext,
 };
+use novarocks_sql_parser::{ast, build};
 
 use crate::catalog_application::query_bindings::{
     QueryTableBindingAdmission, QueryTableBindingKey, QueryTableBindingStore,

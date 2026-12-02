@@ -32,8 +32,8 @@ fn grouping_distribution<'a>(
     types: impl IntoIterator<Item = &'a novarocks_type_contract::FunctionValueType>,
 ) -> DistributionSpec {
     let source = match PartitionHashAlgorithm::for_grouping_value_types(types) {
-        PartitionHashAlgorithm::NativeExchangeV2 => HashSource::MapGrouping,
-        PartitionHashAlgorithm::NativeVariantGroupingV1 => HashSource::VariantGrouping,
+        PartitionHashAlgorithm::ExchangeV2 => HashSource::MapGrouping,
+        PartitionHashAlgorithm::VariantGroupingV1 => HashSource::VariantGrouping,
         _ => HashSource::ShuffleAgg,
     };
     DistributionSpec::hash_partitioned(cols, source)

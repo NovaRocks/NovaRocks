@@ -864,7 +864,7 @@ pub(crate) fn decode_frozen_call_entries_observed(
 }
 
 /// Grammar-projected calls whose complete graph/effect validation is pending.
-/// Native must map the exact definitions and validate them with its created
+/// The runtime must map the exact definitions and validate them with its created
 /// ProgramControlFlow/RootAttachment before installing any invocation.
 pub struct CreatedFrozenCallParts {
     calls: Vec<FrozenPhysicalCall>,
@@ -1087,8 +1087,7 @@ fn prepare_expression_claims_decode(
 ) -> Result<(), E> {
     let mut count = count_references(input.entries.len(), 0)?;
     resources.items(input.entries.len())?;
-    resources
-        .buffers::<novarocks_expression_types::ExpressionCallClaim>(input.entries.len(), 1)?;
+    resources.buffers::<novarocks_expression_types::ExpressionCallClaim>(input.entries.len(), 1)?;
     for call in &input.entries {
         let effects = call
             .effects

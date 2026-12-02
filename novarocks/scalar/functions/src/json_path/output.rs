@@ -71,7 +71,7 @@ pub fn serialize_path_query<W: JsonWork, R>(
         JsonPathWrapper::Unconditional => true,
         JsonPathWrapper::Conditional => match single {
             PathItem::GeneratedObject(_) => false,
-            PathItem::Native(node) => !matches!(
+            PathItem::JsonValue(node) => !matches!(
                 node.kind_observed(|| work.step()).map_err(observed)?,
                 Kind::Array(_) | Kind::Object(_),
             ),
@@ -99,8 +99,8 @@ pub fn serialize_path_empty<W: JsonWork>(
     };
     let mut buffer = BufferWork::new(work);
     let bytes = json_value::encode(input, &mut buffer)?;
-    let native = buffer.finish(bytes)?;
-    render_native(native, output, work)
+    let json_value_bytes = buffer.finish(bytes)?;
+    render(json_value_bytes, output, work)
 }
 
 fn encode_result<W: JsonWork, R>(
@@ -120,21 +120,21 @@ fn encode_result<W: JsonWork, R>(
             closed: false,
         })
     })?;
-    let native = buffer.finish(bytes)?;
-    render_native(native, output, work)
+    let json_value_bytes = buffer.finish(bytes)?;
+    render(json_value_bytes, output, work)
 }
 
-fn render_native<W: JsonWork>(
-    native: PathBuffer<W::Reservation>,
+fn render<W: JsonWork>(
+    json_value_bytes: PathBuffer<W::Reservation>,
     output: JsonPathOutput,
     work: &mut W,
 ) -> Result<PathBuffer<W::Reservation>, PathOutputError> {
-    if output == JsonPathOutput::Native {
-        return Ok(native);
+    if output == JsonPathOutput::JsonValue {
+        return Ok(json_value_bytes);
     }
     if omits_quotes(output) {
-        let node =
-            json_value::Node::from_root(native.as_bytes()).map_err(KernelFailure::from_domain)?;
+        let node = json_value::Node::from_root(json_value_bytes.as_bytes())
+            .map_err(KernelFailure::from_domain)?;
         if let Kind::Scalar(Scalar::String(text)) =
             node.kind_observed(|| work.step()).map_err(observed)?
         {
@@ -142,7 +142,7 @@ fn render_native<W: JsonWork>(
         }
     }
     let mut buffer = BufferWork::new(work);
-    let text = json_value::format(native.as_bytes(), &mut buffer)?;
+    let text = json_value::format(json_value_bytes.as_bytes(), &mut buffer)?;
     let text = buffer.finish_text(text)?;
     encode_text(&text.text, output, true, work).map_err(Into::into)
 }
@@ -223,7 +223,7 @@ fn string<'a>(
 ) -> Result<Option<&'a str>, KernelFailure> {
     Ok(match item {
         PathItem::Scalar(Scalar::String(text)) => Some(text),
-        PathItem::Native(node) => match node.kind_observed(|| work.step()).map_err(observed)? {
+        PathItem::JsonValue(node) => match node.kind_observed(|| work.step()).map_err(observed)? {
             Kind::Scalar(Scalar::String(text)) => Some(text),
             _ => None,
         },
@@ -273,7 +273,7 @@ impl<'a, R, W: JsonWork> Scan<'a, W> for PathScan<'a, R, W> {
         };
         let event = match frame {
             RenderFrame::Item(item) => match item {
-                PathItem::Native(node) => Event::Item(Source::Encoded(*node)),
+                PathItem::JsonValue(node) => Event::Item(Source::Encoded(*node)),
                 PathItem::Scalar(scalar) => Event::Item(Source::Scalar(*scalar)),
                 PathItem::Char { text, padding } => {
                     Event::Item(Source::PaddedString(text, *padding))

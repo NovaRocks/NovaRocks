@@ -138,9 +138,7 @@ impl novarocks_failure_types::FailureProjection for RenderError {
                     code: std::num::NonZeroU16::new(1001).unwrap(),
                 },
                 required: self.required,
-                extent_limit: Some(
-                    novarocks_result_types::RootProfileV1::ROW_PAYLOAD_BYTES.into(),
-                ),
+                extent_limit: Some(novarocks_result_types::RootProfileV1::ROW_PAYLOAD_BYTES.into()),
                 representable_prefix: None,
             }),
             RenderErrorKind::ElementLimit

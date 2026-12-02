@@ -39,7 +39,7 @@ type PropertyFuture = Pin<
         dyn Future<
                 Output = Result<
                     Result<StatisticsColumnIntent, QueryServiceError>,
-                    StatementNativeHealthFailure,
+                    StatementBackendHealthFailure,
                 >,
             > + Send,
     >,
@@ -50,7 +50,7 @@ struct ColumnProperties {
     pending: Option<Box<AnalyzeProperties>>,
     future: Option<PropertyFuture>,
     result: Option<Result<StatisticsColumnIntent, QueryServiceError>>,
-    health: Option<StatementNativeHealthFailure>,
+    health: Option<StatementBackendHealthFailure>,
 }
 
 impl ColumnProperties {
@@ -89,7 +89,7 @@ impl ColumnProperties {
     fn poll_close(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(future) = self.future.as_mut() {
             match std::task::ready!(future.as_mut().poll(cx)) {
                 Ok(result) => self.result = Some(result),
@@ -103,7 +103,7 @@ impl ColumnProperties {
         self.source.poll_closed(cx)
     }
 
-    fn local_health(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
             .or_else(|| self.source.local_health_failure())
@@ -227,9 +227,7 @@ struct StatementResidual {
     original: StatementStatisticsAction,
 }
 fn scope_failure(error: WorkError) -> QueryServiceError {
-    QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
-        error,
-    ))
+    QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
 }
 impl StatementStatisticsAction {
     fn poll_start(
@@ -398,7 +396,7 @@ impl StatementStatisticsAction {
                 #[cfg(novarocks_dev_controls)]
                 observation,
             ),
-            native_tail: None,
+            backend_tail: None,
             selected: false,
             disposition: None,
             failure: None,
@@ -450,7 +448,7 @@ impl StatementStatisticsAction {
     fn poll_exit(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.wake.0.register(cx.waker());
         if let Some(properties) = self.properties.as_mut() {
             std::task::ready!(properties.poll_close(cx))?;
@@ -506,7 +504,7 @@ impl GovernedStatementAction for StatementStatisticsAction {
             .and_then(|state| state.disposition)
             .map(crate::query::external_effect_from_lake)
     }
-    fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
+    fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.properties
             .as_ref()
             .and_then(ColumnProperties::local_health)
@@ -529,7 +527,7 @@ impl GovernedStatementAction for StatementStatisticsAction {
     fn handoff_residual_in(
         &mut self,
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
-    ) -> Result<(), StatementNativeHealthFailure> {
+    ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() {
             return Err(health(
                 "ANALYZE residual receiver is occupied",
@@ -561,7 +559,7 @@ impl GovernedStatementResidual for StatementResidual {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementNativeHealthFailure>> {
+    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.original.poll_exit(cx)
     }
 }

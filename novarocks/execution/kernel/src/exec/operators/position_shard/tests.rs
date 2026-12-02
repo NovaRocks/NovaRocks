@@ -294,7 +294,7 @@ fn real_bitmap_allocator_refusal_exits_without_a_second_budget() {
 
 #[test]
 fn shared_exchange_keeps_one_file_author_across_routes_and_waits_for_every_producer() {
-    use crate::exec::hash_table::partition_keys::native_tuple_hashes_observed;
+    use crate::exec::hash_table::partition_keys::exchange_v1_hashes_observed;
     use crate::exec::operators::local_exchanger::{LocalExchangePartitionSpec, LocalExchanger};
     use crate::exec::pipeline::driver_step::TurnWork;
     use novarocks_type_contract::PartitionHashDomain;
@@ -318,7 +318,7 @@ fn shared_exchange_keeps_one_file_author_across_routes_and_waits_for_every_produ
     let source = contribution(&rows, 0);
     let owner = factory.begin_input_construction(&source).unwrap();
     let file_type = FunctionValueType::new(DataType::Utf8, false);
-    let hashes = native_tuple_hashes_observed(
+    let hashes = exchange_v1_hashes_observed(
         &source.columns()[..1],
         std::slice::from_ref(&file_type),
         &ReachableRows::all(source.len()),

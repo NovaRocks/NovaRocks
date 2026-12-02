@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Borrowed native byte sources for converters, boundaries and domain codecs.
+//! Borrowed byte sources for converters, boundaries and domain codecs.
 //! Ordinary kernels receive the decoded view, not this storage representation.
 use crate::{
     ByteLayout, ValueError, ValueViolation,

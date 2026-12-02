@@ -22,7 +22,7 @@ use novarocks_type_contract::{
 };
 use std::{fmt, sync::Arc};
 
-/// Matches the native-v1 expanded-expression budget. This bounds the arena
+/// Matches the v1 expanded-expression budget. This bounds the arena
 /// independently of the encoded descriptor's byte budget.
 pub const MAX_STATIC_EXPRESSIONS: usize = novarocks_type_contract::MAX_CONTROL_DEFINITIONS;
 pub const MAX_STATIC_EXPRESSION_DEPTH: usize = novarocks_type_contract::MAX_CONTROL_DEPTH;

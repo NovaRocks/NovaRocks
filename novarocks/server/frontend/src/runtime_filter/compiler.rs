@@ -1,7 +1,7 @@
 //! Production entrypoint for Frontend runtime-filter deployment compilation.
 //!
 //! Core supplies only sealed schedule and planner facts.  This module projects
-//! those facts into the participant-local native install DTOs; it never calls
+//! those facts into the participant-local install DTOs; it never calls
 //! a Core runtime-filter compiler or reconstructs a SQL graph.
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -54,7 +54,7 @@ impl std::fmt::Display for VerificationIncomplete {
 
 impl std::error::Error for VerificationIncomplete {}
 
-pub(crate) fn verify_native_refresh(
+pub(crate) fn verify_refresh(
     requires_delete_verification: bool,
     complete_coverage: bool,
     summary: Option<DeleteVerificationCounts>,

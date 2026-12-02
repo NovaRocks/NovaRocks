@@ -305,7 +305,7 @@ fn bound(
     // Index sort is <=4 operations/heap level. Encoding visits every source
     // once in preflight and again while emitting to preserve pointer identity;
     // decoding does two binary lookups per payload and binding. The linear
-    // source-count bound covers both, plus each prior floor walk ONCE. Native
+    // source-count bound covers both, plus each prior floor walk ONCE.
     // Arc/Bytes/constructor work is included numerically and bracketed, not
     // claimed to cooperate inside their opaque library calls.
     let namespaces = add(bindings, mul(payloads, 2)?)?;

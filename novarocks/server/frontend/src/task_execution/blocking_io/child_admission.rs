@@ -29,11 +29,11 @@ use novarocks_workload_control::joint_admission::{
 use novarocks_workload_control::{ResultWindowAlias, WorkError, WorkScope};
 
 use super::{ConnectorBlockingIoResponsibility, ResponsibilityCell};
-use crate::query_execution::native_execution_adapter::source_cohort::NativeSourceCohort;
+use crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort;
 
 enum ChildSource {
     LegacyIndividual,
-    Cohort(NativeSourceCohort),
+    Cohort(BackendSourceCohort),
 }
 
 /// Move-only, unpublished custody of the original request, reply and receiving
@@ -80,7 +80,7 @@ impl ConnectorBlockingIoResponsibility {
     pub(crate) fn request_from_cohort(
         scope: &WorkScope,
         window: &ResultWindowAlias,
-        cohort: NativeSourceCohort,
+        cohort: BackendSourceCohort,
     ) -> Result<ConnectorBlockingIoAdmission, WorkError> {
         if !window.is_for_scope(scope) {
             return Err(WorkError::Conflict);

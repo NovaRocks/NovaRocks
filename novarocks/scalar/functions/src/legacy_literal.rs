@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Original v1 literal value and builder, and the sole native NEGATE zero author.
+//! Original v1 literal value and builder, and the sole NEGATE zero author.
 use arrow_buffer::i256;
 #[derive(Clone, Debug)]
 pub enum LegacyLiteralValue {

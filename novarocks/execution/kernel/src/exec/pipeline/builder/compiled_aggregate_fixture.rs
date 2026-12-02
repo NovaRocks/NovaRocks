@@ -408,7 +408,7 @@ pub(crate) fn dop(max: u32) -> PipelineDopDomain {
     }
 }
 
-/// A native-exchange hash scheme over `keys`.
+/// A exchange hash scheme over `keys`.
 pub(crate) fn hash(keys: &[ValueId]) -> Distribution {
     Distribution::Hash {
         keys: Box::from(keys),
@@ -422,7 +422,7 @@ pub(crate) fn hash(keys: &[ValueId]) -> Distribution {
                     requires_power_of_two: true,
                 },
             },
-            definition: HashDefinition::native_exchange(),
+            definition: HashDefinition::exchange(),
         },
     }
 }

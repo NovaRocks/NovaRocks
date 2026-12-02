@@ -146,7 +146,7 @@ impl ProcessControlOwner {
             .map_err(RootDrainError::Internal)
     }
 
-    /// Application composition invokes this only after every Native listener
+    /// Application composition invokes this only after every RPC listener
     /// actually joined and disposed its bodies. Closing intake alone is not
     /// enough to end process-local semantic retention.
     pub(crate) fn confirm_ingress_closed(&mut self) -> Result<(), RootDrainError> {

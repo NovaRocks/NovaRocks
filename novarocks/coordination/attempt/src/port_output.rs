@@ -98,7 +98,7 @@ pub enum AttemptToLogicalBody<F> {
         settlement: AttemptIssueSettlement,
     },
     AbortSettlement {
-        /// Original actor submission and its corresponding Native admission.
+        /// Original actor submission and its corresponding Backend admission.
         abort_action: AttemptActionId,
         generation: AttemptActionId,
         /// The canonical positive receipt can come from a different generation.

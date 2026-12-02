@@ -158,7 +158,7 @@ const AUX_INITIAL_LG: [u8; 22] = [
 ];
 
 impl HllTargetType {
-    fn into_native(self) -> HllType {
+    fn into(self) -> HllType {
         match self {
             Self::Hll4 => HllType::Hll4,
             Self::Hll6 => HllType::Hll6,
@@ -1107,7 +1107,7 @@ impl HllAccumulator {
         sink.observe(HllObservation::OpaqueBoundary)?;
         let result = self
             .sketch_union
-            .to_sketch(self.target_type.into_native())
+            .to_sketch(self.target_type.into())
             .serialize();
         sink.observe(HllObservation::OpaqueBoundary)?;
         Ok(result)
