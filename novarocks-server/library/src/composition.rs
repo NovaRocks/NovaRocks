@@ -303,6 +303,7 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
             observed.metadata_version,
             observed.schema_version,
             observed.partition_spec_version,
+            observed.sort_order_version,
             observed.format_v3,
             fields,
             observed.partition_fields,
