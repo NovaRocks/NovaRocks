@@ -29,6 +29,7 @@ use crate::mv::domain::{
     },
     staged_create::public_definition::PreparedMvPublicDefinition,
 };
+use novarocks_failure_contract::connector_reason::CatalogDdlFailure;
 use novarocks_mv_application::{
     management::{PublicMvMutationKey, PublicMvMutationObligation},
     persistence::keyed_documents::{
@@ -43,13 +44,10 @@ use novarocks_spi::connector::{
 use std::sync::Arc;
 
 fn unsupported_mv_create(message: &'static str) -> PreparationError {
-    let error = ConnectorError::new(ConnectorErrorKind::Unsupported, message);
-    let cause = novarocks_failure_contract::SharedFailureCause::from_static_detail(error, message);
-    MvApplicationError::new(
-        crate::mv::domain::application::MvApplicationErrorKind::Engine,
-        message,
+    ConnectorError::from_domain(
+        ConnectorErrorKind::Unsupported,
+        CatalogDdlFailure::NotSupported(message.to_owned()),
     )
-    .with_original_failure(cause)
     .into()
 }
 
@@ -132,19 +130,13 @@ async fn prepare_create_inner(
                 Some(observe_replace_target(&lease, existing, input.context.clone(), io).await?)
             }
             ConnectorObjectKind::MaterializedView { .. } => {
-                let failure = novarocks_spi::connector::ConnectorMutationFailure::new(
-                    novarocks_spi::connector::ConnectorMutationFailureKind::AlreadyExists,
-                    format!(
+                return Err(ConnectorError::from_domain(
+                    ConnectorErrorKind::InvalidRequest,
+                    CatalogDdlFailure::MaterializedViewAlreadyExists(format!(
                         "Materialized view '{}.{}.{}' already exists",
                         target.catalog, target.namespace, target.table
-                    ),
-                );
-                let cause = novarocks_failure_contract::SharedFailureCause::new(failure);
-                return Err(MvApplicationError::new(
-                    crate::mv::domain::application::MvApplicationErrorKind::Engine,
-                    cause.detail(),
+                    )),
                 )
-                .with_original_failure(cause)
                 .into());
             }
             _ => {

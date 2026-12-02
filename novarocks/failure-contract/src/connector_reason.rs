@@ -92,6 +92,13 @@ pub const DDL_COLUMN_NOT_FOUND: FailureReason =
 pub const DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(68).unwrap());
 
+/// The public MV already exists for CREATE.
+pub const DDL_MATERIALIZED_VIEW_ALREADY_EXISTS: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(69).unwrap());
+/// The original catalog DDL request uses unsupported semantics.
+pub const DDL_NOT_SUPPORTED: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(70).unwrap());
+
 #[derive(Debug)]
 pub enum CatalogDdlFailure {
     RelationNotFound(String),
@@ -99,6 +106,8 @@ pub enum CatalogDdlFailure {
     CatalogNotFound(String),
     ColumnNotFound(String),
     DropMaterializedViewNotFound(String),
+    MaterializedViewAlreadyExists(String),
+    NotSupported(String),
 }
 
 impl std::fmt::Display for CatalogDdlFailure {
@@ -108,7 +117,9 @@ impl std::fmt::Display for CatalogDdlFailure {
             | Self::RelationAlreadyExists(detail)
             | Self::CatalogNotFound(detail)
             | Self::ColumnNotFound(detail)
-            | Self::DropMaterializedViewNotFound(detail) => detail,
+            | Self::DropMaterializedViewNotFound(detail)
+            | Self::MaterializedViewAlreadyExists(detail)
+            | Self::NotSupported(detail) => detail,
         };
         formatter.write_str(detail)
     }
@@ -124,6 +135,8 @@ impl FailureProjection for CatalogDdlFailure {
             Self::CatalogNotFound(_) => DDL_CATALOG_NOT_FOUND,
             Self::ColumnNotFound(_) => DDL_COLUMN_NOT_FOUND,
             Self::DropMaterializedViewNotFound(_) => DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND,
+            Self::MaterializedViewAlreadyExists(_) => DDL_MATERIALIZED_VIEW_ALREADY_EXISTS,
+            Self::NotSupported(_) => DDL_NOT_SUPPORTED,
         };
         FailureFact::new(FailureClass::Data, reason)
     }

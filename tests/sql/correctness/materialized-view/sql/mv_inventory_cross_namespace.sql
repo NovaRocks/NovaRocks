@@ -164,7 +164,9 @@ DROP TABLE ice_rest.${case_db}.__novarocks_mv_storage_orphan_probe;
 -- @result_contains=MV_INVENTORY_EXTERNAL_VIEW_REMOVED
 shell: set -eu
 status="$(curl --silent --show-error --max-time 25 --output /dev/null --write-out '%{http_code}' --request DELETE '${iceberg_rest_uri}/v1/namespaces/mv_inventory_other_${uuid0}/views/inventory_mv')"
-test "$status" = 204
+case "$status" in 200|204) ;; *) exit 1;; esac
+status="$(curl --silent --show-error --max-time 25 --output /dev/null --write-out '%{http_code}' '${iceberg_rest_uri}/v1/namespaces/mv_inventory_other_${uuid0}/views/inventory_mv')"
+test "$status" = 404
 echo MV_INVENTORY_EXTERNAL_VIEW_REMOVED
 
 -- query 14

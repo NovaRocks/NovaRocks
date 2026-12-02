@@ -889,29 +889,48 @@ impl MvKeyedReadinessExecution {
         })
     }
 
-    /// Remove the Accelerator row for the storage of a confirmed public DROP.
-    pub async fn retire_public_storage_projection(
+    /// Retire the exact storage projection and any earlier physical names.
+    /// An applied public DROP also supplies the captured public view UUID.
+    pub async fn retire_storage_projection(
         &self,
         operation: Uuid,
-        target: &MvTarget,
+        catalog: &novarocks_spi::connector::ConnectorInstanceId,
         object: &novarocks_spi::connector::ConnectorTableObjectId,
+        public_view_uuid: Option<[u8; 16]>,
     ) -> Result<(), MvProjectionError> {
-        let order = self.runtime.projection_order(target.clone());
-        let mut cell = order.lock().await;
-        let current = self.repository.find_keyed_by_target(target).await?;
-        let Some(current) = current
-            .filter(|row| &row.projection.facts.source_revision().target_object_id == object)
-        else {
-            return Ok(());
-        };
-        cell.advance()?;
-        cell.supersede();
-        cell.installed = None;
-        self.runtime
-            .set_unavailable(target.clone(), "MV target was removed".into());
-        self.repository
-            .delete_keyed_projection(operation, current)
-            .await?;
+        let matches_identity =
+            |row: &crate::state_store_repository::keyed::LoadedKeyedMvProjection| {
+                let facts = &row.projection.facts;
+                facts.source_revision().target.instance_id == *catalog
+                    && facts.source_revision().target_object_id == *object
+                    && public_view_uuid.is_none_or(|uuid| {
+                        facts
+                            .public_view()
+                            .is_some_and(|view| view.version.uuid == uuid)
+                    })
+            };
+        for expected in self.repository.list_keyed_projections().await? {
+            if !matches_identity(&expected) {
+                continue;
+            }
+            let target = expected.projection.facts.target();
+            let order = self.runtime.projection_order(target.clone());
+            let mut cell = order.lock().await;
+            let Some(current) = self.repository.find_keyed_by_target(&target).await? else {
+                continue;
+            };
+            if current.version != expected.version || !matches_identity(&current) {
+                continue;
+            }
+            cell.advance()?;
+            cell.supersede();
+            cell.installed = None;
+            self.runtime
+                .set_unavailable(target, "MV target was removed".into());
+            self.repository
+                .delete_keyed_projection(operation, current)
+                .await?;
+        }
         Ok(())
     }
 

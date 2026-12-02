@@ -116,21 +116,39 @@ pub(crate) fn prepare_mv_storage_reset(
     validate_staged_columns(target, &definition.columns)?;
     let control = context.original_operation_control();
     let storage = &definition.storage;
-    let (mut storage_facts, metadata_path) =
-        crate::table_properties::prepare_mv_staged_storage(storage.properties(), &control)?;
-    if storage_facts.location.as_ref().is_some_and(|location| {
-        location.trim_end_matches('/') != metadata.location().trim_end_matches('/')
-    }) || metadata_path.as_deref().is_some_and(|path| {
-        metadata
-            .properties()
-            .get(TableProperties::PROPERTY_WRITE_METADATA_PATH)
-            .map(String::as_str)
-            != Some(path)
-    }) {
-        return Err(invalid(
-            "MV storage reset must retain the original table and metadata locations",
-        ));
-    }
+    let mut replacement_properties = None;
+    let partitioning = if definition.replace_properties {
+        let (facts, metadata_path) =
+            crate::table_properties::prepare_mv_staged_storage(storage.properties(), &control)?;
+        if facts.location.as_ref().is_some_and(|location| {
+            location.trim_end_matches('/') != metadata.location().trim_end_matches('/')
+        }) || metadata_path.as_deref().is_some_and(|path| {
+            metadata
+                .properties()
+                .get(TableProperties::PROPERTY_WRITE_METADATA_PATH)
+                .map(String::as_str)
+                != Some(path)
+        }) {
+            return Err(invalid(
+                "MV storage reset must retain the original table and metadata locations",
+            ));
+        }
+        replacement_properties = Some(facts.raw_properties);
+        facts.partitioning
+    } else {
+        use novarocks_spi::connector::{ConnectorErrorKind, DdlPropertyValue};
+        if metadata.format_version() != FormatVersion::V3 {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "Iceberg materialized-view storage requires format_version = 3",
+            ));
+        }
+        match crate::table_properties::current_partitioning_property(metadata, context)? {
+            Some(DdlPropertyValue::ArrayVarchar(columns)) => columns,
+            None => Vec::new(),
+            Some(_) => unreachable!("native partitioning uses the declared array"),
+        }
+    };
     if !storage.application_properties().is_empty() {
         return Err(invalid(
             "MV storage reset expects application facts through keyed documents",
@@ -153,7 +171,7 @@ pub(crate) fn prepare_mv_storage_reset(
     )?;
     let spec = crate::table_properties::bind_mv_create_table_partitioning(
         schema.clone().into(),
-        &storage_facts.partitioning,
+        &partitioning,
         &visible_sources,
         &control,
     )
@@ -165,8 +183,8 @@ pub(crate) fn prepare_mv_storage_reset(
     }
     .map_err(|error| incompatible_mv_property("sorted_by", error))?;
     let (mut change, prospective) = prepare_layout(metadata, schema, spec, sort)?;
-    if definition.replace_properties {
-        preserve_retention(metadata, &mut storage_facts.raw_properties);
+    if let Some(mut replacement) = replacement_properties {
+        preserve_retention(metadata, &mut replacement);
 
         let retain = |key: &str| {
             key.starts_with("novarocks.doc.")
@@ -178,7 +196,7 @@ pub(crate) fn prepare_mv_storage_reset(
         let mut removals = metadata
             .properties()
             .keys()
-            .filter(|key| !retain(key) && !storage_facts.raw_properties.contains_key(*key))
+            .filter(|key| !retain(key) && !replacement.contains_key(*key))
             .cloned()
             .collect::<Vec<_>>();
         removals.sort_unstable();
@@ -187,8 +205,7 @@ pub(crate) fn prepare_mv_storage_reset(
                 .updates
                 .push(TableUpdate::RemoveProperties { removals });
         }
-        let updates = storage_facts
-            .raw_properties
+        let updates = replacement
             .into_iter()
             .filter(|(key, value)| metadata.properties().get(key) != Some(value))
             .collect::<HashMap<_, _>>();

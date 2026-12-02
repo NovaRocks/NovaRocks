@@ -142,9 +142,6 @@ pub(crate) fn prepare(
             table: table.into(),
         }),
     };
-    let state_store = matches!(target, Target::Namespace(_))
-        .then_some(state_store)
-        .flatten();
     Ok(Some(Box::new(Action(Some(State {
         command: command_context.clone(),
         input: Some(Input {

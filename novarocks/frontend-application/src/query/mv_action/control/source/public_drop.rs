@@ -215,7 +215,12 @@ impl ControlSource {
                 .readiness()
                 .in_requests(self.requests.clone());
             if let Err(error) = readiness
-                .retire_public_storage_projection(self.operation, &storage.result, &storage.object)
+                .retire_storage_projection(
+                    self.operation,
+                    &storage.result,
+                    &storage.object,
+                    Some(drop.view.version.uuid),
+                )
                 .await
             {
                 tracing::warn!(table = ?storage.result, %error, "MV DROP could not retire its storage projection");

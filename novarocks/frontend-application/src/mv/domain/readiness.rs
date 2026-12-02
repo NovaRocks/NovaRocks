@@ -340,22 +340,15 @@ impl MvReadinessExecution {
             .await
     }
 
-    pub(crate) async fn retire_public_storage_projection(
+    pub(crate) async fn retire_storage_projection(
         &self,
         operation: Uuid,
         storage: &novarocks_spi::connector::ConnectorTableIdentity,
         object: &novarocks_spi::connector::ConnectorTableObjectId,
+        public_view_uuid: Option<[u8; 16]>,
     ) -> Result<(), MvProjectionError> {
         self.service
-            .retire_public_storage_projection(
-                operation,
-                &novarocks_mv_application::product::MvTarget::from_parts(
-                    Some(storage.instance_id.as_str()),
-                    &storage.namespace,
-                    &storage.table,
-                ),
-                object,
-            )
+            .retire_storage_projection(operation, &storage.instance_id, object, public_view_uuid)
             .await
     }
 }

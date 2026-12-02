@@ -329,22 +329,14 @@ impl ControlSource {
                     Err(error) => return Err(connector(error)),
                 }
                 if target.instance_id != view.instance_id {
-                    return Err(connector(
-                        ConnectorError::new(
-                            ConnectorErrorKind::Unsupported,
-                            "Materialized View rename across catalogs is not supported",
-                        )
-                        .with_public_failure_detail(),
-                    ));
+                    return Err(ddl_failure(CatalogDdlFailure::NotSupported(
+                        "Materialized View rename across catalogs is not supported".into(),
+                    )));
                 }
                 if target.namespace != view.namespace {
-                    return Err(connector(
-                        ConnectorError::new(
-                            ConnectorErrorKind::Unsupported,
-                            "Cross-schema materialized view renames are not supported",
-                        )
-                        .with_public_failure_detail(),
-                    ));
+                    return Err(ddl_failure(CatalogDdlFailure::NotSupported(
+                        "Cross-schema materialized view renames are not supported".into(),
+                    )));
                 }
                 ConnectorMaterializedViewMutation::Rename {
                     view,

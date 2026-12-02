@@ -21,9 +21,9 @@ use novarocks_query_application::api::ExecutionFailurePresentation;
 use crate::diagnostics::{self, BoundedMessage};
 use novarocks_execution_contract::failure::connector_reason::{
     DDL_CATALOG_NOT_FOUND, DDL_COLUMN_NOT_FOUND, DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND,
-    DDL_RELATION_ALREADY_EXISTS, DDL_RELATION_NOT_FOUND, ICEBERG_COMMIT_ERROR,
-    ICEBERG_DUPLICATE_ROW_FIELD_NAME, ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
-    ICEBERG_TABLE_ALREADY_EXISTS,
+    DDL_MATERIALIZED_VIEW_ALREADY_EXISTS, DDL_NOT_SUPPORTED, DDL_RELATION_ALREADY_EXISTS,
+    DDL_RELATION_NOT_FOUND, ICEBERG_COMMIT_ERROR, ICEBERG_DUPLICATE_ROW_FIELD_NAME,
+    ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA, ICEBERG_TABLE_ALREADY_EXISTS,
 };
 use novarocks_execution_contract::failure::{
     FailureClass, FailureEvidence, FailureProjection, domain,
@@ -790,6 +790,8 @@ fn catalog_ddl_failure_code(input: &ExecutionFailureInput) -> Option<Code> {
         DDL_CATALOG_NOT_FOUND => Some(Code::CatalogNotFound),
         DDL_COLUMN_NOT_FOUND => Some(Code::ColumnNotFound),
         DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND => Some(Code::GenericUser),
+        DDL_MATERIALIZED_VIEW_ALREADY_EXISTS => Some(Code::AlreadyExists),
+        DDL_NOT_SUPPORTED => Some(Code::NotSupported),
         _ => None,
     }
 }

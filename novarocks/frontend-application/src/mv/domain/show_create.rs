@@ -53,21 +53,49 @@ pub(crate) async fn execute(
     )
     .await
     .map_err(connector_application_error)?;
-    let Some(view) =
-        view.filter(|view| matches!(view.kind, ConnectorObjectKind::MaterializedView { .. }))
-    else {
-        let error = AnalyzeError::unknown_table(
-            format!(
-                "Materialized view '{}.{}.{}' does not exist",
-                target.instance_id.as_str(),
-                target.namespace,
-                target.table
-            ),
-            span,
-        );
-        return Err(QueryServiceError::from_user_error(
-            error.to_user_error(Some(source)),
-        ));
+    let name = format!(
+        "{}.{}.{}",
+        target.instance_id.as_str(),
+        target.namespace,
+        target.table
+    );
+    let wrong_kind = |kind: &str| {
+        QueryServiceError::from_failure_cause(novarocks_failure_contract::SharedFailureCause::new(
+            novarocks_failure_contract::connector_reason::CatalogDdlFailure::NotSupported(format!(
+                "Relation '{name}' is a {kind}, not a materialized view"
+            )),
+        ))
+    };
+    let view = match view {
+        Some(view) if matches!(view.kind, ConnectorObjectKind::MaterializedView { .. }) => view,
+        Some(_) => return Err(wrong_kind("view")),
+        None => {
+            use novarocks_spi::connector::{
+                ConnectorErrorKind, ConnectorTableRequest, ConnectorTableResolution,
+            };
+            match crate::connector::schema_creation::load_frontend_table_async(
+                planning.binding().metadata().as_ref(),
+                ConnectorTableRequest {
+                    table: target,
+                    resolution: ConnectorTableResolution::StrictBaseTable,
+                    context: context.clone(),
+                },
+            )
+            .await
+            {
+                Ok(_) => return Err(wrong_kind("table")),
+                Err(error) if error.kind() == ConnectorErrorKind::NotFound => {
+                    let error = AnalyzeError::unknown_table(
+                        format!("Materialized view '{name}' does not exist"),
+                        span,
+                    );
+                    return Err(QueryServiceError::from_user_error(
+                        error.to_user_error(Some(source)),
+                    ));
+                }
+                Err(error) => return Err(connector_application_error(error)),
+            }
+        }
     };
     let definition = view
         .metadata

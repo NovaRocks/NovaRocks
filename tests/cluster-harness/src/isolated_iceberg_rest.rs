@@ -1693,7 +1693,7 @@ impl IsolatedIcebergRestFixture {
     }
 }
 
-/// A private, unauthenticated stock REST catalog whose FileIO and the native
+/// A private, unauthenticated REST catalog whose FileIO and the native
 /// test roles use the same absolute local warehouse.
 pub struct LocalWarehouseRestFixture {
     repository: PathBuf,
@@ -1710,26 +1710,35 @@ pub struct LocalWarehouseRestFixture {
 }
 
 impl LocalWarehouseRestFixture {
-    pub fn start(root: &Path, budget: &RunBudget) -> Result<Self> {
+    /// Use the prepared storage-table-capable image with the same local FileIO.
+    pub fn start_mv(root: &Path, budget: &RunBudget) -> Result<Self> {
         let repository = repository_root()?;
-        let deadline = budget.work_deadline();
-        let tag = "apache/iceberg-rest-fixture:1.10.1";
-        let image = run_docker_until(
-            &repository,
-            &["image", "inspect", "--format", "{{.Id}}", tag],
-            Some(deadline),
-        )?;
+        let mut command = controlled_command(repository.join("docker/fixture-inputs/provision.sh"));
+        command
+            .current_dir(&repository)
+            .args(["--consumer", "derived:rest-mv"]);
+        let output = run_managed_command_until(command, budget.work_deadline())?;
         ensure!(
-            image.status.success(),
-            "the stock local-warehouse REST fixture image is unavailable"
+            output.status.success(),
+            "prepare W6 rest-mv fixture image: {}",
+            String::from_utf8_lossy(&output.stderr)
         );
-        let image = String::from_utf8(image.stdout)?.trim().to_owned();
+        let prepared: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .context("decode prepared W6 rest-mv fixture image")?;
+        let image = prepared["derived_images"]["rest-mv"]["image_id"]
+            .as_str()
+            .context("prepared W6 rest-mv fixture has no image ID")?;
+        let deadline = budget.work_deadline();
         ensure!(
             image.strip_prefix("sha256:").is_some_and(
                 |hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
             ),
-            "stock REST fixture did not resolve an immutable image"
+            "W6 REST fixture did not resolve an immutable image"
         );
+        fs::write(
+            root.join("w6-local-rest-image.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({"image_id": image}))?,
+        )?;
 
         let warehouse = root.canonicalize()?.join("w6-local-warehouse");
         let warehouse_uri = reqwest::Url::from_directory_path(&warehouse)
@@ -1752,7 +1761,7 @@ impl LocalWarehouseRestFixture {
             registration,
             closed: false,
         };
-        let start = fixture.open(&image, deadline);
+        let start = fixture.open(image, deadline);
         if let Err(error) = start {
             return match fixture.shutdown() {
                 Ok(()) => Err(error),

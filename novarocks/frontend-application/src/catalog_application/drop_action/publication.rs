@@ -53,7 +53,9 @@ pub(super) async fn run(
     let context = crate::connector::context_for_planning_pin_typed(&input.pin, context)
         .map_err(command_error_from_connector)?;
     match &input.target {
-        Target::PrivateTable(target) => drop_private(&input, target, &context, &effects).await,
+        Target::PrivateTable(target) => {
+            drop_private(&input, target, &context, requests, &effects).await
+        }
         Target::Namespace(namespace) => {
             drop_namespace(&input, namespace, context, requests, &effects).await
         }
@@ -127,6 +129,7 @@ async fn drop_private(
     input: &Input,
     target: &ConnectorTableIdentity,
     context: &ConnectorRequestContext,
+    requests: Option<Arc<dyn novarocks_state_store_api::StateStoreExecutionRequests>>,
     effects: &Mutex<Effects>,
 ) -> Result<(), CommandError> {
     require_no_known_write(input, target, None)?;
@@ -163,10 +166,30 @@ async fn drop_private(
         })?;
         ConnectorMvTablePurgeCondition::ManagedAggregateOwner(owner.clone())
     };
+    let retire_projection = matches!(condition, ConnectorMvTablePurgeCondition::ManagedResult(_));
     let operation = documents
         .prepare_mv_table_purge(observed.table, observed.object_id, condition)
         .map_err(command_error_from_connector)?;
-    dispatch(input, operation, context.clone(), effects).await?;
+    let operation_id = ConnectorMutationOperationId::new();
+    let committed =
+        dispatch_identified(input, operation_id, operation, context.clone(), effects).await?;
+    if retire_projection
+        && committed.effect == ExternalMutationEffect::Applied
+        && let Some(requests) = requests
+        && let Err(error) = input
+            .executor
+            .mv_readiness()
+            .in_requests(requests)
+            .retire_storage_projection(
+                uuid::Uuid::from_bytes(operation_id.to_bytes()),
+                target,
+                &expected,
+                None,
+            )
+            .await
+    {
+        tracing::warn!(table = ?target, %error, "Iceberg DROP could not retire the orphan MV storage projection");
+    }
     drop_local_table_registration_if_exists(&input.executor, &target.namespace, &target.table)?;
     Ok(())
 }
@@ -369,10 +392,11 @@ async fn drop_public_view(
     }
     if let Some(readiness) = readiness
         && let Err(error) = readiness
-            .retire_public_storage_projection(
+            .retire_storage_projection(
                 uuid::Uuid::now_v7(),
                 &storage.result,
                 &storage.object,
+                Some(view.version.uuid),
             )
             .await
     {
