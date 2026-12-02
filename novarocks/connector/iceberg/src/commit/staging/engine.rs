@@ -203,31 +203,43 @@ impl StagingState {
         let mut selections = self.selections.clone();
         let mut updates = self.updates.clone();
         let mut metadata = Arc::clone(&self.metadata);
-        for update in change.updates {
-            if intent.shape() == RequestShape::FencedMarkers {
-                crate::commit::model::validate_fenced_marker_update(&update)?;
-            }
-            if intent.shape() == RequestShape::DocumentExpiry {
-                crate::commit::model::validate_document_expiry_update(&update)?;
-            }
-            if intent.shape() == RequestShape::RefRetention {
-                crate::commit::model::validate_ref_retention_update(&update)?;
-            }
-            if intent.shape() == RequestShape::MetadataOnly
-                && matches!(
-                    update,
-                    TableUpdate::AddSnapshot { .. } | TableUpdate::SetSnapshotRef { .. }
-                )
-            {
-                return Err(invalid("Metadata-only staging cannot produce a snapshot"));
-            }
-            if let Some(update) = normalize::normalize(&metadata, update, &mut selections)? {
-                updates.push(update);
-                metadata = Arc::new(normalize::replay(
-                    &self.base,
-                    self.location.as_deref(),
-                    &updates[self.initialization_len..],
-                )?);
+        if intent.protocol().is_mv() && normalize::is_frozen_layout(&change.updates) {
+            // These explicit IDs were allocated together on the exact
+            // original schema/spec/sort base. Replaying a partial layout can
+            // make an old default partition or sort invalid mid-stage.
+            updates.extend(change.updates);
+            metadata = Arc::new(normalize::replay(
+                &self.base,
+                self.location.as_deref(),
+                &updates[self.initialization_len..],
+            )?);
+        } else {
+            for update in change.updates {
+                if intent.shape() == RequestShape::FencedMarkers {
+                    crate::commit::model::validate_fenced_marker_update(&update)?;
+                }
+                if intent.shape() == RequestShape::DocumentExpiry {
+                    crate::commit::model::validate_document_expiry_update(&update)?;
+                }
+                if intent.shape() == RequestShape::RefRetention {
+                    crate::commit::model::validate_ref_retention_update(&update)?;
+                }
+                if intent.shape() == RequestShape::MetadataOnly
+                    && matches!(
+                        update,
+                        TableUpdate::AddSnapshot { .. } | TableUpdate::SetSnapshotRef { .. }
+                    )
+                {
+                    return Err(invalid("Metadata-only staging cannot produce a snapshot"));
+                }
+                if let Some(update) = normalize::normalize(&metadata, update, &mut selections)? {
+                    updates.push(update);
+                    metadata = Arc::new(normalize::replay(
+                        &self.base,
+                        self.location.as_deref(),
+                        &updates[self.initialization_len..],
+                    )?);
+                }
             }
         }
         requirements::implicit(&self.base, intent.shape(), &updates, &mut requirements);

@@ -406,6 +406,30 @@ impl ConnectorDocumentDiscoveryPage {
 pub trait ConnectorDocumentStorageObservation: Send + Sync {
     fn descriptor(&self) -> &ConnectorInstanceDescriptor;
     fn incarnation(&self) -> ProviderBindingEpoch;
+    fn prepare_mv_storage_reset(
+        &self,
+        _base: &super::ConnectorMvStorageResetBase,
+        _table: &crate::connector::ConnectorTableMetadata,
+        _definition: &super::ConnectorMvStorageResetDefinition,
+        _context: &crate::connector::ConnectorRequestContext,
+    ) -> Result<super::ConnectorPreparedMvStorageReset, ConnectorError> {
+        Err(ConnectorError::new(
+            crate::connector::ConnectorErrorKind::Unsupported,
+            "document observation capability has no MV storage reset preparation",
+        ))
+    }
+    fn prepare_aggregate_state_replacement_layout(
+        &self,
+        _declaration: &super::ConnectorDocumentPublicationDeclaration,
+        _table: &crate::connector::ConnectorTableMetadata,
+        _definition: &super::ConnectorAggregateStateLayoutDefinition,
+        _context: &crate::connector::ConnectorRequestContext,
+    ) -> Result<super::ConnectorPreparedAggregateStateLayout, ConnectorError> {
+        Err(ConnectorError::new(
+            crate::connector::ConnectorErrorKind::Unsupported,
+            "document observation capability has no aggregate state replacement layout preparation",
+        ))
+    }
     fn prepare_aggregate_state_layout(
         &self,
         _declaration: &super::ConnectorDocumentPublicationDeclaration,
@@ -545,6 +569,16 @@ pub trait ConnectorDocumentStorageObservation: Send + Sync {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
             "document observation capability does not decode retirement evidence",
+        ))
+    }
+    fn decode_mv_storage_reset_evidence(
+        &self,
+        _request: super::KeyedDocumentObservationRequest,
+        _evidence: crate::connector::ExternalMutationEvidence,
+    ) -> Result<super::UnknownCommitEvidence, ConnectorError> {
+        Err(ConnectorError::new(
+            crate::connector::ConnectorErrorKind::Unsupported,
+            "document observation capability does not decode MV storage reset evidence",
         ))
     }
     fn resolve_keyed_commit(

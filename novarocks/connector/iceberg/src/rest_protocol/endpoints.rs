@@ -47,6 +47,15 @@ use crate::rest_protocol::http::{RequestContext, ResponseBody, RestRequest};
 use crate::rest_protocol::json::{JsonScanner, ViewSink};
 use crate::rest_protocol::minimal_view::{BackendAcquisitionSink, CredentialsSink};
 use crate::rest_protocol::view_metadata::{self, ViewMetadata, ViewObjectKind};
+use novarocks_spi::connector::ConnectorViewCapabilities;
+
+pub(crate) const LIST_VIEWS: &str = "GET /v1/{prefix}/namespaces/{namespace}/views";
+pub(crate) const LOAD_VIEW: &str = "GET /v1/{prefix}/namespaces/{namespace}/views/{view}";
+pub(crate) const HEAD_VIEW: &str = "HEAD /v1/{prefix}/namespaces/{namespace}/views/{view}";
+pub(crate) const CREATE_VIEW: &str = "POST /v1/{prefix}/namespaces/{namespace}/views";
+pub(crate) const COMMIT_VIEW: &str = "POST /v1/{prefix}/namespaces/{namespace}/views/{view}";
+pub(crate) const DROP_VIEW: &str = "DELETE /v1/{prefix}/namespaces/{namespace}/views/{view}";
+pub(crate) const RENAME_VIEW: &str = "POST /v1/{prefix}/views/rename";
 use crate::rest_protocol::wire::{
     ListNamespaceResponse, ListTablesResponse, LoadTableResult, NamespaceResponse,
 };
@@ -61,11 +70,23 @@ pub(crate) struct LoadedViewDocument {
 }
 
 impl LoadedViewDocument {
+    pub(crate) fn from_response(view: TableIdent, bytes: Vec<u8>) -> Self {
+        Self { view, bytes }
+    }
+
+    pub(crate) fn identify(&self) -> Result<view_metadata::ObservedViewIdentity, ConnectorError> {
+        view_metadata::identify_view_metadata(&self.bytes, &self.view)
+    }
+
+    pub(crate) fn decode_response(&self) -> Result<ViewMetadata, ConnectorError> {
+        view_metadata::decode_view_full(&self.bytes, &self.view)
+    }
+
     pub(crate) fn decode(
         &self,
         context: &ConnectorRequestContext,
     ) -> Result<ViewMetadata, ConnectorError> {
-        let metadata = view_metadata::decode_view_full(&self.bytes, &self.view)?;
+        let metadata = self.decode_response()?;
         context.check_active()?;
         Ok(metadata)
     }
@@ -153,6 +174,59 @@ enum Answer {
 }
 
 impl RestEndpoints {
+    fn view_endpoint(
+        &self,
+        binding: &SessionBinding,
+        endpoint: &str,
+    ) -> Result<bool, ConnectorError> {
+        if let Some(advertised) = binding.advertised_endpoints() {
+            return Ok(advertised.iter().any(|value| value == endpoint));
+        }
+        crate::catalog_config::rest_view_boolean(
+            &self.properties,
+            crate::catalog_config::REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+            true,
+        )
+        .map_err(|error| ConnectorError::new(ConnectorErrorKind::InvalidRequest, error))
+    }
+
+    pub(crate) fn require_view_endpoint(
+        &self,
+        binding: &SessionBinding,
+        endpoint: &'static str,
+    ) -> Result<(), ConnectorError> {
+        if self.view_endpoint(binding, endpoint)? {
+            Ok(())
+        } else {
+            Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                format!("Iceberg REST view endpoint is disabled: {endpoint}"),
+            ))
+        }
+    }
+
+    pub(crate) async fn view_capabilities(
+        &self,
+        context: &RequestContext,
+    ) -> Result<ConnectorViewCapabilities, ConnectorError> {
+        let binding = self.binding_in(context).await?;
+        let storage_table = crate::catalog_config::rest_view_boolean(
+            &self.properties,
+            crate::catalog_config::REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
+            false,
+        )
+        .map_err(|error| ConnectorError::new(ConnectorErrorKind::InvalidRequest, error))?;
+        Ok(ConnectorViewCapabilities {
+            list: self.view_endpoint(&binding, LIST_VIEWS)?,
+            load: self.view_endpoint(&binding, LOAD_VIEW)?,
+            create: self.view_endpoint(&binding, CREATE_VIEW)?,
+            commit: self.view_endpoint(&binding, COMMIT_VIEW)?,
+            drop: self.view_endpoint(&binding, DROP_VIEW)?,
+            rename: self.view_endpoint(&binding, RENAME_VIEW)?,
+            storage_table,
+        })
+    }
+
     pub(crate) const fn acquisition_owner(
         &self,
     ) -> novarocks_spi::connector::CredentialAcquisitionOwnerId {
@@ -357,6 +431,7 @@ impl RestEndpoints {
     ) -> Result<ListTablesResponse, ConnectorError> {
         const OPERATION: &str = "list views";
         let binding = self.binding().await?;
+        self.require_view_endpoint(&binding, LIST_VIEWS)?;
         let url = page_url(
             binding.views_url(namespace),
             page_token,
@@ -366,7 +441,7 @@ impl RestEndpoints {
         match self.get(OPERATION, &binding, url, None, &[200]).await? {
             Answer::Success { body, .. } => decode_document(OPERATION, body, false).await,
             Answer::Status(404) => Err(not_found(OPERATION)),
-            Answer::Status(code) => Err(status_error(OPERATION, code)),
+            Answer::Status(code) => Err(view_status_error(OPERATION, code)),
         }
     }
 
@@ -381,6 +456,7 @@ impl RestEndpoints {
     ) -> Result<Vec<u8>, ConnectorError> {
         const OPERATION: &str = "list views";
         let binding = self.binding_in(context).await?;
+        self.require_view_endpoint(&binding, LIST_VIEWS)?;
         let url = page_url(
             binding.views_url(namespace),
             page_token,
@@ -393,7 +469,7 @@ impl RestEndpoints {
         {
             Answer::Success { body, .. } => read_document_bytes(OPERATION, body).await,
             Answer::Status(404) => Err(not_found(OPERATION)),
-            Answer::Status(code) => Err(status_error(OPERATION, code)),
+            Answer::Status(code) => Err(view_status_error(OPERATION, code)),
         }
     }
 
@@ -696,6 +772,7 @@ impl RestEndpoints {
     ) -> Result<LoadedViewDocument, ConnectorError> {
         const OPERATION: &str = "load view";
         let binding = self.binding().await?;
+        self.require_view_endpoint(&binding, LOAD_VIEW)?;
         match self
             .get(OPERATION, &binding, binding.view_url(view), None, &[200])
             .await?
@@ -705,7 +782,7 @@ impl RestEndpoints {
                 bytes: read_document_bytes(OPERATION, body).await?,
             }),
             Answer::Status(404) => Err(not_found(OPERATION)),
-            Answer::Status(code) => Err(status_error(OPERATION, code)),
+            Answer::Status(code) => Err(view_status_error(OPERATION, code)),
         }
     }
 
@@ -713,6 +790,13 @@ impl RestEndpoints {
     pub(crate) async fn view_exists(&self, view: &TableIdent) -> Result<bool, ConnectorError> {
         const OPERATION: &str = "check view existence";
         let binding = self.binding().await?;
+        if !self.view_endpoint(&binding, HEAD_VIEW)? {
+            return match self.load_view_document(view).await {
+                Ok(_) => Ok(true),
+                Err(error) if error.kind() == ConnectorErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error),
+            };
+        }
         match self
             .send(
                 OPERATION,
@@ -726,7 +810,7 @@ impl RestEndpoints {
         {
             Answer::Success { .. } => Ok(true),
             Answer::Status(404) => Ok(false),
-            Answer::Status(code) => Err(status_error(OPERATION, code)),
+            Answer::Status(code) => Err(view_status_error(OPERATION, code)),
         }
     }
 
@@ -1154,6 +1238,16 @@ async fn scan_body<S: ViewSink>(
 
 fn status_error(operation: &'static str, code: u16) -> ConnectorError {
     unavailable(format!("Iceberg REST {operation} failed with HTTP {code}"))
+}
+
+fn view_status_error(operation: &'static str, code: u16) -> ConnectorError {
+    match code {
+        403 => ConnectorError::new(
+            ConnectorErrorKind::PermissionDenied,
+            format!("Iceberg REST {operation} was denied with HTTP {code}"),
+        ),
+        _ => status_error(operation, code),
+    }
 }
 
 fn not_found(operation: &'static str) -> ConnectorError {

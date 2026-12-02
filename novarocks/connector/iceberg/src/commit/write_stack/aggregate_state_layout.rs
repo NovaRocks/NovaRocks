@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use novarocks_spi::connector::{
     AGGREGATE_STATE_DOCUMENT_OWNER, ConnectorAggregateStateFieldReplacement,
-    ConnectorDocumentPublicationDeclaration, ConnectorError,
-    ConnectorManagedPartitionSpecReplacement, ConnectorOperationControl,
+    ConnectorAggregateStateLayoutDefinition, ConnectorDocumentPublicationDeclaration,
+    ConnectorError, ConnectorManagedPartitionSpecReplacement, ConnectorOperationControl,
     ConnectorPreparedAggregateStateLayout, ConnectorProcessLocalPayload, ConnectorRequestContext,
 };
 
@@ -32,7 +32,7 @@ use crate::iceberg::TableRequirement;
 use crate::iceberg::spec::{Schema, SchemaRef, TableMetadata};
 
 struct IcebergAggregateStateLayout {
-    original_root: novarocks_spi::connector::DocumentIdentity,
+    original_root: Option<novarocks_spi::connector::DocumentIdentity>,
     change: PreparedChange,
     schema: SchemaRef,
 }
@@ -44,21 +44,67 @@ pub(crate) fn prepare(
     partitioning: Option<&ConnectorManagedPartitionSpecReplacement>,
     context: &ConnectorRequestContext,
 ) -> Result<ConnectorPreparedAggregateStateLayout, ConnectorError> {
-    let expected_head = declaration
-        .aggregate_state_head()
-        .flatten()
-        .ok_or_else(|| {
-            invalid("Iceberg aggregate state layout preparation requires an existing main")
-        })?;
+    prepare_layout(
+        declaration,
+        metadata,
+        context,
+        |control| {
+            prepare_component_layout(declaration, metadata, replacements, partitioning, control)
+        },
+        replacements
+            .iter()
+            .map(|replacement| (&replacement.column, &replacement.value_type)),
+    )
+}
+
+pub(crate) fn prepare_replacement(
+    declaration: &ConnectorDocumentPublicationDeclaration,
+    metadata: &TableMetadata,
+    definition: &ConnectorAggregateStateLayoutDefinition,
+    context: &ConnectorRequestContext,
+) -> Result<ConnectorPreparedAggregateStateLayout, ConnectorError> {
+    prepare_layout(
+        declaration,
+        metadata,
+        context,
+        |control| {
+            crate::catalog_control::staged_create::prepare_state_replacement_layout(
+                metadata, definition, control,
+            )
+        },
+        definition.columns.iter().zip(&definition.declarations),
+    )
+}
+
+fn prepare_layout<'a>(
+    declaration: &ConnectorDocumentPublicationDeclaration,
+    metadata: &TableMetadata,
+    context: &ConnectorRequestContext,
+    prepare: impl FnOnce(
+        &dyn ConnectorOperationControl,
+    ) -> Result<(PreparedChange, TableMetadata), ConnectorError>,
+    fields: impl Iterator<
+        Item = (
+            &'a novarocks_spi::connector::ConnectorColumnDefinition,
+            &'a novarocks_type_contract::ValueTypeRef,
+        ),
+    >,
+) -> Result<ConnectorPreparedAggregateStateLayout, ConnectorError> {
+    let expected_head = declaration.aggregate_state_head().ok_or_else(|| {
+        invalid("Iceberg aggregate state layout preparation requires the exact original main")
+    })?;
     let storage = declaration.aggregate_state_storage().ok_or_else(|| {
         invalid("Iceberg aggregate state layout preparation requires private ownership")
     })?;
-    let (_, original_root) = declaration
+    let original_root = declaration
         .expected_root()
         .filter(|(owner, _)| *owner == AGGREGATE_STATE_DOCUMENT_OWNER)
-        .ok_or_else(|| {
-            invalid("Iceberg aggregate state layout preparation requires the original root")
-        })?;
+        .map(|(_, root)| root);
+    if original_root.is_some() != expected_head.is_some() {
+        return Err(invalid(
+            "Iceberg aggregate state layout requires the original head and binding root",
+        ));
+    }
     crate::document_storage::observation::validate_expected_object(
         declaration.target_object_id(),
         metadata,
@@ -66,37 +112,15 @@ pub(crate) fn prepare(
     let expected_base = crate::commit::write_shared::mv_aggregate_state_base(
         &metadata.uuid().to_string(),
         "main",
-        Some(expected_head),
+        expected_head,
     )?;
     if declaration.expected_base() != &expected_base {
         return Err(invalid(
             "Iceberg aggregate state layout preparation has a different write base",
         ));
     }
-    let original_requirements = vec![
-        TableRequirement::UuidMatch {
-            uuid: metadata.uuid(),
-        },
-        TableRequirement::RefSnapshotIdMatch {
-            r#ref: "main".into(),
-            snapshot_id: Some(expected_head),
-        },
-        TableRequirement::CurrentSchemaIdMatch {
-            current_schema_id: metadata.current_schema_id(),
-        },
-        TableRequirement::LastAssignedFieldIdMatch {
-            last_assigned_field_id: metadata.last_column_id(),
-        },
-        TableRequirement::DefaultSpecIdMatch {
-            default_spec_id: metadata.default_partition_spec_id(),
-        },
-        TableRequirement::LastAssignedPartitionIdMatch {
-            last_assigned_partition_id: metadata.last_partition_id(),
-        },
-        TableRequirement::DefaultSortOrderIdMatch {
-            default_sort_order_id: metadata.default_sort_order_id(),
-        },
-    ];
+    let original_requirements =
+        crate::catalog_control::staged_create::layout_requirements(metadata, expected_head);
     let properties = validate_original(metadata, &original_requirements, original_root)?;
     crate::document_storage::keyed::aggregate_state::validate_owner(
         metadata,
@@ -104,15 +128,39 @@ pub(crate) fn prepare(
         storage,
     )?;
 
-    let control = context.original_operation_control();
-    let mut change = PreparedChange {
-        requirements: original_requirements,
-        updates: vec![],
-    };
+    let (mut change, prospective) = prepare(&context.original_operation_control())?;
+    change.requirements = original_requirements;
+    let prepared = IcebergPreparedRepartition::for_state_layout(change, prospective)?;
+    let prospective = prepared.prospective_metadata();
+    validate_state_component_types(prospective, fields, context)?;
+    let fields = crate::catalog_control::staged_create::prepared_document_field_bindings(
+        prospective,
+        context,
+    )?;
+    let committed = prepared.committed().clone();
+    let payload = ConnectorProcessLocalPayload::new(
+        declaration.admission().owner().clone(),
+        Arc::new(IcebergAggregateStateLayout {
+            original_root,
+            change: prepared.prepared_change(),
+            schema: Arc::clone(prepared.prospective_metadata().current_schema()),
+        }),
+    );
+    ConnectorPreparedAggregateStateLayout::try_new(declaration, fields, committed, payload)
+}
+
+fn prepare_component_layout(
+    declaration: &ConnectorDocumentPublicationDeclaration,
+    metadata: &TableMetadata,
+    replacements: &[ConnectorAggregateStateFieldReplacement],
+    partitioning: Option<&ConnectorManagedPartitionSpecReplacement>,
+    control: &dyn ConnectorOperationControl,
+) -> Result<(PreparedChange, TableMetadata), ConnectorError> {
+    let mut change = PreparedChange::default();
     let mut prospective = if replacements.is_empty() {
         metadata.clone()
     } else {
-        let schema = prepare_schema(metadata, replacements, &control)?;
+        let schema = prepare_schema(metadata, replacements, control)?;
         let build = metadata
             .clone()
             .into_builder(None)
@@ -133,38 +181,28 @@ pub(crate) fn prepare(
                 "Iceberg state layout requires partitioning from the same operation without storage properties",
             ));
         }
-        let partition_change = prepare_managed_repartition(&prospective, partitioning, &control)?;
+        let partition_change = prepare_managed_repartition(&prospective, partitioning, control)?;
         change
             .updates
             .extend(partition_change.prepared_change().updates);
         prospective = partition_change.prospective_metadata().clone();
     }
 
-    let prepared = IcebergPreparedRepartition::for_state_layout(change, prospective)?;
-    let prospective = prepared.prospective_metadata();
-    validate_state_component_types(prospective, replacements, context)?;
-    let fields = crate::catalog_control::staged_create::prepared_document_field_bindings(
-        prospective,
-        context,
-    )?;
-    let committed = prepared.committed().clone();
-    let payload = ConnectorProcessLocalPayload::new(
-        declaration.admission().owner().clone(),
-        Arc::new(IcebergAggregateStateLayout {
-            original_root,
-            change: prepared.prepared_change(),
-            schema: Arc::clone(prepared.prospective_metadata().current_schema()),
-        }),
-    );
-    ConnectorPreparedAggregateStateLayout::try_new(declaration, fields, committed, payload)
+    Ok((change, prospective))
 }
 
-fn validate_state_component_types(
+fn validate_state_component_types<'a>(
     metadata: &TableMetadata,
-    replacements: &[ConnectorAggregateStateFieldReplacement],
+    declarations: impl Iterator<
+        Item = (
+            &'a novarocks_spi::connector::ConnectorColumnDefinition,
+            &'a novarocks_type_contract::ValueTypeRef,
+        ),
+    >,
     context: &ConnectorRequestContext,
 ) -> Result<(), ConnectorError> {
-    if replacements.is_empty() {
+    let mut declarations = declarations.peekable();
+    if declarations.peek().is_none() {
         return Ok(());
     }
     // A layout names durable state. The ordinary SQL read projection exposes
@@ -178,16 +216,14 @@ fn validate_state_component_types(
         )
         .map_err(crate::metadata::metadata_creation_error)
     })?;
-    for replacement in replacements {
+    for (column, value_type) in declarations {
         let updated = storage
             .schema()
             .fields()
             .iter()
             .zip(storage.bindings())
-            .find_map(|(field, binding)| {
-                (field.name() == replacement.column.name.as_ref()).then_some(binding)
-            });
-        if !updated.is_some_and(|binding| binding.value_type() == &replacement.value_type) {
+            .find_map(|(field, binding)| (field.name() == column.name.as_ref()).then_some(binding));
+        if !updated.is_some_and(|binding| binding.value_type() == value_type) {
             return Err(invalid(
                 "Iceberg cannot preserve the exact requested state component type",
             ));
@@ -241,7 +277,7 @@ pub(super) fn admit(
 fn validate_original(
     metadata: &TableMetadata,
     requirements: &[TableRequirement],
-    root: novarocks_spi::connector::DocumentIdentity,
+    root: Option<novarocks_spi::connector::DocumentIdentity>,
 ) -> Result<crate::document_storage::keyed::view::KeyedProperties, ConnectorError> {
     for requirement in requirements {
         requirement.check(Some(metadata)).map_err(|error| {
@@ -262,13 +298,12 @@ fn validate_original(
     }
     let properties = crate::document_storage::keyed::view::parse_properties(metadata.properties())
         .map_err(crate::document_storage::observation::keyed_read_error)?;
-    if !properties
-        .roots
-        .get(AGGREGATE_STATE_DOCUMENT_OWNER)
-        .is_some_and(|observed| observed.identity == root && !observed.dangling)
+    let named = properties.roots.get(AGGREGATE_STATE_DOCUMENT_OWNER);
+    if named.is_some_and(|observed| observed.dangling)
+        || named.map(|observed| observed.identity) != root
         || crate::document_storage::keyed::aggregate_state::latest_layout_binding(
             &properties.slots,
-        )? != Some(root)
+        )? != root
     {
         return Err(invalid(
             "Iceberg aggregate state layout no longer has its original root",

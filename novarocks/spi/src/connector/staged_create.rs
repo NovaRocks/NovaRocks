@@ -654,6 +654,7 @@ impl ConnectorStagedCtasProperties {
 }
 
 /// Immutable evaluated storage retained through all aliases of one prepare request.
+#[derive(Debug, PartialEq)]
 pub struct ConnectorStagedMvStorageProperties {
     visible_partition_sources: Vec<Arc<str>>,
     stateless_output_declarations: Option<Vec<novarocks_type_contract::ValueTypeRef>>,
@@ -662,6 +663,20 @@ pub struct ConnectorStagedMvStorageProperties {
 }
 
 impl ConnectorStagedMvStorageProperties {
+    pub fn new(
+        visible_partition_sources: Vec<Arc<str>>,
+        stateless_output_declarations: Option<Vec<novarocks_type_contract::ValueTypeRef>>,
+        properties: Arc<[(Arc<str>, DdlPropertyValue)]>,
+        application_properties: BTreeMap<Arc<str>, Arc<str>>,
+    ) -> Self {
+        Self {
+            visible_partition_sources,
+            stateless_output_declarations,
+            properties,
+            application_properties,
+        }
+    }
+
     pub fn visible_partition_sources(&self) -> &[Arc<str>] {
         &self.visible_partition_sources
     }
@@ -734,6 +749,17 @@ impl ConnectorStagedCreatePrepareRequest {
             }
             return Err(invalid(
                 "staged aggregate state creation must name its exact original operation",
+            ));
+        }
+        if super::document_storage::is_mv_storage_table_name(&self.table.table)
+            && (!matches!(
+                self.mode,
+                ConnectorStagedCreateMode::ApplicationDocumentManaged { .. }
+            ) || self.table.table.as_ref()
+                != super::document_storage::mv_storage_table_name(origin))
+        {
+            return Err(invalid(
+                "staged MV storage creation must name its exact original operation",
             ));
         }
         if self.operation_id != origin {
@@ -2322,12 +2348,12 @@ impl ConnectorStagedCreateSession {
             policy,
             mode: ConnectorStagedCreateMode::ApplicationDocumentManaged {
                 admission,
-                storage: Arc::new(ConnectorStagedMvStorageProperties {
+                storage: Arc::new(ConnectorStagedMvStorageProperties::new(
                     visible_partition_sources,
                     stateless_output_declarations,
-                    properties: storage_properties,
+                    storage_properties,
                     application_properties,
-                }),
+                )),
             },
             context,
         };

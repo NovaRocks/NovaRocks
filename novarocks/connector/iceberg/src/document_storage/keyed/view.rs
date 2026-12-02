@@ -31,7 +31,7 @@ use novarocks_spi::connector::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-pub(crate) const MV_DOCUMENT_OWNER: &str = "novarocks.mv";
+pub(crate) use novarocks_spi::connector::MV_RESULT_DOCUMENT_OWNER as MV_DOCUMENT_OWNER;
 const RETIRED_MV_MANAGEMENT_KEY: &str = "novarocks.doc.v2.slot.novarocks.storage~management";
 
 /// Resolve semantic links without observing any historical snapshot. All IDs in

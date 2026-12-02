@@ -23,9 +23,10 @@ use super::{
     ADD_FILES_ENABLED, ConnectorMaintenanceDuration, EXPIRE_SNAPSHOTS_MIN_RETENTION,
     IcebergCatalogConfiguration, IcebergCatalogMaintenanceConfig, IcebergCatalogReadConfig,
     IcebergCatalogWriteConfig, MAX_PARTITIONS_PER_WRITER, PARQUET_MAX_READ_BLOCK_ROW_COUNT,
-    PARQUET_MAX_READ_BLOCK_SIZE, REMOVE_ORPHAN_FILES_MIN_RETENTION, TARGET_MAX_FILE_SIZE,
-    parse_catalog_parquet_read_rows, parse_file_size, parse_max_partitions_per_writer,
-    parse_parquet_read_block_size,
+    PARQUET_MAX_READ_BLOCK_SIZE, REMOVE_ORPHAN_FILES_MIN_RETENTION,
+    REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
+    TARGET_MAX_FILE_SIZE, parse_catalog_parquet_read_rows, parse_file_size,
+    parse_max_partitions_per_writer, parse_parquet_read_block_size,
 };
 
 /// Canonical property text consumed by this deployment role.
@@ -39,6 +40,8 @@ pub struct IcebergCatalogDeploymentSettings<'a> {
     pub parquet_max_read_block_row_count: Option<&'a str>,
     pub parquet_max_read_block_size: Option<&'a str>,
     pub publication_evidence_timeout: Option<&'a str>,
+    pub rest_view_endpoints_enabled: Option<&'a str>,
+    pub rest_view_storage_table_enabled: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -130,8 +133,31 @@ impl IcebergCatalogConfiguration {
                 }
             })?;
         }
+        for (property_key, value) in [
+            (
+                REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+                settings.rest_view_endpoints_enabled,
+            ),
+            (
+                REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
+                settings.rest_view_storage_table_enabled,
+            ),
+        ] {
+            if let Some(value) = value {
+                novarocks_config_value::parse_boolean(value)
+                    .map_err(|_| IcebergCatalogDeploymentSettingsError { property_key })?;
+            }
+        }
         for (key, value) in [
             (EVIDENCE_TIMEOUT, settings.publication_evidence_timeout),
+            (
+                REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+                settings.rest_view_endpoints_enabled,
+            ),
+            (
+                REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
+                settings.rest_view_storage_table_enabled,
+            ),
             (
                 MAX_PARTITIONS_PER_WRITER,
                 settings.max_partitions_per_writer,
@@ -211,6 +237,7 @@ mod tests {
                 parquet_max_read_block_row_count: Some("128"),
                 parquet_max_read_block_size: Some("0B"),
                 publication_evidence_timeout: Some("500"),
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(

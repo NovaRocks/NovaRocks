@@ -1084,6 +1084,9 @@ impl MvStorageObservationPort for SourceFixture {
                 path_fact.boolean(path.whole_subtree);
                 type_fact.bytes(&field.source_type().canonical_bytes());
                 type_fact.boolean(field.nullable());
+                let mut read_declaration = CanonicalFactWriter::new("fixture.mv.source-read", 1);
+                read_declaration.bytes(field.provider_field_id());
+                read_declaration.boolean(path.whole_subtree);
                 MvSourcePathBinding {
                     fields: vec![MvSourceFieldBinding {
                         provider_field_id: field.provider_field_id().clone(),
@@ -1092,6 +1095,9 @@ impl MvStorageObservationPort for SourceFixture {
                     }],
                     leaf_type: field.source_type().clone(),
                     whole_subtree: path.whole_subtree,
+                    read_declaration: MvSourceBindingFact::from_canonical_bytes(
+                        read_declaration.finish(),
+                    ),
                 }
             })
             .collect();
@@ -1106,6 +1112,8 @@ impl MvStorageObservationPort for SourceFixture {
             read_declarations_fact: MvSourceBindingFact::from_canonical_bytes(
                 b"fixture-declarations".to_vec(),
             ),
+            complete_name_mapping: None,
+            endpoint_visibility: MvSourceEndpointVisibility::Unproven { snapshot_id: 18 },
         })
     }
 

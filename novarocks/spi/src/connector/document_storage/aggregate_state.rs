@@ -47,6 +47,15 @@ pub struct ConnectorAggregateStateFieldReplacement {
     pub value_type: novarocks_type_contract::ValueTypeRef,
 }
 
+/// The complete private layout for a fresh generation of state on the same T.
+#[derive(Clone, Debug)]
+pub struct ConnectorAggregateStateLayoutDefinition {
+    pub columns: Vec<ConnectorColumnDefinition>,
+    pub declarations: Vec<novarocks_type_contract::ValueTypeRef>,
+    pub partitioning: Vec<Option<String>>,
+    pub sort_columns: Vec<Option<String>>,
+}
+
 /// The provider's prospective storage for a complete state publication. Clones
 /// retain the same process-local preview used to bind the new keyed layout.
 #[derive(Clone, Debug)]

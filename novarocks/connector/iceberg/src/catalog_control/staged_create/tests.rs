@@ -542,9 +542,9 @@ fn aggregate_state_exact_binary_width_is_private_to_its_staged_schema() {
         visible.field_by_id(3).unwrap().field_type.as_ref(),
         &Type::Primitive(PrimitiveType::Binary)
     );
-    let order = bind_aggregate_state_sort(&state, &[Some("sum_state".into())], &context()).unwrap();
+    let order = bind_identity_sort(&state, &[Some("sum_state".into())], &context()).unwrap();
     assert_eq!(order.fields[0].source_id, 1);
-    assert!(bind_aggregate_state_sort(&state, &[Some("group_items".into())], &context()).is_err());
+    assert!(bind_identity_sort(&state, &[Some("group_items".into())], &context()).is_err());
 }
 
 #[test]

@@ -201,6 +201,14 @@ pub(crate) const DECLARATIONS: &[PropertyDeclaration] = &[
     ),
     declaration(
         Catalog,
+        "iceberg.rest-catalog.view-endpoints-enabled",
+        Both,
+        Supported(Boolean),
+        Trino("true"),
+        "REST view capability when the server omits endpoints",
+    ),
+    declaration(
+        Catalog,
         "fs.s3.enabled",
         Both,
         Supported(Boolean),

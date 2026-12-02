@@ -610,6 +610,7 @@ pub enum KeyedMutation {
     },
     Expiry(KeyedExpiry),
     Retirement(Box<KeyedRetirement>),
+    StorageReset(Box<super::KeyedMvStorageReset>),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyedMutationIntent {
@@ -621,7 +622,7 @@ pub struct KeyedMutationIntent {
 impl KeyedMutationIntent {
     pub const fn management_operation(&self) -> super::ConnectorDocumentManagementOperation {
         match self.mutation {
-            KeyedMutation::Retirement(_) => {
+            KeyedMutation::Retirement(_) | KeyedMutation::StorageReset(_) => {
                 super::ConnectorDocumentManagementOperation::Publication
             }
             _ => super::ConnectorDocumentManagementOperation::SingleTargetUpdate,
@@ -685,6 +686,19 @@ impl KeyedMutationIntent {
                 }
                 Ok(())
             }
+            KeyedMutation::StorageReset(reset) => {
+                reset.validate()?;
+                let base = reset.layout.base();
+                if base.admission != self.admission
+                    || base.metadata != self.expected_metadata
+                    || base.metadata.snapshot_id() != self.expected_snapshot
+                {
+                    return Err(invalid(
+                        "MV storage reset changed its original prepared base",
+                    ));
+                }
+                Ok(())
+            }
             KeyedMutation::Expiry(expiry) => {
                 expiry.observation.validate_sealed()?;
                 if expiry.observation.owner() != owner
@@ -727,6 +741,18 @@ impl KeyedCreateIntent {
             self.target.object_id(),
             &self.documents,
         )?;
+        if super::is_mv_storage_table_name(&self.target.target().table)
+            && (self.target.target().table.as_ref()
+                != super::mv_storage_table_name(self.admission.operation_id())
+                || !self
+                    .documents
+                    .roots
+                    .contains_key(super::MV_RESULT_DOCUMENT_OWNER))
+        {
+            return Err(invalid(
+                "MV storage creation requires its exact name and binding root",
+            ));
+        }
         Ok(())
     }
 }

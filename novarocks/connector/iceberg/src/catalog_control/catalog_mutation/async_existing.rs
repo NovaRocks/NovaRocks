@@ -24,6 +24,7 @@ use crate::commit::attempt::observation::{
 };
 use novarocks_spi::connector::{
     ConnectorCatalogMutationReceiving, ConnectorProcessLocalPayload, ConnectorProviderBindingKey,
+    ConnectorViewIdentity,
 };
 use std::{future::Future, pin::Pin, sync::OnceLock};
 
@@ -77,6 +78,12 @@ pub(super) fn execute_async<'a>(
             ConnectorCatalogMutationOperation::DropTable { .. } => {
                 drop_table(&original, receiving).await
             }
+            ConnectorCatalogMutationOperation::PurgeTable { .. } => {
+                purge_table(&original, receiving).await
+            }
+            ConnectorCatalogMutationOperation::MaterializedView(operation) => {
+                super::materialized_views::execute(&original, receiving, operation).await
+            }
             ConnectorCatalogMutationOperation::AlterProperties { .. }
             | ConnectorCatalogMutationOperation::SetTableProperties { .. } => {
                 properties(&original, receiving).await
@@ -126,6 +133,15 @@ async fn finish(
     receiving: &ConnectorCatalogMutationReceiving,
     pending: PendingPublicationFinalization<ConnectorCatalogMutationReceipt>,
 ) -> Result<Outcome, ConnectorError> {
+    finish_with_result(original, receiving, pending, |_| {}).await
+}
+
+async fn finish_with_result(
+    original: &Original,
+    receiving: &ConnectorCatalogMutationReceiving,
+    pending: PendingPublicationFinalization<ConnectorCatalogMutationReceipt>,
+    project: impl FnOnce(&mut Outcome),
+) -> Result<Outcome, ConnectorError> {
     let entry = pending.entry();
     // Receive actual Applied and its same finite context before any ready child
     // Drop. The concrete shared adapter deliberately does nothing for NoOp.
@@ -134,7 +150,8 @@ async fn finish(
     if let Err(error) = pending.finish(policy).await {
         return Ok(original.call_error(error));
     }
-    let outcome = original.journal.catalog_entry_outcome(entry);
+    let mut outcome = original.journal.catalog_entry_outcome(entry);
+    project(&mut outcome);
     if let Outcome::KnownCommitted {
         effect,
         receipt,
@@ -184,7 +201,8 @@ async fn create_table(
         }
         Ok(PreparedCreate::Mutation(prepared)) => *prepared,
     };
-    let outcome = publish_catalog_request(original, receiving, frozen, external, receipts).await?;
+    let outcome =
+        publish_catalog_request(original, receiving, frozen, external, receipts, None).await?;
     if matches!(outcome, Outcome::KnownCommitted { .. }) {
         provider
             .runtime()
@@ -209,16 +227,18 @@ async fn create_namespace(
         frozen,
         external,
         PublicationReceipts::same(seed),
+        None,
     )
     .await
 }
 
-async fn publish_catalog_request(
+pub(super) async fn publish_catalog_request(
     original: &Original,
     receiving: &ConnectorCatalogMutationReceiving,
     frozen: crate::catalog::catalog_request::FrozenCatalogPublication,
     external: ExternalMutationEvidence,
     receipts: PublicationReceipts<ConnectorCatalogMutationReceipt>,
+    returning_view: Option<ConnectorViewIdentity>,
 ) -> Result<Outcome, ConnectorError> {
     use crate::catalog::catalog_request::CatalogResponseDocument;
     let provider = &original.provider;
@@ -236,6 +256,8 @@ async fn publish_catalog_request(
     let catalog = Arc::clone(provider.runtime().novarocks_catalog());
     let policy = catalog.evidence_policy();
     let read_binding = provider.runtime().resources().planning_binding().clone();
+    let response = CatalogResponseDocument::default();
+    let wire_response = response.clone();
     let pending = original
         .journal
         .publish_once_to_finalization(
@@ -248,17 +270,34 @@ async fn publish_catalog_request(
                         descriptor,
                         generation,
                         context,
-                        CatalogResponseDocument::default(),
+                        wire_response,
                         read_binding,
                     )
                     .await
             },
         )
         .await;
-    match pending {
-        Ok(pending) => finish(original, receiving, pending).await,
-        Err(error) => Ok(original.call_error(error)),
-    }
+    let pending = match pending {
+        Ok(pending) => pending,
+        Err(error) => return Ok(original.call_error(error)),
+    };
+    finish_with_result(original, receiving, pending, |outcome| {
+        if let Some(view) = returning_view
+            && let Outcome::KnownCommitted {
+                effect: ExternalMutationEffect::Applied,
+                receipt,
+                ..
+            } = outcome
+        {
+            let result = super::materialized_views::project_response(
+                view,
+                response.take(),
+                original.request.context.clone(),
+            );
+            *receipt = receipt.clone().with_committed_view(result);
+        }
+    })
+    .await
 }
 
 async fn properties(
@@ -620,6 +659,120 @@ async fn drop_table(
         {
             provider.runtime().drop_cleanup().enqueue(cleanup);
         }
+    }
+    Ok(outcome)
+}
+
+async fn purge_table(
+    original: &Original,
+    receiving: &ConnectorCatalogMutationReceiving,
+) -> Result<Outcome, ConnectorError> {
+    use crate::catalog::catalog_request::CatalogPublicationRequest;
+    let provider = &original.provider;
+    let request = &original.request;
+    let ConnectorCatalogMutationOperation::PurgeTable {
+        table,
+        expected_object_id,
+        expected_properties,
+    } = &request.operation
+    else {
+        unreachable!()
+    };
+    let prepare = async {
+        ensure_owner(provider, &table.instance_id)?;
+        request.context.check_active()?;
+        let mut checked = std::collections::BTreeSet::new();
+        if expected_properties
+            .iter()
+            .any(|(key, _)| key.is_empty() || !checked.insert(key.as_ref()))
+        {
+            return Err(invalid(
+                "exact table purge requires unique nonempty ownership property keys",
+            )
+            .into());
+        }
+        let target = CatalogTableName::discovery(table.namespace.clone(), table.table.clone());
+        let runtime = provider.runtime();
+        let binding = runtime
+            .resources()
+            .planning_binding()
+            .for_request(request.context.clone());
+        let loaded = runtime
+            .novarocks_catalog()
+            .load_table_for_read(target.clone(), binding)
+            .await?;
+        request.context.check_active()?;
+        let metadata = loaded.metadata();
+        let object_id = crate::document_storage::observation::table_object_id(metadata)?;
+        if &object_id != expected_object_id {
+            return Err(PreparationFailure(ConnectorMutationFailure::new(
+                ConnectorMutationFailureKind::Conflict,
+                "exact table purge target UUID changed",
+            )));
+        }
+        for (key, expected) in expected_properties {
+            if metadata.properties().get(key.as_ref()).map(String::as_str) != expected.as_deref() {
+                return Err(PreparationFailure(ConnectorMutationFailure::new(
+                    ConnectorMutationFailureKind::Conflict,
+                    format!("exact table purge target ownership property changed: {key}"),
+                )));
+            }
+        }
+        let uuid = metadata.uuid();
+        original.retain_table(OriginalTable::Catalog(loaded));
+        let external = evidence(
+            provider,
+            request.operation_id,
+            request.operation.kind(),
+            IcebergMutationEvidenceTarget::Unattributable {
+                namespace: table.namespace.to_string(),
+                name: table.table.to_string(),
+                expected_uuid: Some(uuid),
+            },
+        )?;
+        let frozen = CatalogPublicationRequest::PurgeTable {
+            table: target,
+            uuid,
+        }
+        .freeze(request.operation_id.to_bytes())?;
+        let seed = receipt(provider, request.operation_id, request.operation.kind())?;
+        Ok::<_, PreparationFailure>((frozen, external, seed))
+    };
+    let prepared = provider
+        .runtime()
+        .resources()
+        .catalog_runtime()
+        .observe_preparation_async(prepare, |error| error.0.clone())
+        .await;
+    let (frozen, external, seed) = match prepared {
+        Ok(prepared) => prepared,
+        Err(PreparationFailure(failure)) => {
+            return Ok(Outcome::KnownUncommitted {
+                failure,
+                cleanup: ExternalMutationFinalization::Complete,
+            });
+        }
+    };
+    let outcome = publish_catalog_request(
+        original,
+        receiving,
+        frozen,
+        external,
+        PublicationReceipts::same(seed),
+        None,
+    )
+    .await?;
+    if matches!(
+        outcome,
+        Outcome::KnownCommitted {
+            effect: ExternalMutationEffect::Applied,
+            ..
+        }
+    ) {
+        provider
+            .runtime()
+            .control_state()
+            .invalidate_table_cache(&table.namespace, &table.table);
     }
     Ok(outcome)
 }

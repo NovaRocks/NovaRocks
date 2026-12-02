@@ -102,7 +102,8 @@ pub(crate) fn prepare_write(
         }
     };
     if matches!(request.purpose, ConnectorWriteAdmissionPurpose::OrdinaryDml)
-        && (binding.is_some()
+        && (novarocks_spi::connector::is_private_mv_table_name(&table.table)
+            || binding.is_some()
             || crate::document_storage::keyed::view::has_retired_mv_management_slot(&metadata)
             || metadata
                 .properties()

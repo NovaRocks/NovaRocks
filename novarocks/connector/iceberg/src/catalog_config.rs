@@ -335,6 +335,23 @@ pub enum IcebergCatalogKind {
     Hive,
 }
 
+pub const REST_VIEW_ENDPOINTS_ENABLED_PROPERTY: &str =
+    "iceberg.rest-catalog.view-endpoints-enabled";
+pub const REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY: &str =
+    "iceberg.rest.view-storage-table.enabled";
+
+pub(crate) fn rest_view_boolean(
+    properties: &HashMap<String, String>,
+    key: &'static str,
+    default: bool,
+) -> Result<bool, String> {
+    match properties.get(key) {
+        Some(value) => novarocks_config_value::parse_boolean(value)
+            .map_err(|_| format!("Iceberg catalog property {key} requires true or false")),
+        None => Ok(default),
+    }
+}
+
 #[derive(Clone)]
 pub struct IcebergCatalogConfiguration {
     pub kind: IcebergCatalogKind,
@@ -943,6 +960,8 @@ fn normalize_rest_configuration(
     endpoint_binding: Option<&ObjectStoreEndpointConfig>,
     uri_source: RestUriSource,
 ) -> Result<IcebergCatalogConfiguration, String> {
+    rest_view_boolean(&properties, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, true)?;
+    rest_view_boolean(&properties, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, false)?;
     let write = IcebergCatalogWriteConfig::parse(&properties)?;
     let (read, _) = IcebergCatalogReadConfig::parse(&properties)?;
     let add_files_enabled = parse_add_files_enabled(&properties)?;

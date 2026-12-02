@@ -52,6 +52,41 @@ fn canonical_name_mapping_is_strict_and_provider_owned() {
 }
 
 #[test]
+fn source_path_mapping_excludes_aliases_hidden_by_an_unmapped_ancestor() {
+    use super::{ReadNameMapping, parse_name_mapping};
+    use novarocks_type_contract::CanonicalFactWriter;
+
+    let mapping = parse_name_mapping(
+        r#"[
+        {"names":["missing_ancestor"],"fields":[{"field-id":2,"names":["hidden"]}]},
+        {"field-id":4,"names":["right"],"fields":[{"field-id":5,"names":["leaf"]}]}
+    ]"#,
+    )
+    .unwrap();
+    let schema = IcebergSchema::builder()
+        .with_fields(Vec::<Arc<NestedField>>::new())
+        .build()
+        .unwrap();
+    let mut reserve = |_| Ok(());
+    let read = ReadNameMapping::new(Some(&mapping), &schema, &mut reserve).unwrap();
+    let mut actual = CanonicalFactWriter::new("fixture", 1);
+    read.write_for_fields(&mut actual, [2, 5].into_iter(), &mut reserve)
+        .unwrap();
+    let mut expected = CanonicalFactWriter::new("fixture", 1);
+    expected.sequence(2);
+    expected.i32(4);
+    expected.boolean(false);
+    expected.sequence(1);
+    expected.text("right");
+    expected.i32(5);
+    expected.boolean(true);
+    expected.i32(4);
+    expected.sequence(1);
+    expected.text("leaf");
+    assert_eq!(actual.finish(), expected.finish());
+}
+
+#[test]
 fn metadata_value_struct_annotation_preserves_real_child_ids() {
     let source = IcebergSchema::builder()
         .with_fields(vec![

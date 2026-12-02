@@ -727,6 +727,86 @@ pub(crate) fn bearer_identity(token: &str) -> crate::access_binding::IcebergRest
     }
 }
 
+#[tokio::test]
+async fn view_endpoint_declarations_override_fallback_and_do_not_grant_storage_table_writes() {
+    use super::endpoints::{LIST_VIEWS, LOAD_VIEW};
+    use crate::catalog_config::{
+        REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
+    };
+    use crate::iceberg::{NamespaceIdent, TableIdent};
+    use novarocks_spi::connector::ConnectorErrorKind;
+    for (fallback, local_storage, advertised, expected) in [
+        (false, false, None, (false, false)),
+        (true, true, None, (true, true)),
+        (
+            false,
+            true,
+            Some(&[LIST_VIEWS, LOAD_VIEW][..]),
+            (true, true),
+        ),
+        (true, false, Some(&[][..]), (false, false)),
+    ] {
+        let view_path = "/v1/namespaces/db/views/v";
+        let server = TestServer::start(
+            Script::new()
+                .on(
+                    "GET",
+                    "/v1/config",
+                    Reply::config(
+                        &[],
+                        &[(REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, "true")],
+                        advertised,
+                    ),
+                )
+                .on("GET", view_path, Reply::status(404))
+                .on("HEAD", view_path, Reply::status(404)),
+        );
+        let endpoints = FrontendFixture::new(
+            &[
+                ("uri", &server.url()),
+                (
+                    REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+                    if fallback { "true" } else { "false" },
+                ),
+                (
+                    REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
+                    if local_storage { "true" } else { "false" },
+                ),
+            ],
+            None,
+            super::http::RestHttpClient::new().unwrap(),
+        )
+        .await
+        .endpoints;
+        let effective = endpoints
+            .view_capabilities(&super::http::RequestContext::for_read())
+            .await
+            .unwrap();
+        assert_eq!((effective.list, effective.load), expected);
+        assert_eq!(effective.storage_table, local_storage);
+        assert_eq!(effective.create, fallback && advertised.is_none());
+        let result = endpoints
+            .view_exists(&TableIdent::new(
+                NamespaceIdent::new("db".into()),
+                "v".into(),
+            ))
+            .await;
+        if effective.load {
+            assert!(!result.unwrap());
+            assert_eq!(
+                server.count(if advertised.is_some() { "GET" } else { "HEAD" }, view_path),
+                1
+            );
+        } else {
+            assert_eq!(result.unwrap_err().kind(), ConnectorErrorKind::Unsupported);
+            assert_eq!(
+                server.count("GET", view_path) + server.count("HEAD", view_path),
+                0
+            );
+        }
+    }
+}
+
 #[test]
 fn panicked_connection_actor_closes_the_peer_before_server_shutdown() {
     let server = TestServer::start(Script::new().on_fn("GET", "/panic", |_, _| {

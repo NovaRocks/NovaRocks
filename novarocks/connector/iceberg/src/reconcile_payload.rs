@@ -51,6 +51,12 @@ pub struct IcebergMutationEvidenceV1 {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub enum IcebergMutationEvidenceTarget {
+    /// No later name or content observation can prove this exact request.
+    Unattributable {
+        namespace: String,
+        name: String,
+        expected_uuid: Option<uuid::Uuid>,
+    },
     Namespace {
         namespace: String,
         should_exist: bool,
@@ -132,6 +138,15 @@ pub enum IcebergMutationEvidenceTarget {
         table: String,
         table_uuid: String,
         operation_id: [u8; 16],
+    },
+    KeyedStorageReset {
+        namespace: String,
+        table: String,
+        table_uuid: String,
+        operation_id: [u8; 16],
+        asserted_parent: Option<i64>,
+        preselected_snapshot: i64,
+        record_envelope: String,
     },
     MvMetadataOnlyStage {
         namespace: String,

@@ -44,6 +44,56 @@ pub struct ConnectorStorageTableIdentifier {
     pub catalog: Option<Arc<str>>,
 }
 
+/// Effective endpoints of the bound catalog session and the local declaration
+/// that its server persists a storage-table identifier on view versions.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ConnectorViewCapabilities {
+    pub list: bool,
+    pub load: bool,
+    pub create: bool,
+    pub commit: bool,
+    pub drop: bool,
+    pub rename: bool,
+    pub storage_table: bool,
+}
+
+/// A load can identify a view even if its SQL definition cannot be consumed
+/// locally. In particular, a foreign dialect never prevents metadata DDL.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorCurrentView {
+    pub identity: ConnectorViewIdentity,
+    pub version: ConnectorIcebergViewVersion,
+    pub kind: ConnectorObjectKind,
+    pub storage_catalog_present: bool,
+    pub definition_digest: Result<[u8; 32], ConnectorError>,
+    pub metadata: Result<ConnectorViewMetadataValue, ConnectorError>,
+}
+
+#[derive(Clone)]
+pub struct ConnectorViewPageRequest {
+    pub listing: ConnectorListViewsRequest,
+    pub page_token: Option<Arc<str>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorViewListPage {
+    pub views: Vec<ConnectorViewIdentity>,
+    /// Absence is the original terminal page. A failed page has no token.
+    pub next_page_token: Option<Arc<str>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorClassifiedViewEntry {
+    pub view: ConnectorViewIdentity,
+    pub kind: Result<ConnectorObjectKind, ConnectorError>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorClassifiedViewPage {
+    pub views: Vec<ConnectorClassifiedViewEntry>,
+    pub next_page_token: Option<Arc<str>>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorObjectKind {
     Table,
@@ -212,6 +262,51 @@ pub trait ConnectorViewMetadata: Send + Sync {
 
     fn incarnation(&self) -> ProviderBindingEpoch;
 
+    fn view_capabilities(
+        &self,
+        _context: ConnectorRequestContext,
+    ) -> futures::future::BoxFuture<'_, Result<ConnectorViewCapabilities, ConnectorError>> {
+        Box::pin(async { Err(unsupported_view_observation()) })
+    }
+
+    fn preview_materialized_view_definition(
+        &self,
+        _definition: &ConnectorViewDefinition,
+        _storage_table: &ConnectorStorageTableIdentifier,
+        _context: &ConnectorRequestContext,
+    ) -> Result<[u8; 32], ConnectorError> {
+        Err(unsupported_view_observation())
+    }
+
+    fn preflight_materialized_view_replace(
+        &self,
+        _operation: super::ConnectorMaterializedViewMutation,
+        _context: ConnectorRequestContext,
+    ) -> futures::future::BoxFuture<'_, Result<[u8; 32], ConnectorError>> {
+        Box::pin(async { Err(unsupported_view_observation()) })
+    }
+
+    fn current_view(
+        &self,
+        _request: ConnectorViewRequest,
+    ) -> futures::future::BoxFuture<'_, Result<Option<ConnectorCurrentView>, ConnectorError>> {
+        Box::pin(async { Err(unsupported_view_observation()) })
+    }
+
+    fn list_view_page(
+        &self,
+        _request: ConnectorViewPageRequest,
+    ) -> futures::future::BoxFuture<'_, Result<ConnectorViewListPage, ConnectorError>> {
+        Box::pin(async { Err(unsupported_view_observation()) })
+    }
+
+    fn classify_view_page(
+        &self,
+        _request: ConnectorViewPageRequest,
+    ) -> futures::future::BoxFuture<'_, Result<ConnectorClassifiedViewPage, ConnectorError>> {
+        Box::pin(async { Err(unsupported_view_observation()) })
+    }
+
     fn view_exists(&self, request: ConnectorViewRequest) -> Result<bool, ConnectorError>;
 
     /// Identify a view by name independently of its SQL dialect and definition.
@@ -299,6 +394,13 @@ pub trait ConnectorViewMetadata: Send + Sync {
             ))
         })
     }
+}
+
+fn unsupported_view_observation() -> ConnectorError {
+    ConnectorError::new(
+        ConnectorErrorKind::Unsupported,
+        "connector does not expose catalog view observation",
+    )
 }
 
 pub(crate) fn validate_view_metadata_owner(

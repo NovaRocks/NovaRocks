@@ -28,13 +28,13 @@ use novarocks_spi::connector::{
     ConnectorColumnDefinition, ConnectorColumnPath, ConnectorColumnPosition,
     ConnectorCommittedPartitioning, ConnectorCommittedVersion, ConnectorDataType,
     ConnectorDropTableDataDisposition, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceDescriptor, ConnectorMutationFailure, ConnectorMutationFailureKind,
-    ConnectorMutationOperationId, ConnectorObjectKind, ConnectorOperationControl,
-    ConnectorPartitionTransform, ConnectorPropertyAuthority, ConnectorPropertyChange,
-    ConnectorRefAction, ConnectorRequestContext, ConnectorSchemaChange, ConnectorTableIdentity,
-    CreateOrReplacePolicy, CreatePolicy, DropPolicy, ExternalMutationEffect,
-    ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
-    ProviderBindingEpoch,
+    ConnectorInstanceDescriptor, ConnectorMaterializedViewMutation, ConnectorMutationFailure,
+    ConnectorMutationFailureKind, ConnectorMutationOperationId, ConnectorObjectKind,
+    ConnectorOperationControl, ConnectorPartitionTransform, ConnectorPropertyAuthority,
+    ConnectorPropertyChange, ConnectorRefAction, ConnectorRequestContext, ConnectorSchemaChange,
+    ConnectorTableIdentity, CreateOrReplacePolicy, CreatePolicy, DropPolicy,
+    ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
+    ExternalMutationOutcome, ProviderBindingEpoch,
 };
 use novarocks_types::naming::normalize_identifier;
 
@@ -72,6 +72,8 @@ mod async_reconciliation;
 pub(in crate::catalog_control) mod create_cpu;
 #[path = "catalog_mutation/keyed.rs"]
 mod keyed;
+#[path = "catalog_mutation/materialized_views.rs"]
+pub(super) mod materialized_views;
 
 pub(crate) const INITIAL_PARTITION_FIELD_ID: i32 = 1000;
 
@@ -165,6 +167,15 @@ impl ConnectorCatalogMutation for IcebergMetadata {
         if let Err(error) = ConnectorCatalogMutation::admit(self, &request) {
             return Ok(known_uncommitted(error));
         }
+        if matches!(
+            &request.operation,
+            ConnectorCatalogMutationOperation::MaterializedView(_)
+                | ConnectorCatalogMutationOperation::PurgeTable { .. }
+        ) {
+            return Ok(known_uncommitted(unsupported(
+                "Iceberg materialized view and catalog-owned purge require asynchronous publication",
+            )));
+        }
         if let ConnectorCatalogMutationOperation::KeyedDocuments { intent } = &request.operation {
             return keyed::execute(self, &request, intent);
         }
@@ -244,6 +255,8 @@ impl ConnectorCatalogMutation for IcebergMetadata {
             ConnectorCatalogMutationOperation::CreateNamespace { .. }
                 | ConnectorCatalogMutationOperation::CreateTable { .. }
                 | ConnectorCatalogMutationOperation::DropTable { .. }
+                | ConnectorCatalogMutationOperation::PurgeTable { .. }
+                | ConnectorCatalogMutationOperation::MaterializedView(_)
                 | ConnectorCatalogMutationOperation::AlterProperties { .. }
                 | ConnectorCatalogMutationOperation::SetTableProperties { .. }
         ) {
@@ -323,6 +336,7 @@ fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> Catal
             table_target(intent.admission.target()),
         ),
         Mutation::DropTable { table, .. } => (CatalogOperation::DropTable, table_target(table)),
+        Mutation::PurgeTable { table, .. } => (CatalogOperation::PurgeTable, table_target(table)),
         Mutation::CreateView { view, policy, .. } => (
             match policy {
                 CreateOrReplacePolicy::FailIfExists | CreateOrReplacePolicy::NoOpIfExists => {
@@ -340,6 +354,22 @@ fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> Catal
             CatalogAdmissionTarget::Table(CatalogTableName::new(
                 view.namespace.clone(),
                 view.view.clone(),
+            )),
+        ),
+        Mutation::MaterializedView(operation) => (
+            match operation {
+                ConnectorMaterializedViewMutation::Create { .. } => CatalogOperation::CreateView,
+                ConnectorMaterializedViewMutation::Drop { .. } => CatalogOperation::DropView,
+                ConnectorMaterializedViewMutation::Rename { .. } => CatalogOperation::RenameView,
+                ConnectorMaterializedViewMutation::Replace { .. }
+                | ConnectorMaterializedViewMutation::PatchProperties { .. }
+                | ConnectorMaterializedViewMutation::SetColumnComment { .. } => {
+                    CatalogOperation::ReplaceView
+                }
+            },
+            CatalogAdmissionTarget::Table(CatalogTableName::discovery(
+                operation.view().namespace.clone(),
+                operation.view().view.clone(),
             )),
         ),
         Mutation::AlterSchema { table, .. } => (CatalogOperation::AlterSchema, table_target(table)),
@@ -1049,6 +1079,9 @@ fn prepare_create_preflight(
     let name = normalize_identifier(&table.table).map_err(invalid)?;
     if novarocks_spi::connector::is_aggregate_state_table_name(&name) {
         return Err(invalid("Iceberg aggregate state table has a reserved name").into());
+    }
+    if novarocks_spi::connector::is_mv_storage_table_name(&name) {
+        return Err(invalid("Iceberg materialized view storage table has a reserved name").into());
     }
     let seed = receipt(provider, request.operation_id, request.operation.kind())?;
     // Collect the declaration fact in the original metadata CPU phase.
@@ -3442,6 +3475,12 @@ fn mutation_evidence(
                 "keyed document evidence requires its exact commit path",
             ));
         }
+        ConnectorCatalogMutationOperation::PurgeTable { .. }
+        | ConnectorCatalogMutationOperation::MaterializedView(_) => {
+            return Err(internal(
+                "catalog publication requires its original exact admission",
+            ));
+        }
     };
     evidence(provider, operation_id, operation.kind(), target)
 }
@@ -3809,6 +3848,7 @@ fn reconcile_evidence(
         }
         IcebergMutationEvidenceTarget::KeyedSlotChange { .. }
         | IcebergMutationEvidenceTarget::KeyedSlotStorageChange { .. }
+        | IcebergMutationEvidenceTarget::KeyedStorageReset { .. }
         | IcebergMutationEvidenceTarget::KeyedRetirement { .. } => {
             return Err(unsupported(
                 "keyed snapshot outcomes are resolved through the retained document lease",
@@ -4145,6 +4185,8 @@ mod tests {
 
     #[path = "catalog_mutation_aggregate_retention_tests.rs"]
     mod aggregate_retention;
+    #[path = "catalog_mutation_mv_rest_tests.rs"]
+    mod mv_rest;
 
     use novarocks_spi::connector::{
         CatalogHandle, CatalogProperties, CatalogVersion, ConnectorControlBinding,
@@ -9744,6 +9786,14 @@ mod tests {
         endpoint: &str,
         activity: Option<Arc<crate::activity::GenerationActivity>>,
     ) -> (tokio::runtime::Runtime, IcebergMetadata) {
+        rest_provider_observed(endpoint, activity, false)
+    }
+
+    fn rest_provider_observed(
+        endpoint: &str,
+        activity: Option<Arc<crate::activity::GenerationActivity>>,
+        view_storage_enabled: bool,
+    ) -> (tokio::runtime::Runtime, IcebergMetadata) {
         let executor = tokio::runtime::Runtime::new().expect("runtime");
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
@@ -9751,6 +9801,10 @@ mod tests {
                 ("iceberg.catalog.type".into(), "rest".into()),
                 ("uri".into(), endpoint.into()),
                 ("warehouse".into(), "s3://warehouse".into()),
+                (
+                    crate::catalog_config::REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY.into(),
+                    view_storage_enabled.to_string(),
+                ),
             ],
         )
         .expect("REST configuration");
@@ -11918,8 +11972,445 @@ mod tests {
             drop(observed);
             assert!(!receiving.foreign_exit_unproven());
             assert_eq!(server.requests_to("DELETE", path).len(), 1);
+            assert_eq!(server.requests_to("DELETE", path)[0].target, path);
             let requests = provider.runtime().drop_cleanup().take_eligible(i64::MAX);
             assert_eq!(requests.len(), usize::from(code == 204));
+        }
+    }
+
+    #[test]
+    fn async_catalog_owned_purge_rechecks_uuid_and_ownership_and_never_enqueues_local_cleanup() {
+        use crate::rest_protocol::test_server::{Reply, Script, TestServer};
+        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
+        let path = "/v1/namespaces/atomic/tables/events";
+        for (code, other_uuid, changed_owner) in [
+            (204, false, false),
+            (403, false, false),
+            (503, false, false),
+            (204, true, false),
+            (204, false, true),
+        ] {
+            let observed =
+                test_metadata(HashMap::from([("owner-marker".into(), "observed".into())]));
+            let server = TestServer::start(Script::new()
+                .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                .on("GET", path, Reply::json(200, &serde_json::json!({
+                    "metadata-location":"memory://warehouse/managed/mv/metadata/old.json",
+                    "metadata": observed,
+                })))
+                .on("DELETE", path, Reply::status(code)));
+            let (executor, provider) = variant_definition_provider(&server.url());
+            let lease = document_control_planning_pin(&provider)
+                .derive_mutation_lease()
+                .unwrap();
+            let mut request = drop_request(&provider, DropPolicy::FailIfMissing, true);
+            let ConnectorCatalogMutationOperation::DropTable { table, .. } = request.operation
+            else {
+                panic!("ordinary drop fixture must supply a table identity")
+            };
+            let object = if other_uuid {
+                test_metadata(HashMap::new())
+            } else {
+                observed
+            };
+            request.operation = ConnectorCatalogMutationOperation::PurgeTable {
+                table,
+                expected_object_id: crate::document_storage::observation::table_object_id(&object)
+                    .unwrap(),
+                expected_properties: vec![
+                    (
+                        "owner-marker".into(),
+                        Some(if changed_owner { "other" } else { "observed" }.into()),
+                    ),
+                    ("unrelated-marker".into(), None),
+                ],
+            };
+            let operation_id = request.operation_id;
+            let receiving = ConnectorCatalogMutationReceiving::new();
+            executor
+                .block_on(lease.execute_async_in(request, &receiving))
+                .unwrap();
+            let observation = receiving.observation();
+            assert!(observation.provider_exited());
+            assert_eq!(observation.validation(), Some(&Ok(())));
+            let requests = server.requests_to("DELETE", path);
+            match observation.raw_outcome() {
+                Some(Ok(ExternalMutationOutcome::KnownUncommitted { failure, .. }))
+                    if other_uuid || changed_owner =>
+                {
+                    assert_eq!(failure.kind(), ConnectorMutationFailureKind::Conflict);
+                    assert!(requests.is_empty());
+                }
+                Some(Ok(ExternalMutationOutcome::KnownUncommitted { failure, .. }))
+                    if code == 403 =>
+                {
+                    assert_eq!(
+                        failure.kind(),
+                        ConnectorMutationFailureKind::PermissionDenied
+                    );
+                }
+                Some(Ok(ExternalMutationOutcome::CommitUnknown { evidence, .. }))
+                    if code == 503 =>
+                {
+                    assert_eq!(evidence.operation_id(), operation_id);
+                    let raw = decode_mutation_evidence(evidence.provider_payload()).unwrap();
+                    assert!(
+                        matches!(raw.target, IcebergMutationEvidenceTarget::Unattributable {
+                        expected_uuid: Some(uuid), ..
+                    } if uuid == object.uuid())
+                    );
+                }
+                Some(Ok(ExternalMutationOutcome::KnownCommitted {
+                    effect: ExternalMutationEffect::Applied,
+                    ..
+                })) if code == 204 => {}
+                other => panic!("unexpected exact purge outcome: {other:?}"),
+            }
+            if !other_uuid && !changed_owner {
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0].target, format!("{path}?purgeRequested=true"));
+                assert!(requests[0].body.is_empty());
+            }
+            assert!(
+                provider
+                    .runtime()
+                    .drop_cleanup()
+                    .take_eligible(i64::MAX)
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn async_materialized_view_creation_retains_actual_response_and_respects_declared_capabilities()
+    {
+        use crate::rest_protocol::test_server::{Reply, Script, TestServer};
+        use novarocks_spi::connector::{
+            ConnectorCatalogMutationReceiving, ConnectorStorageTableIdentifier,
+        };
+        let path = "/v1/namespaces/db/views";
+        let load = "/v1/namespaces/db/views/v";
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../rest_protocol/tests/fixtures/views/mv-spec.load-view.json"
+        ))
+        .unwrap();
+        for (storage_enabled, code) in [(true, 200), (true, 409), (true, 503), (false, 200)] {
+            let server = TestServer::start(
+                Script::new()
+                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                    .on("GET", load, Reply::status(404))
+                    .on("GET", "/v1/namespaces/db/tables/v", Reply::status(404))
+                    .on("POST", path, Reply::json(code, &fixture)),
+            );
+            let (executor, provider) = rest_provider_observed(&server.url(), None, storage_enabled);
+            let lease = document_control_planning_pin(&provider)
+                .derive_mutation_lease()
+                .unwrap();
+            let mut request = view_request(&provider, "create");
+            let ConnectorCatalogMutationOperation::CreateView {
+                view, definition, ..
+            } = request.operation
+            else {
+                panic!("view fixture supplies create request facts")
+            };
+            request.operation = ConnectorCatalogMutationOperation::MaterializedView(
+                ConnectorMaterializedViewMutation::Create {
+                    view,
+                    definition,
+                    storage_table: ConnectorStorageTableIdentifier {
+                        namespace: vec![Arc::from("db")].into(),
+                        name: "__novarocks_mv_storage_requested".into(),
+                        catalog: None,
+                    },
+                    properties: vec![("comment".into(), "original".into())],
+                    policy: CreatePolicy::FailIfExists,
+                },
+            );
+            let receiving = ConnectorCatalogMutationReceiving::new();
+            executor
+                .block_on(lease.execute_async_in(request, &receiving))
+                .unwrap();
+            let observation = receiving.observation();
+            assert_eq!(observation.validation(), Some(&Ok(())));
+            assert!(observation.provider_exited());
+            let writes = server.requests_to("POST", path);
+            if storage_enabled {
+                assert_eq!(writes.len(), 1);
+                let wire: serde_json::Value = serde_json::from_slice(&writes[0].body).unwrap();
+                assert_eq!(
+                    wire["view-version"]["storage-table"],
+                    serde_json::json!({
+                        "namespace": ["db"], "name": "__novarocks_mv_storage_requested"
+                    })
+                );
+                assert!(
+                    wire["view-version"]["summary"]
+                        .get("novarocks.operation-id")
+                        .is_none()
+                );
+            } else {
+                assert!(writes.is_empty());
+                assert_eq!(server.count("GET", load), 0);
+            }
+            match (storage_enabled, code, observation.raw_outcome()) {
+                (
+                    true,
+                    200,
+                    Some(Ok(ExternalMutationOutcome::KnownCommitted {
+                        receipt,
+                        effect: ExternalMutationEffect::Applied,
+                        ..
+                    })),
+                ) => {
+                    let current = receipt.committed_view().unwrap().as_ref().unwrap();
+                    assert_eq!(
+                        uuid::Uuid::from_bytes(current.version.uuid).to_string(),
+                        "b2a12651-3038-4a72-8a31-5027ab84da35"
+                    );
+                    let ConnectorObjectKind::MaterializedView { storage_table } = &current.kind
+                    else {
+                        panic!("the applied response reported a storage table")
+                    };
+                    assert_eq!(storage_table.name.as_ref(), "event_agg_mv__storage");
+                    assert!(
+                        current
+                            .definition_digest
+                            .as_ref()
+                            .is_err_and(|error| error.kind() == ConnectorErrorKind::Unsupported)
+                    );
+                    assert_eq!(
+                        server.count("GET", load),
+                        1,
+                        "only the preflight reads by name"
+                    );
+                }
+                (
+                    true,
+                    409,
+                    Some(Ok(ExternalMutationOutcome::KnownUncommitted { failure, .. })),
+                ) => assert_eq!(failure.kind(), ConnectorMutationFailureKind::AlreadyExists),
+                (false, _, Some(Ok(ExternalMutationOutcome::KnownUncommitted { failure, .. }))) => {
+                    assert_eq!(failure.kind(), ConnectorMutationFailureKind::Unsupported)
+                }
+                (true, 503, Some(Ok(ExternalMutationOutcome::CommitUnknown { .. }))) => {}
+                (_, _, other) => panic!("unexpected materialized view create outcome: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn async_view_pages_keep_terminal_evidence_and_local_classification_errors() {
+        use crate::rest_protocol::test_server::{Reply, Script, TestServer};
+        use novarocks_spi::connector::{
+            ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorNamespaceIdentity,
+            ConnectorViewMetadata, ConnectorViewPageRequest,
+        };
+        let path = "/v1/namespaces/db/views";
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../rest_protocol/tests/fixtures/views/mv-spec.load-view.json"
+        ))
+        .unwrap();
+        let server = TestServer::start(Script::new()
+            .on_fn("GET", path, |request, _| if request.query().unwrap().contains("pageToken=next") {
+                Reply::json(200, &serde_json::json!({"identifiers":[{"namespace":["db"],"name":"materialized"},{"namespace":["db"],"name":"broken"}]}))
+            } else {
+                Reply::json(200, &serde_json::json!({"identifiers":[{"namespace":["db"],"name":"first"}],"next-page-token":"next"}))
+            })
+            .on("GET", "/v1/config", Reply::config(&[], &[], None))
+            .on("GET", "/v1/namespaces/db/views/materialized", Reply::json(200, &fixture))
+            .on("GET", "/v1/namespaces/db/views/broken", Reply::status(403)));
+        let (executor, provider) = variant_definition_provider(&server.url());
+        let page = |page_token| ConnectorViewPageRequest {
+            listing: ConnectorListViewsRequest {
+                namespace: ConnectorNamespaceIdentity {
+                    instance_id: provider.descriptor().instance_id.clone(),
+                    namespace: "db".into(),
+                },
+                context: context(),
+                page_size: ConnectorListingPageSize::new(2).unwrap(),
+            },
+            page_token,
+        };
+        let names = executor
+            .block_on(provider.list_view_page(page(None)))
+            .unwrap();
+        assert_eq!(names.views[0].view.as_ref(), "first");
+        assert_eq!(names.next_page_token.as_deref(), Some("next"));
+        assert_eq!(server.count("GET", "/v1/namespaces/db/views/first"), 0);
+        let kinds = executor
+            .block_on(provider.classify_view_page(page(names.next_page_token)))
+            .unwrap();
+        assert!(kinds.next_page_token.is_none());
+        assert_eq!(kinds.views.len(), 2);
+        assert!(matches!(
+            kinds.views[0].kind,
+            Ok(ConnectorObjectKind::MaterializedView { .. })
+        ));
+        assert_eq!(
+            kinds.views[1].kind.as_ref().unwrap_err().kind(),
+            ConnectorErrorKind::PermissionDenied
+        );
+        assert_eq!(server.count("GET", path), 2);
+        assert_eq!(
+            server.count("GET", "/v1/namespaces/db/views/materialized"),
+            1
+        );
+        assert_eq!(server.count("GET", "/v1/namespaces/db/views/broken"), 1);
+    }
+
+    #[test]
+    fn async_foreign_materialized_view_metadata_operations_use_only_view_endpoints() {
+        use crate::rest_protocol::test_server::{Reply, Script, TestServer};
+        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
+        let source = "/v1/namespaces/db/views/v";
+        let rename = "/v1/views/rename";
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../rest_protocol/tests/fixtures/views/mv-with-catalog.load-view.json"
+        ))
+        .unwrap();
+        for action in ["rename", "drop", "patch", "wrong-uuid"] {
+            let mut updated = fixture.clone();
+            updated["metadata"]["properties"]
+                .as_object_mut()
+                .unwrap()
+                .remove("comment");
+            updated["metadata"]["properties"]["owner"] = "new-owner".into();
+            let server = TestServer::start(
+                Script::new()
+                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                    .on("GET", source, Reply::json(200, &fixture))
+                    .on(
+                        "GET",
+                        "/v1/namespaces/target/tables/renamed",
+                        Reply::status(404),
+                    )
+                    .on("POST", rename, Reply::status(204))
+                    .on("DELETE", source, Reply::status(204))
+                    .on("POST", source, Reply::json(200, &updated)),
+            );
+            let (executor, provider) = variant_definition_provider(&server.url());
+            let lease = document_control_planning_pin(&provider)
+                .derive_mutation_lease()
+                .unwrap();
+            let mut request = view_request(&provider, "drop");
+            let ConnectorCatalogMutationOperation::DropView { view, .. } = request.operation else {
+                unreachable!()
+            };
+            let expected_uuid = uuid::Uuid::parse_str("b2a12651-3038-4a72-8a31-5027ab84da35")
+                .unwrap()
+                .into_bytes();
+            let operation = match action {
+                "rename" => ConnectorMaterializedViewMutation::Rename {
+                    expected_uuid,
+                    target: novarocks_spi::connector::ConnectorViewIdentity {
+                        instance_id: view.instance_id.clone(),
+                        namespace: "target".into(),
+                        view: "renamed".into(),
+                    },
+                    view,
+                },
+                "drop" => ConnectorMaterializedViewMutation::Drop {
+                    view,
+                    expected_uuid,
+                    policy: DropPolicy::FailIfMissing,
+                },
+                "patch" => ConnectorMaterializedViewMutation::PatchProperties {
+                    view,
+                    expected_uuid,
+                    changes: vec![
+                        ConnectorPropertyChange::Set {
+                            key: "owner".into(),
+                            value: "new-owner".into(),
+                        },
+                        ConnectorPropertyChange::Unset {
+                            key: "comment".into(),
+                            if_exists: false,
+                        },
+                    ],
+                },
+                _ => ConnectorMaterializedViewMutation::Drop {
+                    view,
+                    expected_uuid: [1; 16],
+                    policy: DropPolicy::FailIfMissing,
+                },
+            };
+            request.operation = ConnectorCatalogMutationOperation::MaterializedView(operation);
+            let receiving = ConnectorCatalogMutationReceiving::new();
+            executor
+                .block_on(lease.execute_async_in(request, &receiving))
+                .unwrap();
+            let observation = receiving.observation();
+            assert_eq!(observation.validation(), Some(&Ok(())));
+            let outcome = observation.raw_outcome().unwrap().as_ref().unwrap();
+            if action == "wrong-uuid" {
+                let ExternalMutationOutcome::KnownUncommitted { failure, .. } = outcome else {
+                    panic!("a foreign UUID must refuse before dispatch: {outcome:?}")
+                };
+                assert_eq!(failure.kind(), ConnectorMutationFailureKind::Conflict);
+                assert_eq!(server.count("DELETE", source), 0);
+                continue;
+            }
+            let ExternalMutationOutcome::KnownCommitted {
+                receipt,
+                effect: ExternalMutationEffect::Applied,
+                ..
+            } = outcome
+            else {
+                panic!("unexpected view mutation outcome: {outcome:?}")
+            };
+            match action {
+                "rename" => {
+                    let writes = server.requests_to("POST", rename);
+                    assert_eq!(writes.len(), 1);
+                    assert_eq!(writes[0].target, rename);
+                    let body: serde_json::Value = serde_json::from_slice(&writes[0].body).unwrap();
+                    assert_eq!(
+                        body,
+                        serde_json::json!({
+                            "source":{"namespace":["db"],"name":"v"},
+                            "destination":{"namespace":["target"],"name":"renamed"},
+                        })
+                    );
+                }
+                "drop" => {
+                    let writes = server.requests_to("DELETE", source);
+                    assert_eq!(writes.len(), 1);
+                    assert_eq!(writes[0].target, source);
+                    assert!(writes[0].body.is_empty());
+                }
+                _ => {
+                    let writes = server.requests_to("POST", source);
+                    assert_eq!(writes.len(), 1);
+                    let body: serde_json::Value = serde_json::from_slice(&writes[0].body).unwrap();
+                    assert_eq!(
+                        body,
+                        serde_json::json!({
+                            "identifier":{"namespace":["db"],"name":"v"},
+                            "requirements":[{"type":"assert-view-uuid","uuid":uuid::Uuid::from_bytes(expected_uuid)}],
+                            "updates":[
+                                {"action":"set-properties","updates":{"owner":"new-owner"}},
+                                {"action":"remove-properties","removals":["comment"]},
+                            ],
+                        })
+                    );
+                    assert_eq!(
+                        receipt
+                            .committed_view()
+                            .unwrap()
+                            .as_ref()
+                            .unwrap()
+                            .version
+                            .version_id,
+                        1
+                    );
+                }
+            }
+            assert!(
+                server
+                    .requests()
+                    .iter()
+                    .all(|call| !call.path().contains("event_agg_mv__storage"))
+            );
         }
     }
     #[test]

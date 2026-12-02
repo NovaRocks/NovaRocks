@@ -612,6 +612,80 @@ pub enum ConnectorDropTableDataDisposition {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum ConnectorMaterializedViewMutation {
+    Create {
+        view: ConnectorViewIdentity,
+        definition: ConnectorViewDefinition,
+        storage_table: super::ConnectorStorageTableIdentifier,
+        properties: Vec<(Arc<str>, Arc<str>)>,
+        policy: CreatePolicy,
+    },
+    Replace {
+        view: ConnectorViewIdentity,
+        expected_uuid: [u8; 16],
+        definition: ConnectorViewDefinition,
+        storage_table: super::ConnectorStorageTableIdentifier,
+        properties: Vec<(Arc<str>, Arc<str>)>,
+    },
+    PatchProperties {
+        view: ConnectorViewIdentity,
+        expected_uuid: [u8; 16],
+        changes: Vec<ConnectorPropertyChange>,
+    },
+    SetColumnComment {
+        view: ConnectorViewIdentity,
+        expected_uuid: [u8; 16],
+        column: Arc<str>,
+        comment: Option<Arc<str>>,
+    },
+    Drop {
+        view: ConnectorViewIdentity,
+        expected_uuid: [u8; 16],
+        policy: DropPolicy,
+    },
+    Rename {
+        view: ConnectorViewIdentity,
+        expected_uuid: [u8; 16],
+        target: ConnectorViewIdentity,
+    },
+}
+
+impl ConnectorMaterializedViewMutation {
+    pub fn view(&self) -> &ConnectorViewIdentity {
+        match self {
+            Self::Create { view, .. }
+            | Self::Replace { view, .. }
+            | Self::PatchProperties { view, .. }
+            | Self::SetColumnComment { view, .. }
+            | Self::Drop { view, .. }
+            | Self::Rename { view, .. } => view,
+        }
+    }
+
+    pub const fn expected_uuid(&self) -> Option<[u8; 16]> {
+        match self {
+            Self::Create { .. } => None,
+            Self::Replace { expected_uuid, .. }
+            | Self::PatchProperties { expected_uuid, .. }
+            | Self::SetColumnComment { expected_uuid, .. }
+            | Self::Drop { expected_uuid, .. }
+            | Self::Rename { expected_uuid, .. } => Some(*expected_uuid),
+        }
+    }
+
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::Create { .. } => "create-materialized-view",
+            Self::Replace { .. } => "replace-materialized-view",
+            Self::PatchProperties { .. } => "patch-materialized-view-properties",
+            Self::SetColumnComment { .. } => "comment-materialized-view-column",
+            Self::Drop { .. } => "drop-materialized-view",
+            Self::Rename { .. } => "rename-materialized-view",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 #[expect(
     clippy::large_enum_variant,
     reason = "The public mutation union keeps each DDL request as its exact owned value; boxing the table-creation payload would change the shared SPI contract"
@@ -635,12 +709,22 @@ pub enum ConnectorCatalogMutationOperation {
     },
     /// Typed marker, main-conditioned slot, or full-observation expiry intent.
     /// Each channel admits only the side effects specified by its own shape.
-    KeyedDocuments { intent: super::KeyedMutationIntent },
+    KeyedDocuments {
+        intent: super::KeyedMutationIntent,
+    },
     DropTable {
         table: ConnectorTableIdentity,
         policy: DropPolicy,
         data_disposition: ConnectorDropTableDataDisposition,
         managed: Option<ConnectorManagedDropFence>,
+    },
+    /// Request catalog-owned whole-table deletion for an observed object.
+    /// Named properties are the caller's ownership predicates. None requires
+    /// absence. The connector rechecks them on the same object before sending.
+    PurgeTable {
+        table: ConnectorTableIdentity,
+        expected_object_id: ConnectorTableObjectId,
+        expected_properties: Vec<(Arc<str>, Option<Arc<str>>)>,
     },
     CreateView {
         view: ConnectorViewIdentity,
@@ -653,6 +737,7 @@ pub enum ConnectorCatalogMutationOperation {
         view: ConnectorViewIdentity,
         policy: DropPolicy,
     },
+    MaterializedView(ConnectorMaterializedViewMutation),
     AlterSchema {
         table: ConnectorTableIdentity,
         changes: Vec<ConnectorSchemaChange>,
@@ -727,8 +812,10 @@ impl ConnectorCatalogMutationOperation {
             Self::CreateTable { .. } => "create-table",
             Self::KeyedDocuments { .. } => "keyed-documents",
             Self::DropTable { .. } => "drop-table",
+            Self::PurgeTable { .. } => "purge-table",
             Self::CreateView { .. } => "create-view",
             Self::DropView { .. } => "drop-view",
+            Self::MaterializedView(operation) => operation.kind(),
             Self::AlterSchema { .. } => "alter-schema",
             Self::SetTableProperties { .. } => "set-table-properties",
             Self::AlterProperties { .. } => "alter-properties",
@@ -777,6 +864,7 @@ pub struct ConnectorCatalogMutationReceipt {
     provider_version: Option<Bytes>,
     committed_version: Option<ConnectorCommittedVersion>,
     resulting_row_count: Option<u64>,
+    committed_view: Option<Box<Result<super::ConnectorCurrentView, ConnectorError>>>,
 }
 
 impl ConnectorCatalogMutationReceipt {
@@ -804,6 +892,7 @@ impl ConnectorCatalogMutationReceipt {
             provider_version,
             committed_version: None,
             resulting_row_count: None,
+            committed_view: None,
         })
     }
 
@@ -871,6 +960,20 @@ impl ConnectorCatalogMutationReceipt {
     }
     pub const fn resulting_row_count(&self) -> Option<u64> {
         self.resulting_row_count
+    }
+
+    /// Attach the projection of the original write response. A failed
+    /// projection preserves the independently established catalog effect.
+    pub fn with_committed_view(
+        mut self,
+        view: Result<super::ConnectorCurrentView, ConnectorError>,
+    ) -> Self {
+        self.committed_view = Some(Box::new(view));
+        self
+    }
+
+    pub fn committed_view(&self) -> Option<&Result<super::ConnectorCurrentView, ConnectorError>> {
+        self.committed_view.as_deref()
     }
 }
 

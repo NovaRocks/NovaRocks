@@ -92,6 +92,15 @@ pub struct MvSourcePathBinding {
     pub fields: Vec<MvSourceFieldBinding>,
     pub leaf_type: ProviderSourceType,
     pub whole_subtree: bool,
+    pub read_declaration: MvSourceBindingFact,
+}
+
+/// Row visibility evidence for the observed endpoint. A nonempty endpoint
+/// requires the physical read/delete closure to prove mapping equivalence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MvSourceEndpointVisibility {
+    NoSnapshot,
+    Unproven { snapshot_id: i64 },
 }
 
 /// The original Provider authors the domain, version and bytes. The digest
@@ -132,6 +141,9 @@ pub struct MvSourceBindingObservation {
     pub path_fact: MvSourceBindingFact,
     pub type_fact: MvSourceBindingFact,
     pub read_declarations_fact: MvSourceBindingFact,
+    /// The complete Provider mapping, including hidden equality-delete keys.
+    pub complete_name_mapping: Option<MvSourceBindingFact>,
+    pub endpoint_visibility: MvSourceEndpointVisibility,
 }
 
 /// One source-schema field whose provider-owned identity is safe to persist

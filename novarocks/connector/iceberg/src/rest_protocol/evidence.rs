@@ -125,6 +125,7 @@ pub(crate) enum MutationEndpoint {
     DropTable,
     DropNamespace,
     DropView,
+    RenameView,
 }
 
 /// The minimal view a success response of an endpoint decodes to.
@@ -136,7 +137,7 @@ pub(crate) enum ResponseShape {
 }
 
 impl MutationEndpoint {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::TableCommit,
         Self::CtasFinalCommit,
         Self::CreateTable,
@@ -147,6 +148,7 @@ impl MutationEndpoint {
         Self::DropTable,
         Self::DropNamespace,
         Self::DropView,
+        Self::RenameView,
     ];
 
     /// The primary success status of this endpoint: 204 for drops, 200
@@ -156,13 +158,16 @@ impl MutationEndpoint {
     /// say -- stays unknown.
     pub(crate) fn success_status(self) -> u16 {
         match self {
-            Self::DropTable | Self::DropNamespace | Self::DropView => 204,
+            Self::DropTable | Self::DropNamespace | Self::DropView | Self::RenameView => 204,
             _ => 200,
         }
     }
 
     pub(crate) fn is_drop(self) -> bool {
-        matches!(self, Self::DropTable | Self::DropNamespace | Self::DropView)
+        matches!(
+            self,
+            Self::DropTable | Self::DropNamespace | Self::DropView | Self::RenameView
+        )
     }
 
     /// The statuses whose body the dispatch hands to the classifier: the
@@ -192,7 +197,7 @@ impl MutationEndpoint {
             }
             Self::CreateNamespace => Some(ResponseShape::Namespace),
             Self::CreateView | Self::ReplaceView => Some(ResponseShape::View),
-            Self::DropTable | Self::DropNamespace | Self::DropView => None,
+            Self::DropTable | Self::DropNamespace | Self::DropView | Self::RenameView => None,
         }
     }
 
@@ -208,6 +213,7 @@ impl MutationEndpoint {
             Self::DropTable => "drop table",
             Self::DropNamespace => "drop namespace",
             Self::DropView => "drop view",
+            Self::RenameView => "rename view",
         }
     }
 }
@@ -471,6 +477,10 @@ impl AttributionExpectation {
 
     pub(crate) fn drop_view() -> Self {
         Self::infallible(MutationEndpoint::DropView, ExpectedIdentity::Unknown)
+    }
+
+    pub(crate) fn rename_view() -> Self {
+        Self::infallible(MutationEndpoint::RenameView, ExpectedIdentity::Unknown)
     }
 
     pub(crate) fn endpoint(&self) -> MutationEndpoint {
@@ -1337,6 +1347,7 @@ mod tests {
             E::DropTable => AttributionExpectation::drop_table(),
             E::DropNamespace => AttributionExpectation::drop_namespace(),
             E::DropView => AttributionExpectation::drop_view(),
+            E::RenameView => AttributionExpectation::rename_view(),
         }
     }
 
@@ -1376,7 +1387,7 @@ mod tests {
             E::CreateView | E::ReplaceView => Some(format!(
                 r#"{{"metadata-location":"s3://v/m.json","metadata":{{"view-uuid":"{TABLE_UUID}"}}}}"#
             )),
-            E::DropTable | E::DropNamespace | E::DropView => None,
+            E::DropTable | E::DropNamespace | E::DropView | E::RenameView => None,
         }
     }
 
@@ -1452,7 +1463,7 @@ mod tests {
     fn success_statuses_follow_the_endpoint_table() {
         for endpoint in E::ALL {
             let expected = match endpoint {
-                E::DropTable | E::DropNamespace | E::DropView => 204,
+                E::DropTable | E::DropNamespace | E::DropView | E::RenameView => 204,
                 _ => 200,
             };
             assert_eq!(endpoint.success_status(), expected, "{endpoint:?}");
