@@ -81,7 +81,7 @@ enum InventoryKind {
 }
 
 enum InventoryRow {
-    Public(MaterializedViewFacts),
+    Public(Box<MaterializedViewFacts>),
     OrphanStorage(MvStorageOrphanFacts),
 }
 #[async_trait]
@@ -95,11 +95,10 @@ enum Response {
     Discovery(Result<Option<Box<DiscoveredRelation>>, SystemTableError>),
     PublicView(Result<Option<Box<ConnectorCurrentView>>, SystemTableError>),
     Exists(Result<bool, SystemTableError>),
-    // Keep one loaded row with the original response without inflating every
-    // other receiving variant. The Box changes layout, not payload custody.
+    // Keep the loaded row and the original cursor in the same response.
     Next(
         Box<dyn OwnedMvInventory>,
-        Result<Option<Box<InventoryRow>>, SystemTableError>,
+        Result<Option<InventoryRow>, SystemTableError>,
     ),
     Current(Result<Vec<MvSourceObservation>, SystemTableError>),
 }
@@ -517,13 +516,13 @@ impl FrontendSystemTableFacts {
         self.install(Box::pin(async move {
             let mut inventory = inventory;
             let result = inventory.next().await;
-            Response::Next(inventory, result.map(|facts| facts.map(Box::new)))
+            Response::Next(inventory, result)
         }))?;
         let Response::Next(inventory, result) = self.receive().await else {
             panic!("original MV inventory response");
         };
         self.io.lock().unwrap_or_else(|p| p.into_inner()).inventory = Some(inventory);
-        result.map(|facts| facts.map(|facts| *facts))
+        result
     }
 }
 struct InventoryBorrow {
@@ -533,7 +532,7 @@ struct InventoryBorrow {
 impl MaterializedViewInventory for InventoryBorrow {
     async fn next(&mut self) -> Result<Option<MaterializedViewFacts>, SystemTableError> {
         match self.source.next_inventory().await? {
-            Some(InventoryRow::Public(row)) => Ok(Some(row)),
+            Some(InventoryRow::Public(row)) => Ok(Some(*row)),
             Some(InventoryRow::OrphanStorage(_)) => Err(invalid_inventory_row()),
             None => Ok(None),
         }
@@ -741,7 +740,7 @@ impl OwnedMvInventory for LakeMvInventory {
                 .project_mv_public_view(&scope.pin, public, freshness, definition, states)
                 .await?
             {
-                return Ok(Some(InventoryRow::Public(facts)));
+                return Ok(Some(InventoryRow::Public(Box::new(facts))));
             }
         }
     }

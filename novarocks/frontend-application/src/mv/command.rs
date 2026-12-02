@@ -461,20 +461,7 @@ impl MvCommandExecutor {
         if let Some(result) = crate::mv::domain::document_expiry::try_execute_document_expiry(
             &self.ports,
             statement,
-            current_database,
             connector_context,
-            &|catalog, target, public, operation_id, context| {
-                crate::mv::domain::staged_create::install_configured_current_projection(
-                    self.ports.management_entrance()?.as_ref(),
-                    self.ports.readiness().as_ref(),
-                    self.ports.connector_control(),
-                    catalog,
-                    target,
-                    public,
-                    operation_id,
-                    context,
-                )
-            },
         )? {
             return Ok(Some(result));
         }

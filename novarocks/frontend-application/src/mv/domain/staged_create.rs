@@ -37,6 +37,7 @@ use novarocks_mv_application::management::{
 use novarocks_mv_application::persistence::codec::{DefinitionDocument, InterpretationDocument};
 use novarocks_mv_application::persistence::definition::MvAcceleratorSourceRevision;
 use novarocks_mv_application::persistence::publication_facts::MvPublicationInputs;
+use novarocks_mv_application::readiness::MvCurrentProjectionRequest;
 use novarocks_spi::connector::document_storage::{
     ConnectorDocumentManagementAdmission, ConnectorDocumentManagementAdmissionRequest,
     ConnectorDocumentManagementOperation, ConnectorDocumentPublicationSlotUpdate,
@@ -77,25 +78,21 @@ pub(crate) fn install_configured_current_projection(
     entrance: &ManagementEntrance,
     readiness: &crate::mv::domain::readiness::MvReadinessPort,
     connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
-    catalog: CatalogHandle,
-    target: novarocks_mv_application::product::MvTarget,
+    request: MvCurrentProjectionRequest,
     public: &novarocks_spi::connector::ConnectorCurrentView,
     operation_id: uuid::Uuid,
-    context: ConnectorRequestContext,
 ) -> Result<(), String> {
-    install_current_projection(
+    let source = ManagedTargetCurrentSource {
         entrance,
-        readiness,
         connector_control,
-        catalog,
-        target,
         public,
-        operation_id,
-        None,
-        MvConvergence::CommittedEffect,
-        context,
-        "configured",
-    )
+        published: None,
+        convergence: MvConvergence::CommittedEffect,
+    };
+    readiness
+        .observe_current_and_install(operation_id, request, &source)
+        .map(|_| ())
+        .map_err(|error| format!("install the configured MV Current projection: {error}"))
 }
 
 pub(crate) fn metadata_only_current_matches(
@@ -124,37 +121,6 @@ pub(crate) fn metadata_only_current_matches(
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PublishedOutput {
     pub(crate) snapshot_id: i64,
-}
-
-#[cfg(novarocks_dev_controls)]
-fn install_current_projection(
-    entrance: &ManagementEntrance,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
-    connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
-    catalog: CatalogHandle,
-    target: novarocks_mv_application::product::MvTarget,
-    public: &novarocks_spi::connector::ConnectorCurrentView,
-    operation_id: uuid::Uuid,
-    published: Option<PublishedOutput>,
-    convergence: MvConvergence,
-    context: ConnectorRequestContext,
-    effect: &str,
-) -> Result<(), String> {
-    let request = novarocks_mv_application::readiness::MvCurrentProjectionRequest::try_new(
-        catalog, target, context,
-    )
-    .map_err(|error| format!("prepare the {effect} MV Current observation: {error}"))?;
-    let source = ManagedTargetCurrentSource {
-        entrance,
-        connector_control,
-        public,
-        published,
-        convergence,
-    };
-    readiness
-        .observe_current_and_install(operation_id, request, &source)
-        .map(|_| ())
-        .map_err(|error| format!("install the {effect} MV Current projection: {error}"))
 }
 
 /// Borrowed services for one original Current projection; owns no request state.
@@ -186,9 +152,7 @@ async fn install_current_projection_async_in(
         metadata_cpu,
         registration,
     } = services;
-    let request = novarocks_mv_application::readiness::MvCurrentProjectionRequest::try_new(
-        catalog, target, context,
-    )?;
+    let request = MvCurrentProjectionRequest::try_new(catalog, target, context)?;
     let source = OriginalManagedTargetCurrentSource {
         entrance,
         connector_control,
@@ -267,26 +231,16 @@ pub(crate) async fn install_admitted_current_projection_async_in(
 }
 
 pub(crate) async fn install_published_current_projection_async_in(
-    entrance: &ManagementEntrance,
-    readiness: &crate::mv::domain::readiness::MvReadinessExecution,
-    connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
+    services: CurrentProjectionServices<'_>,
     catalog: CatalogHandle,
     target: novarocks_mv_application::product::MvTarget,
     operation_id: uuid::Uuid,
     published: Option<PublishedOutput>,
     context: ConnectorRequestContext,
-    metadata_cpu: &CurrentProjectionMetadataCpu,
-    registration: &CurrentProjectionCapture,
     public: &novarocks_spi::connector::ConnectorCurrentView,
 ) -> Result<(), novarocks_mv_application::readiness::MvProjectionError> {
     install_current_projection_async_in(
-        CurrentProjectionServices {
-            entrance,
-            readiness,
-            connector_control,
-            metadata_cpu,
-            registration,
-        },
+        services,
         catalog,
         target,
         operation_id,

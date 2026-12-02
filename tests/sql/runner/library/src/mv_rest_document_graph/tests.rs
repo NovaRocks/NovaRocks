@@ -907,7 +907,7 @@ fn retained_publications_use_their_own_b4_and_l4_after_view_replacement() {
         .windows(32)
         .position(|slice| slice == [b'd'; 32])
         .unwrap();
-    for digest in [b'c', b'd'] {
+    for digest in *b"cd" {
         let mut l = vec![8, 4];
         proto_bytes(&mut l, 10, &[digest; 32]);
         let l = insert_version(

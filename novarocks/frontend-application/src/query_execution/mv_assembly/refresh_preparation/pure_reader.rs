@@ -320,12 +320,14 @@ async fn prepare_refresh_inner(
                 &mut captured,
                 input,
                 &plan.contract,
-                projection,
+                IncrementalRefreshGeneration {
+                    installed: projection,
+                    original_current: &refresh.original_current,
+                    replay: refresh.replay.as_ref(),
+                },
                 &refresh.canonical_query,
                 &request.attempt,
                 refresh.can_incrementally_refresh,
-                &refresh.original_current,
-                refresh.replay.as_ref(),
                 observed_binding.clone(),
             )
             .await?
@@ -2104,19 +2106,29 @@ async fn estimate_content_admission(
     )
 }
 
+struct IncrementalRefreshGeneration<'a> {
+    installed: &'a StoredKeyedMvProjection,
+    original_current:
+        &'a novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+    replay: Option<&'a Arc<PendingFence>>,
+}
+
 async fn prepare_frontend_incremental_write(
     io: &MvRefreshPreparationIo,
     captured: &mut CapturedPreparation,
     input: &MvRefreshPreparationInput,
     contract: &RefreshPlanContract,
-    installed: &StoredKeyedMvProjection,
+    generation: IncrementalRefreshGeneration<'_>,
     canonical_query: &novarocks_parser::ast::Query,
     attempt: &MvRefreshAttemptIdentity,
     can_incrementally_refresh: bool,
-    original_current: &novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-    replay: Option<&Arc<PendingFence>>,
     observed_binding: ConnectorProviderBindingKey,
 ) -> Result<PreparedIncrementalRefreshWork, PreparationError> {
+    let IncrementalRefreshGeneration {
+        installed,
+        original_current,
+        replay,
+    } = generation;
     let source = &input.source;
     let current_catalog = input.current_catalog.as_deref();
     let current_database = input.current_database.as_str();

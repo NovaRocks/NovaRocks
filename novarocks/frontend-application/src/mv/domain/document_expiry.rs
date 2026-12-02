@@ -13,20 +13,22 @@ use novarocks_mv_application::management::{
     ManagementTimestamp,
 };
 use novarocks_mv_application::persistence::keyed_documents::resolve_current_view_documents;
+use novarocks_mv_application::readiness::MvCurrentProjectionRequest;
 use novarocks_parser::ast::LiteralKind;
 use novarocks_query_application::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_query_application::sql::PreparedMaintenanceCall;
 use novarocks_spi::connector::{
-    CatalogHandle, ConnectorCatalogMutationOperation, ConnectorControlResolver,
-    ConnectorCurrentView, ConnectorDocumentManagementAdmissionRequest,
-    ConnectorDocumentManagementOperation, ConnectorInstanceId, ConnectorMutationOperationId,
-    ConnectorRequestContext, ConnectorViewIdentity, ExternalMutationFinalization,
-    FullKeyedDocumentView, KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation,
-    KeyedMutationIntent, KeyedSnapshotObservation,
+    ConnectorCatalogMutationOperation, ConnectorControlResolver,
+    ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
+    ConnectorInstanceId, ConnectorMutationOperationId, ConnectorRequestContext,
+    ConnectorViewIdentity, ExternalMutationFinalization, FullKeyedDocumentView,
+    KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation, KeyedMutationIntent,
+    KeyedSnapshotObservation,
 };
 use uuid::Uuid;
 
 use super::iceberg_refresh::IcebergMvCorePorts;
+use super::staged_create::install_configured_current_projection;
 use crate::catalog_application::query_catalog::relation::{
     NamedViewStorage, observe_public_view, observe_public_view_storage,
 };
@@ -182,15 +184,7 @@ fn plan_remove_snapshots(
 pub(crate) fn try_execute_document_expiry(
     ports: &IcebergMvCorePorts,
     call: &PreparedMaintenanceCall,
-    _current_database: &str,
     context: &ConnectorRequestContext,
-    on_committed: &dyn Fn(
-        CatalogHandle,
-        novarocks_mv_application::product::MvTarget,
-        &ConnectorCurrentView,
-        Uuid,
-        ConnectorRequestContext,
-    ) -> Result<(), String>,
 ) -> Result<Option<StatementResult>, String> {
     let Some(call) = decode_call(call)? else {
         return Ok(None);
@@ -357,12 +351,19 @@ pub(crate) fn try_execute_document_expiry(
         .map_err(|e| format!("record MV document expiry terminal: {e:?}"))?;
     match resolved {
         ResolvedCatalogMutation::KnownCommitted(completed) => {
-            on_committed(
+            let request = MvCurrentProjectionRequest::try_new(
                 catalog,
                 storage_target,
+                context.clone().after_external_effect(),
+            )
+            .map_err(|error| format!("prepare the configured MV Current observation: {error}"))?;
+            install_configured_current_projection(
+                entrance,
+                readiness.as_ref(),
+                ports.connector_control(),
+                request,
                 &public,
                 operation_uuid,
-                context.clone().after_external_effect(),
             )?;
             if let ExternalMutationFinalization::Failed(error) = completed.finalization {
                 return Err(format!(

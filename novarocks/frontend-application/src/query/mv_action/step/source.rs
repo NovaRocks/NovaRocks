@@ -25,7 +25,7 @@ use crate::mv::domain::{
     refresh::target_binding::MvTargetBinding,
     staged_create::{
         AdmittedMvDataPublication, CurrentProjectionCapture, CurrentProjectionMetadataCpu,
-        PublishedOutput,
+        CurrentProjectionServices, PublishedOutput,
         create_original::private_aggregate_create::{
             PrivateAggregateCreate, PrivateAggregateCreateInput, PrivateAggregateCreateReceiving,
         },
@@ -1762,9 +1762,13 @@ impl Body {
                     self.wake.clone(),
                 );
                 install_published_current_projection_async_in(
-                    entrance,
-                    &readiness,
-                    self.input.ports.connector_control(),
+                    CurrentProjectionServices {
+                        entrance,
+                        readiness: &readiness,
+                        connector_control: self.input.ports.connector_control(),
+                        metadata_cpu: &factory,
+                        registration: &source.project_registration,
+                    },
                     catalog,
                     ProductMvTarget::from_parts(
                         Some(physical.instance_id.as_str()),
@@ -1774,8 +1778,6 @@ impl Body {
                     *self.attempt.publication_id.as_uuid(),
                     None,
                     context,
-                    &factory,
-                    &source.project_registration,
                     public,
                 )
                 .await
@@ -1998,9 +2000,13 @@ impl Body {
         let public = target.require_public_view().map_err(connector_error)?;
         let physical = target.identity();
         install_published_current_projection_async_in(
-            entrance,
-            &readiness,
-            self.input.ports.connector_control(),
+            CurrentProjectionServices {
+                entrance,
+                readiness: &readiness,
+                connector_control: self.input.ports.connector_control(),
+                metadata_cpu: &factory,
+                registration: &source.project_registration,
+            },
             catalog,
             ProductMvTarget::from_parts(
                 Some(physical.instance_id.as_str()),
@@ -2010,8 +2016,6 @@ impl Body {
             *self.attempt.publication_id.as_uuid(),
             original_carrier,
             project.context.clone(),
-            &factory,
-            &source.project_registration,
             public,
         )
         .await

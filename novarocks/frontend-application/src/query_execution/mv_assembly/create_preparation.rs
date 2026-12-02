@@ -330,6 +330,103 @@ async fn observe_replace_target(
     })
 }
 
+struct NamedCreate {
+    view: novarocks_spi::connector::ConnectorViewIdentity,
+    storage: novarocks_spi::connector::ConnectorStorageTableIdentifier,
+}
+
+impl NamedCreate {
+    fn new(
+        planning: &ConnectorControlPlanningPin,
+        target: &crate::mv::domain::refresh::target::IcebergMvTarget,
+        operation: novarocks_spi::connector::ConnectorMutationOperationId,
+    ) -> Self {
+        use novarocks_spi::connector::{
+            ConnectorStorageTableIdentifier, ConnectorViewIdentity,
+            document_storage::mv_storage_table_name,
+        };
+        let namespace: Arc<str> = target.namespace.as_str().into();
+        Self {
+            view: ConnectorViewIdentity {
+                instance_id: planning.binding().descriptor().instance_id.clone(),
+                namespace: namespace.clone(),
+                view: target.table.as_str().into(),
+            },
+            storage: ConnectorStorageTableIdentifier {
+                namespace: vec![namespace].into(),
+                name: mv_storage_table_name(operation).into(),
+                catalog: None,
+            },
+        }
+    }
+
+    async fn prepare_definition(
+        self,
+        planning: &ConnectorControlPlanningPin,
+        input: &MvCreatePreparationInput,
+        persistence: &novarocks_sql::planning::mv::SqlMvCreatePersistenceFacts,
+        replacement: Option<&ObservedMvReplacement>,
+        io: &MvRefreshPreparationIo,
+    ) -> Result<PreparedMvPublicDefinition, ConnectorError> {
+        use novarocks_spi::connector::{
+            ConnectorViewColumn, ConnectorViewDefinition, ConnectorViewDialect,
+        };
+        let definition = ConnectorViewDefinition {
+            dialect: ConnectorViewDialect::Trino,
+            raw_sql: input.statement.select_sql.as_str().into(),
+            default_catalog: input.current_catalog.as_deref().map(Arc::from),
+            default_namespace: input.current_database.as_str().into(),
+            columns: persistence
+                .outputs()
+                .iter()
+                .map(|output| ConnectorViewColumn {
+                    name: output.name().into(),
+                    value_type: output.function_value_type().clone(),
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        };
+        let comment = input.statement.comment.as_deref().map(Arc::from);
+        if let Some(replacement) = replacement {
+            return PreparedMvPublicDefinition::replace(
+                planning,
+                &replacement.public,
+                definition,
+                comment,
+                input.context.clone(),
+                io,
+            )
+            .await;
+        }
+        PreparedMvPublicDefinition::create(
+            planning,
+            self.view,
+            self.storage,
+            definition,
+            comment,
+            &input.context,
+        )
+    }
+}
+
+pub(crate) enum PreparedNamedCreate {
+    Apply {
+        storage: Arc<IcebergMvCreatePlan>,
+        public: Arc<PreparedMvPublicDefinition>,
+        names: Arc<Vec<PublicMvMutationObligation>>,
+        replacement: Option<Arc<ObservedMvReplacement>>,
+    },
+    AlreadyExists {
+        _names: Vec<PublicMvMutationObligation>,
+    },
+}
+
+pub(crate) struct ObservedMvReplacement {
+    pub(crate) public: ConnectorCurrentView,
+    pub(crate) storage: ConnectorTableMetadata,
+    pub(crate) current: MvKeyedObservedCurrentDocuments,
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::refresh_preparation::{
@@ -648,101 +745,4 @@ mod tests {
             .await
             .unwrap();
     }
-}
-
-struct NamedCreate {
-    view: novarocks_spi::connector::ConnectorViewIdentity,
-    storage: novarocks_spi::connector::ConnectorStorageTableIdentifier,
-}
-
-impl NamedCreate {
-    fn new(
-        planning: &ConnectorControlPlanningPin,
-        target: &crate::mv::domain::refresh::target::IcebergMvTarget,
-        operation: novarocks_spi::connector::ConnectorMutationOperationId,
-    ) -> Self {
-        use novarocks_spi::connector::{
-            ConnectorStorageTableIdentifier, ConnectorViewIdentity,
-            document_storage::mv_storage_table_name,
-        };
-        let namespace: Arc<str> = target.namespace.as_str().into();
-        Self {
-            view: ConnectorViewIdentity {
-                instance_id: planning.binding().descriptor().instance_id.clone(),
-                namespace: namespace.clone(),
-                view: target.table.as_str().into(),
-            },
-            storage: ConnectorStorageTableIdentifier {
-                namespace: vec![namespace].into(),
-                name: mv_storage_table_name(operation).into(),
-                catalog: None,
-            },
-        }
-    }
-
-    async fn prepare_definition(
-        self,
-        planning: &ConnectorControlPlanningPin,
-        input: &MvCreatePreparationInput,
-        persistence: &novarocks_sql::planning::mv::SqlMvCreatePersistenceFacts,
-        replacement: Option<&ObservedMvReplacement>,
-        io: &MvRefreshPreparationIo,
-    ) -> Result<PreparedMvPublicDefinition, ConnectorError> {
-        use novarocks_spi::connector::{
-            ConnectorViewColumn, ConnectorViewDefinition, ConnectorViewDialect,
-        };
-        let definition = ConnectorViewDefinition {
-            dialect: ConnectorViewDialect::Trino,
-            raw_sql: input.statement.select_sql.as_str().into(),
-            default_catalog: input.current_catalog.as_deref().map(Arc::from),
-            default_namespace: input.current_database.as_str().into(),
-            columns: persistence
-                .outputs()
-                .iter()
-                .map(|output| ConnectorViewColumn {
-                    name: output.name().into(),
-                    value_type: output.function_value_type().clone(),
-                })
-                .collect::<Vec<_>>()
-                .into(),
-        };
-        let comment = input.statement.comment.as_deref().map(Arc::from);
-        if let Some(replacement) = replacement {
-            return PreparedMvPublicDefinition::replace(
-                planning,
-                &replacement.public,
-                definition,
-                comment,
-                input.context.clone(),
-                io,
-            )
-            .await;
-        }
-        PreparedMvPublicDefinition::create(
-            planning,
-            self.view,
-            self.storage,
-            definition,
-            comment,
-            &input.context,
-        )
-    }
-}
-
-pub(crate) enum PreparedNamedCreate {
-    Apply {
-        storage: Arc<IcebergMvCreatePlan>,
-        public: Arc<PreparedMvPublicDefinition>,
-        names: Arc<Vec<PublicMvMutationObligation>>,
-        replacement: Option<Arc<ObservedMvReplacement>>,
-    },
-    AlreadyExists {
-        _names: Vec<PublicMvMutationObligation>,
-    },
-}
-
-pub(crate) struct ObservedMvReplacement {
-    pub(crate) public: ConnectorCurrentView,
-    pub(crate) storage: ConnectorTableMetadata,
-    pub(crate) current: MvKeyedObservedCurrentDocuments,
 }
