@@ -19,22 +19,22 @@ _col0	_col1	_col2	_col3
 10000	10000	714	714
 
 -- query 16
--- legacy
+-- types	bigint	bigint	bigint	bigint
 _col0	_col1	_col2	_col3
 40000	40000	40000	40000
 
 -- query 17
--- legacy
+-- types	bigint	bigint	bigint	bigint
 _col0	_col1	_col2	_col3
 40000	40000	40000	40000
 
 -- query 18
--- legacy
+-- types	bigint	bigint	bigint	bigint
 _col0	_col1	_col2	_col3
 40000	40000	40000	40000
 
 -- query 19
--- legacy
+-- types	bigint	bigint	bigint	bigint
 _col0	_col1	_col2	_col3
 40000	40000	40000	40000
 
@@ -59,22 +59,22 @@ _col0	_col1	_col2	_col3
 572	572	572	572
 
 -- query 24
--- legacy
+-- types	bigint	bigint	bigint	bigint
 _col0	_col1	_col2	_col3
 36000	36000	36000	36000
 
 -- query 25
--- legacy
+-- types	bigint	bigint	bigint	bigint
 _col0	_col1	_col2	_col3
 36000	36000	36000	36000
 
 -- query 26
--- legacy
+-- types	bigint	bigint	bigint	bigint
 _col0	_col1	_col2	_col3
 36000	36000	36000	36000
 
 -- query 27
--- legacy
+-- types	bigint	bigint	bigint	bigint
 _col0	_col1	_col2	_col3
 36000	36000	36000	36000
 
@@ -99,22 +99,22 @@ _col0	_col1	_col2	_col3
 428	428	428	428
 
 -- query 32
--- legacy
+-- types	bigint	bigint	bigint	bigint
 _col0	_col1	_col2	_col3
 20000	20000	20000	20000
 
 -- query 33
--- legacy
+-- types	bigint	bigint	bigint	bigint
 _col0	_col1	_col2	_col3
 20000	20000	20000	20000
 
 -- query 34
--- legacy
+-- types	bigint	bigint	bigint	bigint
 _col0	_col1	_col2	_col3
 20000	20000	20000	20000
 
 -- query 35
--- legacy
+-- types	bigint	bigint	bigint	bigint
 _col0	_col1	_col2	_col3
 20000	20000	20000	20000
 
@@ -139,22 +139,22 @@ _col0	_col1
 714	714
 
 -- query 40
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 20000	20000
 
 -- query 41
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 20000	20000
 
 -- query 42
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 20000	20000
 
 -- query 43
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 20000	20000
 
@@ -179,22 +179,22 @@ _col0	_col1
 9286	9286
 
 -- query 48
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 0	0
 
 -- query 49
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 0	0
 
 -- query 50
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 0	0
 
 -- query 51
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 0	0
 

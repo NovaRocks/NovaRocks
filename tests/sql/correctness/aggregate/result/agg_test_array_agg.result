@@ -1,102 +1,102 @@
 -- query 17
--- legacy
+-- types	integer	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2	_col3
 1	["Tom"]	1	["Tom","Tom"]
 
 -- query 18
--- legacy
+-- types	integer	array(varchar)
 _col0	_col1
 1	["Tom"]
 
 -- query 19
--- legacy
+-- types	integer	array(varchar)	array(boolean)
 _col0	_col1	_col2
-1	["Tom"]	[1]
+1	["Tom"]	[true]
 
 -- query 20
--- legacy
+-- types	integer	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2	_col3
 1	["Tom"]	1	["Tom","Tom"]
 
 -- query 21
--- legacy
+-- types	integer	array(varchar)
 _col0	_col1
 1	["Tom"]
 
 -- query 23
--- legacy
+-- types	integer	array(varchar)	array(varchar)
 _col0	_col1	_col2
 1	["Tom","Tom"]	["Tom"]
 
 -- query 24
--- legacy
+-- types	integer	array(varchar)	array(boolean)
 _col0	_col1	_col2
-1	["Tom"]	[1]
+1	["Tom"]	[true]
 
 -- query 25
--- legacy
+-- types	integer	array(varchar)	bigint	array(varchar)
 id	_col1	_col2	_col3
 1	["Tom"]	2	["Tom","Tom"]
 
 -- query 26
--- legacy
+-- types	integer	array(varchar)
 id	_col1
 1	["Tom"]
 
 -- query 28
--- legacy
+-- types	integer	array(varchar)	array(varchar)
 id	_col1	_col2
 1	["Tom","Tom"]	["Tom"]
 
 -- query 29
--- legacy
+-- types	integer	array(varchar)	array(boolean)
 id	_col1	_col2
-1	["Tom"]	[1]
+1	["Tom"]	[true]
 
 -- query 30
--- legacy
+-- types	integer	array(varchar)	bigint	array(varchar)
 score	_col1	_col2	_col3
 80	["Tom"]	1	["Tom"]
 90	["Tom"]	1	["Tom"]
 
 -- query 31
--- legacy
+-- types	integer	array(varchar)
 score	_col1
 80	["Tom"]
 90	["Tom"]
 
 -- query 33
--- legacy
+-- types	integer	array(varchar)	array(varchar)
 score	_col1	_col2
 80	["Tom"]	["Tom"]
 90	["Tom"]	["Tom"]
 
 -- query 34
--- legacy
+-- types	integer	array(varchar)	array(boolean)
 score	_col1	_col2
-80	["Tom"]	[1]
-90	["Tom"]	[1]
+80	["Tom"]	[true]
+90	["Tom"]	[true]
 
 -- query 35
--- legacy
+-- types	integer	array(varchar)	bigint	array(varchar)
 id	_col1	_col2	_col3
 NULL	["Tom"]	2	["Tom","Tom"]
 1	["Tom"]	2	["Tom","Tom"]
 
 -- query 36
--- legacy
+-- types	integer	array(varchar)
 id	_col1
 NULL	["Tom"]
 1	["Tom"]
 
 -- query 37
--- legacy
+-- types	integer	array(varchar)	array(varchar)
 id	_col1	_col2
 NULL	["Tom","Tom"]	["Tom","Tom"]
 1	["Tom","Tom"]	["Tom","Tom"]
 
 -- query 38
--- legacy
+-- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null]	1	[null]
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
@@ -108,7 +108,7 @@ _col0	_col1	_col2
 ["李四大闹天空"]	1	["李四大闹天空"]
 
 -- query 39
--- legacy
+-- types	array(varchar)
 _col0
 [null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
 [null,"物理Phy"]
@@ -120,7 +120,7 @@ _col0
 ["英语外语美誉"]
 
 -- query 40
--- legacy
+-- types	array(varchar)	bigint
 _col0	_col1
 [null]	1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	9
@@ -132,7 +132,7 @@ _col0	_col1
 ["李四大闹天空"]	1
 
 -- query 41
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
 [null,"May","Tom","李四大闹天空","欧阳诸葛方程"]	[null,"English","数学大不列颠","英语外语美誉"]
@@ -144,7 +144,7 @@ _col0	_col1
 ["王武程咬金"]	["语文北京上海"]
 
 -- query 42
--- legacy
+-- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null]	1	[null]
 [null,"Ti"]	0	[null,"Ti"]
@@ -155,7 +155,7 @@ _col0	_col1	_col2
 ["李四大闹天空"]	1	["李四大闹天空"]
 
 -- query 43
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	["Ti",null]
@@ -166,7 +166,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 44
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	["Ti",null]
@@ -177,7 +177,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 45
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -188,7 +188,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 46
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -199,7 +199,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 47
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -210,7 +210,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 48
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -221,37 +221,37 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 49
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 50
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]
 
 -- query 51
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 52
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 53
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 54
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]
 
 -- query 55
--- legacy
+-- types	array(varchar)
 _col0
 [null,"物理Phy"]
 ["English","Math"]
@@ -262,7 +262,7 @@ _col0
 ["英语外语美誉"]
 
 -- query 56
--- legacy
+-- types	array(varchar)	bigint
 _col0	_col1
 [null]	1
 [null,"Ti"]	2
@@ -273,7 +273,7 @@ _col0	_col1
 ["李四大闹天空"]	1
 
 -- query 57
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	[null,"Ti"]
@@ -284,7 +284,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 58
--- legacy
+-- types	array(varchar)	array(integer)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	[null,99]
@@ -295,7 +295,7 @@ _col0	_col1
 ["李四大闹天空"]	[null]
 
 -- query 59
--- legacy
+-- types	array(varchar)
 _col0
 [null]
 [null,"Ti"]
@@ -306,7 +306,7 @@ _col0
 ["李四大闹天空"]
 
 -- query 60
--- legacy
+-- types	bigint
 _col0
 1
 1
@@ -317,7 +317,7 @@ _col0
 3
 
 -- query 61
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
 [null,"Ti"]	0	99
@@ -328,7 +328,7 @@ _col0	_col1	_col2
 ["李四大闹天空"]	1	NULL
 
 -- query 62
--- legacy
+-- types	bigint
 _col0
 2
 1
@@ -339,7 +339,7 @@ _col0
 1
 
 -- query 63
--- legacy
+-- types	array(unknown)	array(unknown)
 _col0	_col1
 [null]	[null]
 [null]	[null]
@@ -350,7 +350,7 @@ _col0	_col1
 [null]	[null,null,null]
 
 -- query 64
--- legacy
+-- types	array(varchar)
 _col0
 [null]
 [null,"English","数学大不列颠"]
@@ -361,7 +361,7 @@ _col0
 ["英语外语美誉"]
 
 -- query 65
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 1	1
 1	1
@@ -372,7 +372,7 @@ _col0	_col1
 3	3
 
 -- query 66
--- legacy
+-- types	array(integer)	array(varchar)	array(varchar)
 _col0	_col1	_col2
 [null]	[null]	[null]
 [null]	["英语外语美誉"]	["英语外语美誉"]
@@ -383,7 +383,7 @@ _col0	_col1	_col2
 [80,90]	["Math","English"]	["Math","English"]
 
 -- query 67
--- legacy
+-- types	array(integer)
 _col0
 [null]
 [null]
@@ -394,7 +394,7 @@ _col0
 [80,90]
 
 -- query 68
--- legacy
+-- types	array(integer)
 _col0
 [null]
 [null]
@@ -405,7 +405,7 @@ _col0
 [80,90]
 
 -- query 69
--- legacy
+-- types	array(integer)
 _col0
 [1]
 [1]
@@ -416,7 +416,7 @@ _col0
 [1]
 
 -- query 70
--- legacy
+-- types	array(integer)
 _col0
 [12]
 [12]
@@ -427,7 +427,7 @@ _col0
 [12]
 
 -- query 71
--- legacy
+-- types	array(varchar)
 _col0
 [null]
 [null,"English","数学大不列颠"]
@@ -438,7 +438,7 @@ _col0
 ["英语外语美誉"]
 
 -- query 72
--- legacy
+-- types	varchar	array(integer)	integer
 _col0	_col1	_col2
 NULL	[4]	NULL
 TiEnglish,欧阳诸葛方程数学大不列颠	[3]	98
@@ -449,7 +449,7 @@ TomEnglish,王武程咬金语文北京上海	[2]	22
 李四大闹天空英语外语美誉	[12]	NULL
 
 -- query 73
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
 [null,"Ti"]	0	99
@@ -460,7 +460,7 @@ _col0	_col1	_col2
 ["李四大闹天空"]	1	NULL
 
 -- query 74
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
 [null,"English","语文北京上海"]	1	22
@@ -471,7 +471,7 @@ _col0	_col1	_col2
 ["英语外语美誉"]	1	NULL
 
 -- query 76
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 1	1
 1	1
@@ -482,7 +482,7 @@ _col0	_col1
 3	3
 
 -- query 77
--- legacy
+-- types	array(unknown)
 _col0
 [null]
 [null]
@@ -493,7 +493,7 @@ _col0
 [null,null,null]
 
 -- query 78
--- legacy
+-- types	array(integer)
 _col0
 [null]
 [null]
@@ -504,7 +504,7 @@ _col0
 [80,90]
 
 -- query 79
--- legacy
+-- types	array(integer)
 _col0
 [null]
 [null]
@@ -515,7 +515,7 @@ _col0
 [80,90]
 
 -- query 80
--- legacy
+-- types	array(integer)
 _col0
 [1]
 [1]
@@ -526,137 +526,137 @@ _col0
 [1]
 
 -- query 81
--- legacy
+-- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 82
--- legacy
+-- types	array(varchar)
 _col0
 [null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
 
 -- query 83
--- legacy
+-- types	array(varchar)	bigint
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	9
 
 -- query 84
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 85
--- legacy
+-- types	array(varchar)	array(integer)
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,22,78,80,90,98,99]
 
 -- query 86
--- legacy
+-- types	array(varchar)
 _col0
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 87
--- legacy
+-- types	bigint
 _col0
 9
 
 -- query 88
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	99
 
 -- query 89
--- legacy
+-- types	bigint	integer
 _col0	a
 9	12
 
 -- query 90
--- legacy
+-- types	array(unknown)	array(unknown)
 _col0	_col1
 [null]	[null,null,null,null,null,null,null,null,null,null,null,null,null,null]
 
 -- query 91
--- legacy
+-- types	array(varchar)
 _col0
 [null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
 
 -- query 92
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 9	9
 
 -- query 93
--- legacy
+-- types	array(integer)	array(varchar)	array(varchar)
 _col0	_col1	_col2
 [null,22,78,80,90,98,99]	[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]	[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]
 
 -- query 94
--- legacy
+-- types	array(integer)
 _col0
 [null,22,78,80,90,98,99]
 
 -- query 95
--- legacy
+-- types	array(integer)
 _col0
 [null,22,78,80,90,98,99]
 
 -- query 96
--- types	array(bigint)
+-- types	array(integer)
 _col0
 [1]
 
 -- query 97
--- types	array(bigint)
+-- types	array(integer)
 _col0
 [12]
 
 -- query 98
--- legacy
+-- types	array(varchar)
 _col0
 [null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
 
 -- query 99
--- legacy
+-- types	varchar	array(integer)	integer
 _col0	_col1	_col2
 TiEnglish,Ti物理Phy,TomEnglish,TomEnglish,TomMath,张三掩耳盗铃Math数学欧拉方程,张三此地无银三百两英文English,李四大闹天空英语外语美誉,欧阳诸葛方程数学大不列颠,王武程咬金语文北京上海	[null,1,2,3,4,11,12]	99
 
 -- query 100
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	99
 
 -- query 101
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]	6	99
 
 -- query 103
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 104
--- legacy
+-- types	array(unknown)
 _col0
 [null,null,null,null,null,null,null,null,null,null,null,null,null,null]
 
 -- query 105
--- legacy
+-- types	array(integer)
 _col0
 [null,null,null,null,null,null,null,22,78,80,90,98,98,99]
 
 -- query 106
--- legacy
+-- types	array(integer)
 _col0
 [null,null,null,null,null,null,null,22,78,80,90,98,98,99]
 
 -- query 107
--- types	array(bigint)
+-- types	array(integer)
 _col0
 [1]
 
 -- query 109
--- legacy
+-- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null]	1	[null]
 [null,"Ti"]	0	[null,"Ti"]
@@ -667,7 +667,7 @@ _col0	_col1	_col2
 ["李四大闹天空"]	1	["李四大闹天空"]
 
 -- query 110
--- legacy
+-- types	array(varchar)
 _col0
 [null,"物理Phy"]
 ["English","Math"]
@@ -678,7 +678,7 @@ _col0
 ["英语外语美誉"]
 
 -- query 111
--- legacy
+-- types	array(varchar)	bigint
 _col0	_col1
 [null]	1
 [null,"Ti"]	2
@@ -689,7 +689,7 @@ _col0	_col1
 ["李四大闹天空"]	1
 
 -- query 112
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	[null,"Ti"]
@@ -700,7 +700,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 113
--- legacy
+-- types	array(varchar)	array(integer)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	[null,99]
@@ -711,7 +711,7 @@ _col0	_col1
 ["李四大闹天空"]	[null]
 
 -- query 114
--- legacy
+-- types	array(varchar)
 _col0
 [null]
 [null,"Ti"]
@@ -722,7 +722,7 @@ _col0
 ["李四大闹天空"]
 
 -- query 115
--- legacy
+-- types	bigint
 _col0
 1
 1
@@ -733,7 +733,7 @@ _col0
 3
 
 -- query 116
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
 [null,"Ti"]	0	99
@@ -744,7 +744,7 @@ _col0	_col1	_col2
 ["李四大闹天空"]	1	NULL
 
 -- query 117
--- legacy
+-- types	bigint
 _col0
 2
 1
@@ -755,7 +755,7 @@ _col0
 1
 
 -- query 118
--- legacy
+-- types	array(unknown)	array(unknown)
 _col0	_col1
 [null]	[null]
 [null]	[null]
@@ -766,7 +766,7 @@ _col0	_col1
 [null]	[null,null,null]
 
 -- query 119
--- legacy
+-- types	array(varchar)
 _col0
 [null]
 [null,"English","数学大不列颠"]
@@ -777,7 +777,7 @@ _col0
 ["英语外语美誉"]
 
 -- query 120
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 1	1
 1	1
@@ -788,7 +788,7 @@ _col0	_col1
 3	3
 
 -- query 121
--- legacy
+-- types	array(integer)	array(varchar)	array(varchar)
 _col0	_col1	_col2
 [null]	[null]	[null]
 [null]	["英语外语美誉"]	["英语外语美誉"]
@@ -799,7 +799,7 @@ _col0	_col1	_col2
 [80,90]	["Math","English"]	["Math","English"]
 
 -- query 122
--- legacy
+-- types	array(integer)
 _col0
 [null]
 [null]
@@ -810,7 +810,7 @@ _col0
 [80,90]
 
 -- query 123
--- legacy
+-- types	array(integer)
 _col0
 [null]
 [null]
@@ -821,7 +821,7 @@ _col0
 [80,90]
 
 -- query 124
--- legacy
+-- types	array(integer)
 _col0
 [1]
 [1]
@@ -832,7 +832,7 @@ _col0
 [1]
 
 -- query 125
--- legacy
+-- types	array(integer)
 _col0
 [12]
 [12]
@@ -843,7 +843,7 @@ _col0
 [12]
 
 -- query 126
--- legacy
+-- types	array(varchar)
 _col0
 [null]
 [null,"English","数学大不列颠"]
@@ -854,7 +854,7 @@ _col0
 ["英语外语美誉"]
 
 -- query 127
--- legacy
+-- types	varchar	array(integer)	integer
 _col0	_col1	_col2
 NULL	[4]	NULL
 TiEnglish,欧阳诸葛方程数学大不列颠	[3]	98
@@ -865,7 +865,7 @@ TomEnglish,王武程咬金语文北京上海	[2]	22
 李四大闹天空英语外语美誉	[12]	NULL
 
 -- query 128
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
 [null,"Ti"]	0	99
@@ -876,7 +876,7 @@ _col0	_col1	_col2
 ["李四大闹天空"]	1	NULL
 
 -- query 129
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
 [null,"English","语文北京上海"]	1	22
@@ -887,7 +887,7 @@ _col0	_col1	_col2
 ["英语外语美誉"]	1	NULL
 
 -- query 131
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 1	1
 1	1
@@ -898,7 +898,7 @@ _col0	_col1
 3	3
 
 -- query 132
--- legacy
+-- types	array(unknown)
 _col0
 [null]
 [null]
@@ -909,7 +909,7 @@ _col0
 [null,null,null]
 
 -- query 133
--- legacy
+-- types	array(integer)
 _col0
 [null]
 [null]
@@ -920,7 +920,7 @@ _col0
 [80,90]
 
 -- query 134
--- legacy
+-- types	array(integer)
 _col0
 [null]
 [null]
@@ -931,7 +931,7 @@ _col0
 [80,90]
 
 -- query 135
--- legacy
+-- types	array(integer)
 _col0
 [1]
 [1]
@@ -942,132 +942,132 @@ _col0
 [1]
 
 -- query 136
--- legacy
+-- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 137
--- legacy
+-- types	array(varchar)
 _col0
 [null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
 
 -- query 138
--- legacy
+-- types	array(varchar)	bigint
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	9
 
 -- query 139
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 140
--- legacy
+-- types	array(varchar)	array(integer)
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,22,78,80,90,98,99]
 
 -- query 141
--- legacy
+-- types	array(varchar)
 _col0
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 142
--- legacy
+-- types	bigint
 _col0
 9
 
 -- query 143
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	99
 
 -- query 145
--- legacy
+-- types	array(unknown)	array(unknown)
 _col0	_col1
 [null]	[null,null,null,null,null,null,null,null,null,null,null,null,null,null]
 
 -- query 146
--- legacy
+-- types	array(varchar)
 _col0
 [null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
 
 -- query 147
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 9	9
 
 -- query 148
--- legacy
+-- types	array(integer)	array(varchar)	array(varchar)
 _col0	_col1	_col2
 [null,22,78,80,90,98,99]	[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]	[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]
 
 -- query 149
--- legacy
+-- types	array(integer)
 _col0
 [null,22,78,80,90,98,99]
 
 -- query 150
--- legacy
+-- types	array(integer)
 _col0
 [null,22,78,80,90,98,99]
 
 -- query 151
--- types	array(bigint)
+-- types	array(integer)
 _col0
 [1]
 
 -- query 152
--- types	array(bigint)
+-- types	array(integer)
 _col0
 [12]
 
 -- query 153
--- legacy
+-- types	array(varchar)
 _col0
 [null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
 
 -- query 154
--- legacy
+-- types	varchar	array(integer)	integer
 _col0	_col1	_col2
 TiEnglish,Ti物理Phy,TomEnglish,TomEnglish,TomMath,张三掩耳盗铃Math数学欧拉方程,张三此地无银三百两英文English,李四大闹天空英语外语美誉,欧阳诸葛方程数学大不列颠,王武程咬金语文北京上海	[null,1,2,3,4,11,12]	99
 
 -- query 155
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	99
 
 -- query 156
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]	6	99
 
 -- query 158
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 159
--- legacy
+-- types	array(unknown)
 _col0
 [null,null,null,null,null,null,null,null,null,null,null,null,null,null]
 
 -- query 160
--- legacy
+-- types	array(integer)
 _col0
 [null,null,null,null,null,null,null,22,78,80,90,98,98,99]
 
 -- query 161
--- legacy
+-- types	array(integer)
 _col0
 [null,null,null,null,null,null,null,22,78,80,90,98,98,99]
 
 -- query 162
--- types	array(bigint)
+-- types	array(integer)
 _col0
 [1]
 
 -- query 163
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	["Ti",null]
@@ -1078,7 +1078,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 164
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	["Ti",null]
@@ -1089,7 +1089,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 165
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -1100,7 +1100,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 166
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -1111,7 +1111,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 167
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -1122,7 +1122,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 168
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -1133,37 +1133,37 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 169
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 170
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]
 
 -- query 171
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 172
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 173
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 174
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]
 
 -- query 177
--- legacy
+-- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null]	1	[null]
 [null,"Ti"]	0	[null,"Ti"]
@@ -1174,7 +1174,7 @@ _col0	_col1	_col2
 ["李四大闹天空"]	1	["李四大闹天空"]
 
 -- query 178
--- legacy
+-- types	array(varchar)
 _col0
 [null,"物理Phy"]
 ["English","Math"]
@@ -1185,7 +1185,7 @@ _col0
 ["英语外语美誉"]
 
 -- query 179
--- legacy
+-- types	array(varchar)	bigint
 _col0	_col1
 [null]	1
 [null,"Ti"]	2
@@ -1196,7 +1196,7 @@ _col0	_col1
 ["李四大闹天空"]	1
 
 -- query 180
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	[null,"Ti"]
@@ -1207,7 +1207,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 181
--- legacy
+-- types	array(varchar)	array(integer)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	[null,99]
@@ -1218,7 +1218,7 @@ _col0	_col1
 ["李四大闹天空"]	[null]
 
 -- query 182
--- legacy
+-- types	array(varchar)
 _col0
 [null]
 [null,"Ti"]
@@ -1229,7 +1229,7 @@ _col0
 ["李四大闹天空"]
 
 -- query 183
--- legacy
+-- types	bigint
 _col0
 1
 1
@@ -1240,7 +1240,7 @@ _col0
 3
 
 -- query 184
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
 [null,"Ti"]	0	99
@@ -1251,7 +1251,7 @@ _col0	_col1	_col2
 ["李四大闹天空"]	1	NULL
 
 -- query 185
--- legacy
+-- types	bigint
 _col0
 2
 1
@@ -1262,7 +1262,7 @@ _col0
 1
 
 -- query 186
--- legacy
+-- types	array(unknown)	array(unknown)
 _col0	_col1
 [null]	[null]
 [null]	[null]
@@ -1273,7 +1273,7 @@ _col0	_col1
 [null]	[null,null,null]
 
 -- query 187
--- legacy
+-- types	array(varchar)
 _col0
 [null]
 [null,"English","数学大不列颠"]
@@ -1284,7 +1284,7 @@ _col0
 ["英语外语美誉"]
 
 -- query 188
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 1	1
 1	1
@@ -1295,7 +1295,7 @@ _col0	_col1
 3	3
 
 -- query 189
--- legacy
+-- types	array(integer)	array(varchar)	array(varchar)
 _col0	_col1	_col2
 [null]	[null]	[null]
 [null]	["英语外语美誉"]	["英语外语美誉"]
@@ -1306,7 +1306,7 @@ _col0	_col1	_col2
 [80,90]	["Math","English"]	["Math","English"]
 
 -- query 190
--- legacy
+-- types	array(integer)
 _col0
 [null]
 [null]
@@ -1317,7 +1317,7 @@ _col0
 [80,90]
 
 -- query 191
--- legacy
+-- types	array(integer)
 _col0
 [null]
 [null]
@@ -1328,7 +1328,7 @@ _col0
 [80,90]
 
 -- query 192
--- legacy
+-- types	array(integer)
 _col0
 [1]
 [1]
@@ -1339,7 +1339,7 @@ _col0
 [1]
 
 -- query 193
--- legacy
+-- types	array(integer)
 _col0
 [12]
 [12]
@@ -1350,7 +1350,7 @@ _col0
 [12]
 
 -- query 194
--- legacy
+-- types	array(varchar)
 _col0
 [null]
 [null,"English","数学大不列颠"]
@@ -1361,7 +1361,7 @@ _col0
 ["英语外语美誉"]
 
 -- query 195
--- legacy
+-- types	varchar	array(integer)	integer
 _col0	_col1	_col2
 NULL	[4]	NULL
 TiEnglish,欧阳诸葛方程数学大不列颠	[3]	98
@@ -1372,7 +1372,7 @@ TomEnglish,王武程咬金语文北京上海	[2]	22
 李四大闹天空英语外语美誉	[12]	NULL
 
 -- query 196
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
 [null,"Ti"]	0	99
@@ -1383,7 +1383,7 @@ _col0	_col1	_col2
 ["李四大闹天空"]	1	NULL
 
 -- query 197
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null]	1	NULL
 [null,"English","语文北京上海"]	1	22
@@ -1394,7 +1394,7 @@ _col0	_col1	_col2
 ["英语外语美誉"]	1	NULL
 
 -- query 199
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 1	1
 1	1
@@ -1405,7 +1405,7 @@ _col0	_col1
 3	3
 
 -- query 200
--- legacy
+-- types	array(unknown)
 _col0
 [null]
 [null]
@@ -1416,7 +1416,7 @@ _col0
 [null,null,null]
 
 -- query 201
--- legacy
+-- types	array(integer)
 _col0
 [null]
 [null]
@@ -1427,7 +1427,7 @@ _col0
 [80,90]
 
 -- query 202
--- legacy
+-- types	array(integer)
 _col0
 [null]
 [null]
@@ -1438,7 +1438,7 @@ _col0
 [80,90]
 
 -- query 203
--- legacy
+-- types	array(integer)
 _col0
 [1]
 [1]
@@ -1449,137 +1449,137 @@ _col0
 [1]
 
 -- query 204
--- legacy
+-- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 205
--- legacy
+-- types	array(varchar)
 _col0
 [null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
 
 -- query 206
--- legacy
+-- types	array(varchar)	bigint
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	9
 
 -- query 207
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 208
--- legacy
+-- types	array(varchar)	array(integer)
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,22,78,80,90,98,99]
 
 -- query 209
--- legacy
+-- types	array(varchar)
 _col0
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 210
--- legacy
+-- types	bigint
 _col0
 9
 
 -- query 211
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	99
 
 -- query 212
--- legacy
+-- types	bigint	integer
 _col0	a
 9	12
 
 -- query 213
--- legacy
+-- types	array(unknown)	array(unknown)
 _col0	_col1
 [null]	[null,null,null,null,null,null,null,null,null,null,null,null,null,null]
 
 -- query 214
--- legacy
+-- types	array(varchar)
 _col0
 [null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
 
 -- query 215
--- legacy
+-- types	bigint	bigint
 _col0	_col1
 9	9
 
 -- query 216
--- legacy
+-- types	array(integer)	array(varchar)	array(varchar)
 _col0	_col1	_col2
 [null,22,78,80,90,98,99]	[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]	[null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]
 
 -- query 217
--- legacy
+-- types	array(integer)
 _col0
 [null,22,78,80,90,98,99]
 
 -- query 218
--- legacy
+-- types	array(integer)
 _col0
 [null,22,78,80,90,98,99]
 
 -- query 219
--- types	array(bigint)
+-- types	array(integer)
 _col0
 [1]
 
 -- query 220
--- types	array(bigint)
+-- types	array(integer)
 _col0
 [12]
 
 -- query 221
--- legacy
+-- types	array(varchar)
 _col0
 [null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
 
 -- query 222
--- legacy
+-- types	varchar	array(integer)	integer
 _col0	_col1	_col2
 TiEnglish,Ti物理Phy,TomEnglish,TomEnglish,TomMath,张三掩耳盗铃Math数学欧拉方程,张三此地无银三百两英文English,李四大闹天空英语外语美誉,欧阳诸葛方程数学大不列颠,王武程咬金语文北京上海	[null,1,2,3,4,11,12]	99
 
 -- query 223
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	99
 
 -- query 224
--- legacy
+-- types	array(varchar)	bigint	integer
 _col0	_col1	_col2
 [null,null,null,null,"English","数学大不列颠","英语外语美誉","语文北京上海","Math数学欧拉方程","Math","English","English","英文English","物理Phy"]	6	99
 
 -- query 226
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 227
--- legacy
+-- types	array(unknown)
 _col0
 [null,null,null,null,null,null,null,null,null,null,null,null,null,null]
 
 -- query 228
--- legacy
+-- types	array(integer)
 _col0
 [null,null,null,null,null,null,null,22,78,80,90,98,98,99]
 
 -- query 229
--- legacy
+-- types	array(integer)
 _col0
 [null,null,null,null,null,null,null,22,78,80,90,98,98,99]
 
 -- query 230
--- types	array(bigint)
+-- types	array(integer)
 _col0
 [1]
 
 -- query 231
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	["Ti",null]
@@ -1590,7 +1590,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 232
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	["Ti",null]
@@ -1601,7 +1601,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 233
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -1612,7 +1612,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 234
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -1623,7 +1623,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 235
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -1634,7 +1634,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 236
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -1645,47 +1645,47 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 237
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 238
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]
 
 -- query 239
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 240
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 241
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 242
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]
 
 -- query 244
--- legacy
+-- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]	6	[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 245
--- legacy
+-- types	bigint	array(varchar)
 _col0	_col1
 6	[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 246
--- legacy
+-- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null]	1	[null]
 [null,"Ti"]	0	[null,"Ti"]
@@ -1696,7 +1696,7 @@ _col0	_col1	_col2
 ["李四大闹天空"]	1	["李四大闹天空"]
 
 -- query 247
--- legacy
+-- types	array(varchar)
 _col0
 [null,"物理Phy"]
 ["English","Math"]
@@ -1707,7 +1707,7 @@ _col0
 ["英语外语美誉"]
 
 -- query 248
--- legacy
+-- types	array(varchar)	bigint
 _col0	_col1
 [null]	1
 [null,"Ti"]	2
@@ -1718,7 +1718,7 @@ _col0	_col1
 ["李四大闹天空"]	1
 
 -- query 249
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	[null,"Ti"]
@@ -1729,7 +1729,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 250
--- legacy
+-- types	array(varchar)	array(integer)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	[null,99]
@@ -1740,7 +1740,7 @@ _col0	_col1
 ["李四大闹天空"]	[null]
 
 -- query 251
--- legacy
+-- types	array(varchar)
 _col0
 [null]
 [null,"Ti"]
@@ -1751,7 +1751,7 @@ _col0
 ["李四大闹天空"]
 
 -- query 252
--- legacy
+-- types	bigint
 _col0
 1
 1
@@ -1762,42 +1762,42 @@ _col0
 3
 
 -- query 253
--- legacy
+-- types	array(varchar)	bigint	array(varchar)
 _col0	_col1	_col2
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	6	[null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 254
--- legacy
+-- types	array(varchar)
 _col0
 [null,"English","Math","Math数学欧拉方程","数学大不列颠","物理Phy","英文English","英语外语美誉","语文北京上海"]
 
 -- query 255
--- legacy
+-- types	array(varchar)	bigint
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	9
 
 -- query 256
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 257
--- legacy
+-- types	array(varchar)	array(integer)
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	[null,22,78,80,90,98,99]
 
 -- query 258
--- legacy
+-- types	array(varchar)
 _col0
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]
 
 -- query 259
--- legacy
+-- types	bigint
 _col0
 9
 
 -- query 260
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	["Ti",null]
@@ -1808,7 +1808,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 261
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null]	[null]
 [null,"Ti"]	["Ti",null]
@@ -1819,7 +1819,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 262
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -1830,7 +1830,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 263
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -1841,7 +1841,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 264
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -1852,7 +1852,7 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 265
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"Ti"]	["Ti",null]
 ["Tom","Tom"]	["Tom","Tom"]
@@ -1863,54 +1863,54 @@ _col0	_col1
 ["李四大闹天空"]	["李四大闹天空"]
 
 -- query 266
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 267
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]
 
 -- query 268
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 269
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 270
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 271
--- legacy
+-- types	array(varchar)	array(varchar)
 _col0	_col1
 [null,null,"May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["May","Ti","Ti","Tom","Tom","Tom","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金",null,null]
 
 -- query 274
--- types	array(varchar)
+-- types	array(varchar(1))
 _col0
 [","]
 
 -- query 275
--- legacy
+-- types	array(varchar(2))
 _col0
 ["中国","中国","中国","中国","中国","中国","中国","中国","中国","中国","中国","中国","中国","中国"]
 
 -- query 280
--- legacy
+-- types	array(array(integer))
 _col0
 [[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2]]
 
 -- query 281
--- legacy
+-- types	array(json)
 _col0
-['{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}','{"2:3": null}']
+["{\"2:3\":null}","{\"2:3\":null}","{\"2:3\":null}","{\"2:3\":null}","{\"2:3\":null}","{\"2:3\":null}","{\"2:3\":null}","{\"2:3\":null}","{\"2:3\":null}","{\"2:3\":null}","{\"2:3\":null}","{\"2:3\":null}","{\"2:3\":null}","{\"2:3\":null}"]
 
 -- query 282
 -- types	array(json)
@@ -1918,9 +1918,9 @@ _col0
 ["{\"2:3\":null}"]
 
 -- query 284
--- legacy
+-- types	array(map(integer, integer))
 _col0
-[{2:3},{2:3},{2:3},{2:3},{2:3},{2:3},{2:3},{2:3},{2:3},{2:3},{2:3},{2:3},{2:3},{2:3}]
+[{"2":3},{"2":3},{"2":3},{"2":3},{"2":3},{"2":3},{"2":3},{"2":3},{"2":3},{"2":3},{"2":3},{"2":3},{"2":3},{"2":3}]
 
 -- query 286
 -- types	array(unknown)
@@ -1928,12 +1928,12 @@ _col0
 [null]
 
 -- query 289
--- legacy
+-- types	array(varchar)	array(varchar)	array(varchar)
 _col0	_col1	_col2
 [null,"May","Ti","Tom","张三掩耳盗铃","张三此地无银三百两","李四大闹天空","欧阳诸葛方程","王武程咬金"]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Ti","May",null]	["王武程咬金","欧阳诸葛方程","李四大闹天空","张三此地无银三百两","张三掩耳盗铃","Tom","Tom","Tom","Tom","Ti","Ti","May",null,null]
 
 -- query 290
--- legacy
+-- types	array(varchar)	bigint
 _col0	_col1
 [null]	1
 [null,"Ti"]	2
@@ -1944,91 +1944,91 @@ _col0	_col1
 ["李四大闹天空"]	1
 
 -- query 295
--- legacy
+-- types	array(boolean)
 _col0
-[1,1,0,0,null,1,0]
+[true,true,false,false,null,true,false]
 
 -- query 296
--- legacy
+-- types	array(tinyint)
 _col0
 [20,10,30,20,20,10,10]
 
 -- query 297
--- legacy
+-- types	array(smallint)
 _col0
 [100,100,200,200,300,100,200]
 
 -- query 298
--- legacy
+-- types	array(integer)
 _col0
 [2000,1000,3000,2000,2000,1000,1000]
 
 -- query 299
--- legacy
+-- types	array(bigint)
 _col0
 [10000,10000,20000,20000,30000,10000,20000]
 
 -- query 300
--- legacy
+-- types	array(decimal(38, 0))
 _col0
-[200000,100000,300000,200000,200000,100000,100000]
+["200000","100000","300000","200000","200000","100000","100000"]
 
 -- query 301
--- legacy
+-- types	array(real)
 _col0
 [1.1,1.1,3.3,3.3,5.5,1.1,3.3]
 
 -- query 302
--- legacy
+-- types	array(double)
 _col0
 [4.4,2.2,6.6,4.4,4.4,2.2,2.2]
 
 -- query 303
--- legacy
+-- types	array(varchar)
 _col0
 ["hello","hello","world","world",null,"hello","world"]
 
 -- query 304
--- legacy
+-- types	array(varchar)
 _col0
 ["char_test2","char_test",null,"char_test2","char_test2","char_test","char_test"]
 
 -- query 305
--- legacy
+-- types	array(timestamp(6))
 _col0
-["2024-01-01 12:00:00","2024-01-01 12:00:00","2024-02-02 13:00:00","2024-02-02 13:00:00",null,"2024-01-01 12:00:00","2024-02-02 13:00:00"]
+["2024-01-01 12:00:00.000000","2024-01-01 12:00:00.000000","2024-02-02 13:00:00.000000","2024-02-02 13:00:00.000000",null,"2024-01-01 12:00:00.000000","2024-02-02 13:00:00.000000"]
 
 -- query 306
--- legacy
+-- types	array(date)
 _col0
 ["2024-02-02","2024-01-01",null,"2024-02-02","2024-02-02","2024-01-01","2024-01-01"]
 
 -- query 307
--- legacy
+-- types	array(array(integer))
 _col0
 [[1,2,3],[1,2,3],[4,5,6],[4,5,6],null,[1,2,3],[4,5,6]]
 
 -- query 308
--- legacy
+-- types	array(map(varchar, integer))
 _col0
 [{"key3":3,"key4":4},{"key1":1,"key2":2},null,{"key3":3,"key4":4},{"key3":3,"key4":4},{"key1":1,"key2":2},{"key1":1,"key2":2}]
 
 -- query 309
--- legacy
+-- types	array(row(f1 integer, f2 varchar))
 _col0
-[{"f1":1,"f2":"test1"},{"f1":1,"f2":"test1"},{"f1":2,"f2":"test2"},{"f1":2,"f2":"test2"},null,{"f1":1,"f2":"test1"},{"f1":2,"f2":"test2"}]
+[[1,"test1"],[1,"test1"],[2,"test2"],[2,"test2"],null,[1,"test1"],[2,"test2"]]
 
 -- query 310
--- legacy
+-- types	integer	array(boolean)
 id	_col1
-1	[1,1]
-2	[0,0]
+1	[true,true]
+2	[false,false]
 3	[null]
-4	[1]
-5	[0]
+4	[true]
+5	[false]
 
 -- query 311
--- legacy
+-- types	integer	array(tinyint)
 id	_col1
 1	[10,10]
 2	[20,20]
@@ -2037,7 +2037,7 @@ id	_col1
 5	[20]
 
 -- query 312
--- legacy
+-- types	integer	array(smallint)
 id	_col1
 1	[100,100]
 2	[200,200]
@@ -2046,7 +2046,7 @@ id	_col1
 5	[200]
 
 -- query 313
--- legacy
+-- types	integer	array(integer)
 id	_col1
 1	[1000,1000]
 2	[2000,2000]
@@ -2055,7 +2055,7 @@ id	_col1
 5	[2000]
 
 -- query 314
--- legacy
+-- types	integer	array(bigint)
 id	_col1
 1	[10000,10000]
 2	[20000,20000]
@@ -2064,16 +2064,16 @@ id	_col1
 5	[20000]
 
 -- query 315
--- legacy
+-- types	integer	array(decimal(38, 0))
 id	_col1
-1	[100000,100000]
-2	[200000,200000]
-3	[300000]
-4	[100000]
-5	[200000]
+1	["100000","100000"]
+2	["200000","200000"]
+3	["300000"]
+4	["100000"]
+5	["200000"]
 
 -- query 316
--- legacy
+-- types	integer	array(real)
 id	_col1
 1	[1.1,1.1]
 2	[3.3,3.3]
@@ -2082,7 +2082,7 @@ id	_col1
 5	[3.3]
 
 -- query 317
--- legacy
+-- types	integer	array(double)
 id	_col1
 1	[2.2,2.2]
 2	[4.4,4.4]
@@ -2091,7 +2091,7 @@ id	_col1
 5	[4.4]
 
 -- query 318
--- legacy
+-- types	integer	array(varchar)
 id	_col1
 1	["hello","hello"]
 2	["world","world"]
@@ -2100,7 +2100,7 @@ id	_col1
 5	["world"]
 
 -- query 319
--- legacy
+-- types	integer	array(varchar)
 id	_col1
 1	["char_test","char_test"]
 2	["char_test2","char_test2"]
@@ -2109,16 +2109,16 @@ id	_col1
 5	["char_test2"]
 
 -- query 320
--- legacy
+-- types	integer	array(timestamp(6))
 id	_col1
-1	["2024-01-01 12:00:00","2024-01-01 12:00:00"]
-2	["2024-02-02 13:00:00","2024-02-02 13:00:00"]
+1	["2024-01-01 12:00:00.000000","2024-01-01 12:00:00.000000"]
+2	["2024-02-02 13:00:00.000000","2024-02-02 13:00:00.000000"]
 3	[null]
-4	["2024-01-01 12:00:00"]
-5	["2024-02-02 13:00:00"]
+4	["2024-01-01 12:00:00.000000"]
+5	["2024-02-02 13:00:00.000000"]
 
 -- query 321
--- legacy
+-- types	integer	array(date)
 id	_col1
 1	["2024-01-01","2024-01-01"]
 2	["2024-02-02","2024-02-02"]
@@ -2127,7 +2127,7 @@ id	_col1
 5	["2024-02-02"]
 
 -- query 322
--- legacy
+-- types	integer	array(array(integer))
 id	_col1
 1	[[1,2,3],[1,2,3]]
 2	[[4,5,6],[4,5,6]]
@@ -2136,7 +2136,7 @@ id	_col1
 5	[[4,5,6]]
 
 -- query 323
--- legacy
+-- types	integer	array(map(varchar, integer))
 id	_col1
 1	[{"key1":1,"key2":2},{"key1":1,"key2":2}]
 2	[{"key3":3,"key4":4},{"key3":3,"key4":4}]
@@ -2145,100 +2145,100 @@ id	_col1
 5	[{"key3":3,"key4":4}]
 
 -- query 324
--- legacy
+-- types	integer	array(row(f1 integer, f2 varchar))
 id	_col1
-1	[{"f1":1,"f2":"test1"},{"f1":1,"f2":"test1"}]
-2	[{"f1":2,"f2":"test2"},{"f1":2,"f2":"test2"}]
+1	[[1,"test1"],[1,"test1"]]
+2	[[2,"test2"],[2,"test2"]]
 3	[null]
-4	[{"f1":1,"f2":"test1"}]
-5	[{"f1":2,"f2":"test2"}]
+4	[[1,"test1"]]
+5	[[2,"test2"]]
 
 -- query 325
--- legacy
+-- types	array(boolean)
 _col0
-[1,0,null]
+[true,false,null]
 
 -- query 326
--- legacy
+-- types	array(tinyint)
 _col0
 [20,10,30]
 
 -- query 327
--- legacy
+-- types	array(smallint)
 _col0
 [100,200,300]
 
 -- query 328
--- legacy
+-- types	array(integer)
 _col0
 [2000,1000,3000]
 
 -- query 329
--- legacy
+-- types	array(bigint)
 _col0
 [10000,20000,30000]
 
 -- query 330
--- legacy
+-- types	array(decimal(38, 0))
 _col0
-[200000,100000,300000]
+["200000","100000","300000"]
 
 -- query 331
--- legacy
+-- types	array(real)
 _col0
 [1.1,3.3,5.5]
 
 -- query 332
--- legacy
+-- types	array(double)
 _col0
 [4.4,2.2,6.6]
 
 -- query 333
--- legacy
+-- types	array(varchar)
 _col0
 ["hello","world",null]
 
 -- query 334
--- legacy
+-- types	array(varchar)
 _col0
 ["char_test2","char_test",null]
 
 -- query 335
--- legacy
+-- types	array(timestamp(6))
 _col0
-["2024-01-01 12:00:00","2024-02-02 13:00:00",null]
+["2024-01-01 12:00:00.000000","2024-02-02 13:00:00.000000",null]
 
 -- query 336
--- legacy
+-- types	array(date)
 _col0
 ["2024-02-02","2024-01-01",null]
 
 -- query 337
--- legacy
+-- types	array(array(integer))
 _col0
 [[1,2,3],[4,5,6],null]
 
 -- query 338
--- legacy
+-- types	array(map(varchar, integer))
 _col0
 [{"key3":3,"key4":4},{"key1":1,"key2":2},null]
 
 -- query 339
--- legacy
+-- types	array(row(f1 integer, f2 varchar))
 _col0
-[{"f1":1,"f2":"test1"},{"f1":2,"f2":"test2"},null]
+[[1,"test1"],[2,"test2"],null]
 
 -- query 340
--- legacy
+-- types	integer	array(boolean)
 id	_col1
-1	[1]
-2	[0]
+1	[true]
+2	[false]
 3	[null]
-4	[1]
-5	[0]
+4	[true]
+5	[false]
 
 -- query 341
--- legacy
+-- types	integer	array(tinyint)
 id	_col1
 1	[10]
 2	[20]
@@ -2247,7 +2247,7 @@ id	_col1
 5	[20]
 
 -- query 342
--- legacy
+-- types	integer	array(smallint)
 id	_col1
 1	[100]
 2	[200]
@@ -2256,7 +2256,7 @@ id	_col1
 5	[200]
 
 -- query 343
--- legacy
+-- types	integer	array(integer)
 id	_col1
 1	[1000]
 2	[2000]
@@ -2265,7 +2265,7 @@ id	_col1
 5	[2000]
 
 -- query 344
--- legacy
+-- types	integer	array(bigint)
 id	_col1
 1	[10000]
 2	[20000]
@@ -2274,16 +2274,16 @@ id	_col1
 5	[20000]
 
 -- query 345
--- legacy
+-- types	integer	array(decimal(38, 0))
 id	_col1
-1	[100000]
-2	[200000]
-3	[300000]
-4	[100000]
-5	[200000]
+1	["100000"]
+2	["200000"]
+3	["300000"]
+4	["100000"]
+5	["200000"]
 
 -- query 346
--- legacy
+-- types	integer	array(real)
 id	_col1
 1	[1.1]
 2	[3.3]
@@ -2292,7 +2292,7 @@ id	_col1
 5	[3.3]
 
 -- query 347
--- legacy
+-- types	integer	array(double)
 id	_col1
 1	[2.2]
 2	[4.4]
@@ -2301,7 +2301,7 @@ id	_col1
 5	[4.4]
 
 -- query 348
--- legacy
+-- types	integer	array(varchar)
 id	_col1
 1	["hello"]
 2	["world"]
@@ -2310,7 +2310,7 @@ id	_col1
 5	["world"]
 
 -- query 349
--- legacy
+-- types	integer	array(varchar)
 id	_col1
 1	["char_test"]
 2	["char_test2"]
@@ -2319,16 +2319,16 @@ id	_col1
 5	["char_test2"]
 
 -- query 350
--- legacy
+-- types	integer	array(timestamp(6))
 id	_col1
-1	["2024-01-01 12:00:00"]
-2	["2024-02-02 13:00:00"]
+1	["2024-01-01 12:00:00.000000"]
+2	["2024-02-02 13:00:00.000000"]
 3	[null]
-4	["2024-01-01 12:00:00"]
-5	["2024-02-02 13:00:00"]
+4	["2024-01-01 12:00:00.000000"]
+5	["2024-02-02 13:00:00.000000"]
 
 -- query 351
--- legacy
+-- types	integer	array(date)
 id	_col1
 1	["2024-01-01"]
 2	["2024-02-02"]
@@ -2337,7 +2337,7 @@ id	_col1
 5	["2024-02-02"]
 
 -- query 352
--- legacy
+-- types	integer	array(array(integer))
 id	_col1
 1	[[1,2,3]]
 2	[[4,5,6]]
@@ -2346,7 +2346,7 @@ id	_col1
 5	[[4,5,6]]
 
 -- query 353
--- legacy
+-- types	integer	array(map(varchar, integer))
 id	_col1
 1	[{"key1":1,"key2":2}]
 2	[{"key3":3,"key4":4}]
@@ -2355,10 +2355,10 @@ id	_col1
 5	[{"key3":3,"key4":4}]
 
 -- query 354
--- legacy
+-- types	integer	array(row(f1 integer, f2 varchar))
 id	_col1
-1	[{"f1":1,"f2":"test1"}]
-2	[{"f1":2,"f2":"test2"}]
+1	[[1,"test1"]]
+2	[[2,"test2"]]
 3	[null]
-4	[{"f1":1,"f2":"test1"}]
-5	[{"f1":2,"f2":"test2"}]
+4	[[1,"test1"]]
+5	[[2,"test2"]]

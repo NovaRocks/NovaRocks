@@ -218,13 +218,23 @@ impl UuidConversion {
 }
 
 impl Scalar {
-    pub(super) fn may_raise(self) -> bool {
+    pub(super) fn may_raise(self, source_type: &DataType) -> bool {
         match self {
             Self::Character {
                 check_truncation, ..
             } => check_truncation,
             Self::ParseNumber(_) | Self::ParseBoolean => true,
-            Self::Render { max_length } => max_length.is_some(),
+            Self::Render { max_length } => max_length.is_some_and(|limit| {
+                // The minimum signed value has the longest decimal spelling.
+                let longest = match source_type {
+                    DataType::Int8 => 4,
+                    DataType::Int16 => 6,
+                    DataType::Int32 => 11,
+                    DataType::Int64 => 20,
+                    _ => return true,
+                };
+                limit < longest
+            }),
             Self::Temporal(operation) => operation.may_raise(),
             Self::Uuid(operation) => operation.may_raise(),
             Self::Numeric { source, target } => match (source, target) {
@@ -275,7 +285,7 @@ pub(super) fn prepare(
     outcome
 }
 
-fn prepare_value(
+pub(super) fn prepare_value(
     source: &FunctionValueType,
     result: &FunctionValueType,
     mode: TrinoCastMode,

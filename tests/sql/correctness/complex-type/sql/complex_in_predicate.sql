@@ -176,12 +176,12 @@ select map2 in (MAP(ARRAY[1, 2], ARRAY[[1,2,null], [2,4,null]]),MAP(ARRAY[2, 1],
 select map2 not in (MAP(ARRAY[1, 2], ARRAY[[1,2,null], [2,4,null]]),MAP(ARRAY[2, 1], ARRAY[[2,3,4], [1,2,3]])) from ${case_db}.sc2 order by 1;
 
 -- query 40
--- MAP<INT,INT> vs MAP<VARCHAR,VARCHAR>: FE coerces, returns 0 (not equal)
-select map1 in (MAP(ARRAY['a'], ARRAY['b'])) from ${case_db}.sc2 order by 1;
+-- Compare the original keys and values as text explicitly.
+select CAST(map1 AS MAP(VARCHAR, VARCHAR)) in (MAP(ARRAY['a'], ARRAY['b'])) from ${case_db}.sc2 order by 1;
 
 -- query 41
--- MAP<INT,ARRAY<INT>> vs MAP<VARCHAR,ARRAY<TINYINT>>: FE coerces, returns 0
-select map2 in (MAP(ARRAY['2'], ARRAY[[3]])) from ${case_db}.sc2 order by 1;
+-- Compare text keys while preserving the integer ARRAY values.
+select CAST(map2 AS MAP(VARCHAR, ARRAY(INTEGER))) in (MAP(ARRAY['2'], ARRAY[[3]])) from ${case_db}.sc2 order by 1;
 
 -- query 42
 -- Type mismatch: MAP<INT,INT> vs double

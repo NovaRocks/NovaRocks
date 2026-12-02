@@ -1,14 +1,14 @@
 -- query 2
--- legacy
+-- types	boolean
 wv
-1
-1
-1
-1
-1
+true
+true
+true
+true
+true
 
 -- query 3
--- legacy
+-- types	tinyint
 wv
 127
 127
@@ -17,7 +17,7 @@ wv
 127
 
 -- query 4
--- legacy
+-- types	smallint
 wv
 32000
 32000
@@ -26,7 +26,7 @@ wv
 32000
 
 -- query 5
--- legacy
+-- types	integer
 wv
 2147483647
 2147483647
@@ -35,7 +35,7 @@ wv
 2147483647
 
 -- query 6
--- legacy
+-- types	bigint
 wv
 9223372036854775807
 9223372036854775807
@@ -44,7 +44,7 @@ wv
 9223372036854775807
 
 -- query 7
--- legacy
+-- types	decimal(38, 0)
 wv
 17014118346046923173168730371588410572
 17014118346046923173168730371588410572
@@ -53,7 +53,7 @@ wv
 17014118346046923173168730371588410572
 
 -- query 8
--- legacy
+-- types	double
 wv
 12345.6789
 12345.6789
@@ -62,7 +62,7 @@ wv
 12345.6789
 
 -- query 9
--- legacy
+-- types	real
 wv
 12345.67
 12345.67
@@ -71,7 +71,7 @@ wv
 12345.67
 
 -- query 10
--- legacy
+-- types	decimal(10, 2)
 wv
 123.46
 123.46
@@ -80,7 +80,7 @@ wv
 123.46
 
 -- query 11
--- legacy
+-- types	varchar
 wv
 ExampleCharData
 ExampleCharData
@@ -89,7 +89,7 @@ ExampleCharData
 ExampleCharData
 
 -- query 12
--- legacy
+-- types	date
 wv
 2024-01-02
 2024-01-02
@@ -98,25 +98,25 @@ wv
 2024-01-02
 
 -- query 13
--- legacy
+-- types	timestamp(6)
 wv
-2024-01-01 12:34:56
-2024-01-01 12:34:56
-2024-01-01 12:34:56
-2024-01-01 12:34:56
-2024-01-01 12:34:56
+2024-01-01 12:34:56.000000
+2024-01-01 12:34:56.000000
+2024-01-01 12:34:56.000000
+2024-01-01 12:34:56.000000
+2024-01-01 12:34:56.000000
 
 -- query 14
--- legacy
+-- types	array(boolean)
 wv
-[1,0,1]
-[1,0,1]
-[1,0,1]
-[1,0,1]
-[1,0,1]
+[true,false,true]
+[true,false,true]
+[true,false,true]
+[true,false,true]
+[true,false,true]
 
 -- query 15
--- legacy
+-- types	array(integer)
 wv
 [1,-1,127]
 [1,-1,127]
@@ -125,7 +125,7 @@ wv
 [1,-1,127]
 
 -- query 16
--- legacy
+-- types	array(integer)
 wv
 [100,-100,32767]
 [100,-100,32767]
@@ -134,7 +134,7 @@ wv
 [100,-100,32767]
 
 -- query 17
--- legacy
+-- types	array(integer)
 wv
 [100000,-100000,2147483647]
 [100000,-100000,2147483647]
@@ -143,7 +143,7 @@ wv
 [100000,-100000,2147483647]
 
 -- query 18
--- legacy
+-- types	array(bigint)
 wv
 [10000000000,-10000000000,9223372036854775807]
 [10000000000,-10000000000,9223372036854775807]
@@ -152,16 +152,16 @@ wv
 [10000000000,-10000000000,9223372036854775807]
 
 -- query 19
--- legacy
+-- types	array(decimal(38, 0))
 wv
-[12345678901234567890,-12345678901234567890,17014118346046923173168730371588410572]
-[12345678901234567890,-12345678901234567890,17014118346046923173168730371588410572]
-[12345678901234567890,-12345678901234567890,17014118346046923173168730371588410572]
-[12345678901234567890,-12345678901234567890,17014118346046923173168730371588410572]
-[12345678901234567890,-12345678901234567890,17014118346046923173168730371588410572]
+["12345678901234567890","-12345678901234567890","17014118346046923173168730371588410572"]
+["12345678901234567890","-12345678901234567890","17014118346046923173168730371588410572"]
+["12345678901234567890","-12345678901234567890","17014118346046923173168730371588410572"]
+["12345678901234567890","-12345678901234567890","17014118346046923173168730371588410572"]
+["12345678901234567890","-12345678901234567890","17014118346046923173168730371588410572"]
 
 -- query 20
--- legacy
+-- types	array(double)
 wv
 [1.23,4.56,7.89]
 [1.23,4.56,7.89]
@@ -170,7 +170,7 @@ wv
 [1.23,4.56,7.89]
 
 -- query 21
--- legacy
+-- types	array(real)
 wv
 [1.23,4.56,7.89]
 [1.23,4.56,7.89]
@@ -179,13 +179,13 @@ wv
 [1.23,4.56,7.89]
 
 -- query 22
--- legacy
+-- types	array(decimal(10, 2))
 wv
-[1.23,2.35,3.46]
-[1.23,2.35,3.46]
-[1.23,2.35,3.46]
-[1.23,2.35,3.46]
-[1.23,2.35,3.46]
+["1.23","2.35","3.46"]
+["1.23","2.35","3.46"]
+["1.23","2.35","3.46"]
+["1.23","2.35","3.46"]
+["1.23","2.35","3.46"]
 
 -- query 23
 -- types	bigint
@@ -203,7 +203,7 @@ _col0
 11202951620
 
 -- query 26
--- legacy
+-- types	varchar
 wv
 ExampleVarcharData
 ExampleVarcharData
@@ -212,43 +212,43 @@ ExampleVarcharData
 ExampleVarcharData
 
 -- query 27
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 28
--- legacy
+-- types	varbinary
 wv
-MyVarbinaryData
-MyVarbinaryData
-MyVarbinaryData
-MyVarbinaryData
-MyVarbinaryData
+TXlWYXJiaW5hcnlEYXRh
+TXlWYXJiaW5hcnlEYXRh
+TXlWYXJiaW5hcnlEYXRh
+TXlWYXJiaW5hcnlEYXRh
+TXlWYXJiaW5hcnlEYXRh
 
 -- query 31
--- legacy
+-- types	json
 wv
-NULL
-NULL
-NULL
-NULL
-NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 32
--- legacy
+-- types	json
 wv
-NULL
-NULL
-NULL
-NULL
-NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 33
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -257,16 +257,16 @@ NULL
 NULL
 
 -- query 34
--- legacy
+-- types	json
 wv
-NULL
-NULL
-NULL
-NULL
-NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 35
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -275,16 +275,16 @@ NULL
 NULL
 
 -- query 36
--- legacy
+-- types	json
 wv
-NULL
-NULL
-NULL
-NULL
-NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 37
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -293,43 +293,43 @@ NULL
 NULL
 
 -- query 38
--- legacy
+-- types	json
 wv
-NULL
-NULL
-NULL
-NULL
-NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 39
--- legacy
+-- types	json
 wv
 NULL
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 40
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 41
--- legacy
+-- types	json
 wv
-NULL
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 42
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -338,16 +338,16 @@ NULL
 NULL
 
 -- query 43
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 44
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -356,16 +356,16 @@ NULL
 NULL
 
 -- query 45
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 46
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -374,43 +374,43 @@ NULL
 NULL
 
 -- query 47
--- legacy
+-- types	json
 wv
-NULL
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 48
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 49
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 50
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 51
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -419,16 +419,16 @@ NULL
 NULL
 
 -- query 52
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 53
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -437,16 +437,16 @@ NULL
 NULL
 
 -- query 54
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 55
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -455,43 +455,43 @@ NULL
 NULL
 
 -- query 56
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 57
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 58
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 59
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 60
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -500,16 +500,16 @@ NULL
 NULL
 
 -- query 61
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 62
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -518,16 +518,16 @@ NULL
 NULL
 
 -- query 63
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 64
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -536,34 +536,34 @@ NULL
 NULL
 
 -- query 65
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 66
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 67
--- legacy
+-- types	boolean
 wv
-1
-0
-0
-0
+true
+false
+false
+false
 NULL
 
 -- query 68
--- legacy
+-- types	tinyint
 wv
 127
 NULL
@@ -572,7 +572,7 @@ NULL
 NULL
 
 -- query 69
--- legacy
+-- types	smallint
 wv
 32000
 32100
@@ -581,7 +581,7 @@ wv
 NULL
 
 -- query 70
--- legacy
+-- types	integer
 wv
 2147483647
 2047483647
@@ -590,7 +590,7 @@ wv
 NULL
 
 -- query 71
--- legacy
+-- types	bigint
 wv
 9223372036854775807
 9023372036854775807
@@ -599,7 +599,7 @@ wv
 NULL
 
 -- query 72
--- legacy
+-- types	decimal(38, 0)
 wv
 17014118346046923173168730371588410572
 10014118346046923173168730371588410572
@@ -608,7 +608,7 @@ wv
 NULL
 
 -- query 73
--- legacy
+-- types	double
 wv
 12345.6789
 123450.6789
@@ -617,7 +617,7 @@ wv
 NULL
 
 -- query 74
--- legacy
+-- types	real
 wv
 12345.67
 123450.67
@@ -626,7 +626,7 @@ wv
 NULL
 
 -- query 75
--- legacy
+-- types	decimal(10, 2)
 wv
 123.46
 1230.46
@@ -635,7 +635,7 @@ wv
 NULL
 
 -- query 76
--- legacy
+-- types	varchar
 wv
 ExampleCharData
 a
@@ -644,7 +644,7 @@ a
 NULL
 
 -- query 77
--- legacy
+-- types	date
 wv
 2024-01-02
 2024-01-01
@@ -653,25 +653,25 @@ wv
 NULL
 
 -- query 78
--- legacy
+-- types	timestamp(6)
 wv
-2024-01-01 12:34:56
-2024-01-01 13:34:56
-2024-01-01 13:34:56
-2024-01-01 13:34:56
+2024-01-01 12:34:56.000000
+2024-01-01 13:34:56.000000
+2024-01-01 13:34:56.000000
+2024-01-01 13:34:56.000000
 NULL
 
 -- query 79
--- legacy
+-- types	array(boolean)
 wv
-[1,0,1]
-[0,0,0]
-[0,0,0]
-[0,0,0]
+[true,false,true]
+[false,false,false]
+[false,false,false]
+[false,false,false]
 NULL
 
 -- query 80
--- legacy
+-- types	array(integer)
 wv
 [1,-1,127]
 [1,1,127]
@@ -680,7 +680,7 @@ wv
 NULL
 
 -- query 81
--- legacy
+-- types	array(integer)
 wv
 [100,-100,32767]
 [100,100,32767]
@@ -689,7 +689,7 @@ wv
 NULL
 
 -- query 82
--- legacy
+-- types	array(integer)
 wv
 [100000,-100000,2147483647]
 [100000,100000,2147483647]
@@ -698,7 +698,7 @@ wv
 NULL
 
 -- query 83
--- legacy
+-- types	array(bigint)
 wv
 [10000000000,-10000000000,9223372036854775807]
 [10000000000,10000000000,9223372036854775807]
@@ -707,16 +707,16 @@ wv
 NULL
 
 -- query 84
--- legacy
+-- types	array(decimal(38, 0))
 wv
-[12345678901234567890,-12345678901234567890,17014118346046923173168730371588410572]
-[12345678901234567890,12345678901234567890,17014118346046923173168730371588410572]
-[12345678901234567890,12345678901234567890,17014118346046923173168730371588410572]
-[12345678901234567890,12345678901234567890,17014118346046923173168730371588410572]
+["12345678901234567890","-12345678901234567890","17014118346046923173168730371588410572"]
+["12345678901234567890","12345678901234567890","17014118346046923173168730371588410572"]
+["12345678901234567890","12345678901234567890","17014118346046923173168730371588410572"]
+["12345678901234567890","12345678901234567890","17014118346046923173168730371588410572"]
 NULL
 
 -- query 85
--- legacy
+-- types	array(double)
 wv
 [1.23,4.56,7.89]
 [1.23,4.56,7.89]
@@ -725,7 +725,7 @@ wv
 NULL
 
 -- query 86
--- legacy
+-- types	array(real)
 wv
 [1.23,4.56,7.89]
 [1.23,4.56,7.89]
@@ -734,12 +734,12 @@ wv
 NULL
 
 -- query 87
--- legacy
+-- types	array(decimal(10, 2))
 wv
-[1.23,2.35,3.46]
-[1.23,2.35,3.46]
-[1.23,2.35,3.46]
-[1.23,2.35,3.46]
+["1.23","2.35","3.46"]
+["1.23","2.35","3.46"]
+["1.23","2.35","3.46"]
+["1.23","2.35","3.46"]
 NULL
 
 -- query 88
@@ -758,7 +758,7 @@ _col0
 8962361296
 
 -- query 91
--- legacy
+-- types	varchar
 wv
 ExampleVarcharData
 ExampleVarcharData
@@ -767,43 +767,43 @@ ExampleVarcharData
 NULL
 
 -- query 92
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 93
--- legacy
+-- types	varbinary
 wv
-MyVarbinaryData
-MyVarbinaryData
-MyVarbinaryData
-MyVarbinaryData
+TXlWYXJiaW5hcnlEYXRh
+TXlWYXJiaW5hcnlEYXRh
+TXlWYXJiaW5hcnlEYXRh
+TXlWYXJiaW5hcnlEYXRh
 NULL
 
 -- query 96
--- legacy
-wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-
--- query 97
--- legacy
+-- types	json
 wv
 NULL
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+NULL
+NULL
+NULL
+NULL
+
+-- query 97
+-- types	json
+wv
+NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 98
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -812,16 +812,16 @@ NULL
 NULL
 
 -- query 99
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+NULL
+NULL
+NULL
+NULL
+NULL
 
 -- query 100
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -830,16 +830,16 @@ NULL
 NULL
 
 -- query 101
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+NULL
+NULL
+NULL
+NULL
+NULL
 
 -- query 102
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -848,43 +848,43 @@ NULL
 NULL
 
 -- query 103
--- legacy
+-- types	json
 wv
 NULL
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 104
--- legacy
-wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-
--- query 105
--- legacy
-wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-
--- query 106
--- legacy
+-- types	json
 wv
 NULL
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+NULL
+NULL
+NULL
+NULL
+
+-- query 105
+-- types	json
+wv
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+
+-- query 106
+-- types	json
+wv
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 107
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -893,16 +893,16 @@ NULL
 NULL
 
 -- query 108
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 109
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -911,16 +911,16 @@ NULL
 NULL
 
 -- query 110
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 111
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -929,43 +929,43 @@ NULL
 NULL
 
 -- query 112
--- legacy
+-- types	json
 wv
-NULL
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 113
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 114
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 115
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 116
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -974,16 +974,16 @@ NULL
 NULL
 
 -- query 117
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 118
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -992,16 +992,16 @@ NULL
 NULL
 
 -- query 119
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 120
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -1010,43 +1010,43 @@ NULL
 NULL
 
 -- query 121
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 122
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 123
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 124
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 125
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -1055,16 +1055,16 @@ NULL
 NULL
 
 -- query 126
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 127
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -1073,16 +1073,16 @@ NULL
 NULL
 
 -- query 128
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 129
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -1091,34 +1091,34 @@ NULL
 NULL
 
 -- query 130
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 131
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 132
--- legacy
+-- types	boolean
 wv
-0
-0
-0
+false
+false
+false
 NULL
 NULL
 
 -- query 133
--- legacy
+-- types	tinyint
 wv
 NULL
 NULL
@@ -1127,7 +1127,7 @@ NULL
 NULL
 
 -- query 134
--- legacy
+-- types	smallint
 wv
 32100
 32100
@@ -1136,7 +1136,7 @@ NULL
 NULL
 
 -- query 135
--- legacy
+-- types	integer
 wv
 2047483647
 2047483647
@@ -1145,7 +1145,7 @@ NULL
 NULL
 
 -- query 136
--- legacy
+-- types	bigint
 wv
 9023372036854775807
 9023372036854775807
@@ -1154,7 +1154,7 @@ NULL
 NULL
 
 -- query 137
--- legacy
+-- types	decimal(38, 0)
 wv
 10014118346046923173168730371588410572
 10014118346046923173168730371588410572
@@ -1163,7 +1163,7 @@ NULL
 NULL
 
 -- query 138
--- legacy
+-- types	double
 wv
 123450.6789
 123450.6789
@@ -1172,7 +1172,7 @@ NULL
 NULL
 
 -- query 139
--- legacy
+-- types	real
 wv
 123450.67
 123450.67
@@ -1181,7 +1181,7 @@ NULL
 NULL
 
 -- query 140
--- legacy
+-- types	decimal(10, 2)
 wv
 1230.46
 1230.46
@@ -1190,7 +1190,7 @@ NULL
 NULL
 
 -- query 141
--- legacy
+-- types	varchar
 wv
 a
 a
@@ -1199,7 +1199,7 @@ NULL
 NULL
 
 -- query 142
--- legacy
+-- types	date
 wv
 2024-01-01
 2024-01-01
@@ -1208,25 +1208,25 @@ NULL
 NULL
 
 -- query 143
--- legacy
+-- types	timestamp(6)
 wv
-2024-01-01 13:34:56
-2024-01-01 13:34:56
-2024-01-01 13:34:56
+2024-01-01 13:34:56.000000
+2024-01-01 13:34:56.000000
+2024-01-01 13:34:56.000000
 NULL
 NULL
 
 -- query 144
--- legacy
+-- types	array(boolean)
 wv
-[0,0,0]
-[0,0,0]
-[0,0,0]
+[false,false,false]
+[false,false,false]
+[false,false,false]
 NULL
 NULL
 
 -- query 145
--- legacy
+-- types	array(integer)
 wv
 [1,1,127]
 [1,1,127]
@@ -1235,7 +1235,7 @@ NULL
 NULL
 
 -- query 146
--- legacy
+-- types	array(integer)
 wv
 [100,100,32767]
 [100,100,32767]
@@ -1244,7 +1244,7 @@ NULL
 NULL
 
 -- query 147
--- legacy
+-- types	array(integer)
 wv
 [100000,100000,2147483647]
 [100000,100000,2147483647]
@@ -1253,7 +1253,7 @@ NULL
 NULL
 
 -- query 148
--- legacy
+-- types	array(bigint)
 wv
 [10000000000,10000000000,9223372036854775807]
 [10000000000,10000000000,9223372036854775807]
@@ -1262,16 +1262,16 @@ NULL
 NULL
 
 -- query 149
--- legacy
+-- types	array(decimal(38, 0))
 wv
-[12345678901234567890,12345678901234567890,17014118346046923173168730371588410572]
-[12345678901234567890,12345678901234567890,17014118346046923173168730371588410572]
-[12345678901234567890,12345678901234567890,17014118346046923173168730371588410572]
+["12345678901234567890","12345678901234567890","17014118346046923173168730371588410572"]
+["12345678901234567890","12345678901234567890","17014118346046923173168730371588410572"]
+["12345678901234567890","12345678901234567890","17014118346046923173168730371588410572"]
 NULL
 NULL
 
 -- query 150
--- legacy
+-- types	array(double)
 wv
 [1.23,4.56,7.89]
 [1.23,4.56,7.89]
@@ -1280,7 +1280,7 @@ NULL
 NULL
 
 -- query 151
--- legacy
+-- types	array(real)
 wv
 [1.23,4.56,7.89]
 [1.23,4.56,7.89]
@@ -1289,11 +1289,11 @@ NULL
 NULL
 
 -- query 152
--- legacy
+-- types	array(decimal(10, 2))
 wv
-[1.23,2.35,3.46]
-[1.23,2.35,3.46]
-[1.23,2.35,3.46]
+["1.23","2.35","3.46"]
+["1.23","2.35","3.46"]
+["1.23","2.35","3.46"]
 NULL
 NULL
 
@@ -1313,7 +1313,7 @@ _col0
 6721770972
 
 -- query 156
--- legacy
+-- types	varchar
 wv
 ExampleVarcharData
 ExampleVarcharData
@@ -1322,52 +1322,52 @@ NULL
 NULL
 
 -- query 157
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 161
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 162
--- legacy
+-- types	json
 wv
-{"key": "value"}
 NULL
 NULL
 NULL
 NULL
+{"key":"value"}
 
 -- query 164
--- legacy
+-- types	json
 wv
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
 NULL
 NULL
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 165
--- legacy
+-- types	json
 wv
-{"key": "value"}
 NULL
 NULL
 NULL
 NULL
+{"key":"value"}
 
 -- query 167
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -1376,7 +1376,7 @@ NULL
 NULL
 
 -- query 168
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -1385,7 +1385,7 @@ NULL
 NULL
 
 -- query 170
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -1394,7 +1394,7 @@ NULL
 NULL
 
 -- query 171
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -1403,16 +1403,16 @@ NULL
 NULL
 
 -- query 173
--- legacy
+-- types	boolean
 wv
 NULL
-1
-0
-0
-0
+true
+false
+false
+false
 
 -- query 174
--- legacy
+-- types	tinyint
 wv
 NULL
 127
@@ -1421,7 +1421,7 @@ NULL
 NULL
 
 -- query 175
--- legacy
+-- types	smallint
 wv
 NULL
 32000
@@ -1430,7 +1430,7 @@ NULL
 32100
 
 -- query 176
--- legacy
+-- types	integer
 wv
 NULL
 2147483647
@@ -1439,7 +1439,7 @@ NULL
 2047483647
 
 -- query 177
--- legacy
+-- types	bigint
 wv
 NULL
 9223372036854775807
@@ -1448,7 +1448,7 @@ NULL
 9023372036854775807
 
 -- query 178
--- legacy
+-- types	decimal(38, 0)
 wv
 NULL
 17014118346046923173168730371588410572
@@ -1457,7 +1457,7 @@ NULL
 10014118346046923173168730371588410572
 
 -- query 179
--- legacy
+-- types	double
 wv
 NULL
 12345.6789
@@ -1466,7 +1466,7 @@ NULL
 123450.6789
 
 -- query 180
--- legacy
+-- types	real
 wv
 NULL
 12345.67
@@ -1475,7 +1475,7 @@ NULL
 123450.67
 
 -- query 181
--- legacy
+-- types	decimal(10, 2)
 wv
 NULL
 123.46
@@ -1484,7 +1484,7 @@ NULL
 1230.46
 
 -- query 182
--- legacy
+-- types	varchar
 wv
 NULL
 ExampleCharData
@@ -1493,7 +1493,7 @@ a
 a
 
 -- query 183
--- legacy
+-- types	date
 wv
 NULL
 2024-01-02
@@ -1502,25 +1502,25 @@ NULL
 2024-01-01
 
 -- query 184
--- legacy
+-- types	timestamp(6)
 wv
 NULL
-2024-01-01 12:34:56
-2024-01-01 13:34:56
-2024-01-01 13:34:56
-2024-01-01 13:34:56
+2024-01-01 12:34:56.000000
+2024-01-01 13:34:56.000000
+2024-01-01 13:34:56.000000
+2024-01-01 13:34:56.000000
 
 -- query 185
--- legacy
+-- types	array(boolean)
 wv
 NULL
-[1,0,1]
-[0,0,0]
-[0,0,0]
-[0,0,0]
+[true,false,true]
+[false,false,false]
+[false,false,false]
+[false,false,false]
 
 -- query 186
--- legacy
+-- types	array(integer)
 wv
 NULL
 [1,-1,127]
@@ -1529,7 +1529,7 @@ NULL
 [1,1,127]
 
 -- query 187
--- legacy
+-- types	array(integer)
 wv
 NULL
 [100,-100,32767]
@@ -1538,7 +1538,7 @@ NULL
 [100,100,32767]
 
 -- query 188
--- legacy
+-- types	array(integer)
 wv
 NULL
 [100000,-100000,2147483647]
@@ -1547,7 +1547,7 @@ NULL
 [100000,100000,2147483647]
 
 -- query 189
--- legacy
+-- types	array(bigint)
 wv
 NULL
 [10000000000,-10000000000,9223372036854775807]
@@ -1556,16 +1556,16 @@ NULL
 [10000000000,10000000000,9223372036854775807]
 
 -- query 190
--- legacy
+-- types	array(decimal(38, 0))
 wv
 NULL
-[12345678901234567890,-12345678901234567890,17014118346046923173168730371588410572]
-[12345678901234567890,12345678901234567890,17014118346046923173168730371588410572]
-[12345678901234567890,12345678901234567890,17014118346046923173168730371588410572]
-[12345678901234567890,12345678901234567890,17014118346046923173168730371588410572]
+["12345678901234567890","-12345678901234567890","17014118346046923173168730371588410572"]
+["12345678901234567890","12345678901234567890","17014118346046923173168730371588410572"]
+["12345678901234567890","12345678901234567890","17014118346046923173168730371588410572"]
+["12345678901234567890","12345678901234567890","17014118346046923173168730371588410572"]
 
 -- query 191
--- legacy
+-- types	array(double)
 wv
 NULL
 [1.23,4.56,7.89]
@@ -1574,7 +1574,7 @@ NULL
 [1.23,4.56,7.89]
 
 -- query 192
--- legacy
+-- types	array(real)
 wv
 NULL
 [1.23,4.56,7.89]
@@ -1583,13 +1583,13 @@ NULL
 [1.23,4.56,7.89]
 
 -- query 193
--- legacy
+-- types	array(decimal(10, 2))
 wv
 NULL
-[1.23,2.35,3.46]
-[1.23,2.35,3.46]
-[1.23,2.35,3.46]
-[1.23,2.35,3.46]
+["1.23","2.35","3.46"]
+["1.23","2.35","3.46"]
+["1.23","2.35","3.46"]
+["1.23","2.35","3.46"]
 
 -- query 194
 -- types	bigint
@@ -1607,7 +1607,7 @@ _col0
 8962361296
 
 -- query 197
--- legacy
+-- types	varchar
 wv
 NULL
 ExampleVarcharData
@@ -1616,52 +1616,52 @@ ExampleVarcharData
 ExampleVarcharData
 
 -- query 198
--- legacy
+-- types	json
 wv
 NULL
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 202
--- legacy
+-- types	json
 wv
 NULL
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 203
--- legacy
+-- types	json
 wv
 NULL
 NULL
 NULL
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 205
--- legacy
+-- types	json
 wv
 NULL
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 206
--- legacy
+-- types	json
 wv
 NULL
 NULL
 NULL
-{"key": "value"}
-{"key": "value"}
+{"key":"value"}
+{"key":"value"}
 
 -- query 208
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -1670,7 +1670,7 @@ NULL
 NULL
 
 -- query 209
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -1679,7 +1679,7 @@ NULL
 NULL
 
 -- query 211
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -1688,7 +1688,7 @@ NULL
 NULL
 
 -- query 212
--- legacy
+-- types	json
 wv
 NULL
 NULL
@@ -1697,13 +1697,13 @@ NULL
 NULL
 
 -- query 214
--- legacy
+-- types	date	tinyint	boolean
 k1	c1	is_null
-2024-01-01	127	0
-2024-01-02	NULL	1
-2024-01-03	NULL	1
-2024-01-04	NULL	1
-2024-01-05	NULL	1
+2024-01-01	127	false
+2024-01-02	NULL	true
+2024-01-03	NULL	true
+2024-01-04	NULL	true
+2024-01-05	NULL	true
 
 -- query 215
 -- types	tinyint	tinyint	tinyint	tinyint
@@ -1711,6 +1711,6 @@ upper_valid	upper_overflow	lower_valid	lower_overflow
 127	NULL	-128	NULL
 
 -- query 216
--- legacy
+-- types	bigint	bigint	bigint
 row_count	valid_count	null_count
 5	1	4

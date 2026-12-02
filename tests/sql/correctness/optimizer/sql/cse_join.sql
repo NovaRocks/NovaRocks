@@ -35,7 +35,7 @@ INNER JOIN ${case_db}.cse_join_r r
 ORDER BY l.a, r.b;
 
 -- @explain_contains=NEST LOOP JOIN
--- @explain_contains=on: __cse_
+-- @explain_not_contains=__cse_
 -- @result_not_contains=__cse_
 SELECT l.a, r.b
 FROM ${case_db}.cse_join_l l

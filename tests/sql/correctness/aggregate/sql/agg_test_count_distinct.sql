@@ -39,42 +39,42 @@ CREATE TABLE "test_cc" (
 -- query 3
 -- @skip_result_check=true
 USE ${case_db};
-insert into test_cc values ROW('a','a', '2022-04-18 01:01:00', 1, 1.2,  [1, 2, 3], row(1, 'a'));
+insert into test_cc values ROW('a','a', TIMESTAMP '2022-04-18 01:01:00', 1, 1.2,  [1, 2, 3], row(1, 'a'));
 
 -- query 4
 -- @skip_result_check=true
 USE ${case_db};
-insert into test_cc values ROW('a','b', '2022-04-18 02:01:00', 2, 1.3,  [2, 1, 3], row(2, 'a'));
+insert into test_cc values ROW('a','b', TIMESTAMP '2022-04-18 02:01:00', 2, 1.3,  [2, 1, 3], row(2, 'a'));
 
 -- query 5
 -- @skip_result_check=true
 USE ${case_db};
-insert into test_cc values ROW('a','a', '2022-04-18 02:05:00', 1, 2.3,  [2, 2, 3], row(3, 'a'));
+insert into test_cc values ROW('a','a', TIMESTAMP '2022-04-18 02:05:00', 1, 2.3,  [2, 2, 3], row(3, 'a'));
 
 -- query 6
 -- @skip_result_check=true
 USE ${case_db};
-insert into test_cc values ROW('a','b', '2022-04-18 02:15:00', 3, 3.31,  [2, 2, 3], row(4, 'a'));
+insert into test_cc values ROW('a','b', TIMESTAMP '2022-04-18 02:15:00', 3, 3.31,  [2, 2, 3], row(4, 'a'));
 
 -- query 7
 -- @skip_result_check=true
 USE ${case_db};
-insert into test_cc values ROW('a','b', '2022-04-18 03:15:00', 1, 100.3,  [3, 1, 3], row(2, 'a'));
+insert into test_cc values ROW('a','b', TIMESTAMP '2022-04-18 03:15:00', 1, 100.3,  [3, 1, 3], row(2, 'a'));
 
 -- query 8
 -- @skip_result_check=true
 USE ${case_db};
-insert into test_cc values ROW('c','a', '2022-04-18 03:45:00', 1, 200.3,  [2, 2, 3], row(3, 'a'));
+insert into test_cc values ROW('c','a', TIMESTAMP '2022-04-18 03:45:00', 1, 200.3,  [2, 2, 3], row(3, 'a'));
 
 -- query 9
 -- @skip_result_check=true
 USE ${case_db};
-insert into test_cc values ROW('c','a', '2022-04-18 03:25:00', 2, 300.3,  null, row(2, 'a'));
+insert into test_cc values ROW('c','a', TIMESTAMP '2022-04-18 03:25:00', 2, 300.3,  null, row(2, 'a'));
 
 -- query 10
 -- @skip_result_check=true
 USE ${case_db};
-insert into test_cc values ROW('c','a', '2022-04-18 03:27:00', 3, 400.3,  [3, 1, 3], null);
+insert into test_cc values ROW('c','a', TIMESTAMP '2022-04-18 03:27:00', 3, 400.3,  [3, 1, 3], null);
 
 -- query 11
 USE ${case_db};
@@ -114,7 +114,7 @@ select count(distinct 1, 2, 3, 4), sum(distinct 1), avg(distinct 1), LISTAGG(DIS
 
 -- query 20
 USE ${case_db};
-select v2, count(distinct v1), sum(distinct v1), avg(distinct v1), LISTAGG(DISTINCT concat(CAST(1 AS VARCHAR), CAST(2 AS VARCHAR)), ',') WITHIN GROUP (ORDER BY concat(CAST(1 AS VARCHAR), CAST(2 AS VARCHAR))), array_agg(distinct 1.3)  from test_cc group by v2 order by v2;
+select v2, count(distinct v1), sum(distinct TRY_CAST(v1 AS DOUBLE)), avg(distinct TRY_CAST(v1 AS DOUBLE)), LISTAGG(DISTINCT concat(CAST(1 AS VARCHAR), CAST(2 AS VARCHAR)), ',') WITHIN GROUP (ORDER BY concat(CAST(1 AS VARCHAR), CAST(2 AS VARCHAR))), array_agg(distinct 1.3)  from test_cc group by v2 order by v2;
 
 -- query 21
 USE ${case_db};
@@ -134,7 +134,7 @@ select v2, count(distinct v7), array_agg(distinct v7 ORDER BY v7), LISTAGG(DISTI
 
 -- query 25
 USE ${case_db};
-select v2, count(distinct v1, v3, v6), sum(distinct v1), avg(distinct v1), array_agg(v5 ORDER BY v5), LISTAGG(DISTINCT concat(CAST(1 AS VARCHAR), CAST(2 AS VARCHAR)), ',') WITHIN GROUP (ORDER BY concat(CAST(1 AS VARCHAR), CAST(2 AS VARCHAR))), array_agg(distinct 1.3)  from test_cc group by v2 order by v2;
+select v2, count(distinct v1, v3, v6), sum(distinct TRY_CAST(v1 AS DOUBLE)), avg(distinct TRY_CAST(v1 AS DOUBLE)), array_agg(v5 ORDER BY v5), LISTAGG(DISTINCT concat(CAST(1 AS VARCHAR), CAST(2 AS VARCHAR)), ',') WITHIN GROUP (ORDER BY concat(CAST(1 AS VARCHAR), CAST(2 AS VARCHAR))), array_agg(distinct 1.3)  from test_cc group by v2 order by v2;
 
 -- query 26
 USE ${case_db};
