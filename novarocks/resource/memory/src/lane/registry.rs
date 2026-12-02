@@ -43,6 +43,10 @@ impl ObservationRegistry {
             occupied: 0,
         }
     }
+
+    pub(crate) fn span(&self) -> usize {
+        self.upper - self.start
+    }
 }
 /// This metadata is reported, not charged to authorization in observation-only S1.
 pub const OBSERVATION_LANE_METADATA_BYTES: u64 = (std::mem::size_of::<LaneShared>()
@@ -68,7 +72,7 @@ impl Shared {
         }
         self.membership_revision.fetch_add(1, Ordering::Release);
     }
-    pub(crate) fn prune_observations(&self, budget: usize) {
+    pub(crate) fn prune_observations(&self, budget: usize) -> usize {
         let visits = {
             let registry = self.observation_lanes.lock().unwrap();
             budget.min(registry.upper - registry.start)
@@ -122,5 +126,6 @@ impl Shared {
             );
             self.membership_revision.fetch_add(1, Ordering::Release);
         }
+        visits
     }
 }

@@ -52,11 +52,6 @@ use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::{EvaluationInput, InputColumnProjection, RequiredExpressionRowError};
 use novarocks_functions::ScalarInvocationScope;
 
-#[cfg(test)]
-pub(super) use crate::runtime::kernel_memory as runtime_kernel_memory;
-#[cfg(test)]
-#[path = "runtime_kernel_memory_tests.rs"]
-mod runtime_kernel_memory_tests;
 #[cfg(novarocks_dev_controls)]
 #[path = "runtime_scalar_memory_test_support.rs"]
 pub(crate) mod runtime_scalar_memory_test_support;
@@ -149,13 +144,6 @@ impl RuntimeKernelControl {
     }
     pub(crate) fn query_memory(&self) -> Option<&crate::runtime::query_memory::QueryMemoryBinding> {
         self.query_memory.as_ref()
-    }
-    #[cfg(test)]
-    pub(super) fn request_kernel_memory(
-        &self,
-        request: runtime_kernel_memory::KernelMemoryRequest,
-    ) -> runtime_kernel_memory::KernelMemoryAdmission {
-        runtime_kernel_memory::request(self.query_memory(), request)
     }
     pub(crate) fn bind_mem_tracker(
         &mut self,
@@ -531,9 +519,7 @@ fn evaluate_batch_selection(
 ) -> ExecutionResult<ArrayRef> {
     // Required callers supply their actual row-demand policy. Direct Frame
     // callers may activate an empty invocation (e.g. the original IF else).
-    let mut journal = crate::runtime::scalar_memory::RuntimeScalarMemoryJournal::default();
-    let mut scope =
-        crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(control, &mut journal);
+    let mut scope = crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(control);
     let result = instance
         .evaluate_on_batch(
             batch,
@@ -1248,9 +1234,7 @@ impl CompiledFilterBody {
                 .map_err(|cause| control.project_required_failure(cause.into()))?,
             );
         }
-        let mut journal = crate::runtime::scalar_memory::RuntimeScalarMemoryJournal::default();
-        let mut scope =
-            crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(control, &mut journal);
+        let mut scope = crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(control);
         let truth = self
             .instance
             .as_mut()

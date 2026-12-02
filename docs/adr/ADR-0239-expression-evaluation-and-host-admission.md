@@ -6,6 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-supersedes: [ADR-0238]
+partially-superseded-by: [ADR-0307]
 date: 2026-11-18
 implementation-status: implemented
 provenance:

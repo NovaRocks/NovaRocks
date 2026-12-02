@@ -1,0 +1,326 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Isolated, developer-only observation of the original installed BE program.
+
+use super::*;
+use crate::backend_task_execution::node_test_support::{factory_from_host, inspect_install};
+use crate::established_query_options::query_options_fingerprint;
+use novarocks_execution::runtime::{
+    mem_tracker::MemTracker,
+    query_context::QueryContext,
+    query_memory::QueryMemoryBinding,
+    query_options::QueryOptions,
+    task::io::{NoopTaskEventSink, UnavailableExchangeReceiverPort},
+};
+use novarocks_execution_contract::{ExchangeTopology, FrozenBytes, ParticipationDomainUpdate};
+use novarocks_memory::WorkPublicationError;
+use novarocks_proto::novarocks as proto;
+use novarocks_spi::connector::{
+    ConnectorError, ConnectorErrorKind, ResolvedVendedS3Access, StorageAccessRequest,
+};
+use novarocks_types::identity::{BackendProcessId, StageId, TaskId};
+use novarocks_worker::{
+    ParticipationHost, ReleasedParticipationEvidence, SharedFactsRequest,
+    WorkerResultRetainedLimits,
+};
+use prost::Message;
+use std::num::{NonZeroU64, NonZeroUsize};
+use std::time::Duration;
+
+struct ClosedPreparationFacts(Arc<QueryContext>);
+
+impl TaskParticipationFacts for ClosedPreparationFacts {
+    fn query_context(
+        &self,
+        execution: QueryExecutionId,
+    ) -> Result<Arc<QueryContext>, HostRejection> {
+        assert_eq!(execution, self.0.execution());
+        Ok(self.0.clone())
+    }
+
+    fn query_options(
+        &self,
+        execution: QueryExecutionId,
+    ) -> Result<EstablishedQueryOptions, HostRejection> {
+        assert_eq!(execution, self.0.execution());
+        Ok(EstablishedQueryOptions::new(
+            Arc::new(QueryOptions {
+                pipeline_dop: Some(1),
+                ..Default::default()
+            }),
+            query_options_fingerprint(proto::QueryOptions {
+                pipeline_dop: 1,
+                ..Default::default()
+            }),
+        ))
+    }
+
+    fn runtime_filter_session(
+        &self,
+        _: QueryExecutionId,
+        _: UniqueId,
+        expects_bindings: bool,
+    ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError> {
+        assert!(!expects_bindings);
+        Ok(None)
+    }
+
+    fn runtime_filter_session_for_bindings(
+        &self,
+        _: QueryExecutionId,
+        _: UniqueId,
+        bindings: &BTreeSet<u32>,
+    ) -> Result<Option<RuntimeFilterSessionRef>, novarocks_worker::RuntimeFilterContractError> {
+        assert!(bindings.is_empty());
+        Ok(None)
+    }
+
+    fn runtime_filter_event_sink(
+        &self,
+        _: QueryExecutionId,
+        _: UniqueId,
+    ) -> Arc<dyn TaskEventSink> {
+        Arc::new(NoopTaskEventSink)
+    }
+
+    fn bind_runtime_filter_feedback(
+        &self,
+        _: QueryExecutionId,
+        _: UniqueId,
+        _: TaskIdentity,
+        _: novarocks_worker::TaskDynamicFilterWriter,
+    ) -> bool {
+        false
+    }
+
+    fn deliver_task_dynamic_filter(
+        &self,
+        _: QueryExecutionId,
+        _: UniqueId,
+        _: DomainVersion,
+        _: &Arc<dyn CodecOwnedContent>,
+    ) -> Result<(), HostRejection> {
+        panic!("the closed preparation fixture has no published dynamic filters")
+    }
+
+    fn catalog_read_execution(
+        &self,
+        _: QueryExecutionId,
+        handle: &CatalogHandle,
+    ) -> Result<ConnectorExecutionReadBinding, novarocks_worker::CatalogExecutionAccessError> {
+        Err(
+            novarocks_worker::CatalogExecutionAccessError::LeaseUnavailable {
+                catalog: handle.clone(),
+            },
+        )
+    }
+
+    fn catalog_write_execution(
+        &self,
+        _: QueryExecutionId,
+        handle: &CatalogHandle,
+    ) -> Result<ConnectorExecutionWriteBinding, novarocks_worker::CatalogExecutionAccessError> {
+        Err(
+            novarocks_worker::CatalogExecutionAccessError::LeaseUnavailable {
+                catalog: handle.clone(),
+            },
+        )
+    }
+
+    fn storage_resolver(
+        &self,
+        _: QueryExecutionId,
+    ) -> Result<Arc<dyn ConnectorStorageResolver>, HostRejection> {
+        Ok(Arc::new(NoStorage))
+    }
+}
+
+struct NoStorage;
+impl ConnectorStorageResolver for NoStorage {
+    fn resolve_vended_s3(
+        &self,
+        _: &StorageAccessRequest,
+    ) -> Result<ResolvedVendedS3Access, ConnectorError> {
+        Err(ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "the closed preparation fixture has no storage",
+        ))
+    }
+}
+
+impl ParticipationHost for ClosedPreparationFacts {
+    fn materialize(&self, request: SharedFactsRequest<'_>) -> Result<(), HostRejection> {
+        assert_eq!(
+            request.participation().query_execution_id(),
+            self.0.execution()
+        );
+        Ok(())
+    }
+
+    fn release(&self, _: ParticipationRef) -> ReleasedParticipationEvidence {
+        ReleasedParticipationEvidence::none()
+    }
+
+    fn advance_shared_domain(
+        &self,
+        _: ParticipationRef,
+        _: &ParticipationDomainUpdate,
+    ) -> Result<(), HostRejection> {
+        Ok(())
+    }
+}
+
+pub struct NativePreparationMemoryObservation {
+    pub installed: bool,
+    pub program: Option<Arc<LocalProgram>>,
+    pub refusal: Option<WorkPublicationError>,
+    pub committed_at_return: u64,
+}
+
+/// Runs the actual Worker admission and Native install entry over a closed,
+/// locally computable package. The saved program is the actual installed Arc.
+pub fn observe_original_native_preparation(
+    binding: &QueryMemoryBinding,
+    runtime: Arc<ExecutionRuntime>,
+    compiler: Arc<dyn CompiledPackageCompiler>,
+    package: Vec<u8>,
+) -> NativePreparationMemoryObservation {
+    let authority = Arc::clone(binding.authority());
+    let work_limit = binding
+        .account()
+        .work_limit_bytes()
+        .and_then(NonZeroU64::new)
+        .unwrap();
+    let queries = crate::rpc_query_context::RpcQueryContextRuntime::new(authority)
+        .with_query_work_limit(Some(work_limit));
+    let context = Arc::new(
+        QueryContext::try_new(
+            binding.execution(),
+            MemTracker::new_root("native preparation fixture"),
+            binding.clone(),
+        )
+        .unwrap(),
+    );
+    let facts = Arc::new(ClosedPreparationFacts(context));
+    let limits = WorkerResultRetainedLimits::try_new(256 << 20, 4 << 30).unwrap();
+    let budget = novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());
+    let health = runtime.execution_health();
+    let pool = RootProducerPool::try_new(
+        NonZeroUsize::MIN,
+        NonZeroUsize::MIN,
+        1024 * 1024,
+        budget.clone(),
+        health.clone(),
+    )
+    .unwrap();
+    let data = crate::backend_test_support::test_backend_data_runtime();
+    let completion = TaskCompletionSupervisor::start(data.handle().clone(), 64);
+    let capabilities = TaskInboundCapabilities::new();
+    let mut host = RpcTaskExecutionHost::new(
+        compiler,
+        queries,
+        facts.clone(),
+        capabilities.clone(),
+        crate::exchange_transmitter::grpc_exchange_transmitter(
+            data,
+            Duration::from_secs(10),
+            capabilities,
+            None,
+        ),
+        crate::task_result_writer::rpc_result_writer(budget.clone(), limits.per_root()),
+        budget,
+        limits,
+        pool,
+        Arc::new(UnavailableExchangeReceiverPort),
+        runtime,
+        novarocks_worker::ScanStreamHost::new(
+            novarocks_worker::ScanPreparationConfig::default(),
+            crate::backend_test_support::test_scan_stream_runtime(),
+        ),
+        completion,
+    );
+    let observed_program = Arc::new(std::sync::OnceLock::new());
+    host.test_prepared_program = Some(observed_program.clone());
+    let host = Arc::new(host);
+    let identity = TaskIdentity::new(
+        binding.execution(),
+        StageId::new(1).unwrap(),
+        TaskId::new(1).unwrap(),
+        BackendProcessId::new_v7(),
+    );
+    let descriptor = TaskDescriptor::try_new(
+        identity,
+        UniqueId::new(1, 2),
+        NonZeroUsize::MIN,
+        Vec::new(),
+        ExchangeTopology::default(),
+    )
+    .unwrap();
+    let assignment = novarocks_task_codec::creation::decode_task_assignment(
+        proto::TaskAssignment {
+            instance_ordinal: 0,
+            initial_scan_ranges: Vec::new(),
+            sink_edge_ids: Vec::new(),
+        },
+        &descriptor,
+        FieldPath::root("assignment"),
+    )
+    .unwrap();
+    let carrier = FrozenBytes::freeze(
+        proto::FrozenFragment {
+            package: package.into(),
+        }
+        .encode_to_vec()
+        .into(),
+    );
+    let observed_outcome = Arc::new(Mutex::new(None));
+    let write = observed_outcome.clone();
+    let inspecting = host.clone();
+    let work = binding.account().clone();
+    inspect_install(
+        host,
+        factory_from_host(facts),
+        health,
+        descriptor,
+        TaskCreationInput::new(carrier, Box::new(assignment)),
+        None,
+        move |original| {
+            let typed_failure = original.as_ref().err().map(|rejection| {
+                crate::backend_test_support::find_source::<
+                    novarocks_memory_failure::WorkPublicationFailure,
+                >(rejection)
+                .map(|cause| cause.0.clone())
+                .ok_or_else(|| format!("original installation refused: {rejection}"))
+            });
+            *write.lock().unwrap() = Some((
+                inspecting.task_runtime(identity).is_some(),
+                typed_failure,
+                work.work_committed_bytes().unwrap(),
+            ));
+        },
+    );
+    let (installed, refusal, committed_at_return) =
+        observed_outcome.lock().unwrap().take().unwrap();
+    let program = observed_program.get().cloned();
+    NativePreparationMemoryObservation {
+        installed,
+        program,
+        refusal: refusal.map(Result::unwrap),
+        committed_at_return,
+    }
+}

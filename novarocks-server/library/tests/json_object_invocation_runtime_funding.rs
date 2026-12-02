@@ -25,7 +25,7 @@
 mod support;
 
 use arrow::{
-    array::{Array, ArrayRef, LargeBinaryArray, StringArray, StringViewArray},
+    array::{Array, ArrayRef, BooleanArray, LargeBinaryArray, StringArray, StringViewArray},
     datatypes::{DataType, Field},
 };
 use novarocks_execution::runtime::{
@@ -40,7 +40,7 @@ use novarocks_functions::{
 };
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use novarocks_memory::attribution::ATTRIBUTION_THRESHOLD_BYTES;
-use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TopUpPolicy};
+use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
 use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
 use std::{
     num::NonZeroU64,
@@ -55,15 +55,18 @@ fn binding(query: i64) -> QueryMemoryBinding {
 }
 
 fn binding_with_work_limit(query: i64, governed: bool) -> QueryMemoryBinding {
+    binding_with_limit(query, governed.then_some(12 << 20))
+}
+
+fn binding_with_limit(query: i64, work_limit: Option<u64>) -> QueryMemoryBinding {
     let bytes = 16u64 << 20;
     let mut cfg = AuthorityConfig::new(bytes, bytes * 3 / 4, bytes / 4);
     cfg.max_accounts = 8;
     cfg.max_active_owners = 16;
     cfg.metadata_budget_bytes = 1 << 20;
-    cfg.top_up = TopUpPolicy::uniform(1);
     let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
-    let account = if governed {
-        authority.create_governed_work(ExternalRef::NONE, NonZeroU64::new(bytes * 3 / 4).unwrap())
+    let account = if let Some(limit) = work_limit {
+        authority.create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
     } else {
         authority.create_account(AccountKind::Work, ExternalRef::NONE)
     }
@@ -77,7 +80,7 @@ fn binding_with_work_limit(query: i64, governed: bool) -> QueryMemoryBinding {
 }
 
 #[test]
-fn json_value_task_keeps_original_grant_until_last_backing_alias_on_another_thread() {
+fn native_json_task_keeps_original_tracker_until_last_backing_alias_on_another_thread() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -218,7 +221,7 @@ fn query_and_residual_tagged_bytes() -> i128 {
 }
 
 #[test]
-fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
+fn selected_json_text_releases_each_ordinary_backing() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -328,8 +331,7 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
                 assert!(physical_drop >= i128::from(bytes));
             }
             live_bytes -= bytes;
-            // Byte views share the original structural grant until the last
-            // backing alias exits. Their backing releases can arrive earlier.
+            // Backings release independently while their other aliases remain charged.
             let committed = binding.account().work_committed_bytes().unwrap();
             assert!(committed >= live_bytes && committed <= before_commitment);
         }
@@ -521,7 +523,6 @@ fn selected_json_parse_keeps_sparse_data_rows_and_the_shared_diagnostic_backing(
     let selected = publish_driver_step(&binding, || {
         wrapper
             .evaluate(Selection::try_sparse(256, &rows).unwrap(), &arguments)
-            .0
             .unwrap()
     });
     let (selection, values, errors) = selected.into_parts();
@@ -557,4 +558,254 @@ fn selected_json_parse_keeps_sparse_data_rows_and_the_shared_diagnostic_backing(
     .unwrap();
     assert!(retained - query_and_residual_tagged_bytes() >= i128::from(committed));
     assert_eq!(binding.account().work_committed_bytes(), Some(0));
+}
+
+#[test]
+fn nonterminal_json_wildcard_peaks_in_original_work_and_refunds_before_publication() {
+    let _isolated = JSON_TEST_OWNER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let _allocator = novarocks_server_application::memory_observation::snapshot();
+
+    const WORK_LIMIT: u64 = 64 << 10;
+    let binding = binding_with_limit(413, Some(WORK_LIMIT));
+    let runtime = runtime_for_names(&binding, &["__json_path_exists"]);
+    let (program, site) = compile_json_path_root(
+        "SELECT JSON_EXISTS(doc, 'strict $[*].x' ERROR ON ERROR) FROM t",
+        &[Field::new("doc", DataType::Utf8, false)],
+        "builtin.scalar/__json_path_exists/v1",
+    );
+    let schema = program.unit(site.unit).unwrap().scopes()[0]
+        .schema()
+        .clone();
+    let items = vec![r#"{"x":1}"#; 16_384];
+    let document = format!("[{}]", items.join(","));
+    let input = arrow::record_batch::RecordBatch::try_new(
+        schema.clone(),
+        vec![path_text_input(
+            schema.field(0).data_type(),
+            vec![Some(&document)],
+        )],
+    )
+    .unwrap();
+    let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
+        program,
+        site,
+        Arc::clone(&runtime),
+        task(&binding),
+        Some(binding.clone()),
+    )
+    .unwrap();
+    let warm = arrow::record_batch::RecordBatch::try_new(
+        input.schema(),
+        vec![path_text_input(
+            input.schema().field(0).data_type(),
+            vec![Some(r#"[{"x":1}]"#)],
+        )],
+    )
+    .unwrap();
+    // Produce any persistent invocation state before sampling the original
+    // Work. The measured call still receives and evaluates the full array.
+    drop(frame.evaluate(&warm).unwrap());
+    let work = binding.account();
+    let baseline = work.work_committed_bytes().unwrap();
+    let prior_peak = work.work_peak_committed_bytes().unwrap();
+    let domains = binding.authority().funding_domains_created();
+    assert!(prior_peak < WORK_LIMIT);
+    let output = binding
+        .run_attributed(|| frame.evaluate(&input))
+        .unwrap()
+        .unwrap();
+    let peak = work.work_peak_committed_bytes().unwrap();
+    assert!(peak > WORK_LIMIT && peak - prior_peak >= ATTRIBUTION_THRESHOLD_BYTES as u64);
+    let output = output.as_any().downcast_ref::<BooleanArray>().unwrap();
+    assert_eq!(output.iter().collect::<Vec<_>>(), vec![Some(true)]);
+    assert_eq!(work.work_committed_bytes(), Some(baseline));
+    assert_eq!(binding.authority().funding_domains_created(), domains);
+    binding.check_publication().unwrap();
+    runtime.shutdown_driver_execution().unwrap();
+}
+
+struct PlanControl;
+
+impl novarocks_type_contract::PureCompileControl for PlanControl {
+    fn checkpoint(
+        &self,
+        _: novarocks_type_contract::CompilePhase,
+        _: u32,
+    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        Ok(())
+    }
+}
+
+fn closed_path_package(sql: &str) -> Vec<u8> {
+    use novarocks_physical_plan::NodeKind;
+    use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
+    use novarocks_proto::physical_package_v2::fragment_sink;
+    use novarocks_test_compile_to_execute::compiler_results::source_packages;
+    use prost::Message;
+
+    let source = novarocks_sql_testkit::sql_source(sql, DataType::Utf8);
+    let candidate = source_packages(&source)
+        .into_values()
+        .find(|package| {
+            let fragment = package.fragment();
+            let expression = fragment.nodes().values().any(|node| {
+                node.expressions.as_ref().is_some_and(|unit| {
+                    unit.requests()
+                        .values()
+                        .any(|request| request.json_path.is_some())
+                })
+            });
+            expression
+                && fragment.nodes().values().all(|node| {
+                    !matches!(
+                        node.kind,
+                        NodeKind::ExchangeSource { .. } | NodeKind::Scan { .. }
+                    )
+                })
+        })
+        .expect("a locally computable original SQL fragment");
+    let mut frozen = encode_fragment_package(&candidate, &PlanControl).unwrap();
+    // Retain the actual SQL-authored local graph with a closed Noop sink.
+    // The fixture observes preparation custody without opening a Root result.
+    frozen
+        .fragment
+        .as_mut()
+        .unwrap()
+        .sink
+        .as_mut()
+        .unwrap()
+        .kind = Some(fragment_sink::Kind::Noop(Default::default()));
+    frozen.cuts.as_mut().unwrap().outbound.clear();
+    frozen.result = None;
+    frozen.encode_to_vec()
+}
+
+fn observe_preparation(
+    binding: &QueryMemoryBinding,
+    package: Vec<u8>,
+    functions: &[&str],
+) -> novarocks_native_adapter::backend_task_execution::NativePreparationMemoryObservation {
+    use novarocks_native_adapter::backend_task_execution::{
+        CompiledPackageInterpreter, observe_original_native_preparation,
+    };
+    use novarocks_plan_codec::{
+        physical_package_v2::test_support::decode_limits,
+        resource_preflight_v2::FragmentDecodeResourceModel,
+    };
+    let control = PlanControl;
+    let providers = novarocks_connector_contract::PureProviderProgramCatalog::<
+        std::convert::Infallible,
+    >::try_new(&[], vec![], &control)
+    .unwrap();
+    let compiler = Arc::new(CompiledPackageInterpreter::new(
+        FragmentDecodeResourceModel::try_new(&control).unwrap(),
+        decode_limits(),
+        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        Arc::new(providers),
+    ));
+    let runtime = runtime_for_names(binding, functions);
+    let minted = binding.authority().funding_domains_created();
+    let observation =
+        observe_original_native_preparation(binding, runtime.clone(), compiler, package);
+    assert_eq!(binding.authority().funding_domains_created(), minted);
+    runtime.shutdown_driver_execution().unwrap();
+    observation
+}
+
+#[test]
+fn static_json_regex_is_installed_under_work_and_released_by_last_program_alias() {
+    let _isolated = JSON_TEST_OWNER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let _allocator = novarocks_server_application::memory_observation::snapshot();
+    let binding = binding_with_work_limit(414, true);
+    let pattern = "a".repeat(1024);
+    let sql = format!(
+        r#"SELECT JSON_EXISTS(doc, 'strict $.x ? (@ like_regex "^{pattern}$")' ERROR ON ERROR)
+        FROM (VALUES ('{{"x":"a"}}'), ('{{"x":"b"}}')) AS t(doc)"#
+    );
+    let package = closed_path_package(&sql);
+    let result = observe_preparation(&binding, package, &["__json_path_exists"]);
+    assert!(result.installed);
+    assert!(result.refusal.is_none());
+    let program = result
+        .program
+        .expect("the original operator's published compiled program");
+    let work = binding.account();
+    assert!(result.committed_at_return >= (pattern.len() * size_of::<char>()) as u64);
+    let retained = work.work_committed_bytes().unwrap();
+    assert!(retained >= (pattern.len() * size_of::<char>()) as u64);
+    let site = novarocks_test_compile_to_execute::programs::compiled_roots(&program)
+        .find_map(|(site, unit, root)| {
+            (unit
+                .calls()
+                .get(&root.use_id)?
+                .call_contract()
+                .function_id()
+                .as_str()
+                == "builtin.scalar/__json_path_exists/v1")
+                .then_some(site)
+        })
+        .expect("the actual installed path expression");
+    let path_kernel = {
+        use novarocks_expression::evaluator_view::{UnitStateTemplate, state_template};
+        let unit = program.unit(site.unit).unwrap();
+        let root = unit.root(site.root).unwrap();
+        let Some(UnitStateTemplate::ScalarInvocation { kernel, .. }) =
+            state_template(unit, root.use_id)
+        else {
+            panic!("the installed path must own its compiled invocation kernel");
+        };
+        Arc::clone(kernel)
+    };
+    let schema = program.unit(site.unit).unwrap().scopes()[0]
+        .schema()
+        .clone();
+    let matches = format!(r#"{{"x":"{pattern}"}}"#);
+    let input = arrow::record_batch::RecordBatch::try_new(
+        schema.clone(),
+        vec![path_text_input(
+            schema.field(0).data_type(),
+            vec![Some(&matches), Some(r#"{"x":"b"}"#)],
+        )],
+    )
+    .unwrap();
+    let runtime = runtime_for_names(&binding, &["__json_path_exists"]);
+    let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
+        program.clone(),
+        site,
+        runtime.clone(),
+        task(&binding),
+        Some(binding.clone()),
+    )
+    .unwrap();
+    let output = publish_driver_step(&binding, || frame.evaluate(&input).unwrap());
+    assert_eq!(
+        output
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        vec![Some(true), Some(false)]
+    );
+    drop(output);
+    drop(frame);
+    drop(input);
+    drop(schema);
+    runtime.shutdown_driver_execution().unwrap();
+    let alias = Arc::clone(&program);
+    drop(program);
+    binding.account().retire_after_owner_exit().unwrap();
+    assert!(work.work_committed_bytes().unwrap() >= (pattern.len() * size_of::<char>()) as u64);
+    std::thread::spawn(move || drop(alias)).join().unwrap();
+    // The invocation alone retains the compiled regex backing after the
+    // entire program and all other compiled operators have been destroyed.
+    assert!(work.work_committed_bytes().unwrap() >= (pattern.len() * size_of::<char>()) as u64);
+    std::thread::spawn(move || drop(path_kernel))
+        .join()
+        .unwrap();
+    assert_eq!(work.work_committed_bytes(), Some(0));
 }

@@ -20,7 +20,7 @@
 use super::window_fixture::{Call, Shape, compile, installed_catalog, package};
 use super::*;
 use crate::exec::chunk::ChunkSchema;
-use crate::runtime::preparation_memory::PreparationMemoryRefusal;
+use crate::runtime::preparation_memory::{PreparationMemoryRefusal, PreparationMemoryStop};
 use crate::runtime::preparation_metadata::{
     CompiledSchemaPreparationScope, CompiledSchemaSite, PreparationMetadataFailure,
 };
@@ -67,10 +67,16 @@ impl CompiledSchemaPreparationScope for Scope {
         ));
         self.sites.push(site);
         if self.refuse {
-            return Err(PreparationMetadataFailure::Host(
-                PreparationMemoryRefusal::MissingQueryMemory,
-            )
-            .into());
+            return Err(
+                PreparationMetadataFailure::Host(PreparationMemoryRefusal::Interrupted(
+                    crate::runtime::task::ExecutionFailure::from_domain(
+                        PreparationMemoryStop::Abort(
+                            novarocks_execution_contract::AbortCause::LeaseExpired,
+                        ),
+                    ),
+                ))
+                .into(),
+            );
         }
         self.bodies += 1;
         body()
@@ -218,7 +224,11 @@ fn analytic_metadata_host_actual_builder_preserves_nominal_refusal_without_body(
     assert_eq!(
         failure.cause(),
         &ExecutionFailureCause::PreparationMetadata(PreparationMetadataFailure::Host(
-            PreparationMemoryRefusal::MissingQueryMemory
+            PreparationMemoryRefusal::Interrupted(
+                crate::runtime::task::ExecutionFailure::from_domain(PreparationMemoryStop::Abort(
+                    novarocks_execution_contract::AbortCause::LeaseExpired
+                ),)
+            )
         ))
     );
     assert_eq!(host.sites, vec![CompiledSchemaSite::AnalyticOutput(node)]);

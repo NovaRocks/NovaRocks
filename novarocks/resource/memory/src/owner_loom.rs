@@ -70,7 +70,7 @@ fn exited() -> TeardownEvidence<'static> {
 }
 
 fn retain_one(domain: &FundingDomain) -> crate::FactToken {
-    let mut scope = domain.activate(1, 0).unwrap();
+    let mut scope = domain.activate(1).unwrap();
     let origin = scope.record_allocation(1);
     scope.finish();
     origin
@@ -162,7 +162,7 @@ fn detach_reactivation_and_collector_keep_drain_responsibility() {
 
         let original = domain.clone();
         let original_scope = thread::spawn(move || {
-            let scope = original.activate(1, 0).unwrap();
+            let scope = original.activate(1).unwrap();
             entered.send(()).unwrap();
             await_finish.recv().unwrap();
             scope.finish();
@@ -180,7 +180,7 @@ fn detach_reactivation_and_collector_keep_drain_responsibility() {
         let next = domain.clone();
         let next_scope = thread::spawn(move || {
             await_reactivation.recv().unwrap();
-            match next.activate(0, 0) {
+            match next.activate(0) {
                 Ok(scope) => {
                     scope.finish();
                 }
@@ -259,7 +259,7 @@ fn seal_and_activation_share_the_production_local_handshake() {
         let before = authority.root().committed_bytes();
 
         let activating = domain.clone();
-        let activation = thread::spawn(move || match activating.activate(1, 0) {
+        let activation = thread::spawn(move || match activating.activate(1) {
             Ok(mut scope) => {
                 let origin = scope.record_allocation(1);
                 // SAFETY: the scope's successful allocation has one free.
@@ -280,7 +280,7 @@ fn seal_and_activation_share_the_production_local_handshake() {
         assert!(!snapshot.active);
         assert_eq!(snapshot.live, 0);
         assert_eq!(domain.0.lane.record().lifetime().outstanding(), 0);
-        assert!(domain.activate(0, 0).is_err());
+        assert!(domain.activate(0).is_err());
         assert!(domain.settle().next_step.is_err());
         assert_eq!(authority.root().committed_bytes(), before);
     });
@@ -377,7 +377,7 @@ fn protected_last_free_returns_backing_but_never_residual_debt_to_floor() {
         let baseline = authority.root().committed_bytes();
         let control = authority.control_branch().unwrap();
         let domain = control.create_domain(1).unwrap();
-        let mut scope = domain.activate(1, 0).unwrap();
+        let mut scope = domain.activate(1).unwrap();
         let origin = scope.record_allocation(2);
         assert_eq!(scope.finish().debt, 1);
         domain.stop_producing().unwrap();

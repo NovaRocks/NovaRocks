@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Borrow the original Worker stop/wait loan through Execution's neutral port.
+//! Borrow the original Worker stop loan through Execution's neutral port.
 use novarocks_execution::runtime::preparation_memory::SynchronousPreparationControl;
 use novarocks_worker::PreparationControlLoan;
 
@@ -25,8 +25,5 @@ pub(crate) struct WorkerPreparationMemoryControl<'a> {
 impl SynchronousPreparationControl for WorkerPreparationMemoryControl<'_> {
     fn checkpoint(&self) -> novarocks_execution::runtime::task::ExecutionResult<()> {
         self.preparation.checkpoint()
-    }
-    fn wait(&self) -> novarocks_execution::runtime::task::ExecutionResult<()> {
-        self.preparation.wait()
     }
 }

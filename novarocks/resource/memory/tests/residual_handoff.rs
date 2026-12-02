@@ -22,7 +22,7 @@ fn retire_preserves_payload_metadata_but_ends_query_pressure() {
     let a = authority(32_768);
     let q = work(&a);
     let d = q.create_domain(1_024).unwrap();
-    let mut l = d.activate(1_024, 0).unwrap();
+    let mut l = d.activate(1_024).unwrap();
     let o = l.record_allocation(1_024);
     l.finish();
     let before = a.pressure_projection();
@@ -36,7 +36,7 @@ fn retire_preserves_payload_metadata_but_ends_query_pressure() {
     assert_eq!(after.root_committed, before.root_committed);
     assert_eq!(after.query_pressure(), 0);
     assert!(q.is_retired());
-    assert!(d.activate(0, 0).is_err());
+    assert!(d.activate(0).is_err());
     drop(q);
     drop(d);
     free(o, 1_024);

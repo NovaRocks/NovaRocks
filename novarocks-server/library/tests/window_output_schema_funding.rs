@@ -34,7 +34,7 @@ use novarocks_functions::{
     PureEngineFunctionCatalog, ScopedRelationalEffects, WindowCallOptions,
 };
 use novarocks_memory::{
-    AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TeardownEvidence, TopUpPolicy,
+    AuthorityConfig, ExternalRef, MemoryAuthority,
     lane::{RecordRef, global_store},
 };
 use novarocks_native_adapter::backend_task_execution::node_test_support::RpcNodePreparation;
@@ -68,10 +68,12 @@ fn binding(bytes: u64) -> QueryMemoryBinding {
     cfg.max_accounts = 8;
     cfg.max_active_owners = 16;
     cfg.metadata_budget_bytes = 1 << 20;
-    cfg.top_up = TopUpPolicy::uniform(1);
     let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
     let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
+        .create_governed_work(
+            ExternalRef::NONE,
+            std::num::NonZeroU64::new(bytes / 2).unwrap(),
+        )
         .unwrap();
     QueryMemoryBinding::try_new(
         QueryExecutionId::new(QueryId::new(37, 5), AttemptId::new(1).unwrap()).unwrap(),
@@ -368,20 +370,26 @@ fn compile(
     journal: &mut ProjectMetadataJournal,
 ) -> CompiledTaskProgram {
     let mut types = TypeMaterializationJournal::default();
-    let mut type_host = TypeMaterializationHost::new(binding, preparation, &mut types);
-    let mut project_host = ProjectMetadataHost::new(binding, preparation, journal);
-    novarocks_native_adapter::backend_task_execution::compile_rpc_package_with_funding_for_test(
-        &interpreter(),
-        bytes,
-        CompiledTaskOptions {
-            pipeline_dop: NonZeroUsize::MIN,
-        },
-        Arc::clone(tracker),
-        &Control,
-        &mut type_host,
-        &mut project_host,
-    )
-    .unwrap()
+    let mut type_host = TypeMaterializationHost::new(preparation, &mut types);
+    let mut project_host = ProjectMetadataHost::new(preparation, journal);
+    let before = binding.authority().funding_domains_created();
+    let program = binding.run_attributed(|| {
+        novarocks_native_adapter::backend_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
+            &interpreter(),
+            bytes,
+            CompiledTaskOptions {
+                pipeline_dop: NonZeroUsize::MIN,
+            },
+            Arc::clone(tracker),
+            &Control,
+            &mut type_host,
+            &mut project_host,
+        )
+        .unwrap()
+    }).unwrap();
+    binding.check_publication().unwrap();
+    assert_eq!(binding.authority().funding_domains_created(), before);
+    program
 }
 fn token(value: &String) -> RecordRef {
     assert!(value.capacity() >= 512);
@@ -389,35 +397,9 @@ fn token(value: &String) -> RecordRef {
     // initialized tag immediately follows this live original String backing.
     unsafe { RecordRef::read(value.as_ptr().add(value.capacity())) }
 }
-fn settled(journal: &ProjectMetadataJournal, has_tagged_label: bool) {
-    use novarocks_memory::attribution::scope::{AmbientEntryObservation, AmbientExitObservation};
-    assert_eq!(
-        journal.body.observation.entry(),
-        AmbientEntryObservation::Bound
-    );
-    assert_eq!(
-        journal.body.observation.exit(),
-        AmbientExitObservation::Restored
-    );
-    let receipt = journal.body.settlement.as_ref().unwrap();
-    if has_tagged_label {
-        assert!(receipt.accepted_live > 0);
-    } else {
-        assert_eq!(
-            receipt.accepted_live, 0,
-            "shared labels are not fresh runtime backing"
-        );
-    }
-    assert_eq!(receipt.debt, 0);
-    assert_eq!(receipt.next_step, Ok(()));
-    assert_eq!(journal.body.stopped, Some(Ok(())));
-    let facts = journal.facts.unwrap();
-    assert_eq!(
-        journal.workset_bytes,
-        Some(
-            facts.allocation_request_bytes_upper_bound + 8 * facts.allocation_requests_upper_bound
-        )
-    );
+fn observed_original_facts(journal: &ProjectMetadataJournal) {
+    assert!(journal.phase.is_some());
+    assert!(journal.facts.is_some());
 }
 
 #[test]
@@ -460,7 +442,7 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
             &Control,
         )
         .unwrap();
-        settled(&occurrence.journal, false);
+        observed_original_facts(&occurrence.journal);
         assert_eq!(occurrence.site, CompiledSchemaSite::AnalyticOutput(node));
         let arrow = occurrence.schema.arrow_schema_ref();
         let root_field = Arc::clone(occurrence.schema.slots()[1].field_ref());
@@ -477,7 +459,7 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
             "all aliases retain the actual funded label origin"
         );
         eprintln!(
-            "WINDOW_GLOBAL account={} schema_first={} slot_base={:p} slot_capacity={} arrow_base={:p} arrow_capacity={} slot_token={:?} arrow_token={:?} facts={:?} workset={:?} settlement={:?}",
+            "WINDOW_GLOBAL account={} schema_first={} slot_base={:p} slot_capacity={} arrow_base={:p} arrow_capacity={} slot_token={:?} arrow_token={:?} facts={:?}",
             binding.account().id().get(),
             schema_first,
             root_field.name().as_ptr(),
@@ -487,8 +469,6 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
             first,
             second,
             occurrence.journal.facts,
-            occurrence.journal.workset_bytes,
-            occurrence.journal.body.settlement
         );
         for reference in [first, second] {
             let snapshot = global_store().snapshot_ref(reference).unwrap();
@@ -514,56 +494,27 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
         drop(occurrence);
         drop(earlier);
         drop(bytes);
-        let committed = binding.authority().root().committed_bytes();
-        let transfer = binding
-            .account()
-            .retire(&TeardownEvidence {
-                tasks_exited: true,
-                operators_destroyed: true,
-                io: &[],
-                now_ns: 1,
-            })
-            .unwrap();
-        let retained = committed.checked_sub(transfer.returned_idle).unwrap();
-        assert!(retained > 0);
-        assert_eq!(binding.authority().root().committed_bytes(), retained);
+        binding.account().retire_after_owner_exit().unwrap();
+        assert!(binding.account().work_committed_bytes().unwrap() > 0);
         if schema_first {
             std::thread::spawn(move || drop(arrow)).join().unwrap();
-            assert!(
-                global_store().snapshot_ref(first).unwrap().outstanding > 0,
-                "the independently retained root Field outlives SchemaRef"
-            );
+            assert!(global_store().snapshot_ref(first).unwrap().outstanding > 0);
             assert_eq!(root_field.name(), &"r".repeat(512));
-            eprintln!(
-                "WINDOW_GLOBAL surviving_field token={first:?} snapshot={:?}",
-                global_store().snapshot_ref(first).unwrap()
-            );
             std::thread::spawn(move || drop(root_field)).join().unwrap();
         } else {
             std::thread::spawn(move || drop(root_field)).join().unwrap();
-            assert!(
-                global_store().snapshot_ref(second).unwrap().outstanding > 0,
-                "the independently retained SchemaRef outlives the root FieldRef"
-            );
+            assert!(global_store().snapshot_ref(second).unwrap().outstanding > 0);
             assert_eq!(arrow.fields()[1].name(), &"r".repeat(512));
-            eprintln!(
-                "WINDOW_GLOBAL surviving_schema token={second:?} snapshot={:?}",
-                global_store().snapshot_ref(second).unwrap()
-            );
             std::thread::spawn(move || drop(arrow)).join().unwrap();
         }
         for reference in [first, second] {
-            let freed = global_store().snapshot_ref(reference).unwrap();
-            eprintln!("WINDOW_GLOBAL last_free token={reference:?} snapshot={freed:?}");
-            assert_eq!((freed.outstanding, freed.tagged_bytes), (0, 0));
+            assert!(
+                global_store()
+                    .snapshot_ref(reference)
+                    .is_none_or(|record| record.outstanding == 0 && record.tagged_bytes == 0)
+            );
         }
-        binding
-            .authority()
-            .request_maintenance(novarocks_memory::MaintenanceReason::ExplicitLocalReclaim);
-        binding
-            .authority()
-            .maintain(binding.authority().maintenance_scan_bound().unwrap());
-        assert!(binding.authority().root().committed_bytes() < retained);
+        assert_eq!(binding.account().work_committed_bytes(), Some(0));
     }
 }
 #[test]
@@ -640,15 +591,13 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
         );
         for occurrence in &output.occurrences {
             eprintln!(
-                "WINDOW_GRAPH account={} label_bytes={} site={:?} facts={:?} workset={:?} settlement={:?}",
+                "WINDOW_GRAPH account={} label_bytes={} site={:?} facts={:?}",
                 binding.account().id().get(),
                 label_bytes,
                 occurrence.site,
                 occurrence.journal.facts,
-                occurrence.journal.workset_bytes,
-                occurrence.journal.body.settlement
             );
-            settled(&occurrence.journal, false);
+            observed_original_facts(&occurrence.journal);
             assert!(Arc::ptr_eq(
                 occurrence.schema.slots()[1].field_ref(),
                 &original_label,
@@ -680,143 +629,6 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
         }
         drop(output);
     }
-}
-
-#[test]
-fn analytic_original_schema_actual_capacity_and_worker_stop_remain_nominal() {
-    use novarocks_execution::runtime::{
-        preparation_memory::PreparationMemoryRefusal,
-        preparation_metadata::PreparationMetadataFailure, task::ExecutionFailureCause,
-    };
-    use novarocks_native_adapter::backend_task_execution::node_test_support::PreparationStop;
-    let _ = novarocks_server_application::memory_observation::snapshot();
-    let binding = binding(64 << 20);
-    let tracker = construction_tracker();
-    let bytes = source(bigint(), 512);
-    let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
-    let loan = owner.loan();
-    let mut journal = ProjectMetadataJournal::default();
-    let first = compile(&bytes, &binding, &tracker, &loan, &mut journal);
-    let second = compile(&bytes, &binding, &tracker, &loan, &mut journal);
-    let node = first.program().graph().root();
-    binding
-        .account()
-        .install_policy(0, novarocks_memory::LimitDimension::Work);
-    let error = prepare_window_metadata_for_test(
-        first,
-        node,
-        &binding,
-        Arc::clone(&tracker),
-        &loan,
-        &Control,
-    )
-    .err()
-    .unwrap();
-    assert!(matches!(
-        error.cause(),
-        ExecutionFailureCause::PreparationMetadata(PreparationMetadataFailure::Host(
-            PreparationMemoryRefusal::Capacity(_)
-        ))
-    ));
-    assert!(owner.stop(PreparationStop::Abort(
-        novarocks_execution_contract::AbortCause::QueryFailed
-    )));
-    let accepted = loan
-        .checkpoint()
-        .expect_err("original Worker accepted abort");
-    let error = prepare_window_metadata_for_test(
-        second,
-        node,
-        &binding,
-        Arc::clone(&tracker),
-        &loan,
-        &Control,
-    )
-    .err()
-    .unwrap();
-    let ExecutionFailureCause::PreparationMetadata(PreparationMetadataFailure::Host(
-        PreparationMemoryRefusal::Interrupted(original),
-    )) = error.cause()
-    else {
-        panic!("expected original Worker interruption: {error:?}");
-    };
-    assert!(std::ptr::eq(original.cause(), accepted.cause()));
-}
-#[test]
-fn analytic_original_schema_actual_occupied_capacity_retains_qualified_shortage() {
-    use novarocks_execution::runtime::{
-        kernel_memory::{KernelMemoryAdmission, KernelMemoryJournal, request_complete_operation},
-        preparation_memory::PreparationMemoryRefusal,
-        preparation_metadata::PreparationMetadataFailure,
-        task::ExecutionFailureCause,
-    };
-    let _ = novarocks_server_application::memory_observation::snapshot();
-    const TOTAL: u64 = 2 << 20;
-    const CAPACITY: u64 = TOTAL * 3 / 4;
-    let binding = binding(TOTAL);
-    let tracker = construction_tracker();
-    let bytes = source(bigint(), 512);
-    let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
-    let loan = owner.loan();
-    let mut journal = ProjectMetadataJournal::default();
-    let compiled = compile(&bytes, &binding, &tracker, &loan, &mut journal);
-    let node = compiled.program().graph().root();
-    // Settle the original producers before measuring real remaining capacity.
-    // The runtime now shares their labels; reclaimable old idle is not filler.
-    binding
-        .authority()
-        .request_maintenance(novarocks_memory::MaintenanceReason::ExplicitLocalReclaim);
-    let coverage = binding
-        .authority()
-        .maintain(binding.authority().maintenance_scan_bound().unwrap());
-    assert!(coverage.complete);
-    assert_eq!(coverage.deferred_active, 0);
-    let token_bytes = novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES;
-    let payload = usize::try_from(
-        CAPACITY
-            .checked_sub(binding.authority().root().committed_bytes())
-            .unwrap()
-            .checked_sub(novarocks_memory::OWNER_METADATA_BYTES)
-            .unwrap()
-            .checked_sub(u64::try_from(token_bytes).unwrap())
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(payload >= 512);
-    let ready = match request_complete_operation(Some(&binding), payload + token_bytes) {
-        KernelMemoryAdmission::Granted(ready) => ready,
-        other => panic!("real filler admission: {other:?}"),
-    };
-    let mut filler_journal = KernelMemoryJournal::default();
-    let filler = ready
-        .run(&mut filler_journal, || vec![0u8; payload])
-        .unwrap();
-    assert_eq!(
-        filler_journal.settlement.as_ref().unwrap().accepted_live,
-        (payload + token_bytes) as u64
-    );
-    assert_eq!(filler_journal.settlement.as_ref().unwrap().debt, 0);
-    assert_eq!(binding.authority().root().committed_bytes(), CAPACITY);
-    let error = prepare_window_metadata_for_test(
-        compiled,
-        node,
-        &binding,
-        Arc::clone(&tracker),
-        &loan,
-        &Control,
-    )
-    .err()
-    .unwrap();
-    let ExecutionFailureCause::PreparationMetadata(PreparationMetadataFailure::Host(
-        PreparationMemoryRefusal::SharedShortage(receipt),
-    )) = error.cause()
-    else {
-        panic!("real qualified shortage: {error:?}")
-    };
-    assert!(receipt.coverage.complete);
-    // The helper consumed the real producer. Its genuine frees after this
-    // verdict may invalidate freshness; the nominal cause remains unchanged.
-    drop(filler);
 }
 
 fn preparation_identity(

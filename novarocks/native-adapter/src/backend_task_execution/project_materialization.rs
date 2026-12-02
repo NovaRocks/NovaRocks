@@ -25,13 +25,10 @@ use novarocks_execution::exec::chunk::original_compiled_schema_metadata_request;
 #[cfg(test)]
 use novarocks_execution::runtime::preparation_metadata::CompiledSchemaMetadataScope;
 use novarocks_execution::runtime::{
-    kernel_memory::KernelMemoryJournal,
     preparation_memory::{
-        PreparationMemoryJournalLoan, PreparationMemoryRefusal, SynchronousPreparationFailure,
-        SynchronousPreparationMemory,
+        PreparationMemoryRefusal, SynchronousPreparationFailure, materialize_preparation,
     },
     preparation_metadata::{CompiledSchemaSite, PreparationMetadataFailure},
-    query_memory::QueryMemoryBinding,
     task::ExecutionResult,
 };
 use novarocks_local_compiler::{
@@ -39,7 +36,6 @@ use novarocks_local_compiler::{
     ProjectOutputRequestFacts,
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, StaticLayout};
-use novarocks_memory::{CapacityError, CoverageReceipt, ShortageReceipt};
 use novarocks_physical_plan::NodeId;
 #[cfg(test)]
 use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
@@ -58,11 +54,6 @@ pub enum ProjectMetadataPhase {
 pub struct ProjectMetadataJournal {
     pub phase: Option<ProjectMetadataPhase>,
     pub facts: Option<CompleteMetadataRequestFacts>,
-    pub workset_bytes: Option<usize>,
-    pub pending: Option<CoverageReceipt>,
-    pub shortage: Option<ShortageReceipt>,
-    pub capacity: Option<CapacityError>,
-    pub body: KernelMemoryJournal,
 }
 impl ProjectMetadataJournal {
     fn start(&mut self, phase: ProjectMetadataPhase) {
@@ -71,73 +62,23 @@ impl ProjectMetadataJournal {
             ..Self::default()
         };
     }
-    fn loan(&mut self) -> PreparationMemoryJournalLoan<'_> {
-        PreparationMemoryJournalLoan {
-            workset_bytes: &mut self.workset_bytes,
-            pending: &mut self.pending,
-            shortage: &mut self.shortage,
-            capacity: &mut self.capacity,
-            body: &mut self.body,
-        }
-    }
 }
 
 /// Concrete compiler host; the pure compiler owns its exact request and body.
-/// It borrows the original account and control and issues no RPC provenance.
+/// It borrows the original control and issues no RPC provenance.
 pub struct ProjectMetadataHost<'a> {
-    binding: &'a QueryMemoryBinding,
     preparation: &'a PreparationControlLoan<'a>,
     journal: &'a mut ProjectMetadataJournal,
 }
 impl<'a> ProjectMetadataHost<'a> {
-    pub(crate) fn binding(&self) -> &QueryMemoryBinding {
-        self.binding
-    }
-
     pub fn new(
-        binding: &'a QueryMemoryBinding,
         preparation: &'a PreparationControlLoan<'a>,
         journal: &'a mut ProjectMetadataJournal,
     ) -> Self {
         Self {
-            binding,
             preparation,
             journal,
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn materialize_with_request<C, B, R>(
-        &mut self,
-        request: &ProjectOutputRequestFacts,
-        body: B,
-        qualification: R,
-    ) -> Result<ProjectMetadataOutput, ProjectMetadataFailure<PreparationMemoryRefusal, C>>
-    where
-        C: From<FragmentCompileError>,
-        B: FnOnce() -> Result<ProjectMetadataOutput, C>,
-        R: FnMut(
-            &QueryMemoryBinding,
-            usize,
-        ) -> novarocks_execution::runtime::kernel_memory::KernelMemoryAdmission,
-    {
-        self.journal
-            .start(ProjectMetadataPhase::Compile(request.node));
-        self.journal.facts = Some(request.requests);
-        let control = WorkerPreparationMemoryControl {
-            preparation: self.preparation,
-        };
-        SynchronousPreparationMemory::new(Some(self.binding), &control, self.journal.loan())
-            .materialize_with_request_for_test(
-                request.requests,
-                "Project metadata request bound exceeds funding width",
-                body,
-                qualification,
-            )
-            .map_err(|error| match error {
-                SynchronousPreparationFailure::Body(error) => ProjectMetadataFailure::Body(error),
-                SynchronousPreparationFailure::Host(error) => ProjectMetadataFailure::Host(error),
-            })
     }
 }
 impl ProjectMetadataScope for ProjectMetadataHost<'_> {
@@ -157,16 +98,10 @@ impl ProjectMetadataScope for ProjectMetadataHost<'_> {
         let control = WorkerPreparationMemoryControl {
             preparation: self.preparation,
         };
-        SynchronousPreparationMemory::new(Some(self.binding), &control, self.journal.loan())
-            .materialize(
-                request.requests,
-                "Project metadata request bound exceeds funding width",
-                body,
-            )
-            .map_err(|error| match error {
-                SynchronousPreparationFailure::Body(error) => ProjectMetadataFailure::Body(error),
-                SynchronousPreparationFailure::Host(error) => ProjectMetadataFailure::Host(error),
-            })
+        materialize_preparation(&control, body).map_err(|error| match error {
+            SynchronousPreparationFailure::Body(error) => ProjectMetadataFailure::Body(error),
+            SynchronousPreparationFailure::Host(error) => ProjectMetadataFailure::Host(error),
+        })
     }
 }
 
@@ -174,7 +109,6 @@ impl ProjectMetadataScope for ProjectMetadataHost<'_> {
 /// This host never escapes the synchronous original preparation call.
 pub(crate) struct CompiledProjectMetadataHost<'a> {
     source: RpcCompiledMetadataLoan<'a>,
-    binding: &'a QueryMemoryBinding,
     preparation: &'a PreparationControlLoan<'a>,
     control: &'a dyn PureCompileControl,
     journal: &'a mut ProjectMetadataJournal,
@@ -182,14 +116,12 @@ pub(crate) struct CompiledProjectMetadataHost<'a> {
 impl<'a> CompiledProjectMetadataHost<'a> {
     pub(crate) fn new(
         source: RpcCompiledMetadataLoan<'a>,
-        binding: &'a QueryMemoryBinding,
         preparation: &'a PreparationControlLoan<'a>,
         control: &'a dyn PureCompileControl,
         journal: &'a mut ProjectMetadataJournal,
     ) -> Self {
         Self {
             source,
-            binding,
             preparation,
             control,
             journal,
@@ -273,44 +205,21 @@ impl CompiledSchemaMetadataScope for CompiledProjectMetadataHost<'_> {
         self.journal.start(ProjectMetadataPhase::Prepare(node));
         let route = original_schema_route(layout, self.control)
             .map_err(PreparationMetadataFailure::Request)?;
-        if route != OriginalSchemaRoute::NormalPositive {
-            tracing::debug!(
-                resource_scope = match site {
-                    CompiledSchemaSite::AnalyticOutput(_) => "analytic-schema",
-                    CompiledSchemaSite::Project(_) | CompiledSchemaSite::FinalResult =>
-                        "project-schema",
-                },
-                ?route,
-                funded = false,
-                "original schema source route remains open"
+        if route == OriginalSchemaRoute::NormalPositive {
+            self.journal.facts = Some(
+                original_compiled_schema_metadata_request(layout, self.control)
+                    .map_err(PreparationMetadataFailure::SchemaRequest)?,
             );
-            return body().map_err(Into::into);
         }
-        let facts = original_compiled_schema_metadata_request(layout, self.control)
-            .map_err(PreparationMetadataFailure::SchemaRequest)?;
-        self.journal.facts = Some(facts);
         let control = WorkerPreparationMemoryControl {
             preparation: self.preparation,
         };
-        SynchronousPreparationMemory::new(Some(self.binding), &control, self.journal.loan())
-            .materialize(
-                facts,
-                match site {
-                    CompiledSchemaSite::AnalyticOutput(_) => {
-                        "Analytic schema request bound exceeds funding width"
-                    }
-                    CompiledSchemaSite::Project(_) | CompiledSchemaSite::FinalResult => {
-                        "Project schema request bound exceeds funding width"
-                    }
-                },
-                body,
-            )
-            .map_err(|error| match error {
-                SynchronousPreparationFailure::Body(original) => original.into(),
-                SynchronousPreparationFailure::Host(error) => {
-                    PreparationMetadataFailure::Host(error).into()
-                }
-            })
+        materialize_preparation(&control, body).map_err(|error| match error {
+            SynchronousPreparationFailure::Body(original) => original.into(),
+            SynchronousPreparationFailure::Host(error) => {
+                PreparationMetadataFailure::Host(error).into()
+            }
+        })
     }
 }
 
@@ -334,18 +243,12 @@ impl novarocks_execution::runtime::preparation_metadata::CompiledSchemaPreparati
         let control = WorkerPreparationMemoryControl {
             preparation: self.preparation,
         };
-        SynchronousPreparationMemory::new(Some(self.binding), &control, self.journal.loan())
-            .materialize(
-                facts,
-                "typed schema request bound exceeds funding width",
-                body,
-            )
-            .map_err(|error| match error {
-                SynchronousPreparationFailure::Body(original) => original,
-                SynchronousPreparationFailure::Host(error) => {
-                    PreparationMetadataFailure::Host(error).into()
-                }
-            })
+        materialize_preparation(&control, body).map_err(|error| match error {
+            SynchronousPreparationFailure::Body(original) => original,
+            SynchronousPreparationFailure::Host(error) => {
+                PreparationMetadataFailure::Host(error).into()
+            }
+        })
     }
 }
 

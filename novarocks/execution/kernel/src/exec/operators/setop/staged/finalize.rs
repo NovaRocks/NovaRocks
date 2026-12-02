@@ -229,6 +229,10 @@ impl SourceKernel for FinalizeSource {
         })
     }
 
+    fn source_drain(&mut self) -> ExecutionResult<crate::exec::pipeline::shape::SourceDrain> {
+        Ok(crate::exec::pipeline::shape::SourceDrain::Settle)
+    }
+
     fn poll_output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         let result = (|| {
             let prepared = self.ports.prepared()?;

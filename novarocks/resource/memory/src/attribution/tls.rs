@@ -120,7 +120,7 @@ pub(crate) fn run_prepaid_allocation(
 }
 
 /// A later free uses the original ordinary source carried in the footer.
-pub(crate) fn redeem_prepaid_allocation(footer: RecordRef, layout: Layout) -> bool {
+pub(crate) fn redeem_prepaid_allocation(footer: RecordRef, layout: Layout, allocated_bytes: usize) -> bool {
     let (source, ordinary) = footer.split_footer();
     ordinary
         && PREPAID_ALLOCATION
@@ -132,6 +132,13 @@ pub(crate) fn redeem_prepaid_allocation(footer: RecordRef, layout: Layout) -> bo
                 {
                     prepaid.redeemed = true;
                     slot.set(Some(prepaid));
+                    let _ = STATE.try_with(|cell| {
+                        let mut state = cell.get();
+                        if state.work.source == source {
+                            state.work.net_bytes += allocated_bytes as i128;
+                            cell.set(state);
+                        }
+                    });
                     true
                 } else {
                     false
@@ -174,6 +181,7 @@ struct WorkBinding {
     commitment: *const WorkCommitment,
     stock: WorkStock,
     cleanup: bool,
+    net_bytes: i128,
 }
 
 impl WorkBinding {
@@ -182,6 +190,7 @@ impl WorkBinding {
         commitment: std::ptr::null(),
         stock: WorkStock::new(),
         cleanup: false,
+        net_bytes: 0,
     };
 
     fn finish(&mut self) {
@@ -197,17 +206,23 @@ struct RestoreWork(WorkBinding);
 
 impl Drop for RestoreWork {
     fn drop(&mut self) {
-        let _ = replace_work(self.0);
+        let _ = replace_work(self.0, true);
     }
 }
 
-fn replace_work(next: WorkBinding) -> Result<WorkBinding, crate::WorkPublicationError> {
+fn replace_work(
+    mut next: WorkBinding,
+    restoring: bool,
+) -> Result<WorkBinding, crate::WorkPublicationError> {
     STATE
         .try_with(|cell| {
             let mut state = cell.get();
             state.work.finish();
             // SAFETY: the outgoing observation slot owns its unique pin.
             unsafe { state.slot.flush(global_store()) };
+            if restoring && state.work.source == next.source {
+                next.net_bytes += state.work.net_bytes;
+            }
             let previous = std::mem::replace(&mut state.work, next);
             cell.set(state);
             previous
@@ -221,28 +236,49 @@ pub(crate) fn with_work<T>(
     cleanup: bool,
     run: impl FnOnce() -> T,
 ) -> Result<T, crate::WorkPublicationError> {
-    let already_bound = STATE
+    with_work_growth(source, commitment, cleanup, run).map(|(result, _)| result)
+}
+
+pub(crate) fn with_work_growth<T>(
+    source: RecordRef,
+    commitment: &WorkCommitment,
+    cleanup: bool,
+    run: impl FnOnce() -> T,
+) -> Result<(T, crate::ScopeGrowth), crate::WorkPublicationError> {
+    let starting_net = STATE
         .try_with(|cell| {
             let current = cell.get().work;
-            current.source == source && current.cleanup == cleanup
+            (current.source == source && current.cleanup == cleanup).then_some(current.net_bytes)
         })
         .map_err(|_| crate::WorkPublicationError::BindingUnavailable)?;
-    if already_bound {
+    let _restore = if starting_net.is_none() {
+        let previous = replace_work(
+            WorkBinding {
+                source,
+                commitment,
+                stock: WorkStock::new(),
+                cleanup,
+                net_bytes: 0,
+            },
+            false,
+        )?;
+        Some(RestoreWork(previous))
+    } else {
         // The outer scope retains the exact attribution and its stock.
-        return Ok(run());
-    }
-    let previous = replace_work(WorkBinding {
-        source,
-        commitment,
-        stock: WorkStock::new(),
-        cleanup,
-    })?;
-    let _restore = RestoreWork(previous);
-    Ok(run())
+        None
+    };
+    let result = run();
+    let net_bytes = STATE.with(|cell| cell.get().work.net_bytes);
+    Ok((
+        result,
+        crate::ScopeGrowth::new(net_bytes - starting_net.unwrap_or(0)),
+    ))
 }
 
 pub(crate) fn without_work<T>(run: impl FnOnce() -> T) -> T {
-    let _restore = replace_work(WorkBinding::EMPTY).ok().map(RestoreWork);
+    let _restore = replace_work(WorkBinding::EMPTY, false)
+        .ok()
+        .map(RestoreWork);
     run()
 }
 
@@ -276,6 +312,7 @@ pub(crate) unsafe fn add_tagged(footer: RecordRef, bytes: i64, count: i64) {
                 } else {
                     state.work.stock.consume(work, bytes as u64);
                 }
+                state.work.net_bytes += i128::from(bytes);
                 cell.set(state);
                 return true;
             }

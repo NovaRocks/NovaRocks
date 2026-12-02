@@ -18,7 +18,7 @@
 //! Process assembly and the unique, non-cloneable capacity writer.
 use crate::sync::{Arc, AtomicU64, Mutex, Ordering, Weak};
 use crate::{
-    account::{Account, AccountState, TopUpPolicy},
+    account::{Account, AccountState},
     error::{CapacityError, ConfigError, MetadataRegistryLabel},
     ids::{AccountKind, ConfigVersion, ExternalRef},
     node_query::{NodeQueryMemoryLimit, NodeQueryRegistry},
@@ -34,7 +34,6 @@ pub struct AuthorityConfig {
     pub headroom_budget_bytes: u64,
     pub max_accounts: u32,
     pub event_capacity: u32,
-    pub top_up: TopUpPolicy,
     pub max_active_owners: u32,
     pub metadata_budget_bytes: u64,
     pub work_reservation_slots: std::num::NonZeroUsize,
@@ -51,7 +50,6 @@ impl AuthorityConfig {
             headroom_budget_bytes,
             max_accounts: 65_536,
             event_capacity: 65_536,
-            top_up: TopUpPolicy::uniform(256 * 1024),
             max_active_owners: 65_536,
             metadata_budget_bytes: 64 * 1024 * 1024,
             work_reservation_slots: std::num::NonZeroUsize::MIN,
@@ -101,9 +99,10 @@ pub(crate) struct Shared {
     pub record_store: crate::lane::RecordStorePin,
     pub work_authority: crate::lane::work::WorkAuthority,
     pub node_queries: Arc<NodeQueryRegistry>,
+    pub funding_authority: crate::lane::work::WorkAuthority,
+    pub funding_observer: crate::lane::work::WorkCommitmentRef,
     pub observation_lanes: Mutex<crate::lane::registry::ObservationRegistry>,
     pub ceiling: u64,
-    pub top_up: TopUpPolicy,
     pub target: AtomicU64,
     pub capacity_revision: AtomicU64,
     pub next_id: AtomicU64,
@@ -117,6 +116,8 @@ pub(crate) struct Shared {
     pub metadata_budget: u64,
     pub storage_bytes: AtomicU64,
     pub maintenance: Mutex<crate::maintenance::MaintenanceState>,
+    pub availability: Mutex<crate::maintenance::Availability>,
+    pub legacy_work_observation: Mutex<crate::maintenance::LegacyWorkObservation>,
 }
 #[derive(Debug)]
 /// Process-local funding assembly. Allocation facts live in the independent
@@ -148,15 +149,19 @@ impl MemoryAuthority {
             crate::lane::RecordStorePin::Global => crate::lane::MAX_RECORDS as usize,
             crate::lane::RecordStorePin::Owned(store) => store.capacity() as usize,
         };
+        let funding_authority = crate::lane::work::WorkAuthority::default();
         let shared = Arc::new(Shared {
             record_store,
             work_authority: crate::lane::work::WorkAuthority::default(),
             node_queries: Arc::new(NodeQueryRegistry::default()),
+            funding_observer: crate::lane::work::WorkCommitmentRef::observation_only(
+                &funding_authority,
+            ),
+            funding_authority,
             observation_lanes: Mutex::new(crate::lane::registry::ObservationRegistry::new(
                 record_capacity,
             )),
             ceiling: config.capacity_bytes,
-            top_up: config.top_up,
             target: AtomicU64::new(config.capacity_bytes),
             capacity_revision: AtomicU64::new(1),
             next_id: AtomicU64::new(2),
@@ -178,6 +183,7 @@ impl MemoryAuthority {
                     records: (0..slots).map(|_| None).collect(),
                     free_slots: (0..slots).rev().collect(),
                     active: 0,
+                    created: 0,
                     metadata: 0,
                     upper: 0,
                 }
@@ -186,6 +192,10 @@ impl MemoryAuthority {
             metadata_budget: config.metadata_budget_bytes,
             storage_bytes: AtomicU64::new(0),
             maintenance: Mutex::new(crate::maintenance::MaintenanceState::default()),
+            availability: Mutex::new(crate::maintenance::Availability::default()),
+            legacy_work_observation: Mutex::new(
+                crate::maintenance::LegacyWorkObservation::default(),
+            ),
         });
         let root = Account::new_root(shared.clone());
         shared.accounts.lock().unwrap().records[0] = Some(Arc::downgrade(&root.0));
@@ -233,15 +243,24 @@ impl MemoryAuthority {
         (registry.records.capacity() * std::mem::size_of::<Option<crate::Lane>>()) as u64
             + registry.occupied as u64 * crate::lane::OBSERVATION_LANE_METADATA_BYTES
     }
-    /// Bound one original maintenance pass by the actual immutable index
-    /// lengths. Stopped domains can retain records after leaving the active
-    /// owner cap, so max_active_owners is not this traversal's domain bound.
-    /// This observation does not pin membership, complete a busy sweep, or
-    /// authorize any allocation.
+    /// Bound one maintenance pass at the currently published record spans.
+    /// Stopped domains retain index positions independently of the active
+    /// owner cap. This count does not pin membership or authorize growth.
     pub fn maintenance_scan_bound(&self) -> Result<usize, CapacityError> {
+        let store = self.shared.record_store.store();
         let domains = self.shared.domains.lock().unwrap().records.len();
         let accounts = self.shared.accounts.lock().unwrap().records.len();
-        domains.checked_add(accounts).ok_or(CapacityError::Invalid {
+        let observations = self.shared.observation_lanes.lock().unwrap().span();
+        [
+            domains,
+            accounts,
+            observations,
+            store.draining_len(),
+            self.shared.work_authority.source_count(),
+        ]
+        .into_iter()
+        .try_fold(0usize, usize::checked_add)
+        .ok_or(CapacityError::Invalid {
             detail: "maintenance registry scan bound overflows usize",
         })
     }
@@ -253,6 +272,11 @@ impl MemoryAuthority {
     }
     pub const fn root(&self) -> &Account {
         &self.root
+    }
+
+    /// Number of successful funding-domain publications by the authority.
+    pub fn funding_domains_created(&self) -> u64 {
+        self.shared.domains.lock().unwrap().created
     }
     pub fn capacity_bytes(&self) -> u64 {
         self.shared.target.load(Ordering::Acquire)
@@ -416,12 +440,15 @@ impl CapacityWriter {
             });
         }
         let _gate = self.root.0.gate.write().unwrap();
+        let root = self.root.0.ledger.lock().unwrap();
         if shared.target.load(Ordering::Acquire) == target {
             return Ok(shared.capacity_revision.load(Ordering::Acquire));
         }
         let previous = shared.target.load(Ordering::Acquire);
         shared.target.store(target, Ordering::Release);
         let revision = shared.capacity_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        shared.publish_root_balance(root.committed, None, target > previous);
+        drop(root);
         drop(_gate);
         if target < previous {
             crate::maintenance::request(
@@ -618,7 +645,7 @@ mod lifetime_tests {
         drop(authority);
 
         assert!(domain.snapshot().sealed);
-        assert!(domain.activate(0, 0).is_err());
+        assert!(domain.activate(0).is_err());
         assert!(domain.refill(1).is_err());
         assert!(account.prefund(1).is_err());
         assert!(shared.upgrade().is_some());
@@ -677,7 +704,7 @@ mod funding_record_pressure_tests {
         let budget = authority.maintenance_scan_bound().unwrap();
         let active = grant(&authority, budget);
         let active_reference = active.lane().reference();
-        let scope = active.activate(64, 0).unwrap();
+        let scope = active.activate(64).unwrap();
 
         let retained = grant(&authority, budget);
         let retained_reference = retained.lane().reference();

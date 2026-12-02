@@ -1011,7 +1011,6 @@ fn start_node(
             preparation: nz(1),
             lifecycle: nz(1),
         },
-        cadence: Duration::from_millis(1),
     };
     let owner = match history {
         Some(history) => WorkerNodeRuntime::start_with_history(config, history),

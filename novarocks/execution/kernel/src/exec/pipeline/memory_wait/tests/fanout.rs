@@ -1,0 +1,353 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::fixtures::{TURN, wait_until};
+use crate::{
+    exec::{
+        chunk::Chunk,
+        pipeline::{
+            driver::PipelineDriver,
+            driver_step::DriverStep,
+            global_driver_executor::{DriverGroupCompletion, DriverRunner, GlobalDriverExecutor},
+            input::{AcceptedInput, RawInput},
+            operator::{DriverBlockDeadline, OperatorLifecycle},
+            shape::{
+                Source, SourceKernel, StepOperator,
+                fanout::{
+                    Fanout,
+                    test_support::{
+                        CopyRouter, Probe, context, prepare, prepare_on, sink, typed_i32,
+                        until_wait_or_input,
+                    },
+                },
+            },
+            step::{AdmissionNext, InputResult, NextStep, StepResult, WaitFact, WaitReason},
+            task_context::TaskContext,
+        },
+    },
+    runtime::{
+        observable::Observable,
+        runtime_state::RuntimeState,
+        task::{ExecutionResult, TaskCancelDetail},
+    },
+};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy)]
+enum WaitAt {
+    Admission,
+    Continuation,
+}
+
+struct BranchProbe {
+    ready: AtomicBool,
+    event: Arc<Observable>,
+    pushes: AtomicUsize,
+    consumed: AtomicUsize,
+    reason: WaitReason,
+    deadline: Option<DriverBlockDeadline>,
+}
+
+impl BranchProbe {
+    fn new(reason: WaitReason, deadline: Option<DriverBlockDeadline>) -> Arc<Self> {
+        Arc::new(Self {
+            ready: AtomicBool::new(false),
+            event: Arc::new(Observable::try_bounded(1).unwrap()),
+            pushes: AtomicUsize::new(0),
+            consumed: AtomicUsize::new(0),
+            reason,
+            deadline,
+        })
+    }
+
+    fn wait(&self) -> WaitFact {
+        WaitFact {
+            reason: self.reason,
+            observable: self.event.clone(),
+            observed_generation: self.event.generation(),
+            deadline: self.deadline,
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+            || self
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline.at())
+    }
+
+    fn release(&self) {
+        self.ready.store(true, Ordering::Release);
+        self.event.notify_observers();
+    }
+}
+
+struct WaitingBranch {
+    at: WaitAt,
+    probe: Arc<BranchProbe>,
+    accepted: Option<AcceptedInput>,
+}
+
+impl WaitingBranch {
+    fn new(at: WaitAt, probe: Arc<BranchProbe>) -> Self {
+        Self {
+            at,
+            probe,
+            accepted: None,
+        }
+    }
+}
+
+impl OperatorLifecycle for WaitingBranch {
+    fn name(&self) -> &str {
+        "FANOUT_FUNDING_FIXTURE"
+    }
+}
+
+impl StepOperator for WaitingBranch {
+    fn initial_step(&self) -> NextStep {
+        NextStep::NeedInput
+    }
+
+    fn try_push(&mut self, _: &mut DriverStep<'_>, input: RawInput) -> InputResult {
+        self.probe.pushes.fetch_add(1, Ordering::AcqRel);
+        let wait = self.probe.wait();
+        let ready = self.probe.ready();
+        if matches!(self.at, WaitAt::Admission) && !ready {
+            return InputResult::Deferred {
+                input,
+                next: AdmissionNext::Wait(wait),
+            };
+        }
+        assert!(self.accepted.is_none());
+        self.accepted = Some(input.accept(None));
+        let next = if ready {
+            NextStep::Runnable
+        } else {
+            NextStep::Wait(wait)
+        };
+        InputResult::Accepted(Ok(StepResult::new(None, next, 0)))
+    }
+
+    fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+        assert!(self.probe.ready(), "child drove before its wait was ready");
+        drop(
+            self.accepted
+                .take()
+                .expect("continuation still owns its raw value"),
+        );
+        self.probe.consumed.fetch_add(1, Ordering::AcqRel);
+        Ok(StepResult::new(None, NextStep::NeedInput, 0))
+    }
+}
+
+fn assert_branch_wait(
+    next: NextStep,
+    reason: WaitReason,
+    deadline: Option<DriverBlockDeadline>,
+) -> WaitFact {
+    let NextStep::Wait(wait) = next else {
+        panic!("expected composite wait, observed {next:?}");
+    };
+    assert_eq!(wait.reason, reason);
+    assert_eq!(wait.deadline, deadline);
+    wait
+}
+
+// Inspect the production shape's wait on both its outbound step and a new
+// inbound delivery. The first child keeps the original raw/accepted owner;
+// a runnable sibling must drain before the shape reports that it is parked.
+#[test]
+fn fanout_keeps_the_memory_reason_and_an_independent_siblings_deadline() {
+    for at in [WaitAt::Admission, WaitAt::Continuation] {
+        let memory = BranchProbe::new(WaitReason::Memory, None);
+        let deadline = DriverBlockDeadline::new(Instant::now() + Duration::from_secs(60), 5);
+        let later = DriverBlockDeadline::new(deadline.at() + Duration::from_secs(60), 6);
+        let input = BranchProbe::new(WaitReason::Input, Some(deadline));
+        let output = BranchProbe::new(WaitReason::Output, Some(later));
+        let runnable = Probe::new(true);
+        let mut fanout = Fanout::new(
+            "memory wait".into(),
+            vec![
+                Box::new(WaitingBranch::new(at, memory.clone())),
+                Box::new(WaitingBranch::new(WaitAt::Continuation, input.clone())),
+                Box::new(WaitingBranch::new(WaitAt::Continuation, output.clone())),
+                sink(runnable.clone()),
+            ],
+            CopyRouter(4),
+            None,
+        );
+        prepare(&mut fanout);
+        assert!(matches!(
+            context(|ctx| fanout.try_push(ctx, RawInput::for_test(typed_i32(vec![7, 8])))),
+            InputResult::Accepted(Ok(_))
+        ));
+        let wait = assert_branch_wait(
+            until_wait_or_input(&mut fanout),
+            WaitReason::Memory,
+            Some(deadline),
+        );
+        assert_eq!(*runnable.rows.lock().unwrap(), [7, 8]);
+        assert_eq!(memory.pushes.load(Ordering::Acquire), 1);
+        assert_eq!(memory.consumed.load(Ordering::Acquire), 0);
+        assert_eq!(input.consumed.load(Ordering::Acquire), 0);
+        assert_eq!(output.consumed.load(Ordering::Acquire), 0);
+        let InputResult::Deferred {
+            next: AdmissionNext::Wait(admission),
+            ..
+        } = context(|ctx| fanout.try_push(ctx, RawInput::for_test(typed_i32(vec![9]))))
+        else {
+            panic!("the incoming raw value was not deferred");
+        };
+        assert_eq!(admission.reason, wait.reason);
+        assert_eq!(admission.deadline, wait.deadline);
+        assert!(Arc::ptr_eq(&admission.observable, &wait.observable));
+        assert!(!Arc::ptr_eq(&wait.observable, &memory.event));
+        assert!(!Arc::ptr_eq(&wait.observable, &input.event));
+        assert!(!Arc::ptr_eq(&wait.observable, &output.event));
+
+        memory.release();
+        assert!(wait.is_ready());
+        let wait = assert_branch_wait(
+            until_wait_or_input(&mut fanout),
+            WaitReason::Output,
+            Some(deadline),
+        );
+        assert_eq!(memory.consumed.load(Ordering::Acquire), 1);
+        assert_eq!(
+            memory.pushes.load(Ordering::Acquire),
+            if matches!(at, WaitAt::Admission) {
+                2
+            } else {
+                1
+            }
+        );
+        let _released = memory.event.try_subscribe(Arc::new(|| {})).unwrap();
+        input.release();
+        assert!(wait.is_ready());
+        let wait = assert_branch_wait(
+            until_wait_or_input(&mut fanout),
+            WaitReason::Output,
+            Some(later),
+        );
+        assert_eq!(input.consumed.load(Ordering::Acquire), 1);
+        output.release();
+        assert!(wait.is_ready());
+        assert!(matches!(
+            until_wait_or_input(&mut fanout),
+            NextStep::NeedInput
+        ));
+        assert_eq!(output.consumed.load(Ordering::Acquire), 1);
+    }
+}
+
+struct SinglePage {
+    page: Option<Chunk>,
+    event: Arc<Observable>,
+}
+
+impl OperatorLifecycle for SinglePage {
+    fn name(&self) -> &str {
+        "FANOUT_ONE_PAGE_FIXTURE"
+    }
+}
+
+impl SourceKernel for SinglePage {
+    fn poll_output(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+        Ok(StepResult::new(
+            self.page.take(),
+            NextStep::Wait(WaitFact {
+                reason: WaitReason::Input,
+                observable: self.event.clone(),
+                observed_generation: self.event.generation(),
+                deadline: None,
+            }),
+            0,
+        ))
+    }
+}
+
+// No owner publishes another event. The real scheduler must wake the driver
+// on the sibling's deadline while it still has an unresolved memory wait.
+#[test]
+fn fanout_sibling_deadline_wakes_a_memory_park_in_the_executor() {
+    let state = Arc::new(RuntimeState::default());
+    let key = (4, 1);
+    let memory = BranchProbe::new(WaitReason::Memory, None);
+    let deadline = DriverBlockDeadline::new(Instant::now() + Duration::from_secs(1), 1);
+    let timed = BranchProbe::new(WaitReason::Output, Some(deadline));
+    let mut fanout = Fanout::new(
+        "fanout timed recheck".into(),
+        vec![
+            Box::new(WaitingBranch::new(WaitAt::Admission, memory.clone())),
+            Box::new(WaitingBranch::new(WaitAt::Continuation, timed.clone())),
+        ],
+        CopyRouter(2),
+        None,
+    );
+    prepare_on(&mut fanout, &state);
+    let mut driver = PipelineDriver::new(
+        1,
+        vec![
+            Box::new(Source::new(SinglePage {
+                page: Some(typed_i32(vec![7, 8])),
+                event: Arc::new(Observable::new()),
+            })),
+            Box::new(fanout),
+        ],
+        None,
+        Vec::new(),
+        state.clone(),
+        Some(key),
+    );
+    super::fixtures::is_memory_blocked(&mut driver);
+    assert_eq!(
+        driver.blocked_observable_snapshot().unwrap().2,
+        Some(deadline)
+    );
+    let completion = DriverGroupCompletion::new(1, state.error_state());
+    let context = Arc::new(TaskContext::new(
+        None,
+        state.clone(),
+        Some(key),
+        None,
+        None,
+        None,
+    ));
+    let executor = GlobalDriverExecutor::new(1);
+    assert!(executor.submit(vec![DriverRunner::new(
+        driver,
+        completion.clone(),
+        context,
+        TURN
+    )]));
+    wait_until(|| timed.consumed.load(Ordering::Acquire) == 1);
+    assert!(Instant::now() >= deadline.at());
+    assert_eq!(memory.event.generation(), 0);
+    assert_eq!(memory.consumed.load(Ordering::Acquire), 0);
+    state
+        .error_state()
+        .set_error(TaskCancelDetail::new("end timer fixture"));
+    wait_until(|| completion.stopped_fact().is_some());
+    executor.shutdown().unwrap();
+}

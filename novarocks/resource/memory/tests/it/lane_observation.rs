@@ -33,7 +33,6 @@ fn authority(bytes: u64) -> novarocks_memory::MemoryAuthority {
     config.max_accounts = 32;
     config.metadata_budget_bytes = 16 * 1024;
     config.max_active_owners = 4;
-    config.top_up = novarocks_memory::TopUpPolicy::uniform(1024);
     novarocks_memory::MemoryAuthority::new(config).unwrap()
 }
 fn work(authority: &novarocks_memory::MemoryAuthority) -> novarocks_memory::Account {
@@ -70,7 +69,7 @@ fn observed_ready_domain_has_one_real_tagged_fact_and_preserves_return() {
     let RequestOutcome::Granted(domain) = authority.request_domain(&account, 608, 128) else {
         panic!("the real known block request must be granted");
     };
-    let lease = domain.activate(608, 0).unwrap();
+    let lease = domain.activate(608).unwrap();
     let allocator = AttributingAllocator::new(System);
     let mut facts = AmbientStepObservation::default();
     let (block, value) = domain.lane().run_observed(&mut facts, || {
@@ -244,9 +243,9 @@ fn observed_granted_scope_does_not_mint_a_second_writer_for_domain_clone() {
         panic!("the real request must be granted");
     };
     let alias = domain.clone();
-    let lease = domain.activate(608, 0).unwrap();
+    let lease = domain.activate(608).unwrap();
     let refusal = alias
-        .activate(608, 0)
+        .activate(608)
         .expect_err("one real domain has one writer");
     assert!(matches!(
         refusal,
@@ -259,94 +258,4 @@ fn observed_granted_scope_does_not_mint_a_second_writer_for_domain_clone() {
     assert_eq!(facts.exit(), AmbientExitObservation::Restored);
     assert!(lease.finish().next_step.is_ok());
     domain.stop_producing().unwrap();
-}
-
-// Test-only proof of the host's required guard ordering. This does not
-// install a driver runner or supply an allocation envelope for a kernel.
-#[derive(Default)]
-struct SettlementObservation {
-    receipt: Option<novarocks_memory::StepReceipt>,
-    stopped: Option<Result<(), novarocks_memory::TeardownError>>,
-}
-struct SettleOnDrop<'a> {
-    funding: Option<novarocks_memory::FundingScope>,
-    domain: &'a novarocks_memory::FundingDomain,
-    journal: &'a mut SettlementObservation,
-}
-impl Drop for SettleOnDrop<'_> {
-    fn drop(&mut self) {
-        if let Some(lease) = self.funding.take() {
-            self.journal.receipt = Some(lease.finish());
-            self.journal.stopped = Some(self.domain.stop_producing());
-        }
-    }
-}
-
-#[test]
-fn observed_ready_unwind_settles_after_restore_without_replaying_body() {
-    let authority = authority(65_536);
-    let account = work(&authority);
-    let RequestOutcome::Granted(domain) = authority.request_domain(&account, 608, 128) else {
-        panic!("the real request must be granted");
-    };
-    let lease = domain.activate(608, 0).unwrap();
-    let allocator = AttributingAllocator::new(System);
-    let mut coverage = AmbientStepObservation::default();
-    let mut settlement = SettlementObservation::default();
-    let calls = Cell::new(0);
-    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _settler = SettleOnDrop {
-            funding: Some(lease),
-            domain: &domain,
-            journal: &mut settlement,
-        };
-        domain.lane().run_observed(&mut coverage, || {
-            calls.set(calls.get() + 1);
-            let block = allocate(&allocator);
-            release(&allocator, block);
-            panic!("original granted body panic");
-        });
-    }));
-    assert!(panic.is_err());
-    assert_eq!(calls.get(), 1);
-    assert_eq!(coverage.exit(), AmbientExitObservation::Restored);
-    let receipt = settlement.receipt.as_ref().unwrap();
-    assert_eq!(receipt.accepted_live, 0);
-    assert!(receipt.next_step.is_ok());
-    assert_eq!(settlement.stopped, Some(Ok(())));
-    assert!(!domain.snapshot().active);
-    assert!(domain.snapshot().sealed);
-}
-
-#[test]
-fn observed_ready_body_error_and_real_closed_settlement_remain_distinct() {
-    let authority = authority(65_536);
-    let account = work(&authority);
-    let RequestOutcome::Granted(domain) = authority.request_domain(&account, 608, 128) else {
-        panic!("the real request must be granted");
-    };
-    let lease = domain.activate(608, 0).unwrap();
-    let mut coverage = AmbientStepObservation::default();
-    let mut settlement = SettlementObservation::default();
-    let result = {
-        let _settler = SettleOnDrop {
-            funding: Some(lease),
-            domain: &domain,
-            journal: &mut settlement,
-        };
-        domain.lane().run_observed(&mut coverage, || {
-            domain.seal();
-            Err::<(), _>("original body error")
-        })
-    };
-    assert_eq!(result, Err("original body error"));
-    assert_eq!(coverage.exit(), AmbientExitObservation::Restored);
-    let receipt = settlement.receipt.as_ref().unwrap();
-    assert_eq!(
-        receipt.next_step,
-        Err(novarocks_memory::CapacityError::Closed {
-            account: account.id()
-        })
-    );
-    assert_eq!(settlement.stopped, Some(Ok(())));
 }

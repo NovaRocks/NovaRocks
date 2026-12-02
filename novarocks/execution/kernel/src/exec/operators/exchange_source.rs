@@ -37,7 +37,7 @@ use crate::exec::pipeline::binding::ExchangeBinding;
 use crate::exec::pipeline::operator::{InputConstructionFactory, Operator};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::schedule::observer::Observable;
-use crate::exec::pipeline::shape::{Source, SourceKernel};
+use crate::exec::pipeline::shape::{Source, SourceDrain, SourceKernel};
 use crate::exec::pipeline::step::{NextStep, StepResult, WaitFact, WaitReason};
 use crate::runtime::exchange::{self, ExchangeUnitPoll};
 use crate::runtime::query_memory::QueryMemoryBinding;
@@ -369,6 +369,29 @@ impl OperatorLifecycle for ExchangeSourceOperator {
 }
 
 impl SourceKernel for ExchangeSourceOperator {
+    fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
+        let receiver = self.receiver.as_ref().ok_or_else(|| {
+            crate::runtime::task::ExecutionFailure::from_domain(ExchangeSourceFailure::NotPrepared)
+        })?;
+        if self.pending.is_some() || !self.builder.is_empty() {
+            return Ok(SourceDrain::Ready);
+        }
+        let observed_generation = self.source_observable.generation();
+        Ok(match receiver.observe_input_drain(self.binding.expected_senders)? {
+            exchange::InputDrain::Intake => SourceDrain::Intake,
+            exchange::InputDrain::Finished => SourceDrain::Settle,
+            exchange::InputDrain::Pending => SourceDrain::Wait {
+                fact: WaitFact {
+                    reason: WaitReason::Input,
+                    observable: self.source_observable.clone(),
+                    observed_generation,
+                    deadline: None,
+                },
+                retained_work: false,
+            },
+        })
+    }
+
     fn poll_output(
         &mut self,
         ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
@@ -494,6 +517,19 @@ impl SourceKernel for ExchangeSourceOperator {
                     self.pending = None;
                 }
                 continue;
+            }
+            if ctx.drains_source() {
+                if !self.builder.is_empty() {
+                    return self.flush_candidate(ctx, factory.as_ref());
+                }
+                let receiver = self.receiver.as_ref().expect("prepared receiver");
+                return match receiver.poll_drained_unit_eof(
+                    self.binding.expected_senders,
+                    &ctx.kernel_control(),
+                )? {
+                    Some(stats) => self.finish_source(stats),
+                    None => Ok(self.wait_for_input(observed_generation)),
+                };
             }
             if !ctx.work().try_consume(1) {
                 return Ok(StepResult::new(None, NextStep::Yield, 0));

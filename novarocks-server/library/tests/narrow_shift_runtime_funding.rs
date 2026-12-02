@@ -26,11 +26,9 @@ use arrow::{
     buffer::Buffer,
     datatypes::DataType,
 };
-use novarocks_execution::runtime::scalar_memory::{
-    RuntimeScalarMemoryRefusal,
-    test_support::{RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest},
+use novarocks_execution::runtime::scalar_memory::test_support::{
+    RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest,
 };
-use novarocks_expression::ScalarCallFailure;
 use novarocks_functions::{EvaluatedArgument, Selection};
 use novarocks_memory::lane::global_store;
 use shift_helpers::*;
@@ -67,7 +65,7 @@ fn original_nine_frames_keep_fresh_values_and_always_bitmap_through_alias_last_f
                 Some(binding.clone()),
             )
             .unwrap();
-            let output = frame.evaluate(&input).unwrap();
+            let output = attributed(&binding, || frame.evaluate(&input).unwrap());
             assert_eq!(output.data_type(), &ty);
             assert_eq!(result_rows(&output), vec![Some(expected(name, &ty)); 4096]);
             let (values, bitmap) = result_backings(&output);
@@ -130,7 +128,7 @@ fn original_nine_frames_keep_fresh_values_and_always_bitmap_through_alias_last_f
 }
 
 #[test]
-fn original_nine_complete_nullable_wrappers_keep_both_backings_and_zero_debt() {
+fn original_nine_complete_nullable_wrappers_keep_both_backings_and_ordinary_attribution() {
     let _ = novarocks_server_application::memory_observation::snapshot();
     for ty in [DataType::Int8, DataType::Int16, DataType::Int32] {
         for name in NAMES {
@@ -150,8 +148,9 @@ fn original_nine_complete_nullable_wrappers_keep_both_backings_and_zero_debt() {
                 EvaluatedArgument::Column(&input.columns()[0]),
                 EvaluatedArgument::Column(&input.columns()[1]),
             ];
-            let (output, receipt) = wrapper.evaluate(Selection::all(4096), &arguments);
-            assert_settled(&receipt);
+            let output = attributed(&binding, || {
+                wrapper.evaluate(Selection::all(4096), &arguments)
+            });
             let (_, output, errors) = output.unwrap().into_parts();
             assert!(errors.is_empty());
             assert_eq!(output.data_type(), &ty);
@@ -173,13 +172,6 @@ fn original_nine_complete_nullable_wrappers_keep_both_backings_and_zero_debt() {
             let bitmap_tag = unsafe { original_shift_tag(&bitmap) };
             assert_origin(value_tag, &binding);
             assert_origin(bitmap_tag, &binding);
-            eprintln!(
-                "Wrapper source={name} width={ty:?} rows=4096 values_capacity={} bitmap_capacity={} workset={} settlement={:?}",
-                values.capacity(),
-                bitmap.capacity(),
-                receipt.workset_bytes.unwrap(),
-                receipt.body.settlement
-            );
             let slice = output.slice(17, 3000);
             let (slice_values, slice_bitmap) = result_backings(&slice);
             assert_eq!(slice_values.data_ptr(), values.data_ptr());
@@ -199,7 +191,7 @@ fn original_nine_complete_nullable_wrappers_keep_both_backings_and_zero_debt() {
 }
 
 #[test]
-fn original_narrow_empty_small_and_rounding_bands_preserve_nominal_missing_policy() {
+fn original_narrow_empty_small_and_rounding_bands_keep_ordinary_attribution() {
     let _ = novarocks_server_application::memory_observation::snapshot();
     for ty in [DataType::Int8, DataType::Int16, DataType::Int32] {
         for name in NAMES {
@@ -220,14 +212,13 @@ fn original_narrow_empty_small_and_rounding_bands_preserve_nominal_missing_polic
                     EvaluatedArgument::Column(&input.columns()[0]),
                     EvaluatedArgument::Column(&input.columns()[1]),
                 ];
-                let (output, receipt) = wrapper.evaluate(Selection::all(rows), &arguments);
+                let output = attributed(&binding, || {
+                    wrapper.evaluate(Selection::all(rows), &arguments)
+                });
                 let (_, output, errors) = output.unwrap().into_parts();
                 assert!(errors.is_empty());
                 assert_eq!(output.data_type(), &ty);
                 assert_eq!(result_rows(&output), vec![Some(expected(name, &ty)); rows]);
-                let settlement = receipt.body.settlement.as_ref().unwrap();
-                assert_eq!(settlement.debt, 0);
-                assert_eq!(settlement.next_step, Ok(()));
                 let (values, bitmap) = result_backings(&output);
                 for backing in std::iter::once(&values).chain(bitmap.as_ref()) {
                     if backing.capacity() >= 512 {
@@ -238,14 +229,7 @@ fn original_narrow_empty_small_and_rounding_bands_preserve_nominal_missing_polic
                 }
                 if rows <= 3 {
                     assert!(values.capacity() < 512);
-                    assert_eq!(settlement.accepted_live, 0);
                 }
-                eprintln!(
-                    "Rounding source={name} width={ty:?} rows={rows} values_capacity={} bitmap_capacity={:?} workset={} settlement={settlement:?}",
-                    values.capacity(),
-                    bitmap.as_ref().map(Buffer::capacity),
-                    receipt.workset_bytes.unwrap()
-                );
                 let mut missing = RuntimeScalarWrapperForTest::try_new(
                     &program,
                     site(&program),
@@ -254,12 +238,12 @@ fn original_narrow_empty_small_and_rounding_bands_preserve_nominal_missing_polic
                     None,
                 )
                 .unwrap();
-                let (failure, refused) = missing.evaluate(Selection::all(rows), &arguments);
-                assert_eq!(
-                    failure.unwrap_err(),
-                    ScalarCallFailure::Host(RuntimeScalarMemoryRefusal::MissingQueryMemory)
-                );
-                assert!(refused.body.settlement.is_none());
+                let (_, unbound_values, errors) = missing
+                    .evaluate(Selection::all(rows), &arguments)
+                    .unwrap()
+                    .into_parts();
+                assert!(errors.is_empty());
+                assert_eq!(unbound_values.to_data(), output.to_data());
                 drop(wrapper);
                 drop(missing);
                 drop(values);
@@ -274,7 +258,7 @@ fn original_narrow_empty_small_and_rounding_bands_preserve_nominal_missing_polic
 }
 
 #[test]
-fn original_sparse_and_broadcast_wrappers_fund_selected_rows_with_original_arguments() {
+fn original_sparse_and_broadcast_wrappers_keep_selected_rows_with_original_arguments() {
     let _ = novarocks_server_application::memory_observation::snapshot();
     let selected_rows: Vec<usize> = (0..8192).step_by(2).collect();
     let selection = Selection::try_sparse(8192, &selected_rows).unwrap();
@@ -303,8 +287,7 @@ fn original_sparse_and_broadcast_wrappers_fund_selected_rows_with_original_argum
                     Some(binding.clone()),
                 )
                 .unwrap();
-                let (output, receipt) = wrapper.evaluate(selection, &arguments);
-                assert_settled(&receipt);
+                let output = attributed(&binding, || wrapper.evaluate(selection, &arguments));
                 let (returned_selection, output, errors) = output.unwrap().into_parts();
                 assert_eq!(returned_selection, selection);
                 assert!(errors.is_empty());
@@ -328,13 +311,6 @@ fn original_sparse_and_broadcast_wrappers_fund_selected_rows_with_original_argum
                 let bitmap_tag = unsafe { original_shift_tag(&bitmap) };
                 assert_origin(value_tag, &binding);
                 assert_origin(bitmap_tag, &binding);
-                eprintln!(
-                    "Sparse broadcast source={name} width={ty:?} batch_rows=8192 selected_rows=4096 scalar_source={scalar_source} count_scalar=true values_capacity={} bitmap_capacity={} workset={} settlement={:?}",
-                    values.capacity(),
-                    bitmap.capacity(),
-                    receipt.workset_bytes.unwrap(),
-                    receipt.body.settlement
-                );
                 drop(wrapper);
                 drop(output);
                 drop(source_scalar);

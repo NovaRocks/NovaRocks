@@ -445,6 +445,9 @@ impl DriverRunner {
     /// Stamps the task entering the ready queue.
     pub(crate) fn mark_queued(&mut self) {
         self.queued_at = Some(Instant::now());
+        self.driver.observe_memory_activity_state(
+            crate::runtime::node_memory::MemoryActivityState::Queued,
+        );
     }
 
     /// Records the ready-queue wait of a task a worker starts.
@@ -566,15 +569,20 @@ impl DriverRunner {
         self.driver.blocked_terminal_snapshot()
     }
 
-    pub(crate) fn try_mark_source_observer_registered(&self, observable: &Arc<Observable>) -> bool {
-        self.driver.try_mark_source_observer_registered(observable)
-    }
-
-    pub(crate) fn try_mark_sink_observer_registered(&self, observable: &Arc<Observable>) -> bool {
-        self.driver.try_mark_sink_observer_registered(observable)
+    pub(crate) fn try_mark_readiness_observer_registered(
+        &self,
+        observable: &Arc<Observable>,
+    ) -> bool {
+        self.driver
+            .try_mark_readiness_observer_registered(observable)
     }
 
     pub(crate) fn set_in_blocked(&self, value: bool) {
+        if value {
+            self.driver.observe_memory_activity_state(
+                crate::runtime::node_memory::MemoryActivityState::Waiting,
+            );
+        }
         self.driver.set_in_blocked(value);
     }
 
@@ -608,6 +616,28 @@ impl DriverRunner {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DriverActivitySnapshot {
+    pub queued: usize,
+    pub running: usize,
+    pub live: usize,
+}
+
+struct RunningDriver<'a>(&'a AtomicUsize);
+
+impl<'a> RunningDriver<'a> {
+    fn enter(running: &'a AtomicUsize) -> Self {
+        running.fetch_add(1, Ordering::AcqRel);
+        Self(running)
+    }
+}
+
+impl Drop for RunningDriver<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Shared executor internals used by global driver executor worker threads.
 pub(crate) struct ExecutorShared {
     pub(crate) queue: Mutex<VecDeque<DriverRunner>>,
@@ -617,6 +647,7 @@ pub(crate) struct ExecutorShared {
     pub(crate) shutdown: AtomicBool,
     /// Admitted drivers that have not ended yet, queued or parked.
     pub(crate) live_drivers: AtomicUsize,
+    running_drivers: AtomicUsize,
     #[cfg(test)]
     pub(crate) live_workers: AtomicUsize,
 }
@@ -637,6 +668,7 @@ impl ExecutorShared {
             admission_closed: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             live_drivers: AtomicUsize::new(0),
+            running_drivers: AtomicUsize::new(0),
             #[cfg(test)]
             live_workers: AtomicUsize::new(0),
         }
@@ -735,6 +767,19 @@ impl GlobalDriverExecutor {
 
     pub fn new(num_threads: usize) -> Self {
         Self::with_queue_observation(num_threads, None)
+    }
+
+    pub(crate) fn activity_snapshot(&self) -> DriverActivitySnapshot {
+        DriverActivitySnapshot {
+            queued: self
+                .shared
+                .queue
+                .lock()
+                .expect("global executor queue lock")
+                .len(),
+            running: self.shared.running_drivers.load(Ordering::Acquire),
+            live: self.shared.live_drivers.load(Ordering::Acquire),
+        }
     }
 
     #[expect(
@@ -1165,6 +1210,7 @@ fn worker_loop(shared: Arc<ExecutorShared>) {
         }
 
         let observation = task.task_ctx.runtime_state().memory_observation();
+        let running = RunningDriver::enter(&shared.running_drivers);
         let state =
             crate::runtime::execution_services::run_with_memory_observation(observation, || {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1183,6 +1229,7 @@ fn worker_loop(shared: Arc<ExecutorShared>) {
                     })
                 })
             });
+        drop(running);
 
         if shared.admission_closed.load(Ordering::Acquire) || task.completion.should_abort() {
             if let Some(task) =
@@ -1228,7 +1275,9 @@ fn worker_loop(shared: Arc<ExecutorShared>) {
                     continue;
                 }
                 match reason {
-                    BlockedReason::InputEmpty | BlockedReason::OutputFull => {
+                    BlockedReason::InputEmpty
+                    | BlockedReason::OutputFull
+                    | BlockedReason::Memory => {
                         let scheduler = task.task_ctx().event_scheduler();
                         match scheduler.add_blocked(task, reason.clone()) {
                             Ok(()) => {}

@@ -14,9 +14,9 @@ F = max(A - L - O, 0)
 C = A + E = L + O + F
 ```
 
-正常 funded 步只结算本域事实。量化 refill、新承诺、真实责任归还和债务变更才进入账户路径。资金 `FundingScope` 是当前线程的独占 stock writer，其 stock 来自同一域，stock miss 不等于域越界。funding scope 必须在 await 或迁移线程前退出；free 可以来自其他线程。allocator hook 只发布成功分配或真实释放事实，处置在安全边界进行。独立的观测 owner 句柄与 `LaneShards::run` 不取得资金资格，也不消费 stock；资金结算读取同一份事实，不能再发布一份。
+正常 funded 步只结算本域事实。量化 refill、新承诺、真实责任归还和债务变更才进入账户路径。资金 `FundingScope` 是当前线程的独占 stock writer，其 stock 来自同一域，并由该域的原资金作者结算。funding scope 必须在 await 或迁移线程前退出；free 可以来自其他线程。allocator hook 只发布成功分配或真实释放事实，处置在安全边界进行。独立的观测 owner 句柄与 `LaneShards::run` 不取得资金资格，也不消费 stock；资金结算读取同一份事实，不能再发布一份。
 
-`ExplicitGrant` 为可知的大分配提供操作前授权，成功分配不得超过剩余额度。`ExternalBound` 表示尚未能表达为 L 的责任上界，转换成功分配时同步扣 O、加 L；它不建立第二份承诺。`HolderPin` 保活稳定记录并提供曝光样本，不因为增加 holder 或 clone 而再次计 payload。
+`ExplicitGrant` 为可知的大分配提供操作前授权，成功分配不得超过剩余额度。普通 driver 步沿原 Work 记账，节点资金出资由独立的受治理容器负责。净普通增长在作用域退出时交给 driver，带原请求的等待和复查在作用域外推进。见 [ADR-0307](../../adr/ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md)。`ExternalBound` 表示尚未能表达为 L 的责任上界，转换成功分配时同步扣 O、加 L；它不建立第二份承诺。`HolderPin` 保活稳定记录并提供曝光样本，不因为增加 holder 或 clone 而再次计 payload。
 
 ## 稳定 owner 与退役
 

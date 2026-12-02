@@ -412,6 +412,51 @@ impl RetainedLane {
         Ok(true)
     }
 
+    pub(crate) fn observe_drain(
+        &self,
+        reader: usize,
+    ) -> ExecutionResult<crate::exec::pipeline::shape::SourceDrain> {
+        use crate::exec::pipeline::{
+            shape::SourceDrain,
+            step::{WaitFact, WaitReason},
+        };
+        let observed_generation = self.events.generation();
+        let cleanup_generation = self.cleanup_events.generation();
+        let state = self.state.lock().expect("retained lane lock");
+        let position = state.cursors.position(reader)?;
+        if state.cleaning {
+            return Ok(SourceDrain::Wait {
+                fact: WaitFact {
+                    reason: WaitReason::Output,
+                    observable: self.cleanup_events.clone(),
+                    observed_generation: cleanup_generation,
+                    deadline: None,
+                },
+                retained_work: true,
+            });
+        }
+        if state.can_cleanup() {
+            return Ok(SourceDrain::Settle);
+        }
+        Ok(
+            if position == WITHDRAWN || state.stopped || (position == state.next && state.sealed) {
+                SourceDrain::Finished
+            } else if position == state.next {
+                SourceDrain::Wait {
+                    fact: WaitFact {
+                        reason: WaitReason::Input,
+                        observable: self.events.clone(),
+                        observed_generation,
+                        deadline: None,
+                    },
+                    retained_work: false,
+                }
+            } else {
+                SourceDrain::Intake
+            },
+        )
+    }
+
     pub(crate) fn read(&self, reader: usize) -> ExecutionResult<RetainedRead> {
         // Sampling before the state is inspected permits the original driver
         // wait protocol to detect both an early and a concurrent notification.

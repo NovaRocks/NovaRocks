@@ -43,7 +43,7 @@ pub enum TypeConstructionError {
     Counter(TypeCounterFailure),
     Allocation(novarocks_execution_contract::failure::SharedFailureCause),
     Resource(LayoutResourceError),
-    Funding(Box<crate::backend_task_execution::TypeMaterializationRefusal>),
+    Preparation(Box<crate::backend_task_execution::TypeMaterializationRefusal>),
 }
 impl From<LayoutResourceError> for TypeConstructionError {
     fn from(error: LayoutResourceError) -> Self {
@@ -63,14 +63,14 @@ impl fmt::Display for TypeConstructionError {
             Self::Counter(error) => error.fmt(f),
             Self::Allocation(error) => error.fmt(f),
             Self::Resource(error) => write!(f, "type construction layout: {error:?}"),
-            Self::Funding(error) => error.fmt(f),
+            Self::Preparation(error) => error.fmt(f),
         }
     }
 }
 impl std::error::Error for TypeConstructionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Funding(cause) => Some(cause.as_ref()),
+            Self::Preparation(cause) => Some(cause.as_ref()),
             Self::Capacity(source) => Some(source),
             Self::Control(source) => Some(source),
             Self::Resource(source) => Some(source),
@@ -88,7 +88,7 @@ impl novarocks_execution_contract::failure::FailureProjection for TypeConstructi
             Self::Counter(cause) => cause.failure_fact(),
             Self::Allocation(cause) => cause.failure_fact(),
             Self::Resource(cause) => cause.failure_fact(),
-            Self::Funding(cause) => cause.failure_fact(),
+            Self::Preparation(cause) => cause.failure_fact(),
         }
     }
 }
@@ -472,9 +472,6 @@ impl<'borrow, 'control> TypeFactory<'borrow, 'control> {
             creation,
             request_upper: std::cell::Cell::new(0),
         }
-    }
-    pub(crate) fn tracker(&self) -> &Arc<MemTracker> {
-        &self.creation.tracker
     }
     #[cfg(test)]
     pub(crate) fn construction_request_bytes_upper_bound(&self) -> usize {

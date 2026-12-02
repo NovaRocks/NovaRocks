@@ -122,7 +122,7 @@ pub fn test_memory_authority() -> Arc<MemoryAuthority> {
 }
 
 /// Inspect the original source rather than its mutable diagnostic spelling.
-#[cfg(test)]
+#[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn find_source<'a, T: std::error::Error + 'static>(
     mut error: &'a (dyn std::error::Error + 'static),
 ) -> Option<&'a T> {

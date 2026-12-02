@@ -23,7 +23,7 @@ fn an_independent_maintenance_entry_consumes_free_after_a_completed_sweep() {
     let a = authority(32_768);
     let q = work(&a);
     let d = q.create_domain(1_024).unwrap();
-    let mut l = d.activate(1_024, 0).unwrap();
+    let mut l = d.activate(1_024).unwrap();
     let p = l.record_allocation(1_024);
     l.finish();
     q.retire(&exited()).unwrap();
@@ -63,7 +63,7 @@ fn active_drain_is_deferred_to_the_scopes_safe_boundary() {
     let q = work(&a);
     let d = q.create_domain(4_096).unwrap();
     assert_eq!(a.pressure_projection().settled_idle_authorization, 4_096);
-    let l = d.activate(1_024, 0).unwrap();
+    let l = d.activate(1_024).unwrap();
     while !a.maintain(64).complete {}
     assert_eq!(d.snapshot().authorized, 4_096);
     let pending = a.pressure_projection();

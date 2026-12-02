@@ -372,7 +372,7 @@ fn shared_pressure_refuses_new_funding_but_preserves_work_publication() {
                 && refusal.constraint_kind == ConstraintKind::GrowthFrozen
     ));
     assert_eq!(work.work_terminal_failure(), None);
-    domain.activate(1_024, 0).unwrap().finish();
+    domain.activate(1_024).unwrap().finish();
 
     let allocator = AttributingAllocator::new(System);
     let layout = Layout::from_size_align(512, 8).unwrap();
@@ -398,7 +398,7 @@ fn actual_funded_overrun_is_retained_and_release_does_not_reopen_the_work() {
         work.work_committed_bytes(),
         Some(2_048 + OWNER_METADATA_BYTES)
     );
-    let mut scope = domain.activate(2_048, 0).unwrap();
+    let mut scope = domain.activate(2_048).unwrap();
     let backing = scope.record_allocation(3_072);
     let receipt = scope.finish();
     assert_eq!(receipt.accepted_live, 3_072);

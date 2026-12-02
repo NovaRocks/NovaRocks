@@ -137,11 +137,7 @@ impl FundingDomain {
             let amount = debt.min(states[0].as_ref().unwrap().slack);
             s.authorized += amount;
             if amount != 0 {
-                self.0
-                    .lane
-                    .record()
-                    .sequence
-                    .fetch_add(1, Ordering::Release);
+                self.0.lane.bump_sequence();
             }
             states[0].as_mut().unwrap().slack -= amount;
             // The domain's existing commitment is unchanged; revoking account
@@ -192,8 +188,15 @@ impl FundingDomain {
             }
             let mut states = path.requirement_locks(bytes);
             let growth = bytes.saturating_sub(states[0].as_ref().unwrap().slack);
-            crate::account::grow_locked(&account, &path, &mut states, growth, true, false)
-                .map_err(|e| e.with_requested(bytes))?;
+            crate::account::grow_locked(
+                &account,
+                &path,
+                &mut states,
+                growth,
+                true,
+                crate::account::WorkPressure::Excluded,
+            )
+            .map_err(|e| e.with_requested(bytes))?;
             states[0].as_mut().unwrap().slack -= bytes;
             s.authorized = s
                 .authorized
@@ -204,11 +207,7 @@ impl FundingDomain {
                 s.external += bytes;
             }
             if bytes != 0 {
-                self.0
-                    .lane
-                    .record()
-                    .sequence
-                    .fetch_add(1, Ordering::Release);
+                self.0.lane.bump_sequence();
             }
             return Ok(());
         }
@@ -247,34 +246,5 @@ fn receipt(s: &FundingState, live: u64, next_step: Result<(), CapacityError>) ->
         debt: live.saturating_add(s.external).saturating_sub(s.authorized),
         committed: s.committed,
         next_step,
-    }
-}
-
-impl FundingDomain {
-    /// Prepare an inactive lane's next bounded workset. Existing local rights
-    /// are reused without ancestor contact; shortage refills in fixed quanta.
-    /// Normal detach retains up to the declared workset, rather than returning
-    /// and reacquiring a quantum at every boundary oscillation.
-    pub fn ensure_workset(&self, required_free: u64) -> Result<(), CapacityError> {
-        let amount = {
-            let s = self.0.state.lock().unwrap();
-            if s.active {
-                return Err(CapacityError::Invalid {
-                    detail: "workset preparation requires an inactive lane",
-                });
-            }
-            let free = s
-                .authorized
-                .saturating_sub(self.0.lane.live_bytes().saturating_add(s.external));
-            if free >= required_free {
-                return Ok(());
-            }
-            self.affiliation()
-                .0
-                .shared
-                .top_up
-                .amount_for(required_free - free, s.committed)
-        };
-        self.refill(amount)
     }
 }

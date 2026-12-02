@@ -28,16 +28,14 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use novarocks_execution::runtime::{
-    kernel_memory::{KernelMemoryAdmission, KernelMemoryJournal, request_complete_operation},
-    preparation_metadata::CompiledSchemaSite,
-    query_memory::QueryMemoryBinding,
+    preparation_metadata::CompiledSchemaSite, query_memory::QueryMemoryBinding,
 };
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel, PureEngineFunctionCatalog,
 };
 use novarocks_memory::{
-    AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TeardownEvidence, TopUpPolicy,
+    AuthorityConfig, ExternalRef, MemoryAuthority,
     lane::{RecordRef, global_store},
 };
 use novarocks_native_adapter::backend_task_execution::node_test_support::RpcNodePreparation;
@@ -66,14 +64,17 @@ impl PureCompileControl for Control {
     }
 }
 fn binding(bytes: u64) -> QueryMemoryBinding {
+    binding_with_limit(bytes, bytes / 2)
+}
+
+fn binding_with_limit(bytes: u64, limit: u64) -> QueryMemoryBinding {
     let mut cfg = AuthorityConfig::new(bytes, bytes * 3 / 4, bytes / 4);
     cfg.max_accounts = 8;
     cfg.max_active_owners = 16;
     cfg.metadata_budget_bytes = 1 << 20;
-    cfg.top_up = TopUpPolicy::uniform(1);
     let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
     let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
+        .create_governed_work(ExternalRef::NONE, std::num::NonZeroU64::new(limit).unwrap())
         .unwrap();
     QueryMemoryBinding::try_new(
         QueryExecutionId::new(QueryId::new(37, 5), AttemptId::new(1).unwrap()).unwrap(),
@@ -259,20 +260,26 @@ fn compile(
     journal: &mut ProjectMetadataJournal,
 ) -> CompiledTaskProgram {
     let mut types = TypeMaterializationJournal::default();
-    let mut type_host = TypeMaterializationHost::new(binding, preparation, &mut types);
-    let mut project_host = ProjectMetadataHost::new(binding, preparation, journal);
-    novarocks_native_adapter::backend_task_execution::compile_rpc_package_with_funding_for_test(
-        &interpreter(),
-        bytes,
-        CompiledTaskOptions {
-            pipeline_dop: NonZeroUsize::MIN,
-        },
-        Arc::clone(tracker),
-        &Control,
-        &mut type_host,
-        &mut project_host,
-    )
-    .unwrap()
+    let mut type_host = TypeMaterializationHost::new(preparation, &mut types);
+    let mut project_host = ProjectMetadataHost::new(preparation, journal);
+    let before = binding.authority().funding_domains_created();
+    let program = binding.run_attributed(|| {
+        novarocks_native_adapter::backend_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
+            &interpreter(),
+            bytes,
+            CompiledTaskOptions {
+                pipeline_dop: NonZeroUsize::MIN,
+            },
+            Arc::clone(tracker),
+            &Control,
+            &mut type_host,
+            &mut project_host,
+        )
+        .unwrap()
+    }).unwrap();
+    binding.check_publication().unwrap();
+    assert_eq!(binding.authority().funding_domains_created(), before);
+    program
 }
 fn token(value: &String) -> RecordRef {
     assert!(value.capacity() >= 512);
@@ -280,35 +287,9 @@ fn token(value: &String) -> RecordRef {
     // initialized tag immediately follows this live original String backing.
     unsafe { RecordRef::read(value.as_ptr().add(value.capacity())) }
 }
-fn settled(journal: &ProjectMetadataJournal, has_fresh_large_backing: bool) {
-    use novarocks_memory::attribution::scope::{AmbientEntryObservation, AmbientExitObservation};
-    assert_eq!(
-        journal.body.observation.entry(),
-        AmbientEntryObservation::Bound
-    );
-    assert_eq!(
-        journal.body.observation.exit(),
-        AmbientExitObservation::Restored
-    );
-    let receipt = journal.body.settlement.as_ref().unwrap();
-    if has_fresh_large_backing {
-        assert!(receipt.accepted_live > 0);
-    } else {
-        assert_eq!(
-            receipt.accepted_live, 0,
-            "shared Fields are not charged as fresh backing"
-        );
-    }
-    assert_eq!(receipt.debt, 0);
-    assert_eq!(receipt.next_step, Ok(()));
-    assert_eq!(journal.body.stopped, Some(Ok(())));
-    let facts = journal.facts.unwrap();
-    assert_eq!(
-        journal.workset_bytes,
-        Some(
-            facts.allocation_request_bytes_upper_bound + 8 * facts.allocation_requests_upper_bound
-        )
-    );
+fn observed_original_facts(journal: &ProjectMetadataJournal) {
+    assert!(journal.phase.is_some());
+    assert!(journal.facts.is_some());
 }
 #[test]
 fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_thread_last_free() {
@@ -321,7 +302,7 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
         let loan = owner.loan();
         let mut journal = ProjectMetadataJournal::default();
         let compiled = compile(&bytes, &binding, &tracker, &loan, &mut journal);
-        settled(&journal, true);
+        observed_original_facts(&journal);
         let root = compiled.program().graph().root();
         let first = Arc::clone(
             &compiled.program().graph().nodes()[root.index()]
@@ -356,7 +337,7 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
             &mut journal,
         )
         .unwrap();
-        settled(&journal, false);
+        observed_original_facts(&journal);
         let last = Arc::clone(&schema.arrow_schema_ref().fields()[0]);
         let last_token = token(last.name());
         assert!(
@@ -386,25 +367,8 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
         for reference in [first_token, last_token] {
             assert!(global_store().snapshot_ref(reference).unwrap().outstanding > 0);
         }
-        let committed = binding.authority().root().committed_bytes();
-        let transfer = binding
-            .account()
-            .retire(&TeardownEvidence {
-                tasks_exited: true,
-                operators_destroyed: true,
-                io: &[],
-                now_ns: 1,
-            })
-            .unwrap();
-        // The earlier type producer has already exited. Only its genuinely
-        // idle rights may return; independent aliases keep the original
-        // shared backing responsibility through retirement.
-        let retained_committed = committed.checked_sub(transfer.returned_idle).unwrap();
-        assert!(retained_committed > 0);
-        assert_eq!(
-            binding.authority().root().committed_bytes(),
-            retained_committed
-        );
+        binding.account().retire_after_owner_exit().unwrap();
+        assert!(binding.account().work_committed_bytes().unwrap() > 0);
         for reference in [first_token, last_token] {
             let retained = global_store().snapshot_ref(reference).unwrap();
             assert!(retained.outstanding > 0 && retained.tagged_bytes > 0);
@@ -421,18 +385,78 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
         .join()
         .unwrap();
         for reference in [first_token, last_token] {
-            let freed = global_store().snapshot_ref(reference).unwrap();
-            assert_eq!((freed.outstanding, freed.tagged_bytes), (0, 0));
+            assert!(
+                global_store()
+                    .snapshot_ref(reference)
+                    .is_none_or(|record| record.outstanding == 0 && record.tagged_bytes == 0)
+            );
         }
-        binding
-            .authority()
-            .request_maintenance(novarocks_memory::MaintenanceReason::ExplicitLocalReclaim);
-        binding
-            .authority()
-            .maintain(binding.authority().maintenance_scan_bound().unwrap());
-        assert!(binding.authority().root().committed_bytes() < retained_committed);
+        assert_eq!(binding.account().work_committed_bytes(), Some(0));
     }
 }
+#[test]
+fn native_install_refuses_retained_projection_metadata_at_work_publication() {
+    use novarocks_execution::runtime::execution_runtime::{
+        ExecutionRuntime, ExecutionRuntimeConfig,
+    };
+    use novarocks_native_adapter::backend_task_execution::observe_original_native_preparation;
+    let _allocator = novarocks_server_application::memory_observation::snapshot();
+    const LIMIT: u64 = 16 << 10;
+    let binding = binding_with_limit(64 << 20, LIMIT);
+    let runtime = Arc::new(
+        ExecutionRuntime::new(
+            ExecutionRuntimeConfig {
+                driver_threads: 1,
+                exchange_io_max_inflight_bytes: 1 << 20,
+                exchange_max_transmit_batched_bytes: 1 << 20,
+                operator_buffer_chunks: 1,
+                local_exchange_buffer_mem_limit_per_driver: 1 << 20,
+                local_exchange_max_buffered_rows: 4096,
+                runtime_filter_scan_wait_time_ms_override: None,
+                runtime_filter_wait_timeout_ms_override: None,
+                sink_io_worker_threads: 1,
+                sink_io_max_blocking_threads: 1,
+            },
+            Arc::new(
+                novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new()
+                    .seal()
+                    .unwrap(),
+            ),
+            binding.authority().clone(),
+        )
+        .unwrap(),
+    );
+    let domains = binding.authority().funding_domains_created();
+    let result = observe_original_native_preparation(
+        &binding,
+        runtime.clone(),
+        Arc::new(interpreter()),
+        source(nested(), 64 << 10),
+    );
+    assert!(!result.installed);
+    assert!(result.program.is_none());
+    let Some(novarocks_memory::WorkPublicationError::Capacity(
+        novarocks_memory::CapacityError::QueryLimit(refusal),
+    )) = result.refusal
+    else {
+        panic!(
+            "expected the original Work publication limit: {:?}",
+            result.refusal
+        );
+    };
+    let work = binding.account();
+    assert_eq!(refusal.constraint_account, work.id());
+    assert_eq!(refusal.limit, LIMIT);
+    assert!(refusal.committed > LIMIT);
+    assert_eq!(
+        work.work_terminal_failure(),
+        Some(novarocks_memory::CapacityError::QueryLimit(refusal))
+    );
+    assert_eq!(work.work_committed_bytes(), Some(0));
+    assert_eq!(binding.authority().funding_domains_created(), domains);
+    runtime.shutdown_driver_execution().unwrap();
+}
+
 fn functions() -> PureEngineFunctionCatalog {
     let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
     let definition = actual
@@ -458,174 +482,6 @@ fn functions() -> PureEngineFunctionCatalog {
     let mut builder = EngineFunctionCatalogBuilder::new();
     builder.register(definition.clone()).expect("register rand");
     builder.seal_pure(installed).expect("sealed rand subset")
-}
-
-#[test]
-fn project_original_schema_host_preserves_capacity_and_worker_stop_before_body() {
-    use novarocks_execution::runtime::{
-        preparation_memory::PreparationMemoryRefusal,
-        preparation_metadata::PreparationMetadataFailure, task::ExecutionFailureCause,
-    };
-    use novarocks_native_adapter::backend_task_execution::node_test_support::PreparationStop;
-    let _ = novarocks_server_application::memory_observation::snapshot();
-    let binding = binding(64 << 20);
-    let tracker = construction_tracker();
-    let bytes = source(json(), 512);
-    let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
-    let loan = owner.loan();
-    let mut journal = ProjectMetadataJournal::default();
-    let first = compile(&bytes, &binding, &tracker, &loan, &mut journal);
-    let second = compile(&bytes, &binding, &tracker, &loan, &mut journal);
-    let site = CompiledSchemaSite::Project(first.program().graph().root());
-    binding
-        .account()
-        .install_policy(0, novarocks_memory::LimitDimension::Work);
-    let error = prepare_project_metadata_for_test(
-        first,
-        site,
-        &binding,
-        Arc::clone(&tracker),
-        &loan,
-        &Control,
-        &mut journal,
-    )
-    .err()
-    .expect("actual account policy refuses schema admission");
-    assert!(matches!(
-        error.cause(),
-        ExecutionFailureCause::PreparationMetadata(PreparationMetadataFailure::Host(
-            PreparationMemoryRefusal::Capacity(_)
-        ))
-    ));
-    assert!(journal.capacity.is_some());
-    assert!(journal.body.settlement.is_none());
-    assert!(owner.stop(PreparationStop::Abort(
-        novarocks_execution_contract::AbortCause::QueryFailed
-    )));
-    let accepted = loan
-        .checkpoint()
-        .expect_err("original Worker accepted abort");
-    let error = prepare_project_metadata_for_test(
-        second,
-        site,
-        &binding,
-        Arc::clone(&tracker),
-        &loan,
-        &Control,
-        &mut journal,
-    )
-    .err()
-    .expect("original Worker stop precedes another admission");
-    let ExecutionFailureCause::PreparationMetadata(PreparationMetadataFailure::Host(
-        PreparationMemoryRefusal::Interrupted(original),
-    )) = error.cause()
-    else {
-        panic!("expected original Worker interruption: {error:?}");
-    };
-    assert!(std::ptr::eq(original.cause(), accepted.cause()));
-    assert!(journal.body.settlement.is_none());
-    assert!(journal.capacity.is_none());
-}
-
-#[test]
-fn project_original_schema_host_preserves_real_qualified_shared_shortage_before_body() {
-    use novarocks_execution::runtime::{
-        preparation_memory::PreparationMemoryRefusal,
-        preparation_metadata::PreparationMetadataFailure, task::ExecutionFailureCause,
-    };
-    let _ = novarocks_server_application::memory_observation::snapshot();
-    const TOTAL: u64 = 2 << 20;
-    const CAPACITY: u64 = TOTAL * 3 / 4;
-    let binding = binding(TOTAL);
-    let tracker = construction_tracker();
-    let bytes = source(json(), 512);
-    let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
-    let loan = owner.loan();
-    let mut journal = ProjectMetadataJournal::default();
-    let compiled = compile(&bytes, &binding, &tracker, &loan, &mut journal);
-    let site = CompiledSchemaSite::Project(compiled.program().graph().root());
-    let original = token(
-        compiled.program().graph().nodes()[compiled.program().graph().root().index()]
-            .output_layout()
-            .schema()
-            .fields()[0]
-            .name(),
-    );
-    // Settle the original producers before measuring real remaining capacity.
-    // The runtime now shares their labels; reclaimable old idle is not filler.
-    binding
-        .authority()
-        .request_maintenance(novarocks_memory::MaintenanceReason::ExplicitLocalReclaim);
-    let coverage = binding
-        .authority()
-        .maintain(binding.authority().maintenance_scan_bound().unwrap());
-    assert!(coverage.complete);
-    assert_eq!(coverage.deferred_active, 0);
-    let token_bytes = novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES;
-    let payload = usize::try_from(
-        CAPACITY
-            .checked_sub(binding.authority().root().committed_bytes())
-            .unwrap()
-            .checked_sub(novarocks_memory::OWNER_METADATA_BYTES)
-            .unwrap()
-            .checked_sub(u64::try_from(token_bytes).unwrap())
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(payload >= 512);
-    let ready = match request_complete_operation(Some(&binding), payload + token_bytes) {
-        KernelMemoryAdmission::Granted(ready) => ready,
-        other => panic!("actual filler request must be granted: {other:?}"),
-    };
-    let mut filler_journal = KernelMemoryJournal::default();
-    let filler = ready
-        .run(&mut filler_journal, || vec![0u8; payload])
-        .unwrap();
-    let settlement = filler_journal.settlement.as_ref().unwrap();
-    assert_eq!(settlement.accepted_live, (payload + token_bytes) as u64);
-    assert_eq!(settlement.debt, 0);
-    assert_eq!(filler_journal.settlement.as_ref().unwrap().debt, 0);
-    assert_eq!(binding.authority().root().committed_bytes(), CAPACITY);
-    let error = prepare_project_metadata_for_test(
-        compiled,
-        site,
-        &binding,
-        Arc::clone(&tracker),
-        &loan,
-        &Control,
-        &mut journal,
-    )
-    .err()
-    .expect("actual occupied capacity refuses the schema request");
-    let ExecutionFailureCause::PreparationMetadata(PreparationMetadataFailure::Host(
-        PreparationMemoryRefusal::SharedShortage(receipt),
-    )) = error.cause()
-    else {
-        panic!("qualified shortage must remain nominal: {error:?}");
-    };
-    assert_eq!(journal.shortage.as_ref(), Some(receipt));
-    assert!(receipt.coverage.complete);
-    // This helper consumes the actual producer. Error rollback drops
-    // its last program owner after the host issued a complete receipt; those
-    // genuine frees invalidate freshness. The nominal receipt survives, but
-    // cannot be reused as a fresh admission verdict after that lifecycle cut.
-    assert_eq!(
-        global_store().snapshot_ref(original).unwrap().outstanding,
-        0
-    );
-    assert!(
-        !binding
-            .authority()
-            .shortage_is_fresh(receipt, Duration::from_secs(1))
-    );
-    assert_eq!(
-        receipt.refusal.requested,
-        journal.workset_bytes.unwrap() as u64
-    );
-    assert!(journal.body.settlement.is_none());
-    assert!(journal.capacity.is_none());
-    drop(filler);
-    drop(ready);
 }
 
 fn preparation_identity(

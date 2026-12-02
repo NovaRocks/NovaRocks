@@ -737,13 +737,13 @@ fn compose_backend_application_services(
             test_session.and_then(|session| session.observation.clone()),
             #[cfg(novarocks_dev_controls)]
             test_session.and_then(|session| session.participation_observer()),
-        ),
+        )
+        .with_node_memory(execution_runtime.node_memory().clone()),
         control: resolved.control,
         participation: resolved.participation,
         tickets: resolved.tickets,
         geometry: resolved.geometry,
         workers: resolved.workers,
-        cadence: resolved.cadence,
     })
     .map_err(|original| {
         // The refusal retains every supplied or partly started original owner.
@@ -798,6 +798,11 @@ impl BackendApplicationHost {
         role_stop: Option<RoleStop>,
     ) -> Result<Self, BackendApplicationError> {
         Self::prepare_with_readiness_timeout(config, data_runtime, role_stop, READINESS_TIMEOUT)
+    }
+
+    pub fn maintain_memory(&self, budget: usize) {
+        let coverage = self.execution_runtime.node_memory().maintain(budget);
+        self.reconsider_exchange_work_refunds(&coverage);
     }
 
     pub fn ready_marker(&self) -> &str {

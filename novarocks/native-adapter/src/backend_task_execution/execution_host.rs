@@ -281,6 +281,8 @@ pub struct RpcTaskExecutionHost {
     /// The process's exact compiled interpreter. A task cannot select another path.
     compiler: Arc<dyn CompiledPackageCompiler>,
     #[cfg(novarocks_dev_controls)]
+    test_prepared_program: Option<Arc<std::sync::OnceLock<Arc<LocalProgram>>>>,
+    #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
 }
 
@@ -379,6 +381,8 @@ struct PreparedRpcReceiver<'a> {
     splits: SplitQueueRegistration<'a>,
     stop: PreparationStopGuard,
     installation: novarocks_worker::PreparedTaskInstallation,
+    #[cfg(novarocks_dev_controls)]
+    test_program: Option<Arc<LocalProgram>>,
 }
 
 /// The same original receiver captures, moved under the inbound writer fence.
@@ -761,6 +765,8 @@ impl RpcTaskExecutionHost {
             tasks: Mutex::new(HashMap::new()),
             compiler,
             #[cfg(novarocks_dev_controls)]
+            test_prepared_program: None,
+            #[cfg(novarocks_dev_controls)]
             test_controls: None,
         }
     }
@@ -953,15 +959,11 @@ impl RpcTaskExecutionHost {
             &mut opaque,
         );
         let mut metadata_journal = super::TypeMaterializationJournal::default();
-        let mut type_host = super::TypeMaterializationHost::new(
-            memory.binding(),
-            &preparation,
-            &mut metadata_journal,
-        );
+        let mut type_host =
+            super::TypeMaterializationHost::new(&preparation, &mut metadata_journal);
         let mut project_journal = super::ProjectMetadataJournal::default();
-        let mut project_host =
-            super::ProjectMetadataHost::new(memory.binding(), &preparation, &mut project_journal);
-        let compiled = compiler.compile_with_funding(
+        let mut project_host = super::ProjectMetadataHost::new(&preparation, &mut project_journal);
+        let compiled = compiler.compile_with_metadata_hosts(
             carrier.package(),
             CompiledTaskOptions {
                 pipeline_dop: descriptor.pipeline_dop(),
@@ -1284,7 +1286,6 @@ impl RpcTaskExecutionHost {
             Some(source) => {
                 let mut host = super::project_materialization::CompiledProjectMetadataHost::new(
                     source,
-                    &project_binding,
                     &preparation,
                     &control,
                     &mut project_journal,
@@ -1411,6 +1412,11 @@ impl RpcTaskExecutionHost {
             splits: lease,
             stop: stop_guard,
             installation,
+            #[cfg(novarocks_dev_controls)]
+            test_program: self
+                .test_prepared_program
+                .as_ref()
+                .map(|_| compiled.program().clone()),
         })
     }
 
@@ -1874,6 +1880,10 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                 )
             })
             .map_err(failure)??;
+        preparation_stop
+            .borrow_control()
+            .checkpoint()
+            .map_err(|error| HostRejection::from_failure(failure_category(&error), error))?;
         binding.check_publication().map_err(failure)?;
         *prepared
             .runtime
@@ -1885,6 +1895,14 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
             .lock()
             .expect(TASK_LOCK)
             .insert(identity, prepared.runtime);
+        #[cfg(novarocks_dev_controls)]
+        if let (Some(observation), Some(program)) =
+            (&self.test_prepared_program, prepared.test_program.take())
+        {
+            observation
+                .set(program)
+                .expect("one installed fixture program");
+        }
         prepared.splits.retain();
         prepared.stop.transfer_to_task();
         Ok(prepared.installation)
@@ -3339,6 +3357,10 @@ fn type_construction_failure_to_host(
     )
 }
 
+#[cfg(novarocks_dev_controls)]
+#[path = "ordinary_preparation_test_support.rs"]
+pub(super) mod ordinary_preparation_test_support;
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{
@@ -3421,15 +3443,12 @@ pub(crate) mod tests {
 
     #[test]
     fn runtime_scalar_memory_nominal_categories_preserve_original_transport() {
-        use novarocks_execution::runtime::{
-            scalar_memory::RuntimeScalarMemoryRefusal,
-            task::{ExecutionFailure, ExecutionFailureCause},
-        };
+        use novarocks_execution::runtime::task::{ExecutionFailure, ExecutionFailureCause};
         use novarocks_expression::ExprEvaluationFailure;
         use novarocks_functions::{KernelFailure, ScalarResourceError};
         for (failure, expected) in [
             (
-                ExprEvaluationFailure::<RuntimeScalarMemoryRefusal>::Source(
+                ExprEvaluationFailure::<std::convert::Infallible>::Source(
                     ScalarResourceError::Arithmetic,
                 ),
                 TaskFailureCategory::ResourceExhausted,
@@ -3442,18 +3461,6 @@ pub(crate) mod tests {
             ),
             (
                 ExprEvaluationFailure::Source(ScalarResourceError::Invariant("ResourceExhausted")),
-                TaskFailureCategory::Internal,
-            ),
-            (
-                ExprEvaluationFailure::Host(RuntimeScalarMemoryRefusal::MissingQueryMemory),
-                TaskFailureCategory::Internal,
-            ),
-            (
-                ExprEvaluationFailure::Host(RuntimeScalarMemoryRefusal::Capacity(
-                    novarocks_memory::CapacityError::Invalid {
-                        detail: "cancelled Internal",
-                    },
-                )),
                 TaskFailureCategory::Internal,
             ),
             (
@@ -3475,10 +3482,6 @@ pub(crate) mod tests {
                 (
                     ExprEvaluationFailure::Source(original),
                     ExecutionFailureCause::RuntimeScalarSource(actual),
-                ) => assert_eq!(&original, actual),
-                (
-                    ExprEvaluationFailure::Host(original),
-                    ExecutionFailureCause::RuntimeScalarMemory(actual),
                 ) => assert_eq!(&original, actual),
                 (
                     ExprEvaluationFailure::Kernel(original),
@@ -3605,45 +3608,6 @@ pub(crate) mod tests {
                 compiled_package_rejection(task, CompiledPackageError::ProjectMetadata(refusal))
                     .category(),
                 TaskFailureCategory::Execution
-            );
-        }
-        for (refusal, expected) in [
-            (
-                PreparationMemoryRefusal::MissingQueryMemory,
-                TaskFailureCategory::Internal,
-            ),
-            (
-                PreparationMemoryRefusal::Capacity(novarocks_memory::CapacityError::Invalid {
-                    detail: "cancelled Internal: original capacity",
-                }),
-                TaskFailureCategory::Internal,
-            ),
-            (
-                PreparationMemoryRefusal::Capacity(
-                    novarocks_memory::CapacityError::MetadataExhausted {
-                        registry: novarocks_memory::MetadataRegistryLabel::Accounts,
-                        limit: 7,
-                    },
-                ),
-                TaskFailureCategory::ResourceExhausted,
-            ),
-        ] {
-            use novarocks_execution_contract::failure::FailureProjection;
-            let expected_fact = refusal.failure_fact();
-            let cause = ExecutionFailureCause::PreparationMetadata(
-                PreparationMetadataFailure::Host(refusal.clone()),
-            );
-            assert_eq!(failure_category(&cause), expected, "{refusal:?}");
-            assert_eq!(cause.failure_fact(), expected_fact);
-            let host = compiled_package_rejection(
-                task,
-                CompiledPackageError::ProjectMetadata(refusal.clone()),
-            );
-            assert_eq!(host.category(), expected, "{refusal:?}");
-            assert_eq!(host.failure_fact(), expected_fact);
-            assert_eq!(
-                crate::backend_test_support::find_source::<PreparationMemoryRefusal>(&host),
-                Some(&refusal)
             );
         }
         let original = ExecutionFailureCause::Kernel(novarocks_functions::KernelFailure::Internal(
@@ -9302,7 +9266,7 @@ pub(crate) mod tests {
                 compiled.runtime_filters = self.runtime_filters.clone();
                 Ok(compiled)
             }
-            fn compile_with_funding(
+            fn compile_with_metadata_hosts(
                 &self,
                 package: &[u8],
                 options: CompiledTaskOptions,
@@ -9315,7 +9279,7 @@ pub(crate) mod tests {
                 type_host: &mut crate::backend_task_execution::TypeMaterializationHost<'_>,
                 project_host: &mut crate::backend_task_execution::ProjectMetadataHost<'_>,
             ) -> Result<CompiledTaskProgram, CompiledPackageError> {
-                let mut compiled = self.inner.compile_with_funding(
+                let mut compiled = self.inner.compile_with_metadata_hosts(
                     package,
                     options,
                     creation,

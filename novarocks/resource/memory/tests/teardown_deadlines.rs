@@ -29,7 +29,7 @@ fn assert_evidence_rejection_preserves_production(
     let a = authority(32_768);
     let q = work(&a);
     let d = q.create_domain(1_024).unwrap();
-    let mut l = d.activate(1_024, 0).unwrap();
+    let mut l = d.activate(1_024).unwrap();
     let o = l.record_allocation(512);
     l.finish();
     let before = d.snapshot();

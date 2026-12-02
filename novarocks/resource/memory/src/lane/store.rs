@@ -125,11 +125,22 @@ pub struct WorkMemorySample {
     pub incomplete_records: u64,
     pub revision: u64,
     pub revision_stable: bool,
+    inconsistent_records: u64,
+    activity_epoch: Option<u64>,
 }
 
 impl WorkMemorySample {
     pub(crate) fn covered_extra(self) -> Option<(u64, u64)> {
         if self.incomplete_records != 0 || !self.revision_stable {
+            return None;
+        }
+        self.quiescent_extra()
+    }
+
+    /// An activity may span an observation without changing the observed data.
+    /// The authority must also confirm quiescence and the data revision at use.
+    pub(crate) fn quiescent_extra(self) -> Option<(u64, u64)> {
+        if self.inconsistent_records != 0 || !self.revision_stable {
             return None;
         }
         let query = u64::try_from(self.query_ordinary)
@@ -139,6 +150,29 @@ impl WorkMemorySample {
             .ok()?
             .checked_add(self.residual_independent)?;
         Some((query, residual))
+    }
+
+    pub(crate) fn conservative_extra(self, activity_epoch: u64) -> Option<u64> {
+        (self.revision_stable && self.activity_epoch == Some(activity_epoch))
+            .then_some(self.upper_comparison)
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct WorkScan {
+    cursor: u32,
+    start_revision: u64,
+    sampled: WorkMemorySample,
+}
+
+impl WorkScan {
+    pub(crate) fn complete(
+        &mut self,
+        store: &RecordStore,
+        authority: &super::work::WorkAuthority,
+        budget: &mut crate::RecordVisitBudget,
+    ) -> Option<WorkMemorySample> {
+        store.advance_work_scan(authority, self, budget)
     }
 }
 macro_rules! store_initializer {
@@ -357,7 +391,7 @@ impl RecordStore {
             self.faults.reclaim_nonzero();
         }
         // SAFETY: the reclaim claim excludes all readers of the old owner.
-        unsafe { record.clear_accounting() };
+        unsafe { record.clear_accounting(reference) };
         if generation == u32::MAX {
             // Permanently quarantine this index rather than wrap into an ABA.
             self.faults.generation_exhausted();
@@ -383,6 +417,10 @@ impl RecordStore {
     }
     /// Bounded queue visits. Hooks never call this function or acquire its locks.
     pub fn reclaim(&self, budget: usize) -> usize {
+        self.reclaim_visits(budget).1
+    }
+
+    pub(crate) fn reclaim_visits(&self, budget: usize) -> (usize, usize) {
         let mut draining = self.draining.lock().unwrap();
         let visits = budget.min(draining.len());
         let mut reclaimed = 0;
@@ -394,7 +432,7 @@ impl RecordStore {
                 ReclaimResult::AlreadyReclaimed => {}
             }
         }
-        reclaimed
+        (visits, reclaimed)
     }
     pub const fn capacity(&self) -> u32 {
         self.capacity
@@ -403,6 +441,7 @@ impl RecordStore {
     pub fn draining_len(&self) -> usize {
         self.draining.lock().unwrap().len()
     }
+
     /// Skips an observation spanning reclamation/reuse. Values within the
     /// same generation remain independent atomic samples, not a transaction.
     pub fn snapshot_ref(&self, reference: RecordRef) -> Option<RecordSnapshot> {
@@ -501,14 +540,42 @@ impl RecordStore {
     }
 
     pub(crate) fn sample_work(&self, authority: &super::work::WorkAuthority) -> WorkMemorySample {
+        let mut scan = WorkScan::default();
+        self.advance_work_scan(
+            authority,
+            &mut scan,
+            &mut crate::RecordVisitBudget::new(usize::MAX),
+        )
+        .expect("the diagnostic sample visits the entire record prefix")
+    }
+
+    fn advance_work_scan(
+        &self,
+        authority: &super::work::WorkAuthority,
+        scan: &mut WorkScan,
+        budget: &mut crate::RecordVisitBudget,
+    ) -> Option<WorkMemorySample> {
         // The draining gate keeps initialized Work cells stable through the
         // sample. Installation separately publishes its initialized Work flag.
         let _draining = self.draining.lock().unwrap();
-        let mut sampled = WorkMemorySample::default();
         let revision = authority.revision();
+        let activity = authority.activity_epoch();
         let region = &self.regions[RecordRegion::Observation.index()];
-        for index in region.start..region.published.load(Ordering::Acquire) {
-            let Some(record) = self.record_at(index) else {
+        if scan.cursor == 0 || scan.start_revision != revision {
+            *scan = WorkScan {
+                cursor: region.start,
+                start_revision: revision,
+                sampled: WorkMemorySample::default(),
+            };
+        }
+        let is_one_observation_turn = scan.cursor == region.start;
+        let sampled = &mut scan.sampled;
+        while let Some(reference) = authority.next_source(scan.cursor) {
+            if !budget.spend(1) {
+                return None;
+            }
+            scan.cursor = reference.index + 1;
+            let Some(record) = self.resolve(reference) else {
                 continue;
             };
             if record.lifetime().claimed() {
@@ -530,6 +597,7 @@ impl RecordStore {
             let after = record.sequence.load(Ordering::Acquire);
             let covered = idle && before == after && ordinary >= 0;
             sampled.incomplete_records += u64::from(!covered);
+            sampled.inconsistent_records += u64::from(before != after || ordinary < 0);
             sampled.upper_comparison = sampled.upper_comparison.saturating_add(comparison);
             sampled.limit_peaks = sampled.limit_peaks.saturating_add(work.peak());
             if record.responsibility_class() == ResponsibilityClass::Residual {
@@ -544,7 +612,11 @@ impl RecordStore {
         }
         sampled.revision = authority.revision();
         sampled.revision_stable = sampled.revision == revision;
-        sampled
+        sampled.activity_epoch =
+            (is_one_observation_turn && activity == authority.activity_epoch()).then_some(activity);
+        let result = *sampled;
+        *scan = WorkScan::default();
+        Some(result)
     }
 }
 enum ReclaimResult {
