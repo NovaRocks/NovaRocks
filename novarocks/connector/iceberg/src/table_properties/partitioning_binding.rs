@@ -23,7 +23,7 @@ use crate::catalog_control::catalog_mutation::{
     initial_partition_field, partition_source, validate_partition_transform,
 };
 use crate::iceberg::spec::{PartitionSpec, Schema, SchemaRef, UnboundPartitionSpec};
-use novarocks_failure_contract::{FailureFact, FailureProjection};
+use novarocks_failure_types::{FailureFact, FailureProjection};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorPartitionTransform,
 };

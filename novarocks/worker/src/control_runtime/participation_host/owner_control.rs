@@ -37,7 +37,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
 };
 use novarocks_execution_contract::ParticipationRef;
-use novarocks_worker_protocol::{control::ControlEffect, participation::ParticipationInput};
+use novarocks_worker_decisions::{control::ControlEffect, participation::ParticipationInput};
 
 pub(super) const OWNER_CONTROL_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,

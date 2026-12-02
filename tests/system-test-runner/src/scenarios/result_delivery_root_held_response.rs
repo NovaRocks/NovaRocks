@@ -32,10 +32,10 @@ use novarocks_execution_contract::{
     TaskIdentity,
     root_result::{RootReadOutcome, RootResultRead, RootResultReply},
 };
-use novarocks_native_trust::NativeEndpointConnector;
+use novarocks_rpc_trust::NativeEndpointConnector;
 use novarocks_proto_codec::FieldPath;
-use novarocks_proto_models::novarocks as wire;
-use novarocks_result_contract::{RootOutputKind, RootProfileId};
+use novarocks_proto::novarocks as wire;
+use novarocks_result_types::{RootOutputKind, RootProfileId};
 use novarocks_task_codec::root_result::decode_read;
 use novarocks_transport_io::BoxedIo;
 use prost::Message;

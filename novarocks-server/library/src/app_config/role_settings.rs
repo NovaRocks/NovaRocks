@@ -20,7 +20,7 @@ use std::str::FromStr;
 
 use anyhow::Result;
 use novarocks_config_value::{HeapSize, parse_boolean, parse_duration, parse_heap_size};
-use novarocks_trino_adapter::QueryTextLimit;
+use novarocks_trino_http::QueryTextLimit;
 
 use super::{
     NovaRocksConfig, StandaloneServerConfig, validate_application_configuration,

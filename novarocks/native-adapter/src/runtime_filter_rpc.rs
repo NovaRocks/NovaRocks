@@ -25,7 +25,7 @@ use novarocks_execution::runtime_filter::{
 };
 #[cfg(novarocks_dev_controls)]
 use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
-use novarocks_proto_models as proto;
+use novarocks_proto as proto;
 #[cfg(novarocks_dev_controls)]
 use novarocks_types::QueryId;
 use novarocks_types::UniqueId;
@@ -1026,7 +1026,7 @@ mod tests {
     use novarocks_execution::runtime_filter::{
         PartitionId, RuntimeFilterBindingId as BindingId, RuntimeFilterChannelId as ChannelId,
     };
-    use novarocks_proto_models as proto;
+    use novarocks_proto as proto;
     use novarocks_types::UniqueId;
 
     use novarocks_worker::runtime_filter::domain::{

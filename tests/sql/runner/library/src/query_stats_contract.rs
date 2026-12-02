@@ -189,7 +189,7 @@ impl QueryStatsContract {
 
     /// Reject unsupported statements before the runner executes a fixture step.
     pub fn validate_sql(&self, sql: &str) -> Result<()> {
-        use novarocks_parser::ast::{
+        use novarocks_sql_parser::ast::{
             Expr, LiteralKind, TrinoExplainFormat, TrinoExplainOptionKind, TrinoExplainType,
             TrinoStatement,
         };
@@ -197,7 +197,7 @@ impl QueryStatsContract {
         let [piece] = pieces.as_slice() else {
             bail!("@query_stats_contract requires exactly one physical EXPLAIN COSTS query");
         };
-        let statement = novarocks_parser::parser::parse_statement(piece)?;
+        let statement = novarocks_sql_parser::parser::parse_statement(piece)?;
         let TrinoStatement::Explain(explain) = statement else {
             bail!("@query_stats_contract requires exactly one physical EXPLAIN COSTS query");
         };

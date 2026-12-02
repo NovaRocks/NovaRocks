@@ -21,7 +21,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use novarocks_config_value::{parse_boolean, parse_enum};
-use novarocks_connector_iceberg::catalog_config::IcebergCatalogConfiguration;
+use novarocks_iceberg::catalog_config::IcebergCatalogConfiguration;
 use novarocks_types::ClusterRole;
 
 use super::declarations::{

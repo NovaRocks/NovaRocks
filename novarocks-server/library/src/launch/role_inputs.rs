@@ -21,7 +21,7 @@ use std::net::IpAddr;
 use anyhow::Result;
 use novarocks_config_value::{parse_boolean, parse_list};
 use novarocks_http_access::ForwardedPolicy;
-use novarocks_native_trust::{DeploymentId, NativeTransportMode};
+use novarocks_rpc_trust::{DeploymentId, NativeTransportMode};
 use novarocks_types::{ClusterRole, NativeEndpoint, NativeReferenceHost};
 
 use crate::app_config::{

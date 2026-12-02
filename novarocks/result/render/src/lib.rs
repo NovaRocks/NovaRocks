@@ -1,0 +1,167 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Pure bounded client-row encoding boundary shared by BE roots and FE-local
+//! producers. It owns neither packet framing nor a result-retention wallet.
+//! Hosts pre-admit input/hydration/scratch and hold their capability through
+//! actual cursor exit. This interface alone advertises no runtime support.
+
+mod encoder;
+pub use encoder::ArrowTrinoJsonEncoder as ClientRowEncoder;
+pub use encoder::{ArrowTrinoJsonEncoder, ValidatedClientInput};
+pub use encoder::{
+    java_float_text, render_session_double, render_session_double as java_double_text,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenderErrorKind {
+    SchemaMismatch,
+    UnsupportedCarrier,
+    UnsupportedPresentation,
+    RowTooLarge,
+    ElementLimit,
+    DepthLimit,
+    ArithmeticOverflow,
+    Cancelled,
+    InvalidValue,
+    InvalidUtf8,
+    InvalidJson,
+    InvalidVariant,
+    CursorInvariant,
+    WorkStackLimit,
+    LegacyIntervalMapKeyCollision,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RenderError {
+    pub kind: RenderErrorKind,
+    pub output_ordinal: Option<u32>,
+    /// Actual extent at the producer, in bytes/items/depth as named by kind.
+    pub required: Option<u64>,
+}
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "bounded client row encoding failed: {:?}", self.kind)?;
+        if let Some(ordinal) = self.output_ordinal {
+            write!(f, " at output occurrence {ordinal}")?;
+        }
+        Ok(())
+    }
+}
+impl std::error::Error for RenderError {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenderTurnStatus {
+    Yielded,
+    NeedsOutput,
+    InputComplete,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RenderTurn {
+    pub emitted_bytes: usize,
+    /// Count/hydrate/escape scans must obey this CPU-byte quantum even when no
+    /// logical payload has been emitted yet.
+    pub examined_bytes: usize,
+    pub visited_cells: usize,
+    pub completed_rows: u64,
+    pub status: RenderTurnStatus,
+}
+
+/// Emits the flat ClientRows body, including each exact u32LE rowTotal and at
+/// least one payload byte in the same segment. Output remains unpublished until
+/// the host commits its immutable segment. A 1..4-byte tail returns NeedsOutput
+/// at a new row, while short continuation slices are legal. No padding is added.
+///
+/// Each call advances at most RootProfileV1's 64KiB byte/1024-cell quantum,
+/// including row-length counting and nested traversal. Rows <=64KiB use bounded
+/// single-pass staging; larger rows use an exact count then an immutable cursor,
+/// never whole-row materialization. Cancellation prevents further publication.
+pub trait BoundedClientRowEncoder: Send {
+    fn step(&mut self, output: &mut [u8]) -> Result<RenderTurn, RenderError>;
+    fn cancel(&mut self);
+    fn scratch_capacity_bytes(&self) -> usize;
+}
+
+pub const LEGACY_INTERVAL_MAP_KEY_COLLISION: novarocks_failure_types::FailureReason =
+    novarocks_failure_types::FailureReason::new(
+        novarocks_failure_types::domain::RESULT,
+        std::num::NonZeroU16::new(114).unwrap(),
+    );
+
+impl novarocks_failure_types::FailureProjection for RenderError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::*;
+        let (class, code) = match self.kind {
+            RenderErrorKind::SchemaMismatch => (FailureClass::Invariant, 100),
+            RenderErrorKind::UnsupportedCarrier => (FailureClass::Invariant, 101),
+            RenderErrorKind::UnsupportedPresentation => (FailureClass::Data, 102),
+            RenderErrorKind::RowTooLarge => (FailureClass::Representation, 103),
+            RenderErrorKind::ElementLimit => (FailureClass::Resource, 104),
+            RenderErrorKind::DepthLimit => (FailureClass::Resource, 105),
+            RenderErrorKind::ArithmeticOverflow => (FailureClass::Resource, 106),
+            RenderErrorKind::Cancelled => (FailureClass::Control, 107),
+            RenderErrorKind::InvalidValue => (FailureClass::Data, 108),
+            RenderErrorKind::InvalidUtf8 => (FailureClass::Data, 109),
+            RenderErrorKind::InvalidJson => (FailureClass::Invariant, 110),
+            RenderErrorKind::InvalidVariant => (FailureClass::Data, 111),
+            RenderErrorKind::CursorInvariant => (FailureClass::Invariant, 112),
+            RenderErrorKind::WorkStackLimit => (FailureClass::Resource, 113),
+            RenderErrorKind::LegacyIntervalMapKeyCollision => {
+                return FailureFact::new(
+                    FailureClass::Unsupported,
+                    LEGACY_INTERVAL_MAP_KEY_COLLISION,
+                );
+            }
+        };
+        let fact = FailureFact::new(
+            class,
+            FailureReason::new(domain::RESULT, std::num::NonZeroU16::new(code).unwrap()),
+        );
+        match self.kind {
+            RenderErrorKind::RowTooLarge => fact.with_representation(RepresentationFacts {
+                boundary: RepresentationBoundary::MinimumUnit,
+                layout: RepresentationLayout {
+                    domain: domain::RESULT,
+                    code: std::num::NonZeroU16::new(1001).unwrap(),
+                },
+                required: self.required,
+                extent_limit: Some(
+                    novarocks_result_types::RootProfileV1::ROW_PAYLOAD_BYTES.into(),
+                ),
+                representable_prefix: None,
+            }),
+            RenderErrorKind::ElementLimit
+            | RenderErrorKind::DepthLimit
+            | RenderErrorKind::WorkStackLimit => fact.with_resource(ResourceFacts {
+                dimension: ResourceDimension::Items,
+                request_scope: Some(ResourceScope::Request),
+                constraint_scope: Some(ResourceScope::Request),
+                requested: self.required,
+                required_growth: None,
+                limit: Some(if self.kind == RenderErrorKind::ElementLimit {
+                    novarocks_result_types::RootProfileV1::MAX_ELEMENTS_PER_ROW
+                } else if self.kind == RenderErrorKind::DepthLimit {
+                    novarocks_result_types::RootProfileV1::MAX_DEPTH
+                } else {
+                    196
+                } as u64),
+                live: None,
+                committed: None,
+            }),
+            _ => fact,
+        }
+    }
+}

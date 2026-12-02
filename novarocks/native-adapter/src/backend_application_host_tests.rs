@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::{BackendApplicationHost, BackendServerConfig};
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
 use novarocks_native_adapter::{BackendDataRuntime, BackendNativeTransport};
-use novarocks_native_trust::{
+use novarocks_rpc_trust::{
     DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust, ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;

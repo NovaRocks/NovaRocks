@@ -42,7 +42,7 @@ use crate::control_runtime::{
     request_endpoint::{RequestDelivery, RequestExternalWait},
 };
 use novarocks_control_runtime::actor_turn::{Clock, PollerPool};
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     creation::RequestReplyTag,
     participation::{ParticipationCommand, ParticipationReplyBody},
 };

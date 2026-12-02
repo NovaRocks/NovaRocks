@@ -39,7 +39,7 @@ use novarocks_control_runtime_core::{
     identity::{ConsumerId, ScopedWorkRef},
 };
 use novarocks_execution_contract::LeaseSequence;
-use novarocks_worker_protocol::participation::{
+use novarocks_worker_decisions::participation::{
     ParticipationCommand, ParticipationEffect, ParticipationInput, ParticipationReplyBody,
 };
 
@@ -1112,7 +1112,7 @@ fn pending_loading_task_fixture(
                 work,
                 ParticipationCommand::Create {
                     task,
-                    payload: novarocks_worker_protocol::creation::PayloadId(1),
+                    payload: novarocks_worker_decisions::creation::PayloadId(1),
                 },
             )
             .unwrap();
@@ -1517,7 +1517,7 @@ fn accepted_task_fixture() -> (Harness, TaskIdentity, HostMetadataResources) {
         &mut f,
         ParticipationInput::Loaded {
             task,
-            result: Ok(novarocks_worker_protocol::creation::CreationCost {
+            result: Ok(novarocks_worker_decisions::creation::CreationCost {
                 input_retained_bytes: 1,
                 ingress_retained_bytes: 1,
                 structural_bytes: 1,

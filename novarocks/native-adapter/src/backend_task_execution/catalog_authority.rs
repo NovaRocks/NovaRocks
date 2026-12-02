@@ -48,12 +48,12 @@ impl CatalogInstallation {
     ) -> Result<Self, HostRejection> {
         #[cfg(test)]
         if local_mode.is_none()
-            && stored_message::<novarocks_proto_models::catalog::CatalogSet>(payload).is_some()
+            && stored_message::<novarocks_proto::catalog::CatalogSet>(payload).is_some()
         {
             return crate::task_shared_facts::catalog_bindings(payload).map(Self::Fixture);
         }
         let raw =
-            stored_message::<novarocks_proto_models::catalog::ParticipationCatalogAssignment>(
+            stored_message::<novarocks_proto::catalog::ParticipationCatalogAssignment>(
                 payload,
             )
             .ok_or_else(|| rejection(CatalogAuthorityFailure::Carrier))?;
@@ -244,7 +244,7 @@ impl ConnectorStorageResolver for TaskCatalogStorageResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_proto_models::catalog::{
+    use novarocks_proto::catalog::{
         CatalogHandles, CatalogSet, ParticipationCatalogAssignment as WireAssignment,
         participation_catalog_assignment::Mode,
     };

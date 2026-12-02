@@ -20,7 +20,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use bytes::Buf;
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::resource_preflight;
 use prost::Message;
 use tonic::Status;

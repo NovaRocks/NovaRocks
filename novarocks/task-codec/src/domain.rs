@@ -42,7 +42,7 @@ use novarocks_execution_contract::task_execution::operation::{
     TaskDomainUpdate,
 };
 use novarocks_execution_contract::{CatalogManagementMode, TaskIdentity};
-use novarocks_proto_models::{catalog, novarocks};
+use novarocks_proto::{catalog, novarocks};
 use prost::Message;
 use sha2::{Digest, Sha256};
 
@@ -305,7 +305,7 @@ pub enum DecodedTaskDomain {
     },
     DynamicFilter {
         version: DomainVersion,
-        content: Arc<WireContent<novarocks_proto_models::filter::RuntimeFilterEnvelope>>,
+        content: Arc<WireContent<novarocks_proto::filter::RuntimeFilterEnvelope>>,
     },
     OpenExchangeEdges {
         version: EdgeOpenVersion,
@@ -359,7 +359,7 @@ impl DecodedTaskDomain {
 /// than to a placeholder range that a genuine one-split batch could also
 /// produce.
 pub fn split_offer(
-    assignment: &novarocks_proto_models::connector_read::SplitAssignment,
+    assignment: &novarocks_proto::connector_read::SplitAssignment,
     path: FieldPath,
 ) -> Result<SplitOffer, ProtocolError> {
     let (Some(first), Some(last)) = (assignment.splits.first(), assignment.splits.last()) else {
@@ -622,7 +622,7 @@ pub fn encode_neutral_participation_domain(
 /// payload that decodes as a different domain's content -- which is exactly
 /// the confusion the tag exists to prevent.
 pub fn wire_split_assignment(
-    assignment: novarocks_proto_models::connector_read::SplitAssignment,
+    assignment: novarocks_proto::connector_read::SplitAssignment,
 ) -> Arc<dyn CodecOwnedContent> {
     Arc::new(WireContent::new(SPLIT_DOMAIN_TAG, assignment))
 }
@@ -636,7 +636,7 @@ pub fn wire_split_assignment(
 /// onto a fetch response. Keeping the tag private is what stops a producer from
 /// retaining content under a tag that would decode as another domain.
 pub fn wire_task_dynamic_filter(
-    envelope: novarocks_proto_models::filter::RuntimeFilterEnvelope,
+    envelope: novarocks_proto::filter::RuntimeFilterEnvelope,
 ) -> Arc<dyn CodecOwnedContent> {
     Arc::new(WireContent::new(TASK_FILTER_DOMAIN_TAG, envelope))
 }
@@ -655,7 +655,7 @@ pub fn encode_neutral_task_domain(
     let domain = match value {
         TaskDomainUpdate::SplitAssignment(intent) => {
             let assignment = stored_message::<
-                novarocks_proto_models::connector_read::SplitAssignment,
+                novarocks_proto::connector_read::SplitAssignment,
             >(intent.payload().as_ref())
             .ok_or_else(|| {
                 invalid(
@@ -670,7 +670,7 @@ pub fn encode_neutral_task_domain(
             )
         }
         TaskDomainUpdate::TaskDynamicFilter { version, payload } => {
-            let envelope = stored_message::<novarocks_proto_models::filter::RuntimeFilterEnvelope>(
+            let envelope = stored_message::<novarocks_proto::filter::RuntimeFilterEnvelope>(
                 payload.as_ref(),
             )
             .ok_or_else(|| {
@@ -888,7 +888,7 @@ pub fn encode_task_dynamic_filter_domain(
             actual: encoded_len,
         });
     }
-    let envelope = stored_message::<novarocks_proto_models::filter::RuntimeFilterEnvelope>(payload)
+    let envelope = stored_message::<novarocks_proto::filter::RuntimeFilterEnvelope>(payload)
         .ok_or(DynamicFilterProjectionError::NotAFilterEnvelope)?;
     Ok(novarocks::TaskDynamicFilterDomain {
         version: version.get(),
@@ -944,7 +944,7 @@ mod tests {
         CodecOwnedContent, ConfidentialContent, DomainVersion, ExchangeEdgeId,
     };
     use novarocks_execution_contract::{TaskDomainUpdate, TaskIdentity};
-    use novarocks_proto_models::{catalog, filter, novarocks};
+    use novarocks_proto::{catalog, filter, novarocks};
 
     use novarocks_proto_codec::FieldPath;
     use novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor;

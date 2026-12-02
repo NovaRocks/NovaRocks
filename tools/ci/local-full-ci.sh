@@ -101,8 +101,8 @@ ci_list_stages() {
     {"name": "local CI classification tests", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "disabled SQL suite tests", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "control-runtime:loom", "mode": "loom", "tier": "full", "domain": ["novarocks/control-runtime/**", "novarocks/control-runtime-core/**", "tools/ci/control-runtime-model-checks.sh"], "env_inputs": [{"name": "RUSTFLAGS", "kind": "value"}, {"name": "CARGO_ENCODED_RUSTFLAGS", "kind": "value"}, {"name": "CARGO_BUILD_JOBS", "kind": "value"}, {"name": "RUSTUP_TOOLCHAIN", "kind": "value"}, {"name": "RUSTC", "kind": "value"}, {"name": "RUSTC_WRAPPER", "kind": "value"}, {"name": "RUSTC_WORKSPACE_WRAPPER", "kind": "value"}, {"name": "CARGO_BUILD_TARGET", "kind": "value"}, {"name": "LOOM_MAX_BRANCHES", "kind": "value"}, {"name": "LOOM_MAX_PERMUTATIONS", "kind": "value"}, {"name": "LOOM_MAX_DURATION", "kind": "value"}, {"name": "LOOM_MAX_PREEMPTIONS", "kind": "value"}, {"name": "LOOM_CHECKPOINT_FILE", "kind": "value"}, {"name": "LOOM_CHECKPOINT_INTERVAL", "kind": "value"}, {"name": "LOOM_LOCATION", "kind": "value"}, {"name": "LOOM_LOG", "kind": "value"}]},
-    {"name": "memory-model:loom", "tier": "full", "domain": ["novarocks/memory/**", "tools/ci/memory-model-checks.sh"]},
-    {"name": "memory-model:miri", "tier": "full", "domain": ["novarocks/memory/**", "tools/ci/memory-model-checks.sh"]}
+    {"name": "memory-model:loom", "tier": "full", "domain": ["novarocks/resource/memory/**", "tools/ci/memory-model-checks.sh"]},
+    {"name": "memory-model:miri", "tier": "full", "domain": ["novarocks/resource/memory/**", "tools/ci/memory-model-checks.sh"]}
   ]
 }
 STAGES

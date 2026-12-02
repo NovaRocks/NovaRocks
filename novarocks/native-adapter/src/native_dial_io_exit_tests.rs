@@ -261,7 +261,7 @@ async fn reserved_connector_consumes_first_pair_once_then_reconnects_with_origin
         .try_reserve_frontend_dial(FrontendNativeLane::Observation)
         .unwrap();
     let mut connector = held.into_connector(
-        novarocks_native_trust::NativeEndpointConnector::plaintext(endpoint),
+        novarocks_rpc_trust::NativeEndpointConnector::plaintext(endpoint),
     );
     let uri: hyper::http::Uri = "http://original-cold-dial.test".parse().unwrap();
     // The one original physical position is already held. A second acquire
@@ -309,7 +309,7 @@ async fn reserved_connector_observes_close_before_starting_first_io() {
         .unwrap();
     admission.close_frontend_outgoing().unwrap();
     let mut connector =
-        held.into_connector(novarocks_native_trust::NativeEndpointConnector::plaintext(
+        held.into_connector(novarocks_rpc_trust::NativeEndpointConnector::plaintext(
             NativeEndpoint::from_socket_addr("127.0.0.1:9".parse().unwrap()),
         ));
     let uri: hyper::http::Uri = "http://original-closed-dial.test".parse().unwrap();

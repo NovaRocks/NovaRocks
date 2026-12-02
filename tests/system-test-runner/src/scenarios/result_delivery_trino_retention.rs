@@ -180,7 +180,7 @@ impl Scenario for RetainedRoot {
                             && candidate.backend_index == target.root_backend_index
                             && candidate.read.profile().get() == 1
                             && candidate.read.kind()
-                                == novarocks_result_contract::RootOutputKind::ClientRows
+                                == novarocks_result_types::RootOutputKind::ClientRows
                             && candidate.read.consumed() == 0
                             && candidate.read.wanted().map(|n| n.get()) == Some(1),
                         "captured response is not the independently installed exact Root"

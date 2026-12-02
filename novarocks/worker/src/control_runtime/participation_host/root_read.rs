@@ -44,7 +44,7 @@ use novarocks_execution_contract::{
     TaskIdentity, TaskOperationId, TaskStatusVersion,
     root_result::{RootResultRead, RootResultReply},
 };
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     lease::MonotonicInstant,
     participation::{ParticipationReplyBody, RequestResult, RootDrainVerdict},
 };

@@ -28,7 +28,7 @@ use novarocks_expression::{
     CompiledExprSet, CompiledExpressionInstance, EvaluationEnvironment, EvaluationInput,
     ScopeLayouts, compile_expr_set_pure,
 };
-use novarocks_expression_contract::{
+use novarocks_expression_types::{
     BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
 };
 use novarocks_functions::{

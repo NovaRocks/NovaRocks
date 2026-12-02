@@ -27,7 +27,7 @@ use novarocks_expression::{
     CompiledExprSet, EvaluationEnvironment, ExprCompileFailure, ExprCreation, ScopeLayouts,
     StaticExprKind, compile_expr_set,
 };
-use novarocks_expression_contract::RootScope;
+use novarocks_expression_types::RootScope;
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramUnitId};
 use novarocks_type_contract::{
     CompileCheckpoints, ExpressionUseId, ValueSchemaCreation, ValueSchemaCreationFactory,

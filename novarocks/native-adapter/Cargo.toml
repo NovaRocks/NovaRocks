@@ -17,16 +17,16 @@ novarocks-value-arrays.workspace = true
 novarocks-arrow-batch-codec.workspace = true
 novarocks-resource-contract.workspace = true
 novarocks-transport-io.workspace = true
-novarocks-result-contract.workspace = true
+novarocks-result-types.workspace = true
 novarocks-result-render.workspace = true
 novarocks-type-contract.workspace = true
-novarocks-native-trust.workspace = true
+novarocks-rpc-trust.workspace = true
 novarocks-execution.workspace = true
 novarocks-execution-contract.workspace = true
 novarocks-local-compiler.workspace = true
 novarocks-local-program.workspace = true
 novarocks-physical-plan.workspace = true
-novarocks-expression-contract.workspace = true
+novarocks-expression-types.workspace = true
 novarocks-connector-contract.workspace = true
 novarocks-functions.workspace = true
 novarocks-memory.workspace = true
@@ -34,7 +34,7 @@ novarocks-memory-failure.workspace = true
 novarocks-failpoint = { workspace = true, features = ["typed"] }
 novarocks-plan-codec.workspace = true
 novarocks-proto-codec.workspace = true
-novarocks-proto-models.workspace = true
+novarocks-proto.workspace = true
 novarocks-spi.workspace = true
 novarocks-secret = { workspace = true }
 novarocks-task-codec.workspace = true
@@ -66,9 +66,9 @@ tonic-build.workspace = true
 
 [dev-dependencies]
 novarocks-expression.workspace = true
-novarocks-parser.workspace = true
+novarocks-sql-parser.workspace = true
 novarocks-test-support.workspace = true
-novarocks-worker-protocol.workspace = true
+novarocks-worker-decisions.workspace = true
 tempfile.workspace = true
 novarocks-execution = { workspace = true }
 novarocks-plan-codec = { workspace = true }

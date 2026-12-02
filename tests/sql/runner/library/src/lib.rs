@@ -1028,11 +1028,11 @@ fn run_imv_equivalence_check(
     let schema = db
         .filter(|value| !value.is_empty())
         .map(|value| {
-            let statement = novarocks_parser::parser::parse_statement(&format!("USE {value}"))
+            let statement = novarocks_sql_parser::parser::parse_statement(&format!("USE {value}"))
                 .map_err(|error| {
                     format!("@imv_equivalence_check: invalid database context: {error}")
                 })?;
-            let novarocks_parser::ast::TrinoStatement::Use(context) = statement else {
+            let novarocks_sql_parser::ast::TrinoStatement::Use(context) = statement else {
                 return Err(
                     "@imv_equivalence_check: database context must be one USE namespace"
                         .to_string(),
@@ -1235,15 +1235,15 @@ fn run_imv_stateless_rebuild_check(
 
 /// Resolve the actual source child of a query or refresh EXPLAIN.
 fn explain_contains_target_body(sql: &str) -> String {
-    use novarocks_parser::ast::TrinoStatement;
-    let Ok(frames) = novarocks_parser::parser::frame_statements(sql) else {
+    use novarocks_sql_parser::ast::TrinoStatement;
+    let Ok(frames) = novarocks_sql_parser::parser::frame_statements(sql) else {
         return String::new();
     };
     let [frame] = frames.as_slice() else {
         return String::new();
     };
     let source = &sql[frame.source.start()..frame.source.end()];
-    let Ok(statement) = novarocks_parser::parser::parse_statement(source) else {
+    let Ok(statement) = novarocks_sql_parser::parser::parse_statement(source) else {
         return String::new();
     };
     let target = match &statement {
@@ -1271,9 +1271,9 @@ fn explain_contains_target_body(sql: &str) -> String {
 }
 
 fn is_select_or_with(body: &str) -> bool {
-    use novarocks_parser::ast::TrinoStatement;
+    use novarocks_sql_parser::ast::TrinoStatement;
     matches!(
-        novarocks_parser::parser::parse_statement(body),
+        novarocks_sql_parser::parser::parse_statement(body),
         Ok(TrinoStatement::Query(_) | TrinoStatement::RefreshMaterializedView(_))
     )
 }

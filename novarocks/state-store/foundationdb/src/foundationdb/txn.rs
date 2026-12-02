@@ -33,7 +33,7 @@ use super::metrics::{ProviderMetrics, ProviderOperation, ProviderOutcome};
 use super::range::range_page;
 use super::{classify_native_read_error, record_provider_error_metric};
 use crate::runtime::FoundationDbOperationPermit;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptId, CommitOutcome, Key, Precondition, RangePage, RangeRequest, ReadTransaction,
     StateRecord, StateStoreError, StateStoreErrorKind, StateStoreLimits, Value, VersionToken,
     WriteAttempt, WriteTransaction,

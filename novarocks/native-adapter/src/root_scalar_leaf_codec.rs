@@ -40,7 +40,7 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field, FieldRef, Int32Type, TimeUnit};
 use novarocks_execution::exec::chunk::Chunk;
-use novarocks_result_contract::{
+use novarocks_result_types::{
     BorrowedScalarLeaf, FrozenRootOutput, RootOutputContract, ScalarField, ScalarLeafCursor,
     ScalarLeafError, ScalarOpaqueType, ScalarSchema, ScalarTimestampUnit, ScalarValueType,
 };
@@ -786,7 +786,7 @@ mod tests {
     use super::*;
     use arrow::datatypes::i256;
     use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-    use novarocks_result_contract::SCALAR_LEAF_HEADER_BYTES;
+    use novarocks_result_types::SCALAR_LEAF_HEADER_BYTES;
     use novarocks_types::SlotId;
 
     fn schema(value_type: ScalarValueType, nullable: bool) -> Arc<ScalarSchema> {
@@ -802,7 +802,7 @@ mod tests {
     }
     #[test]
     fn empty_dictionary_does_not_select_retained_values_and_requires_logical_facts() {
-        let unused = "x".repeat(novarocks_result_contract::ScalarProfileV1::SINGLE_VALUE_BYTES + 1);
+        let unused = "x".repeat(novarocks_result_types::ScalarProfileV1::SINGLE_VALUE_BYTES + 1);
         let values: ArrayRef = Arc::new(StringArray::from(vec![unused]));
         let dictionary: ArrayRef = Arc::new(
             DictionaryArray::<Int32Type>::try_new(Int32Array::from(Vec::<i32>::new()), values)

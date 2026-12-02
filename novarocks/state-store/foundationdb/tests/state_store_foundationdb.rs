@@ -26,7 +26,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use foundationdb::options::{StreamingMode, TransactionOption};
 use foundationdb::{Database, KeySelector, RangeOption};
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptOutcome, CommitObservation, CommitOutcome, Direction, Key, KeyRange, Precondition,
     RangeRequest, StateStore, StateStoreErrorKind, Value, WriteTransaction,
 };

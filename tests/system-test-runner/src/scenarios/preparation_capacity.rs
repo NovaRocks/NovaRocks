@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 
 use super::native_creation::{
     RawBackendSession, RawCreate, await_installed, ensure_accepted,

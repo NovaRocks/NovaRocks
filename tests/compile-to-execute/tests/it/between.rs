@@ -23,7 +23,7 @@ use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::testkit::PassThroughCallHost;
 use novarocks_expression::{CompiledExprSet, StaticExprKind};
 use novarocks_expression::{EvaluationInput, ExprEvaluationFailure};
-use novarocks_expression_contract::RootOrdinal;
+use novarocks_expression_types::RootOrdinal;
 use novarocks_functions::{KernelDiagnostic, KernelEvaluationControl, KernelFailure, Selection};
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope};
 use novarocks_sql_testkit::sql_source;

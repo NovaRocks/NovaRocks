@@ -335,14 +335,14 @@ pub(crate) fn add_recipe_names(source: &str, declared: &mut BTreeSet<String>) ->
     Ok(())
 }
 struct TrinoAddFilesLocation {
-    table: novarocks_parser::ast::ObjectName,
-    literal: novarocks_parser::ast::Literal,
+    table: novarocks_sql_parser::ast::ObjectName,
+    literal: novarocks_sql_parser::ast::Literal,
     offset: usize,
 }
 
 fn trino_add_files_location(sql: &str) -> Result<Option<TrinoAddFilesLocation>> {
-    use novarocks_parser::ast::{CallArgument, Expr, LiteralKind, TrinoStatement};
-    use novarocks_parser::parser;
+    use novarocks_sql_parser::ast::{CallArgument, Expr, LiteralKind, TrinoStatement};
+    use novarocks_sql_parser::parser;
     let framed = parser::frame_statements(sql)?;
     let [frame] = framed.as_slice() else {
         return Ok(None);
@@ -408,7 +408,7 @@ pub(crate) fn bind_trino_q40_uri(
     original: &str,
     mapped: &str,
 ) -> Result<(usize, usize, String)> {
-    use novarocks_parser::ast::LiteralKind;
+    use novarocks_sql_parser::ast::LiteralKind;
     static MARKERS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").expect("native marker regex")
     });
@@ -451,7 +451,7 @@ pub(crate) fn bind_trino_q40_uri(
 fn q40_location(sql: &str) -> Result<String> {
     let location = trino_add_files_location(sql)?
         .context("bound HMS q40 lost its exact ADD FILES statement")?;
-    let novarocks_parser::ast::LiteralKind::String(uri) = location.literal.kind else {
+    let novarocks_sql_parser::ast::LiteralKind::String(uri) = location.literal.kind else {
         anyhow::bail!("bound HMS q40 location is not a string literal");
     };
     Ok(uri)

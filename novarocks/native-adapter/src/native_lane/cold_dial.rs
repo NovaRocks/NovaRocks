@@ -83,7 +83,7 @@ impl FrontendDialReservation {
     /// NativeEndpointConnector owns DNS/TLS/authenticated endpoint semantics.
     pub fn into_connector(
         self,
-        connector: novarocks_native_trust::NativeEndpointConnector,
+        connector: novarocks_rpc_trust::NativeEndpointConnector,
     ) -> impl Service<
         hyper::http::Uri,
         Response = hyper_util::rt::TokioIo<novarocks_transport_io::BoxedIo>,

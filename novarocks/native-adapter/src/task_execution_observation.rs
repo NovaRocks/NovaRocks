@@ -169,14 +169,14 @@ pub(crate) fn emit_prepared_task_dop(
 pub(crate) fn emit_prepared_client_root(
     controls: Option<&crate::test_observation_controls::NativeObservationControls>,
     identity: TaskIdentity,
-    contract: &novarocks_result_contract::RootOutputContract,
+    contract: &novarocks_result_types::RootOutputContract,
 ) {
     let Some(controls) = controls else { return };
     let Some(observer) = task_observer(controls, identity) else {
         return;
     };
-    if contract.profile() == novarocks_result_contract::RootProfileId::V1
-        && contract.kind() == novarocks_result_contract::RootOutputKind::ClientRows
+    if contract.profile() == novarocks_result_types::RootProfileId::V1
+        && contract.kind() == novarocks_result_types::RootOutputKind::ClientRows
     {
         emit_task(
             observer.as_ref(),
@@ -419,7 +419,7 @@ impl PreparedTaskValueObservation {
         records: &[(novarocks_physical_plan::ConstantPoolId, usize)],
         program: &novarocks_local_program::LocalProgram,
     ) {
-        use novarocks_expression_contract::ExprKind;
+        use novarocks_expression_types::ExprKind;
         use novarocks_failpoint::observation_marker::{
             TASK_CONSTANT_IPC_RECORD, TASK_VALUES_BACKING, TASK_VALUES_CAST_SOURCE,
             TASK_VALUES_SOURCE,

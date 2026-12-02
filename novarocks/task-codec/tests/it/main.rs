@@ -16,8 +16,8 @@
 // under the License.
 
 use novarocks_proto_codec::{FieldPath, root_result};
-use novarocks_proto_models::result as wire;
-use novarocks_result_contract::{
+use novarocks_proto::result as wire;
+use novarocks_result_types::{
     ClientPresentationFamily, ClientRenderSchema, NativeRenderType, RenderColumn, RenderField,
     RenderPresentation, TrinoJsonFacts,
 };

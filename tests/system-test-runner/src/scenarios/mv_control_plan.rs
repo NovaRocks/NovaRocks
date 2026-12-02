@@ -142,8 +142,8 @@ pub(in crate::scenarios) fn rewrite_for(
 fn mv_requirements() -> Vec<(String, String)> {
     [
         "novarocks-server",
-        "novarocks-frontend-application",
-        "novarocks-mv-application",
+        "novarocks-frontend",
+        "novarocks-mv",
     ]
     .into_iter()
     .map(|owner| (owner.into(), "test-controls".into()))

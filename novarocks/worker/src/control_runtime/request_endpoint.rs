@@ -24,7 +24,7 @@ use novarocks_control_runtime::{
     publication::PublishedReply,
     reply_notification::{ReplyNotificationError, ReplyNotificationJob, ReplyObserver},
 };
-use novarocks_worker_protocol::creation::RequestReplyTag;
+use novarocks_worker_decisions::creation::RequestReplyTag;
 use std::{
     future::Future,
     pin::Pin,

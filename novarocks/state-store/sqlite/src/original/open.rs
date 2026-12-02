@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     InstanceScope, StateStoreBlockingOrigin as Origin, StateStoreOpenRequest,
     StateStoreOriginalClose, StateStoreOriginalOpen, StateStoreProviderDescriptor,
     StateStoreProviderInstance,

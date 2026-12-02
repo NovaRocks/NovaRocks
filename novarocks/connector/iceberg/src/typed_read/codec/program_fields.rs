@@ -1521,7 +1521,7 @@ mod tests {
             &Control::default(),
         )
         .unwrap_err();
-        use novarocks_failure_contract::{
+        use novarocks_failure_types::{
             FailureClass, FailureFact, FailureProjection, FailureReason, SharedFailureCause, domain,
         };
         let Failure::Provider(error) = error else {
@@ -1779,7 +1779,7 @@ mod tests {
             .unwrap();
         let public = physical_public(vec![Arc::new(Field::new("bucket", DataType::Int32, true))]);
         let error = run(&system(), &[column], &public, &Control::default()).unwrap_err();
-        use novarocks_failure_contract::{
+        use novarocks_failure_types::{
             FailureClass, FailureFact, FailureProjection, FailureReason, SharedFailureCause, domain,
         };
         let Failure::Provider(error) = error else {
@@ -1953,7 +1953,7 @@ mod tests {
 
     #[test]
     fn ordinary_shape_refusal_keeps_original_codec_fact_without_starting_a_late_callback() {
-        use novarocks_failure_contract::{FailureClass, FailureProjection};
+        use novarocks_failure_types::{FailureClass, FailureProjection};
         let schema = schema(vec![NestedField::required(
             1,
             "id",
@@ -2005,7 +2005,7 @@ mod tests {
 
     #[test]
     fn opaque_source_keeps_exact_resource_fact_and_original_source_before_late_control() {
-        use novarocks_failure_contract::{FailureProjection, SharedFailureCause};
+        use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use novarocks_spi::connector::{
             ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorErrorKind,
         };

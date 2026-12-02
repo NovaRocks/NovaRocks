@@ -700,7 +700,7 @@ impl ParticipationHostRecord {
                 continue;
             };
             let WorkerAction::Participation(
-                novarocks_worker_protocol::participation::ParticipationEffect::CloseExternalAdmission {
+                novarocks_worker_decisions::participation::ParticipationEffect::CloseExternalAdmission {
                     close,
                     ..
                 },

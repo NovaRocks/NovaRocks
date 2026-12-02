@@ -17,8 +17,8 @@
 
 //! Root purpose projection. Unknown kinds and profiles have no fallback.
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_proto_models::result as wire;
-use novarocks_result_contract::{
+use novarocks_proto::result as wire;
+use novarocks_result_types::{
     CharacterKind, CharacterType, InternalResultDomain, RootOutputKind, RootProfileId,
 };
 fn invalid(path: FieldPath, message: &str) -> ProtocolError {
@@ -122,7 +122,7 @@ mod tests {
     }
 }
 
-use novarocks_result_contract::{
+use novarocks_result_types::{
     ClientPresentationFamily, ClientRenderSchema, NamedRenderField, NativeRenderType,
     OpaqueRenderType, RenderColumn, RenderField, RenderPresentation, RenderTimeUnit, RootProfileV1,
     TrinoJsonFacts,
@@ -860,7 +860,7 @@ mod schema_tests {
 
     #[test]
     fn nested_exact_temporal_declarations_are_independent_of_client_capabilities() {
-        use novarocks_result_contract::{RenderIntervalField as F, RenderTemporalType as T};
+        use novarocks_result_types::{RenderIntervalField as F, RenderTemporalType as T};
         let leaf = |ty| RenderField {
             nullable: false,
             native_type: NativeRenderType::Temporal(ty),
@@ -1042,7 +1042,7 @@ mod schema_tests {
     }
 }
 
-use novarocks_result_contract::{FrozenRootOutput, RootOutputContract};
+use novarocks_result_types::{FrozenRootOutput, RootOutputContract};
 pub fn encode_root_contract(value: &RootOutputContract) -> wire::RootOutputContract {
     wire::RootOutputContract {
         profile_id: value.profile().get(),
@@ -1095,7 +1095,7 @@ fn decode_root_contract_with_scalar_decoder(
         &wire::ScalarSchema,
         usize,
         FieldPath,
-    ) -> Result<novarocks_result_contract::ScalarSchema, ProtocolError>,
+    ) -> Result<novarocks_result_types::ScalarSchema, ProtocolError>,
 ) -> Result<RootOutputContract, ProtocolError> {
     let profile = decode_profile(value.profile_id, path.clone().field("profile_id"))?;
     let kind = decode_kind(
@@ -1141,7 +1141,7 @@ fn decode_root_contract_with_scalar_decoder(
 #[cfg(test)]
 mod root_contract_binding_tests {
     use super::*;
-    use novarocks_result_contract::{ScalarField, ScalarSchema, ScalarValueType};
+    use novarocks_result_types::{ScalarField, ScalarSchema, ScalarValueType};
 
     fn scalar() -> RootOutputContract {
         RootOutputContract::new(

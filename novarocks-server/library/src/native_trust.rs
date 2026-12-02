@@ -22,7 +22,7 @@ pub(crate) mod address;
 use std::{collections::BTreeMap, fs, io, sync::Arc};
 
 use anyhow::{Context, Result, bail};
-use novarocks_native_trust::{
+use novarocks_rpc_trust::{
     AutomaticTlsMaterial, DeploymentId, NativeCallerSubject, NativeTlsMaterial,
     NativeTransportMode, NativeTrust, PemTransportMaterial, ValidatedSharedSecret,
 };

@@ -29,7 +29,7 @@ use novarocks_execution_contract::root_result::{
 };
 use novarocks_proto_codec::root_result::{decode_kind, decode_profile, encode_kind};
 use novarocks_proto_codec::{FieldPath, ProtocolError};
-use novarocks_proto_models::{novarocks as wire, result as result_wire};
+use novarocks_proto::{novarocks as wire, result as result_wire};
 use std::num::NonZeroU64;
 use std::time::Duration;
 
@@ -337,7 +337,7 @@ mod tests {
     }
     use bytes::Bytes;
     use novarocks_execution_contract::identity::TaskIdentity;
-    use novarocks_result_contract::{RootOutputKind, RootProfileId};
+    use novarocks_result_types::{RootOutputKind, RootProfileId};
     use novarocks_types::{
         AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };
@@ -618,7 +618,7 @@ mod tests {
             ));
             let bytes = wire.encode_to_vec();
             crate::resource_preflight::check_root_result_reply(&bytes).unwrap();
-            assert!(bytes.len() <= novarocks_result_contract::RootProfileV1::ENVELOPE_BYTES);
+            assert!(bytes.len() <= novarocks_result_types::RootProfileV1::ENVELOPE_BYTES);
             let decoded = decode_response(
                 wire::FetchRootResultResponse::decode(bytes.as_slice()).unwrap(),
                 &request,

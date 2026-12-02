@@ -23,8 +23,8 @@ use crate::commit::dependency::ValidationInputs;
 use crate::commit::model::CommitProtocol;
 use crate::commit::new_manifests::tests::install_rewrite;
 use crate::commit::selected_rewrite::CompactRewritePreparer;
-use novarocks_failure_contract::FailureProjection;
-use novarocks_failure_contract::connector_reason::{
+use novarocks_failure_types::FailureProjection;
+use novarocks_failure_types::connector_reason::{
     COMMIT_TRANSACTION_CONFLICT, ICEBERG_COMMIT_STATE_UNKNOWN, ICEBERG_COMMIT_VALIDATION_CONFLICT,
 };
 

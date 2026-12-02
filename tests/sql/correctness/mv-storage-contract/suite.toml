@@ -7,8 +7,8 @@ heavy = { reason = "fixture", detail = "Requires private REST Catalog and MinIO,
 
 [impact]
 paths = [
-    "novarocks/mv-application/**",
-    "novarocks/frontend-application/src/mv/**",
+    "novarocks/maintenance/mv/**",
+    "novarocks/server/frontend/src/mv/**",
     "docker/iceberg-rest/spark-sql.sh",
     "docker/iceberg-rest/spark-shell.sh",
     "tests/sql/fixtures/iceberg-delete-applicability/generate.scala",

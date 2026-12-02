@@ -39,7 +39,7 @@ use novarocks_control_runtime::{
 use novarocks_control_runtime_core::identity::{ActorId, Generation};
 use novarocks_execution_contract::AdmissionEpochCapability;
 use novarocks_types::BackendProcessId;
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     admission::AdmissionTicketConfig,
     control::{ControlConfig, ControlCore},
     lease::MonotonicInstant,
@@ -110,7 +110,7 @@ pub(crate) enum NodeBootstrapError {
     Geometry(NodeGeometryError),
     CapacityIndex(novarocks_control_runtime::transaction::RuntimeError),
     InvalidConfiguration(&'static str),
-    Core(novarocks_worker_protocol::participation::CoreError),
+    Core(novarocks_worker_decisions::participation::CoreError),
     OriginalOwner,
     Spawn(std::io::Error),
 }
@@ -738,7 +738,7 @@ impl OwnedNodeRuntime {
 
 // Native configuration uses neutral protocol values, never Common identities,
 // runtime registrations or a caller-created ledger.
-pub use novarocks_worker_protocol::{
+pub use novarocks_worker_decisions::{
     admission::AdmissionTicketConfig as NodeAdmissionTicketConfig,
     control::ControlConfig as NodeControlConfig,
     participation::ParticipationConfig as NodeParticipationCoreConfig,

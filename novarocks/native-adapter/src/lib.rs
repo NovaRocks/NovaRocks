@@ -129,7 +129,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use novarocks_native_trust::{
+use novarocks_rpc_trust::{
     AutomaticTlsMaterial, NativeEndpointConnector, NativeIncomingAdapter, NativeTlsMaterial,
     NativeTrust,
 };
@@ -205,9 +205,9 @@ impl FrontendNativeTransport {
         novarocks_resource_contract::DependencyFactError,
     > {
         let mode = match self {
-            Self::Plaintext => novarocks_native_trust::NativeTransportMode::Disabled,
-            Self::Automatic(_) => novarocks_native_trust::NativeTransportMode::Automatic,
-            Self::Pem(_) => novarocks_native_trust::NativeTransportMode::Pem,
+            Self::Plaintext => novarocks_rpc_trust::NativeTransportMode::Disabled,
+            Self::Automatic(_) => novarocks_rpc_trust::NativeTransportMode::Automatic,
+            Self::Pem(_) => novarocks_rpc_trust::NativeTransportMode::Pem,
         };
         NativeEndpointConnector::selected_origin_for(endpoint, mode)
     }
@@ -500,7 +500,7 @@ mod tests {
         let generated = include_str!(concat!(env!("OUT_DIR"), "/novarocks.rs"));
         assert!(generated.contains("nova_rocks_grpc_client"));
         assert!(generated.contains("nova_rocks_grpc_server"));
-        assert!(generated.contains("::novarocks_proto_models::novarocks::HeartbeatRequest"));
+        assert!(generated.contains("::novarocks_proto::novarocks::HeartbeatRequest"));
     }
 }
 
@@ -523,7 +523,7 @@ compile_error!("novarocks_dev_controls must match debug_assertions");
 #[cfg(test)]
 mod frontend_selected_origin_tests {
     use super::FrontendNativeTransport;
-    use novarocks_native_trust::{
+    use novarocks_rpc_trust::{
         AutomaticTlsMaterial, DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust,
         ValidatedSharedSecret,
     };

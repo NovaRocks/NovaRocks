@@ -140,7 +140,7 @@ pub(super) fn plan(
             fe_grants,
             requirements(&[
                 "novarocks-server",
-                "novarocks-frontend-application",
+                "novarocks-frontend",
                 "novarocks-native-adapter",
             ]),
         )?;

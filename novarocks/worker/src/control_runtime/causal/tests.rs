@@ -39,8 +39,8 @@ use novarocks_execution_contract::{
     AbortCause, CancelReason, OperationOutcome, TaskConclusion, TaskConclusionProposal,
     TerminationDetail,
 };
-use novarocks_worker_protocol::participation::ParticipationCommand;
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::participation::ParticipationCommand;
+use novarocks_worker_decisions::{
     creation::{CreationCost, PayloadId},
     lease::MonotonicInstant,
     participation::{ParticipationEffect, RequestResult},

@@ -27,7 +27,7 @@ use crate::actors::trino_protocol::{
 use crate::scenario::{Scenario, ScenarioContext};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
-use novarocks_result_contract::RootProfileV1;
+use novarocks_result_types::RootProfileV1;
 use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

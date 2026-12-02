@@ -4,7 +4,7 @@
 //! execution-specific interpretation remains with the Backend decoder.
 
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_proto_models::novarocks;
+use novarocks_proto::novarocks;
 
 /// A validated generated `ScanRangeParams` value.
 #[derive(Clone, Debug, PartialEq)]
@@ -158,7 +158,7 @@ mod tests {
 
     use super::{FileScanRange, ScanRange, ScanRangeParams};
     use crate::ProtocolErrorKind;
-    use novarocks_proto_models::novarocks;
+    use novarocks_proto::novarocks;
 
     #[test]
     fn preserves_fixed_file_scan_range_wire_bytes() {

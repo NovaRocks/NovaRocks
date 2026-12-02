@@ -707,7 +707,7 @@ mod tests {
         let catalog = function_set.catalog();
         let definition = catalog
             .definition(
-                novarocks_connector_iceberg_functions::ICEBERG_THETA_AGGREGATE_NAME,
+                novarocks_iceberg_functions::ICEBERG_THETA_AGGREGATE_NAME,
                 FunctionKind::Aggregate,
             )
             .expect("Iceberg hidden aggregate metadata");
@@ -743,7 +743,7 @@ mod tests {
             .expect("original installed fixed Theta author");
         assert_eq!(
             selected.aggregate.as_ref().unwrap().state_format.as_str(),
-            novarocks_connector_iceberg_functions::ICEBERG_THETA_STATE_FORMAT_IDENTITY
+            novarocks_iceberg_functions::ICEBERG_THETA_STATE_FORMAT_IDENTITY
         );
         let seal = crate::compiled_composition::seal_pure_catalog(catalog)
             .expect("production seal includes actual provider installations");
@@ -763,7 +763,7 @@ mod tests {
             assert_eq!(record.function, *declaration.function_id());
             assert_eq!(
                 record.aggregate_state_format.as_ref().unwrap().as_str(),
-                novarocks_connector_iceberg_functions::ICEBERG_THETA_STATE_FORMAT_IDENTITY
+                novarocks_iceberg_functions::ICEBERG_THETA_STATE_FORMAT_IDENTITY
             );
             assert!(!version.is_empty());
             assert_eq!(installed.implementation().overload, overload.identity);

@@ -354,7 +354,7 @@ mod tests {
         let err =
             comparison_common_type(&DataType::Decimal256(76, 0), &DataType::Decimal256(76, 38));
         let err = err.expect_err("expected overflow Err");
-        use novarocks_failure_contract::{FailureClass, FailureProjection};
+        use novarocks_failure_types::{FailureClass, FailureProjection};
         assert_eq!(err.failure_fact().class(), FailureClass::Representation);
         assert_eq!(
             err.failure_fact().representation().unwrap().required,

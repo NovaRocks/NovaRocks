@@ -56,8 +56,8 @@ impl std::error::Error for UnionFieldsRequestError {
         })
     }
 }
-impl novarocks_failure_contract::FailureProjection for UnionFieldsRequestError {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
+impl novarocks_failure_types::FailureProjection for UnionFieldsRequestError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         match self {
             Self::Vec(source) => source.failure_fact(),
             Self::Layout(source) => source.failure_fact(),

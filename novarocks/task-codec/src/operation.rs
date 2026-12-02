@@ -59,7 +59,7 @@ use novarocks_execution_contract::task_execution::task_convergence::{
     TaskConvergenceCursor, TaskConvergenceReceipt, TaskConvergenceVersion,
 };
 use novarocks_execution_contract::task_execution::transition::ParticipationState;
-use novarocks_proto_models::{catalog, novarocks};
+use novarocks_proto::{catalog, novarocks};
 use prost::Message;
 
 use crate::creation::decode_task_assignment;

@@ -22,7 +22,7 @@ use novarocks_execution_contract::task_execution::participation_convergence::{
     ParticipationConvergenceVersion,
 };
 use novarocks_proto_codec::{FieldPath, ProtocolError};
-use novarocks_proto_models::novarocks;
+use novarocks_proto::novarocks;
 
 use crate::identity::{decode_participation_ref, encode_participation_ref};
 use crate::{invalid, invalid_enum, missing};

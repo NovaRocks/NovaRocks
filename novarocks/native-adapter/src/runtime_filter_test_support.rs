@@ -21,10 +21,10 @@ pub fn participant_for_test(
     use crate::runtime_filter_participant::NativeRuntimeFilterParticipantFactory;
 
     let contribution = novarocks_proto_codec::lifecycle::RuntimeFilterContribution::parse(
-        novarocks_proto_models::novarocks::RuntimeFilterContribution {
+        novarocks_proto::novarocks::RuntimeFilterContribution {
             participant_id: 1,
             lifecycle: Some(
-                novarocks_proto_models::filter::RuntimeFilterQueryLifecycleOptions {
+                novarocks_proto::filter::RuntimeFilterQueryLifecycleOptions {
                     delivery_expire_ms: 1,
                     query_expire_ms: 1,
                     transport_retry_interval_ms: 1,
@@ -35,7 +35,7 @@ pub fn participant_for_test(
                 },
             ),
             install: Some(
-                novarocks_proto_models::filter::RuntimeFilterParticipantInstall::default(),
+                novarocks_proto::filter::RuntimeFilterParticipantInstall::default(),
             ),
         },
     )

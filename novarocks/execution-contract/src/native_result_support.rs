@@ -20,7 +20,7 @@
 //! capacity/exit guard; an absent descriptor explicitly cannot serve V1 roots.
 
 use crate::RuntimeEndpoint;
-use novarocks_result_contract::RootProfileId;
+use novarocks_result_types::RootProfileId;
 
 /// Existing decoded Native message ceiling shared by host composition and
 /// carrier-neutral execution. Full protobuf size is still checked at the wire

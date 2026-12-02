@@ -86,7 +86,7 @@ use novarocks_native_adapter::root_result_reader::{
     NativeRootReadResponse, NativeRootResultReader, NativeRootResultReply,
     native_root_send_metadata_bytes,
 };
-use novarocks_result_contract::{
+use novarocks_result_types::{
     ClientRenderSchema, FrozenRootOutput, NativeRenderType, RenderColumn, RenderField,
     RenderPresentation, RootOutputContract, RootOutputKind, RootProfileId, RootProfileV1,
 };
@@ -613,8 +613,8 @@ impl Fixture {
         } else {
             FrozenRootOutput::ClientRows(
                 ClientRenderSchema::try_new(
-                    novarocks_result_contract::ClientPresentationFamily::TrinoJson(
-                        novarocks_result_contract::TrinoJsonFacts {
+                    novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                        novarocks_result_types::TrinoJsonFacts {
                             parametric_datetime: true,
                             parametric_interval: false,
                             variant: true,
@@ -1929,7 +1929,7 @@ use novarocks_memory::attribution::{
 };
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
 use novarocks_native_adapter::root_result_unary::{NativeRootUnaryBody, root_result_unary};
-use novarocks_proto_models::novarocks as wire;
+use novarocks_proto::novarocks as wire;
 use prost::Message;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

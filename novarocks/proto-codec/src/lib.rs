@@ -1,7 +1,7 @@
 //! NovaRocks-native protobuf wire codecs.
 //!
 //! Generated DTOs, schema-ledger metadata, and the descriptor set belong to
-//! `novarocks-proto-models`. This crate owns the codec and validation layer
+//! `novarocks-proto`. This crate owns the codec and validation layer
 //! derived from those artifacts. Transport, role-local state machines, and
 //! FE/BE execution conversion remain outside this package.
 // Design: ADR-0106 (docs/adr/ADR-0106-native-wire-layering-and-terminal-content-identity.md)

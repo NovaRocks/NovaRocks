@@ -1126,7 +1126,7 @@ mod tests {
 
     #[test]
     fn membership_key_reuse_waits_for_the_original_connection_exit() {
-        use novarocks_native_trust::NativeProcessIdentity;
+        use novarocks_rpc_trust::NativeProcessIdentity;
         use novarocks_proto_codec::native_rpc::{NativeEndpointDomain, NativeTrafficClass};
         let admission = NativeTransportAdmission::frontend(None).unwrap();
         let key = NativeIncomingKey::new(

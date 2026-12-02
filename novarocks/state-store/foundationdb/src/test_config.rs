@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_state_store_api::{DEFAULT_TRANSACTION_DEADLINE, MAX_PAGE_SIZE, StateStoreLimits};
+use novarocks_state_store::{DEFAULT_TRANSACTION_DEADLINE, MAX_PAGE_SIZE, StateStoreLimits};
 use uuid::Uuid;
 
 #[doc(hidden)]

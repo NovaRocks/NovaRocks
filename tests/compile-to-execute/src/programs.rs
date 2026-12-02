@@ -545,7 +545,7 @@ pub fn compiled_roots(
                 (
                     novarocks_local_program::ProgramRootRef::new(
                         novarocks_local_program::ProgramUnitId::new(index),
-                        novarocks_expression_contract::RootOrdinal::new(
+                        novarocks_expression_types::RootOrdinal::new(
                             u32::try_from(ordinal).unwrap(),
                         ),
                     ),

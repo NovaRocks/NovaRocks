@@ -669,8 +669,8 @@ pub fn step_has_implicit_skip_result(step: &SqlStep) -> bool {
     };
     // These table procedures return metric rows. Preserve the implicit
     // completion handling for the other table procedures.
-    use novarocks_parser::ast::TrinoStatement::*;
-    match novarocks_parser::parser::parse_statement(statement) {
+    use novarocks_sql_parser::ast::TrinoStatement::*;
+    match novarocks_sql_parser::parser::parse_statement(statement) {
         Ok(TableExecute(value)) => ![
             "add_files",
             "optimize",

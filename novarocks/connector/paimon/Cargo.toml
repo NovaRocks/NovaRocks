@@ -16,7 +16,7 @@
 # under the License.
 
 [package]
-name = "novarocks-connector-paimon"
+name = "novarocks-paimon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

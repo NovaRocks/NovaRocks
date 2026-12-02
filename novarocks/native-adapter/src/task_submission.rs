@@ -371,12 +371,12 @@ mod tests {
         )
         .unwrap();
         let outputs = [novarocks_local_program::StaticSummaryBranch::try_new(
-            novarocks_result_contract::SummaryKind::WriteCounts,
+            novarocks_result_types::SummaryKind::WriteCounts,
             novarocks_local_program::StaticSummaryAuthor::RouterSink,
             branch(
                 10,
                 slots.to_vec(),
-                ProgramOutputRole::Summary(novarocks_result_contract::SummaryKind::WriteCounts),
+                ProgramOutputRole::Summary(novarocks_result_types::SummaryKind::WriteCounts),
             ),
             layout,
         )

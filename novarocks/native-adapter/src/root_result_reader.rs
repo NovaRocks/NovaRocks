@@ -558,7 +558,7 @@ fn write_root_read_fault(
     reply: &mut RootResultReply,
 ) -> Result<Option<RootReadRefusal>, String> {
     use novarocks_execution_contract::root_result::RootReadOutcome;
-    use novarocks_result_contract::{InternalResultDomain, RootOutputKind};
+    use novarocks_result_types::{InternalResultDomain, RootOutputKind};
     if request.kind() != RootOutputKind::InternalFacts(InternalResultDomain::PreparedWriteCommitV1)
         || !matches!(request.wanted().map(|sequence| sequence.get()), Some(1 | 2))
     {
@@ -635,7 +635,7 @@ mod write_prefix_tests {
     use novarocks_execution_contract::root_result::{
         RootReadOutcome, RootResultData, RootResultEnd,
     };
-    use novarocks_result_contract::{InternalResultDomain, RootOutputKind, RootProfileId};
+    use novarocks_result_types::{InternalResultDomain, RootOutputKind, RootProfileId};
     use std::{num::NonZeroU64, time::Duration};
 
     fn event_count(fixture: &crate::test_controls::tests::Controlled, event: &str) -> usize {
@@ -834,7 +834,7 @@ mod observation_marker_tests {
         RootReadOutcome, RootResultData, RootResultEnd,
     };
     use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-    use novarocks_result_contract::{RootOutputKind, RootProfileId};
+    use novarocks_result_types::{RootOutputKind, RootProfileId};
     use novarocks_types::{
         AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };

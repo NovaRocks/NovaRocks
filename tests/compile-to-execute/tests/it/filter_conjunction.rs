@@ -169,7 +169,7 @@ fn predicates(
     f: &Fixture,
 ) -> Vec<(
     Arc<novarocks_expression::CompiledExprSet>,
-    novarocks_expression_contract::RootOrdinal,
+    novarocks_expression_types::RootOrdinal,
 )> {
     let ProgramNodeKind::Filter { predicates, .. } =
         f.program.graph().nodes()[f.node.index()].kind()

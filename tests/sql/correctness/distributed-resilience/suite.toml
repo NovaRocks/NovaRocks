@@ -3,10 +3,10 @@ fixture_catalogs = ["ice_hadoop"]
 
 [impact]
 paths = [
-    "novarocks/value-arrays/**",
+    "novarocks/scalar/value-arrays/**",
     "novarocks/worker/src/control_runtime/task.rs",
-    "novarocks/frontend-application/src/task_execution/**",
-    "novarocks/attempt-protocol/**",
+    "novarocks/server/frontend/src/task_execution/**",
+    "novarocks/coordination/attempt/**",
 ]
 
 [reuse]

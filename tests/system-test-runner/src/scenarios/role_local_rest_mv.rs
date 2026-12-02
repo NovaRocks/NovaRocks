@@ -48,8 +48,8 @@ impl Scenario for RoleLocalRestMv {
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = super::declarations::for_module("connector", self.name(), true);
         declaration.impact.paths.extend([
-            "novarocks/catalog-application/**".into(),
-            "novarocks/mv-application/**".into(),
+            "novarocks/catalog/service/**".into(),
+            "novarocks/maintenance/mv/**".into(),
             "novarocks-server/library/src/deployment_config/catalog*".into(),
             "tests/cluster-harness/src/isolated_iceberg_rest.rs".into(),
             "tests/cluster-harness/src/preconfigured_catalog.rs".into(),

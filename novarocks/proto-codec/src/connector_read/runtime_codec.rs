@@ -28,7 +28,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_proto_models::connector_read as dto;
+use novarocks_proto::connector_read as dto;
 use novarocks_spi::connector::read_stack::{
     Assignment, ConnectorReadColumnHandle, ConnectorReadRelation, ConnectorReadSplit,
     ConnectorReadTransactionHandle, TupleDomain,

@@ -25,7 +25,7 @@
 pub mod test_support {
     use novarocks_proto_codec::connector_common::encode_connector_payload_message;
     use novarocks_proto_codec::connector_read::{ConnectorReadDecoder, encode_value_type};
-    use novarocks_proto_models::connector_read as dto;
+    use novarocks_proto::connector_read as dto;
     use novarocks_spi::connector::ConnectorExecutionReadBinding;
     use novarocks_spi::connector::read_stack::ConnectorValueType;
     use novarocks_worker::read_attempt::TaskReadBindingRegistry;
@@ -33,7 +33,7 @@ pub mod test_support {
     pub fn encoded_payload(
         category: novarocks_spi::connector::ConnectorCodecCategory,
         value: impl Into<bytes::Bytes>,
-    ) -> novarocks_proto_models::connector_common::ConnectorEncodedPayload {
+    ) -> novarocks_proto::connector_common::ConnectorEncodedPayload {
         encode_connector_payload_message(&novarocks_spi::connector::ConnectorEncodedPayload::new(
             novarocks_spi::connector::ConnectorEnvelopeHeader::new(
                 novarocks_spi::connector::ConnectorProviderId::parse("fixture")
@@ -69,7 +69,7 @@ pub mod test_support {
 
     pub fn catalog_table_handle() -> dto::CatalogTableHandle {
         dto::CatalogTableHandle {
-            catalog_handle: Some(novarocks_proto_models::catalog::CatalogHandle {
+            catalog_handle: Some(novarocks_proto::catalog::CatalogHandle {
                 catalog_name: "test.typed".to_owned(),
                 version: vec![1; 32],
             }),
@@ -564,7 +564,7 @@ mod tests {
     use novarocks_proto_codec::FieldPath;
     use novarocks_proto_codec::connector_read::ConnectorReadDecoder;
     use novarocks_proto_codec::connector_read::ConnectorTableScanSource;
-    use novarocks_proto_models::connector_read as dto;
+    use novarocks_proto::connector_read as dto;
     use novarocks_spi::connector::read_stack::{
         ConnectorPageStream, ConnectorPollBudget, ConnectorPreparationControl,
         ConnectorPreparationProgress, ConnectorPreparationStart, ConnectorPreparedPageSource,

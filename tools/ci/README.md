@@ -478,13 +478,13 @@ from only one comparison project are not adopted. New local exceptions use
 becomes visible. A `rust-toolchain.toml` upgrade must fix newly emitted lints
 or justify a baseline adjustment under the same alignment rule.
 
-`novarocks-native-trust` separately denies `clippy::disallowed_methods` and
+`novarocks-rpc-trust` separately denies `clippy::disallowed_methods` and
 `clippy::disallowed_types` at the crate root; its local `clippy.toml` forbids
 configuration-source/filesystem APIs and direct Tonic endpoint connections.
 Clippy reads the nearest `clippy.toml`; configurations do not merge. The root
-file sets the argument threshold to 10, and native-trust's nearer file repeats
+file sets the argument threshold to 10, and rpc-trust's nearer file repeats
 that value alongside its local restrictions. If the root configuration changes,
-copy its shared entries into native-trust's configuration too.
+copy its shared entries into rpc-trust's configuration too.
 
 ## Focused verification
 

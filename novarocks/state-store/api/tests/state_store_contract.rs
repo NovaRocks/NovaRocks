@@ -16,13 +16,13 @@
 // under the License.
 
 use bytes::Bytes;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     Direction, Key, KeyRange, RangeRequest, StateStore, StateStoreErrorKind, StoreRevision, Value,
     VersionToken,
 };
 
-const TEST_CAPACITY: novarocks_state_store_api::StateStoreCapacity =
-    novarocks_state_store_api::StateStoreCapacity::new(
+const TEST_CAPACITY: novarocks_state_store::StateStoreCapacity =
+    novarocks_state_store::StateStoreCapacity::new(
         8 * 1024,
         64 * 1024,
         4 * 1024 * 1024,
@@ -147,7 +147,7 @@ fn explicit_capacity_fills_all_contract_fields() {
 
 #[test]
 fn capacity_checks_every_opening_dimension_without_an_spi_quota() {
-    let capacity = novarocks_state_store_api::StateStoreCapacity::new(
+    let capacity = novarocks_state_store::StateStoreCapacity::new(
         usize::MAX,
         usize::MAX,
         usize::MAX,

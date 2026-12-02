@@ -35,7 +35,7 @@ use novarocks_proto_codec::lifecycle::QueryExecutionId;
 #[cfg(any(test, novarocks_dev_controls))]
 use novarocks_proto_codec::lifecycle::RuntimeFilterContribution;
 use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_proto_models::{common, filter, plan};
+use novarocks_proto::{common, filter, plan};
 use novarocks_types::{BackendProcessId, UniqueId};
 
 use novarocks_worker::runtime_filter::domain::{
@@ -162,7 +162,7 @@ pub fn decode_runtime_filter_contribution(
 /// lifecycle manifest is cloned before the actual BE construction observer.
 pub(crate) fn decode_runtime_filter_contribution_with_type_creator(
     execution_id: QueryExecutionId,
-    contribution: &novarocks_proto_models::novarocks::RuntimeFilterContribution,
+    contribution: &novarocks_proto::novarocks::RuntimeFilterContribution,
     creator: &NativeTypeConstruction<'_>,
 ) -> NativeResult<DecodedRuntimeFilterContribution> {
     let mut resources = NativeTypeDecodeResources::try_new(creator)?;
@@ -2102,7 +2102,7 @@ mod tests {
         FieldPath, ProtocolErrorKind,
         lifecycle::{AttemptId, QueryExecutionId, RuntimeFilterContribution},
     };
-    use novarocks_proto_models::{filter, novarocks as proto_novarocks, plan};
+    use novarocks_proto::{filter, novarocks as proto_novarocks, plan};
     use novarocks_types::QueryId;
     use novarocks_worker::{
         RuntimeFilterContractError, RuntimeFilterContractErrorCode,
@@ -2573,8 +2573,8 @@ mod typed_domain_creation_tests {
     #[test]
     fn runtime_filter_scoped_shared_child_releases_unused_names_layouts_and_namespace_scratch() {
         use arrow::datatypes::{DataType, Field};
-        use novarocks_proto_models::arrow_type::arrow_physical_type::Kind as PhysicalKind;
-        use novarocks_proto_models::value_type::logical_type_definition::Kind as LogicalKind;
+        use novarocks_proto::arrow_type::arrow_physical_type::Kind as PhysicalKind;
+        use novarocks_proto::value_type::logical_type_definition::Kind as LogicalKind;
         let source = FunctionValueType::new(DataType::Int64, false);
         let unused = FunctionValueType::new(
             DataType::Struct(

@@ -38,7 +38,7 @@ use novarocks_execution_contract::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, CredentialUpdate, EstablishParticipation, ParticipationState,
 };
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     control::EstablishSemanticFacts,
     lease::LeaseBounds,
     participation::{
@@ -754,7 +754,7 @@ impl RouteFixture {
             ControlInput::EstablishmentDecided {
                 participation: self.f.participation,
                 decision:
-                    novarocks_worker_protocol::participation::ParticipationEstablishmentDecision {
+                    novarocks_worker_decisions::participation::ParticipationEstablishmentDecision {
                         state: ParticipationState::Aborting,
                         outcome: Ok(OperationOutcome::OwnerFailed),
                         acknowledgement: None,
@@ -779,7 +779,7 @@ impl RouteFixture {
             ControlInput::ExecutionRetired {
                 participation: self.f.participation,
                 retirement:
-                    novarocks_worker_protocol::retention::ParticipationRetirementIdentity::Protocol {
+                    novarocks_worker_decisions::retention::ParticipationRetirementIdentity::Protocol {
                         close_epoch: generation(),
                     },
             },
@@ -795,7 +795,7 @@ impl RouteFixture {
             ControlInput::ParticipationExpired {
                 participation: self.f.participation,
                 retirement:
-                    novarocks_worker_protocol::retention::ParticipationRetirementIdentity::Protocol {
+                    novarocks_worker_decisions::retention::ParticipationRetirementIdentity::Protocol {
                         close_epoch: generation(),
                     },
             },

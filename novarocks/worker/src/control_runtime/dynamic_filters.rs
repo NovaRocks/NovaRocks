@@ -40,8 +40,8 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution_contract::task_execution::domain::CodecOwnedContent;
 use novarocks_execution_contract::{DomainVersion, TaskIdentity};
-use novarocks_worker_protocol::creation::PayloadId;
-use novarocks_worker_protocol::participation::ParticipationInput;
+use novarocks_worker_decisions::creation::PayloadId;
+use novarocks_worker_decisions::participation::ParticipationInput;
 use std::{
     any::Any,
     mem::ManuallyDrop,

@@ -8,7 +8,7 @@ heavy = { reason = "fixture", detail = "Requires a controlled publication Catalo
 
 [impact]
 paths = [
-    "novarocks/frontend-application/src/**",
+    "novarocks/server/frontend/src/**",
     "novarocks/connector/iceberg/src/commit/**",
 ]
 

@@ -42,7 +42,7 @@ use super::error::{MysqlNativeError, MysqlReadStatementError, MysqlTransactionDi
 use super::metrics::{StateStoreMetrics, StateStoreOperation, StateStoreOutcome};
 use super::range::{decode_record, read_range_page};
 use super::runtime::MysqlRuntimeGuard;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptId, AttemptOutcome, CommitOutcome, CommitReceipt, ContinuationToken, Direction, Key,
     Precondition, RangePage, RangeRequest, ReadTransaction, StateRecord, StateStoreError,
     StateStoreErrorKind, StateStoreLimits, StoreRevision, Value, VersionToken, WriteAttempt,

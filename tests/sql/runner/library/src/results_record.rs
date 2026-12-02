@@ -1190,7 +1190,7 @@ mod lifecycle_tests {
             let mut suite = original.clone();
             suite.name = name.to_owned();
             suite.manifest.impact.paths = vec![
-                "novarocks/sql/src/optimizer/**".to_owned(),
+                "novarocks/sql/planner/src/optimizer/**".to_owned(),
                 "tests/sql/runner/**".to_owned(),
             ];
             suite.manifest.explicit_only = explicit;
@@ -1231,7 +1231,7 @@ mod lifecycle_tests {
             assert!(
                 paths
                     .iter()
-                    .any(|path| path.as_str() == Some("novarocks/sql/src/optimizer/**"))
+                    .any(|path| path.as_str() == Some("novarocks/sql/planner/src/optimizer/**"))
             );
             assert_eq!(
                 entry["explicit_only"],

@@ -36,8 +36,8 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_contract::{OperatorStatistics, SafeDetail, TaskOutputFacts};
-use novarocks_worker_protocol::participation::ParticipationCommand;
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::participation::ParticipationCommand;
+use novarocks_worker_decisions::{
     creation::{CreationCost, PayloadId},
     participation::{ParticipationEffect, TerminalIntent, TerminalObservation},
 };
@@ -218,7 +218,7 @@ fn final_info_with_snapshot(
     .into_iter()
     .find_map(|effect| match effect {
         WorkerAction::Reply(reply) => match reply.body.as_ref() {
-            novarocks_worker_protocol::participation::ParticipationReplyBody::FinalInfo(info) => {
+            novarocks_worker_decisions::participation::ParticipationReplyBody::FinalInfo(info) => {
                 Some(info.clone())
             }
             _ => None,
@@ -403,7 +403,7 @@ fn committed_statistics_wait_for_actual_effect_exit_and_last_producer_before_ref
         &mut f,
         ParticipationInput::Proposal {
             task: identity,
-            proposal: novarocks_worker_protocol::proposal_summary::Proposal {
+            proposal: novarocks_worker_decisions::proposal_summary::Proposal {
                 conclusion: novarocks_execution_contract::TaskConclusion::Terminated(
                     novarocks_execution_contract::TerminationDetail::Canceled(
                         novarocks_execution_contract::CancelReason::UpstreamNoLongerNeeded,

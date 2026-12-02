@@ -7,7 +7,7 @@ dataset = "ssb"
 scale = "1"
 
 [impact]
-paths = ["novarocks/sql/**", "novarocks/execution/**"]
+paths = ["novarocks/sql/planner/**", "novarocks/sql/testkit/**", "novarocks/execution/kernel/**"]
 
 [reuse]
 scope = "suite"

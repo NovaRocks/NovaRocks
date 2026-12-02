@@ -34,8 +34,8 @@ use novarocks_execution_contract::root_result::{
     RootReadOutcome, RootReadResponse, RootResultReply,
 };
 use novarocks_proto_codec::FieldPath;
-use novarocks_proto_models::novarocks as wire;
-use novarocks_result_contract::RootProfileV1;
+use novarocks_proto::novarocks as wire;
+use novarocks_result_types::RootProfileV1;
 use novarocks_task_codec::root_result::{decode_read, encode_reply, encode_response};
 use prost::Message;
 use tonic::codec::{BufferSettings, Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
@@ -418,7 +418,7 @@ mod tests {
             result: Some(wire::fetch_root_result_response::Result::Reply(
                 wire::RootReadReceipt {
                     outcome: Some(wire::root_read_receipt::Outcome::Data(
-                        novarocks_proto_models::result::RootData {
+                        novarocks_proto::result::RootData {
                             body: Bytes::from(vec![0; body_bytes]),
                             ..Default::default()
                         },

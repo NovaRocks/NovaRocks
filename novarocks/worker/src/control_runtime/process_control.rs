@@ -66,7 +66,7 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_contract::{ParticipationRef, TaskOperationId};
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     control::{ControlCore, ControlInput},
     lease::MonotonicInstant,
 };
@@ -729,7 +729,7 @@ impl ProcessControlOwner {
         &mut self,
         input: InputId,
         request: novarocks_execution_contract::EstablishParticipation,
-        payload: novarocks_worker_protocol::creation::PayloadId,
+        payload: novarocks_worker_decisions::creation::PayloadId,
     ) -> Result<
         super::establish_ingress::EstablishIngressJob,
         super::control_request::EstablishIngressBeginRefusal,
@@ -853,7 +853,7 @@ impl ProcessControlOwner {
         ticket: EffectTicket<super::actors::WorkerAction>,
     ) -> Result<(), ControlRouteHandoffRefusal> {
         use super::actors::WorkerAction;
-        use novarocks_worker_protocol::control::ControlEffect;
+        use novarocks_worker_decisions::control::ControlEffect;
         let WorkerAction::Control {
             effect: ControlEffect::RouteEstablish { request, .. },
             ..
@@ -986,7 +986,7 @@ impl ProcessControlOwner {
         ticket: EffectTicket<super::actors::WorkerAction>,
     ) -> Result<(), ControlRouteHandoffRefusal> {
         use super::actors::WorkerAction;
-        use novarocks_worker_protocol::control::ControlEffect;
+        use novarocks_worker_decisions::control::ControlEffect;
         let WorkerAction::Control {
             effect: ControlEffect::CancelEstablishRoute { request, .. },
             ..
@@ -1195,8 +1195,8 @@ impl ProcessControlOwner {
 mod tests {
     use super::*;
     use crate::control_admission::Dimension;
-    use novarocks_worker_protocol::admission::AdmissionTicketConfig;
-    use novarocks_worker_protocol::{control::ControlConfig, lease::MonotonicInstant};
+    use novarocks_worker_decisions::admission::AdmissionTicketConfig;
+    use novarocks_worker_decisions::{control::ControlConfig, lease::MonotonicInstant};
     use std::time::Duration;
 
     fn generation() -> Generation {
@@ -1324,7 +1324,7 @@ mod tests {
         use novarocks_control_runtime::actor_turn::TimerSourceState;
         use novarocks_control_runtime_core::{identity::Tick, mailbox::InputClass};
         use novarocks_types::FrontendProcessId;
-        use novarocks_worker_protocol::control::ControlEffect;
+        use novarocks_worker_decisions::control::ControlEffect;
 
         let seed_storage = StorageNeed {
             inputs: 1,
@@ -1619,7 +1619,7 @@ mod tests {
         use novarocks_types::{
             AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
         };
-        use novarocks_worker_protocol::control::{ControlEffect, ControlInput};
+        use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
 
         // Only the actual process and one external R own Work/storage.
         // Ticket history is Core metadata and holds no extra payer.
@@ -1925,7 +1925,7 @@ mod tests {
         use novarocks_types::{
             AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
         };
-        use novarocks_worker_protocol::control::ControlInput;
+        use novarocks_worker_decisions::control::ControlInput;
         use std::os::unix::process::ExitStatusExt;
         const CHILD: &str = "NOVAROCKS_PROCESS_CONTROL_PANIC_CHILD";
         if std::env::var_os(CHILD).is_some() {
@@ -1974,7 +1974,7 @@ mod tests {
                     // It is not a supported I/O refusal or a query failure.
                     command: ControlInput::ExecutionRetired {
                         participation: unknown,
-                        retirement: novarocks_worker_protocol::retention::ParticipationRetirementIdentity::Protocol {
+                        retirement: novarocks_worker_decisions::retention::ParticipationRetirementIdentity::Protocol {
                             close_epoch: generation(),
                         },
                     },

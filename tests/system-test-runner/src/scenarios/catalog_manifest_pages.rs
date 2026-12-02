@@ -11,11 +11,11 @@ use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirecto
 use novarocks_execution_contract::{
     CatalogManifestProgress, CatalogManifestReader, CatalogManifestRoot, VerifiedCatalogManifest,
 };
-use novarocks_native_trust::NativeEndpointConnector;
+use novarocks_rpc_trust::NativeEndpointConnector;
 use novarocks_proto_codec::catalog_manifest::{
     CatalogManifestPageRequest, CatalogManifestPageResponse,
 };
-use novarocks_proto_models::{catalog, novarocks as proto};
+use novarocks_proto::{catalog, novarocks as proto};
 use novarocks_types::identity::{BackendProcessId, FrontendProcessId};
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -41,8 +41,8 @@ impl Scenario for CatalogManifestPages {
             super::declarations::for_module("backend_membership", self.name(), true);
         declaration.impact.paths.extend([
             "novarocks/execution-contract/src/membership/catalog_manifest.rs".into(),
-            "novarocks/frontend-application/src/topology/catalog_manifest/**".into(),
-            "novarocks/frontend-application/src/topology/catalog_manifest.rs".into(),
+            "novarocks/server/frontend/src/topology/catalog_manifest/**".into(),
+            "novarocks/server/frontend/src/topology/catalog_manifest.rs".into(),
             "novarocks/native-adapter/src/backend_catalog_manifest.rs".into(),
             "novarocks/proto-codec/src/catalog_manifest.rs".into(),
             "tests/system-test-runner/src/scenarios/catalog_manifest_pages.rs".into(),

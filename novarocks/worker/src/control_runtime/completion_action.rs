@@ -29,7 +29,7 @@ use crate::{
 };
 use novarocks_execution::runtime::execution_health::ExecutionHealth;
 use novarocks_execution_contract::TaskIdentity;
-use novarocks_worker_protocol::{participation::ParticipationInput, proposal_summary::CutId};
+use novarocks_worker_decisions::{participation::ParticipationInput, proposal_summary::CutId};
 use std::{ops::Deref, sync::Arc};
 
 #[derive(Clone)]

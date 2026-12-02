@@ -45,7 +45,7 @@ use novarocks_execution_contract::ordered_retained_stream::exchange::{
 use novarocks_memory::attribution::future::AttributedFuture;
 use novarocks_memory::lane::LaneShards;
 use novarocks_proto_codec::FieldPath;
-use novarocks_proto_models::novarocks as wire;
+use novarocks_proto::novarocks as wire;
 use novarocks_task_codec::exchange_unit_codec::{self as codec, ExchangeProcessPair};
 use novarocks_types::BackendProcessId;
 use prost::Message;
@@ -599,7 +599,7 @@ impl ExchangeGrantClients {
         wake: ExchangeGrantWake,
     ) -> Result<(), FailureFact> {
         let sender = match self.runtime.native_trust().local_process_identity() {
-            Some(novarocks_native_trust::NativeProcessIdentity::Backend(sender)) => sender,
+            Some(novarocks_rpc_trust::NativeProcessIdentity::Backend(sender)) => sender,
             _ => return Err(exchange_failure(FailureClass::Data, 451)),
         };
         let pair = ExchangeProcessPair::for_stream(stream);

@@ -43,7 +43,7 @@ use std::task::Poll;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptOutcome, AttemptSupervisor, CommitObservation, CommitOutcome, CommitReceipt, Direction,
     Key, KeyRange, Precondition, RangePage, RangeRequest, ReadTransaction, StateRecord, StateStore,
     StateStoreError, StateStoreErrorKind, StateStoreLimits, StoreIdentity, Value, WriteAttempt,
@@ -1545,7 +1545,7 @@ impl Drop for FaultWaiterCancellation {
 
 #[async_trait]
 impl WriteTransaction for FaultWriteTransaction {
-    fn attempt(&self) -> novarocks_state_store_api::AttemptId {
+    fn attempt(&self) -> novarocks_state_store::AttemptId {
         self.inner.attempt()
     }
 

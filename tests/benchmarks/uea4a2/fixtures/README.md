@@ -1,6 +1,6 @@
 # Range 功能fixture与来源记录
 
-当前位置保留A4/range、短表与RF因果功能输入，以及真实producer。目录名不代表性能资产；pilot、RSS窗口、latency比较门和旧G0–G3协议不再维护。独立writer本地数据已原字节迁入 [FS canonical corpus](../../../../novarocks/fs/tests/data/writer-corpus/README.md)，FS测试直接消费该owner，不从此处副本选择另一份golden。
+当前位置保留A4/range、短表与RF因果功能输入，以及真实producer。目录名不代表性能资产；pilot、RSS窗口、latency比较门和旧G0–G3协议不再维护。独立writer本地数据已原字节迁入 [FS canonical corpus](../../../../novarocks/storage/fs/tests/data/writer-corpus/README.md)，FS测试直接消费该owner，不从此处副本选择另一份golden。
 
 - `baselines/`和原manifest/receipt是历史冻结来源；不改其中旧端点、SQL或hash来冒充当前输入。
 - 多文件A4的id/值公式、真实文件数和oracle需由实际task-private producer与READY证明；prepare不能藏在功能消费的错误恢复路径。

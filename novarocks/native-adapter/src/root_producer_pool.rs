@@ -1839,7 +1839,7 @@ mod tests {
     fn prefix_channel() -> Arc<novarocks_worker::root_result_channel::RootResultChannel> {
         use novarocks_execution::runtime::task::io::RootResultWriteSpec;
         use novarocks_execution_contract::TaskIdentity;
-        use novarocks_result_contract::{FrozenRootOutput, RootOutputContract, RootProfileId};
+        use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
         use novarocks_types::{
             AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
         };

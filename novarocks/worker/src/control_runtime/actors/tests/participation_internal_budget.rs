@@ -31,7 +31,7 @@ use novarocks_execution_contract::{
     AbortCause, TaskConclusion, TaskConclusionProposal, TaskFailurePhase, TerminationDetail,
     failure::{FailureFact, FailureReason, domain},
 };
-use novarocks_worker_protocol::proposal_summary::Proposal;
+use novarocks_worker_decisions::proposal_summary::Proposal;
 use std::{
     num::NonZeroU16,
     sync::{

@@ -17,7 +17,7 @@
 
 //! Frozen FE-local catalog identities. Shared object and namespace names are unchanged.
 use anyhow::{Context, Result, bail, ensure};
-use novarocks_parser::{Span, ast::*, parser};
+use novarocks_sql_parser::{Span, ast::*, parser};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -102,7 +102,7 @@ fn source_without_non_sql(source: &str, rejected_statement: impl Fn(&str, &str) 
             continue;
         }
         let rejected = if expected.statement_ordinal.is_some() {
-            let Ok(statements) = novarocks_parser::parser::frame_statements(&source[range.clone()])
+            let Ok(statements) = novarocks_sql_parser::parser::frame_statements(&source[range.clone()])
             else {
                 continue;
             };
@@ -607,7 +607,7 @@ impl Visit for CatalogEdits<'_> {
         }
     }
     fn visit_type_name(&mut self, _: &TypeName) {}
-    fn visit_static_method_call(&mut self, call: &novarocks_parser::ast::StaticMethodCall) {
+    fn visit_static_method_call(&mut self, call: &novarocks_sql_parser::ast::StaticMethodCall) {
         for argument in &call.arguments {
             self.visit_expr(&argument.value);
         }

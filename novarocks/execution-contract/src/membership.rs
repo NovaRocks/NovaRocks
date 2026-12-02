@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn root_support_is_explicit_and_immutable_for_one_process() {
         use crate::native_result_support::BoundedRootSupport;
-        use novarocks_result_contract::RootProfileId;
+        use novarocks_result_types::RootProfileId;
         let base = BackendProcessDescriptor::try_new(
             BackendProcessId::new_v7(),
             RuntimeEndpoint::new("be", 9060).unwrap(),
@@ -446,7 +446,7 @@ mod tests {
         assert_eq!(
             first.with_bounded_root_support(crate::native_result_support::BoundedRootSupport::new(
                 RuntimeEndpoint::new("be", 9062).unwrap(),
-                novarocks_result_contract::RootProfileId::V1,
+                novarocks_result_types::RootProfileId::V1,
             )),
             Err(BackendProcessDescriptorError::ConflictingControlEndpoint),
         );

@@ -184,11 +184,11 @@ nextest 的资源组、超时和 Miri 不在清单内：它们都能按测试名
 第 3 问优先。Loom 模型如果同时需要私有项，留在 `src/`，放进被测模块测试树里按模式门控的模块，例如在
 `foo/tests.rs` 里声明 `#[cfg(loom)] mod loom;`，不为了成为独立 target 而放宽可见性。独立 target 的现有例子是
 `novarocks/control-runtime/tests/loom/main.rs`（6 个模型族是它的子模块）；`src/` 内现有的
-`novarocks/memory/src/lane_loom.rs` 等由 `lib.rs` 逐个声明的平铺文件属于旧布局，不作范例。
+`novarocks/resource/memory/src/lane_loom.rs` 等由 `lib.rs` 逐个声明的平铺文件属于旧布局，不作范例。
 
 全局 allocator 作用于整个测试二进制，一个二进制只能有一个。白盒测试声明的 allocator 对这个 crate 的全部 lib 单元测试生效，
 所以它必须转发给 `System`，只在当前测试经线程局部开关启用时计数或注入失败，其余测试不受影响。
-`novarocks/functions/src/source_custody_resources_tests.rs` 与 `novarocks/proto-codec/src/scalar_result.rs` 的测试模块
+`novarocks/scalar/functions/src/source_custody_resources_tests.rs` 与 `novarocks/proto-codec/src/scalar_result.rs` 的测试模块
 是这种写法（它们的文件布局属于旧布局）。需要 allocator 的白盒测试复用 crate 里已有的那一个，没有时按这种写法在测试树里新建。
 自定义 harness 只能作用于整个 target：需要它的性质改写成公开契约测试，进 harness 相同的独立 target。
 
@@ -238,8 +238,8 @@ foo/tests/
 
 `foo.rs` 或 `foo/mod.rs` 里的 `#[cfg(test)] mod tests;` 都解析到 `foo/tests.rs`，它的子模块解析到 `foo/tests/`。
 两种模块入口都可以：一个具名实现文件加一个测试模块时，沿用 `foo.rs` 与 `foo/tests.rs`；已有目录式的子系统沿用 `mod.rs`。
-现有的例子是 `novarocks/value-arrays/src/storage/mod.rs` 与同目录的 `tests.rs`，以及
-`novarocks/functions/src/arithmetic/decimal.rs` 与 `arithmetic/decimal/tests.rs`。
+现有的例子是 `novarocks/scalar/value-arrays/src/storage/mod.rs` 与同目录的 `tests.rs`，以及
+`novarocks/scalar/functions/src/arithmetic/decimal.rs` 与 `arithmetic/decimal/tests.rs`。
 
 独立文件的理由是构建行为。非测试构建不读取 `tests.rs`，修改它不会让这个 crate 的库和所有下游失效；
 修改写在生产文件里的内联测试则会。底层 crate 的下游很多，这个差别直接决定改一个测试要重编多少东西。
@@ -247,13 +247,13 @@ foo/tests/
 规则：
 
 - 内联 `mod tests { ... }` 只用于不需要任何 helper 的少量断言。一旦需要构造函数、fixture 或第二个主题，移到独立文件。
-  Functions 里有两组实例（路径相对 `novarocks/functions/src/`）：`builtin/value_conversion.rs` 与 `builtin/round_cast_text.rs`
+  Functions 里有两组实例（路径相对 `novarocks/scalar/functions/src/`）：`builtin/value_conversion.rs` 与 `builtin/round_cast_text.rs`
   的内联块各有多个场景和顶层 helper，已移到各自的 `tests.rs`；`decimal_text.rs` 与 `date_float_cast.rs` 的内联块
   都只有一个短断言、没有 helper，保留内联。行数不是判断标准。向一个已经带 helper 的内联块加用例时，先把它整体移到独立文件。
 - 测试主题的清单放在测试树里：测试树的根（`tests.rs`）声明它的子模块，不在生产 `mod.rs` 里逐个列出
   `#[cfg(test)] mod xxx_tests;`。已有的 `tests` 模块要承载多个主题时，它自己成为根，继续保留原有的断言与 helper；
   子文件用显式的 `super::super::` 访问被测模块，不经根的通配导入转取，以免根里的 helper 遮蔽被测模块的同名私有项。
-  `novarocks/functions/src/cast/tests.rs` 与 `cast/tests/` 是这种写法。
+  `novarocks/scalar/functions/src/cast/tests.rs` 与 `cast/tests/` 是这种写法。
 - 不用 `#[path]` 把兄弟文件接成测试模块，不新建 `foo_tests.rs` 这样的平铺兄弟文件。生产模块经 `#[path]` 从非标准位置
   加载、又要接测试树时，先把生产文件移到标准位置（只改路径，内容不变），再用标准写法接入。`#[path]` 有真实理由时保留，
   例如按平台或 cfg 选择实现文件，或者这个文件被多个 package 经 `#[path]` 引入；这时测试入口写成
@@ -372,7 +372,7 @@ SQL、parser 与应用层 crate 的改动不会因为这张表而选中 Executio
 才完全成立，见[接缝测试 package](#接缝测试-package) 末尾。
 
 **Execution 自己的输入。** Execution 的算子、管线与求值宿主绑定可经物理计划片段与局部编译器取得 `LocalProgram`，
-例如 `novarocks/execution/src/exec/expr/fixtures.rs` 的本地程序 fixture。这些断言按第 3 问放在 Execution。
+例如 `novarocks/execution/kernel/src/exec/expr/fixtures.rs` 的本地程序 fixture。这些断言按第 3 问放在 Execution。
 表达式求值自身的输入是 `CompiledExprSet`。在 `novarocks-expression` 内，用 `BoundExprSetBuilder`、显式环境、冻结输入布局和纯编译入口构造；
 公共求值行为放进 `tests/it`，需要观察私有状态的放在求值器白盒树。
 
@@ -400,10 +400,10 @@ Execution 保有算子与真实宿主绑定的原边界。接缝 package 的允�
 
 **过渡期的依赖。** 接缝 package 与 SQL 的编译输入建立之前，Execution 里已有不少测试依赖这些输入与链路 helper。
 它们尚未迁走，Execution 因此暂时 dev 依赖 `novarocks-sql-testkit` 与接缝 package 的 lib，并在原位置保留转调，
-例如 `novarocks/execution/src/exec/expr/sql_test_source.rs` 从 `novarocks-sql-testkit` 转出 SQL 输入与单元定义视图，
+例如 `novarocks/execution/kernel/src/exec/expr/sql_test_source.rs` 从 `novarocks-sql-testkit` 转出 SQL 输入与单元定义视图，
 从 `tests/compile-to-execute` 的 lib 转出编译结果视图。Execution 的 dev 依赖里，除生产者表中的
 `novarocks-local-compiler` 与 `novarocks-physical-plan` 外，其余 workspace 成员都越出允许范围，包括 `novarocks-sql`、
-`novarocks-parser`、`novarocks-query-application`、`novarocks-plan-codec` 等。新测试不经由转调，也不使用这些依赖；
+`novarocks-sql-parser`、`novarocks-query`、`novarocks-plan-codec` 等。新测试不经由转调，也不使用这些依赖；
 转调与依赖在最后的使用方随改动迁走时删除，已经没有使用方的依赖直接删除。它们迁走之前，改这些 crate 仍会选中
 Execution 及其下游的测试。
 
@@ -438,11 +438,11 @@ testkit 构造领域输入，也可以按 ADR-0140 承载跨实现共用的行�
    [测试控制 ADR-0175](../../adr/ADR-0175-test-capabilities-and-finite-role-authorization.md) 与
    [ADR-0181](../../adr/ADR-0181-unified-development-capabilities-and-executable-provenance.md)。
 2. 它必须触及 owner 的私有项吗？是，则在 owner 内放开发 cfg 门控、以 `_for_test` 结尾的 `pub` 函数，只转调私有项，
-   不写输入构造逻辑。例如 `novarocks/execution/src/exec/operators/compiled_expression.rs` 的
+   不写输入构造逻辑。例如 `novarocks/execution/kernel/src/exec/operators/compiled_expression.rs` 的
    `prepare_project_factory_for_test`，供 Native Adapter 的测试使用。如果这份支持本身是一份被 owner 白盒测试共用的输入构造，
    直接按第 3 步放进门控 testkit 模块：门控模块在 owner 内，可以使用私有项。本 crate 的 `tests/it/` 不使用薄入口。
 3. 同一份输入也被 owner 的 `src/` 白盒测试使用吗？是，则放在 owner 内开发 cfg 门控的 testkit 模块，保持单份。例如
-   `novarocks/plan-codec/src/physical_package_v2.rs` 的 `test_support` 模块，被 Plan Codec 自己的白盒测试和其他 crate 的测试共用。
+   `novarocks/execution/plan-codec/src/physical_package_v2.rs` 的 `test_support` 模块，被 Plan Codec 自己的白盒测试和其他 crate 的测试共用。
    门控模块只能使用 owner 的生产依赖；需要闭包之外的依赖时转到第 4 步。
 4. 其余情况放 testkit crate；需要 owner 生产闭包之外的依赖时，也只能用 testkit crate。例如 `novarocks/sql/testkit`
    （`novarocks-sql-testkit`）只用 SQL 的公共 API 构造编译输入，SQL 自己的白盒测试不使用它。testkit crate 带入的依赖
@@ -456,7 +456,7 @@ testkit 构造领域输入，也可以按 ADR-0140 承载跨实现共用的行�
 - owner 的白盒测试也要用时写 `#[cfg(any(test, novarocks_dev_controls))]`，只给其他 crate 用时写 `#[cfg(novarocks_dev_controls)]`。
   `novarocks_dev_controls` 由实际的 debug assertions 决定，不是 Cargo feature，标准 release 不包含它，机制见 ADR-0181。
 - 这个 cfg 只在 `build.rs` 调用共享 build helper 的 crate 里存在：`build.rs` 经 `#[path]` 引入
-  `build-support/development.rs` 并调用 `development::emit()`，写法见 `novarocks/execution/build.rs`。不是每个 crate 都有它；
+  `build-support/development.rs` 并调用 `development::emit()`，写法见 `novarocks/execution/kernel/build.rs`。不是每个 crate 都有它；
   在没有的 crate 里放门控代码之前，先在同一个改动里加上这个 `build.rs`。否则 lib 单元测试会因 `unexpected_cfgs` 在
   Clippy 中失败，本 crate 的 `tests/it` 也看不到门控项。
 - 门控代码编在库的非测试构建里，只能使用 owner 的生产依赖；修改它会让 owner 及其下游在 dev 构建中重编。
@@ -644,7 +644,7 @@ nextest 用 binary ID 标识测试：lib 单元测试是 `<package>`，集成 ta
 下面的用例演示判定程序。A～D、J～L、O、P 取自现有代码，其余是假设的新测试。
 
 **A：SQL 编译 `SELECT concat(a,b,c) FROM t` 后检查计划的参数个数与类型顺序。**
-现位于 `novarocks/execution/src/exec/expr/f3_concat_trim_sql_boundary_tests.rs`。第 1 问：它只调用 SQL 编译器这一个入口，
+现位于 `novarocks/execution/kernel/src/exec/expr/f3_concat_trim_sql_boundary_tests.rs`。第 1 问：它只调用 SQL 编译器这一个入口，
 之后只是读取产物，owner 是 SQL。第 2 问：只需要 SQL 闭包内的 crate。第 3 问：断言与输入都能经 SQL 的公共 API 表达。
 第 4 问：不需要。结果：SQL 的 `tests/it/`，输入取自 `novarocks-sql-testkit`。它目前是存量，由改动到它的任务迁走。
 
@@ -658,14 +658,14 @@ nextest 用 binary ID 标识测试：lib 单元测试是 `<package>`，集成 ta
 沿链的求值入口由 `novarocks-expression` 提供。SQL 与 Plan Codec 越出 Expression 的测试允许范围。
 期望值相对原 SQL 文本陈述，结果归接缝 package 的 `tests/compile-to-execute/tests/it/signed_cast_nullability.rs`。
 测试通过 `try_new_with_allocator` 和计数分配器观察求值结束后的分配结算。
-真实查询资金的准入与结算继续由 `novarocks/execution/src/runtime/scalar_memory_tests.rs` 断言，
-`Chunk` 输入适配的来源观察归 `novarocks/execution/src/exec/operators/compiled_expression/tests/input_adapter.rs`。
+真实查询资金的准入与结算继续由 `novarocks/execution/kernel/src/runtime/scalar_memory_tests.rs` 断言，
+`Chunk` 输入适配的来源观察归 `novarocks/execution/kernel/src/exec/operators/compiled_expression/tests/input_adapter.rs`。
 
 **D：Query Application 冻结 SQL 产出的结果声明，并拒绝与声明不符的输出。**
 第 1 问：它先调用 SQL 编译，再调用 Query Application 的冻结入口，最下游是 Query Application；对 SQL 声明的检查是前置条件，
 整个测试归 Query Application，不拆。第 2 问：Query Application 生产依赖 SQL，SQL 输入取自 `novarocks-sql-testkit`。
 第 3 问：用的是 Query Application 的公共 API。结果：Query Application 的 `tests/it/`，即现在的
-`novarocks/query-application/tests/it/frozen_output_contract.rs`。
+`novarocks/query/statements/tests/it/frozen_output_contract.rs`。
 
 **E：新增，验证某个哈希表的私有探测序列在冲突下的行为。**
 第 1 问：owner 是哈希表所在的 crate。第 2 问：在闭包内。第 3 问：探测序列是内部状态，公开入口观察不到。
@@ -710,7 +710,7 @@ nextest 用 binary ID 标识测试：lib 单元测试是 `<package>`，集成 ta
 先把生产文件移到标准位置（只改路径，内容不变），再用 `#[cfg(test)] mod tests;` 接入。`#[path]` 有真实理由时保留，
 测试入口写成 `#[cfg(test)] #[path = "<实现文件名>/tests/mod.rs"] mod tests;`，见[白盒测试的形态](#白盒测试的形态)。
 
-**O：修复有符号整数运算的控制错误传播缺陷时，改到了 `novarocks/functions/src/arithmetic/tests.rs` 里的相关测试。**
+**O：修复有符号整数运算的控制错误传播缺陷时，改到了 `novarocks/scalar/functions/src/arithmetic/tests.rs` 里的相关测试。**
 这些测试调用公开的 `PreparedArithmeticRecipe::evaluate_row`，留在白盒只因用了 crate 私有的简写 `invalid()`、`internal()`
 构造注入的失败。按存量测试的迁移：新增的回归测试与被改到的测试都改用公开的失败类型构造输入，写进 Functions 的
 `tests/it/`；旧测试在同一个改动里删除，并写明每条性质由哪个新测试断言。同一模块里没被改到的 `decimal/tests.rs` 与

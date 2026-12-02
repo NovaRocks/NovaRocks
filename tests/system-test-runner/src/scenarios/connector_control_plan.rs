@@ -308,7 +308,7 @@ impl Owner {
                 let owners = if role == RoleSlot::Frontend {
                     &[
                         "novarocks-server",
-                        "novarocks-frontend-application",
+                        "novarocks-frontend",
                         "novarocks-native-adapter",
                     ][..]
                 } else {

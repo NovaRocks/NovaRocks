@@ -37,7 +37,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
 };
 use novarocks_execution_contract::ParticipationRef;
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     control::ControlEffect,
     creation::PayloadId,
     participation::{ParticipationEffect, ParticipationInput},

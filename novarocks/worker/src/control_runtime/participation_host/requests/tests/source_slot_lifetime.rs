@@ -30,7 +30,7 @@ use novarocks_execution_contract::{
     TaskConclusionProposal, TaskFailurePhase,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
-use novarocks_worker_protocol::proposal_summary::CutError;
+use novarocks_worker_decisions::proposal_summary::CutError;
 use std::{
     num::NonZeroU16,
     sync::atomic::{AtomicUsize, Ordering},

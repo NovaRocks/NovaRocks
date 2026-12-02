@@ -924,12 +924,12 @@ impl std::error::Error for KeyedDocumentReadError {
 pub const LEGACY_KEYED_DOCUMENT_FORMAT: std::num::NonZeroU16 =
     std::num::NonZeroU16::new(916).unwrap();
 
-impl novarocks_failure_contract::FailureProjection for KeyedDocumentReadError {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{FailureClass, FailureFact, FailureReason, domain};
+impl novarocks_failure_types::FailureProjection for KeyedDocumentReadError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
         match self {
             Self::Invalid(error) => {
-                novarocks_failure_contract::FailureProjection::failure_fact(error)
+                novarocks_failure_types::FailureProjection::failure_fact(error)
             }
             Self::LegacyFormat { .. } => FailureFact::new(
                 FailureClass::Unsupported,
@@ -1122,7 +1122,7 @@ mod tests {
 
     #[test]
     fn invalid_keyed_read_delegates_the_actual_connector_fact() {
-        use novarocks_failure_contract::{FailureProjection, SharedFailureCause};
+        use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         let connector = ConnectorError::compile_interruption(
             novarocks_type_contract::CompileControlError::Cancelled,
         );
@@ -1147,7 +1147,7 @@ mod tests {
 
     #[test]
     fn legacy_keyed_format_authors_its_own_unsupported_metadata_fact() {
-        use novarocks_failure_contract::{
+        use novarocks_failure_types::{
             FailureClass, FailureProjection, SharedFailureCause, domain,
         };
         let legacy = KeyedDocumentReadError::LegacyFormat {

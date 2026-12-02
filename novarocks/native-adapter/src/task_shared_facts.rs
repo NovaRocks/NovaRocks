@@ -31,7 +31,7 @@ use novarocks_execution_contract::task_execution::status::TaskFailureCategory;
 #[cfg(test)]
 use novarocks_proto_codec::catalog::CatalogSet;
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 #[cfg(test)]
 use novarocks_spi::connector::CatalogProperties;
 use novarocks_task_codec::domain::{WireCredential, stored_credential, stored_message};
@@ -49,7 +49,7 @@ const RELEASE_RUNTIME_FILTER_EVIDENCE_DOMAIN_TAG: &[u8] =
 pub fn catalog_bindings(
     payload: &dyn CodecOwnedContent,
 ) -> Result<Vec<CatalogProperties>, HostRejection> {
-    let raw = stored_message::<novarocks_proto_models::catalog::CatalogSet>(payload)
+    let raw = stored_message::<novarocks_proto::catalog::CatalogSet>(payload)
         .ok_or_else(|| carrier_mismatch(SharedFactCarrier::Catalog))?;
     CatalogSet::parse(raw.clone())
         .and_then(|catalog_set| catalog_set.catalogs())
@@ -175,7 +175,7 @@ mod tests {
     };
     use novarocks_execution_contract::task_execution::operation::CredentialUpdate;
     use novarocks_proto_codec::FieldPath;
-    use novarocks_proto_models::{catalog, filter, novarocks as proto};
+    use novarocks_proto::{catalog, filter, novarocks as proto};
     use novarocks_task_codec::domain::{WireContent, WireCredential};
     use novarocks_worker::{
         FrozenCodecContent, ReleasedParticipationEvidence, RuntimeFilterReleaseObservation,

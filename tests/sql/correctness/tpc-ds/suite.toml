@@ -7,7 +7,7 @@ dataset = "tpc-ds"
 scale = "1GB"
 
 [impact]
-paths = ["novarocks/sql/**", "novarocks/execution/**"]
+paths = ["novarocks/sql/planner/**", "novarocks/sql/testkit/**", "novarocks/execution/kernel/**"]
 
 [reuse]
 scope = "suite"

@@ -16,7 +16,7 @@
 // under the License.
 
 use arrow_schema::DataType;
-use novarocks_result_contract::{NativeRenderType, RenderField, RenderPresentation};
+use novarocks_result_types::{NativeRenderType, RenderField, RenderPresentation};
 use novarocks_type_contract::{
     FunctionValueType, ValueLogicalType,
     result_render_type::{render_field_matches_declaration, render_field_matches_storage},

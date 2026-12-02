@@ -302,7 +302,7 @@ impl PreparationCustody {
     ) -> Result<(Self, PreparationJob), (PreparationAdoptionError, TaskCreationInput)> {
         let (task, reservation) = match &ticket.effect {
             WorkerAction::Participation(
-                novarocks_worker_protocol::participation::ParticipationEffect::EnqueuePreparation {
+                novarocks_worker_decisions::participation::ParticipationEffect::EnqueuePreparation {
                     task,
                     reservation,
                     ..

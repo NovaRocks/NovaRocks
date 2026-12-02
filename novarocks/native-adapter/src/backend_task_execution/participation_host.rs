@@ -64,7 +64,7 @@ use novarocks_execution_contract::task_execution::operation::ParticipationDomain
 use novarocks_execution_contract::task_execution::status::TaskFailureCategory;
 use novarocks_proto_codec::lifecycle::QueryTerminationReason;
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_spi::connector::{
     CatalogProperties, ConnectorExecutionRoleBinding, ConnectorStorageResolver,
 };
@@ -1743,7 +1743,7 @@ impl novarocks_execution_contract::failure::FailureProjection for DynamicFilterN
 use novarocks_execution::runtime::task::io::{TaskEvent, TaskEventSink};
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
 use novarocks_execution_contract::task_execution::domain::{CodecOwnedContent, DomainVersion};
-use novarocks_proto_models::filter;
+use novarocks_proto::filter;
 use novarocks_types::UniqueId;
 
 use crate::backend_task_execution::execution_host::TaskParticipationFacts;
@@ -2125,7 +2125,7 @@ mod tests {
     use novarocks_proto_codec::FieldPath;
     use novarocks_proto_codec::catalog::CatalogSet;
     use novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor;
-    use novarocks_proto_models::{filter, novarocks as proto};
+    use novarocks_proto::{filter, novarocks as proto};
     use novarocks_spi::connector::{
         CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
         CredentialLeaseDescriptor, CredentialLeaseProvider, StorageAccessDomainId,

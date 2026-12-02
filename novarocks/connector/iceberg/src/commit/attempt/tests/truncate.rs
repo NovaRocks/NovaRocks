@@ -18,8 +18,8 @@
 use super::*;
 use crate::commit::filter_delete::FilterDeletePreparer;
 use crate::commit::model::CommitProtocol;
-use novarocks_failure_contract::FailureProjection;
-use novarocks_failure_contract::connector_reason::{
+use novarocks_failure_types::FailureProjection;
+use novarocks_failure_types::connector_reason::{
     ICEBERG_COMMIT_ERROR, ICEBERG_COMMIT_STATE_UNKNOWN, ICEBERG_COMMIT_VALIDATION_CONFLICT,
 };
 

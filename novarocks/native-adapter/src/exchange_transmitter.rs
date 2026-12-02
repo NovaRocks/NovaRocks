@@ -10,7 +10,7 @@ use novarocks_execution::runtime::task::io::exchange_unit::ExchangeCallActivity;
 
 use novarocks_proto_codec::FieldPath;
 #[cfg(test)]
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use prost::Message;
 use tokio_util::sync::CancellationToken;
 
@@ -291,7 +291,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             || notice.sender_count == 0
             || stream.source().sender_ordinal() >= notice.sender_count
             || self.runtime.native_trust().local_process_identity()
-                != Some(novarocks_native_trust::NativeProcessIdentity::Backend(
+                != Some(novarocks_rpc_trust::NativeProcessIdentity::Backend(
                     stream.source().task().backend_process_id(),
                 ))
         {
@@ -347,7 +347,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         };
         let local = self.runtime.native_trust().local_process_identity();
         if local
-            != Some(novarocks_native_trust::NativeProcessIdentity::Backend(
+            != Some(novarocks_rpc_trust::NativeProcessIdentity::Backend(
                 stream.source().task().backend_process_id(),
             ))
         {
@@ -497,7 +497,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         let local = self.runtime.native_trust().local_process_identity();
         if streams.iter().any(|stream| {
             local
-                != Some(novarocks_native_trust::NativeProcessIdentity::Backend(
+                != Some(novarocks_rpc_trust::NativeProcessIdentity::Backend(
                     stream.source().task().backend_process_id(),
                 ))
         }) {
@@ -549,7 +549,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             && first.source().task().query_execution_id()
                 == first.destination().query_execution_id()
             && local
-                == Some(novarocks_native_trust::NativeProcessIdentity::Backend(
+                == Some(novarocks_rpc_trust::NativeProcessIdentity::Backend(
                     first.destination().backend_process_id(),
                 ))
             && matches!(
@@ -1108,7 +1108,7 @@ pub(crate) mod tests {
         let runtime = crate::backend_test_support::test_backend_data_runtime();
         runtime
             .native_trust()
-            .bind_process_identity(novarocks_native_trust::NativeProcessIdentity::Backend(
+            .bind_process_identity(novarocks_rpc_trust::NativeProcessIdentity::Backend(
                 stream.source().task().backend_process_id(),
             ))
             .unwrap();
@@ -1201,7 +1201,7 @@ pub(crate) mod tests {
         let runtime = crate::backend_test_support::test_backend_data_runtime();
         runtime
             .native_trust()
-            .bind_process_identity(novarocks_native_trust::NativeProcessIdentity::Backend(
+            .bind_process_identity(novarocks_rpc_trust::NativeProcessIdentity::Backend(
                 stream.source().task().backend_process_id(),
             ))
             .unwrap();

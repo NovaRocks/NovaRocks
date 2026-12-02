@@ -20,7 +20,7 @@ use std::io;
 use std::sync::{Mutex, MutexGuard};
 
 use novarocks_execution_contract::native_result_support::NativeResultSupportGeometry;
-use novarocks_native_trust::NativeProcessIdentity;
+use novarocks_rpc_trust::NativeProcessIdentity;
 use novarocks_proto_codec::native_rpc::{
     FrontendNativeLane, NATIVE_METHODS, NativeDirection, NativeEndpointDomain, NativeTrafficClass,
 };

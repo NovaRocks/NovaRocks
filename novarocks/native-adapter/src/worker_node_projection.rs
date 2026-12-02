@@ -18,7 +18,7 @@
 //! Pure projection shared by the Node's bounded source and Native delivery.
 //! No clock, I/O, opaque getter or captured application owner enters this port.
 
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::operation::{
     CoveredCatchUpComplete, CoveredStatusStreamEvent, CoveredStatusStreamFact,
     NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES, covered_quiesce_fact_size_bound,

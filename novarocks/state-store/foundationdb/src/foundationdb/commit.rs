@@ -62,7 +62,7 @@ use super::codec::{KeyspaceCodec, REVISION_BYTES};
 use super::metrics::{ProviderMetrics, ProviderOperation, ProviderOutcome};
 use super::txn::create_raw_transaction_with_observer;
 use crate::runtime::{FoundationDbDatabaseRegistration, FoundationDbOperationPermit};
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptId, AttemptOutcome, CommitOutcome, CommitReceipt, InDoubtAdjudicator, StateStoreError,
     StateStoreErrorKind, StateStoreLimits, StoreRevision, WriteAttempt,
 };
@@ -522,7 +522,7 @@ async fn publish_and_release(
 
 /// The provider's in-doubt callback.
 ///
-/// It is a separate object because [`novarocks_state_store_api::AttemptSupervisor`]
+/// It is a separate object because [`novarocks_state_store::AttemptSupervisor`]
 /// needs an adjudicator at construction while the store needs the supervisor,
 /// so both share the opened instance's lease rather than one owning the other.
 pub(super) struct FoundationDbEvidence {

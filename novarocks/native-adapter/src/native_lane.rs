@@ -676,7 +676,7 @@ pub(crate) enum NativeDial {
 /// an established connection follows its IO until the IO is dropped. The
 /// handshake position covers DNS, TCP and TLS and returns once the IO exists.
 pub(crate) fn admitted_connector_service(
-    connector: novarocks_native_trust::NativeEndpointConnector,
+    connector: novarocks_rpc_trust::NativeEndpointConnector,
     admission: Option<NativeTransportAdmission>,
     dial: NativeDial,
 ) -> impl Service<
@@ -713,7 +713,7 @@ pub(crate) fn admitted_connector_service(
 
 /// A Frontend's admitted connector for one Backend lane.
 pub fn frontend_lane_connector(
-    connector: novarocks_native_trust::NativeEndpointConnector,
+    connector: novarocks_rpc_trust::NativeEndpointConnector,
     admission: NativeTransportAdmission,
     lane: FrontendNativeLane,
 ) -> impl Service<

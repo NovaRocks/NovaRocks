@@ -34,7 +34,7 @@ use novarocks_control_runtime_core::{
     identity::{ConsumerId, ScopeId, WorkId},
 };
 use novarocks_execution_contract::{OperationOutcome, TaskIdentity};
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     creation::AdmissionRefusal,
     participation::{ParticipationInput, PhysicalFact},
     proposal_summary::CutId,
@@ -772,8 +772,8 @@ mod tests {
         TaskDescriptor,
     };
     use novarocks_types::UniqueId;
-    use novarocks_worker_protocol::participation::ParticipationCommand;
-    use novarocks_worker_protocol::{creation::PayloadId, participation::ParticipationEffect};
+    use novarocks_worker_decisions::participation::ParticipationCommand;
+    use novarocks_worker_decisions::{creation::PayloadId, participation::ParticipationEffect};
     use std::{any::Any, num::NonZeroUsize, sync::atomic::AtomicUsize};
 
     #[derive(Debug)]
@@ -1035,7 +1035,7 @@ mod tests {
             ParticipationInput::ApplyTaskClose {
                 task: host.port().identity(),
                 generation: epoch,
-                intent: novarocks_worker_protocol::participation::TaskCloseIntent::Abort(
+                intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
                     novarocks_execution_contract::AbortCause::LeaseExpired,
                 ),
             },
@@ -1165,7 +1165,7 @@ mod tests {
             .expect("the exact Core receipt and effects exit cannot substitute for author return");
         assert_eq!(
             missing_return.error,
-            CausalError::Cut(novarocks_worker_protocol::proposal_summary::CutError::ExitUnobserved)
+            CausalError::Cut(novarocks_worker_decisions::proposal_summary::CutError::ExitUnobserved)
         );
         // The original event/input is already Committed and retired. Its
         // phase-independent binding must still accept this same late token.
@@ -1324,7 +1324,7 @@ mod tests {
             .expect("a held return token does not mark original capture exit");
         assert_eq!(
             missing_return.error,
-            CausalError::Cut(novarocks_worker_protocol::proposal_summary::CutError::ExitUnobserved)
+            CausalError::Cut(novarocks_worker_decisions::proposal_summary::CutError::ExitUnobserved)
         );
         host.observe_loading_author_return(loaded_return).unwrap();
         // The original host consumer was already consumed above. Preserve the
@@ -1457,8 +1457,8 @@ mod tests {
             effect,
             WorkerAction::Reply(reply)
                 if matches!(reply.body.as_ref(),
-                    novarocks_worker_protocol::participation::ParticipationReplyBody::Verdict(
-                        novarocks_worker_protocol::participation::RequestResult::Outcome(
+                    novarocks_worker_decisions::participation::ParticipationReplyBody::Verdict(
+                        novarocks_worker_decisions::participation::RequestResult::Outcome(
                             OperationOutcome::LeaseExpired)))
         )));
         assert!(!host.observe_loading_exit().unwrap());

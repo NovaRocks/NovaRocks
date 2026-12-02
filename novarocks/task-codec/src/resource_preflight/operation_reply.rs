@@ -182,7 +182,7 @@ fn task_ack(raw: &[u8], domains: &mut usize) -> ScanResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_proto_models::novarocks as wire;
+    use novarocks_proto::novarocks as wire;
     use prost::Message;
 
     #[test]

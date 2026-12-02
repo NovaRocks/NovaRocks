@@ -42,7 +42,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
 };
 use novarocks_execution_contract::ParticipationRef;
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     control::ControlInput,
     lease::{MonotonicInstant, RequestHorizon},
     participation::{ParticipationEffect, ParticipationInput},
@@ -82,7 +82,7 @@ pub(crate) struct ParticipationLifecycle {
     retained: bool,
     // Frozen observation from the original committed compaction fact, never
     // reconstructed from a directory address or a failed Core.
-    compact_inventory: Option<novarocks_worker_protocol::retention::RetainedParticipationInventory>,
+    compact_inventory: Option<novarocks_worker_decisions::retention::RetainedParticipationInventory>,
     failed_custodian: bool,
     expired: bool,
     failed_intent: Option<ControlLifecycleFact>,

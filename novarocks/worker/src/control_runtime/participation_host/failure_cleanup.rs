@@ -20,7 +20,7 @@
 use super::*;
 use crate::control_runtime::adopted_cleanup::AdoptedCleanupEffect;
 use crate::control_runtime::participation_host::ParticipationIoHandoffError;
-use novarocks_worker_protocol::participation::ParticipationEffect;
+use novarocks_worker_decisions::participation::ParticipationEffect;
 
 impl ParticipationHostRecord {
     /// Finish this finite binding pass before Task source/header retirement.

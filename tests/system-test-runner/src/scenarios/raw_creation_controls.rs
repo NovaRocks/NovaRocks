@@ -22,7 +22,7 @@ use novarocks_cluster_harness::test_sessions::{
     ClusterTestSessionPlan, RoleLaunchReference, RoleSlot,
 };
 use novarocks_failpoint::{session::DomainGrant, target_binding::RoleProcessReceipt};
-use novarocks_proto_models::common;
+use novarocks_proto::common;
 use novarocks_types::{BackendProcessId, FrontendProcessId};
 use serde_json::json;
 use std::{sync::Mutex, time::Instant};

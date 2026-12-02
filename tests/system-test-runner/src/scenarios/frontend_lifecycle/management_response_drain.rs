@@ -117,7 +117,7 @@ impl Scenario for ManagementResponseDrain {
         for (launch, role_owner, bearer, gather, drain) in [
             (
                 &frontend,
-                "novarocks-frontend-application",
+                "novarocks-frontend",
                 &bearers.frontend,
                 &bearers.fe_gather,
                 None,

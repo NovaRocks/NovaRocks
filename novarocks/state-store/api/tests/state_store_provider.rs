@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptId, AttemptOutcome, AttemptSupervisor, InDoubtAdjudicator, ReadTransaction, StateStore,
     StateStoreError, StateStoreErrorKind, StateStoreLimits, StateStoreOpenRequest,
     StateStoreProviderDescriptor, StateStoreProviderFactory, StateStoreProviderId,
@@ -30,8 +30,8 @@ use novarocks_state_store_api::{
     WriteTransaction,
 };
 
-const TEST_CAPACITY: novarocks_state_store_api::StateStoreCapacity =
-    novarocks_state_store_api::StateStoreCapacity::new(
+const TEST_CAPACITY: novarocks_state_store::StateStoreCapacity =
+    novarocks_state_store::StateStoreCapacity::new(
         8 * 1024,
         64 * 1024,
         4 * 1024 * 1024,

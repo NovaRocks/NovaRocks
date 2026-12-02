@@ -162,7 +162,7 @@ const FRONTEND_LISTENERS: u64 = 1;
 const FRONTEND_REFUSALS: u64 = 1;
 
 fn dns_positions() -> io::Result<u64> {
-    u64::try_from(novarocks_native_trust::NATIVE_DNS_RESOLUTION_POSITIONS)
+    u64::try_from(novarocks_rpc_trust::NATIVE_DNS_RESOLUTION_POSITIONS)
         .map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 

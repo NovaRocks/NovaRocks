@@ -36,8 +36,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{QueryLifecycleStatementObservation, TestClusterOwner};
-use novarocks_native_trust::NativeEndpointConnector;
-use novarocks_proto_models::{common, novarocks as proto};
+use novarocks_rpc_trust::NativeEndpointConnector;
+use novarocks_proto::{common, novarocks as proto};
 use novarocks_test_trino_client::{
     CancelHandle, PendingStatement, StatementFailure, StatementResult, TrinoError, TrinoValue,
 };
@@ -785,7 +785,7 @@ pub(super) fn compiled_fragment(
 ) -> proto::FrozenFragment {
     use arrow_array::Int64Array;
     use arrow_schema::{DataType, Field};
-    use novarocks_expression_contract::{ExprKind, RootOrdinal, RootScope};
+    use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
     use novarocks_functions::{ConstantPool, FunctionValueType};
     use novarocks_physical_plan::*;
     use novarocks_type_contract::{
@@ -932,21 +932,21 @@ pub(super) fn compiled_fragment(
     }
     let sink = match sink {
         RawSink::CountOnly => FragmentSink::RootResult(Box::new(
-            novarocks_result_contract::RootOutputContract::new(
-                novarocks_result_contract::RootProfileId::V1,
-                novarocks_result_contract::FrozenRootOutput::CountOnly,
+            novarocks_result_types::RootOutputContract::new(
+                novarocks_result_types::RootProfileId::V1,
+                novarocks_result_types::FrozenRootOutput::CountOnly,
             ),
         )),
         RawSink::ClientRows => {
-            use novarocks_result_contract::{
+            use novarocks_result_types::{
                 ClientRenderSchema, FrozenRootOutput, NativeRenderType, RenderColumn, RenderField,
                 RenderPresentation, RootOutputContract, RootProfileId,
             };
             // This fixture authors one actual non-null I64 root occurrence.
             // LocalCompiler binds its slot from the original native layout.
             let schema = ClientRenderSchema::try_new(
-                novarocks_result_contract::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_contract::TrinoJsonFacts {
+                novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                    novarocks_result_types::TrinoJsonFacts {
                         parametric_datetime: true,
                         parametric_interval: false,
                         variant: true,
@@ -2166,7 +2166,7 @@ impl Scenario for NormalCloseRetainedAdmission {
         let exchange_trust = context.handle().native_backend_probe_trust()?;
         let exchange_authorization = authorization_header(&exchange_trust)?;
         let source_process = match exchange_trust.local_process_identity() {
-            Some(novarocks_native_trust::NativeProcessIdentity::Backend(process)) => process,
+            Some(novarocks_rpc_trust::NativeProcessIdentity::Backend(process)) => process,
             _ => bail!("Exchange probe requires its authenticated backend process"),
         };
         let retained = RawBackendSession::establish(context, 0)?;

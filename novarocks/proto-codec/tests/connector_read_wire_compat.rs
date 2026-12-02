@@ -24,7 +24,7 @@ use novarocks_proto_codec::connector_read::{
     decode_tuple_domain, encode_tuple_domain,
 };
 use novarocks_proto_codec::{FieldPath, ProtocolErrorKind};
-use novarocks_proto_models::{
+use novarocks_proto::{
     catalog as catalog_dto, connector_common as common_dto, connector_read as dto,
 };
 use novarocks_spi::connector::read_stack::{

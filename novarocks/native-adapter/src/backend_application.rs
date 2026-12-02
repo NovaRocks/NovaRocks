@@ -16,7 +16,7 @@ use novarocks_execution_contract::{
 };
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_memory::MemoryAuthority;
-use novarocks_native_trust::{NativeProcessIdentity, NativeTrust};
+use novarocks_rpc_trust::{NativeProcessIdentity, NativeTrust};
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
 use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 use novarocks_spi::connector::{CatalogProperties, ConnectorExecutionRoleBindingFactory};
@@ -1211,7 +1211,7 @@ impl BackendApplicationHost {
             let root_support =
                 novarocks_execution_contract::native_result_support::BoundedRootSupport::new(
                     process_descriptor.control_endpoint().clone(),
-                    novarocks_result_contract::RootProfileId::V1,
+                    novarocks_result_types::RootProfileId::V1,
                 );
             let process_descriptor = process_descriptor
                 .with_bounded_root_support(root_support)
@@ -1654,8 +1654,8 @@ mod tests {
     use novarocks_native_adapter::backend_test_support::test_backend_native_trust;
     use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
     use novarocks_native_adapter::{BackendDataRuntime, BackendNativeTransport};
-    use novarocks_proto_models::novarocks as protocol;
-    use novarocks_proto_models::novarocks::{HeartbeatRequest, HeartbeatResponse};
+    use novarocks_proto::novarocks as protocol;
+    use novarocks_proto::novarocks::{HeartbeatRequest, HeartbeatResponse};
     use novarocks_types::{AdvertiseEndpoint, BackendProcessId, NativeEndpoint};
     use novarocks_worker::{CatalogManagerConfig, WorkerResultRetainedLimits};
 
@@ -1910,7 +1910,7 @@ mod tests {
         };
         use novarocks_proto_codec::FieldPath;
         use novarocks_proto_codec::catalog::CatalogSet;
-        use novarocks_proto_models::filter;
+        use novarocks_proto::filter;
         use novarocks_task_codec::domain::{WireContent, WireCredential};
         use novarocks_types::identity::FrontendProcessId;
         use novarocks_worker::SharedFactsRequest;
@@ -2346,7 +2346,7 @@ mod tests {
 
         let frontend_caller = test_backend_native_trust();
         frontend_caller
-            .bind_process_identity(novarocks_native_trust::NativeProcessIdentity::Frontend(
+            .bind_process_identity(novarocks_rpc_trust::NativeProcessIdentity::Frontend(
                 novarocks_types::FrontendProcessId::new_v7(),
             ))
             .unwrap();
@@ -2620,7 +2620,7 @@ mod tests {
             participation: Some(encode_participation_ref(participation)),
             descriptor: Some(protocol::TaskDescriptor {
                 identity: Some(encode_task_identity(identity)),
-                task_key: Some(novarocks_proto_models::common::UniqueId { hi: 41, lo: 42 }),
+                task_key: Some(novarocks_proto::common::UniqueId { hi: 41, lo: 42 }),
                 pipeline_dop: 1,
                 split_plan_nodes: Vec::new(),
                 topology: Some(protocol::TaskExchangeTopology::default()),

@@ -21,7 +21,7 @@ use crate::scenario::{Scenario, ScenarioContext};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason, domain};
-use novarocks_proto_models::{novarocks as proto, result as result_proto};
+use novarocks_proto::{novarocks as proto, result as result_proto};
 use prost::Message;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -86,7 +86,7 @@ struct HealthQuery {
 fn foreign_root_task() -> proto::TaskIdentity {
     proto::TaskIdentity {
         query_execution_id: Some(proto::QueryExecutionId {
-            query_id: Some(novarocks_proto_models::common::UniqueId { hi: 1, lo: 2 }),
+            query_id: Some(novarocks_proto::common::UniqueId { hi: 1, lo: 2 }),
             attempt_id: 1,
         }),
         stage_id: 1,

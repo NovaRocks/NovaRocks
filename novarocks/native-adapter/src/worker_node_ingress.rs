@@ -26,7 +26,7 @@ use novarocks_execution_contract::{
     AdmissionTicketId, OperationOutcome, ParticipationRef, ReleaseOutcome, TaskOperationId,
     UpdateParticipation, operation::OperationResult,
 };
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::{
     operation::{
         DecodedOperation, encode_abort_cause_field, encode_create_task_ack,

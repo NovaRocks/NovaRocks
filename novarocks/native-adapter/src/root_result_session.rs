@@ -42,7 +42,7 @@ use novarocks_execution::runtime::task::io::{
 use novarocks_execution_contract::native_result_support::NativeResultSupportGeometry;
 use novarocks_execution_contract::root_lifetime::RootRetentionClose;
 use novarocks_memory::LaneShards;
-use novarocks_result_contract::{
+use novarocks_result_types::{
     BorrowedScalarLeaf, DeleteVerificationCounts, FrozenRootOutput, InternalResultDomain,
     RootContractError, RootOutputKind, RootProfileV1, ScalarLeafCursor,
 };
@@ -2082,7 +2082,7 @@ pub(crate) mod terminal_observation_tests {
     use arrow::datatypes::DataType;
     use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSlotSchema};
     use novarocks_execution_contract::TaskIdentity;
-    use novarocks_result_contract::{RootOutputContract, RootProfileId};
+    use novarocks_result_types::{RootOutputContract, RootProfileId};
     use novarocks_types::arrow_metadata_owner::{
         ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnerLimits,
     };
@@ -3792,7 +3792,7 @@ pub(crate) mod terminal_observation_tests {
     #[tokio::test]
     async fn native_client_root_preserves_the_explicit_frozen_trino_presentation() {
         use novarocks_execution_contract::root_result::{RootReadOutcome, RootResultRead};
-        use novarocks_result_contract::{
+        use novarocks_result_types::{
             ClientPresentationFamily, ClientRenderSchema, NativeRenderType, RenderColumn,
             RenderField, RenderPresentation,
         };
@@ -3865,7 +3865,7 @@ pub(crate) mod terminal_observation_tests {
             return;
         }
 
-        use novarocks_result_contract::{
+        use novarocks_result_types::{
             ClientRenderSchema, NativeRenderType, RenderColumn, RenderField, RenderPresentation,
         };
         let mut unknown_owners = Vec::new();
@@ -3873,8 +3873,8 @@ pub(crate) mod terminal_observation_tests {
             let output = if client {
                 FrozenRootOutput::ClientRows(
                     ClientRenderSchema::try_new(
-                        novarocks_result_contract::ClientPresentationFamily::TrinoJson(
-                            novarocks_result_contract::TrinoJsonFacts {
+                        novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                            novarocks_result_types::TrinoJsonFacts {
                                 parametric_datetime: true,
                                 parametric_interval: false,
                                 variant: true,

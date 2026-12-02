@@ -24,7 +24,7 @@ use novarocks_server_application::app_config::{ApplicationConfig, NovaRocksConfi
 use novarocks_server_application::launch::{
     ResolvedServerLaunch, parse_standalone_launch_args, resolve_server_launch,
 };
-use novarocks_state_store_api::{StateStoreOpenRequest, StateStoreProviderFactory};
+use novarocks_state_store::{StateStoreOpenRequest, StateStoreProviderFactory};
 use novarocks_state_store_runtime::StateStoreRunPolicy;
 use novarocks_state_store_sqlite::{SQLITE_STATE_STORE_DESCRIPTOR, SqliteStateStoreContribution};
 
@@ -253,7 +253,7 @@ async fn literal_launcher_root_and_default_sqlite_identity_reach_the_original_ow
                 .expect("SQLite must keep its original cluster identity");
             assert_eq!(
                 error.kind(),
-                novarocks_state_store_api::StateStoreErrorKind::InvalidConfiguration
+                novarocks_state_store::StateStoreErrorKind::InvalidConfiguration
             );
         }
     }

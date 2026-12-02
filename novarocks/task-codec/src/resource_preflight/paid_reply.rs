@@ -18,7 +18,7 @@
 //! This is a checked requested-backing envelope, not a replacement protobuf
 //! interpreter. Prost still owns malformed input and all semantic decoding.
 use super::{ResourcePreflightError, ScanError, ScanResult, Value, finish, for_fields, limit};
-use novarocks_proto_models::{
+use novarocks_proto::{
     generated_resource_layouts, novarocks as wire,
     resource_layout::{GeneratedResourceLayout, ObjectLayout, RustLayout, Storage, WireField},
 };
@@ -191,7 +191,7 @@ fn quote_storage(
             quote_storage(&field.rust, wire, path, rate)
         }
         Storage::Vec(child) => {
-            if wire.kind == novarocks_proto_models::resource_layout::WireKind::Bytes {
+            if wire.kind == novarocks_proto::resource_layout::WireKind::Bytes {
                 *rate = (*rate).max(4);
                 return text_backing(0);
             }
@@ -307,7 +307,7 @@ fn scan_storage(
             scan_storage(&field.rust, wire, value, charge, depth + 1)
         }
         Storage::Vec(child) => {
-            if wire.kind == novarocks_proto_models::resource_layout::WireKind::Bytes {
+            if wire.kind == novarocks_proto::resource_layout::WireKind::Bytes {
                 if let Value::Bytes(raw) = value {
                     charge.add(text_backing(raw.len()).map_err(ScanError::Limit)?)?
                 }

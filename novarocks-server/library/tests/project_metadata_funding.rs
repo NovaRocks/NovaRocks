@@ -32,7 +32,7 @@ use novarocks_execution::runtime::{
     preparation_metadata::CompiledSchemaSite,
     query_memory::QueryMemoryBinding,
 };
-use novarocks_expression_contract::{ExprKind, RootScope};
+use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel, PureEngineFunctionCatalog,
 };

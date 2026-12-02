@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use novarocks_execution_contract::BackendProcessDescriptor;
 use novarocks_proto_codec::membership::BackendProcessId;
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_types::BackendProcessId as DomainBackendProcessId;
 use novarocks_worker::{WorkerAdmissionEpochAuthority, WorkerDrainState, WorkerServingState};
 
@@ -120,7 +120,7 @@ mod tests {
 
     use super::BackendHeartbeatResponder;
     use novarocks_execution_contract::{BackendProcessDescriptor, RuntimeEndpoint};
-    use novarocks_proto_models::novarocks as proto;
+    use novarocks_proto::novarocks as proto;
     use novarocks_types::BackendProcessId;
     use novarocks_worker::{
         AdmissionEpochCapability, WorkerAdmissionEpochAuthority, WorkerDrainState,

@@ -34,7 +34,7 @@ use super::codec::{
     encode_attempt_id,
 };
 use super::runtime::MysqlOperationGate;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptId, AttemptOutcome, CommitReceipt, InDoubtAdjudicator, StateStoreError,
     StateStoreErrorKind, StoreRevision,
 };

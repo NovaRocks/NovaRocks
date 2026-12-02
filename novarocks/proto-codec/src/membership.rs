@@ -11,7 +11,7 @@ use novarocks_execution_contract::{
     BackendProcessDescriptor as ContractBackendProcessDescriptor, CATALOG_MANIFEST_ROOT_BYTES,
     CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot, RuntimeEndpoint,
 };
-use novarocks_proto_models::{catalog, novarocks};
+use novarocks_proto::{catalog, novarocks};
 use novarocks_types::{BackendProcessId as DomainBackendProcessId, BackendProcessIdentityError};
 
 const MAX_SAFE_DETAIL_BYTES: usize = 512;
@@ -794,7 +794,7 @@ mod tests {
     use novarocks_execution_contract::{
         CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
     };
-    use novarocks_proto_models::{catalog, novarocks};
+    use novarocks_proto::{catalog, novarocks};
     use novarocks_types::BackendProcessId as DomainBackendProcessId;
 
     fn descriptor() -> BackendProcessDescriptor {
@@ -1048,7 +1048,7 @@ mod tests {
         use novarocks_execution_contract::{
             RuntimeEndpoint, native_result_support::BoundedRootSupport,
         };
-        use novarocks_result_contract::RootProfileId;
+        use novarocks_result_types::RootProfileId;
 
         let legacy = descriptor().to_contract().unwrap();
         assert!(legacy.require_bounded_root_support().is_err());

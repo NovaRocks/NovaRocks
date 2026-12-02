@@ -36,10 +36,10 @@ use novarocks_execution_contract::{
     RenewParticipationLease, TaskCreationInput, TaskOperationId,
     root_result::{RootResultRead, RootResultReply},
 };
-use novarocks_worker_protocol::{control::ControlInput, participation::ParticipationCommand};
+use novarocks_worker_decisions::{control::ControlInput, participation::ParticipationCommand};
 use std::{fmt, mem::ManuallyDrop, sync::Arc};
 
-pub use novarocks_worker_protocol::{
+pub use novarocks_worker_decisions::{
     control::ControlReplyBody as WorkerControlReplyBody,
     lease::MonotonicInstant as WorkerMonotonicInstant,
     participation::{
@@ -264,7 +264,7 @@ pub enum WorkerCancelOutcome {
     Participation(WorkerParticipationDelivery),
     Refused {
         operation: TaskOperationId,
-        reason: novarocks_worker_protocol::participation::TaskControlRefusal,
+        reason: novarocks_worker_decisions::participation::TaskControlRefusal,
     },
 }
 
@@ -828,7 +828,7 @@ impl WorkerObservationError {
     }
     pub fn source_refusal(
         &self,
-    ) -> Option<&novarocks_worker_protocol::observation::CoveredSubscriptionError> {
+    ) -> Option<&novarocks_worker_decisions::observation::CoveredSubscriptionError> {
         use super::{
             participation_host::observation::ParticipationObservationError as S,
             participation_host::requests::observation::ParticipationObservationStreamError as E,
@@ -859,13 +859,13 @@ pub struct WorkerObservationFrameDelivery {
     original: super::participation_host::requests::observation::ObservationFrameDelivery,
 }
 impl WorkerObservationFrameDelivery {
-    pub fn selected(&self) -> &novarocks_worker_protocol::observation::SelectedCoveredObservation {
+    pub fn selected(&self) -> &novarocks_worker_decisions::observation::SelectedCoveredObservation {
         self.original.selected()
     }
     pub fn delivered(
         self,
     ) -> Result<
-        novarocks_worker_protocol::observation::CoveredObservationBookmark,
+        novarocks_worker_decisions::observation::CoveredObservationBookmark,
         (WorkerObservationError, Self),
     > {
         match self.original.delivered() {
@@ -896,7 +896,7 @@ impl WorkerObservationStream {
     pub fn bookmark(
         &self,
     ) -> Result<
-        novarocks_worker_protocol::observation::CoveredObservationBookmark,
+        novarocks_worker_decisions::observation::CoveredObservationBookmark,
         WorkerObservationError,
     > {
         self.original
@@ -911,7 +911,7 @@ impl WorkerTaskControl {
         operation: TaskOperationId,
         deadline: WorkerMonotonicInstant,
         generation: u64,
-        position: novarocks_worker_protocol::observation::CoveredSubscriptionRequest,
+        position: novarocks_worker_decisions::observation::CoveredSubscriptionRequest,
     ) -> Result<WorkerObservationStream, WorkerRequestError> {
         let original = self.node.begin_status_subscription(
             participation,

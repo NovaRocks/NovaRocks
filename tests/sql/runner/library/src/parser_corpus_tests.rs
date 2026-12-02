@@ -8,7 +8,7 @@ use crate::shell::is_shell_step;
 use crate::types::RunnerConfig;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::fixture_run::{FixturePolicy, RunBudget, ScratchIdentity};
-use novarocks_parser::{ParserError, ast::TrinoStatement, parser::parse_statement};
+use novarocks_sql_parser::{ParserError, ast::TrinoStatement, parser::parse_statement};
 use regex::Regex;
 use std::path::Path;
 use std::{collections::BTreeMap, fs, sync::Arc};

@@ -24,7 +24,7 @@ use novarocks_execution_contract::{AdmissionEpochCapability, TaskOperationId};
 use novarocks_failpoint::observation_marker::{
     ObservationAction, WORKER_DRAIN_ACQUIRE_REFUSED, WORKER_DRAIN_ESTABLISH_DELIVERY,
 };
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use prost::Message;
 use serde_json::{Value, json};
 use std::fs;

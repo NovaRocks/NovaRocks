@@ -157,7 +157,7 @@ fn real_node_late_update_after_normal_task_retirement_returns_original_terminal_
                     if !matches!(
                         delivery.body(),
                         ParticipationReplyBody::Verdict(
-                            novarocks_worker_protocol::participation::RequestResult::Outcome(
+                            novarocks_worker_decisions::participation::RequestResult::Outcome(
                                 OperationOutcome::TerminalRejected
                             )
                         )
@@ -282,7 +282,7 @@ fn record_original_terminal_reply(
     if !matches!(
         delivery.body(),
         ParticipationReplyBody::Verdict(
-            novarocks_worker_protocol::participation::RequestResult::Outcome(
+            novarocks_worker_decisions::participation::RequestResult::Outcome(
                 OperationOutcome::TerminalRejected
             )
         )
@@ -530,7 +530,7 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
                                 || !matches!(
                                     delivery.body(),
                                     ParticipationReplyBody::Verdict(
-                                        novarocks_worker_protocol::participation::RequestResult::Outcome(
+                                        novarocks_worker_decisions::participation::RequestResult::Outcome(
                                             OperationOutcome::TerminalRejected
                                         )
                                     )

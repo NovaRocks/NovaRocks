@@ -28,7 +28,7 @@ use novarocks_execution::runtime::task::io::{ResultWriteAdmission, ResultWriteCr
 use novarocks_native_adapter::root_scalar_leaf_codec::{
     NativeScalarLeafEncoder, NativeScalarLeafError,
 };
-use novarocks_result_contract::{ScalarField, ScalarSchema, ScalarTimestampUnit, ScalarValueType};
+use novarocks_result_types::{ScalarField, ScalarSchema, ScalarTimestampUnit, ScalarValueType};
 use novarocks_result_render::RenderTurnStatus;
 use novarocks_types::SlotId;
 use novarocks_worker::result_buffer::ResultRetainedBudget;

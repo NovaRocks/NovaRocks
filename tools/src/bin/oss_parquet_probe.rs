@@ -23,7 +23,7 @@ use futures::TryStreamExt;
 use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 
-use novarocks_connector_iceberg::catalog_config::IcebergS3DeploymentAuthority;
+use novarocks_iceberg::catalog_config::IcebergS3DeploymentAuthority;
 use novarocks_fs::{
     ObjectStoreAccessContext, ObjectStoreEndpointConfig, ObjectStoreProviderPool,
     ObjectStoreProviderPoolOptions,

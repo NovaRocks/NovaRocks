@@ -32,7 +32,7 @@ use novarocks_execution_contract::task_execution::{
     },
     status::{AbortCause, CancelReason},
 };
-use novarocks_proto_models::{catalog, filter};
+use novarocks_proto::{catalog, filter};
 use novarocks_types::identity::{StageId, TaskId};
 use std::time::Duration;
 
@@ -419,7 +419,7 @@ fn update_all_four_domains_and_control_close_match_original_projection() {
             SplitOffer::Seal,
             Arc::new(WireContent::new(
                 b"size.split",
-                novarocks_proto_models::connector_read::SplitAssignment {
+                novarocks_proto::connector_read::SplitAssignment {
                     plan_node_id: if bound == 1 { 0 } else { bound as i32 },
                     splits: vec![],
                     no_more_splits: bound != 1,

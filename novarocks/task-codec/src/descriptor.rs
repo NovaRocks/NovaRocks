@@ -35,7 +35,7 @@ use novarocks_execution_contract::task_execution::descriptor::{
 };
 use novarocks_execution_contract::task_execution::domain::{ExchangeEdgeId, PlanNodeId};
 use novarocks_proto_codec::catalog::{decode_catalog_handles, encode_catalog_handles};
-use novarocks_proto_models::novarocks;
+use novarocks_proto::novarocks;
 
 use crate::identity::{decode_task_identity, encode_task_identity};
 use crate::{duplicate, inconsistent, invalid, invalid_enum, missing, out_of_range};
@@ -86,7 +86,7 @@ fn encode_partitioning(value: DataStreamPartitionType) -> i32 {
 }
 
 fn decode_unique_id(
-    src: Option<&novarocks_proto_models::common::UniqueId>,
+    src: Option<&novarocks_proto::common::UniqueId>,
     path: FieldPath,
     detail: &'static str,
 ) -> Result<novarocks_types::UniqueId, ProtocolError> {
@@ -94,8 +94,8 @@ fn decode_unique_id(
     Ok(novarocks_types::UniqueId::new(value.hi, value.lo))
 }
 
-fn encode_unique_id(value: novarocks_types::UniqueId) -> novarocks_proto_models::common::UniqueId {
-    novarocks_proto_models::common::UniqueId {
+fn encode_unique_id(value: novarocks_types::UniqueId) -> novarocks_proto::common::UniqueId {
+    novarocks_proto::common::UniqueId {
         hi: value.high(),
         lo: value.low(),
     }

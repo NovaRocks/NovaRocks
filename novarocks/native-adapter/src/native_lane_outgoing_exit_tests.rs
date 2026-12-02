@@ -126,7 +126,7 @@ impl OriginalH2Peer {
     ) -> FixtureResult<NativeLaneChannel> {
         let native_endpoint = novarocks_types::NativeEndpoint::from_socket_addr(self.address);
         let connector = frontend_lane_connector(
-            novarocks_native_trust::NativeEndpointConnector::plaintext(native_endpoint),
+            novarocks_rpc_trust::NativeEndpointConnector::plaintext(native_endpoint),
             admission.clone(),
             FrontendNativeLane::ResultData,
         );
@@ -218,7 +218,7 @@ async fn outgoing_close_keeps_actual_io_until_drop_and_does_not_close_membership
     let native_endpoint =
         novarocks_types::NativeEndpoint::from_socket_addr(listener.local_addr().unwrap());
     let connector = frontend_lane_connector(
-        novarocks_native_trust::NativeEndpointConnector::plaintext(native_endpoint),
+        novarocks_rpc_trust::NativeEndpointConnector::plaintext(native_endpoint),
         admission.clone(),
         FrontendNativeLane::ResultData,
     );
@@ -769,7 +769,7 @@ async fn public_queue_recipe(ready_only: bool) -> Result<QueueRun, StdError> {
         first_pending: AtomicBool::new(false),
         released: AtomicBool::new(false),
     });
-    let native = novarocks_native_trust::NativeEndpointConnector::plaintext(
+    let native = novarocks_rpc_trust::NativeEndpointConnector::plaintext(
         novarocks_types::NativeEndpoint::from_socket_addr(address),
     );
     let captured_admission = admission.clone();
@@ -1126,7 +1126,7 @@ async fn selected_call_moves_ready_channel_into_generated_grpc_and_body_exit() {
                 interceptor,
             );
         let call = grpc.subscribe_task_status(tonic::Request::new(
-            novarocks_proto_models::novarocks::SubscribeTaskStatusRequest::default(),
+            novarocks_proto::novarocks::SubscribeTaskStatusRequest::default(),
         ));
         let serve = async {
             let reply = peer
@@ -1159,7 +1159,7 @@ async fn selected_call_moves_ready_channel_into_generated_grpc_and_body_exit() {
         // this one-shot carrier. Its normal ready adapter returns an error.
         if grpc
             .subscribe_task_status(tonic::Request::new(
-                novarocks_proto_models::novarocks::SubscribeTaskStatusRequest::default(),
+                novarocks_proto::novarocks::SubscribeTaskStatusRequest::default(),
             ))
             .await
             .is_ok()

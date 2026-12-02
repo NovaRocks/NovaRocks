@@ -21,9 +21,9 @@ use std::io;
 use std::time::Duration;
 
 use hyper_util::rt::TokioIo;
-use novarocks_native_trust::{NativeClientAuthInterceptor, NativeTrust};
+use novarocks_rpc_trust::{NativeClientAuthInterceptor, NativeTrust};
 use novarocks_proto_codec::native_rpc::{NativeRpcMethod, NativeTrafficClass};
-use novarocks_proto_models::{filter, novarocks as proto};
+use novarocks_proto::{filter, novarocks as proto};
 use novarocks_types::{BackendProcessId, NativeEndpoint};
 use tokio_util::sync::CancellationToken;
 use tonic::Request;

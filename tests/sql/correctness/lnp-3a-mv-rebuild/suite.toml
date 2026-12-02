@@ -3,7 +3,7 @@ explicit_only = true
 heavy = { reason = "fixture", detail = "Requires private REST Catalog and MinIO, destructive lake wipe/rebuild, native 1FE+3BE and serial execution." }
 
 [impact]
-paths = ["novarocks/mv-application/**"]
+paths = ["novarocks/maintenance/mv/**"]
 
 [reuse]
 scope = "suite"

@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use novarocks_proto_models::connector_read as dto;
+use novarocks_proto::connector_read as dto;
 use prost::Message;
 
 use crate::{FieldPath, ProtocolError};

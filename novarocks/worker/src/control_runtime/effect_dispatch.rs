@@ -24,7 +24,7 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::identity::ActorId;
 use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
-use novarocks_worker_protocol::{control::ControlEffect, participation::ParticipationEffect};
+use novarocks_worker_decisions::{control::ControlEffect, participation::ParticipationEffect};
 
 pub(crate) use effect_dispatch::{EffectRef, IndexedBatches};
 

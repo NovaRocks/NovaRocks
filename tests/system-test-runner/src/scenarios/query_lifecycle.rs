@@ -303,7 +303,7 @@ fn ordinary_frontend_has_test_controls(records: &serde_json::Value) -> Result<bo
         .as_array()
         .context("ordinary FE omitted owner capabilities")?
         .iter()
-        .filter(|owner| owner["owner"] == "novarocks-frontend-application");
+        .filter(|owner| owner["owner"] == "novarocks-frontend");
     let owner = owners
         .next()
         .context("ordinary FE omitted application capabilities")?;
@@ -1021,7 +1021,7 @@ struct Nid2Fence {
 /// `RemoteTask::on_create_ack` reporting `CreateSettlement::FailedClosed` and
 /// `QueryTaskExecution::acknowledge_task` turning it into
 /// `TaskExecutionError::OperationFailed`
-/// (`novarocks/frontend-application/src/task_execution/execution.rs`).
+/// (`novarocks/server/frontend/src/task_execution/execution.rs`).
 ///
 /// What is preserved verbatim is the "after apply" half, which is the whole
 /// reason this case can fail: the task is admitted and running on that backend,
@@ -1190,7 +1190,7 @@ impl Scenario for Nid2CreateReceiptForeignTask {
 /// The surviving observation channel is `SubscribeTaskStatus`. It names no
 /// participant of its own, so the forgeable fact is the backend process inside
 /// the event's `TaskIdentity`, and the fence is `observe_event`
-/// (`novarocks/frontend-application/src/native/task_transport.rs`) comparing it against the
+/// (`novarocks/server/frontend/src/native/task_transport.rs`) comparing it against the
 /// subscription's own query context.
 ///
 /// The verdict is genuinely different, and this case now asserts the new one
@@ -1724,7 +1724,7 @@ mod ordinary_call_authorization_tests {
     fn captures(capabilities: serde_json::Value) -> serde_json::Value {
         serde_json::json!([{"launch_capture":"fe.build-info.json", "build_info":{
             "schema_version":1, "package":"novarocks-server", "capabilities":[{
-                "owner":"novarocks-frontend-application", "compiled_capabilities":capabilities
+                "owner":"novarocks-frontend", "compiled_capabilities":capabilities
             }]
         }}])
     }

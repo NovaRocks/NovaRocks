@@ -26,10 +26,10 @@ use novarocks_execution_contract::{
     identity::TaskIdentity,
     root_result::{RootReadOutcome, RootReadResponse, RootResultRead},
 };
-use novarocks_native_trust::{NativeCallerSubject, NativeProcessIdentity, NativeServerAdmission};
+use novarocks_rpc_trust::{NativeCallerSubject, NativeProcessIdentity, NativeServerAdmission};
 use novarocks_proto_codec::FieldPath;
-use novarocks_proto_models::{novarocks as wire, result as result_wire};
-use novarocks_result_contract::{
+use novarocks_proto::{novarocks as wire, result as result_wire};
+use novarocks_result_types::{
     ClientRowProfile, ClientRowStreamCursor, RootOutputKind, RootProfileId, RootProfileV1,
 };
 use novarocks_task_codec::operation::decode_covered_subscribe_task_status;
@@ -4352,7 +4352,7 @@ async fn inject_reply(
 mod tests {
     use super::*;
     use novarocks_execution_contract::root_result::{RootReadOutcome, RootResultReply};
-    use novarocks_native_trust::{
+    use novarocks_rpc_trust::{
         DeploymentId, NativeTransportMode, NativeTrust, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;

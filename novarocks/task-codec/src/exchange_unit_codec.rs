@@ -31,7 +31,7 @@ use novarocks_execution_contract::ordered_retained_stream::exchange::{
     ExchangeUnitDemand, ExchangeUnitItem, ExchangeUnitSequence,
 };
 use novarocks_proto_codec::{FieldPath, ProtocolError};
-use novarocks_proto_models::novarocks as wire;
+use novarocks_proto::novarocks as wire;
 use novarocks_types::UniqueId;
 use novarocks_types::identity::BackendProcessId;
 use prost::Message;

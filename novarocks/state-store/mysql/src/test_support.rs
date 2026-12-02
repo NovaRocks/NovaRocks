@@ -16,10 +16,10 @@
 // under the License.
 
 #[cfg(feature = "state-store-test-hooks")]
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptId, AttemptOutcome, CommitOutcome, CommitReceipt, Key, StateRecord, Value,
 };
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     Precondition, StateStore, StateStoreError, StateStoreErrorKind, StateStoreOpenRequest,
 };
 
@@ -1072,8 +1072,8 @@ impl MysqlCommitTestApi {
 #[cfg(feature = "state-store-test-hooks")]
 struct LedgerProbe {
     id: AttemptId,
-    observation: novarocks_state_store_api::CommitObservation,
-    _attempt: novarocks_state_store_api::WriteAttempt,
+    observation: novarocks_state_store::CommitObservation,
+    _attempt: novarocks_state_store::WriteAttempt,
 }
 
 #[cfg(feature = "state-store-test-hooks")]

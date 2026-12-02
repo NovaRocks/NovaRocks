@@ -25,14 +25,15 @@ use crate::scenario::{
 pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDeclaration {
     let domains: &[&str] = match module {
         "query_output" => &[
-            "novarocks/trino-adapter/**",
-            "novarocks/query-application/**",
-            "novarocks/frontend-application/**",
-            "novarocks/attempt-protocol/**",
-            "novarocks/result-contract/**",
-            "novarocks/result-render/**",
-            "novarocks/sql/**",
-            "novarocks/execution/**",
+            "novarocks/query/trino-http/**",
+            "novarocks/query/statements/**",
+            "novarocks/server/frontend/**",
+            "novarocks/coordination/attempt/**",
+            "novarocks/result/types/**",
+            "novarocks/result/render/**",
+            "novarocks/sql/planner/**",
+            "novarocks/sql/testkit/**",
+            "novarocks/execution/kernel/**",
             "novarocks/native-adapter/**",
             "novarocks/worker/**",
             "novarocks-server/**",
@@ -40,17 +41,18 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "tests/system-test-runner/src/actors/trino_protocol.rs",
         ],
         "sql_client" | "sql_client_ctas" | "query_tool" => &[
-            "novarocks/trino-adapter/**",
-            "novarocks/query-application/**",
-            "novarocks/frontend-application/**",
-            "novarocks/attempt-protocol/**",
+            "novarocks/query/trino-http/**",
+            "novarocks/query/statements/**",
+            "novarocks/server/frontend/**",
+            "novarocks/coordination/attempt/**",
             "novarocks/connector/iceberg/**",
-            "novarocks/sql/**",
-            "novarocks/execution/**",
+            "novarocks/sql/planner/**",
+            "novarocks/sql/testkit/**",
+            "novarocks/execution/kernel/**",
             "novarocks/worker/**",
             "novarocks/native-adapter/**",
-            "novarocks/result-contract/**",
-            "novarocks/result-render/**",
+            "novarocks/result/types/**",
+            "novarocks/result/render/**",
             "novarocks-server/**",
             "tests/system-test-runner/src/actors/sql.rs",
             "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
@@ -58,18 +60,18 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         "trino_protocol" => &[
             "novarocks/http-access/**",
             "novarocks/native-adapter/src/management_http.rs",
-            "novarocks/trino-adapter/**",
-            "novarocks/result-render/**",
-            "novarocks/result-contract/**",
-            "novarocks/sql/src/compiler/root_render_type.rs",
-            "novarocks/query-application/src/session*.rs",
-            "novarocks/query-application/src/session_control/**",
-            "novarocks/query-application/src/sql/session/**",
-            "novarocks/query-application/src/query_control.rs",
-            "novarocks/query-application/src/protocol_delivery.rs",
-            "novarocks/query-application/src/client_query_id.rs",
-            "novarocks/frontend-application/**",
-            "novarocks/attempt-protocol/**",
+            "novarocks/query/trino-http/**",
+            "novarocks/result/render/**",
+            "novarocks/result/types/**",
+            "novarocks/sql/planner/src/compiler/root_render_type.rs",
+            "novarocks/query/statements/src/session*.rs",
+            "novarocks/query/statements/src/session_control/**",
+            "novarocks/query/statements/src/sql/session/**",
+            "novarocks/query/statements/src/query_control.rs",
+            "novarocks/query/statements/src/protocol_delivery.rs",
+            "novarocks/query/statements/src/client_query_id.rs",
+            "novarocks/server/frontend/**",
+            "novarocks/coordination/attempt/**",
             "novarocks-server/**",
             "tests/system-test-runner/src/actors/trino_protocol.rs",
         ],
@@ -77,9 +79,9 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "novarocks-server/**",
             "novarocks/http-access/**",
             "novarocks/native-adapter/**",
-            "novarocks/native-trust/**",
-            "novarocks/frontend-application/**",
-            "novarocks/trino-adapter/**",
+            "novarocks/rpc/trust/**",
+            "novarocks/server/frontend/**",
+            "novarocks/query/trino-http/**",
             "novarocks/connector/iceberg/**",
             "tests/system-test-runner/src/actors/sql.rs",
             "docker/iceberg-rest/**",
@@ -87,25 +89,25 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "tools/ci/lib/server.sh",
         ],
         "backend_membership" => &[
-            "novarocks/trino-adapter/**",
+            "novarocks/query/trino-http/**",
             "tests/system-test-runner/src/actors/sql.rs",
-            "novarocks/frontend-application/**",
-            "novarocks/attempt-protocol/**",
-            "novarocks/coordination-contract/**",
+            "novarocks/server/frontend/**",
+            "novarocks/coordination/attempt/**",
+            "novarocks/coordination/types/**",
             "novarocks/worker/**",
             "novarocks/native-adapter/**",
             "novarocks/execution-contract/**",
             "novarocks-server/**",
         ],
         "native_trust" => &[
-            "novarocks/trino-adapter/**",
+            "novarocks/query/trino-http/**",
             "tests/system-test-runner/src/actors/sql.rs",
-            "novarocks/native-trust/**",
+            "novarocks/rpc/trust/**",
             "novarocks/native-adapter/**",
             "novarocks/worker/**",
-            "novarocks/frontend-application/**",
-            "novarocks/attempt-protocol/**",
-            "novarocks/coordination-contract/**",
+            "novarocks/server/frontend/**",
+            "novarocks/coordination/attempt/**",
+            "novarocks/coordination/types/**",
             "novarocks/execution-contract/**",
             "novarocks-server/**",
         ],
@@ -114,16 +116,17 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         | "catalog_publication"
         | "listing"
         | "listing_real_rest" => &[
-            "novarocks/trino-adapter/**",
+            "novarocks/query/trino-http/**",
             "tests/system-test-runner/src/actors/sql.rs",
-            "novarocks/catalog-application/**",
-            "novarocks/frontend-application/**",
-            "novarocks/attempt-protocol/**",
-            "novarocks/coordination-contract/**",
-            "novarocks/query-application/**",
-            "novarocks/sql/**",
+            "novarocks/catalog/service/**",
+            "novarocks/server/frontend/**",
+            "novarocks/coordination/attempt/**",
+            "novarocks/coordination/types/**",
+            "novarocks/query/statements/**",
+            "novarocks/sql/planner/**",
+            "novarocks/sql/testkit/**",
             "novarocks/connector/**",
-            "novarocks/fs/**",
+            "novarocks/storage/fs/**",
         ],
         "connector"
         | "paimon"
@@ -132,103 +135,108 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         | "uea4_catalog_planning"
         | "uea4_range_reads"
         | "uea4_scan_readiness" => &[
-            "novarocks/trino-adapter/**",
+            "novarocks/query/trino-http/**",
             "tests/system-test-runner/src/actors/sql.rs",
             "novarocks/connector/**",
-            "novarocks/fs/**",
-            "novarocks/frontend-application/**",
-            "novarocks/attempt-protocol/**",
-            "novarocks/coordination-contract/**",
+            "novarocks/storage/fs/**",
+            "novarocks/server/frontend/**",
+            "novarocks/coordination/attempt/**",
+            "novarocks/coordination/types/**",
             "novarocks/worker/**",
-            "novarocks/execution/**",
-            "novarocks/sql/**",
-            "novarocks/local-program/**",
+            "novarocks/execution/kernel/**",
+            "novarocks/sql/planner/**",
+            "novarocks/sql/testkit/**",
+            "novarocks/execution/local-program/**",
             "novarocks/native-adapter/**",
         ],
         "distributed_writer" | "table_maintenance" | "managed_output_storage" => &[
-            "novarocks/trino-adapter/**",
+            "novarocks/query/trino-http/**",
             "tests/system-test-runner/src/actors/sql.rs",
             "novarocks/connector/iceberg/**",
-            "novarocks/fs/**",
-            "novarocks/frontend-application/**",
-            "novarocks/attempt-protocol/**",
-            "novarocks/coordination-contract/**",
-            "novarocks/query-application/**",
-            "novarocks/sql/**",
-            "novarocks/execution/**",
+            "novarocks/storage/fs/**",
+            "novarocks/server/frontend/**",
+            "novarocks/coordination/attempt/**",
+            "novarocks/coordination/types/**",
+            "novarocks/query/statements/**",
+            "novarocks/sql/planner/**",
+            "novarocks/sql/testkit/**",
+            "novarocks/execution/kernel/**",
             "novarocks/worker/**",
             "novarocks/native-adapter/**",
         ],
         "exchange_flow" | "exchange_flow_cte_retained" => &[
-            "novarocks/trino-adapter/**",
+            "novarocks/query/trino-http/**",
             "tests/system-test-runner/src/actors/sql.rs",
-            "novarocks/execution/**",
+            "novarocks/execution/kernel/**",
             "novarocks/execution-contract/**",
             "novarocks/native-adapter/**",
             "novarocks/worker/**",
-            "novarocks/frontend-application/**",
-            "novarocks/attempt-protocol/**",
-            "novarocks/query-application/**",
-            "novarocks/sql/**",
-            "novarocks/physical-plan/**",
-            "novarocks/plan-codec/**",
+            "novarocks/server/frontend/**",
+            "novarocks/coordination/attempt/**",
+            "novarocks/query/statements/**",
+            "novarocks/sql/planner/**",
+            "novarocks/sql/testkit/**",
+            "novarocks/execution/physical-plan/**",
+            "novarocks/execution/plan-codec/**",
             "novarocks/task-codec/**",
             "novarocks/proto-codec/**",
-            "novarocks/local-program/**",
-            "novarocks/local-compiler/**",
+            "novarocks/execution/local-program/**",
+            "novarocks/execution/local-compiler/**",
             "novarocks/connector/iceberg/**",
-            "novarocks/fs/**",
+            "novarocks/storage/fs/**",
             "novarocks-server/**",
         ],
         "memory_attribution" => &[
-            "novarocks/functions/src/builtin/regexp_count/**",
-            "novarocks/expression/src/evaluator/guarded/regexp.rs",
-            "novarocks/trino-adapter/**",
+            "novarocks/scalar/functions/src/builtin/regexp_count/**",
+            "novarocks/scalar/expression/src/evaluator/guarded/regexp.rs",
+            "novarocks/query/trino-http/**",
             "tests/system-test-runner/src/actors/sql.rs",
-            "novarocks/memory/**",
+            "novarocks/resource/memory/**",
             "novarocks/native-adapter/**",
-            "novarocks/fs/**",
+            "novarocks/storage/fs/**",
             "novarocks/spi/src/connector/read_stack/**",
-            "novarocks/execution/**",
-            "novarocks/frontend-application/**",
-            "novarocks/attempt-protocol/**",
-            "novarocks/coordination-contract/**",
+            "novarocks/execution/kernel/**",
+            "novarocks/server/frontend/**",
+            "novarocks/coordination/attempt/**",
+            "novarocks/coordination/types/**",
             "novarocks/worker/**",
             "novarocks-server/**",
         ],
         module if module.starts_with("mv_") => &[
-            "novarocks/trino-adapter/**",
+            "novarocks/query/trino-http/**",
             "tests/system-test-runner/src/actors/sql.rs",
-            "novarocks/frontend-application/**",
-            "novarocks/attempt-protocol/**",
-            "novarocks/coordination-contract/**",
-            "novarocks/query-application/**",
-            "novarocks/catalog-application/**",
-            "novarocks/mv-application/**",
+            "novarocks/server/frontend/**",
+            "novarocks/coordination/attempt/**",
+            "novarocks/coordination/types/**",
+            "novarocks/query/statements/**",
+            "novarocks/catalog/service/**",
+            "novarocks/maintenance/mv/**",
             "novarocks/connector/iceberg/**",
-            "novarocks/sql/**",
-            "novarocks/execution/**",
-            "novarocks/fs/**",
+            "novarocks/sql/planner/**",
+            "novarocks/sql/testkit/**",
+            "novarocks/execution/kernel/**",
+            "novarocks/storage/fs/**",
         ],
         "frontend_lifecycle"
         | "runtime_filter"
         | "native_creation"
         | "native_ingress"
         | "execution_failure_prepared" => &[
-            "novarocks/frontend-application/**",
-            "novarocks/attempt-protocol/**",
-            "novarocks/coordination-contract/**",
-            "novarocks/query-application/**",
-            "novarocks/trino-adapter/**",
+            "novarocks/server/frontend/**",
+            "novarocks/coordination/attempt/**",
+            "novarocks/coordination/types/**",
+            "novarocks/query/statements/**",
+            "novarocks/query/trino-http/**",
             "tests/system-test-runner/src/actors/sql.rs",
             "novarocks/worker/**",
-            "novarocks/execution/**",
+            "novarocks/execution/kernel/**",
             "novarocks/execution-contract/**",
             "novarocks/native-adapter/**",
-            "novarocks/plan-codec/**",
-            "novarocks/local-program/**",
-            "novarocks/sql/**",
-            "novarocks/result-contract/**",
+            "novarocks/execution/plan-codec/**",
+            "novarocks/execution/local-program/**",
+            "novarocks/sql/planner/**",
+            "novarocks/sql/testkit/**",
+            "novarocks/result/types/**",
         ],
         "result_delivery_root_reply"
         | "result_delivery_held_late_ack"
@@ -237,39 +245,41 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         | "result_delivery_deadline"
         | "result_delivery_closing"
         | "query_concurrency" => &[
-            "novarocks/trino-adapter/**",
-            "novarocks/result-render/**",
-            "novarocks/result-contract/**",
-            "novarocks/frontend-application/**",
-            "novarocks/attempt-protocol/**",
-            "novarocks/query-application/**",
-            "novarocks/coordination-contract/**",
+            "novarocks/query/trino-http/**",
+            "novarocks/result/render/**",
+            "novarocks/result/types/**",
+            "novarocks/server/frontend/**",
+            "novarocks/coordination/attempt/**",
+            "novarocks/query/statements/**",
+            "novarocks/coordination/types/**",
             "novarocks/worker/**",
-            "novarocks/execution/**",
+            "novarocks/execution/kernel/**",
             "novarocks/execution-contract/**",
             "novarocks/native-adapter/**",
-            "novarocks/plan-codec/**",
+            "novarocks/execution/plan-codec/**",
             "novarocks/task-codec/**",
             "novarocks/proto-codec/**",
-            "novarocks/sql/**",
+            "novarocks/sql/planner/**",
+            "novarocks/sql/testkit/**",
             "tests/system-test-runner/src/actors/sql.rs",
             "tests/system-test-runner/src/actors/trino_protocol.rs",
             "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
         ],
         _ => &[
-            "novarocks/frontend-application/**",
-            "novarocks/attempt-protocol/**",
-            "novarocks/coordination-contract/**",
-            "novarocks/query-application/**",
-            "novarocks/trino-adapter/**",
+            "novarocks/server/frontend/**",
+            "novarocks/coordination/attempt/**",
+            "novarocks/coordination/types/**",
+            "novarocks/query/statements/**",
+            "novarocks/query/trino-http/**",
             "novarocks/worker/**",
-            "novarocks/execution/**",
+            "novarocks/execution/kernel/**",
             "novarocks/execution-contract/**",
             "novarocks/native-adapter/**",
-            "novarocks/plan-codec/**",
-            "novarocks/local-program/**",
-            "novarocks/sql/**",
-            "novarocks/result-contract/**",
+            "novarocks/execution/plan-codec/**",
+            "novarocks/execution/local-program/**",
+            "novarocks/sql/planner/**",
+            "novarocks/sql/testkit/**",
+            "novarocks/result/types/**",
         ],
     };
     let mut paths = domains
@@ -278,8 +288,8 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         .collect::<Vec<_>>();
     // Public materialization and storage geometry are execution dependencies.
     // Keep their impact with the same scenario domain, including failure facts.
-    if domains.contains(&"novarocks/execution/**") {
-        paths.push("novarocks/value-arrays/**".into());
+    if domains.contains(&"novarocks/execution/kernel/**") {
+        paths.push("novarocks/scalar/value-arrays/**".into());
     }
     paths.extend([
         format!("tests/system-test-runner/src/scenarios/{module}.rs"),
@@ -294,8 +304,8 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
     if module == "result_delivery" {
         paths.extend(
             [
-                "novarocks/trino-adapter/**",
-                "novarocks/result-render/**",
+                "novarocks/query/trino-http/**",
+                "novarocks/result/render/**",
                 "tests/system-test-runner/src/actors/sql.rs",
                 "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
                 "tests/system-test-runner/src/scenarios/independent_root_target.rs",
@@ -338,18 +348,18 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
     ) {
         paths.extend(
             [
-                "novarocks/failure-contract/**",
-                "novarocks/user-error/**",
-                "novarocks/memory-failure/**",
-                "novarocks/memory/**",
-                "novarocks/function-contract/**",
-                "novarocks/functions/**",
+                "novarocks/failure/types/**",
+                "novarocks/failure/user-error/**",
+                "novarocks/resource/memory-failure/**",
+                "novarocks/resource/memory/**",
+                "novarocks/scalar/function-types/**",
+                "novarocks/scalar/functions/**",
                 "novarocks/type-contract/**",
                 "novarocks/connector-contract/**",
                 "novarocks/proto-codec/**",
                 "novarocks/task-codec/**",
-                "novarocks/local-compiler/**",
-                "novarocks/result-render/**",
+                "novarocks/execution/local-compiler/**",
+                "novarocks/result/render/**",
             ]
             .into_iter()
             .map(str::to_owned),
@@ -361,7 +371,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
     ) {
         paths.extend(
             [
-                "novarocks/trino-adapter/**",
+                "novarocks/query/trino-http/**",
                 "tests/trino-client/**",
                 "tests/system-test-runner/src/actors/sql.rs",
                 "tests/system-test-runner/src/actors/trino_protocol.rs",
@@ -376,7 +386,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
                 "novarocks/spi/src/connector/**",
                 "novarocks/connector-contract/**",
                 "novarocks/connector/iceberg/**",
-                "novarocks/failure-contract/**",
+                "novarocks/failure/types/**",
                 "tests/system-test-runner/src/scenarios/mv_control_plan.rs",
                 "tests/system-test-runner/src/scenarios/mv_uea7.rs",
                 "tests/system-test-runner/src/scenarios/mv_uea7_documents.rs",
@@ -409,12 +419,12 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
                 "tests/system-test-runner/src/scenarios/distributed_writer_small_slots.rs",
                 "tests/system-test-runner/src/scenarios/exchange_flow.rs",
                 "novarocks/execution-contract/**",
-                "novarocks/result-contract/**",
-                "novarocks/physical-plan/**",
-                "novarocks/plan-codec/**",
+                "novarocks/result/types/**",
+                "novarocks/execution/physical-plan/**",
+                "novarocks/execution/plan-codec/**",
                 "novarocks/task-codec/**",
-                "novarocks/local-program/**",
-                "novarocks/local-compiler/**",
+                "novarocks/execution/local-program/**",
+                "novarocks/execution/local-compiler/**",
             ]
             .into_iter()
             .map(str::to_owned),
@@ -423,7 +433,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
     if module == "query_concurrency" {
         paths.extend(
             [
-                "novarocks/local-program/**",
+                "novarocks/execution/local-program/**",
                 "tests/system-test-runner/src/scenarios/query_concurrency_controls.rs",
                 "tests/system-test-runner/src/scenarios/query_concurrency_trino.rs",
                 "tests/system-test-runner/src/actors/trino_protocol.rs",
@@ -450,7 +460,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         if fe_crash {
             paths.extend(
                 [
-                    "novarocks/worker-protocol/**",
+                    "novarocks/coordination/worker-decisions/**",
                     "novarocks/connector/iceberg/**",
                     "novarocks-server/**",
                     "tools/ci/fixtures/system-scenarios-base.toml",
@@ -471,7 +481,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         {
             paths.extend(
                 [
-                    "novarocks/trino-adapter/**",
+                    "novarocks/query/trino-http/**",
                     "tests/system-test-runner/src/actors/trino_protocol.rs",
                     "tests/system-test-runner/src/scenarios/result_delivery_deadline.rs",
                     "tests/system-test-runner/src/scenarios/trino_protocol.rs",
@@ -488,7 +498,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         ) {
             paths.extend(
                 [
-                    "novarocks/trino-adapter/**",
+                    "novarocks/query/trino-http/**",
                     "tests/system-test-runner/src/actors/sql.rs",
                     "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
                 ]
@@ -701,19 +711,19 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
     }
     if module == "exchange_flow_cte_retained" {
         paths.extend([
-            "novarocks/physical-plan/**".into(),
-            "novarocks/plan-codec/**".into(),
-            "novarocks/local-program/**".into(),
-            "novarocks/local-compiler/**".into(),
-            "novarocks/memory/**".into(),
+            "novarocks/execution/physical-plan/**".into(),
+            "novarocks/execution/plan-codec/**".into(),
+            "novarocks/execution/local-program/**".into(),
+            "novarocks/execution/local-compiler/**".into(),
+            "novarocks/resource/memory/**".into(),
             "novarocks/failpoint/**".into(),
             "tests/system-test-runner/src/scenarios/exchange_flow.rs".into(),
         ]);
     }
     if module == "exchange_normal_close" {
         paths.extend([
-            "novarocks/physical-plan/**".into(),
-            "novarocks/local-compiler/**".into(),
+            "novarocks/execution/physical-plan/**".into(),
+            "novarocks/execution/local-compiler/**".into(),
             "novarocks/task-codec/**".into(),
             "tests/system-test-runner/src/scenarios/exchange_flow.rs".into(),
             "tests/system-test-runner/src/scenarios/native_rpc.rs".into(),
@@ -730,18 +740,18 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         )
     {
         paths.extend([
-            "novarocks/physical-plan/**".into(),
-            "novarocks/plan-codec/**".into(),
-            "novarocks/sql/src/planner/distributed/**".into(),
-            "novarocks/local-compiler/**".into(),
-            "novarocks/local-program/**".into(),
-            "novarocks/execution/src/exec/operators/limit_processor.rs".into(),
-            "novarocks/execution/src/exec/pipeline/**".into(),
+            "novarocks/execution/physical-plan/**".into(),
+            "novarocks/execution/plan-codec/**".into(),
+            "novarocks/sql/planner/src/planner/distributed/**".into(),
+            "novarocks/execution/local-compiler/**".into(),
+            "novarocks/execution/local-program/**".into(),
+            "novarocks/execution/kernel/src/exec/operators/limit_processor.rs".into(),
+            "novarocks/execution/kernel/src/exec/pipeline/**".into(),
             "novarocks/failpoint/src/observation_marker.rs".into(),
             "tests/system-test-runner/src/scenarios/native_create_hold.rs".into(),
         ]);
         paths.extend([
-            "novarocks/trino-adapter/**".into(),
+            "novarocks/query/trino-http/**".into(),
             "tests/system-test-runner/src/actors/sql.rs".into(),
             "tests/system-test-runner/src/scenarios/connector.rs".into(),
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs".into(),
@@ -780,7 +790,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
     }
     if name == "catalog-state/drop-blocked-by-mv" {
         paths.extend([
-            "novarocks/mv-application/**".into(),
+            "novarocks/maintenance/mv/**".into(),
             "docker/fixture-inputs/**".into(),
             "tests/system-test-runner/src/scenarios/mv_control_plan.rs".into(),
             "tests/system-test-runner/src/scenarios/mv_uea7_documents.rs".into(),
@@ -789,18 +799,20 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
     if module == "trino_protocol" && name == "trino-protocol/show-metadata-type-signatures" {
         paths.extend([
             "novarocks/connector/paimon/**".into(),
-            "novarocks/functions/**".into(),
-            "novarocks/query-application/**".into(),
-            "novarocks/sql/**".into(),
+            "novarocks/scalar/functions/**".into(),
+            "novarocks/query/statements/**".into(),
+            "novarocks/sql/planner/**".into(),
+            "novarocks/sql/testkit/**".into(),
         ]);
     }
     if module == "trino_protocol" && name == "trino-protocol/command-completion-shape" {
         paths.extend(
             [
-                "novarocks/query-application/**",
-                "novarocks/sql/**",
+                "novarocks/query/statements/**",
+                "novarocks/sql/planner/**",
+                "novarocks/sql/testkit/**",
                 "novarocks/connector/iceberg/**",
-                "novarocks/execution/**",
+                "novarocks/execution/kernel/**",
                 "novarocks/worker/**",
                 "novarocks/native-adapter/**",
             ]
@@ -817,15 +829,15 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
     if paths.iter().any(|path| {
         matches!(
             path.as_str(),
-            "novarocks/local-program/**"
-                | "novarocks/local-compiler/**"
-                | "novarocks/physical-plan/**"
-                | "novarocks/plan-codec/**"
+            "novarocks/execution/local-program/**"
+                | "novarocks/execution/local-compiler/**"
+                | "novarocks/execution/physical-plan/**"
+                | "novarocks/execution/plan-codec/**"
         )
     }) {
         paths.extend([
-            "novarocks/expression-contract/**".into(),
-            "novarocks/expression/**".into(),
+            "novarocks/scalar/expression-types/**".into(),
+            "novarocks/scalar/expression/**".into(),
         ]);
     }
     let mut declaration = ScenarioDeclaration {
@@ -879,11 +891,11 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
     ) {
         declaration.impact.paths.extend([
             "novarocks/constant-contract/**".into(),
-            "novarocks/arrow-batch-codec/**".into(),
-            "novarocks/local-compiler/**".into(),
-            "novarocks/physical-plan/**".into(),
-            "novarocks/functions/**".into(),
-            "novarocks/workload-control/**".into(),
+            "novarocks/arrow/batch-codec/**".into(),
+            "novarocks/execution/local-compiler/**".into(),
+            "novarocks/execution/physical-plan/**".into(),
+            "novarocks/scalar/functions/**".into(),
+            "novarocks/resource/workload-control/**".into(),
             "novarocks-server/**".into(),
             "tools/ci/fixtures/system-scenarios-base.toml".into(),
             "tests/system-test-runner/src/scenarios/native_creation_constant_capacity.rs".into(),
@@ -1092,8 +1104,8 @@ mod tests {
             let declaration = matches[0].declaration();
             assert_eq!(declaration.initial_state, Some("isolated"));
             for owner in [
-                "novarocks/execution/**",
-                "novarocks/physical-plan/**",
+                "novarocks/execution/kernel/**",
+                "novarocks/execution/physical-plan/**",
                 "novarocks/task-codec/**",
                 "tests/cluster-harness/**",
                 "tests/system-test-runner/src/scenarios/exchange_flow.rs",

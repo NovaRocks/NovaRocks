@@ -27,7 +27,7 @@ use novarocks_execution::{
     runtime::function_set::ExecutionFunctionSetBuilder,
     runtime::{preparation_metadata::CompiledSchemaSite, query_memory::QueryMemoryBinding},
 };
-use novarocks_expression_contract::{BoundFunction, LegacyBindingMetadata, PhysicalCallRequest};
+use novarocks_expression_types::{BoundFunction, LegacyBindingMetadata, PhysicalCallRequest};
 use novarocks_functions::{
     CallArgumentUses, CallEffectInput, EngineFunctionCatalogBuilder, FunctionBindingRequest,
     FunctionKind, FunctionResultType, InstalledPureKernel, PureCallPreparation,
@@ -237,9 +237,9 @@ fn source(input_type: FunctionValueType, label_bytes: usize) -> Vec<u8> {
         .finish_structure(
             window,
             FragmentSink::RootResult(Box::new(
-                novarocks_result_contract::RootOutputContract::new(
-                    novarocks_result_contract::RootProfileId::V1,
-                    novarocks_result_contract::FrozenRootOutput::CountOnly,
+                novarocks_result_types::RootOutputContract::new(
+                    novarocks_result_types::RootProfileId::V1,
+                    novarocks_result_types::FrozenRootOutput::CountOnly,
                 ),
             )),
             PipelineDopDomain {

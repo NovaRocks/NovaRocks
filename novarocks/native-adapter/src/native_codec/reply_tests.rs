@@ -17,7 +17,7 @@
 
 use super::is_operation_reply_preflight_failure;
 use crate::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
-use novarocks_proto_models::novarocks as wire;
+use novarocks_proto::novarocks as wire;
 use prost::Message;
 
 // Exercise the original caller's real Tonic Codec path. The in-memory

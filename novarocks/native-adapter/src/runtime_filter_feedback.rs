@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use novarocks_execution::runtime_filter::RuntimeFilterChannelId;
 use novarocks_execution_contract::task_execution::domain::DomainVersion;
 use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-use novarocks_proto_models::filter;
+use novarocks_proto::filter;
 use novarocks_task_codec::domain::wire_task_dynamic_filter;
 
 use novarocks_worker::runtime_filter::domain::{
@@ -183,7 +183,7 @@ impl BackendFrontendFeedbackSink for TaskRuntimeFilterFeedbackEgress {
         }
         let envelope = filter::RuntimeFilterEnvelope {
             kind: kind as i32,
-            query_id: Some(novarocks_proto_models::common::UniqueId {
+            query_id: Some(novarocks_proto::common::UniqueId {
                 hi: query_id.high(),
                 lo: query_id.low(),
             }),
@@ -297,7 +297,7 @@ mod tests {
 
     use novarocks_execution::runtime_filter::RuntimeFilterChannelId;
     use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-    use novarocks_proto_models::filter;
+    use novarocks_proto::filter;
     use novarocks_types::identity::{
         AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };

@@ -34,7 +34,7 @@ use novarocks_execution_contract::root_result::{
     RootReadOutcome, RootReadResponse, RootResultReply,
 };
 use novarocks_proto_codec::FieldPath;
-use novarocks_proto_models::{common, novarocks as proto};
+use novarocks_proto::{common, novarocks as proto};
 use novarocks_task_codec::identity::decode_task_identity;
 use novarocks_task_codec::root_result::{decode_read, decode_response};
 use novarocks_types::{BackendProcessId, NativeEndpoint};
@@ -734,9 +734,9 @@ mod tests {
         let request = proto::FetchRootResultRequest {
             root_task: Some(root),
             profile_id: 1,
-            output_kind: Some(novarocks_proto_models::result::RootOutputKind {
+            output_kind: Some(novarocks_proto::result::RootOutputKind {
                 kind: Some(
-                    novarocks_proto_models::result::root_output_kind::Kind::ClientRows(true),
+                    novarocks_proto::result::root_output_kind::Kind::ClientRows(true),
                 ),
             }),
             wanted_sequence: Some(1),

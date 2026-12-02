@@ -47,7 +47,7 @@ use novarocks_execution_contract::root_lifetime::RootRetentionClose;
 use novarocks_execution_contract::root_result::{RootReadOutcome, RootResultRead};
 use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, binding::flush_current};
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, LaneShards, MemoryAuthority};
-use novarocks_result_contract::{
+use novarocks_result_types::{
     ClientRenderSchema, FrozenRootOutput, NativeRenderType, RenderColumn, RenderField,
     RenderPresentation, RootOutputContract, RootProfileId, ScalarField, ScalarRecord, ScalarSchema,
     ScalarValue, ScalarValueType,
@@ -89,8 +89,8 @@ fn client(columns: usize) -> FrozenRootOutput {
         .collect();
     FrozenRootOutput::ClientRows(
         ClientRenderSchema::try_new(
-            novarocks_result_contract::ClientPresentationFamily::TrinoJson(
-                novarocks_result_contract::TrinoJsonFacts {
+            novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
                     parametric_datetime: true,
                     parametric_interval: false,
                     variant: true,
@@ -748,7 +748,7 @@ async fn tiny_complete_batches_flush_before_finish_and_before_next_input() {
 
 #[tokio::test]
 async fn client_single_row_has_an_exact_one_byte_continuation_before_end() {
-    use novarocks_result_contract::{ClientRowProfile, ClientRowStreamCursor, RootProfileV1};
+    use novarocks_result_types::{ClientRowProfile, ClientRowStreamCursor, RootProfileV1};
     let fixture = Fixture::new(client(1));
     let value = "x".repeat(RootProfileV1::SEGMENT_BYTES - 7);
     {
@@ -1675,7 +1675,7 @@ fn statistics_chunk(ids: &[i32], blob: &str, body: &[u8]) -> (Chunk, std::sync::
 
 #[tokio::test]
 async fn statistics_domain_emits_exact_opaque_records_across_two_original_inputs() {
-    use novarocks_result_contract::InternalResultDomain;
+    use novarocks_result_types::InternalResultDomain;
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::StatisticsArtifactV1,
     ));
@@ -1732,7 +1732,7 @@ async fn statistics_domain_emits_exact_opaque_records_across_two_original_inputs
 
 #[tokio::test]
 async fn statistics_record_can_cross_segments_and_cancel_releases_its_original_backing() {
-    use novarocks_result_contract::InternalResultDomain;
+    use novarocks_result_types::InternalResultDomain;
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::StatisticsArtifactV1,
     ));
@@ -1845,7 +1845,7 @@ fn write_chunk(fragments: &[(i32, &[u8])], summary: Option<i64>) -> Chunk {
 #[tokio::test]
 async fn write_commit_records_cross_inputs_and_end_after_their_summary() {
     use novarocks_native_adapter::root_write_commit_codec::WriteCommitRecordHeader;
-    use novarocks_result_contract::InternalResultDomain;
+    use novarocks_result_types::InternalResultDomain;
     use novarocks_spi::connector::write_stack::RootRowKind;
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::PreparedWriteCommitV1,
@@ -1912,7 +1912,7 @@ async fn write_commit_records_cross_inputs_and_end_after_their_summary() {
 
 #[tokio::test]
 async fn write_commit_without_summary_fails_instead_of_a_success_end() {
-    use novarocks_result_contract::InternalResultDomain;
+    use novarocks_result_types::InternalResultDomain;
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::PreparedWriteCommitV1,
     ));
@@ -1964,7 +1964,7 @@ async fn write_commit_without_summary_fails_instead_of_a_success_end() {
 
 #[tokio::test]
 async fn every_internal_domain_opens_and_an_untyped_scalar_identity_has_no_channel() {
-    use novarocks_result_contract::InternalResultDomain;
+    use novarocks_result_types::InternalResultDomain;
     let limits = WorkerResultRetainedLimits::try_new(256 << 20, 512 << 20).unwrap();
     let budget = ResultRetainedBudget::new(limits.per_process());
     let health = Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::new());
@@ -2045,7 +2045,7 @@ async fn scalar_record(fixture: &Fixture, schema: &ScalarSchema, rows: u64) -> S
 
 #[tokio::test]
 async fn read_only_delete_verification_delivers_exact_internal_receipt() {
-    use novarocks_result_contract::{DeleteVerificationCounts, InternalResultDomain};
+    use novarocks_result_types::{DeleteVerificationCounts, InternalResultDomain};
     let expected = DeleteVerificationCounts::try_new(7, 5, 2, u128::MAX - 7).unwrap();
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::DeleteVerificationV1,

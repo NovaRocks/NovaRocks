@@ -31,7 +31,7 @@ use novarocks_control_runtime::exit_custody::ExitCustodyPhase;
 use novarocks_control_runtime::{reported_work::ReportedWork, transaction::ScopeHandle};
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, task::ExecutionFailure};
 use novarocks_execution_contract::{RetainedTaskSource, TaskFailurePhase, TaskIdentity};
-use novarocks_worker_protocol::proposal_summary::SourceId;
+use novarocks_worker_decisions::proposal_summary::SourceId;
 use std::{
     collections::BTreeMap,
     mem::ManuallyDrop,

@@ -281,7 +281,7 @@ fn closed_task_command_expires_before_read_seal(
 
 #[test]
 fn refused_seal_continuation_keeps_owner_failure_and_original_r_until_delivery_exits() {
-    use novarocks_worker_protocol::participation::TaskReadCommand;
+    use novarocks_worker_decisions::participation::TaskReadCommand;
 
     let mut f = original_participation(1);
     let ready = ready(&f, 1);

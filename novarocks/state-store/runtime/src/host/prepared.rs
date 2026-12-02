@@ -18,7 +18,7 @@
 //! Stable provider-neutral opening custody. It owns no executor or Root.
 
 use super::*;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     StateStoreBlockingSourceVocabulary, StateStoreExecutionContext, StateStoreExecutionFailure,
     StateStoreOriginalOpen, StateStoreOriginalUnsupported, StateStoreProviderDescriptor,
     StateStoreProviderFactory,
@@ -29,7 +29,7 @@ pub struct PreparedStateStoreHost {
     descriptor: StateStoreProviderDescriptor,
     run_policy: StateStoreRunPolicy,
     vocabulary: StateStoreBlockingSourceVocabulary,
-    dependencies: Vec<novarocks_state_store_api::SharedDependency>,
+    dependencies: Vec<novarocks_state_store::SharedDependency>,
     request: StateStoreOpenRequest,
     factory: Option<Box<dyn StateStoreProviderFactory>>,
     original: Option<Box<dyn StateStoreOriginalOpen>>,
@@ -105,7 +105,7 @@ impl PreparedStateStoreHost {
     }
     pub fn original_blocking_dependency_facts(
         &self,
-    ) -> &[novarocks_state_store_api::SharedDependency] {
+    ) -> &[novarocks_state_store::SharedDependency] {
         &self.dependencies
     }
     pub fn run_policy(&self) -> StateStoreRunPolicy {

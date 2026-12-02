@@ -120,7 +120,7 @@ mod tests {
         TaskCreationInput, TaskDescriptor,
     };
     use novarocks_types::UniqueId;
-    use novarocks_worker_protocol::creation::PayloadId;
+    use novarocks_worker_decisions::creation::PayloadId;
     use std::{
         any::Any,
         num::NonZeroUsize,
@@ -214,7 +214,7 @@ mod tests {
     fn retire_cut(
         f: &Fixture,
         host: &mut TaskHostRecord,
-        cut: novarocks_worker_protocol::proposal_summary::CutId,
+        cut: novarocks_worker_decisions::proposal_summary::CutId,
     ) {
         assert!(host.causal().observe_effects_exited(cut).unwrap());
         let ingress = host.port().ingress().clone();
@@ -265,8 +265,8 @@ mod tests {
             effect,
             WorkerAction::Reply(reply)
                 if matches!(reply.body.as_ref(),
-                    novarocks_worker_protocol::participation::ParticipationReplyBody::Verdict(
-                        novarocks_worker_protocol::participation::RequestResult::Outcome(
+                    novarocks_worker_decisions::participation::ParticipationReplyBody::Verdict(
+                        novarocks_worker_decisions::participation::RequestResult::Outcome(
                             OperationOutcome::ResourceExhausted)))
         )));
         assert!(host.loader().unwrap().take_input_disposal().unwrap().run());

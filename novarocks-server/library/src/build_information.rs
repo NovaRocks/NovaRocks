@@ -36,14 +36,14 @@ fn owners() -> Vec<(&'static str, &'static [&'static str])> {
     vec![
         crate::compiled_test_capabilities(),
         novarocks_failpoint::compiled_test_capabilities(),
-        novarocks_frontend_application::compiled_test_capabilities(),
-        novarocks_query_application::compiled_test_capabilities(),
+        novarocks_frontend::compiled_test_capabilities(),
+        novarocks_query::compiled_test_capabilities(),
         novarocks_native_adapter::compiled_test_capabilities(),
         novarocks_worker::compiled_test_capabilities(),
         novarocks_execution::compiled_test_capabilities(),
         novarocks_fs::compiled_test_capabilities(),
-        novarocks_connector_iceberg::compiled_test_capabilities(),
-        novarocks_mv_application::compiled_test_capabilities(),
+        novarocks_iceberg::compiled_test_capabilities(),
+        novarocks_mv::compiled_test_capabilities(),
     ]
 }
 

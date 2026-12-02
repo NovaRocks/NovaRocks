@@ -124,7 +124,7 @@ pub enum ConnectorCodecErrorKind {
     Capacity,
     VersionMismatch,
     CompileControl(CompileControlError),
-    Domain(novarocks_failure_contract::SharedFailureCause),
+    Domain(novarocks_failure_types::SharedFailureCause),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -132,7 +132,7 @@ pub struct ConnectorCodecError {
     path: ConnectorFieldPath,
     kind: ConnectorCodecErrorKind,
     detail: Arc<str>,
-    resource: Option<novarocks_failure_contract::ResourceFacts>,
+    resource: Option<novarocks_failure_types::ResourceFacts>,
     contract: Option<ConnectorCodecContractError>,
 }
 
@@ -159,9 +159,9 @@ impl ConnectorCodecError {
     /// Add codec location while retaining the producer's exact failure facts.
     pub fn from_domain<E>(path: ConnectorFieldPath, cause: E) -> Self
     where
-        E: Error + novarocks_failure_contract::FailureProjection + Send + Sync + 'static,
+        E: Error + novarocks_failure_types::FailureProjection + Send + Sync + 'static,
     {
-        let source = novarocks_failure_contract::SharedFailureCause::new(cause);
+        let source = novarocks_failure_types::SharedFailureCause::new(cause);
         let detail = source.detail().to_owned();
         Self::new(path, ConnectorCodecErrorKind::Domain(source), detail)
     }
@@ -220,9 +220,9 @@ impl Error for ConnectorCodecError {
     }
 }
 
-impl novarocks_failure_contract::FailureProjection for ConnectorCodecError {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::*;
+impl novarocks_failure_types::FailureProjection for ConnectorCodecError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::*;
         if let Some(error) = self.compile_control_error() {
             return error.failure_fact();
         }
@@ -634,7 +634,7 @@ impl ConnectorDecodeLedger {
             bytes,
             self.limits.max_raw_bytes,
             "raw bytes",
-            novarocks_failure_contract::ResourceDimension::Bytes,
+            novarocks_failure_types::ResourceDimension::Bytes,
         )
     }
 
@@ -644,7 +644,7 @@ impl ConnectorDecodeLedger {
             bytes,
             self.limits.max_retained_bytes,
             "retained bytes",
-            novarocks_failure_contract::ResourceDimension::Bytes,
+            novarocks_failure_types::ResourceDimension::Bytes,
         )
     }
 
@@ -654,7 +654,7 @@ impl ConnectorDecodeLedger {
             items,
             self.limits.max_items,
             "items",
-            novarocks_failure_contract::ResourceDimension::Items,
+            novarocks_failure_types::ResourceDimension::Items,
         )
     }
 
@@ -664,7 +664,7 @@ impl ConnectorDecodeLedger {
             bytes,
             self.limits.max_scalar_bytes,
             "scalar bytes",
-            novarocks_failure_contract::ResourceDimension::Bytes,
+            novarocks_failure_types::ResourceDimension::Bytes,
         )
     }
 
@@ -672,7 +672,7 @@ impl ConnectorDecodeLedger {
         if depth > self.limits.max_depth {
             let mut error = capacity(
                 "nesting depth",
-                novarocks_failure_contract::ResourceDimension::Positions,
+                novarocks_failure_types::ResourceDimension::Positions,
                 depth,
                 0,
                 self.limits.max_depth,
@@ -734,7 +734,7 @@ fn charge(
     amount: usize,
     maximum: usize,
     subject: &'static str,
-    dimension: novarocks_failure_contract::ResourceDimension,
+    dimension: novarocks_failure_types::ResourceDimension,
 ) -> Result<(), ConnectorCodecError> {
     let next = current
         .checked_add(amount)
@@ -748,12 +748,12 @@ fn charge(
 
 fn capacity(
     subject: &'static str,
-    dimension: novarocks_failure_contract::ResourceDimension,
+    dimension: novarocks_failure_types::ResourceDimension,
     requested: usize,
     committed: usize,
     limit: usize,
 ) -> ConnectorCodecError {
-    use novarocks_failure_contract::{ResourceFacts, ResourceScope};
+    use novarocks_failure_types::{ResourceFacts, ResourceScope};
     let mut error = ConnectorCodecError::new(
         ConnectorFieldPath::root("connector_payload"),
         ConnectorCodecErrorKind::Capacity,
@@ -832,7 +832,7 @@ mod tests {
         let mut ledger = ConnectorDecodeLedger::new(limits);
         ledger.charge_raw(7).unwrap();
         let checkpoint = ledger.checkpoint();
-        use novarocks_failure_contract::{
+        use novarocks_failure_types::{
             FailureClass, FailureProjection, ResourceDimension, ResourceScope,
         };
         let refusal = ledger.charge_raw(2).expect_err("7 + 2 exceeds 8");
@@ -981,7 +981,7 @@ mod tests {
 
     #[test]
     fn codec_domain_keeps_exact_resource_fact_source_and_bounded_path_context() {
-        use novarocks_failure_contract::{
+        use novarocks_failure_types::{
             FailureProjection, ResourceDimension, SharedFailureCause,
         };
         let original = capacity("bytes", ResourceDimension::Bytes, 2, 7, 8);
@@ -1027,14 +1027,14 @@ mod tests {
         );
         assert_eq!(
             unsupported.failure_fact().class(),
-            novarocks_failure_contract::FailureClass::Unsupported
+            novarocks_failure_types::FailureClass::Unsupported
         );
         assert_eq!(unsupported.failure_fact().reason().code(), 166);
     }
 
     #[test]
     fn codec_projection_preserves_control_contract_and_unknown_provider_quantities() {
-        use novarocks_failure_contract::{FailureClass, FailureEvidence, FailureProjection};
+        use novarocks_failure_types::{FailureClass, FailureEvidence, FailureProjection};
         for original in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,
@@ -1104,7 +1104,7 @@ mod tests {
 
     #[test]
     fn compile_control_bridge_keeps_each_fixed_diagnostic_and_original_fact() {
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         for (cause, detail) in [
             (
                 CompileControlError::Cancelled,
@@ -1137,7 +1137,7 @@ mod tests {
 
     #[test]
     fn compile_control_source_bridge_keeps_the_bounded_snapshot_and_last_real_cause_holder() {
-        use novarocks_failure_contract::{
+        use novarocks_failure_types::{
             FailureClass, FailureFact, FailureProjection, FailureReason, SharedFailureCause, domain,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1185,7 +1185,7 @@ mod tests {
         assert_eq!(
             expected.len(),
             prefix.len()
-                + (novarocks_failure_contract::DIAGNOSTIC_MAX_BYTES - prefix.len()) / "界".len()
+                + (novarocks_failure_types::DIAGNOSTIC_MAX_BYTES - prefix.len()) / "界".len()
                     * "界".len(),
         );
         let error = ConnectorCodecError::from(CompileControlError::Source(source.clone()));
@@ -1226,7 +1226,7 @@ mod tests {
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,
             CompileControlError::ResourceExhausted,
-            CompileControlError::Source(novarocks_failure_contract::SharedFailureCause::new(
+            CompileControlError::Source(novarocks_failure_types::SharedFailureCause::new(
                 novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
             )),
         ] {

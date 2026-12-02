@@ -27,8 +27,8 @@ use std::sync::{Arc, Mutex};
 use arrow::array::RecordBatch;
 use bytes::Bytes;
 use novarocks_proto_codec::connector_common::encode_connector_payload_message;
-use novarocks_proto_models::catalog as catalog_dto;
-use novarocks_proto_models::connector_write as write_dto;
+use novarocks_proto::catalog as catalog_dto;
+use novarocks_proto::connector_write as write_dto;
 use novarocks_spi::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
     ConnectorWriteExecution, ConnectorWriterHandle, ProviderWriteRuntime, WriteRuntimeAdapter,

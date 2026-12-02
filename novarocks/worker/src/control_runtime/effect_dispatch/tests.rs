@@ -21,7 +21,7 @@ use novarocks_control_runtime_core::{
     identity::{InputId, Tick},
     mailbox::InputClass,
 };
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     creation::RequestReplyTag,
     lease::MonotonicInstant,
     participation::{EstablishReplayRequest, EstablishReplayResult, ParticipationInput},
@@ -131,7 +131,7 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
     use novarocks_control_runtime::publication::PublishedSnapshot;
     use novarocks_control_runtime_core::effect::EffectState;
     use novarocks_execution_contract::TaskStatus;
-    use novarocks_worker_protocol::{
+    use novarocks_worker_decisions::{
         creation::{CreationCost, PayloadId},
         participation::ParticipationCommand,
     };
@@ -271,8 +271,8 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
             &ticket.effect,
             WorkerAction::Reply(reply)
                 if matches!(reply.body.as_ref(),
-                    novarocks_worker_protocol::participation::ParticipationReplyBody::Verdict(
-                        novarocks_worker_protocol::participation::RequestResult::Outcome(
+                    novarocks_worker_decisions::participation::ParticipationReplyBody::Verdict(
+                        novarocks_worker_decisions::participation::RequestResult::Outcome(
                             novarocks_execution_contract::OperationOutcome::Idempotent)))
         )
     });
@@ -352,7 +352,7 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
     use novarocks_execution_contract::{
         CancelReason, DomainVersion, OperationOutcome, TaskConclusion, TaskStatus,
     };
-    use novarocks_worker_protocol::{
+    use novarocks_worker_decisions::{
         creation::{CreationCost, PayloadId},
         participation::{ParticipationCommand, ParticipationReplyBody},
     };

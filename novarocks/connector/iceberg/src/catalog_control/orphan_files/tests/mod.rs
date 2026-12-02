@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-use novarocks_failure_contract::connector_reason::{
+use novarocks_failure_types::connector_reason::{
     ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
 };
 use novarocks_spi::connector::{

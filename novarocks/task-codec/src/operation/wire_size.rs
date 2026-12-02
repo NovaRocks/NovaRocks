@@ -135,7 +135,7 @@ pub fn open_exchange_edges(
     message(3, add(uint(1, version.get() as u64), packed(2, values)?)?)
 }
 pub fn split_assignment(value: &novarocks_execution_contract::SplitAssignmentIntent) -> SizeResult {
-    let original = stored_message::<novarocks_proto_models::connector_read::SplitAssignment>(
+    let original = stored_message::<novarocks_proto::connector_read::SplitAssignment>(
         value.payload().as_ref(),
     )
     .ok_or(WireSizeError::NotCodecProduced)?;
@@ -160,7 +160,7 @@ pub fn task_domain(value: &TaskDomainUpdate) -> SizeResult {
     match value {
         TaskDomainUpdate::SplitAssignment(value) => split_assignment(value),
         TaskDomainUpdate::TaskDynamicFilter { version, payload } => {
-            let original = stored_message::<novarocks_proto_models::filter::RuntimeFilterEnvelope>(
+            let original = stored_message::<novarocks_proto::filter::RuntimeFilterEnvelope>(
                 payload.as_ref(),
             )
             .ok_or(WireSizeError::NotCodecProduced)?;

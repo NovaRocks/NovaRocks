@@ -22,7 +22,7 @@
 use std::sync::Arc;
 
 use arrow_schema::{DataType as D, Field, Schema, TimeUnit as U};
-use novarocks_result_contract::{
+use novarocks_result_types::{
     NamedScalarField, ScalarField, ScalarOpaqueType, ScalarSchema, ScalarTimestampUnit as T,
     ScalarValueType as S,
 };

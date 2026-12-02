@@ -503,7 +503,7 @@ impl SqlIntentOwner {
                 plan.authorize_ordinary_launch(&launch.reference)?;
             } else {
                 let owner = match role {
-                    RoleSlot::Frontend => "novarocks-frontend-application",
+                    RoleSlot::Frontend => "novarocks-frontend",
                     RoleSlot::Backend(_) => "novarocks-native-adapter",
                 };
                 plan.authorize_launch(

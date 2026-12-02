@@ -24,7 +24,7 @@ use crate::task_port::{ProjectionError, TaskProjection, TaskRuntimePort};
 use novarocks_control_runtime::actor_turn::{ActorRuntime, ActorTurnError, EffectTicket};
 use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution_contract::{AcceptedTaskConclusion, RetainedTaskSource};
-use novarocks_worker_protocol::participation::ParticipationEffect;
+use novarocks_worker_decisions::participation::ParticipationEffect;
 use std::{num::NonZeroU64, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -208,8 +208,8 @@ mod tests {
     use novarocks_types::{
         AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };
-    use novarocks_worker_protocol::participation::ParticipationCommand;
-    use novarocks_worker_protocol::{
+    use novarocks_worker_decisions::participation::ParticipationCommand;
+    use novarocks_worker_decisions::{
         creation::{CreationCost, PayloadId},
         lease::{LeaseBounds, MonotonicInstant},
         participation::{ParticipationConfig, ParticipationCore, ParticipationInput},

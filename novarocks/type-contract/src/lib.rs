@@ -36,7 +36,7 @@ pub use array_common::{
 mod array_generate;
 mod assignment_common;
 pub use assignment_common::{AssignmentCommonTypeError, assignment_common_value_type};
-pub use novarocks_result_contract::{CharacterKind, CharacterType};
+pub use novarocks_result_types::{CharacterKind, CharacterType};
 mod trino_coercion;
 pub use trino_coercion::{
     TrinoCastMode, trino_can_coerce, trino_can_coerce_scalar, trino_can_store_assign,

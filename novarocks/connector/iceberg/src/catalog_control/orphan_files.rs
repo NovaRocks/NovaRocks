@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use futures::StreamExt;
-use novarocks_failure_contract::{FailureClass, FailureProjection};
+use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_fs::FsScheme;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorListingPageSize,

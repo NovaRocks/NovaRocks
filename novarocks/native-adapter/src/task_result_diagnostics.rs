@@ -5,7 +5,7 @@
 //! a fragment-addressed compatibility fetch path.
 
 use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-use novarocks_proto_models as proto;
+use novarocks_proto as proto;
 
 /// Emits only after the exact result owner settled the read.
 #[cfg(novarocks_dev_controls)]

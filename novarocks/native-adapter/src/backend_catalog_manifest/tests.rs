@@ -22,7 +22,7 @@ use novarocks_connector_contract::{CatalogHandle, CatalogVersion, ConnectorInsta
 use novarocks_execution_contract::{
     CatalogManagementMode, CatalogManifestCommitment, RuntimeEndpoint,
 };
-use novarocks_native_trust::{
+use novarocks_rpc_trust::{
     DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust, ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;

@@ -27,7 +27,7 @@ use crate::iceberg::spec::{
     FormatVersion, PartitionField, TableMetadata, Transform, UnboundPartitionField,
 };
 use crate::iceberg::{ErrorKind, TableRequirement};
-use novarocks_failure_contract::{FailureFact, FailureProjection};
+use novarocks_failure_types::{FailureFact, FailureProjection};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorPartitionTransform,
     InvalidTableProperty,

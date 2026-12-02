@@ -30,7 +30,7 @@ use arrow::datatypes::{DataType, Field, Fields};
 use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
 use novarocks_native_adapter::root_scalar_container_codec::NativeScalarContainerEncoder;
 use novarocks_native_adapter::root_scalar_leaf_codec::NativeScalarLeafError;
-use novarocks_result_contract::{
+use novarocks_result_types::{
     NamedScalarField, RootProfileV1, ScalarField, ScalarLeafError, ScalarProfileV1, ScalarRecord,
     ScalarSchema, ScalarValue, ScalarValueType,
 };
@@ -309,7 +309,7 @@ fn whole_record_including_header_is_limited_to_one_record_allowance() {
     let fits = (ScalarProfileV1::RECORD_PAYLOAD_BYTES - 4) / (1 + 4 + 1024);
     let encoder = NativeScalarContainerEncoder::try_encode(&build(fits), &schema, prepaid())
         .expect("a record within the allowance encodes");
-    assert!(encoder.encoded_len() <= novarocks_result_contract::SCALAR_RECORD_MAX_BYTES);
+    assert!(encoder.encoded_len() <= novarocks_result_types::SCALAR_RECORD_MAX_BYTES);
     assert!(matches!(
         NativeScalarContainerEncoder::try_encode(&build(fits + 1), &schema, prepaid()),
         Err(NativeScalarLeafError::Leaf(ScalarLeafError::ValueLimit))

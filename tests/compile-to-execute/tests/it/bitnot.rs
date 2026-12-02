@@ -22,7 +22,7 @@ use arrow::datatypes::DataType;
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::EvaluationInput;
 use novarocks_expression::testkit::PassThroughCallHost;
-use novarocks_expression_contract::RootOrdinal;
+use novarocks_expression_types::RootOrdinal;
 use novarocks_functions::{
     FunctionArgumentType, FunctionResultType, FunctionValueType, KernelEvaluationControl,
     KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,

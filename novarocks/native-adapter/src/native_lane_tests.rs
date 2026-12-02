@@ -26,9 +26,9 @@ use std::time::Duration;
 
 use axum::body::Body;
 use hyper::http::{Request, Response};
-use novarocks_native_trust::{NativeIncomingAdapter, NativeProcessIdentity, NativeTrust};
+use novarocks_rpc_trust::{NativeIncomingAdapter, NativeProcessIdentity, NativeTrust};
 use novarocks_proto_codec::native_rpc::{NativeEndpointDomain, NativeRpcMethod};
-use novarocks_proto_models::{catalog, filter, novarocks as proto};
+use novarocks_proto::{catalog, filter, novarocks as proto};
 use tokio::sync::mpsc;
 use tower::ServiceExt;
 
@@ -1025,7 +1025,7 @@ async fn every_frontend_dial_takes_admission_and_refusal_opens_no_socket() {
     let endpoint =
         novarocks_types::NativeEndpoint::from_socket_addr(listener.local_addr().unwrap());
     let connector = frontend_lane_connector(
-        novarocks_native_trust::NativeEndpointConnector::plaintext(endpoint),
+        novarocks_rpc_trust::NativeEndpointConnector::plaintext(endpoint),
         admission.clone(),
         FrontendNativeLane::ResultData,
     );

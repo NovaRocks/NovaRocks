@@ -20,9 +20,9 @@
 use std::sync::Arc;
 
 use novarocks_execution_contract::{BackendProcessDescriptor, CatalogManifest};
-use novarocks_native_trust::{AuthenticatedNativeCaller, NativeProcessIdentity};
+use novarocks_rpc_trust::{AuthenticatedNativeCaller, NativeProcessIdentity};
 use novarocks_proto_codec::{ProtocolErrorKind, catalog_manifest::CatalogManifestPageRequest};
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_types::BackendProcessId;
 use tonic::{Request, Status};
 

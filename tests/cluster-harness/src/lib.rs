@@ -51,7 +51,7 @@ use novarocks_failpoint::{
     mv_known_committed_before_projector_cas_trigger_path, parse_cleanup_fault_directive,
     parse_runner_rfo_kind,
 };
-use novarocks_native_trust::{
+use novarocks_rpc_trust::{
     AutomaticTlsMaterial, DeploymentId, NativeCallerSubject, NativeEndpointConnector,
     NativeProcessIdentity, NativeTlsMaterial, NativeTransportMode, NativeTrust,
     PemTransportMaterial, ValidatedSharedSecret,
@@ -1305,7 +1305,7 @@ fn decode_observed_failure_fact(
                 bytes.len() <= 512,
                 "observed failure fact exceeds its finite vocabulary bound"
             );
-            let fact = novarocks_proto_models::novarocks::FailureFact::decode(bytes)?;
+            let fact = novarocks_proto::novarocks::FailureFact::decode(bytes)?;
             novarocks_task_codec::status::decode_failure_fact(
                 &fact,
                 novarocks_proto_codec::FieldPath::root("observed_failure_fact"),
@@ -1317,7 +1317,7 @@ fn decode_observed_failure_fact(
 fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecycleFailureSite> {
     use novarocks_execution_contract::TaskFailurePhase;
     use novarocks_proto_codec::FieldPath;
-    use novarocks_proto_models::novarocks as pb;
+    use novarocks_proto::novarocks as pb;
     use novarocks_task_codec::identity::{decode_participation_ref, decode_task_identity};
     use prost::Message;
     let path = FieldPath::root("observed_failure_site");

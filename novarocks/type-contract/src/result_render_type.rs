@@ -23,7 +23,7 @@ use crate::{
     FunctionValueType, IntervalField, IntervalQualifier, TemporalPrecision, TemporalType,
     TemporalTypeError, ValueKind, ValueLogicalType, ValueTypeRef,
 };
-use novarocks_result_contract::{
+use novarocks_result_types::{
     NativeRenderType, RenderField, RenderIntervalField, RenderTemporalType,
 };
 
@@ -130,7 +130,7 @@ fn render_exact_declarations_match(render: &RenderField, value: &ValueTypeRef) -
 }
 
 pub fn render_field_matches_storage(
-    render: &novarocks_result_contract::RenderField,
+    render: &novarocks_result_types::RenderField,
     data_type: &arrow_schema::DataType,
     nullable: bool,
 ) -> bool {
@@ -138,11 +138,11 @@ pub fn render_field_matches_storage(
 }
 
 fn render_carrier_matches(
-    render: &novarocks_result_contract::NativeRenderType,
+    render: &novarocks_result_types::NativeRenderType,
     carrier: &arrow_schema::DataType,
 ) -> bool {
     use arrow_schema::{DataType as D, TimeUnit as U};
-    use novarocks_result_contract::{NativeRenderType as R, RenderTimeUnit as T};
+    use novarocks_result_types::{NativeRenderType as R, RenderTimeUnit as T};
     let time_matches = |render: &T, carrier: &U| {
         matches!(
             (render, carrier),
@@ -152,7 +152,7 @@ fn render_carrier_matches(
                 | (T::Nanosecond, U::Nanosecond)
         )
     };
-    let field_matches = |render: &novarocks_result_contract::RenderField,
+    let field_matches = |render: &novarocks_result_types::RenderField,
                          carrier: &arrow_schema::Field| {
         render.nullable == carrier.is_nullable()
             && render_carrier_matches(&render.native_type, carrier.data_type())
@@ -221,7 +221,7 @@ fn render_carrier_matches(
 mod tests {
     use super::*;
     use arrow_schema::{DataType as D, Field};
-    use novarocks_result_contract::{OpaqueRenderType, RenderPresentation};
+    use novarocks_result_types::{OpaqueRenderType, RenderPresentation};
     use std::sync::Arc;
 
     #[test]

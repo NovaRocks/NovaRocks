@@ -21,10 +21,10 @@
 use super::*;
 use arrow::array::{ArrayRef, Int64Array};
 use arrow::datatypes::{DataType, Field};
-use novarocks_expression_contract::{ExprKind, RootOrdinal, RootScope};
+use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::{ConstantPool, ConstantValidation};
 use novarocks_physical_plan::*;
-use novarocks_proto_models::physical_package_v2 as wire;
+use novarocks_proto::physical_package_v2 as wire;
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
     SemanticParameters,
@@ -168,11 +168,11 @@ fn finish(
             .map(|(ordinal, value)| {
                 let name = match fragment.sink() {
                     FragmentSink::RootResult(contract) => match contract.output() {
-                        novarocks_result_contract::FrozenRootOutput::ClientRows(schema) => {
+                        novarocks_result_types::FrozenRootOutput::ClientRows(schema) => {
                             schema.columns()[ordinal].name.clone()
                         }
-                        novarocks_result_contract::FrozenRootOutput::InternalFacts(
-                            novarocks_result_contract::InternalResultDomain::StatisticsArtifactV1,
+                        novarocks_result_types::FrozenRootOutput::InternalFacts(
+                            novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
                         ) => {
                             ["input_fields", "blob_type", "body", "properties"][ordinal].to_owned()
                         }
@@ -192,7 +192,7 @@ fn finish(
         ResultPort {
             scalar_schema: match fragment.sink() {
                 FragmentSink::RootResult(contract) => match contract.output() {
-                    novarocks_result_contract::FrozenRootOutput::ScalarValue(schema) => {
+                    novarocks_result_types::FrozenRootOutput::ScalarValue(schema) => {
                         Some(schema.clone())
                     }
                     _ => None,
@@ -250,7 +250,7 @@ fn finish(
 impl Body {
     pub(crate) fn values(dop: u32) -> Self {
         let mut body =
-            Self::bounded_root(novarocks_result_contract::FrozenRootOutput::CountOnly, &[]);
+            Self::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[]);
         body.set_dop(dop);
         body
     }
@@ -397,7 +397,7 @@ impl Body {
     }
 
     pub(crate) fn bounded_root(
-        output: novarocks_result_contract::FrozenRootOutput,
+        output: novarocks_result_types::FrozenRootOutput,
         rows: &[i64],
     ) -> Self {
         let mut builder = FragmentBuilder::new(FragmentId::new(7));
@@ -439,17 +439,17 @@ impl Body {
             .unwrap();
         let invalid_scalar = matches!(
             output,
-            novarocks_result_contract::FrozenRootOutput::InternalFacts(
-                novarocks_result_contract::InternalResultDomain::ScalarValueV1
+            novarocks_result_types::FrozenRootOutput::InternalFacts(
+                novarocks_result_types::InternalResultDomain::ScalarValueV1
             )
         );
         let valid_output = if invalid_scalar {
-            novarocks_result_contract::FrozenRootOutput::CountOnly
+            novarocks_result_types::FrozenRootOutput::CountOnly
         } else {
             output
         };
-        let contract = novarocks_result_contract::RootOutputContract::new(
-            novarocks_result_contract::RootProfileId::V1,
+        let contract = novarocks_result_types::RootOutputContract::new(
+            novarocks_result_types::RootProfileId::V1,
             valid_output,
         );
         let mut body = finish(
@@ -467,10 +467,10 @@ impl Body {
                 else {
                     unreachable!()
                 };
-                contract.output_kind = Some(novarocks_proto_models::result::RootOutputKind {
+                contract.output_kind = Some(novarocks_proto::result::RootOutputKind {
                     kind: Some(
-                        novarocks_proto_models::result::root_output_kind::Kind::InternalFacts(
-                            novarocks_proto_models::result::InternalResultDomain::ScalarValueV1
+                        novarocks_proto::result::root_output_kind::Kind::InternalFacts(
+                            novarocks_proto::result::InternalResultDomain::ScalarValueV1
                                 as i32,
                         ),
                     ),
@@ -642,10 +642,10 @@ impl Body {
             builder,
             root,
             FragmentSink::RootResult(Box::new(
-                novarocks_result_contract::RootOutputContract::new(
-                    novarocks_result_contract::RootProfileId::V1,
-                    novarocks_result_contract::FrozenRootOutput::InternalFacts(
-                        novarocks_result_contract::InternalResultDomain::StatisticsArtifactV1,
+                novarocks_result_types::RootOutputContract::new(
+                    novarocks_result_types::RootProfileId::V1,
+                    novarocks_result_types::FrozenRootOutput::InternalFacts(
+                        novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
                     ),
                 ),
             )),

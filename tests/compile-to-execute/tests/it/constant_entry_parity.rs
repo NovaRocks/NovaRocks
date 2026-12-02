@@ -30,7 +30,7 @@ use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::EvaluationInput;
 use novarocks_expression::testkit::PassThroughCallHost;
 use novarocks_expression::{CompiledExprSet, StaticExprKind};
-use novarocks_expression_contract::RootOrdinal;
+use novarocks_expression_types::RootOrdinal;
 use novarocks_functions::testkit::{
     installed_builtin_owner_catalogue, shared_installed_builtin_owner_catalogue,
 };

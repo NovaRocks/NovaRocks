@@ -31,7 +31,7 @@ use novarocks_cluster_harness::{
     TestClusterOwner,
     test_sessions::{ClusterTestSessionPlan, RoleSlot},
 };
-use novarocks_connector_iceberg::catalog_config::PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY;
+use novarocks_iceberg::catalog_config::PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY;
 use novarocks_test_trino_client::{CancelHandle, PendingStatement, TrinoError};
 use serde_json::{Value, json};
 use std::fs;
@@ -193,7 +193,7 @@ impl Scenario for PublicationScenario {
             vec![
                 ("novarocks-server".into(), "test-controls".into()),
                 (
-                    "novarocks-frontend-application".into(),
+                    "novarocks-frontend".into(),
                     "test-controls".into(),
                 ),
             ],

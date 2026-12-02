@@ -166,9 +166,9 @@ impl std::error::Error for ConnectorMaterializationError {
         }
     }
 }
-impl novarocks_failure_contract::FailureProjection for ConnectorMaterializationError {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::*;
+impl novarocks_failure_types::FailureProjection for ConnectorMaterializationError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::*;
         if let MaterializationCause::Connector(source) = &self.cause {
             return source.failure_fact();
         }
@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn materialization_preserves_connector_facts_and_actual_source() {
-        use novarocks_failure_contract::{
+        use novarocks_failure_types::{
             FailureClass, FailureEvidence, FailureFact, FailureProjection, FailureReason, domain,
         };
         use std::error::Error;
@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn caller_interruption_keeps_its_real_cause_across_materialization_and_mutation() {
         use crate::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
-        use novarocks_failure_contract::{FailureClass, FailureProjection};
+        use novarocks_failure_types::{FailureClass, FailureProjection};
         use novarocks_type_contract::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };

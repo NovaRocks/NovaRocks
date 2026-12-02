@@ -37,7 +37,7 @@ pub struct EstablishedQueryOptions {
 
 /// The content identity of the exact wire options one establish installed.
 pub fn query_options_fingerprint(
-    wire: novarocks_proto_models::novarocks::QueryOptions,
+    wire: novarocks_proto::novarocks::QueryOptions,
 ) -> ContentFingerprint {
     WireContent::new(ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG, wire).fingerprint()
 }
@@ -61,7 +61,7 @@ impl EstablishedQueryOptions {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_proto_models::novarocks::QueryOptions;
+    use novarocks_proto::novarocks::QueryOptions;
 
     use super::query_options_fingerprint;
 

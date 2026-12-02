@@ -55,8 +55,8 @@ use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirecto
 use novarocks_cluster_harness::{
     QueryLifecycleFailureSite, QueryLifecycleStructuredSnapshot, TestClusterOwner,
 };
-use novarocks_connector_iceberg::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
-use novarocks_connector_iceberg::iceberg::spec::TableMetadata;
+use novarocks_iceberg::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
+use novarocks_iceberg::iceberg::spec::TableMetadata;
 use novarocks_execution_contract::{
     TaskFailurePhase,
     failure::{FailureClass, FailureFact, FailureReason, domain},
@@ -1098,8 +1098,8 @@ impl Scenario for DistributedWriterConcurrentProgress {
             self.is_explicit_stage(),
         );
         declaration.impact.paths.extend([
-            "novarocks/workload-control/**".into(),
-            "novarocks/result-contract/**".into(),
+            "novarocks/resource/workload-control/**".into(),
+            "novarocks/result/types/**".into(),
             "novarocks/type-contract/**".into(),
             "novarocks-server/**".into(),
             "tests/system-test-runner/src/scenarios/writer_statement_actor.rs".into(),
@@ -2606,7 +2606,7 @@ impl Scenario for DistributedWriterRowLevel {
 /// assert the opposite of the design.
 ///
 /// The state it described also cannot reach the commit barrier any more. In
-/// `novarocks/frontend-application/src/coordinator/execution.rs` the task round's drain
+/// `novarocks/server/frontend/src/coordinator/execution.rs` the task round's drain
 /// loop keeps turning past its `client_visible_completion` gate while any
 /// declared writer or the root finish task has not published `FINISHED`, and
 /// a latched failure cause breaks that loop with an error propagated before

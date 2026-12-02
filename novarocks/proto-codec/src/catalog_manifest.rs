@@ -20,7 +20,7 @@
 use std::num::NonZeroUsize;
 
 use novarocks_execution_contract::{CatalogManifest, CatalogManifestPage, CatalogManifestRoot};
-use novarocks_proto_models::novarocks as wire;
+use novarocks_proto::novarocks as wire;
 use novarocks_types::BackendProcessId as DomainBackendProcessId;
 use prost::Message;
 

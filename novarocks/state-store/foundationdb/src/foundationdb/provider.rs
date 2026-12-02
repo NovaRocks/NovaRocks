@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     StateStore, StateStoreError, StateStoreErrorKind, StateStoreOpenRequest,
     StateStoreProviderDescriptor, StateStoreProviderFactory, StateStoreProviderInstance,
     StateStoreProviderLifecycle,
@@ -421,7 +421,7 @@ mod tests {
     use tokio::sync::Notify;
     use uuid::Uuid;
 
-    use novarocks_state_store_api::{
+    use novarocks_state_store::{
         AttemptId, AttemptOutcome, AttemptSupervisor, InDoubtAdjudicator, ReadTransaction,
         StateStore, StateStoreError, StateStoreErrorKind, StateStoreLimits, StateStoreOpenRequest,
         StateStoreProviderFactory, StateStoreProviderInstance, StoreIdentity, WriteAttempt,

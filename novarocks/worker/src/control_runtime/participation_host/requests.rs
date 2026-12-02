@@ -72,7 +72,7 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_contract::{OperationOutcome, TaskIdentity, TaskOperationId};
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     creation::RequestReplyTag,
     lease::MonotonicInstant,
     participation::{
@@ -2476,7 +2476,7 @@ impl ParticipationHostRecord {
 /// loader takes it, or a physical cleanup body returns in its same paid slot.
 struct TaskCreateCapture {
     task: TaskIdentity,
-    payload_id: novarocks_worker_protocol::creation::PayloadId,
+    payload_id: novarocks_worker_decisions::creation::PayloadId,
     // Only an authenticated failed-fill direct Create transfers this marker.
     // Unknown capture exit retains the original transport admission backing.
     rejected_ingress: Option<
@@ -2567,7 +2567,7 @@ impl ParticipationHostRecord {
         &mut self,
         token: InputId,
         task: TaskIdentity,
-        payload: novarocks_worker_protocol::creation::PayloadId,
+        payload: novarocks_worker_decisions::creation::PayloadId,
     ) -> Result<
         (
             ScopedWorkRef,
@@ -2627,7 +2627,7 @@ impl ParticipationHostRecord {
         stage: &super::failure::ScopePublicationsDrained<'_>,
         input: InputId,
         task: TaskIdentity,
-        payload: novarocks_worker_protocol::creation::PayloadId,
+        payload: novarocks_worker_decisions::creation::PayloadId,
     ) -> Result<(), ParticipationRequestError> {
         stage
             .validate(&self.control_runtime, self.actor)
@@ -2693,7 +2693,7 @@ impl ParticipationHostRecord {
         stage: &super::failure::ScopePublicationsDrained<'_>,
         input: InputId,
         task: TaskIdentity,
-        payload: novarocks_worker_protocol::creation::PayloadId,
+        payload: novarocks_worker_decisions::creation::PayloadId,
     ) -> Result<bool, ParticipationRequestError> {
         self.validate_failed_unpublished_create(stage, input, task, payload)?;
         let work = *self
@@ -3480,7 +3480,7 @@ impl ParticipationRequestCustody {
                                 }
                                 let error = match error {
                                     RpcAuthorAdmissionError::Causal(
-                                        CausalError::Cut(novarocks_worker_protocol::proposal_summary::CutError::Full)
+                                        CausalError::Cut(novarocks_worker_decisions::proposal_summary::CutError::Full)
                                         | CausalError::Source(crate::control_runtime::source_positions::SourcePositionError::Full)
                                         | CausalError::RequestAdmissionClosed
                                     ) => {
@@ -3801,7 +3801,7 @@ impl ParticipationHostRecord {
             .validate_effect_ticket(ticket)
             .map_err(ParticipationRequestError::ActorTurn)?;
         let WorkerAction::Participation(
-            novarocks_worker_protocol::participation::ParticipationEffect::PrepareReadPayload {
+            novarocks_worker_decisions::participation::ParticipationEffect::PrepareReadPayload {
                 request,
                 task,
                 version,

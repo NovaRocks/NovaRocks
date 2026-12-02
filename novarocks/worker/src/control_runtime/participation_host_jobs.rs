@@ -57,7 +57,7 @@ use novarocks_control_runtime_core::{
 use novarocks_execution_contract::{
     CredentialUpdate, ParticipationRef, operation::DomainFailureOutcome,
 };
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     control::{ControlEffect, ControlInput},
     creation::{AdmissionRefusal, RequestReplyTag},
     participation::{
@@ -1748,13 +1748,13 @@ impl ParticipationDomainInstance {
         &mut self,
         update: &CredentialUpdate,
         replacement_resource: u64,
-    ) -> Result<novarocks_worker_protocol::domain::CredentialInput, ParticipationHostJobError> {
+    ) -> Result<novarocks_worker_decisions::domain::CredentialInput, ParticipationHostJobError> {
         let resource = self.capture_credential_on_host()?;
         let canonical = self
             .comparison
             .as_ref()
             .expect("original comparison capture");
-        Ok(novarocks_worker_protocol::domain::CredentialInput {
+        Ok(novarocks_worker_decisions::domain::CredentialInput {
             credential_domain_id: update.credential_domain_id(),
             epoch: update.epoch(),
             current_resource: resource,
@@ -1769,7 +1769,7 @@ impl ParticipationDomainInstance {
         &mut self,
         candidate: &CredentialUpdate,
     ) -> Result<
-        novarocks_worker_protocol::participation::EstablishCredentialComparison,
+        novarocks_worker_decisions::participation::EstablishCredentialComparison,
         ParticipationHostJobError,
     > {
         let resource = self.capture_credential_on_host()?;
@@ -1777,8 +1777,8 @@ impl ParticipationDomainInstance {
             .comparison
             .as_ref()
             .expect("original comparison capture");
-        let comparison = novarocks_worker_protocol::participation::EstablishCredentialComparison {
-            current: novarocks_worker_protocol::domain::CredentialState {
+        let comparison = novarocks_worker_decisions::participation::EstablishCredentialComparison {
+            current: novarocks_worker_decisions::domain::CredentialState {
                 credential_domain_id: canonical.credential_domain_id(),
                 epoch: canonical.epoch(),
                 resource,
@@ -1790,7 +1790,7 @@ impl ParticipationDomainInstance {
     }
     pub(crate) fn credential_state(
         &self,
-    ) -> Option<novarocks_worker_protocol::domain::CredentialState> {
+    ) -> Option<novarocks_worker_decisions::domain::CredentialState> {
         let state = self
             .owner
             .0
@@ -1798,7 +1798,7 @@ impl ParticipationDomainInstance {
             .lock()
             .expect("same original credential identity");
         let canonical = state.rich.credential.as_ref()?;
-        Some(novarocks_worker_protocol::domain::CredentialState {
+        Some(novarocks_worker_decisions::domain::CredentialState {
             credential_domain_id: canonical.credential_domain_id(),
             epoch: canonical.epoch(),
             resource: state.credential_resource?,

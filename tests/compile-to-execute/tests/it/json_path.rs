@@ -59,7 +59,7 @@ fn json_path_native_package_qualifies_dispatch_and_effects_after_decode() {
         },
         resource_preflight_v2::FragmentDecodeResourceModel,
     };
-    use novarocks_proto_models::{
+    use novarocks_proto::{
         call_request::{json_path_dispatch, json_path_node},
         physical_semantics_v2::{OwnRowError, SimpleArgumentControl, argument_control},
     };
@@ -135,7 +135,7 @@ fn json_path_native_package_qualifies_dispatch_and_effects_after_decode() {
                             "fixture/foreign-overload/v1".into();
                     }
                     json_path_dispatch::Kind::DynamicDispatch(recipe) if mutation == "dynamic" => {
-                        use novarocks_proto_models::call_request::json_path_dynamic_dispatch::Domain;
+                        use novarocks_proto::call_request::json_path_dynamic_dispatch::Domain;
                         assert_eq!(recipe.domain, Domain::Numeric as i32);
                         recipe.domain = Domain::Comparable as i32;
                     }

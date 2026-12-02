@@ -22,7 +22,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use futures::StreamExt;
-use novarocks_failure_contract::{FailureClass, connector_reason};
+use novarocks_failure_types::{FailureClass, connector_reason};
 use novarocks_fs::{FsAccessHandle, FsLocation, FsScheme};
 use novarocks_spi::connector::{
     ConnectorAddFilesRecursion, ConnectorError, ConnectorErrorKind, ConnectorListingPageSize,

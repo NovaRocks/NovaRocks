@@ -35,14 +35,14 @@ use crate::state_store_config::StateStoreAppConfig;
 use crate::state_store_config::StateStoreConfig;
 #[cfg(test)]
 use crate::state_store_limits::StateStoreLimitOverrides;
-use novarocks_attempt_protocol::config::{
+use novarocks_attempt::config::{
     DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET, DispatchBudget,
 };
 use novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits;
 use novarocks_execution_contract::{LeaseValidFor, MaxWait};
 use novarocks_memory::{AuthorityConfig, ConfigError as MemoryConfigError};
 use novarocks_native_adapter::FrontendTaskTransportBudget;
-use novarocks_native_trust::NativeTransportMode;
+use novarocks_rpc_trust::NativeTransportMode;
 use novarocks_secret::SecretValue;
 use novarocks_state_store_runtime::StateStoreRunPolicy;
 use novarocks_types::{ClusterRole, NativeEndpoint};
@@ -814,7 +814,7 @@ pub struct StandaloneServerConfig {
     #[serde(default = "default_trino_client_timeout_ms")]
     pub trino_client_timeout_ms: u64,
     #[serde(default)]
-    pub trino_query_max_length: novarocks_trino_adapter::QueryTextLimit,
+    pub trino_query_max_length: novarocks_trino_http::QueryTextLimit,
     #[serde(default = "default_standalone_server_user")]
     pub user: String,
     #[serde(default = "default_standalone_mv_refresh_max_touched_groups")]
@@ -867,7 +867,7 @@ impl Default for StandaloneServerConfig {
             trino_port: default_trino_port(),
             trino_default_time_zone: default_trino_time_zone(),
             trino_client_timeout_ms: default_trino_client_timeout_ms(),
-            trino_query_max_length: novarocks_trino_adapter::QueryTextLimit::default(),
+            trino_query_max_length: novarocks_trino_http::QueryTextLimit::default(),
             user: default_standalone_server_user(),
             mv_refresh_max_touched_groups: default_standalone_mv_refresh_max_touched_groups(),
             mv_refresh_max_affected_partitions:
@@ -888,14 +888,14 @@ pub struct FrontendQueryHistoryRuntimeConfig {
 impl FrontendQueryHistoryRuntimeConfig {
     pub(crate) fn client_query_history(
         &self,
-    ) -> anyhow::Result<novarocks_query_application::query_control::ClientQueryHistoryConfig> {
+    ) -> anyhow::Result<novarocks_query::query_control::ClientQueryHistoryConfig> {
         let max_age = std::time::Duration::from_millis(self.max_age_ms.get());
         anyhow::ensure!(
             std::time::Instant::now().checked_add(max_age).is_some(),
             "runtime.frontend_workload.query_history.max_age_ms exceeds the monotonic clock range"
         );
         Ok(
-            novarocks_query_application::query_control::ClientQueryHistoryConfig {
+            novarocks_query::query_control::ClientQueryHistoryConfig {
                 max_bytes: self.max_bytes.get(),
                 max_age,
             },
@@ -1913,7 +1913,7 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
         Duration::from_millis(runtime.task_operation_queue_residence_ms),
     )
     .ok_or_else(|| anyhow::anyhow!("invalid runtime task transport policy"))?;
-    novarocks_frontend_application::NativeRequestWindows::for_transport(transport.into_codec())
+    novarocks_frontend::NativeRequestWindows::for_transport(transport.into_codec())
         .map_err(|error| anyhow::anyhow!("runtime.task_backend_max_queued_bytes / runtime.task_query_backend_max_queued_bytes: {error}"))?;
     let wait_ceiling = duration_millis(MaxWait::MAX_REPRESENTABLE);
     if runtime.task_operation_create_wait_cap_ms > wait_ceiling
@@ -3873,7 +3873,7 @@ grpc_port = 19080
                 trino_port: 8080,
                 trino_default_time_zone: "UTC".to_owned(),
                 trino_client_timeout_ms: 300_000,
-                trino_query_max_length: novarocks_trino_adapter::QueryTextLimit::default(),
+                trino_query_max_length: novarocks_trino_http::QueryTextLimit::default(),
                 user: "root".to_string(),
                 mv_refresh_max_touched_groups: 100_000,
                 mv_refresh_max_affected_partitions: 4_096,

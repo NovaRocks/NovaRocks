@@ -1282,7 +1282,7 @@ mod tests {
 #[cfg(test)]
 mod control_failure_geometry_tests {
     use super::*;
-    use novarocks_failure_contract::{FailureEvidence, FailureProjection};
+    use novarocks_failure_types::{FailureEvidence, FailureProjection};
     #[test]
     fn original_control_failure_strings_fit_their_actual_author_quote() {
         let stopped = super::super::ConnectorStopOwner::new();

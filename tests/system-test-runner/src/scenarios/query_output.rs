@@ -37,7 +37,7 @@ use novarocks_failpoint::observation_marker::{
     EXCHANGE_GRANT_ONLY_PROBE, EXCHANGE_SNAPSHOT, ObservationAction, TASK_CONSTANT_IPC_RECORD,
     TASK_TERMINAL_RETAINED, TASK_VALUES_CAST_SOURCE, TASK_VALUES_SOURCE,
 };
-use novarocks_result_contract::RootProfileV1;
+use novarocks_result_types::RootProfileV1;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},

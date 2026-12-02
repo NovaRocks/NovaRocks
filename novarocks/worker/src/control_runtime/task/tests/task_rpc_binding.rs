@@ -25,7 +25,7 @@ use crate::control_runtime::{
 };
 use novarocks_control_runtime_core::completion::ConsumerKind;
 use novarocks_control_runtime_core::identity::ConsumerId;
-use novarocks_worker_protocol::lease::MonotonicInstant;
+use novarocks_worker_decisions::lease::MonotonicInstant;
 use std::time::Duration;
 
 fn original_rpc_roles(

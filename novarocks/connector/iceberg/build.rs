@@ -43,11 +43,11 @@ fn main() {
     config.btree_map(["."]);
     config.extern_path(
         ".novarocks.connector_read",
-        "::novarocks_proto_models::connector_read",
+        "::novarocks_proto::connector_read",
     );
     config.extern_path(
         ".novarocks.value_type",
-        "::novarocks_proto_models::value_type",
+        "::novarocks_proto::value_type",
     );
     config.boxed(".novarocks.connector.iceberg.IcebergFinalDeleteEffect.effect.replace_positions");
     config.file_descriptor_set_path(out_dir.join("iceberg_connector_descriptor.bin"));

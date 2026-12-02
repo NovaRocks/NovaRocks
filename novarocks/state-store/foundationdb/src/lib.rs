@@ -21,7 +21,7 @@ pub mod config;
 
 pub use config::{FoundationDbClientConfig, FoundationDbProviderConfig};
 
-use novarocks_state_store_api::StateStoreProviderId;
+use novarocks_state_store::StateStoreProviderId;
 
 pub const FOUNDATIONDB_STATE_STORE_PROVIDER_ID: StateStoreProviderId =
     StateStoreProviderId::new("foundationdb");
@@ -34,16 +34,16 @@ const KEYSPACE_PREFIX: &[u8] = b"NRSS\x01";
 const RECORD_KEY_OVERHEAD: usize = KEYSPACE_PREFIX.len() + std::mem::size_of::<uuid::Uuid>() + 1;
 const ATTEMPT_TAG_BYTES: usize = std::mem::size_of::<uuid::Uuid>() + std::mem::size_of::<u64>();
 const RECORD_VALUE_OVERHEAD: usize = 1 + ATTEMPT_TAG_BYTES;
-pub const FOUNDATIONDB_STATE_STORE_CAPACITY: novarocks_state_store_api::StateStoreCapacity =
-    novarocks_state_store_api::StateStoreCapacity::new(
+pub const FOUNDATIONDB_STATE_STORE_CAPACITY: novarocks_state_store::StateStoreCapacity =
+    novarocks_state_store::StateStoreCapacity::new(
         10_000 - RECORD_KEY_OVERHEAD,
         100_000 - RECORD_VALUE_OVERHEAD,
         10_000_000,
         usize::MAX,
     );
 pub const FOUNDATIONDB_STATE_STORE_DESCRIPTOR:
-    novarocks_state_store_api::StateStoreProviderDescriptor =
-    novarocks_state_store_api::StateStoreProviderDescriptor::new(
+    novarocks_state_store::StateStoreProviderDescriptor =
+    novarocks_state_store::StateStoreProviderDescriptor::new(
         FOUNDATIONDB_STATE_STORE_PROVIDER_ID,
         FOUNDATIONDB_STATE_STORE_CAPACITY,
     );
@@ -55,14 +55,14 @@ pub enum FoundationDbProviderBuildError {
 }
 
 impl FoundationDbProviderBuildError {
-    pub fn into_state_store_error(self) -> novarocks_state_store_api::StateStoreError {
+    pub fn into_state_store_error(self) -> novarocks_state_store::StateStoreError {
         match self {
-            Self::NotCompiled => novarocks_state_store_api::StateStoreError::new(
-                novarocks_state_store_api::StateStoreErrorKind::ProviderUnavailable,
+            Self::NotCompiled => novarocks_state_store::StateStoreError::new(
+                novarocks_state_store::StateStoreErrorKind::ProviderUnavailable,
                 "FoundationDB state store provider is not compiled in",
             ),
-            Self::InvalidConfiguration => novarocks_state_store_api::StateStoreError::new(
-                novarocks_state_store_api::StateStoreErrorKind::InvalidConfiguration,
+            Self::InvalidConfiguration => novarocks_state_store::StateStoreError::new(
+                novarocks_state_store::StateStoreErrorKind::InvalidConfiguration,
                 "FoundationDB state store provider configuration is invalid",
             ),
         }
@@ -74,12 +74,12 @@ pub fn foundationdb_provider_factory(
     config: FoundationDbProviderConfig,
     client: FoundationDbClientConfig,
 ) -> Result<
-    Box<dyn novarocks_state_store_api::StateStoreProviderFactory>,
+    Box<dyn novarocks_state_store::StateStoreProviderFactory>,
     FoundationDbProviderBuildError,
 > {
     FoundationDbStateStoreProviderFactory::new(config, client)
         .map(|factory| {
-            Box::new(factory) as Box<dyn novarocks_state_store_api::StateStoreProviderFactory>
+            Box::new(factory) as Box<dyn novarocks_state_store::StateStoreProviderFactory>
         })
         .map_err(|_| FoundationDbProviderBuildError::InvalidConfiguration)
 }
@@ -89,7 +89,7 @@ pub fn foundationdb_provider_factory(
     _config: FoundationDbProviderConfig,
     _client: FoundationDbClientConfig,
 ) -> Result<
-    Box<dyn novarocks_state_store_api::StateStoreProviderFactory>,
+    Box<dyn novarocks_state_store::StateStoreProviderFactory>,
     FoundationDbProviderBuildError,
 > {
     Err(FoundationDbProviderBuildError::NotCompiled)
@@ -197,7 +197,7 @@ use self::identity::open_identity;
 #[cfg(feature = "foundationdb-provider")]
 use self::metrics::ProviderMetrics;
 #[cfg(feature = "foundationdb-provider")]
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     AttemptSupervisor, DEFAULT_MAX_OUTSTANDING_ATTEMPTS, InDoubtAdjudicator, ReadTransaction,
     StateStore, StateStoreError, StateStoreErrorKind, StateStoreLimits, StoreIdentity,
     WriteAttempt, WriteTransaction,
@@ -351,7 +351,7 @@ impl StateStore for FoundationDbStateStore {
 mod tests {
     use self::metrics::ProviderOperation;
     use super::*;
-    use novarocks_state_store_api::StateStoreErrorKind;
+    use novarocks_state_store::StateStoreErrorKind;
 
     #[test]
     fn provider_error_metrics_count_each_blocker_without_public_operation_duplication() {

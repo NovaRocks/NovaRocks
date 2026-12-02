@@ -26,7 +26,7 @@
 use std::sync::Arc;
 
 #[cfg(any(test, novarocks_dev_controls))]
-use novarocks_native_trust::NativeTrust;
+use novarocks_rpc_trust::NativeTrust;
 
 #[cfg(any(test, novarocks_dev_controls))]
 use novarocks_memory::MemoryAuthority;
@@ -56,7 +56,7 @@ pub fn test_backend_data_runtime() -> BackendDataRuntime {
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn test_backend_native_trust() -> Arc<NativeTrust> {
-    use novarocks_native_trust::{
+    use novarocks_rpc_trust::{
         DeploymentId, NativeCallerSubject, NativeTransportMode, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;

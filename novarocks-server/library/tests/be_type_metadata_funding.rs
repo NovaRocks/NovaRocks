@@ -41,7 +41,7 @@ use novarocks_native_adapter::backend_task_execution::{
 use novarocks_plan_codec::host_projection_v2::ProjectionFailure;
 use novarocks_plan_codec::physical_package_v2::test_support::types_projection_limits;
 use novarocks_plan_codec::physical_type_v2::{PackageTypeMaterializationScope, TypeCodecError};
-use novarocks_proto_models::{physical_package_v2 as package, physical_type_v2 as wire, plan};
+use novarocks_proto::{physical_package_v2 as package, physical_type_v2 as wire, plan};
 use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_types::{
     QueryId,
@@ -73,7 +73,7 @@ fn binding(bytes: u64) -> QueryMemoryBinding {
     .unwrap()
 }
 fn source() -> package::FragmentPackage {
-    use novarocks_proto_models::value_type as logical;
+    use novarocks_proto::value_type as logical;
     let metadata = (0..32)
         .map(|n| plan::ArrowFieldMetadataEntry {
             key: format!("{n:02}{}", "k".repeat(1000)),

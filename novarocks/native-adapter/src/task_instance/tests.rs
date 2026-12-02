@@ -26,7 +26,7 @@ use novarocks_execution_contract::task_execution::domain::ExchangeEdgeId;
 use novarocks_execution_contract::task_execution::identity::TaskIdentity;
 use novarocks_execution_contract::{FragmentNodeId, FragmentSinkKind};
 use novarocks_proto_codec::ProtocolErrorKind;
-use novarocks_proto_models::novarocks;
+use novarocks_proto::novarocks;
 use novarocks_types::UniqueId;
 use novarocks_types::identity::{
     AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,

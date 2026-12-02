@@ -31,7 +31,7 @@ use novarocks_proto_codec::FieldPath;
 use novarocks_proto_codec::connector_write::{
     ConnectorWriteFragmentEncoder, ValidatedCommitFragment,
 };
-use novarocks_proto_models::connector_write as dto;
+use novarocks_proto::connector_write as dto;
 use novarocks_spi::connector::ConnectorWriteFragmentWireEncoder;
 use novarocks_spi::connector::write_stack::{ConnectorCommitFragment, WriteTargetOrdinal};
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
@@ -537,7 +537,7 @@ mod tests {
     use novarocks_execution::exec::node::table_write_relation::{
         ConnectorCommitFragmentCarrierValidator, ConnectorCommitFragmentEncoder,
     };
-    use novarocks_proto_models::connector_write as dto;
+    use novarocks_proto::connector_write as dto;
     use novarocks_spi::connector::ConnectorWriteFragmentWireEncoder;
     use novarocks_spi::connector::write_stack::{ProviderWriteRuntime, WriteRuntimeAdapter};
     use novarocks_spi::connector::{

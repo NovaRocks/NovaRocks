@@ -895,9 +895,9 @@ impl std::fmt::Display for InactiveOpeningControl {
     }
 }
 impl std::error::Error for InactiveOpeningControl {}
-impl novarocks_failure_contract::FailureProjection for InactiveOpeningControl {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        novarocks_failure_contract::FailureProjection::failure_fact(
+impl novarocks_failure_types::FailureProjection for InactiveOpeningControl {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        novarocks_failure_types::FailureProjection::failure_fact(
             &ConnectorErrorKind::Interrupted,
         )
     }
@@ -921,7 +921,7 @@ impl novarocks_spi::connector::ConnectorOriginalResultScopeCheck for InactiveOpe
 
 #[test]
 fn actual_metadata_only_delta_preserves_inactive_original_scope_before_empty_success() {
-    use novarocks_failure_contract::FailureProjection;
+    use novarocks_failure_types::FailureProjection;
     for selection in [EmptyWindow::SameSnapshot, EmptyWindow::DistinctSnapshots] {
         let (executor, _warehouse, provider) = provider();
         executor.block_on(async {

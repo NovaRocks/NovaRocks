@@ -789,7 +789,7 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
 
 #[test]
 fn caller_projection_requires_verified_backend_extension() {
-    use novarocks_native_trust::{
+    use novarocks_rpc_trust::{
         DeploymentId, NativeCallerSubject, NativeProcessIdentity, NativeServerAdmission,
         NativeTransportMode, NativeTrust, ValidatedSharedSecret,
     };
@@ -915,7 +915,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
     use novarocks_execution_contract::ordered_retained_stream::exchange::{
         ExchangeUnitDemand, ExchangeUnitItem,
     };
-    use novarocks_native_trust::{NativeIncomingAdapter, NativeProcessIdentity};
+    use novarocks_rpc_trust::{NativeIncomingAdapter, NativeProcessIdentity};
     use novarocks_proto_codec::native_rpc::NativeEndpointDomain;
     use std::alloc::{GlobalAlloc, Layout, System};
 
@@ -1400,7 +1400,7 @@ fn start_real_unit_receiver_service(
     Arc<novarocks_worker::TaskInboundCapabilities>,
 ) {
     use crate::native_transport_admission::{NativeTransportAdmission, TransportClass};
-    use novarocks_native_trust::{NativeIncomingAdapter, NativeProcessIdentity};
+    use novarocks_rpc_trust::{NativeIncomingAdapter, NativeProcessIdentity};
     use novarocks_proto_codec::native_rpc::NativeEndpointDomain;
     let capabilities = novarocks_worker::TaskInboundCapabilities::new();
     capabilities.install(descriptor).unwrap();
@@ -1723,7 +1723,7 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
     use novarocks_execution_contract::ordered_retained_stream::exchange::{
         ExchangeReceiptError, ExchangeUnitDemand, ExchangeUnitItem,
     };
-    use novarocks_native_trust::{NativeIncomingAdapter, NativeProcessIdentity};
+    use novarocks_rpc_trust::{NativeIncomingAdapter, NativeProcessIdentity};
     use novarocks_proto_codec::native_rpc::NativeEndpointDomain;
     let wide = 96 * 1024 * 1024;
     let payload_len = 65 * 1024 * 1024;

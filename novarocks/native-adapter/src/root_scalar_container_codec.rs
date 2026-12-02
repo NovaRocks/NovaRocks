@@ -27,7 +27,7 @@
 
 use arrow::array::{Array, ListArray, MapArray, StructArray};
 use novarocks_execution::exec::chunk::Chunk;
-use novarocks_result_contract::{
+use novarocks_result_types::{
     BorrowedScalarLeaf, RootProfileV1, SCALAR_RECORD_MAX_BYTES, ScalarField, ScalarLeafCursor,
     ScalarRecordWriter, ScalarSchema, ScalarValueType,
 };

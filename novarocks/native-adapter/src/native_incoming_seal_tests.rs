@@ -26,7 +26,7 @@
 use super::*;
 use bytes::Bytes;
 use hyper::http::{HeaderValue, Request, header::AUTHORIZATION};
-use novarocks_native_trust::{
+use novarocks_rpc_trust::{
     DeploymentId, ManualClock, NativeCallerSubject, NativeProcessIdentity, NativeTransportMode,
     ValidatedSharedSecret,
 };

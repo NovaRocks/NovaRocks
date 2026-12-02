@@ -24,7 +24,7 @@ use novarocks_cluster_harness::test_sessions::{
     ClusterTestSessionPlan, RoleLaunchReference, RoleSlot,
 };
 use novarocks_failpoint::session::DomainGrant;
-use novarocks_parser::{ast::TrinoStatement, parser::parse_statement};
+use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -796,7 +796,7 @@ pub(crate) fn build(
             let mut owners = vec![("novarocks-server".into(), "test-controls".into())];
             owners.push((
                 match role {
-                    RoleSlot::Frontend => "novarocks-frontend-application",
+                    RoleSlot::Frontend => "novarocks-frontend",
                     RoleSlot::Backend(_) => "novarocks-native-adapter",
                 }
                 .into(),

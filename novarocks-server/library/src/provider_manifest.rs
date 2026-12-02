@@ -25,17 +25,17 @@ use anyhow::Context;
 use novarocks_connector_contract::{
     PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
 };
-use novarocks_connector_iceberg::commit::write_stack::{
+use novarocks_iceberg::commit::write_stack::{
     IcebergWriteLayoutRecipeCompiler, IcebergWriteRecipeCompiler,
 };
-use novarocks_connector_iceberg::resources::IcebergMetadataResources;
-use novarocks_connector_iceberg::role_binding::IcebergControlCatalogDeployment;
-use novarocks_connector_iceberg::typed_read::codec::IcebergReadRecipeCompiler;
-use novarocks_connector_iceberg::{
+use novarocks_iceberg::resources::IcebergMetadataResources;
+use novarocks_iceberg::role_binding::IcebergControlCatalogDeployment;
+use novarocks_iceberg::typed_read::codec::IcebergReadRecipeCompiler;
+use novarocks_iceberg::{
     IcebergControlRoleBindingFactory, IcebergExecutionRestAuthority,
     IcebergExecutionRoleBindingFactory,
 };
-use novarocks_connector_paimon::role_binding::{
+use novarocks_paimon::role_binding::{
     PaimonControlRoleBindingFactory, PaimonExecutionRoleBindingFactory,
 };
 use novarocks_spi::connector::provider::{ProviderContractDefinition, SealedProviderRegistry};
@@ -109,17 +109,17 @@ struct SealedProviderBuilder {
 // Design: ADR-0139 (docs/adr/ADR-0139-sealed-active-provider-manifest.md)
 const PROVIDER_BUILDERS: &[ProviderBuilderDefinition] = &[
     ProviderBuilderDefinition {
-        contract: novarocks_connector_iceberg::iceberg_contract_definition,
+        contract: novarocks_iceberg::iceberg_contract_definition,
         control: Some(build_iceberg_control_factory),
         execution: Some(build_iceberg_execution_factory),
         pure: Some(iceberg_pure_program),
-        metadata_io_geometry: Some(novarocks_connector_iceberg::metadata_maintenance_io_geometry),
-        write_io_geometry: Some(novarocks_connector_iceberg::write_control_io_geometry),
-        read_io_geometry: Some(novarocks_connector_iceberg::read_io_geometry),
-        staged_create_source_bytes: Some(novarocks_connector_iceberg::catalog_control::staged_create::staged_create_async_source_bytes),
+        metadata_io_geometry: Some(novarocks_iceberg::metadata_maintenance_io_geometry),
+        write_io_geometry: Some(novarocks_iceberg::write_control_io_geometry),
+        read_io_geometry: Some(novarocks_iceberg::read_io_geometry),
+        staged_create_source_bytes: Some(novarocks_iceberg::catalog_control::staged_create::staged_create_async_source_bytes),
     },
     ProviderBuilderDefinition {
-        contract: novarocks_connector_paimon::definition::paimon_contract_definition,
+        contract: novarocks_paimon::definition::paimon_contract_definition,
         control: Some(build_paimon_control_factory),
         execution: Some(build_paimon_execution_factory),
         pure: None,
@@ -312,9 +312,9 @@ impl ServerProviderManifest {
     /// Instance defaults come from the exact admitted provider configuration.
     pub fn compose_session_property_registry(
         &self,
-    ) -> anyhow::Result<novarocks_query_application::sql::session::registry::SessionPropertyRegistry>
+    ) -> anyhow::Result<novarocks_query::sql::session::registry::SessionPropertyRegistry>
     {
-        use novarocks_query_application::sql::session::registry::{
+        use novarocks_query::sql::session::registry::{
             CatalogPropertyDeclarationFactory, EmptyCatalogPropertyDeclarationFactory,
             SessionPropertyRegistry,
         };
@@ -341,7 +341,7 @@ impl ServerProviderManifest {
             .find(|builder| builder.provider_id.as_str() == "iceberg")
         {
             let declaration =
-                novarocks_mv_application::session_properties::incremental_refresh_enabled_declaration()
+                novarocks_mv::session_properties::incremental_refresh_enabled_declaration()
                     .context("declare the MV refresh session property")?;
             registry = registry
                 .with_catalog_application_declarations([(iceberg.provider_id.clone(), declaration)])
@@ -374,7 +374,7 @@ impl ServerProviderManifest {
                     true,
                     contract.write().is_some(),
                 );
-                if contract.provider_id().as_str() == novarocks_connector_iceberg::PROVIDER_ID {
+                if contract.provider_id().as_str() == novarocks_iceberg::PROVIDER_ID {
                     entry.with_write_layout()
                 } else {
                     entry
@@ -446,7 +446,7 @@ fn build_iceberg_control_factory(
     let config = input.config;
     let runtime = input.runtime.clone();
     let metadata_binding =
-        novarocks_connector_iceberg::access_binding::IcebergReadBinding::for_role_resources(
+        novarocks_iceberg::access_binding::IcebergReadBinding::for_role_resources(
             input.filesystem.clone(),
             ClusterRole::Fe,
             matches!(
@@ -532,9 +532,9 @@ fn build_iceberg_execution_factory(
 
 fn iceberg_execution_reader_options(
     config: &NovaRocksConfig,
-) -> novarocks_connector_iceberg::typed_read::page_source_provider::IcebergPageSourceProviderOptions
+) -> novarocks_iceberg::typed_read::page_source_provider::IcebergPageSourceProviderOptions
 {
-    let mut options = novarocks_connector_iceberg::typed_read::page_source_provider::IcebergPageSourceProviderOptions::default();
+    let mut options = novarocks_iceberg::typed_read::page_source_provider::IcebergPageSourceProviderOptions::default();
     options.reader_options.coalesce_reads = config.runtime.io_coalesce_read_enable;
     options.reader_options.coalesce_max_bytes = config.runtime.io_coalesce_read_max_buffer_size;
     options.reader_options.coalesce_max_gap = config.runtime.io_coalesce_read_max_distance_size;
@@ -577,7 +577,7 @@ fn paused_paimon_catalogs(
 ) -> Option<
     BTreeMap<
         novarocks_connector_contract::CatalogHandle,
-        novarocks_connector_paimon::role_binding::PausedPaimonDeployment,
+        novarocks_paimon::role_binding::PausedPaimonDeployment,
     >,
 > {
     let Some(PreparedCatalogDeployment::Static(catalogs)) = &config.prepared_catalogs else {
@@ -616,8 +616,8 @@ mod tests {
 
     #[test]
     fn sealed_fe_catalog_registry_installs_the_mv_property_only_for_iceberg() {
-        use novarocks_mv_application::session_properties::INCREMENTAL_REFRESH_ENABLED;
-        use novarocks_query_application::sql::session::registry::{
+        use novarocks_mv::session_properties::INCREMENTAL_REFRESH_ENABLED;
+        use novarocks_query::sql::session::registry::{
             CatalogPropertyIdentity, SessionPropertyError, SessionPropertyType,
             SessionPropertyValue,
         };
@@ -760,7 +760,7 @@ mod tests {
         let manifest = ServerProviderManifest::seal().unwrap();
         assert_eq!(
             manifest.metadata_maintenance_io_geometry().unwrap(),
-            novarocks_connector_iceberg::metadata_maintenance_io_geometry().unwrap()
+            novarocks_iceberg::metadata_maintenance_io_geometry().unwrap()
         );
     }
 
@@ -768,7 +768,7 @@ mod tests {
     fn staged_create_backing_comes_from_the_same_provider_without_a_role_session() {
         let manifest = ServerProviderManifest::seal().unwrap();
         let actual = manifest.staged_create_source_bytes().unwrap();
-        assert_eq!(actual, novarocks_connector_iceberg::catalog_control::staged_create::staged_create_async_source_bytes().unwrap());
+        assert_eq!(actual, novarocks_iceberg::catalog_control::staged_create::staged_create_async_source_bytes().unwrap());
         assert!(actual > 0);
     }
 
@@ -776,9 +776,9 @@ mod tests {
     fn statement_geometry_uses_the_same_provider_authored_components() {
         let manifest = ServerProviderManifest::seal().unwrap();
         let actual = manifest.statement_io_geometry().unwrap();
-        let write = novarocks_connector_iceberg::write_control_io_geometry().unwrap();
-        let maintenance = novarocks_connector_iceberg::metadata_maintenance_io_geometry().unwrap();
-        let iceberg_read = novarocks_connector_iceberg::read_io_geometry().unwrap();
+        let write = novarocks_iceberg::write_control_io_geometry().unwrap();
+        let maintenance = novarocks_iceberg::metadata_maintenance_io_geometry().unwrap();
+        let iceberg_read = novarocks_iceberg::read_io_geometry().unwrap();
         assert_eq!(
             actual.max_concurrent_io(),
             write
@@ -1122,7 +1122,7 @@ mod tests {
 // supplies the property name and parses its catalog default.
 struct IcebergSessionProperties(novarocks_spi::connector::ConnectorProviderId);
 
-impl novarocks_query_application::sql::session::registry::CatalogPropertyDeclarationFactory
+impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
     for IcebergSessionProperties
 {
     fn provider_id(&self) -> &novarocks_spi::connector::ConnectorProviderId {
@@ -1131,13 +1131,13 @@ impl novarocks_query_application::sql::session::registry::CatalogPropertyDeclara
 
     fn declarations(
         &self,
-        _identity: &novarocks_query_application::sql::session::registry::CatalogPropertyIdentity,
+        _identity: &novarocks_query::sql::session::registry::CatalogPropertyIdentity,
         configuration: &[(String, String)],
     ) -> Result<
-        Vec<novarocks_query_application::sql::session::registry::PropertyDeclaration>,
-        novarocks_query_application::sql::session::registry::SessionPropertyError,
+        Vec<novarocks_query::sql::session::registry::PropertyDeclaration>,
+        novarocks_query::sql::session::registry::SessionPropertyError,
     > {
-        use novarocks_connector_iceberg::catalog_config::{
+        use novarocks_iceberg::catalog_config::{
             EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY, IcebergCatalogMaintenanceConfig,
             IcebergCatalogReadConfig, IcebergCatalogWriteConfig,
             MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY,
@@ -1146,7 +1146,7 @@ impl novarocks_query_application::sql::session::registry::CatalogPropertyDeclara
             REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY, parse_parquet_read_block_size,
             validate_parquet_read_block_rows,
         };
-        use novarocks_query_application::sql::session::registry::{
+        use novarocks_query::sql::session::registry::{
             PropertyDeclaration, SessionPropertyError, SessionPropertyType, SessionPropertyValue,
         };
         let limit = IcebergCatalogWriteConfig::max_partitions_from_properties(configuration)
@@ -1239,7 +1239,7 @@ impl novarocks_query_application::sql::session::registry::CatalogPropertyDeclara
 #[cfg(test)]
 mod iceberg_session_properties_tests {
     use super::*;
-    use novarocks_query_application::sql::session::registry::{
+    use novarocks_query::sql::session::registry::{
         CatalogPropertyIdentity, SessionPropertyRegistry, SessionPropertyValue,
     };
     use novarocks_spi::connector::{

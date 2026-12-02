@@ -20,8 +20,8 @@
 //! decoder. This module bounds DTO/neutral-tree/seen overlap, not outer owners.
 
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_proto_models::result as wire;
-use novarocks_result_contract::{
+use novarocks_proto::result as wire;
+use novarocks_result_types::{
     NamedScalarField, RootProfileV1 as P, ScalarField, ScalarOpaqueType as O, ScalarSchema,
     ScalarTimestampUnit as U, ScalarValueType as S,
 };

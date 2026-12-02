@@ -344,9 +344,9 @@ fn parse_publication_catalog_fault_target(raw: &str) -> Result<PublicationCatalo
     let name = relation.context("publication_catalog_fault_target requires table or view")?;
     // Reuse the SQL object-name grammar, never a wildcard or inferred session scope.
     let command = format!("DROP TABLE {namespace}.{name}");
-    let statement = novarocks_parser::parser::parse_statement(&command)
+    let statement = novarocks_sql_parser::parser::parse_statement(&command)
         .map_err(|_| anyhow::anyhow!("invalid publication_catalog_fault_target SQL names"))?;
-    let novarocks_parser::ast::TrinoStatement::DropTable(drop) = statement else {
+    let novarocks_sql_parser::ast::TrinoStatement::DropTable(drop) = statement else {
         bail!("publication_catalog_fault_target must name exactly one namespace.table");
     };
     let [namespace, table] = drop.table_name.parts.as_slice() else {

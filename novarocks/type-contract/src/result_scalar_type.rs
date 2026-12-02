@@ -21,7 +21,7 @@
 //! actual encoded carriers and their original backing policy separately.
 
 use arrow_schema::{DataType as D, Field, TimeUnit as U};
-use novarocks_result_contract::{ScalarField, ScalarTimestampUnit as T, ScalarValueType as S};
+use novarocks_result_types::{ScalarField, ScalarTimestampUnit as T, ScalarValueType as S};
 
 /// Complete frozen scalar identity and accurate canonical value layout.
 /// Source metadata is not an execution semantic author. This borrowed check
@@ -59,7 +59,7 @@ fn semantics_match<E>(
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
     use crate::{ValueKind, ValueLogicalType as V};
-    use novarocks_result_contract::ScalarOpaqueType as O;
+    use novarocks_result_types::ScalarOpaqueType as O;
     observe()?;
     if field.nullable != value.nullable() {
         return Ok(false);
@@ -292,7 +292,7 @@ mod binding_tests {
         };
         let opaque = ScalarField {
             nullable: true,
-            value_type: S::Opaque(novarocks_result_contract::ScalarOpaqueType::Bitmap),
+            value_type: S::Opaque(novarocks_result_types::ScalarOpaqueType::Bitmap),
         };
         assert!(scalar_field_matches_storage(&text, &D::Utf8View, true));
         assert!(scalar_field_matches_storage(&binary, &D::BinaryView, true));

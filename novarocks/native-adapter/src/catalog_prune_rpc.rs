@@ -19,7 +19,7 @@
 use std::collections::BTreeSet;
 
 use novarocks_proto_codec::catalog::{PruneCatalogsRequest, PruneCatalogsResponse};
-use novarocks_proto_models::catalog;
+use novarocks_proto::catalog;
 use novarocks_spi::connector::CatalogHandle;
 use novarocks_worker::CatalogPruneResult;
 

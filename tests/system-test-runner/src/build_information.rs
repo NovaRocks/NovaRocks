@@ -26,7 +26,7 @@ fn owners() -> Vec<(&'static str, &'static [&'static str])> {
         novarocks_failpoint::compiled_test_capabilities(),
         novarocks_execution::compiled_test_capabilities(),
         novarocks_fs::compiled_test_capabilities(),
-        novarocks_connector_iceberg::compiled_test_capabilities(),
+        novarocks_iceberg::compiled_test_capabilities(),
     ]
 }
 

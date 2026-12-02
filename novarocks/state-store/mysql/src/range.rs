@@ -24,7 +24,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::codec::MysqlCodec;
 use super::error::{MysqlNativeError, MysqlReadStatementError};
-use novarocks_state_store_api::{
+use novarocks_state_store::{
     Direction, RangePage, RangeRequest, StateRecord, StateStoreError, StateStoreErrorKind, Value,
     VersionToken,
 };

@@ -36,7 +36,7 @@ use novarocks_cluster_harness::{
 use novarocks_execution_contract::task_execution::domain::ExchangeEdgeId;
 use novarocks_failpoint::observation_marker::{EXCHANGE_SNAPSHOT, ObservationAction};
 use novarocks_failpoint::{session::DomainGrant, target_binding::RoleProcessReceipt};
-use novarocks_proto_models::{common, novarocks as proto};
+use novarocks_proto::{common, novarocks as proto};
 use novarocks_types::{BackendProcessId, FrontendProcessId, UniqueId};
 use prost::Message;
 use serde::Serialize;
@@ -875,8 +875,8 @@ fn fetch_rows(
     artifacts: &Path,
 ) -> Result<Vec<i64>> {
     use novarocks_execution_contract::root_result::RootReadOutcome;
-    use novarocks_proto_models::result as result_proto;
-    use novarocks_result_contract::{ClientRowProfile, ClientRowStreamCursor, RootProfileV1};
+    use novarocks_proto::result as result_proto;
+    use novarocks_result_types::{ClientRowProfile, ClientRowStreamCursor, RootProfileV1};
 
     let request = |wanted_sequence, consumed_sequence| proto::FetchRootResultRequest {
         root_task: Some(identity.clone()),
@@ -1223,7 +1223,7 @@ mod observation_authorization_tests {
     #[test]
     fn normal_close_producer_keeps_original_bigint_source_and_exact_constant_references() {
         use arrow_schema::{DataType, Field};
-        use novarocks_expression_contract::{ExprKind, RootScope};
+        use novarocks_expression_types::{ExprKind, RootScope};
         use novarocks_physical_plan::{ConstantPoolId, FragmentId, NodeKind};
         use novarocks_plan_codec::{
             physical_package_v2::{PackageDecodeLimits, decode_fragment_package},
@@ -1248,7 +1248,7 @@ mod observation_authorization_tests {
             // Decode the same checked compiled-only source the scenario sends.
             // No legacy tree or second, handwritten constant namespace is used.
             let frozen = compiled_fragment(2, 1, None, RawSink::Stream { multicast }, &ROWS);
-            let wire = novarocks_proto_models::physical_package_v2::FragmentPackage::decode(
+            let wire = novarocks_proto::physical_package_v2::FragmentPackage::decode(
                 frozen.package.as_ref(),
             )
             .unwrap();

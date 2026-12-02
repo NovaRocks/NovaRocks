@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use arrow_schema::{DataType as D, TimeUnit};
-use novarocks_result_contract::{
+use novarocks_result_types::{
     FrozenRootOutput, NativeRenderType as N, OpaqueRenderType as O, RenderField,
     RenderTimeUnit as U, RootContractError, RootOutputContract, RootProfileV1,
 };
@@ -213,7 +213,7 @@ fn matches_field(
 mod tests {
     use super::*;
     use crate::{ValueField, ValueLayout, ValueTypeStorageHold, ValueTypeStorageLifetime};
-    use novarocks_result_contract::{
+    use novarocks_result_types::{
         ClientRenderSchema, NamedRenderField, RenderColumn, RenderPresentation, RootProfileId,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -264,8 +264,8 @@ mod tests {
             RootProfileId::V1,
             FrozenRootOutput::ClientRows(
                 ClientRenderSchema::try_new(
-                    novarocks_result_contract::ClientPresentationFamily::TrinoJson(
-                        novarocks_result_contract::TrinoJsonFacts {
+                    novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                        novarocks_result_types::TrinoJsonFacts {
                             parametric_datetime: true,
                             parametric_interval: false,
                             variant: true,
@@ -345,8 +345,8 @@ mod tests {
         );
         assert_eq!(
             ClientRenderSchema::try_new(
-                novarocks_result_contract::ClientPresentationFamily::TrinoJson(
-                    novarocks_result_contract::TrinoJsonFacts {
+                novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                    novarocks_result_types::TrinoJsonFacts {
                         parametric_datetime: true,
                         parametric_interval: false,
                         variant: true,
@@ -363,7 +363,7 @@ mod tests {
                 1,
             )
             .unwrap_err(),
-            novarocks_result_contract::RootContractError::UnsupportedRenderType
+            novarocks_result_types::RootContractError::UnsupportedRenderType
         );
     }
 

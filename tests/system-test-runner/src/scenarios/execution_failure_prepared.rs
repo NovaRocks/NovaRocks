@@ -36,7 +36,7 @@ use novarocks_execution_contract::{
     },
 };
 use novarocks_proto_codec::FieldPath;
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::operation::{CoveredStatusStreamFact, decode_covered_status_event};
 use prost::Message;
 use serde_json::{Value, json};

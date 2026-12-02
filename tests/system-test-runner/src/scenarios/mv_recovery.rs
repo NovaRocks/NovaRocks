@@ -3858,7 +3858,7 @@ fn strict_replay_summary_evidence(
     selected: &SelectedStatement,
     root: novarocks_execution_contract::TaskIdentity,
 ) -> Result<Vec<String>> {
-    use novarocks_result_contract::SummaryKind;
+    use novarocks_result_types::SummaryKind;
 
     let handle = context.handle();
     let action = ObservationAction::ExchangeSnapshot.as_str();

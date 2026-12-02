@@ -1518,7 +1518,7 @@ mod tests {
 
     #[test]
     fn read_control_keeps_original_typed_fact_instead_of_semantic_text() {
-        use novarocks_failure_contract::{FailureFact, FailureProjection, SharedFailureCause};
+        use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
         use novarocks_spi::connector::{
             ConnectorError, ConnectorErrorKind, ConnectorOperationControl,
             ConnectorScopedBeginCause,

@@ -31,7 +31,7 @@ Task 的 wire/lifecycle、创建载体、按 identity 重放与一次激活以 A
 ADR-0198 的统一执行契约已接受；源码索引反映旧同步协调路径退役后的组合，
 不构成整族原生验收或最终验证完成证明。ADR 保持 implementation pending，已记录失败仍须单独处置。
 
-当前入口可从 `novarocks/frontend-application/src/query/statement_action.rs` 的稳定语句 custody，
+当前入口可从 `novarocks/server/frontend/src/query/statement_action.rs` 的稳定语句 custody，
 `read_action.rs`、`write_action.rs`、`mutation_action.rs` 和 `ctas_action.rs` 的实际 Action，以及
 `statement_computation.rs`、`statement_publication.rs` 的共享接缝核对。Query Application 的
 `coordination/supervisor.rs` 拥有统一 query-id 来源、逻辑驱动与恢复；Frontend 的
@@ -48,10 +48,10 @@ Statistics 的 Action 与只读入口在 Frontend 的
 维护 SQL 的实际 Action 选择位于 `query/maintenance_action.rs`；OPTIMIZE 复用
 `query_execution/maintenance/rewrite_job/direct.rs` 的原语句重写作者，Cleanup 原来源在
 `query_execution/maintenance/cleanup_action.rs`，共享产品算法仍在
-`novarocks/table-maintenance/src/product.rs`。`query/mv_action.rs` 保管同 SQL Root 的多步骤 MV
+`novarocks/maintenance/tables/src/product.rs`。`query/mv_action.rs` 保管同 SQL Root 的多步骤 MV
 编排，数据步骤借共享 Native 计算，控制/publication 由相应原 Source 推进；
 `query/mv_read_action.rs` 保只读 EXPLAIN 与原本地结果交接；MV 状态由类型化系统表 Source 提供。MV 后台由
-`mv-application/src/process_runtime.rs` 的异步任务保原事件与 Join，Frontend 的
+`novarocks/maintenance/mv/src/process_runtime.rs` 的异步任务保原事件与 Join，Frontend 的
 `mv/service/background_original.rs` 保稳定调度 Source/同 Root。`MvProductOperations` 与唯一
 runtime wrapper 分开，仍共用同业务闸门和调度状态，不弱化 Unknown 保管来断开强引用循环。
 未触及的 CALL/Host 辅助入口不在此处承诺全域异步完成；最终原生接线、全工作区验证和
@@ -68,14 +68,14 @@ runtime wrapper 分开，仍共用同业务闸门和调度状态，不弱化 Unk
 | 领域 | 责任归属 | 可以拥有 | 不可以拥有 |
 | --- | --- | --- | --- |
 | Execution Contract | `novarocks-execution-contract` | 不可变 identity、descriptor、operation、receipt 与纯验证 | registry、重试循环、资源 owner、transport 或执行 kernel |
-| Coordination Contract | `novarocks-coordination-contract` | FE owner 之间实际共用的身份、时间、消息与中立事实 | Tokio、运行资源、领域载荷、任意 callback 或恢复算法 |
-| Query Application | `novarocks-query-application` | request-local 观察/准备，各分布式意图的逻辑执行、attempt 恢复、可见性与计算就绪 | 产品业务结果、publication/GC 策略、角色实现、wire codec 或 Server 配置 |
-| Frontend Application | `novarocks-frontend-application` | FE 装配、prepare 前语句监督、Native attempt 驱动、领域就绪证明与 SQL/Trino 结果接线 | BE Task registry、第二套逻辑执行 policy 或第二份 Provider 提交真相 |
+| Coordination Contract | `novarocks-coordination-types` | FE owner 之间实际共用的身份、时间、消息与中立事实 | Tokio、运行资源、领域载荷、任意 callback 或恢复算法 |
+| Query Application | `novarocks-query` | request-local 观察/准备，各分布式意图的逻辑执行、attempt 恢复、可见性与计算就绪 | 产品业务结果、publication/GC 策略、角色实现、wire codec 或 Server 配置 |
+| Frontend Application | `novarocks-frontend` | FE 装配、prepare 前语句监督、Native attempt 驱动、领域就绪证明与 SQL/Trino 结果接线 | BE Task registry、第二套逻辑执行 policy 或第二份 Provider 提交真相 |
 | Worker | `novarocks-worker` | BE 本地 Task/Participation 准入、租约、入站围栏、实际停止与收敛 | FE 观察、编译、逻辑恢复政策或产品状态 |
 | Workload Control | `novarocks-workload-control` | 进程内 scope、责任/完整依赖事实及原结果预算授权 | MV/Statistics/Maintenance 的业务锁、外部提交或 durable truth |
-| Catalog Application | `novarocks-catalog-application` | 长期 Catalog generation 与退休 | 查询局部 compiler 映射或 Connector execution instance |
+| Catalog Application | `novarocks-catalog` | 长期 Catalog generation 与退休 | 查询局部 compiler 映射或 Connector execution instance |
 | 产品应用 | MV、Maintenance 产品与 Frontend statistics 模块 | 业务状态、外部效果、发布与业务恢复决定 | Query Application 的通用协调 policy |
-| Native/Trino adapter | `novarocks-native-adapter`、`novarocks-trino-adapter` | wire/协议 decode、encode、连接与 transport 事实 | 领域业务 policy 或全局 service locator |
+| Native/Trino adapter | `novarocks-native-adapter`、`novarocks-trino-http` | wire/协议 decode、encode、连接与 transport 事实 | 领域业务 policy 或全局 service locator |
 | Server | `novarocks-server` | 配置验证、唯一 owner 构造、窄 handle 注入与逆序 shutdown | SQL/Task wire 的业务解释或查询执行 policy |
 
 依赖方向向政策内侧：产品与角色 adapter 依赖通用应用契约，Server 依赖并组合它们；
@@ -119,22 +119,22 @@ effect 后的验证伪装成同一次观察。
 
 ## 本地程序与 Task 准备
 
-表达式的独立契约在 `novarocks/expression-contract/src/**`：`BoundExprSet` 保存端口、定义、
+表达式的独立契约在 `novarocks/scalar/expression-types/src/**`：`BoundExprSet` 保存端口、定义、
 根、局部控制流、按 use 的声明和按定义的原始请求；`BoundExprSetBuilder` 负责封存与校验。
 常量池保留在 constant-contract，语义参数在 type-contract，调用者显式交付环境与控制。
-纯编译 crate `novarocks/expression` 从单元、环境、完整输入布局与安装函数目录产生
+纯编译 crate `novarocks/scalar/expression` 从单元、环境、完整输入布局与安装函数目录产生
 `CompiledExprSet`。LocalProgram 持有编译单元表，节点与 sink 按 `ProgramRootRef` 消费。
 两个表达式 crate 的生产依赖止于 Functions、中立契约和 Arrow。关系调用及 writer 物化输入
 使用原关系上下文，函数绑定由 wire 修订号 27 的 package 表共享。FE 的必需常量经同一纯编译
 入口接受零端口单根单元，并沿原语句工作范围调用 Execution 的求值器。见
 [ADR-0238](../../adr/ADR-0238-self-contained-expression-units-and-explicit-environments.md)。
 
-`novarocks/local-program/src/**` 定义纯 `LocalProgram`：节点、表达式、布局、sink
+`novarocks/execution/local-program/src/**` 定义纯 `LocalProgram`：节点、表达式、布局、sink
 和 binding requirements 都是静态事实，不持有 scan、writer、Connector 或异步运行能力。
 Native 在 `novarocks/native-adapter/src/backend_task_execution/{compiled_package,execution_host}.rs`
-完成 per Task 的 package 解码、Provider 验证与能力绑定，经 `novarocks/local-compiler/src/**`
+完成 per Task 的 package 解码、Provider 验证与能力绑定，经 `novarocks/execution/local-compiler/src/**`
 产生纯程序。准确 scan/writer/exchange/sink/RF 能力与程序分别进入 Execution；
-`novarocks/execution/src/exec/pipeline/builder/compiled.rs` 直接构建 compiled pipeline。
+`novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs` 直接构建 compiled pipeline。
 不能恢复构造用 ExecPlan 或旧解码桥，静态计划路径见 ADR-0185。
 
 Worker 的 `Accepted` 只证明接管，昂贵准备在有界公平 FIFO 中继续；`Installed` 是本地
@@ -145,7 +145,7 @@ generation，不再接入旧 cursor-only 模式。
 
 `novarocks/worker/src/control_runtime/{preparation,node_geometry}.rs` 的准备数量、bytes 和 per-participation position 预算
 在 job 实际退出后归还；发布 Installed 或 terminal 本身不能证明 job 已释放输入与临时
-展开资源。FE 的 `novarocks/attempt-protocol/src/core.rs` 推进每 BE 的部署窗口 W。
+展开资源。FE 的 `novarocks/coordination/attempt/src/core.rs` 推进每 BE 的部署窗口 W。
 Frontend 宿主绑定原工作、回执、传输容量与真实退出。见 [ADR-0230](../../adr/ADR-0230-frontend-attempt-decisions-and-transport-custody.md)。
 Accepted ACK 或 RPC 未知结果继续占用原 W 位置。Installed、
 terminal evidence 或永久 stand-down 才能归还。W 必须小于等于该准确 BE immutable

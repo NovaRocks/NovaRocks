@@ -31,7 +31,7 @@ use crate::control_runtime::{
 };
 use crate::{TaskExecutionHost, task_completion_set::AdmittedCompletionTransfer};
 use novarocks_execution_contract::{AdvanceParticipationDomain, UpdateTask};
-use novarocks_worker_protocol::{creation::PayloadId, participation::ParticipationEffect};
+use novarocks_worker_decisions::{creation::PayloadId, participation::ParticipationEffect};
 use std::sync::Mutex;
 
 pub(super) struct DomainRequest {

@@ -165,9 +165,9 @@ impl Scenario for BackendSelfRegistration {
             self.is_explicit_stage(),
         );
         declaration.impact.paths.extend([
-            "novarocks/query-application/src/sql/trino_admission.rs".into(),
-            "novarocks/query-application/src/system_tables/**".into(),
-            "novarocks/query-application/src/query_control/**".into(),
+            "novarocks/query/statements/src/sql/trino_admission.rs".into(),
+            "novarocks/query/statements/src/system_tables/**".into(),
+            "novarocks/query/statements/src/query_control/**".into(),
             "tests/system-test-runner/src/actors/trino_protocol.rs".into(),
         ]);
         declaration

@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::Notify;
 
-use novarocks_state_store_api::{CommitOutcome, StateStoreError, StateStoreErrorKind};
+use novarocks_state_store::{CommitOutcome, StateStoreError, StateStoreErrorKind};
 
 static NEXT_COMMIT_GATES: OnceLock<Mutex<Option<Arc<GateState>>>> = OnceLock::new();
 
@@ -219,9 +219,9 @@ mod tests {
             gates.before_native_commit().await;
             gates
                 .before_response(CommitOutcome::Committed(
-                    novarocks_state_store_api::CommitReceipt {
+                    novarocks_state_store::CommitReceipt {
                         attempt: crate::codec::tests_support::attempt_id(1),
-                        revision: novarocks_state_store_api::StoreRevision::try_from(
+                        revision: novarocks_state_store::StoreRevision::try_from(
                             bytes::Bytes::from_static(&[0x22; 10]),
                         )
                         .expect("revision"),

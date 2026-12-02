@@ -37,7 +37,7 @@ use hyper::server::conn::http2;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use novarocks_execution_contract::native_result_support::NativeResultSupportGeometry;
-use novarocks_native_trust::{NativeIncomingAdapter, NativeServerAdmission, NativeTrust};
+use novarocks_rpc_trust::{NativeIncomingAdapter, NativeServerAdmission, NativeTrust};
 use novarocks_proto_codec::native_rpc::{NativeEndpointDomain, NativeRpcMethod};
 use tokio::net::TcpListener as TokioTcpListener;
 use tokio::sync::{Notify, watch};

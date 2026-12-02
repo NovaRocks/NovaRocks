@@ -86,7 +86,7 @@ pub use finisher::*;
 pub use identity::*;
 pub use lease::*;
 pub use membership::*;
-pub use novarocks_failure_contract as failure;
+pub use novarocks_failure_types as failure;
 pub use operation::*;
 pub use participation_convergence::*;
 pub use status::*;

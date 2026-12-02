@@ -30,7 +30,7 @@ use novarocks_plan_codec::{
     physical_schema_v2::{SchemaCodecError, decode_schemas_with_factory_in},
     physical_type_v2::decode_package_type_table_with_factory_in,
 };
-use novarocks_proto_models::{
+use novarocks_proto::{
     arrow_type::ArrowFieldMetadataEntry, physical_package_v2 as wire, physical_type_v2 as ty,
 };
 use novarocks_type_contract::{CompileCheckpoints, ValueSchemaCreation};
@@ -47,7 +47,7 @@ fn authored_schema_package(unrelated: bool) -> (Vec<u8>, u32) {
         .find_map(|carrier| match carrier.kind {
             Some(ty::carrier_type_definition::Kind::Primitive(value))
                 if value
-                    == novarocks_proto_models::arrow_type::ArrowPrimitiveType::Int64 as i32 =>
+                    == novarocks_proto::arrow_type::ArrowPrimitiveType::Int64 as i32 =>
             {
                 Some(carrier.id)
             }

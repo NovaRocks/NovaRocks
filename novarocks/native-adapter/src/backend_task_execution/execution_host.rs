@@ -88,7 +88,7 @@ use novarocks_proto_codec::FieldPath;
 use novarocks_proto_codec::connector_read::{
     ConnectorReadDecoder, MAX_ASSIGNMENT_RETAINED_BYTES, SplitAssignment,
 };
-use novarocks_proto_models::connector_read as connector_dto;
+use novarocks_proto::connector_read as connector_dto;
 use novarocks_spi::connector::{
     CatalogHandle, ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding,
     ConnectorStopOwner, ConnectorStorageResolver, read_stack::ConnectorSession,
@@ -790,8 +790,8 @@ impl NativeTaskExecutionHost {
                 // scalar domain identity without its typed schema has none.
                 contract.validate_purpose().map_err(host_failure)?;
                 if contract.kind()
-                    == novarocks_result_contract::RootOutputKind::InternalFacts(
-                        novarocks_result_contract::InternalResultDomain::StatisticsArtifactV1,
+                    == novarocks_result_types::RootOutputKind::InternalFacts(
+                        novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
                     )
                     && !statistics_source_is_unpivot
                 {
@@ -3384,7 +3384,7 @@ pub(crate) mod tests {
     };
     use novarocks_execution_contract::{FragmentNodeId, FragmentSinkKind};
     use novarocks_proto_codec::FieldPath;
-    use novarocks_proto_models::{connector_read as connector_dto, novarocks as proto};
+    use novarocks_proto::{connector_read as connector_dto, novarocks as proto};
     use novarocks_spi::connector::ConnectorStopOwner;
     use novarocks_spi::connector::{
         CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorExecutionReadBinding,
@@ -5515,7 +5515,7 @@ pub(crate) mod tests {
                         version: DomainVersion::new(1).expect("nonzero"),
                         payload: Arc::new(novarocks_task_codec::domain::WireContent::new(
                             b"filter",
-                            novarocks_proto_models::filter::RuntimeFilterEnvelope::default(),
+                            novarocks_proto::filter::RuntimeFilterEnvelope::default(),
                         )),
                     },
                     TaskOperationId::new_v7(),
@@ -5581,7 +5581,7 @@ pub(crate) mod tests {
                 SplitOffer::Seal,
                 Arc::new(novarocks_task_codec::domain::WireContent::new(
                     b"filter",
-                    novarocks_proto_models::filter::RuntimeFilterEnvelope::default(),
+                    novarocks_proto::filter::RuntimeFilterEnvelope::default(),
                 )),
             ),
         );
@@ -6049,7 +6049,7 @@ pub(crate) mod tests {
             LocalTaskLaunchError, LocalTaskLaunchErrorKind, LocalTaskLaunchStage,
         };
         use novarocks_expression::RequiredExpressionRowError;
-        use novarocks_expression_contract::RootOrdinal;
+        use novarocks_expression_types::RootOrdinal;
         use novarocks_functions::{RowDataError, Selection};
         let required = RequiredExpressionRowError::try_new(
             RootOrdinal::new(0),
@@ -6185,7 +6185,7 @@ pub(crate) mod tests {
             TaskFailurePhase, TerminationDetail,
         };
         use novarocks_expression::RequiredExpressionRowError;
-        use novarocks_expression_contract::RootOrdinal;
+        use novarocks_expression_types::RootOrdinal;
         use novarocks_functions::{RowDataError, Selection};
         let selection = Selection::try_sparse(101, &[0, 50, 100]).unwrap();
         let original = RowDataError::new(1, "required root cannot publish a placeholder NULL");
@@ -7839,7 +7839,7 @@ pub(crate) mod tests {
         let refused = fixture
             .begin_read(&bounded_read(
                 identity,
-                novarocks_result_contract::RootOutputKind::CountOnly,
+                novarocks_result_types::RootOutputKind::CountOnly,
             ))
             .err()
             .expect("replaying a Result body must not create a Root for the Stream winner");
@@ -8018,7 +8018,7 @@ pub(crate) mod tests {
         let descriptor = consistent_descriptor(root, UniqueId::new(91_210, 1));
         let receipt = fixture.create(
             &descriptor,
-            &Body::bounded_root(novarocks_result_contract::FrozenRootOutput::CountOnly, &[]),
+            &Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[]),
         );
         assert_eq!(receipt.outcome(), OperationOutcome::Accepted);
         let by = std::time::Instant::now() + Duration::from_secs(5);
@@ -8108,7 +8108,7 @@ pub(crate) mod tests {
                 &actual,
                 facts,
                 descriptor.clone(),
-                Body::bounded_root(novarocks_result_contract::FrozenRootOutput::CountOnly, &[])
+                Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[])
                     .input(&descriptor),
                 None,
                 move |result| {
@@ -8156,10 +8156,10 @@ pub(crate) mod tests {
         let pause = RootWorkerPause::new(&fixture.host.inner.root_producer_pool);
         let root = fixture.identity(1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_208, 1));
-        let scalar = novarocks_result_contract::ScalarSchema::try_new(
-            novarocks_result_contract::ScalarField {
+        let scalar = novarocks_result_types::ScalarSchema::try_new(
+            novarocks_result_types::ScalarField {
                 nullable: false,
-                value_type: novarocks_result_contract::ScalarValueType::SignedInteger(64),
+                value_type: novarocks_result_types::ScalarValueType::SignedInteger(64),
             },
         )
         .unwrap();
@@ -8168,7 +8168,7 @@ pub(crate) mod tests {
         let receipt = fixture.create(
             &descriptor,
             &Body::bounded_root(
-                novarocks_result_contract::FrozenRootOutput::ScalarValue(scalar),
+                novarocks_result_types::FrozenRootOutput::ScalarValue(scalar),
                 &[1, 2],
             ),
         );
@@ -8336,7 +8336,7 @@ pub(crate) mod tests {
             let descriptor = consistent_descriptor(root, UniqueId::new(query, 1));
             let receipt = fixture.create(
                 &descriptor,
-                &Body::bounded_root(novarocks_result_contract::FrozenRootOutput::CountOnly, &[1]),
+                &Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[1]),
             );
             assert_eq!(receipt.outcome(), OperationOutcome::Accepted, "{receipt:?}");
             let source = fixture.reporter(root);
@@ -8524,11 +8524,11 @@ pub(crate) mod tests {
 
     fn bounded_read(
         root: TaskIdentity,
-        kind: novarocks_result_contract::RootOutputKind,
+        kind: novarocks_result_types::RootOutputKind,
     ) -> novarocks_execution_contract::root_result::RootResultRead {
         novarocks_execution_contract::root_result::RootResultRead::try_new(
             root,
-            novarocks_result_contract::RootProfileId::V1,
+            novarocks_result_types::RootProfileId::V1,
             kind,
             Some(NonZeroU64::new(1).unwrap()),
             0,
@@ -8544,7 +8544,7 @@ pub(crate) mod tests {
         runtime: &tokio::runtime::Runtime,
     ) {
         use novarocks_execution_contract::root_result::{RootReadOutcome, RootResultRead};
-        use novarocks_result_contract::RootProfileId;
+        use novarocks_result_types::RootProfileId;
         assert_eq!(data.sequence().get(), 1);
         if let Some(end) = data.end_after_data() {
             assert_eq!(end.output_rows, 1);
@@ -8577,7 +8577,7 @@ pub(crate) mod tests {
     #[test]
     fn bounded_root_count_finishes_before_read_and_survives_task_retirement() {
         use novarocks_execution_contract::root_result::RootReadOutcome;
-        use novarocks_result_contract::{FrozenRootOutput, RootOutputKind};
+        use novarocks_result_types::{FrozenRootOutput, RootOutputKind};
         let fixture = OwnerFixture::new(91_001);
         let root = fixture.identity(1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_001, 1));
@@ -8707,7 +8707,7 @@ pub(crate) mod tests {
     #[test]
     fn bounded_root_dop_64_values_collapse_counts_actual_rows_once() {
         use novarocks_execution_contract::root_result::RootReadOutcome;
-        use novarocks_result_contract::{FrozenRootOutput, RootOutputKind};
+        use novarocks_result_types::{FrozenRootOutput, RootOutputKind};
         let fixture = OwnerFixture::new_with_participation_dop(91_009, 64);
         let root = fixture.identity(1);
         let descriptor = descriptor_with(
@@ -8740,13 +8740,13 @@ pub(crate) mod tests {
     #[test]
     fn bounded_root_client_bytes_finish_without_legacy_arrow_or_ack() {
         use novarocks_execution_contract::root_result::RootReadOutcome;
-        use novarocks_result_contract::{
+        use novarocks_result_types::{
             ClientRenderSchema, FrozenRootOutput, NativeRenderType, RenderColumn, RenderField,
             RenderPresentation, RootOutputKind,
         };
         let schema = ClientRenderSchema::try_new(
-            novarocks_result_contract::ClientPresentationFamily::TrinoJson(
-                novarocks_result_contract::TrinoJsonFacts {
+            novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
                     parametric_datetime: true,
                     parametric_interval: false,
                     variant: true,
@@ -8801,7 +8801,7 @@ pub(crate) mod tests {
     #[test]
     fn bounded_statistics_root_runs_real_wire_decode_driver_and_participation_channel() {
         use novarocks_execution_contract::root_result::RootReadOutcome;
-        use novarocks_result_contract::{InternalResultDomain, RootOutputKind};
+        use novarocks_result_types::{InternalResultDomain, RootOutputKind};
         let fixture = OwnerFixture::new(91_005);
         let root = fixture.identity(1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_005, 2));
@@ -8842,8 +8842,8 @@ pub(crate) mod tests {
         let root = identity(91_007, 1, 1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_007, 1));
         let body = Body::bounded_root(
-            novarocks_result_contract::FrozenRootOutput::InternalFacts(
-                novarocks_result_contract::InternalResultDomain::StatisticsArtifactV1,
+            novarocks_result_types::FrozenRootOutput::InternalFacts(
+                novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
             ),
             &[1],
         );
@@ -8887,9 +8887,9 @@ pub(crate) mod tests {
         let mut body = Body::bounded_statistics();
         body.mutate_package(|package| {
             let node = package.fragment.as_mut().unwrap().nodes.iter_mut()
-                .find(|node| matches!(node.kind, Some(novarocks_proto_models::physical_package_v2::physical_node::Kind::Unpivot(_))))
+                .find(|node| matches!(node.kind, Some(novarocks_proto::physical_package_v2::physical_node::Kind::Unpivot(_))))
                 .expect("real Unpivot root");
-            let Some(novarocks_proto_models::physical_package_v2::physical_node::Kind::Unpivot(unpivot)) = node.kind.as_mut() else { unreachable!() };
+            let Some(novarocks_proto::physical_package_v2::physical_node::Kind::Unpivot(unpivot)) = node.kind.as_mut() else { unreachable!() };
             unpivot.max_output_bytes -= 1;
         });
         let available = host.result_retained_limits.per_process().get()
@@ -8937,7 +8937,7 @@ pub(crate) mod tests {
         let host = Arc::new(host(facts.clone()));
         let root = identity(91_003, 1, 1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_003, 1));
-        let body = Body::bounded_root(novarocks_result_contract::FrozenRootOutput::CountOnly, &[1]);
+        let body = Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[1]);
         let prepared_host = host.clone();
         inspect_native_receiver(
             &host,
@@ -8993,8 +8993,8 @@ pub(crate) mod tests {
         let root = identity(91_004, 1, 1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_004, 1));
         let body = Body::bounded_root(
-            novarocks_result_contract::FrozenRootOutput::InternalFacts(
-                novarocks_result_contract::InternalResultDomain::ScalarValueV1,
+            novarocks_result_types::FrozenRootOutput::InternalFacts(
+                novarocks_result_types::InternalResultDomain::ScalarValueV1,
             ),
             &[],
         );
@@ -9042,11 +9042,11 @@ pub(crate) mod tests {
         let root = identity(91_005, 1, 1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_005, 1));
         let body = Body::bounded_root(
-            novarocks_result_contract::FrozenRootOutput::ScalarValue(
-                novarocks_result_contract::ScalarSchema::try_new(
-                    novarocks_result_contract::ScalarField {
+            novarocks_result_types::FrozenRootOutput::ScalarValue(
+                novarocks_result_types::ScalarSchema::try_new(
+                    novarocks_result_types::ScalarField {
                         nullable: false,
-                        value_type: novarocks_result_contract::ScalarValueType::SignedInteger(64),
+                        value_type: novarocks_result_types::ScalarValueType::SignedInteger(64),
                     },
                 )
                 .unwrap(),
@@ -9355,7 +9355,7 @@ pub(crate) mod tests {
             // A second unused record has its own ID and the same real source
             // Field/FVT; unused records remain subject to the whole namespace.
             let mut authored =
-                novarocks_proto_models::physical_package_v2::FragmentPackage::decode(
+                novarocks_proto::physical_package_v2::FragmentPackage::decode(
                     raw.as_slice(),
                 )
                 .unwrap();
@@ -9718,7 +9718,7 @@ pub(crate) mod tests {
 
         fn sql_fragment_package(sql: &str, window: bool, receive: bool) -> (FragmentPackage, u32) {
             let control = SqlCompileControl::unbounded();
-            let query = novarocks_parser::parser::parse_query(sql).expect("parse test query");
+            let query = novarocks_sql_parser::parser::parse_query(sql).expect("parse test query");
             let request = SqlFinalPlanCompileRequest::new(
                 PlanVersionId::try_new([9; 16]).expect("plan version"),
                 SqlStatementInput::parsed_query(Box::new(query)),
@@ -9752,9 +9752,9 @@ pub(crate) mod tests {
                 .expect("no observation need")
                 .into_parts()
                 .0
-                .with_root_output(novarocks_result_contract::RootOutputContract::new(
-                    novarocks_result_contract::RootProfileId::V1,
-                    novarocks_result_contract::FrozenRootOutput::CountOnly,
+                .with_root_output(novarocks_result_types::RootOutputContract::new(
+                    novarocks_result_types::RootProfileId::V1,
+                    novarocks_result_types::FrozenRootOutput::CountOnly,
                 ))
                 .expect("the fixture declares its actual CountOnly RootV1 output");
             let plan = owner.plan();
@@ -10214,7 +10214,7 @@ pub(crate) mod tests {
                     )
                     .expect("the exact original Prost refusal remains in the local source chain");
                     let direct =
-                        novarocks_proto_models::physical_package_v2::FragmentPackage::decode(
+                        novarocks_proto::physical_package_v2::FragmentPackage::decode(
                             &b"not a package"[..],
                         )
                         .expect_err(
@@ -10364,7 +10364,7 @@ pub(crate) mod tests {
             // proves no registration or execution capability for SQL ARRAY.
             let (bytes, _) = select_one_producer();
             let mut authored =
-                novarocks_proto_models::physical_package_v2::FragmentPackage::decode(
+                novarocks_proto::physical_package_v2::FragmentPackage::decode(
                     bytes.as_slice(),
                 )
                 .unwrap();

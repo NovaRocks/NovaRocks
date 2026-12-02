@@ -29,8 +29,8 @@ is the NIDL-0 baseline; later NIDL tasks add the staged packages below.
 ## Ownership
 
 - 本目录是长期维护的、语言中立的 native wire 契约来源；生成 Rust DTO 与 descriptor
-  的唯一 owner 是 `novarocks/proto-models`。
-- `novarocks/plan-codec` 拥有 frozen package 的类型化投影；FE 编码与 BE preparation
+  的唯一 owner 是 `novarocks/rpc/proto`。
+- `novarocks/execution/plan-codec` 拥有 frozen package 的类型化投影；FE 编码与 BE preparation
   消费同一契约。Native Adapter 拥有 RPC/DTO 边界，Worker 拥有 Task 生命周期；
   wire 消息不授予函数、Provider 或运行能力。
 

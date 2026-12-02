@@ -104,9 +104,9 @@ fn is_provider_id(value: &str) -> bool {
         })
 }
 
-impl novarocks_failure_contract::FailureProjection for ConnectorIdentityError {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{FailureClass, FailureFact, FailureReason, domain};
+impl novarocks_failure_types::FailureProjection for ConnectorIdentityError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
         let code = match self {
             Self::InvalidProviderId => 30,
             Self::InvalidInstanceId => 31,

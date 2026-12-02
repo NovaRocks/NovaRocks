@@ -371,9 +371,9 @@ fn validate_statistics_artifacts(
                 "Iceberg write statistics contract produced an unsupported blob type",
             ));
         }
-        novarocks_connector_iceberg_functions::validate_compact_theta(draft.body())
+        novarocks_iceberg_functions::validate_compact_theta(draft.body())
             .map_err(|error| corrupt(error.to_string()))?;
-        let estimate = novarocks_connector_iceberg_functions::estimate_compact_theta(draft.body())
+        let estimate = novarocks_iceberg_functions::estimate_compact_theta(draft.body())
             .map_err(|error| corrupt(error.to_string()))?;
         validate_theta_properties(draft.properties(), estimate)?;
         by_identity
@@ -390,7 +390,7 @@ fn validate_statistics_artifacts(
     by_identity
         .into_iter()
         .map(|(identity, bodies)| {
-            let body = novarocks_connector_iceberg_functions::union_compact_theta(
+            let body = novarocks_iceberg_functions::union_compact_theta(
                 bodies.iter().map(Bytes::as_ref),
             )
             .map_err(|error| corrupt(error.to_string()))?;
@@ -437,7 +437,7 @@ fn normalized_theta_artifact(
     // Identity retains the original admitted holder across unions. The new
     // body and metadata keep that holder through their own clone/async exits.
     let retention = novarocks_spi::connector::ConnectorPayloadRetentionGuard::new(identity.clone());
-    let estimate = novarocks_connector_iceberg_functions::estimate_compact_theta(&body)
+    let estimate = novarocks_iceberg_functions::estimate_compact_theta(&body)
         .map_err(|error| corrupt(error.to_string()))?;
     novarocks_spi::connector::StatisticsArtifactDraft::try_new_with_guard(
         identity.input_fields().to_vec(),
@@ -575,7 +575,7 @@ async fn artifacts_for_staged_metadata(
         let Some(parent_body) = compatible.then(|| parent_bodies.get(field_id)).flatten() else {
             continue;
         };
-        let body = novarocks_connector_iceberg_functions::union_compact_theta([
+        let body = novarocks_iceberg_functions::union_compact_theta([
             parent_body.as_slice(),
             artifact.body().as_ref(),
         ])
@@ -2200,7 +2200,7 @@ fn write_statistics_contract(
         else {
             continue;
         };
-        if !novarocks_connector_iceberg_functions::supports_theta_input_type(field.data_type()) {
+        if !novarocks_iceberg_functions::supports_theta_input_type(field.data_type()) {
             continue;
         }
         let input = StatisticsScanColumn::try_new(
@@ -2214,7 +2214,7 @@ fn write_statistics_contract(
         )?;
         requirements.push(StatisticsRequiredAggregation::try_new(
             input,
-            novarocks_connector_iceberg_functions::ICEBERG_THETA_AGGREGATE_NAME,
+            novarocks_iceberg_functions::ICEBERG_THETA_AGGREGATE_NAME,
             artifact,
         )?);
     }
@@ -5147,8 +5147,8 @@ mod eager_attempt_io_tests {
 
     #[tokio::test]
     async fn commit_unknown_never_stages_or_dispatches_a_fresh_attempt() {
-        use novarocks_failure_contract::FailureProjection;
-        use novarocks_failure_contract::connector_reason::ICEBERG_COMMIT_STATE_UNKNOWN;
+        use novarocks_failure_types::FailureProjection;
+        use novarocks_failure_types::connector_reason::ICEBERG_COMMIT_STATE_UNKNOWN;
 
         let fixture = fixture().await;
         let lost = CountingDispatch::new(DispatchBehavior::LoseResponse);

@@ -18,7 +18,7 @@
 //! Actual retained creation geometry. Input getters execute only on host work;
 //! the Core receives neutral costs and performs all admission decisions.
 use novarocks_execution_contract::{CreateTask, TaskCreationInput};
-use novarocks_worker_protocol::creation::CreationCost;
+use novarocks_worker_decisions::creation::CreationCost;
 
 pub(crate) fn measure(
     request: &CreateTask,

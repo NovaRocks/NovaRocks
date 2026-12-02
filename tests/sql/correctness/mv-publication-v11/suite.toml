@@ -4,7 +4,7 @@ explicit_only = true
 heavy = { reason = "fixture", detail = "Builds the checked-in REST publication-hook image on provisioned base inputs; requires private REST and MinIO, native 1FE+3BE and serial execution." }
 
 [impact]
-paths = ["novarocks/frontend-application/src/mv/**", "tests/fixtures/iceberg-rest-publication/**", "docker/iceberg-rest/spark-sql.sh", "docker/iceberg-rest/spark-shell.sh"]
+paths = ["novarocks/server/frontend/src/mv/**", "tests/fixtures/iceberg-rest-publication/**", "docker/iceberg-rest/spark-sql.sh", "docker/iceberg-rest/spark-shell.sh"]
 
 [reuse]
 scope = "suite"

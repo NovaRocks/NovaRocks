@@ -18,7 +18,7 @@
 
 use novarocks_execution::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverPort};
 use novarocks_execution_contract::ExchangeStreamIdentity;
-use novarocks_proto_models as proto;
+use novarocks_proto as proto;
 use novarocks_worker::{InboundFrameClaim, NormalClosedInbound, TaskInboundCapabilities};
 use std::sync::{Arc, OnceLock};
 
@@ -277,10 +277,10 @@ pub(crate) fn authenticated_unit_sender<T>(
 ) -> Result<novarocks_types::BackendProcessId, tonic::Status> {
     match request
         .extensions()
-        .get::<novarocks_native_trust::AuthenticatedNativeCaller>()
+        .get::<novarocks_rpc_trust::AuthenticatedNativeCaller>()
         .and_then(|caller| caller.process_identity())
     {
-        Some(novarocks_native_trust::NativeProcessIdentity::Backend(sender)) => Ok(sender),
+        Some(novarocks_rpc_trust::NativeProcessIdentity::Backend(sender)) => Ok(sender),
         _ => Err(tonic::Status::unauthenticated(
             "exchange requires an authenticated backend process identity",
         )),

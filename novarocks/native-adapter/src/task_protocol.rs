@@ -36,7 +36,7 @@ use novarocks_execution_contract::task_execution::operation::OperationKind;
 use novarocks_execution_contract::task_execution::operation::OperationOutcome;
 use novarocks_execution_contract::task_execution::status::{SafeDetail, TaskFailureCategory};
 use novarocks_proto_codec::FieldPath;
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::TransportBudget;
 use novarocks_task_codec::identity::{decode_admission_ticket_id, decode_participation_ref};
 use novarocks_task_codec::operation::{
@@ -609,7 +609,7 @@ mod tests {
     use novarocks_types::{
         AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };
-    use novarocks_worker_protocol::observation::{
+    use novarocks_worker_decisions::observation::{
         CoveredObservationFact, CoveredObservationFrame, CoveredSubscriptionRequest,
         ObservationSource, QuiesceObservationCursor, SubscriptionId,
     };
@@ -632,18 +632,18 @@ mod tests {
                     BackendProcessId::new_v7(),
                 ),
             )),
-            profile_id: novarocks_result_contract::RootProfileId::V1.get(),
+            profile_id: novarocks_result_types::RootProfileId::V1.get(),
             output_kind: Some(novarocks_proto_codec::root_result::encode_kind(
-                novarocks_result_contract::RootOutputKind::ClientRows,
+                novarocks_result_types::RootOutputKind::ClientRows,
             )),
             result: Some(proto::fetch_root_result_response::Result::Reply(
                 proto::RootReadReceipt {
                     accepted_consumed_sequence: u64::MAX,
                     outcome: Some(proto::root_read_receipt::Outcome::Data(
-                        novarocks_proto_models::result::RootData {
+                        novarocks_proto::result::RootData {
                             sequence: u64::MAX,
                             body: bytes::Bytes::from(vec![0_u8; payload_bytes]),
-                            end_after_data: Some(novarocks_proto_models::result::RootEnd {
+                            end_after_data: Some(novarocks_proto::result::RootEnd {
                                 sequence: u64::MAX,
                                 output_rows: u64::MAX,
                             }),

@@ -65,7 +65,7 @@ use novarocks_control_runtime_core::{
 use novarocks_execution_contract::{
     EstablishParticipation, LeaseValidFor, OperationOutcome, ParticipationRef, TaskOperationId,
 };
-use novarocks_worker_protocol::{
+use novarocks_worker_decisions::{
     control::{ControlCore, ControlEffect, ControlInput},
     creation::{PayloadId, RequestReplyTag},
     lease::MonotonicInstant,
@@ -297,7 +297,7 @@ impl std::fmt::Debug for ControlRequestPublishRefusal {
     }
 }
 
-pub(crate) use novarocks_worker_protocol::control::ControlReplyBody;
+pub(crate) use novarocks_worker_decisions::control::ControlReplyBody;
 
 type Endpoint = RequestEndpoint<ControlReplyBody>;
 pub(crate) type ControlRequestHandle = RequestExternalWait<ControlReplyBody>;
@@ -1757,7 +1757,7 @@ mod tests {
     use novarocks_types::{
         AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
     };
-    use novarocks_worker_protocol::{admission::AdmissionTicketConfig, control::ControlConfig};
+    use novarocks_worker_decisions::{admission::AdmissionTicketConfig, control::ControlConfig};
     use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
 
     fn generation() -> Generation {
@@ -2481,7 +2481,7 @@ mod tests {
         use novarocks_execution_contract::{
             ContentFingerprint, CredentialDomainId, CredentialEpoch, ParticipationState,
         };
-        use novarocks_worker_protocol::{control::EstablishSemanticFacts, creation::PayloadId};
+        use novarocks_worker_decisions::{control::EstablishSemanticFacts, creation::PayloadId};
         let participation_storage = StorageNeed {
             inputs: 1,
             batches: 1,
@@ -2667,7 +2667,7 @@ mod tests {
             ControlInput::EstablishmentDecided {
                 participation: f.participation,
                 decision:
-                    novarocks_worker_protocol::participation::ParticipationEstablishmentDecision {
+                    novarocks_worker_decisions::participation::ParticipationEstablishmentDecision {
                         state: ParticipationState::Aborting,
                         outcome: Ok(OperationOutcome::OwnerFailed),
                         acknowledgement: None,
@@ -2819,7 +2819,7 @@ mod tests {
             ControlInput::ExecutionRetired {
                 participation: f.participation,
                 retirement:
-                    novarocks_worker_protocol::retention::ParticipationRetirementIdentity::Protocol {
+                    novarocks_worker_decisions::retention::ParticipationRetirementIdentity::Protocol {
                         close_epoch: generation(),
                     },
             },
@@ -2852,7 +2852,7 @@ mod tests {
             ControlInput::ParticipationExpired {
                 participation: f.participation,
                 retirement:
-                    novarocks_worker_protocol::retention::ParticipationRetirementIdentity::Protocol {
+                    novarocks_worker_decisions::retention::ParticipationRetirementIdentity::Protocol {
                         close_epoch: generation(),
                     },
             },

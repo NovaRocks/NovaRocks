@@ -24,7 +24,7 @@ use crate::{
     worker_node_projection::encode_frame,
 };
 use novarocks_proto_codec::FieldPath;
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::operation::{
     CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
     NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES, decode_covered_subscribe_task_status,

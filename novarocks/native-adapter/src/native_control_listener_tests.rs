@@ -22,9 +22,9 @@
 use super::*;
 use bytes::Bytes;
 use hyper::http::Request;
-use novarocks_native_trust::NativeTrust;
+use novarocks_rpc_trust::NativeTrust;
 use novarocks_proto_codec::native_rpc::NativeRpcMethod;
-use novarocks_proto_models::{catalog, filter, novarocks as proto};
+use novarocks_proto::{catalog, filter, novarocks as proto};
 use std::future::Future;
 use std::io;
 use std::sync::Mutex;
@@ -428,7 +428,7 @@ async fn saturated(blocked: TransportClass, expected: usize) {
     let (factory, _, _) = stock();
     let trust = crate::backend_test_support::test_backend_native_trust();
     trust
-        .bind_process_identity(novarocks_native_trust::NativeProcessIdentity::Frontend(
+        .bind_process_identity(novarocks_rpc_trust::NativeProcessIdentity::Frontend(
             novarocks_types::FrontendProcessId::new_v7(),
         ))
         .unwrap();

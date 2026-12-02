@@ -25,7 +25,7 @@ use novarocks_memory::{
     Account, AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, OWNER_METADATA_BYTES,
 };
 use novarocks_plan_codec::physical_package_v2::test_support::types_projection_limits;
-use novarocks_proto_models::{
+use novarocks_proto::{
     physical_package_v2 as package, physical_type_v2 as wire, plan, value_type as logical,
 };
 use novarocks_type_contract::{

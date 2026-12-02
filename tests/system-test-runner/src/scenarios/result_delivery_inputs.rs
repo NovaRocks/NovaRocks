@@ -85,7 +85,7 @@ impl RetentionShape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_result_contract::{ClientRowProfile, ClientRowStreamCursor, RootProfileV1};
+    use novarocks_result_types::{ClientRowProfile, ClientRowStreamCursor, RootProfileV1};
 
     // These replace the old MySQL literal tests in the same System owner;
     // no protocol encoder is called to manufacture the expected bytes.

@@ -71,8 +71,8 @@ impl CompiledPackage {
     /// The frontend freezes packages under the receiver's own admission.
     pub(crate) fn frontend_carrier(
         &self,
-    ) -> novarocks_frontend_application::CompiledPackageCarrier {
-        novarocks_frontend_application::CompiledPackageCarrier::new(
+    ) -> novarocks_frontend::CompiledPackageCarrier {
+        novarocks_frontend::CompiledPackageCarrier::new(
             self.decode_limits.plan_limits,
             Arc::clone(&self.decode_model),
             self.decode_limits.wire,
@@ -92,8 +92,8 @@ impl CompiledPackage {
     /// Live Root capacity is supplied separately for each actual computation.
     pub(crate) fn frontend_required_constant_interpreter(
         &self,
-    ) -> novarocks_frontend_application::RequiredConstantInterpreter {
-        novarocks_frontend_application::RequiredConstantInterpreter::new(
+    ) -> novarocks_frontend::RequiredConstantInterpreter {
+        novarocks_frontend::RequiredConstantInterpreter::new(
             Arc::clone(&self.functions),
             novarocks_functions::ConstantValidation::INPUT_DERIVED,
         )

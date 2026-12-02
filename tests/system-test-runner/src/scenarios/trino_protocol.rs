@@ -123,10 +123,10 @@ impl Scenario for TrinoProtocol {
         if matches!(self.case, Case::QueryObservation) {
             declaration.impact.paths.extend([
                 "tests/system-test-runner/src/scenarios/trino_protocol/query_observation.rs".into(),
-                "novarocks/query-application/src/query_control/**".into(),
-                "novarocks/query-application/src/system_tables/**".into(),
-                "novarocks/query-application/src/sql/trino_admission.rs".into(),
-                "novarocks/sql/src/compiler/completion_driver.rs".into(),
+                "novarocks/query/statements/src/query_control/**".into(),
+                "novarocks/query/statements/src/system_tables/**".into(),
+                "novarocks/query/statements/src/sql/trino_admission.rs".into(),
+                "novarocks/sql/planner/src/compiler/completion_driver.rs".into(),
             ]);
         }
         declaration

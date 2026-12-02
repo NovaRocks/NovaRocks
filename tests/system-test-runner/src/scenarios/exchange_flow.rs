@@ -1880,7 +1880,7 @@ fn require_unknown_route_refusal(
     let backend = context.handle().backend_process_id(2)?;
     use super::native_rpc::{authorization_header, raw_unary};
     use bytes::Bytes;
-    use novarocks_proto_models::novarocks as proto;
+    use novarocks_proto::novarocks as proto;
     // This fixture has a signed BE identity outside the replay proxy's live
     // roster. Exercise the original BE Data listener's route validation.
     let advertised = context.handle().native_be_endpoint(2)?;
@@ -1899,7 +1899,7 @@ fn require_unknown_route_refusal(
         novarocks_types::AttemptId::new(1)?,
     )?;
     let process = match trust.local_process_identity() {
-        Some(novarocks_native_trust::NativeProcessIdentity::Backend(process)) => process,
+        Some(novarocks_rpc_trust::NativeProcessIdentity::Backend(process)) => process,
         _ => anyhow::bail!("Exchange probe requires its authenticated backend process"),
     };
     let source = novarocks_execution_contract::TaskIdentity::new(

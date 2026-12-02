@@ -16,7 +16,7 @@
 // under the License.
 
 //! Role-local inert provider observation slots and post-identity activation.
-use novarocks_connector_iceberg::test_observation::IcebergObservationSlot;
+use novarocks_iceberg::test_observation::IcebergObservationSlot;
 use novarocks_failpoint::scope::SessionScope;
 use std::sync::{Arc, Mutex};
 #[derive(Clone, Default)]
@@ -39,7 +39,7 @@ impl ProviderTestSlots {
     pub fn bind_frontend(
         &self,
         scope: &SessionScope,
-    ) -> Result<novarocks_frontend_application::test_session::FrontendProviderTestBindings, String>
+    ) -> Result<novarocks_frontend::test_session::FrontendProviderTestBindings, String>
     {
         let result = self.try_bind_frontend(scope);
         if result.is_err() {
@@ -50,7 +50,7 @@ impl ProviderTestSlots {
     fn try_bind_frontend(
         &self,
         scope: &SessionScope,
-    ) -> Result<novarocks_frontend_application::test_session::FrontendProviderTestBindings, String>
+    ) -> Result<novarocks_frontend::test_session::FrontendProviderTestBindings, String>
     {
         self.iceberg
             .activate(scope.grants_for(IcebergObservationSlot::DOMAIN))
@@ -64,7 +64,7 @@ impl ProviderTestSlots {
         let writer = self.iceberg.clone();
         let close = self.iceberg.clone();
         Ok(
-            novarocks_frontend_application::test_session::FrontendProviderTestBindings {
+            novarocks_frontend::test_session::FrontendProviderTestBindings {
                 pin_writer_input: Some(Arc::new(move |input| {
                     input_writer.pin_statement_input(input)
                 })),

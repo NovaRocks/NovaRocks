@@ -22,7 +22,7 @@ use crate::commit::model::CommitProtocol;
 use crate::iceberg::spec::{
     NestedField, PrimitiveType, Schema, Transform, Type, UnboundPartitionSpec,
 };
-use novarocks_failure_contract::{
+use novarocks_failure_types::{
     FailureProjection,
     connector_reason::{COMMIT_TRANSACTION_CONFLICT, ICEBERG_COMMIT_VALIDATION_CONFLICT},
 };

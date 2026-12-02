@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc};
 use tracing::warn;
 
-use novarocks_proto_models::filter::RuntimeFilterEnvelopeResponse;
+use novarocks_proto::filter::RuntimeFilterEnvelopeResponse;
 
 use crate::runtime_filter_rpc::{
     BackendNativeRouteIdentity, BackendNativeRuntimeFilterEnvelope,
@@ -49,7 +49,7 @@ const LIVE_COMPLETION_CAPACITY: usize = 1024;
 
 #[cfg(test)]
 fn test_backend_data_runtime() -> BackendDataRuntime {
-    use novarocks_native_trust::{
+    use novarocks_rpc_trust::{
         DeploymentId, NativeCallerSubject, NativeTransportMode, NativeTrust, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;
@@ -680,7 +680,7 @@ const fn failure_reason(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_proto_models::filter::{
+    use novarocks_proto::filter::{
         RuntimeFilterAcceptStatus, RuntimeFilterContributionRouteIdentity,
         RuntimeFilterEnvelopeResponse, RuntimeFilterRouteIdentity,
         runtime_filter_route_identity::Value,
@@ -695,7 +695,7 @@ mod tests {
             value: Some(Value::Contribution(
                 RuntimeFilterContributionRouteIdentity {
                     producer_binding_id: 17,
-                    task_key: Some(novarocks_proto_models::common::UniqueId { hi: 18, lo: 19 }),
+                    task_key: Some(novarocks_proto::common::UniqueId { hi: 18, lo: 19 }),
                     partition_id: 0,
                     sequence: 0,
                 },

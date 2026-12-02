@@ -34,7 +34,7 @@ use novarocks_plan_codec::{
     value_type_table::LogicalTypeCodecError,
 };
 use novarocks_proto_codec::{FieldPath, ProtocolError};
-use novarocks_proto_models::{common, plan};
+use novarocks_proto::{common, plan};
 use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
 use std::{alloc::Layout, error::Error, fmt};
 

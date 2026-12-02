@@ -24,7 +24,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use novarocks_native_trust::{decode_ip_hostname, encode_ip_as_hostname};
+use novarocks_rpc_trust::{decode_ip_hostname, encode_ip_as_hostname};
 use novarocks_types::NativeReferenceHost;
 
 use crate::network::{LocalAddress, local_address_candidates};

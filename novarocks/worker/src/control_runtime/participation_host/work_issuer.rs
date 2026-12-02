@@ -535,7 +535,7 @@ impl ParticipationWorkRegistry {
 
     pub(in crate::control_runtime) fn retire_memory_after_scope_exit(
         &self,
-        retired_at: novarocks_worker_protocol::lease::MonotonicInstant,
+        retired_at: novarocks_worker_decisions::lease::MonotonicInstant,
     ) {
         let obligation = {
             let mut state = self

@@ -24,16 +24,16 @@ use crate::native_trust::{NativeTrustSnapshot, NativeTrustTransport};
 use crate::roles::frontend::FrontendRoleConfig;
 use crate::state_store_config::SQLITE_STATE_STORE_PROVIDER_ID;
 use crate::state_store_limits::resolve_state_store_limits;
-use novarocks_attempt_protocol::config::{
+use novarocks_attempt::config::{
     CoordinationBudgets, DispatchBudget, TaskUpdateRetryPolicy,
 };
-use novarocks_connector_iceberg::access_binding::IcebergReadBinding;
-use novarocks_connector_iceberg::resources::IcebergExecutionResources;
-use novarocks_connector_iceberg::storage_inspector::{
+use novarocks_iceberg::access_binding::IcebergReadBinding;
+use novarocks_iceberg::resources::IcebergExecutionResources;
+use novarocks_iceberg::storage_inspector::{
     IcebergStorageInspector, IcebergStoragePartitionTransform,
 };
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
-use novarocks_frontend_application::{
+use novarocks_frontend::{
     ClusterBackendOpenConfig, FrontendApplicationOpenConfig, FrontendExecutionConfig,
     FrontendLogicalExecutionRuntimeConfig, FrontendManagementConfig, FrontendNativeCapacityInputs,
     FrontendQueryControlTimeouts, FrontendResultCapacityProfile, FrontendServingConfig,
@@ -47,10 +47,10 @@ use novarocks_native_adapter::FrontendTaskTransportBudget;
 use novarocks_native_adapter::backend_application::{
     BackendCatalogDeployment, BackendServerConfig,
 };
-use novarocks_query_application::coordination::{
+use novarocks_query::coordination::{
     LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig,
 };
-use novarocks_query_application::cpu::{QueryBlockingExecutorConfig, QueryCpuExecutorConfig};
+use novarocks_query::cpu::{QueryBlockingExecutorConfig, QueryCpuExecutorConfig};
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
     ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext, ConnectorTableMetadata,
@@ -85,7 +85,7 @@ pub fn compose_process_function_set() -> anyhow::Result<std::sync::Arc<SealedExe
     novarocks_sql::compiler::contribute_builtin_functions(builder.catalog_builder_mut())
         .map_err(|error| anyhow!("contribute builtin function metadata: {error}"))?;
     novarocks_functions::FunctionBundleContributor::contribute(
-        &novarocks_connector_iceberg_functions::IcebergFunctionBundle,
+        &novarocks_iceberg_functions::IcebergFunctionBundle,
         builder.catalog_builder_mut(),
     )
     .map_err(|error| anyhow!("contribute Iceberg function metadata: {error}"))?;
@@ -104,7 +104,7 @@ pub struct IcebergMvStorageObservationAdapter {
 /// Shared by the created-target, schema-validation, and refresh-target
 /// observations so these sealed provider facts cannot drift.
 fn mv_partition_observation(
-    observed: novarocks_connector_iceberg::storage_inspector::IcebergStoragePartitionContract,
+    observed: novarocks_iceberg::storage_inspector::IcebergStoragePartitionContract,
 ) -> MvObservedPartitionSpec {
     MvObservedPartitionSpec::new(
         observed.target_spec_id,
@@ -224,13 +224,13 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
             observed.object_id,
             observed.schema_version,
             match observed.format_version {
-                novarocks_connector_iceberg::iceberg::spec::FormatVersion::V1 => {
+                novarocks_iceberg::iceberg::spec::FormatVersion::V1 => {
                     novarocks_spi::connector::MvSourceFormatVersion::V1
                 }
-                novarocks_connector_iceberg::iceberg::spec::FormatVersion::V2 => {
+                novarocks_iceberg::iceberg::spec::FormatVersion::V2 => {
                     novarocks_spi::connector::MvSourceFormatVersion::V2
                 }
-                novarocks_connector_iceberg::iceberg::spec::FormatVersion::V3 => {
+                novarocks_iceberg::iceberg::spec::FormatVersion::V3 => {
                     novarocks_spi::connector::MvSourceFormatVersion::V3
                 }
             },
@@ -609,8 +609,8 @@ fn backend_process_memory_observation(
 /// the allocator and its physical readings. The Frontend has no memory ledger;
 /// these readings serve the measured bound of its third-party internals.
 fn frontend_process_memory_observation()
--> novarocks_frontend_application::FrontendProcessMemoryObservation {
-    novarocks_frontend_application::FrontendProcessMemoryObservation {
+-> novarocks_frontend::FrontendProcessMemoryObservation {
+    novarocks_frontend::FrontendProcessMemoryObservation {
         allocator: crate::memory_observation::process_allocator().label(),
         sample: std::sync::Arc::new(crate::memory_observation::sample_physical),
     }
@@ -649,14 +649,14 @@ pub(crate) fn compose_frontend_role_config(
     let deployment = config.require_prepared_catalogs()?;
     let catalog_source = match deployment.static_desired_state_snapshot()? {
         Some(snapshot) => {
-            novarocks_catalog_application::CatalogDesiredStateSourceInput::StaticFile(snapshot)
+            novarocks_catalog::CatalogDesiredStateSourceInput::StaticFile(snapshot)
         }
         None => {
             tracing::warn!(
                 role = "fe",
                 "Development catalog management ignores static catalog directories"
             );
-            novarocks_catalog_application::CatalogDesiredStateSourceInput::DevMemory
+            novarocks_catalog::CatalogDesiredStateSourceInput::DevMemory
         }
     };
     let task_execution_budgets = compose_task_execution_budgets(config)?;
@@ -702,7 +702,7 @@ pub(crate) fn compose_frontend_role_config(
         runtime_config.connector_split_initial_dynamic_filter_wait_cap_ms,
     ))
     .with_catalog_materialization_config(
-        novarocks_catalog_application::CatalogMaterializationConfig::try_new(
+        novarocks_catalog::CatalogMaterializationConfig::try_new(
             Duration::from_millis(runtime_config.catalog_materialization_attempt_timeout_ms),
             Duration::from_millis(runtime_config.catalog_materialization_retry_initial_backoff_ms),
             Duration::from_millis(runtime_config.catalog_materialization_retry_max_backoff_ms),
@@ -745,7 +745,7 @@ pub(crate) fn compose_frontend_role_config(
     )
     .map_err(|error| anyhow::anyhow!("open frontend backend cluster configuration: {error}"))?;
     let backend_open = backend_open.with_required_catalog_manifest(deployment.mode());
-    let trino_listener = novarocks_trino_adapter::TrinoListenerSettings {
+    let trino_listener = novarocks_trino_http::TrinoListenerSettings {
         port: trino_settings.trino_port,
         user: trino_settings.user,
         client_timeout: Duration::from_millis(trino_settings.trino_client_timeout_ms),
@@ -759,7 +759,7 @@ pub(crate) fn compose_frontend_role_config(
     let execution = if let Some(prepared) = test_session {
         let slots = test_slots.clone();
         execution.with_test_session(
-            novarocks_frontend_application::test_session::FrontendTestSessionConfig::new(prepared)
+            novarocks_frontend::test_session::FrontendTestSessionConfig::new(prepared)
                 .with_provider_bind(std::sync::Arc::new(move |scope| slots.bind_frontend(scope))),
         )
     } else {
@@ -1025,7 +1025,7 @@ fn compose_task_execution_budgets(
             "construct task transport budget: queue counts, message lengths and nonzero policy must be valid"
         )
     })?;
-    novarocks_frontend_application::NativeRequestWindows::for_transport(transport.into_codec())
+    novarocks_frontend::NativeRequestWindows::for_transport(transport.into_codec())
         .map_err(|error| anyhow::anyhow!("construct task transport request windows: {error}"))?;
     Ok(ComposedTaskExecutionBudgets {
         coordination: CoordinationBudgets {
@@ -1116,7 +1116,7 @@ pub fn compose_iceberg_execution_resources(
     IcebergExecutionResources::new(
         read_binding,
         write_binding,
-        novarocks_connector_iceberg::resources::IcebergCatalogRuntime::new(runtime),
+        novarocks_iceberg::resources::IcebergCatalogRuntime::new(runtime),
     )
 }
 
@@ -1200,7 +1200,7 @@ mod tests {
         compose_task_execution_budgets,
     };
 
-    use novarocks_attempt_protocol::config::DispatchBudget;
+    use novarocks_attempt::config::DispatchBudget;
     use novarocks_execution_contract::{MaxWait, OperationKind};
     use novarocks_native_adapter::FrontendTaskTransportBudget;
     use novarocks_worker::LeaseBounds;
@@ -1234,7 +1234,7 @@ mod tests {
         );
 
         let mut byte_starved = crate::app_config::NovaRocksConfig::default();
-        let windows = novarocks_frontend_application::NativeRequestWindows::for_transport(
+        let windows = novarocks_frontend::NativeRequestWindows::for_transport(
             FrontendTaskTransportBudget::DEFAULT.into_codec(),
         )
         .unwrap();

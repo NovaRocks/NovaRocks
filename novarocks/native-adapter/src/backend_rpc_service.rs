@@ -25,7 +25,7 @@ use std::time::Instant;
 
 use novarocks_execution::runtime::task::io::ExchangeReceiverPort;
 use novarocks_execution_contract::CatalogManifest;
-use novarocks_proto_models::{catalog, filter, novarocks as proto};
+use novarocks_proto::{catalog, filter, novarocks as proto};
 
 use crate::native_ingress::NativeIngressOwnership;
 use crate::{

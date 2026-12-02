@@ -85,7 +85,7 @@ use crate::test_controls::{NativeFaultClaim, NativeTestControls};
 use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_execution_contract::task_execution::operation::OperationOutcome;
 use novarocks_failpoint::QueryLifecycleFaultKind;
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_types::identity::{BackendProcessId, QueryExecutionId};
 
 /// Selects a finite direct hold only for the exact nominated admission participation.

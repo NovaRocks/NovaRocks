@@ -119,7 +119,7 @@ impl Scenario for OptimizeTargetReplacement {
             vec![
                 ("novarocks-server".into(), "test-controls".into()),
                 (
-                    "novarocks-frontend-application".into(),
+                    "novarocks-frontend".into(),
                     "test-controls".into(),
                 ),
             ],

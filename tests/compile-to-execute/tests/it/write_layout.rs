@@ -25,7 +25,7 @@ use novarocks_connector_contract::{
 };
 use novarocks_execution::exec::pipeline::executor::run_compiled_write_layout_component_for_test;
 use novarocks_expression::StaticExprKind;
-use novarocks_expression_contract::{ExprKind, RootScope};
+use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
 use novarocks_local_program::{DataStreamPartitionType, ProgramNodeKind, StaticSinkProgram};
 use novarocks_physical_plan::*;

@@ -17,7 +17,7 @@
 
 //! Write-result counts are protocol scalars, not SQL numeric row values.
 use crate::connector::{ConnectorError, ConnectorErrorKind};
-use novarocks_failure_contract::{
+use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, RepresentationBoundary,
     RepresentationFacts, RepresentationLayout, domain,
 };

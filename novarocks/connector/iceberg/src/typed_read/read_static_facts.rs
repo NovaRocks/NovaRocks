@@ -452,7 +452,7 @@ mod tests {
     }
     #[test]
     fn unsupported_source_preserves_first_authored_error_and_prior_control_prefix() {
-        use novarocks_failure_contract::FailureProjection;
+        use novarocks_failure_types::FailureProjection;
         let relation = unsupported_function();
         let original = iceberg_final_static_facts(&relation).unwrap_err();
         let baseline = Control::default();

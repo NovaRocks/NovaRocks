@@ -34,7 +34,7 @@ arrow-buffer.workspace = true
 arrow-data.workspace = true
 arrow-schema.workspace = true
 novarocks-type-contract.workspace = true
-novarocks-failure-contract.workspace = true
+novarocks-failure-types.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

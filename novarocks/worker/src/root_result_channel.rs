@@ -47,7 +47,7 @@ use novarocks_execution_contract::root_result::{
 use novarocks_memory::{
     Account, CapacityError, LaneShards, WorkBackingCredit, WorkPublicationError,
 };
-use novarocks_result_contract::{RootOutputKind, RootProfileV1};
+use novarocks_result_types::{RootOutputKind, RootProfileV1};
 use tokio::sync::Notify;
 
 use crate::WorkerResultRetainedLimits;
@@ -147,7 +147,7 @@ pub enum RootChannelError {
     Backing(novarocks_execution_contract::failure::SharedFailureCause),
     Observable(novarocks_execution::runtime::observable::ObservableCapacityError),
     Execution(novarocks_execution::runtime::task::ExecutionFailure),
-    Contract(novarocks_result_contract::RootContractError),
+    Contract(novarocks_result_types::RootContractError),
     Record(novarocks_execution_contract::root_result::RootResultError),
     Lifetime(novarocks_execution_contract::root_lifetime::RootLifetimeError),
     ForeignBuilder,
@@ -1207,7 +1207,7 @@ impl RootResultChannel {
             sum.checked_add(part).ok_or_else(overflow)
         })?;
         let already_owned_contract =
-            Layout::new::<RootArcAllocation<novarocks_result_contract::RootOutputContract>>()
+            Layout::new::<RootArcAllocation<novarocks_result_types::RootOutputContract>>()
                 .size();
         let bytes = owned_bytes
             .checked_add(already_owned_contract)
@@ -1271,10 +1271,10 @@ impl RootResultChannel {
         // root's retained metadata. The wire frame envelope is independent.
         let layout = Self::core_metadata_layout(spec.task)?;
         let schema_bytes = match spec.contract.output() {
-            novarocks_result_contract::FrozenRootOutput::ClientRows(schema) => {
+            novarocks_result_types::FrozenRootOutput::ClientRows(schema) => {
                 schema.backing_bytes()
             }
-            novarocks_result_contract::FrozenRootOutput::ScalarValue(schema) => {
+            novarocks_result_types::FrozenRootOutput::ScalarValue(schema) => {
                 schema.backing_bytes()
             }
             _ => 0,
@@ -2423,7 +2423,7 @@ impl RootResultDelivery {
 mod tests {
     use super::*;
     use novarocks_execution_contract::TaskIdentity;
-    use novarocks_result_contract::{
+    use novarocks_result_types::{
         FrozenRootOutput, InternalResultDomain, RootOutputContract, RootProfileId,
     };
     use novarocks_types::{
@@ -3344,7 +3344,7 @@ mod tests {
     }
     #[test]
     fn schema_spare_and_core_metadata_share_the_same_fixed_grant() {
-        use novarocks_result_contract::{
+        use novarocks_result_types::{
             ClientRenderSchema, NativeRenderType, RenderColumn, RenderField, RenderPresentation,
         };
         let root = task();
@@ -3355,8 +3355,8 @@ mod tests {
         let mut name = String::with_capacity(name_capacity);
         name.push('x');
         let schema = ClientRenderSchema::try_new(
-            novarocks_result_contract::ClientPresentationFamily::TrinoJson(
-                novarocks_result_contract::TrinoJsonFacts {
+            novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
                     parametric_datetime: true,
                     parametric_interval: false,
                     variant: true,

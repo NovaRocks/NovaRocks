@@ -38,7 +38,7 @@ use novarocks_plan_codec::resource_preflight_v2::{
     DecodeProjectionLimits, FragmentDecodeResourceModel, ResourceModelError,
 };
 use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_proto_models::novarocks as proto;
+use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::operation::{DecodedCreateTask, DecodedOperation};
 use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 use prost::Message;

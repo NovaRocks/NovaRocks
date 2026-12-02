@@ -403,7 +403,7 @@ fn diagnostic_writer_checks_growth_overflow_unicode_and_first_primary_failure() 
 
 #[test]
 fn actual_diagnostic_backing_refuses_unrepresentable_string_before_allocation() {
-    use novarocks_failure_contract::{FailureClass, FailureProjection, RepresentationBoundary};
+    use novarocks_failure_types::{FailureClass, FailureProjection, RepresentationBoundary};
     let error = super::reserve_output(usize::MAX).unwrap_err();
     assert_eq!(error.failure_fact().class(), FailureClass::Representation);
     let facts = error.failure_fact().representation().unwrap();

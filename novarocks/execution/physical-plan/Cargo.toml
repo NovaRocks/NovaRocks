@@ -1,0 +1,28 @@
+[package]
+name = "novarocks-physical-plan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+novarocks-expression-types.workspace = true
+novarocks-failure-types.workspace = true
+novarocks-result-types.workspace = true
+arrow-schema.workspace = true
+arrow-array.workspace = true
+novarocks-connector-contract.workspace = true
+novarocks-type-contract.workspace = true
+novarocks-function-types.workspace = true
+novarocks-constant-contract.workspace = true
+
+[dev-dependencies]
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

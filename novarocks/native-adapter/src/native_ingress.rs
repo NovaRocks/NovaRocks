@@ -350,7 +350,7 @@ impl<S> NativeIngressService<S> {
                 0,
                 "root_result",
                 backend_metrics && domain == NativeEndpointDomain::BackendData,
-                novarocks_result_contract::RootProfileV1::ENVELOPE_BYTES,
+                novarocks_result_types::RootProfileV1::ENVELOPE_BYTES,
             ),
             control: Gate::new(
                 if domain == NativeEndpointDomain::BackendControl {
@@ -385,7 +385,7 @@ impl<S> NativeIngressService<S> {
                 0,
                 "root_result",
                 self.backend_metrics,
-                novarocks_result_contract::RootProfileV1::ENVELOPE_BYTES,
+                novarocks_result_types::RootProfileV1::ENVELOPE_BYTES,
             );
         }
         self.lane_streams = admission;
@@ -507,7 +507,7 @@ where
             let body_limit = match class {
                 MethodClass::Control => Some(config.control_request_max_bytes),
                 MethodClass::RootResult => {
-                    Some(novarocks_result_contract::RootProfileV1::ENVELOPE_BYTES)
+                    Some(novarocks_result_types::RootProfileV1::ENVELOPE_BYTES)
                 }
                 MethodClass::Ordinary => Some(config.ordinary_request_max_bytes),
                 MethodClass::Stream => None,
@@ -1046,7 +1046,7 @@ mod tests {
                     .uri(NativeRpcMethod::FetchRootResult.contract().path)
                     .header(
                         header::CONTENT_LENGTH,
-                        novarocks_result_contract::RootProfileV1::ENVELOPE_BYTES
+                        novarocks_result_types::RootProfileV1::ENVELOPE_BYTES
                             + GRPC_FRAME_HEADER_BYTES
                             + 1,
                     )

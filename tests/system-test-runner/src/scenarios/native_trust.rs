@@ -42,8 +42,8 @@ use novarocks_cluster_harness::vended_rest_catalog::{
 use novarocks_cluster_harness::{
     NativeTrustFixture, NativeTrustFixtureMode, QueryLifecycleStructuredSnapshot, TestClusterOwner,
 };
-use novarocks_native_trust::{NativeEndpointConnector, NativeTrust};
-use novarocks_proto_models::novarocks as proto;
+use novarocks_rpc_trust::{NativeEndpointConnector, NativeTrust};
+use novarocks_proto::novarocks as proto;
 use novarocks_secret::SecretValue;
 use novarocks_types::NativeEndpoint;
 use prost::Message;

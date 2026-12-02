@@ -19,7 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use novarocks_connector_iceberg::catalog_config::IcebergEcsStorageScopes;
+use novarocks_iceberg::catalog_config::IcebergEcsStorageScopes;
 use novarocks_fs::AliyunEcsStorageScope;
 
 use super::references::{ReferenceShape, References};

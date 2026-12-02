@@ -34,7 +34,7 @@ use crate::control_runtime::{
 use novarocks_control_runtime::actor_turn::{
     ActorHostTurn, ActorRegistration, ActorTurnError, EffectCompletionRefusal, EffectTicket,
 };
-use novarocks_worker_protocol::control::ControlEffect;
+use novarocks_worker_decisions::control::ControlEffect;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(crate) struct ControlHostCell {

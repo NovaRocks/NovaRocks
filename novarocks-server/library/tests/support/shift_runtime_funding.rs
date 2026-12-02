@@ -30,7 +30,7 @@ use novarocks_execution_contract::TaskIdentity;
 use novarocks_expression::{
     CallAuthorInputs, EvaluationEnvironment, author_call_controls, author_unit_calls,
 };
-use novarocks_expression_contract::{
+use novarocks_expression_types::{
     BoundFunction, ExprKind, LegacyBindingMetadata, PhysicalCallRequest, RootScope,
 };
 use novarocks_functions::{

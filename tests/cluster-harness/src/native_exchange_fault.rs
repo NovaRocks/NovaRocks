@@ -2409,7 +2409,7 @@ async fn forward_grants(
 mod tests {
     use super::*;
     use novarocks_execution_contract::{ExchangeSource, FragmentNodeId};
-    use novarocks_native_trust::{
+    use novarocks_rpc_trust::{
         DeploymentId, NativeTransportMode, NativeTrust, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;

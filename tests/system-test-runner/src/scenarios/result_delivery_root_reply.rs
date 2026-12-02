@@ -535,7 +535,7 @@ impl Scenario for NativeRootReplyRefusal {
                                         && candidate.read.root_task() == task
                                         && candidate.read.profile().get() == 1
                                         && candidate.read.kind()
-                                            == novarocks_result_contract::RootOutputKind::ClientRows
+                                            == novarocks_result_types::RootOutputKind::ClientRows
                                         && candidate.read.consumed() == 0
                                         && candidate.read.wanted().map(|n| n.get()) == Some(1),
                                     "candidate differs from original Installed Task/frontend/root"
