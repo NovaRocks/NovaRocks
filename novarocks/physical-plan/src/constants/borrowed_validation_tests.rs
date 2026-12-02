@@ -378,7 +378,7 @@ fn borrowed_plan_closes_peer_pools_without_private_fragment_scopes() {
 }
 
 #[test]
-fn borrowed_int32_list_preserves_selected_row_limits_and_original_unpivot_law() {
+fn borrowed_int32_list_preserves_selected_row_and_original_unpivot_law() {
     let backing = lists(3);
     let pools = table(&backing, &[0]);
     let constant = UnpivotConstant::Int32List(reference(0, 1));
@@ -389,40 +389,33 @@ fn borrowed_int32_list_preserves_selected_row_limits_and_original_unpivot_law() 
     );
     every_prefix(
         |w| {
-            let usage = unpivot_collection_usage_in(
+            validate_unpivot_collection_source(
                 &pools,
                 &constant,
                 Some(backing.value_type()),
-                3,
-                12,
+                ConstantValidationMode::Caller,
                 w,
             )?;
-            assert_eq!((usage.items, usage.payload_bytes), (3, 12));
+            let selected = pools.resolve_source_observed(reference(0, 1), w)?;
+            assert_eq!(selected.int32_list_in(w)?.unwrap().len(), 3);
             Ok(())
         },
         Ok(()),
     );
     every_prefix(
-        |w| unpivot_collection_usage_in(&pools, &constant, None, 3, 12, w).map(|_| ()),
+        |w| {
+            validate_unpivot_collection_source(
+                &pools,
+                &constant,
+                None,
+                ConstantValidationMode::Caller,
+                w,
+            )
+        },
         Err(ConstantReferenceError::InvalidConsumer(
             "Unpivot literal output is missing",
         )),
     );
-    for (items, bytes) in [(2, 12), (3, 11)] {
-        let c = BorrowedControl::new(None);
-        assert_eq!(
-            borrowed(&c, |w| unpivot_collection_usage_in(
-                &pools,
-                &constant,
-                Some(backing.value_type()),
-                items,
-                bytes,
-                w
-            ))
-            .unwrap_err(),
-            ConstantReferenceError::Control(CompileControlError::ResourceExhausted)
-        );
-    }
 }
 
 #[test]
@@ -437,19 +430,18 @@ fn borrowed_utf8_map_keeps_actual_nonzero_row_and_rejects_unsorted_source_with_c
     );
     every_prefix(
         |w| {
-            let usage = unpivot_collection_usage_in(
+            validate_unpivot_collection_source(
                 &pools,
                 &constant,
                 Some(backing.value_type()),
-                2,
-                9,
+                ConstantValidationMode::Caller,
                 w,
             )?;
-            assert_eq!((usage.items, usage.payload_bytes), (2, 9));
             let selected = pools
                 .resolve_source_observed(reference(u32::MAX, 1), w)
                 .map_err(ConstantReferenceError::from)?;
             let view = selected.utf8_map_in(w)?.unwrap();
+            assert_eq!(view.len(), 2);
             assert_eq!(view.item_observed(0, w)?, (Some("a"), Some("λ\0")));
             assert_eq!(view.item_observed(1, w)?, (Some("z"), Some("tail")));
             Ok(())
@@ -459,8 +451,13 @@ fn borrowed_utf8_map_keeps_actual_nonzero_row_and_rejects_unsorted_source_with_c
     let invalid = UnpivotConstant::Utf8Map(reference(u32::MAX, 0));
     every_prefix(
         |w| {
-            unpivot_collection_usage_in(&pools, &invalid, Some(backing.value_type()), 2, 100, w)
-                .map(|_| ())
+            validate_unpivot_collection_source(
+                &pools,
+                &invalid,
+                Some(backing.value_type()),
+                ConstantValidationMode::Caller,
+                w,
+            )
         },
         Err(ConstantReferenceError::InvalidConsumer(
             "unpivot map keys must be non-empty and strictly increasing",

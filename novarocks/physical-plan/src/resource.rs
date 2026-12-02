@@ -189,34 +189,17 @@ impl CutResourcePreflight {
     ) -> Result<(), CompileControlError> {
         add_constant_pool_usage(pools, &mut self.usage, work)
     }
-    pub(crate) fn add_unpivot_sources_observed(
-        &mut self,
+    pub(crate) fn validate_unpivot_sources(
+        &self,
         fragment: &Fragment,
         pools: &crate::ConstantPools,
+        mode: crate::constants::ConstantValidationMode,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), crate::ConstantReferenceError> {
-        add_unpivot_source_usage(
-            fragment,
-            pools,
-            &mut self.usage,
-            crate::constants::ConstantValidationMode::Plain,
-            work,
-        )
-    }
-
-    pub(crate) fn add_unpivot_sources_in(
-        &mut self,
-        fragment: &Fragment,
-        pools: &crate::ConstantPools,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), crate::ConstantReferenceError> {
-        add_unpivot_source_usage(
-            fragment,
-            pools,
-            &mut self.usage,
-            crate::constants::ConstantValidationMode::Caller,
-            work,
-        )
+        if self.usage.exhausted() {
+            return Ok(());
+        }
+        crate::constants::validate_selected_unpivot_sources(fragment, pools, mode, work)
     }
 
     pub(crate) fn add_items(&mut self, count: usize) {
@@ -614,8 +597,7 @@ pub(crate) fn validate_plan_resources(plan: &PhysicalPlan, errors: &mut Validati
     }
 }
 
-/// The caller owns entry/completion and keeps the original control. Selected
-/// UNPIVOT expansion is checked against each fragment's existing envelope.
+/// The caller owns entry/completion and keeps the original control.
 pub(crate) fn validate_plan_resources_observed(
     plan: &PhysicalPlan,
     errors: &mut ValidationContext,
@@ -650,76 +632,19 @@ fn validate_plan_resources_core(
 ) -> Result<(), crate::ConstantReferenceError> {
     validate_plan_resource_types(plan, errors, || work.step())?;
     for fragment in plan.fragments().values() {
-        // Selected expansion shares the actual fragment's baseline envelope.
         // The closed package separately accounts its retained constant pools.
         work.flush()?;
-        let mut fragment_usage =
+        let usage =
             fragment_usage_core(fragment, errors, &mut PlainTypeValidation(|| work.step()))?;
         work.flush()?;
-        add_unpivot_source_usage(fragment, plan.constants(), &mut fragment_usage, mode, work)?;
-        validate_usage(
-            "constants.fragment.resources",
-            fragment_usage,
-            MAX_FRAGMENT_DYNAMIC_ITEMS,
-            MAX_FRAGMENT_DYNAMIC_BYTES,
-            errors,
-        );
+        let fragment_resources = CutResourcePreflight { usage };
+        // Source laws stay in their original order. LocalCompiler admits
+        // each selected copy from this immutable source on preparation Work.
+        fragment_resources.validate_unpivot_sources(fragment, plan.constants(), mode, work)?;
+        fragment_resources.validate("constants.fragment.resources", errors);
         work.step()?;
     }
     Ok(())
-}
-
-fn add_unpivot_source_usage(
-    fragment: &Fragment,
-    pools: &crate::ConstantPools,
-    usage: &mut ResourceUsage,
-    mode: crate::constants::ConstantValidationMode,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), crate::ConstantReferenceError> {
-    if usage.exhausted() {
-        return Ok(());
-    }
-    let resource =
-        || crate::ConstantReferenceError::Control(CompileControlError::ResourceExhausted);
-    crate::constants::visit_unpivot_constants_observed(
-        fragment,
-        work,
-        |_, constant, output, work| {
-            if crate::constants::collection_reference(constant).is_none() {
-                return Ok(());
-            }
-            let item_bound = usage
-                .max_items
-                .checked_sub(usage.items)
-                .ok_or_else(resource)?;
-            let byte_bound = u64::try_from(
-                usage
-                    .max_bytes
-                    .checked_sub(usage.bytes)
-                    .ok_or_else(resource)?,
-            )
-            .map_err(|_| resource())?;
-            let selected = match mode {
-                crate::constants::ConstantValidationMode::Plain => {
-                    crate::constants::unpivot_collection_usage_observed(
-                        pools, constant, output, item_bound, byte_bound, work,
-                    )?
-                }
-                crate::constants::ConstantValidationMode::Caller => {
-                    crate::constants::unpivot_collection_usage_in(
-                        pools, constant, output, item_bound, byte_bound, work,
-                    )?
-                }
-            };
-            // Preserve the original per-occurrence expansion invoice, even for
-            // repeated addresses or alias pool keys. This conservative request
-            // bound is separate from once-per-backing retained pool storage.
-            usage.add_items(selected.items);
-            usage.add_bytes(usize::try_from(selected.payload_bytes).map_err(|_| resource())?);
-            work.step()?;
-            Ok(())
-        },
-    )
 }
 
 fn validate_plan_resource_types<E>(

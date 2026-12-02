@@ -269,16 +269,6 @@ pub(crate) fn visit_unpivot_constants_observed(
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct UnpivotCollectionUsage {
-    pub(crate) items: usize,
-    pub(crate) payload_bytes: u64,
-}
-
-fn resource_refusal() -> ConstantReferenceError {
-    ConstantReferenceError::Control(CompileControlError::ResourceExhausted)
-}
-
 fn strictly_increasing(
     left: &str,
     right: &str,
@@ -306,56 +296,13 @@ pub(crate) enum ConstantValidationMode {
 
 /// Sole special-consumer policy. Generic checked Map/List readers remain
 /// permissive; this consumer retains the original exact special source rules.
-pub(crate) fn unpivot_collection_usage_observed(
+fn validate_unpivot_collection_source(
     pools: &ConstantPools,
     constant: &crate::UnpivotConstant,
     output: Option<&FunctionValueType>,
-    max_items: usize,
-    max_bytes: u64,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<UnpivotCollectionUsage, ConstantReferenceError> {
-    unpivot_collection_usage_core(
-        pools,
-        constant,
-        output,
-        Some(UnpivotCollectionUsage {
-            items: max_items,
-            payload_bytes: max_bytes,
-        }),
-        ConstantValidationMode::Plain,
-        work,
-    )
-}
-
-pub(crate) fn unpivot_collection_usage_in(
-    pools: &ConstantPools,
-    constant: &crate::UnpivotConstant,
-    output: Option<&FunctionValueType>,
-    max_items: usize,
-    max_bytes: u64,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<UnpivotCollectionUsage, ConstantReferenceError> {
-    unpivot_collection_usage_core(
-        pools,
-        constant,
-        output,
-        Some(UnpivotCollectionUsage {
-            items: max_items,
-            payload_bytes: max_bytes,
-        }),
-        ConstantValidationMode::Caller,
-        work,
-    )
-}
-
-fn unpivot_collection_usage_core(
-    pools: &ConstantPools,
-    constant: &crate::UnpivotConstant,
-    output: Option<&FunctionValueType>,
-    remaining: Option<UnpivotCollectionUsage>,
     mode: ConstantValidationMode,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<UnpivotCollectionUsage, ConstantReferenceError> {
+) -> Result<(), ConstantReferenceError> {
     let reference = collection_reference(constant).ok_or(
         ConstantReferenceError::InvalidConsumer("Unpivot collection source is scalar"),
     )?;
@@ -408,26 +355,15 @@ fn unpivot_collection_usage_core(
                         ConstantReferenceError::InvalidConsumer("Unpivot collection root is NULL"),
                     )?,
                 };
-            let items = view.len();
-            let bytes = u64::try_from(items)
-                .map_err(|_| resource_refusal())?
-                .checked_mul(4)
-                .ok_or_else(resource_refusal)?;
-            if remaining.is_some_and(|limit| items > limit.items || bytes > limit.payload_bytes) {
-                return Err(resource_refusal());
-            }
             work.step()?;
-            for index in 0..items {
+            for index in 0..view.len() {
                 if view.item_observed(index, work)?.is_none() {
                     return Err(ConstantReferenceError::InvalidConsumer(
                         "Unpivot Int32List item is NULL",
                     ));
                 }
             }
-            Ok(UnpivotCollectionUsage {
-                items,
-                payload_bytes: bytes,
-            })
+            Ok(())
         }
         crate::UnpivotConstant::Utf8Map(_) => {
             let view = match mode {
@@ -452,16 +388,11 @@ fn unpivot_collection_usage_core(
                         ))?
                 }
             };
-            let items = view.len();
-            if remaining.is_some_and(|limit| items > limit.items) {
-                return Err(resource_refusal());
-            }
             work.step()?;
-            let mut bytes = 0_u64;
             let mut previous = None;
-            for index in 0..items {
+            for index in 0..view.len() {
                 let (key, value) = view.item_observed(index, work)?;
-                let (Some(key), Some(value)) = (key, value) else {
+                let (Some(key), Some(_)) = (key, value) else {
                     return Err(ConstantReferenceError::InvalidConsumer(
                         "Unpivot Utf8Map key/value is NULL",
                     ));
@@ -481,22 +412,27 @@ fn unpivot_collection_usage_core(
                     ));
                 }
                 previous = Some(key);
-                bytes = bytes
-                    .checked_add(u64::try_from(key.len()).map_err(|_| resource_refusal())?)
-                    .and_then(|b| b.checked_add(u64::try_from(value.len()).ok()?))
-                    .ok_or_else(resource_refusal)?;
-                if remaining.is_some_and(|limit| bytes > limit.payload_bytes) {
-                    return Err(resource_refusal());
-                }
                 work.step()?;
             }
-            Ok(UnpivotCollectionUsage {
-                items,
-                payload_bytes: bytes,
-            })
+            Ok(())
         }
         crate::UnpivotConstant::Scalar(_) => unreachable!("collection source matched above"),
     }
+}
+
+pub(crate) fn validate_selected_unpivot_sources(
+    fragment: &crate::Fragment,
+    pools: &ConstantPools,
+    mode: ConstantValidationMode,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), ConstantReferenceError> {
+    visit_unpivot_constants_observed(fragment, work, |_, constant, output, work| {
+        if collection_reference(constant).is_some() {
+            validate_unpivot_collection_source(pools, constant, output, mode, work)?;
+            work.step()?;
+        }
+        Ok(())
+    })
 }
 
 /// Source-address/type validation and actual scalar consumer facts. A mutable
@@ -555,14 +491,7 @@ fn validate_fragment_constants_core(
         let mut usage = crate::resource::CutResourcePreflight::new();
         usage.add_fragment_observed(fragment, &mut errors, work)?;
         usage.add_constants_observed(pools, work)?;
-        match mode {
-            ConstantValidationMode::Plain => {
-                usage.add_unpivot_sources_observed(fragment, pools, work)?
-            }
-            ConstantValidationMode::Caller => {
-                usage.add_unpivot_sources_in(fragment, pools, work)?
-            }
-        }
+        usage.validate_unpivot_sources(fragment, pools, mode, work)?;
         usage.validate("package.constants.resources", &mut errors);
         if !errors.is_empty() {
             return Err(ConstantReferenceError::Structure(
@@ -707,9 +636,7 @@ fn validate_unpivot_constants(
             }
             crate::UnpivotConstant::Int32List(reference)
             | crate::UnpivotConstant::Utf8Map(reference) => {
-                // The resource author charges actual occurrences to its
-                // remaining envelope. This pass checks the source contract.
-                unpivot_collection_usage_core(pools, constant, output, None, mode, work)?;
+                validate_unpivot_collection_source(pools, constant, output, mode, work)?;
                 used.insert(reference.pool);
                 work.step()?;
             }

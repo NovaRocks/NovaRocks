@@ -405,7 +405,7 @@ fn collection_gate_preserves_complete_domains_and_rejects_wrong_nullable_profile
 }
 
 #[test]
-fn selected_map_rows_preserve_payload_and_original_item_byte_limits() {
+fn selected_map_rows_preserve_payload_and_original_source_rules() {
     let backing = maps();
     let pools = table(&backing, &[u32::MAX]);
     let selected = UnpivotConstant::Utf8Map(reference(u32::MAX, 1));
@@ -420,32 +420,15 @@ fn selected_map_rows_preserve_payload_and_original_item_byte_limits() {
             .unwrap();
         assert_eq!(view.item_observed(0, work)?, (Some("a"), Some("λ\0")));
         assert_eq!(view.item_observed(1, work)?, (Some("z"), Some("tail")));
-        let usage = unpivot_collection_usage_observed(
+        validate_unpivot_collection_source(
             &pools,
             &selected,
             Some(backing.value_type()),
-            2,
-            9,
+            ConstantValidationMode::Plain,
             work,
-        )?;
-        assert_eq!((usage.items, usage.payload_bytes), (2, 9));
-        Ok(())
+        )
     })
     .unwrap();
-    for (items, bytes) in [(1, 9), (2, 8)] {
-        assert_eq!(
-            completed(&Control::good(), |work| unpivot_collection_usage_observed(
-                &pools,
-                &selected,
-                Some(backing.value_type()),
-                items,
-                bytes,
-                work
-            ))
-            .unwrap_err(),
-            ConstantReferenceError::Control(CompileControlError::ResourceExhausted)
-        );
-    }
     let (unused_bad, _) = collection_fragment(
         &[UnpivotConstant::Utf8Map(reference(u32::MAX, 0))],
         backing.value_type(),
@@ -466,7 +449,12 @@ fn resources(
         let mut resource = crate::resource::CutResourcePreflight::new();
         resource.add_constants_observed(pools, work)?;
         if let Some(fragment) = fragment {
-            resource.add_unpivot_sources_observed(fragment, pools, work)?;
+            resource.validate_unpivot_sources(
+                fragment,
+                pools,
+                ConstantValidationMode::Plain,
+                work,
+            )?;
         }
         let mut errors = crate::validation::ValidationContext::new();
         let usage = resource.facts();
@@ -477,7 +465,7 @@ fn resources(
     .unwrap()
 }
 #[test]
-fn each_collection_reference_charges_selected_items_bytes_and_backing_once_at_exact_caps() {
+fn selected_collection_references_share_their_source_backing() {
     let backing = lists(2);
     let single = table(&backing, &[0]);
     let aliases = table(&backing, &[0, u32::MAX]);
@@ -493,49 +481,9 @@ fn each_collection_reference_charges_selected_items_bytes_and_backing_once_at_ex
     let total = resources(&aliases, Some(&fragment));
     assert_eq!(alias.items, one.items + 1);
     assert_eq!(alias.bytes, one.bytes);
-    assert_eq!(total.items, alias.items + 4);
-    assert_eq!(total.bytes, alias.bytes + 16);
+    assert_eq!(total.items, alias.items);
+    assert_eq!(total.bytes, alias.bytes);
     gate(&fragment, &aliases, &Control::good()).unwrap();
-    // Original dynamic envelope, with other real caller charges occupying its
-    // remaining space. No test-only alternate wallet or policy is introduced.
-    for item_axis in [false, true] {
-        for extra in [0, 1] {
-            let result = completed(&Control::good(), |work| {
-                let mut resource = crate::resource::CutResourcePreflight::new();
-                if item_axis {
-                    resource.add_items(
-                        crate::resource::MAX_FRAGMENT_DYNAMIC_ITEMS - total.items + extra,
-                    );
-                } else {
-                    resource.add_bytes(
-                        crate::resource::MAX_FRAGMENT_DYNAMIC_BYTES - total.bytes + extra,
-                    );
-                }
-                resource.add_constants_observed(&aliases, work)?;
-                resource.add_unpivot_sources_observed(&fragment, &aliases, work)?;
-                let mut errors = crate::validation::ValidationContext::new();
-                let actual = resource.facts();
-                resource.validate("collection.resources", &mut errors);
-                assert!(errors.is_empty());
-                if item_axis {
-                    assert_eq!(actual.items, crate::resource::MAX_FRAGMENT_DYNAMIC_ITEMS);
-                } else {
-                    assert_eq!(actual.bytes, crate::resource::MAX_FRAGMENT_DYNAMIC_BYTES);
-                }
-                Ok(())
-            });
-            if extra == 0 {
-                result.unwrap();
-            } else {
-                assert_eq!(
-                    result,
-                    Err(ConstantReferenceError::Control(
-                        CompileControlError::ResourceExhausted
-                    ))
-                );
-            }
-        }
-    }
 }
 
 #[test]

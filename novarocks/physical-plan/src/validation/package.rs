@@ -134,20 +134,14 @@ fn validate_package_core(
     usage
         .add_constants_observed(&input.constants, work)
         .map_err(crate::FragmentPackageError::Control)?;
-    let unpivot = match mode {
-        crate::constants::ConstantValidationMode::Plain => {
-            usage.add_unpivot_sources_observed(fragment, &input.constants, work)
-        }
-        crate::constants::ConstantValidationMode::Caller => {
-            usage.add_unpivot_sources_in(fragment, &input.constants, work)
-        }
-    };
-    unpivot.map_err(|error| match error {
-        crate::ConstantReferenceError::Control(cause) => {
-            crate::FragmentPackageError::Control(cause)
-        }
-        error => crate::FragmentPackageError::Constant(error),
-    })?;
+    usage
+        .validate_unpivot_sources(fragment, &input.constants, mode, work)
+        .map_err(|error| match error {
+            crate::ConstantReferenceError::Control(cause) => {
+                crate::FragmentPackageError::Control(cause)
+            }
+            error => crate::FragmentPackageError::Constant(error),
+        })?;
     // Unit-owned control representation is counted by add_fragment above.
     usage.add_items(semantic_items);
     usage.add_items(input.scans.len());
