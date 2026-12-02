@@ -449,11 +449,16 @@ fn colliding_row_prefixes_compare_the_complete_key_under_original_control() {
             Err(cause)
         );
     }
-    assert!(!record_trace_state(&mut visited, node, &original, &mut baseline).unwrap());
+    let mut retry_work =
+        CompileCheckpoints::try_new(&super::PlainValidationControl, CompilePhase::Validate)
+            .unwrap();
+    let mut retry = SemanticTraceWorkBudget::unbounded(&mut retry_work);
+    assert!(!record_trace_state(&mut visited, node, &original, &mut retry).unwrap());
     let mut changed = original;
     changed.last_mut().unwrap().0.null_ordering = crate::NullOrdering::Last;
-    assert!(record_trace_state(&mut visited, node, &changed, &mut baseline).unwrap());
-    assert!(!record_trace_state(&mut visited, node, &changed, &mut baseline).unwrap());
+    assert!(record_trace_state(&mut visited, node, &changed, &mut retry).unwrap());
+    assert!(!record_trace_state(&mut visited, node, &changed, &mut retry).unwrap());
+    retry.flush().unwrap();
 }
 
 /// Whether the groups a producing phase emits reduce into the groups the
