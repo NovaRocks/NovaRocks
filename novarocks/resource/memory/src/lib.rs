@@ -48,7 +48,8 @@ pub use account::{ScopeGrowth, WorkCleanupBinding, WorkPublicationError};
 pub use authority::{AuthorityConfig, CapacityWriter, MemoryAuthority};
 pub use domain::{DomainSnapshot, FundingDomain, OWNER_METADATA_BYTES};
 pub use error::{
-    CapacityError, ConfigError, ConstraintKind, MetadataRegistryLabel, NodeQueryRefusal, Refusal,
+    CapacityError, ConfigError, ConstraintKind, FundingAdmissionError, MetadataRegistryLabel,
+    NodeQueryRefusal, Refusal,
 };
 pub use ids::{AccountId, AccountKind, ConfigVersion, ExternalRef, PolicyVersion};
 pub use lane::{CoverageGap, FactToken, Lane, LaneShards, ShardSnapshot, ShardsSnapshot};

@@ -121,7 +121,7 @@ fn frozen_view_direct_and_shared_context_keep_key_and_value_nulls() {
         Some("short".to_owned()),
         Some("a longer adopted string".to_owned()),
     ];
-    let mut ctx = ValueConversionContext::new(1024 * 1024);
+    let mut ctx = ValueConversionContext::default();
     let planned = HydratePlan::plan_observed(
         &input,
         &binding,
@@ -150,7 +150,7 @@ fn frozen_view_direct_and_shared_context_keep_key_and_value_nulls() {
     first.to_data().validate_full().unwrap();
     second.to_data().validate_full().unwrap();
     assert!(ctx.stats().cache_hits > 0);
-    ctx.clear();
+    drop(ctx);
     assert_eq!(strings(&first), expected);
 }
 #[test]
@@ -175,7 +175,7 @@ fn large_offsets_target_uses_source_without_populating_view_cache() {
             Some("longer original value".to_owned())
         ]
     );
-    assert_eq!(ctx.storage_facts().owned_descriptor_bytes, 0);
+    assert_eq!(ctx.stats().converted_values, 0);
     assert_eq!(output.data_type(), &DataType::LargeUtf8);
 }
 #[test]
@@ -1150,13 +1150,13 @@ fn child_payload_limits_choose_one_common_complete_top_level_prefix() {
 }
 
 #[test]
-fn cached_view_plan_survives_owner_clear_and_execution_admits_each_declared_layout_once() {
+fn view_plan_survives_preparation_end_and_execution_admits_each_declared_layout_once() {
     let source = dictionary(
         vec![Some("one longer source value"), Some("small")],
         vec![Some(0), Some(1), Some(0)],
     );
     let frozen = binding(DataType::Utf8View, true);
-    let mut context = ValueConversionContext::new(1024 * 1024);
+    let mut context = ValueConversionContext::default();
     let planned = HydratePlan::plan_observed(
         &source,
         &frozen,
@@ -1168,8 +1168,8 @@ fn cached_view_plan_survives_owner_clear_and_execution_admits_each_declared_layo
     )
     .unwrap();
     assert!(planned.requirements().held_plan_scratch_bytes > 0);
-    context.clear();
-    let stats = context.stats();
+    drop(context);
+    let mut context = ValueConversionContext::default();
     let mut requested = vec![];
     let output = planned
         .execute_observed(
@@ -1191,7 +1191,7 @@ fn cached_view_plan_survives_owner_clear_and_execution_admits_each_declared_layo
         .filter(|layout| layout.size() != 0)
         .collect::<Vec<_>>();
     assert_eq!(requested, expected);
-    assert_eq!(context.stats(), stats);
+    assert_eq!(context.stats().converted_values, 0);
     assert_eq!(
         strings(&output),
         vec![

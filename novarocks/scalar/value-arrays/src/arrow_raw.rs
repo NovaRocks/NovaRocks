@@ -1203,18 +1203,6 @@ pub(crate) fn rewrap_dictionary(
     )?))
 }
 
-pub(crate) fn byte_declared_backing_capacity(array: &dyn Array) -> Result<usize, ValueError> {
-    let node = borrowed_node(array)?;
-    let mut capacity = 0usize;
-    for index in 0..node.data_buffers {
-        capacity = capacity.saturating_add(borrowed_buffer(array, index)?.capacity());
-    }
-    if let Some(nulls) = array.nulls() {
-        capacity = capacity.saturating_add(nulls.inner().inner().capacity());
-    }
-    Ok(capacity)
-}
-
 /// Explicit publication copy for foreign allocators. Global keeps standard
 /// zero-copy Arrow ownership; the return count describes actual copied bytes.
 pub(crate) fn into_arrow_buffer_observed<T: ArrowNativeType, A: Allocator + 'static, E>(

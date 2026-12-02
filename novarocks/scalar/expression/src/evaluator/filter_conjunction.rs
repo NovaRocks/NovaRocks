@@ -159,16 +159,19 @@ impl CompiledFilterConjunctionInstance {
                 if selection.is_empty() {
                     // A zero-row invocation validates the entire original port,
                     // but the existing Frame enters no child/kernel constructor.
-                    let output = root.evaluate_input_controlled::<R>(
-                        input,
-                        selection,
-                        selection,
-                        novarocks_functions::ScalarInvocationActivation::ValidateOnly,
-                        work.control,
-                        work.scalar_host
-                            .as_deref_mut()
-                            .expect("Filter lends its scalar host"),
-                    )?;
+                    let output = root
+                        .evaluate_input_controlled::<R>(
+                            input,
+                            selection,
+                            selection,
+                            novarocks_functions::ScalarInvocationActivation::ValidateOnly,
+                            work.control,
+                            work.scalar_host
+                                .as_deref_mut()
+                                .expect("Filter lends its scalar host"),
+                            false,
+                        )?
+                        .ordinary()?;
                     work.flush()?;
                     drop(output);
                     work.flush()?;
@@ -187,16 +190,19 @@ impl CompiledFilterConjunctionInstance {
             }
             let actual_selection =
                 Selection::try_sparse_observed(input.num_rows(), &batch_rows, || work.step())?;
-            let output = root.evaluate_input_controlled::<R>(
-                input,
-                selection,
-                actual_selection,
-                novarocks_functions::ScalarInvocationActivation::Activated,
-                work.control,
-                work.scalar_host
-                    .as_deref_mut()
-                    .expect("Filter lends its scalar host"),
-            )?;
+            let output = root
+                .evaluate_input_controlled::<R>(
+                    input,
+                    selection,
+                    actual_selection,
+                    novarocks_functions::ScalarInvocationActivation::Activated,
+                    work.control,
+                    work.scalar_host
+                        .as_deref_mut()
+                        .expect("Filter lends its scalar host"),
+                    false,
+                )?
+                .ordinary()?;
             for error in output.errors() {
                 let parent = *remaining.get(error.selected_ordinal()).ok_or_else(|| {
                     internal("Filter child error ordinal is outside its actual selection")
@@ -276,6 +282,9 @@ impl CompiledFilterConjunctionInstance {
         });
         if result.is_err() {
             self.failed = true;
+            for root in &mut self.roots {
+                root.clear_dictionary_cache();
+            }
         }
         result
     }

@@ -78,7 +78,9 @@ fn append(lane: &RetainedLane, input: &Chunk, ordinals: &[usize], work: &Account
     let mut conversions = Default::default();
     let mut step =
         DriverStep::new(&control, &mut turn, &mut conversions).with_delivery_account(Some(work));
-    lane.append(input, ordinals, &mut step).unwrap()
+    let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
+    lane.append(input, ordinals, Some(factory.as_ref()), &mut step)
+        .unwrap()
 }
 
 fn borrow(lane: &RetainedLane, reader: usize) -> (RetainedPosition, Chunk) {
@@ -358,4 +360,81 @@ fn compact_projection_releases_excluded_backing_but_preserves_real_shared_backin
         assert_eq!(allocator.snapshot().live_bytes, 0);
         assert_eq!(work.work_committed_bytes(), Some(0));
     }
+}
+
+#[test]
+fn retained_dictionary_is_compacted_before_first_visibility_for_all_readers() {
+    use arrow::{
+        array::{DictionaryArray, Int32Array, StringArray},
+        buffer::OffsetBuffer,
+        datatypes::{Field, Int32Type},
+    };
+
+    let (_authority, work) = work(32 * 1024);
+    let lane = RetainedLane::new(2).unwrap();
+    let allocator = Arc::new(AttributingAllocator::new(System));
+    let body = work
+        .run_work_scope(|| buffer(&allocator, WIDE_BYTES))
+        .unwrap();
+    let values: ArrayRef = Arc::new(StringArray::new(
+        OffsetBuffer::new(vec![0, 16, WIDE_BYTES as i32].into()),
+        body,
+        None,
+    ));
+    let original = Arc::downgrade(&values);
+    use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
+    use arrow::array::Array;
+    use novarocks_type_contract::ValueTypeStorageLifetime;
+    let array = Arc::new(DictionaryArray::<Int32Type>::new(
+        Int32Array::from(vec![Some(0), None, Some(0)]),
+        values,
+    )) as ArrayRef;
+    let storage = ValueTypeStorageLifetime::pure();
+    let slot = ChunkSlotSchema::try_new_typed(
+        SlotId(0),
+        Arc::new(Field::new("city", array.data_type().clone(), true)),
+        FunctionValueType::new(DataType::Utf8, true)
+            .typed_binding()
+            .clone(),
+        None,
+        storage.clone(),
+    )
+    .unwrap();
+    let chunk = Chunk::try_new_typed_with_columns_owned_observed::<ExecutionFailure, _>(
+        Arc::new(ChunkSchema::try_new_typed(vec![slot], storage.clone()).unwrap()),
+        vec![array],
+        ROWS,
+        storage,
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert!(append(&lane, &chunk, &[0], &work));
+    drop(chunk);
+    assert_eq!(original.strong_count(), 0);
+    assert_eq!(allocator.snapshot().live_bytes, 0);
+    let (fast_position, fast) = borrow(&lane, 0);
+    let compacted = Arc::downgrade(&fast.columns()[0]);
+    let dictionary = fast.columns()[0]
+        .as_any()
+        .downcast_ref::<DictionaryArray<Int32Type>>()
+        .unwrap();
+    assert_eq!(dictionary.values().len(), 1);
+    assert_eq!(
+        dictionary.keys_iter().collect::<Vec<_>>(),
+        [Some(0), None, Some(0)]
+    );
+    lane.acknowledge(0, fast_position).unwrap();
+    drop(fast);
+    let (slow_position, slow) = borrow(&lane, 1);
+    assert!(Arc::ptr_eq(
+        &compacted.upgrade().unwrap(),
+        &slow.columns()[0]
+    ));
+    lane.acknowledge(1, slow_position).unwrap();
+    lane.withdraw(0).unwrap();
+    lane.withdraw(1).unwrap();
+    assert_eq!(lane.cleanup_turn().progress, CleanupProgress::Idle);
+    assert_eq!(compacted.strong_count(), 1);
+    drop(slow);
+    assert_eq!(compacted.strong_count(), 0);
 }

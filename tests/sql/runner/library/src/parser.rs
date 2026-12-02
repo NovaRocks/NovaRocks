@@ -112,7 +112,6 @@ pub fn parse_meta_line(line: &str, meta_re: &Regex) -> Option<(String, String)> 
                 key.trim().to_ascii_lowercase().as_str(),
                 "expect_trino_error"
                     | "expect_update_count"
-                    | "iceberg_dictionary_output"
                     | "iceberg_view_fixture"
                     | "iceberg_view_fixture_unchanged"
                     | "native_observation_attempts"
@@ -1066,13 +1065,6 @@ fn parse_meta_with_name_binding(
                 }
                 meta.execution_observation_attempts = Some(attempts);
             }
-            "iceberg_dictionary_output" => {
-                meta.iceberg_dictionary_output = Some(match raw_value.as_str() {
-                    "true" => true,
-                    "false" => false,
-                    _ => bail!("@iceberg_dictionary_output requires true or false"),
-                });
-            }
             "be_log_contains" => {
                 parse_observation_marker(&raw_value).with_context(|| format!("@{key}: {line}"))?;
                 meta.be_log_contains.push(raw_value);
@@ -1543,9 +1535,6 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
             .execution_observation_attempts
             .clone()
             .or_else(|| base.execution_observation_attempts.clone()),
-        iceberg_dictionary_output: override_meta
-            .iceberg_dictionary_output
-            .or(base.iceberg_dictionary_output),
         be_log_contains: if override_meta.be_log_contains.is_empty() {
             base.be_log_contains.clone()
         } else {
@@ -2266,24 +2255,17 @@ mod opt5_directive_tests {
     }
 
     #[test]
-    fn iceberg_dictionary_directive_preserves_default_true_and_explicit_false() {
-        let re = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+)$").unwrap();
-        let parse = |value: &str| parse_meta(&[value.to_string()], &re);
-        let enabled = parse("-- @iceberg_dictionary_output=true").unwrap();
-        let disabled = parse("-- @iceberg_dictionary_output=false").unwrap();
-        assert_eq!(QueryMeta::default().iceberg_dictionary_output, None);
-        assert_eq!(enabled.iceberg_dictionary_output, Some(true));
-        assert_eq!(disabled.iceberg_dictionary_output, Some(false));
-        assert_eq!(
-            merge_meta(&enabled, &disabled).iceberg_dictionary_output,
-            Some(false)
+    fn retired_iceberg_dictionary_directive_is_rejected() {
+        let error = parse_meta(
+            &["-- @iceberg_dictionary_output=true".to_owned()],
+            &meta_re(),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unknown directive @iceberg_dictionary_output")
         );
-        for invalid in [
-            "-- @iceberg_dictionary_output=",
-            "-- @iceberg_dictionary_output=1",
-        ] {
-            assert!(parse(invalid).is_err(), "{invalid}");
-        }
     }
 
     #[test]

@@ -29,15 +29,54 @@ use crate::{FileError, FileErrorKind, FileResult, ParquetInterpretationPolicy, R
 #[cfg(test)]
 mod tests;
 
-// Design: ADR-0244 (docs/adr/ADR-0244-footer-derived-parquet-reader-representation.md)
-pub(super) fn decoder_layout_and_rows(
-    metadata: ArrowReaderMetadata,
+#[derive(Debug)]
+pub(super) struct DecoderLayout {
+    schema: Option<Arc<Schema>>,
+    widths: Option<Vec<(usize, ColumnWidth)>>,
+    #[cfg(test)]
+    proof_visits: usize,
+}
+
+impl DecoderLayout {
+    pub(super) fn bind(
+        &self,
+        metadata: ArrowReaderMetadata,
+        policy: ParquetInterpretationPolicy,
+    ) -> FileResult<ArrowReaderMetadata> {
+        let Some(schema) = &self.schema else {
+            return Ok(metadata);
+        };
+        let options = policy.arrow_options().with_schema(Arc::clone(schema));
+        ArrowReaderMetadata::try_new(Arc::clone(metadata.metadata()), options).map_err(|error| {
+            FileError::with_source(
+                FileErrorKind::Internal,
+                "verify Parquet decoder schema derived from the standard schema",
+                error,
+            )
+        })
+    }
+
+    pub(super) fn batch_rows(
+        &self,
+        metadata: &ParquetMetaData,
+        row_groups: &[usize],
+        sizing: ReaderSizing,
+    ) -> usize {
+        let estimate = self
+            .widths
+            .as_ref()
+            .and_then(|widths| estimate_row_bits(metadata, row_groups, widths));
+        decoder_batch_rows(sizing, estimate)
+    }
+}
+
+pub(super) fn decoder_layout(
+    metadata: &ArrowReaderMetadata,
     projected_roots: &[usize],
-    row_groups: &[usize],
     representation_groups: &[usize],
+    dictionary_roots: &[usize],
     policy: ParquetInterpretationPolicy,
-    sizing: ReaderSizing,
-) -> FileResult<(ArrowReaderMetadata, usize)> {
+) -> FileResult<DecoderLayout> {
     let parquet = metadata.parquet_schema();
     let projection = ProjectionMask::roots(parquet, projected_roots.iter().copied());
     let mut leaves = parquet
@@ -49,6 +88,8 @@ pub(super) fn decoder_layout_and_rows(
     let mut fields = metadata.schema().fields().to_vec();
     let mut widths = Vec::new();
     let mut all_leaves_matched = true;
+    #[cfg(test)]
+    let mut proof_visits = 0;
     let derive = matches!(
         policy,
         ParquetInterpretationPolicy::DerivedByteRepresentation { .. }
@@ -77,12 +118,22 @@ pub(super) fn decoder_layout_and_rows(
                     derived_byte_carrier(
                         field.data_type(),
                         column,
-                        keep_dictionary && is_root,
+                        keep_dictionary && is_root && dictionary_roots.binary_search(&root).is_ok(),
                         || {
-                            representation_groups.iter().all(|&row_group| {
+                            let mut nonempty = false;
+                            let all_dictionary = representation_groups.iter().all(|&row_group| {
+                                #[cfg(test)]
+                                {
+                                    proof_visits += 1;
+                                }
                                 let group = metadata.metadata().row_group(row_group);
-                                group.num_rows() == 0 || whole_chunk_dictionary(group.column(index))
-                            })
+                                if group.num_rows() == 0 {
+                                    return true;
+                                }
+                                nonempty = true;
+                                whole_chunk_dictionary(group.column(index))
+                            });
+                            nonempty && all_dictionary
                         },
                     )
                 } else {
@@ -107,28 +158,18 @@ pub(super) fn decoder_layout_and_rows(
             "derived Parquet schema does not match the projected physical leaf count",
         ));
     }
-    let estimate = if all_leaves_matched {
-        estimate_row_bits(metadata.metadata(), row_groups, &widths)
-    } else {
-        None
-    };
-    let batch_rows = decoder_batch_rows(sizing, estimate);
-    if !derive || fields.as_slice() == &metadata.schema().fields()[..] {
-        return Ok((metadata, batch_rows));
-    }
-
-    let schema = Schema::new_with_metadata(fields, metadata.schema().metadata().clone());
-    let options = policy.arrow_options().with_schema(Arc::new(schema));
-    let metadata = ArrowReaderMetadata::try_new(Arc::clone(metadata.metadata()), options).map_err(
-        |error| {
-            FileError::with_source(
-                FileErrorKind::Internal,
-                "verify Parquet decoder schema derived from the standard schema",
-                error,
-            )
-        },
-    )?;
-    Ok((metadata, batch_rows))
+    let schema = (derive && fields.as_slice() != &metadata.schema().fields()[..]).then(|| {
+        Arc::new(Schema::new_with_metadata(
+            fields,
+            metadata.schema().metadata().clone(),
+        ))
+    });
+    Ok(DecoderLayout {
+        schema,
+        widths: all_leaves_matched.then_some(widths),
+        #[cfg(test)]
+        proof_visits,
+    })
 }
 
 fn decoder_batch_rows(sizing: ReaderSizing, row_bits: Option<u128>) -> usize {
@@ -249,7 +290,7 @@ fn whole_chunk_dictionary(column: &ColumnChunkMetaData) -> bool {
         })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum ColumnWidth {
     Bits(u64),
     BytesWithBacking {
@@ -259,7 +300,7 @@ enum ColumnWidth {
     Unknown,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum BackingEstimate {
     Plain,
     View,

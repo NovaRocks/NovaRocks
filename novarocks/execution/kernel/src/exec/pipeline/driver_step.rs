@@ -277,6 +277,22 @@ impl<'a> DriverStep<'a> {
             }),
         }
     }
+    /// Start an independent synchronous operation inside this turn. Work
+    /// allowance and failure location remain with the current step.
+    pub(crate) fn with_new_conversions<T>(
+        &mut self,
+        action: impl FnOnce(&mut DriverStep<'_>) -> T,
+    ) -> T {
+        action(&mut DriverStep {
+            control: self.control,
+            work: &mut *self.work,
+            value_conversions: &mut ValueConversionContext::default(),
+            delivery_account: self.delivery_account,
+            draining_source: self.draining_source,
+            site: self.site,
+        })
+    }
+
     /// Preserve the semantic phase while a shape performs work through drive.
     /// The ordinal, allowance and reporting owner remain the same short borrow.
     pub(crate) fn perform<T>(
@@ -316,18 +332,21 @@ impl<'a> DriverStep<'a> {
             control: self.control,
         }
     }
-    /// Borrow the actual driver's serial conversion state for this call.
+    /// Borrow the conversion preparations for this operation.
     /// The borrow cannot escape the step or cross an asynchronous boundary.
     pub fn value_conversions(&mut self) -> &mut ValueConversionContext {
         self.value_conversions
     }
-    /// Borrow disjoint driver fields for one synchronous value operation.
-    /// The failure port and conversion state keep their original owners.
+    /// Borrow the failure port and conversions for one synchronous value operation.
     pub(crate) fn value_conversion_scope(
         &mut self,
     ) -> (&RuntimeErrorState, &mut ValueConversionContext) {
         (self.control, self.value_conversions)
     }
+    pub(crate) fn work_and_conversions(&mut self) -> (&mut TurnWork, &mut ValueConversionContext) {
+        (self.work, self.value_conversions)
+    }
+
     pub fn work(&mut self) -> &mut TurnWork {
         self.work
     }

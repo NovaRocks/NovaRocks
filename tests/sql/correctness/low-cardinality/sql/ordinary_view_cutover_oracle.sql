@@ -35,6 +35,7 @@ CREATE TABLE ${case_db}.cities (city VARCHAR) WITH (format_version = 3);
 INSERT INTO ${case_db}.cities VALUES 'Brighton Marina', 'Oslo';
 SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
 -- query 5
+-- @statement_stats=nodes>=1,processedRows>0
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER
 SELECT v.city, upper(v.city) AS upper_city, count(*) AS n
 FROM ${case_db}.visits v JOIN ${case_db}.cities c ON v.city = c.city
@@ -42,6 +43,7 @@ WHERE v.city LIKE 'B%'
 GROUP BY v.city
 ORDER BY v.city;
 -- query 6
+-- @statement_stats=nodes>=1,processedRows>0
 SELECT visit_id, city, length(city) AS chars, to_hex(bytes) AS hex_bytes
 FROM ${case_db}.visits
 WHERE city LIKE 'B%'

@@ -94,6 +94,25 @@ impl SelectedWindow<'_> {
             [ArrayPathStep::ListItem; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH];
         self.project(source, target, Rows::Whole(source.len()), &mut path, 0)
     }
+
+    /// Materialize the visible range of an already sliced column. A Root
+    /// prefix needs storage bounded by its own rows even for ordinary arrays.
+    pub fn copy_column(&self, source: &ArrayRef) -> Result<ArrayRef, ExecutionFailure> {
+        let mut rows = funded_vec(self.scratch, source.len())?;
+        for row in 0..source.len() {
+            self.work(1)?;
+            rows.push(Some(row));
+        }
+        let mut path =
+            [ArrayPathStep::ListItem; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH];
+        self.project(
+            source,
+            source.data_type(),
+            Rows::Gather(&rows),
+            &mut path,
+            0,
+        )
+    }
     pub fn work(&self, units: usize) -> Result<(), ExecutionFailure> {
         self.control.checkpoint(0)?;
         self.scratch.observe(

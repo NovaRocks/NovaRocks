@@ -27,7 +27,7 @@ use crate::sync::{
 };
 use crate::{
     authority::Shared,
-    error::{CapacityError, ConstraintKind, MetadataRegistryLabel, Refusal},
+    error::{CapacityError, ConstraintKind, FundingAdmissionError, MetadataRegistryLabel, Refusal},
     ids::{AccountId, AccountKind, ExternalRef, PolicyVersion},
     policy::{LimitDimension, PolicyInstallOutcome, PolicyLimit},
     snapshot::AccountSnapshot,
@@ -565,7 +565,7 @@ impl Account {
     pub(crate) fn grow(&self, bytes: u64, spare: bool) -> Result<(), CapacityError> {
         let path = Path::new(self);
         let _gates = path.shared_gates();
-        qualify(self, &path, bytes, spare)?;
+        qualify(self, &path, bytes, spare).map_err(FundingAdmissionError::into_cause)?;
         let mut states = path.growth_locks(bytes);
         grow_locked(
             self,
@@ -575,6 +575,7 @@ impl Account {
             spare,
             WorkPressure::Excluded,
         )
+        .map_err(FundingAdmissionError::into_cause)
     }
     pub fn return_slack(&self, bytes: u64) -> u64 {
         // The control treasury contains only prepaid floor backing. Uncovered
@@ -599,6 +600,7 @@ impl Account {
 #[derive(Clone, Copy)]
 pub(crate) enum WorkPressure<'a> {
     Excluded,
+    Optional,
     Node {
         sample: Option<crate::lane::store::WorkMemorySample>,
         observation_pending: &'a std::cell::Cell<bool>,
@@ -612,7 +614,7 @@ pub(crate) fn grow_locked(
     bytes: u64,
     spare: bool,
     work_pressure: WorkPressure<'_>,
-) -> Result<(), CapacityError> {
+) -> Result<(), FundingAdmissionError> {
     let mut demand = bytes;
     let mut increments = [0; MAX_DEPTH];
     let mut consumed = [0; MAX_DEPTH];
@@ -620,7 +622,9 @@ pub(crate) fn grow_locked(
         let node = path.node(i);
         let Some(s) = states[i].as_ref() else { break };
         if s.closed {
-            return Err(CapacityError::Closed { account: node.id() });
+            return Err(FundingAdmissionError::Failed(CapacityError::Closed {
+                account: node.id(),
+            }));
         }
         let root = node.0.parent.is_none();
         let target = if root {
@@ -629,20 +633,34 @@ pub(crate) fn grow_locked(
             s.policy.map_or(u64::MAX, |p| p.limit_bytes())
         };
         if spare && s.committed > target {
-            return Err(request.refusal(node, s, bytes, true));
+            return Err(FundingAdmissionError::Declined(
+                request.refusal(node, s, bytes, true),
+            ));
         }
         increments[i] = demand;
         let mut committed = s.committed;
-        if let WorkPressure::Node {
-            sample,
-            observation_pending,
-        } = work_pressure
-        {
+        if !matches!(work_pressure, WorkPressure::Excluded) {
             if let Some(work) = &node.0.work {
                 work.check_funded_attempt(node, request.id(), bytes, demand)?;
             }
             if root && demand != 0 {
                 let shared = &node.0.shared;
+                let (sample, observation_pending) = match work_pressure {
+                    WorkPressure::Excluded => unreachable!("pressure qualification is enabled"),
+                    WorkPressure::Optional => {
+                        // Optional retention makes one reversible attempt. It
+                        // has no request continuation or maintenance authority.
+                        let sample = shared
+                            .record_store
+                            .store()
+                            .sample_work(&shared.work_authority);
+                        (Some(sample), None)
+                    }
+                    WorkPressure::Node {
+                        sample,
+                        observation_pending,
+                    } => (sample, Some(observation_pending)),
+                };
                 let extra = sample.and_then(|sample| {
                     if sample.revision != shared.work_authority.revision() {
                         return None;
@@ -655,10 +673,12 @@ pub(crate) fn grow_locked(
                 });
                 let Some(extra) = extra else {
                     let decision = request.refusal(node, s, bytes, false);
-                    if matches!(decision, CapacityError::ShortageCandidate(_)) {
+                    if matches!(decision, CapacityError::ShortageCandidate(_))
+                        && let Some(observation_pending) = observation_pending
+                    {
                         observation_pending.set(true);
                     }
-                    return Err(decision);
+                    return Err(FundingAdmissionError::Declined(decision));
                 };
                 committed = committed.saturating_add(extra);
             }
@@ -668,7 +688,7 @@ pub(crate) fn grow_locked(
             if let CapacityError::ShortageCandidate(ref mut refusal) = error {
                 refusal.committed = committed;
             }
-            return Err(error);
+            return Err(FundingAdmissionError::Declined(error));
         }
         if i + 1 < path.len
             && let Some(parent) = states[i + 1].as_ref()
@@ -741,13 +761,15 @@ pub(crate) fn qualify(
     path: &Path,
     bytes: u64,
     spare: bool,
-) -> Result<(), CapacityError> {
+) -> Result<(), FundingAdmissionError> {
     // Qualification is covered by already-held gates. Funded boundaries never
     // enter this path. Unchanged ancestors require no ledger acquisition.
     for i in 0..path.len {
         let node = path.node(i);
         if node.0.closed.load(Ordering::Acquire) != 0 {
-            return Err(CapacityError::Closed { account: node.id() });
+            return Err(FundingAdmissionError::Failed(CapacityError::Closed {
+                account: node.id(),
+            }));
         }
         let limit = if node.0.parent.is_none() {
             node.0.shared.target.load(Ordering::Acquire)
@@ -756,7 +778,9 @@ pub(crate) fn qualify(
         };
         if spare && node.0.committed.load(Ordering::Acquire) > limit {
             let s = node.0.ledger.lock().unwrap();
-            return Err(request.refusal(node, &s, bytes, true));
+            return Err(FundingAdmissionError::Declined(
+                request.refusal(node, &s, bytes, true),
+            ));
         }
     }
     Ok(())

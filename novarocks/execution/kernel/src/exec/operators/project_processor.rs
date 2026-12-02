@@ -141,6 +141,11 @@ pub(crate) fn validate_final_result_identity_input_source(
     fn check_type(source: &DataType, target: &DataType) -> ExecutionResult<()> {
         use DataType as D;
         match (source, target) {
+            (D::Dictionary(_, values), D::Utf8View)
+                if is_final_result_string_dictionary(source) && values.as_ref() == &D::Utf8 =>
+            {
+                Ok(())
+            }
             (D::Dictionary(_, values), D::Utf8 | D::LargeUtf8)
                 if is_final_result_string_dictionary(source) && values.as_ref() == target =>
             {
@@ -342,8 +347,10 @@ pub(crate) fn materialize_project_output(
 
 /// Encoding provenance is signed by the actual producing operation. An array
 /// alone cannot establish an original dictionary's occurrence facts.
+#[derive(Clone, Copy)]
 pub(crate) enum ProjectEncodingSource<'a> {
     Plain,
+    ComputedStringDictionary,
     OriginalField(&'a arrow::datatypes::Field),
     FinalResultField(&'a arrow::datatypes::Field),
 }
@@ -574,9 +581,52 @@ pub(crate) fn materialize_project_output_owned<'a>(
                 })?);
                 continue;
             }
-            let actor = match encoding_at(ordinal)? {
-                ProjectEncodingSource::OriginalField(field)
-                | ProjectEncodingSource::FinalResultField(field) => field,
+            let field = match encoding_at(ordinal)? {
+                ProjectEncodingSource::OriginalField(actor)
+                | ProjectEncodingSource::FinalResultField(actor) => {
+                    if actor.data_type() != column.data_type() {
+                        return Err(ConstructionFailure::InvalidSource(
+                            "project encoding producer differs from the declared actual field"
+                                .into(),
+                        )
+                        .into());
+                    }
+                    project_field_owned(
+                        actor,
+                        column.data_type(),
+                        target.name(),
+                        target.nullable(),
+                        owner,
+                    )?
+                }
+                ProjectEncodingSource::ComputedStringDictionary
+                    if is_final_result_string_dictionary(column.data_type()) =>
+                {
+                    owner.observe(
+                        ordinal,
+                        &[],
+                        crate::exec::chunk::ArrayNormalizationStep::RebuildField {
+                            source: target.field(),
+                            target: column.data_type(),
+                            name: target.name(),
+                        },
+                    )?;
+                    #[allow(deprecated)]
+                    let field = arrow::datatypes::Field::new_dict(
+                        target.name(),
+                        column.data_type().clone(),
+                        target.nullable(),
+                        i64::from(target.slot_id().0),
+                        false,
+                    );
+                    Arc::new(field)
+                }
+                ProjectEncodingSource::ComputedStringDictionary => {
+                    return Err(ConstructionFailure::InvalidSource(
+                        "computed Project dictionary has an unsupported carrier".into(),
+                    )
+                    .into());
+                }
                 ProjectEncodingSource::Plain => {
                     return Err(ConstructionFailure::InvalidSource(
                         "project representation change has no explicit encoding producer".into(),
@@ -584,19 +634,6 @@ pub(crate) fn materialize_project_output_owned<'a>(
                     .into());
                 }
             };
-            if actor.data_type() != column.data_type() {
-                return Err(ConstructionFailure::InvalidSource(
-                    "project encoding producer differs from the declared actual field".into(),
-                )
-                .into());
-            }
-            let field = project_field_owned(
-                actor,
-                column.data_type(),
-                target.name(),
-                target.nullable(),
-                owner,
-            )?;
             slots.push(ChunkSlotSchema::try_new_typed_observed::<
                 ConstructionFailure,
                 _,

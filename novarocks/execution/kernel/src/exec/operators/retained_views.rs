@@ -27,14 +27,18 @@ use novarocks_functions::{KernelEvaluationControl, MAX_UNOBSERVED_KERNEL_WORK};
 use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
 use novarocks_value_arrays::{
     ValueError, ValueFailure,
-    compact::{CompactViewLeaves, RetainedViewGeometry, ViewBackingRetention},
+    compact::{
+        CompactViewLeaves, RetainedViewGeometry, ViewBackingRetention, is_string_dictionary,
+    },
     storage::OwnerFacts,
 };
 
 use crate::{
     exec::{
-        chunk::{ArrayNormalizationStep, selected_window::SelectedWindow},
-        pipeline::operator::{ConstructionFailure, InputConstructionOwner},
+        chunk::{ArrayNormalizationStep, Chunk, selected_window::SelectedWindow},
+        pipeline::operator::{
+            ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
+        },
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
@@ -59,20 +63,34 @@ fn retention(geometry: RetainedViewGeometry, mode: Retention) -> ViewBackingRete
 }
 
 pub(super) fn contains_views(ty: &DataType) -> bool {
+    contains(ty, is_view)
+}
+
+pub(super) fn contains_retained_bytes(ty: &DataType) -> bool {
+    contains(ty, is_retained_leaf)
+}
+
+fn contains(ty: &DataType, leaf: fn(&DataType) -> bool) -> bool {
+    if leaf(ty) {
+        return true;
+    }
     match ty {
-        DataType::Utf8View | DataType::BinaryView => true,
         DataType::List(field)
         | DataType::LargeList(field)
         | DataType::FixedSizeList(field, _)
         | DataType::Map(field, _)
-        | DataType::RunEndEncoded(_, field) => contains_views(field.data_type()),
-        DataType::Struct(fields) => fields.iter().any(|field| contains_views(field.data_type())),
+        | DataType::RunEndEncoded(_, field) => contains(field.data_type(), leaf),
+        DataType::Struct(fields) => fields.iter().any(|field| contains(field.data_type(), leaf)),
         DataType::Union(fields, _) => fields
             .iter()
-            .any(|(_, field)| contains_views(field.data_type())),
-        DataType::Dictionary(_, value) => contains_views(value),
+            .any(|(_, field)| contains(field.data_type(), leaf)),
+        DataType::Dictionary(_, value) => contains(value, leaf),
         _ => false,
     }
+}
+
+fn is_retained_leaf(ty: &DataType) -> bool {
+    is_view(ty) || is_string_dictionary(ty)
 }
 
 fn is_view(ty: &DataType) -> bool {
@@ -108,7 +126,7 @@ fn source_value_error(cause: ValueFailure<ExecutionFailure>) -> ExecutionFailure
 
 fn count(data: &ArrayData, control: &dyn KernelEvaluationControl) -> ExecutionResult<usize> {
     control.checkpoint(1)?;
-    if is_view(data.data_type()) {
+    if is_retained_leaf(data.data_type()) {
         return Ok(1);
     }
     let mut leaves = 0usize;
@@ -126,7 +144,7 @@ fn collect(
     control: &dyn KernelEvaluationControl,
 ) -> ExecutionResult<()> {
     control.checkpoint(1)?;
-    if is_view(data.data_type()) {
+    if is_retained_leaf(data.data_type()) {
         leaves.push(make_array(data.clone()));
     } else {
         for child in data.child_data() {
@@ -143,7 +161,7 @@ fn rebuild(
     control: &dyn KernelEvaluationControl,
 ) -> ExecutionResult<ArrayData> {
     control.checkpoint(1)?;
-    if is_view(data.data_type()) {
+    if is_retained_leaf(data.data_type()) {
         return Ok(replacements
             .next()
             .ok_or_else(|| {
@@ -153,7 +171,7 @@ fn rebuild(
             })?
             .to_data());
     }
-    if !contains_views(data.data_type()) {
+    if !contains_retained_bytes(data.data_type()) {
         return Ok(data);
     }
     let mut children = vector(owner, data.child_data().len())?;
@@ -184,8 +202,50 @@ pub(super) fn compact_selected_views(
     scratch: &dyn InputConstructionOwner,
     control: &dyn KernelEvaluationControl,
 ) -> ExecutionResult<Option<RetainedViewGeometry>> {
+    match compact_selected_views_impl(columns, mode, None, owner_facts, owner, scratch, control)? {
+        BoundedCompaction::Ready(geometry) => Ok(geometry),
+        BoundedCompaction::TooLarge => unreachable!("unbounded retained view compaction"),
+    }
+}
+
+pub(super) enum BoundedCompaction {
+    Ready(Option<RetainedViewGeometry>),
+    TooLarge,
+}
+
+/// Refuse an unpublished candidate row window if its planned copied bodies
+/// alone exceed the original input capacity. This says nothing about the
+/// final structures and is separate from actual construction or control errors.
+pub(super) fn compact_selected_views_bounded(
+    columns: &mut [ArrayRef],
+    max_copied_body_bytes: usize,
+    owner_facts: impl FnMut(&Buffer) -> OwnerFacts,
+    owner: &dyn InputConstructionOwner,
+    scratch: &dyn InputConstructionOwner,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<BoundedCompaction> {
+    compact_selected_views_impl(
+        columns,
+        Retention::Growing,
+        Some(max_copied_body_bytes),
+        owner_facts,
+        owner,
+        scratch,
+        control,
+    )
+}
+
+fn compact_selected_views_impl(
+    columns: &mut [ArrayRef],
+    mode: Retention,
+    max_copied_body_bytes: Option<usize>,
+    owner_facts: impl FnMut(&Buffer) -> OwnerFacts,
+    owner: &dyn InputConstructionOwner,
+    scratch: &dyn InputConstructionOwner,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<BoundedCompaction> {
     enum Tree {
-        View,
+        Leaf,
         Nested(ArrayData),
         Unchanged,
     }
@@ -202,10 +262,9 @@ pub(super) fn compact_selected_views(
     let mut leaves_count = 0usize;
     for (ordinal, column) in columns.iter().enumerate() {
         control.checkpoint(1)?;
-        let (tree, leaves) = if is_view(column.data_type()) {
-            observe_metadata(column)?;
-            (Tree::View, 1)
-        } else if contains_views(column.data_type()) {
+        let (tree, leaves) = if is_retained_leaf(column.data_type()) {
+            (Tree::Leaf, 1)
+        } else if contains_retained_bytes(column.data_type()) {
             let dense = SelectedWindow {
                 retained: owner,
                 scratch,
@@ -229,14 +288,14 @@ pub(super) fn compact_selected_views(
         trees.push(tree);
     }
     if leaves_count == 0 {
-        return Ok(None);
+        return Ok(BoundedCompaction::Ready(None));
     }
     let mut leaves = vector(scratch, leaves_count)?;
     for (source, tree) in columns.iter().zip(&trees) {
         match tree {
             // Borrow the actual table here so multiple aliases contribute
             // their shared descriptor/bitmap/table allocations only once.
-            Tree::View => leaves.push(source.clone()),
+            Tree::Leaf => leaves.push(source.clone()),
             Tree::Nested(tree) => collect(tree, &mut leaves, control)?,
             Tree::Unchanged => {}
         }
@@ -262,6 +321,14 @@ pub(super) fn compact_selected_views(
     )
     .map_err(source_value_error)?;
     let geometry = plan.geometry();
+    if max_copied_body_bytes.is_some_and(|limit| plan.copied_body_bytes() > limit as u128) {
+        return Ok(BoundedCompaction::TooLarge);
+    }
+    for (column, tree) in columns.iter().zip(&trees) {
+        if matches!(tree, Tree::Leaf) {
+            observe_metadata(column)?;
+        }
+    }
     let compact = plan
         .execute_observed(
             retention(geometry, mode),
@@ -273,7 +340,7 @@ pub(super) fn compact_selected_views(
     let mut replacement = vector(scratch, columns.len())?;
     for tree in trees {
         replacement.push(match tree {
-            Tree::View => Some(leaves.next().ok_or_else(|| {
+            Tree::Leaf => Some(leaves.next().ok_or_else(|| {
                 ConstructionFailure::InvalidSource(
                     "retained view is missing its replacement".into(),
                 )
@@ -294,7 +361,76 @@ pub(super) fn compact_selected_views(
             *column = replacement;
         }
     }
-    Ok(Some(geometry))
+    Ok(BoundedCompaction::Ready(Some(geometry)))
+}
+
+/// Append/capture has already selected its real columns and rows. Reuse the
+/// original schema, and carry the source's finite custody only when some
+/// original leaf or container backing actually survives the copy.
+pub(super) fn compact_growing_chunk(
+    source: Chunk,
+    factory: Option<&dyn InputConstructionFactory>,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<Chunk> {
+    if !source
+        .columns()
+        .iter()
+        .any(|column| contains_retained_bytes(column.data_type()))
+    {
+        return Ok(source);
+    }
+    let factory = factory.ok_or(ConstructionFailure::MissingOwner)?;
+    let schema = source.chunk_schema_ref();
+    let owner = factory.begin_typed_construction(&schema)?;
+    let scratch = factory.begin_typed_construction(&schema)?;
+    compact_growing_chunk_with_owners(source, owner.as_ref(), scratch.as_ref(), control)
+}
+
+pub(super) fn compact_growing_chunk_with_owners(
+    source: Chunk,
+    owner: &dyn InputConstructionOwner,
+    scratch: &dyn InputConstructionOwner,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<Chunk> {
+    let mut columns = vector(owner, source.columns().len())?;
+    columns.extend(source.columns().iter().cloned());
+    if compact_selected_views(
+        &mut columns,
+        Retention::Growing,
+        |_| OwnerFacts::default(),
+        owner,
+        scratch,
+        control,
+    )?
+    .is_none()
+    {
+        return Ok(source);
+    }
+    let storage = if source
+        .columns()
+        .iter()
+        .all(|column| is_retained_leaf(column.data_type()))
+    {
+        owner.storage_lifetime()
+    } else {
+        // The structural pass can borrow ordinary children and an unchanged
+        // sibling can still hold its input backing.
+        source.source_storage_lifetime_observed::<ConstructionFailure>(
+            owner.storage_lifetime(),
+            |layout| owner.request(layout),
+        )?
+    };
+    let mut compacted = Chunk::try_new_typed_with_columns_owned_observed(
+        source.chunk_schema_ref(),
+        columns,
+        source.len(),
+        storage,
+        |step| owner.observe(0, &[], step).map_err(ExecutionFailure::from),
+    )?;
+    if let Some(shard) = source.position_shard_source() {
+        compacted.set_position_shard_source(shard.clone());
+    }
+    Ok(compacted)
 }
 
 #[cfg(test)]
@@ -455,5 +591,222 @@ mod tests {
                     .all(|view| view.data_buffers()[0].data_ptr() == body.data_ptr())
             );
         }
+    }
+
+    #[test]
+    fn mixed_dictionary_and_view_geometry_unions_selected_ranges() {
+        use arrow::{
+            array::{DictionaryArray, Int32Array, StringArray},
+            buffer::OffsetBuffer,
+            datatypes::Int32Type,
+        };
+
+        let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
+        let schema = crate::exec::chunk::ChunkSchema::try_new_typed(
+            Vec::new(),
+            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        )
+        .unwrap();
+        let control = crate::exec::operators::compiled_expression::RuntimeKernelControl::new(
+            Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
+        );
+        for (capacity, reported, mode, borrowed) in [
+            (2048, true, Retention::Complete, true),
+            (2049, true, Retention::Complete, false),
+            (2048, false, Retention::Complete, false),
+            (2048, true, Retention::Growing, false),
+        ] {
+            let buffer = Buffer::from_vec(vec![b'a'; capacity]);
+            let address = buffer.data_ptr();
+            let values: ArrayRef = Arc::new(StringArray::new(
+                OffsetBuffer::new(vec![0, 1024, capacity as i32].into()),
+                buffer.clone(),
+                None,
+            ));
+            let old_bottom = Arc::downgrade(&values);
+            let dictionary = Arc::new(DictionaryArray::<Int32Type>::new(
+                Int32Array::from(vec![Some(0), None, Some(0)]),
+                values.clone(),
+            )) as ArrayRef;
+            let mut view = StringViewBuilder::new();
+            let region = view.append_block(buffer);
+            view.try_append_view(region, 512, 512).unwrap();
+            view.append_null();
+            view.try_append_view(region, 768, 256).unwrap();
+            let mut columns = vec![dictionary.clone(), dictionary, Arc::new(view.finish())];
+            let owner = factory.begin_typed_construction(&schema).unwrap();
+            let scratch = factory.begin_typed_construction(&schema).unwrap();
+            let geometry = compact_selected_views(
+                &mut columns,
+                mode,
+                |region| OwnerFacts {
+                    source: Some("fixture"),
+                    full_capacity: (reported || region.data_ptr() != address)
+                        .then(|| region.capacity()),
+                },
+                owner.as_ref(),
+                scratch.as_ref(),
+                &control,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(geometry.referenced_bytes, 1024);
+            assert_eq!(
+                geometry.backing_capacity,
+                reported.then_some(capacity as u128)
+            );
+            drop(values);
+            assert_eq!(old_bottom.strong_count() > 0, borrowed);
+            let dictionary = |ordinal: usize| {
+                columns[ordinal]
+                    .as_any()
+                    .downcast_ref::<DictionaryArray<Int32Type>>()
+                    .unwrap()
+            };
+            assert!(Arc::ptr_eq(dictionary(0).values(), dictionary(1).values()));
+            assert_eq!(
+                dictionary(0).keys_iter().collect::<Vec<_>>(),
+                [Some(0), None, Some(0)]
+            );
+            assert_eq!(dictionary(0).values().len(), if borrowed { 2 } else { 1 });
+            let view = columns[2]
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .unwrap();
+            assert_eq!(view.value(0), "a".repeat(512));
+            assert_eq!(view.data_buffers()[0].data_ptr() == address, borrowed);
+            assert_eq!(
+                view.data_buffers()[0].data_ptr(),
+                dictionary(0)
+                    .values()
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .unwrap()
+                    .values()
+                    .data_ptr(),
+            );
+        }
+    }
+
+    #[test]
+    fn retained_dictionary_with_only_null_keys_releases_its_entire_bottom() {
+        use arrow::{
+            array::{Array, DictionaryArray, Int32Array, StringArray},
+            datatypes::Int32Type,
+        };
+
+        let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
+        let schema = crate::exec::chunk::ChunkSchema::try_new_typed(
+            Vec::new(),
+            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        )
+        .unwrap();
+        let owner = factory.begin_typed_construction(&schema).unwrap();
+        let scratch = factory.begin_typed_construction(&schema).unwrap();
+        let control = crate::exec::operators::compiled_expression::RuntimeKernelControl::new(
+            Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
+        );
+        let values = Arc::new(StringArray::from(vec!["discard".repeat(1024)])) as ArrayRef;
+        let original = Arc::downgrade(&values);
+        let mut columns = [Arc::new(DictionaryArray::<Int32Type>::new(
+            Int32Array::from(vec![None, None]),
+            values,
+        )) as ArrayRef];
+        let geometry = compact_selected_views(
+            &mut columns,
+            Retention::Complete,
+            |buffer| OwnerFacts {
+                source: Some("fixture"),
+                full_capacity: Some(buffer.capacity()),
+            },
+            owner.as_ref(),
+            scratch.as_ref(),
+            &control,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(geometry.referenced_bytes, 0);
+        assert_eq!(original.strong_count(), 0);
+        let dictionary = columns[0]
+            .as_any()
+            .downcast_ref::<DictionaryArray<Int32Type>>()
+            .unwrap();
+        assert!(dictionary.values().is_empty());
+        assert_eq!(dictionary.null_count(), 2);
+    }
+
+    #[test]
+    fn bounded_retention_refuses_oversized_body_before_requesting_output() {
+        use arrow::{
+            array::{DictionaryArray, Int32Array, StringArray},
+            datatypes::Int32Type,
+        };
+        use novarocks_type_contract::ValueTypeStorageLifetime;
+
+        struct NoOutput;
+        impl InputConstructionOwner for NoOutput {
+            fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
+                panic!("oversized body should not request output storage")
+            }
+            fn request(&self, _: Layout) -> Result<(), ConstructionFailure> {
+                panic!("oversized body should not allocate from the output owner")
+            }
+            fn observe_opaque_upper_bound(&self, _: usize) -> Result<(), ConstructionFailure> {
+                panic!("oversized body should not invoice the output owner")
+            }
+            fn observe(
+                &self,
+                _: usize,
+                _: &[crate::exec::chunk::ArrayPathStep],
+                _: ArrayNormalizationStep<'_>,
+            ) -> Result<(), ConstructionFailure> {
+                panic!("oversized body should not prepare output metadata")
+            }
+        }
+
+        let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
+        let schema = crate::exec::chunk::ChunkSchema::try_new_typed(
+            Vec::new(),
+            ValueTypeStorageLifetime::pure(),
+        )
+        .unwrap();
+        let scratch = factory.begin_typed_construction(&schema).unwrap();
+        let control = crate::exec::operators::compiled_expression::RuntimeKernelControl::new(
+            Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
+        );
+        let value = "selected".repeat(128);
+        let source = Arc::new(DictionaryArray::<Int32Type>::new(
+            Int32Array::from(vec![0, 0]),
+            Arc::new(StringArray::from(vec![value.as_str(), "unselected"])),
+        )) as ArrayRef;
+        let mut columns = [source.clone()];
+        assert!(matches!(
+            compact_selected_views_bounded(
+                &mut columns,
+                value.len() - 1,
+                |_| OwnerFacts::default(),
+                &NoOutput,
+                scratch.as_ref(),
+                &control,
+            )
+            .unwrap(),
+            BoundedCompaction::TooLarge
+        ));
+        assert!(Arc::ptr_eq(&columns[0], &source));
+
+        let owner = factory.begin_typed_construction(&schema).unwrap();
+        assert!(matches!(
+            compact_selected_views_bounded(
+                &mut columns,
+                value.len(),
+                |_| OwnerFacts::default(),
+                owner.as_ref(),
+                scratch.as_ref(),
+                &control,
+            )
+            .unwrap(),
+            BoundedCompaction::Ready(Some(_))
+        ));
+        assert!(!Arc::ptr_eq(&columns[0], &source));
     }
 }

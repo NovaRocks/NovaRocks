@@ -19,7 +19,7 @@
 use crate::sync::{Arc, Mutex, Ordering};
 use crate::{
     account::{Account, Path, grow_locked, qualify},
-    error::{CapacityError, MetadataRegistryLabel},
+    error::{CapacityError, FundingAdmissionError, MetadataRegistryLabel},
     lane::{
         Lane,
         work::{FundingOrigin, RecordAccounting},
@@ -77,6 +77,7 @@ pub const OWNER_METADATA_BYTES: u64 = (std::mem::size_of::<Domain>()
 enum DomainAdmission<'a> {
     Reusable,
     ExplicitScope,
+    OptionalScope,
     NodeRequest {
         first_scope: bool,
         sample: Option<crate::lane::store::WorkMemorySample>,
@@ -87,14 +88,29 @@ enum DomainAdmission<'a> {
 impl Account {
     pub fn create_domain(&self, authorized: u64) -> Result<FundingDomain, CapacityError> {
         self.create_domain_from(authorized, None, DomainAdmission::Reusable)
-            .map_err(|e| e.with_requested(authorized))
+            .map_err(|error| error.into_cause().with_requested(authorized))
+    }
+
+    /// Prefund the first retained allocation and the lane's metadata as one
+    /// request. No successful metadata-only grant precedes a declined block.
+    pub fn create_optional_domain(
+        &self,
+        authorized: u64,
+    ) -> Result<FundingDomain, FundingAdmissionError> {
+        self.check_optional_funding()?;
+        self.create_domain_from(authorized, None, DomainAdmission::OptionalScope)
+            .map_err(|error| {
+                self.check_optional_funding()
+                    .err()
+                    .unwrap_or_else(|| error.with_requested(authorized))
+            })
     }
     pub(crate) fn create_explicit_scope_domain(
         &self,
         authorized: u64,
     ) -> Result<FundingDomain, CapacityError> {
         self.create_domain_from(authorized, None, DomainAdmission::ExplicitScope)
-            .map_err(|e| e.with_requested(authorized))
+            .map_err(|error| error.into_cause().with_requested(authorized))
     }
     pub(crate) fn create_requested_domain(
         &self,
@@ -117,7 +133,7 @@ impl Account {
         } else {
             result
                 .map(Some)
-                .map_err(|error| error.with_requested(authorized))
+                .map_err(|error| error.into_cause().with_requested(authorized))
         }
     }
     fn create_domain_from(
@@ -125,23 +141,25 @@ impl Account {
         authorized: u64,
         source: Option<&FundingDomain>,
         admission: DomainAdmission<'_>,
-    ) -> Result<FundingDomain, CapacityError> {
+    ) -> Result<FundingDomain, FundingAdmissionError> {
         let shared = &self.0.shared;
         let record = Arc::new(Domain {
-            id: shared.next_identity()?,
+            id: shared
+                .next_identity()
+                .map_err(FundingAdmissionError::Failed)?,
             lane: Lane::new(self, crate::lane::RecordRegion::Funding).map_err(
                 |error| match error {
                     crate::lane::CoverageError::RecordStoreExhausted {
                         region: crate::lane::RecordRegion::Funding,
-                    } => CapacityError::MetadataExhausted {
+                    } => FundingAdmissionError::Declined(CapacityError::MetadataExhausted {
                         registry: MetadataRegistryLabel::FundingRecords,
                         limit: u64::from(crate::lane::store::funding_record_capacity(
                             shared.record_store.store().capacity(),
                         )),
-                    },
-                    _ => CapacityError::Invalid {
+                    }),
+                    _ => FundingAdmissionError::Failed(CapacityError::Invalid {
                         detail: "lane record storage unavailable",
-                    },
+                    }),
                 },
             )?,
             metadata: OWNER_METADATA_BYTES,
@@ -156,6 +174,7 @@ impl Account {
                 awaiting_funded_scope: matches!(
                     admission,
                     DomainAdmission::ExplicitScope
+                        | DomainAdmission::OptionalScope
                         | DomainAdmission::NodeRequest {
                             first_scope: true,
                             ..
@@ -189,9 +208,9 @@ impl Account {
                 || source.unwrap().lane().production_state()
                     != crate::lane::ProductionState::Producing
             {
-                return Err(CapacityError::Invalid {
+                return Err(FundingAdmissionError::Failed(CapacityError::Invalid {
                     detail: "split requires an inactive open source in this account",
-                });
+                }));
             }
             let free = s.authorized.saturating_sub(
                 source
@@ -202,9 +221,9 @@ impl Account {
                     .saturating_add(s.external),
             );
             if authorized > free {
-                return Err(CapacityError::Invalid {
+                return Err(FundingAdmissionError::Failed(CapacityError::Invalid {
                     detail: "split exceeds source free authorization",
-                });
+                }));
             }
         }
         let need = if source.is_some() {
@@ -212,9 +231,9 @@ impl Account {
         } else {
             authorized
                 .checked_add(OWNER_METADATA_BYTES)
-                .ok_or(CapacityError::Invalid {
+                .ok_or(FundingAdmissionError::Failed(CapacityError::Invalid {
                     detail: "domain size overflow",
-                })?
+                }))?
         };
         let protected = {
             let s = self.0.ledger.lock().unwrap();
@@ -224,26 +243,31 @@ impl Account {
         let mut states = path.requirement_locks(need);
         let mut registry = shared.domains.lock().unwrap();
         if registry.active >= shared.max_active_owners || registry.free_slots.is_empty() {
-            return Err(CapacityError::MetadataExhausted {
-                registry: MetadataRegistryLabel::Owners,
-                limit: shared.max_active_owners as u64,
-            });
+            return Err(FundingAdmissionError::Declined(
+                CapacityError::MetadataExhausted {
+                    registry: MetadataRegistryLabel::Owners,
+                    limit: shared.max_active_owners as u64,
+                },
+            ));
         }
         if registry
             .metadata
             .checked_add(OWNER_METADATA_BYTES)
             .is_none_or(|m| m > shared.metadata_budget)
         {
-            return Err(CapacityError::MetadataExhausted {
-                registry: MetadataRegistryLabel::Owners,
-                limit: shared.metadata_budget,
-            });
+            return Err(FundingAdmissionError::Declined(
+                CapacityError::MetadataExhausted {
+                    registry: MetadataRegistryLabel::Owners,
+                    limit: shared.metadata_budget,
+                },
+            ));
         }
         let growth = need.saturating_sub(states[0].as_ref().unwrap().slack);
         // A concurrent sibling cannot change this account's slack while the
         // ledger is held; prefix locks are sufficient for the exact demand.
         if growth != 0 {
             let work_pressure = match admission {
+                DomainAdmission::OptionalScope => crate::account::WorkPressure::Optional,
                 DomainAdmission::NodeRequest {
                     sample,
                     observation_pending,
@@ -287,7 +311,7 @@ impl FundingDomain {
     pub fn split_free(&self, bytes: u64) -> Result<Self, CapacityError> {
         self.affiliation()
             .create_domain_from(bytes, Some(self), DomainAdmission::Reusable)
-            .map_err(|e| e.with_requested(bytes))
+            .map_err(|error| error.into_cause().with_requested(bytes))
     }
     /// Transfer only the unspent rights of an inactive domain within its
     /// original account. Both domain identities already exist. Neither
@@ -301,7 +325,7 @@ impl FundingDomain {
         }
         let path = Path::new(&account);
         let _gates = path.shared_gates();
-        qualify(&account, &path, bytes, false)?;
+        qualify(&account, &path, bytes, false).map_err(FundingAdmissionError::into_cause)?;
         let (mut source, mut destination) = if self.id() < target.id() {
             let source = self.0.state.lock().unwrap();
             let destination = target.0.state.lock().unwrap();
@@ -333,7 +357,8 @@ impl FundingDomain {
                     detail: "a funding transfer exceeds the destination's width",
                 })?;
         if let Some((_, owner, work)) = path.work() {
-            work.authorize_funded(owner, account.id(), bytes, 0)?;
+            work.authorize_funded(owner, account.id(), bytes, 0)
+                .map_err(FundingAdmissionError::into_cause)?;
         }
         source.authorized -= bytes;
         source.committed -= bytes;

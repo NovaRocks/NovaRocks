@@ -36,6 +36,19 @@ fn bound() -> QueryMemoryBinding {
     let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
     bind(authority)
 }
+fn governed_binding(limit: u64) -> QueryMemoryBinding {
+    let mut config = AuthorityConfig::new(1 << 28, 1 << 28, 0);
+    config.max_accounts = 16;
+    config.max_active_owners = 16;
+    config.metadata_budget_bytes = 64 << 10;
+    let authority = Arc::new(MemoryAuthority::new(config).unwrap());
+    let account = authority
+        .create_governed_work(ExternalRef::NONE, std::num::NonZeroU64::new(limit).unwrap())
+        .unwrap();
+    let execution =
+        QueryExecutionId::new(QueryId::new(37, 302), AttemptId::new(1).unwrap()).unwrap();
+    QueryMemoryBinding::try_new(execution, authority, account).unwrap()
+}
 fn bind(authority: Arc<MemoryAuthority>) -> QueryMemoryBinding {
     let account = authority
         .create_account(AccountKind::Work, ExternalRef::NONE)
@@ -99,4 +112,53 @@ fn runtime_scalar_scope_preserves_the_body_result_without_a_query_binding() {
         }
     }
     assert_eq!(calls, [ScalarCallPhase::Preparation, ScalarCallPhase::Body]);
+}
+
+#[test]
+fn runtime_scalar_memory_retention_charges_actual_backing_through_the_last_arrow_alias() {
+    use novarocks_expression::ScalarRetentionAllocation;
+    use std::alloc::Layout;
+
+    let binding = governed_binding(8 << 20);
+    let work = binding.account();
+    let control = control(Some(&binding), Arc::default());
+    let allocator = RuntimeScalarMemoryScope::new(&control)
+        .open_retention()
+        .unwrap()
+        .unwrap();
+    assert_eq!(work.work_committed_bytes(), Some(0));
+    let bytes = 32;
+    let layout = Layout::from_size_align(bytes, 8).unwrap();
+    let allocation = ScalarRetentionAllocation::try_new(&allocator, layout)
+        .unwrap()
+        .unwrap();
+    // SAFETY: the retained block is uniquely owned and every byte is filled
+    // before being published to Arrow.
+    let buffer = unsafe {
+        allocation.as_ptr().write_bytes(7, bytes);
+        allocation.into_arrow_buffer()
+    };
+    let metadata = novarocks_memory::OWNER_METADATA_BYTES;
+    assert_eq!(work.work_committed_bytes(), Some(metadata + bytes as u64));
+    assert_eq!(work.work_independent_funding_bytes(), Some(0));
+    let last_alias = buffer.slice_with_length(8, 8);
+    drop(allocator);
+    drop(buffer);
+    assert_eq!(work.work_committed_bytes(), Some(metadata + bytes as u64));
+    std::thread::spawn(move || assert_eq!(last_alias.as_slice(), &[7; 8]))
+        .join()
+        .unwrap();
+    assert_eq!(work.work_committed_bytes(), Some(metadata));
+    binding.authority().maintain(usize::MAX);
+    assert_eq!(work.work_committed_bytes(), Some(0));
+}
+
+#[test]
+fn runtime_scalar_memory_retention_requires_lifetime_permission() {
+    let binding = bound();
+    for binding in [None, Some(&binding)] {
+        let control = control(binding, Arc::default());
+        let mut host = RuntimeScalarMemoryScope::new(&control);
+        assert!(host.open_retention().unwrap().is_none());
+    }
 }

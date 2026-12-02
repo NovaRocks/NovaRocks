@@ -286,6 +286,10 @@ impl PreparedScalarKernel for PreparedStringCase {
         &self.contract
     }
 
+    fn permits_selected_row_reuse(&self) -> bool {
+        true
+    }
+
     fn supports_scalar_broadcast(&self, ordinal: usize) -> bool {
         ordinal < self.contract.selected().argument_types.len()
     }

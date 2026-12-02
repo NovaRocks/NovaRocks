@@ -59,6 +59,22 @@ pub fn open_view_scan(
     budget: &ConnectorPollBudget,
     preserve_dictionary: bool,
 ) -> OwnedConnectorPageStream {
+    open_view_scan_with_batch_size(
+        path,
+        runtime,
+        budget,
+        preserve_dictionary,
+        NonZeroUsize::new(4).unwrap(),
+    )
+}
+
+pub fn open_view_scan_with_batch_size(
+    path: &Path,
+    runtime: &tokio::runtime::Handle,
+    budget: &ConnectorPollBudget,
+    preserve_dictionary: bool,
+    max_read_rows: NonZeroUsize,
+) -> OwnedConnectorPageStream {
     let field = Field::new("s", DataType::Utf8, true)
         .with_metadata([(PARQUET_FIELD_ID_META_KEY.to_owned(), "1".to_owned())]);
     let physical_schema = Arc::new(ArrowSchema::new(vec![field]));
@@ -127,7 +143,7 @@ pub fn open_view_scan(
             context,
             cache: None,
             budget: ReaderSizing {
-                max_read_rows: NonZeroUsize::new(4).unwrap(),
+                max_read_rows,
                 max_read_bytes: 1 << 20,
             },
             parquet_policy: ParquetInterpretationPolicy::DerivedByteRepresentation {

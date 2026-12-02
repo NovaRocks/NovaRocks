@@ -59,7 +59,7 @@ const FNV_PRIME: u64 = 0x100_0000_01b3;
 const BYTE_HASH: ByteHashAlgorithm = ByteHashAlgorithm::Fnv1a64 { seed: FNV_SEED };
 
 /// A short borrowed constructor adapter carrying the input's original finite
-/// buffer/type responsibility into the driver's conversion cache. No Chunk,
+/// buffer/type responsibility into the current key preparation. No Chunk,
 /// runtime, capacity grant or service is retained by the resulting storage.
 pub(crate) struct SourceKeyOwner<'a> {
     original: &'a dyn InputConstructionOwner,
@@ -2021,7 +2021,7 @@ mod tests {
         assert_eq!(error, original);
     }
     #[test]
-    fn conversion_cache_keeps_original_source_funding_until_actual_cache_clear() {
+    fn hash_preparation_keeps_original_source_funding_until_operation_ends() {
         use arrow::{datatypes::Schema, record_batch::RecordBatch};
         use novarocks_types::SlotId;
         let schema = Arc::new(Schema::new(vec![Field::new("key", DataType::Utf8, false)]));
@@ -2065,9 +2065,9 @@ mod tests {
         assert_eq!(
             funding.current(),
             original_bytes,
-            "the cache still owns decoded aliases and original finite funding"
+            "the active operation still owns decoded aliases and original finite funding"
         );
-        context.clear();
+        drop(context);
         assert_eq!(funding.current(), 0);
     }
     #[test]

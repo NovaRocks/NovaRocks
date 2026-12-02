@@ -339,6 +339,10 @@ impl PreparedScalarKernel for PreparedConcat {
         &self.contract
     }
 
+    fn permits_selected_row_reuse(&self) -> bool {
+        true
+    }
+
     fn supports_scalar_broadcast(&self, ordinal: usize) -> bool {
         matches!(self.kind, ConcatKind::Array)
             && ordinal < self.contract.value_argument_types().len()

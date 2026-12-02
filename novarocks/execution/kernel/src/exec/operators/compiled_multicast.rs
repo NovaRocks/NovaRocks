@@ -239,6 +239,7 @@ impl OperatorFactory for RetainedAppendFactory {
         Box::new(Transform::hydrating(RetainedAppend {
             lane: self.state.lane(driver_id),
             root_ordinals: Arc::clone(&self.root_ordinals),
+            construction: None,
             diagnostics: RetainedDiagnostics::new(driver_id, None, None, self.root_ordinals.len()),
             sealed: false,
             exiting: false,
@@ -249,6 +250,7 @@ impl OperatorFactory for RetainedAppendFactory {
 struct RetainedAppend {
     lane: Arc<RetainedLane>,
     root_ordinals: Arc<[usize]>,
+    construction: Option<Arc<dyn InputConstructionFactory>>,
     diagnostics: RetainedDiagnostics,
     sealed: bool,
     exiting: bool,
@@ -277,7 +279,12 @@ impl SinkKernel for RetainedAppend {
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
         let chunk = input.into_uncovered_chunk()?;
-        let publication = self.lane.append(&chunk, &self.root_ordinals, ctx);
+        let publication = self.lane.append(
+            &chunk,
+            &self.root_ordinals,
+            self.construction.as_deref(),
+            ctx,
+        );
         match &publication {
             Ok(true) => self.diagnostics.record(&self.lane, "append", None),
             Err(_) => self.diagnostics.record(&self.lane, "publish_refused", None),
@@ -295,6 +302,14 @@ impl SinkKernel for RetainedAppend {
     }
 }
 impl OperatorLifecycle for RetainedAppend {
+    fn creates_typed_storage(&self) -> bool {
+        true
+    }
+
+    fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
+        self.construction = Some(factory);
+    }
+
     fn name(&self) -> &str {
         "CteRetainedAppend"
     }
@@ -998,7 +1013,7 @@ mod tests {
                 let mut step = DriverStep::new(&control, &mut turn, &mut conversions)
                     .with_delivery_account(Some(work));
                 for _ in 0..BACKLOG {
-                    assert!(lane.append(&input, &[0], &mut step).unwrap());
+                    assert!(lane.append(&input, &[0], None, &mut step).unwrap());
                 }
             }
             let before = lane.cleanup_events().generation();

@@ -276,6 +276,13 @@ impl PreparedScalarKernel for PreparedMapElementAt {
         &self.contract
     }
 
+    fn permits_selected_row_reuse(&self) -> bool {
+        match &self.mode {
+            LookupMode::Map(_, keys) => !keys.has_json_leaves(),
+            LookupMode::TrinoArray => true,
+        }
+    }
+
     fn supports_scalar_broadcast(&self, ordinal: usize) -> bool {
         ordinal < 2 && self.contract.function_id().as_str() == "builtin.scalar/element_at/v1"
     }

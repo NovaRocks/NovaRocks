@@ -18,12 +18,19 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use arrow::array::{RecordBatch, StringArray};
+use arrow::datatypes::{DataType, Field, Schema};
+use bytes::Bytes;
+use parquet::arrow::{ArrowWriter, arrow_reader::ArrowReaderMetadata};
 use parquet::basic::{Encoding, EncodingMask};
 use parquet::file::metadata::ColumnChunkMetaData;
 use parquet::schema::parser::parse_message_type;
 use parquet::schema::types::SchemaDescriptor;
 
-use super::{ReaderSizing, decoder_batch_rows, whole_chunk_dictionary};
+use super::{
+    ParquetInterpretationPolicy, ReaderSizing, decoder_batch_rows, decoder_layout,
+    whole_chunk_dictionary,
+};
 
 #[test]
 fn unknown_width_uses_only_the_row_limit() {
@@ -79,4 +86,57 @@ fn legacy_dictionary_proof_requires_only_dictionary_and_level_encodings() {
         .build()
         .unwrap();
     assert!(!whole_chunk_dictionary(&empty_data_page_mask));
+}
+
+#[test]
+fn split_proves_each_column_once_and_sizes_each_active_group() {
+    let policy = ParquetInterpretationPolicy::DerivedByteRepresentation {
+        preserve_top_level_dictionary: true,
+    };
+    let sizing = ReaderSizing {
+        max_read_rows: NonZeroUsize::new(256).unwrap(),
+        max_read_bytes: 80,
+    };
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("first", DataType::Utf8, false),
+        Field::new("second", DataType::Utf8, false),
+    ]));
+    for group_count in [1, 8, 32] {
+        let mut writer = ArrowWriter::try_new(Vec::new(), schema.clone(), None).unwrap();
+        for group in 0..group_count {
+            let value = if group % 2 == 0 {
+                "narrow".to_owned()
+            } else {
+                "wider value".repeat(96)
+            };
+            let batch = RecordBatch::try_new(
+                schema.clone(),
+                vec![
+                    Arc::new(StringArray::from(vec![value.as_str(); 8])),
+                    Arc::new(StringArray::from(vec!["constant"; 8])),
+                ],
+            )
+            .unwrap();
+            writer.write(&batch).unwrap();
+            writer.flush().unwrap();
+        }
+        let bytes = Bytes::from(writer.into_inner().unwrap());
+        let metadata = ArrowReaderMetadata::load(&bytes, policy.arrow_options()).unwrap();
+        let groups = (0..group_count).collect::<Vec<_>>();
+        let layout = decoder_layout(&metadata, &[0, 1], &groups, &[0, 1], policy).unwrap();
+        let rows: Vec<_> = groups
+            .iter()
+            .map(|group| layout.batch_rows(metadata.metadata(), &[*group], sizing))
+            .collect();
+        assert_eq!(layout.proof_visits, 2 * group_count);
+        assert!(rows.iter().step_by(2).all(|size| *size == rows[0]));
+        if group_count > 1 {
+            assert!(rows[0] > rows[1], "{rows:?}");
+            assert!(rows.iter().skip(1).step_by(2).all(|size| *size == rows[1]));
+        }
+        eprintln!(
+            "row_groups={group_count} proof_visits={} active_groups_per_open=1 batch_rows={rows:?}",
+            layout.proof_visits,
+        );
+    }
 }

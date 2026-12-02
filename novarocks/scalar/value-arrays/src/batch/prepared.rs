@@ -291,14 +291,14 @@ mod tests {
     use arrow_array::{ArrayRef, StringArray};
     use std::sync::Arc;
     #[test]
-    fn prepared_selection_keeps_coverage_and_owner_after_cache_clear() {
+    fn prepared_selection_keeps_coverage_and_owner_after_context_ends() {
         let source: ArrayRef = Arc::new(StringArray::from(vec![Some("x"), None, Some("unread")]));
         let parsed = ByteSource::parse(&source, ByteLayout::Utf8, None).unwrap();
         let mut context = ValueConversionContext::default();
         let decoded = context
             .decode(&parsed, &ReachableRows::indices(3, &[0, 1]))
             .unwrap();
-        context.clear();
+        drop(context);
         let mut rows = SelectionSet::try_new(3).unwrap();
         rows.insert(0).unwrap();
         rows.insert(1).unwrap();

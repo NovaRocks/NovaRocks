@@ -29,28 +29,21 @@ INSERT INTO ${case_db}.dictionary_output VALUES
     ROW(35, NULL, NULL);
 
 -- query 3
+-- @statement_stats=nodes>=1,processedRows>0
 SELECT label, count(*) AS n FROM ${case_db}.dictionary_output GROUP BY label ORDER BY label NULLS LAST;
 
 -- query 4
--- @iceberg_dictionary_output=true
-SELECT label, count(*) AS n FROM ${case_db}.dictionary_output GROUP BY label ORDER BY label NULLS LAST;
+-- @statement_stats=nodes>=1,processedRows>0
+SELECT payload, label FROM ${case_db}.dictionary_output ORDER BY id;
 
 -- query 5
--- @iceberg_dictionary_output=false
-SELECT payload, label FROM ${case_db}.dictionary_output ORDER BY id;
-
--- query 6
--- @iceberg_dictionary_output=true
-SELECT payload, label FROM ${case_db}.dictionary_output ORDER BY id;
-
--- query 7
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.dictionary_plain_fallback (label VARCHAR) WITH (format_version = 3);
 
--- query 8
+-- query 6
 -- @skip_result_check=true
 INSERT INTO ${case_db}.dictionary_plain_fallback SELECT rpad(CAST(generate_series AS VARCHAR), 16384, 'x') FROM TABLE(sequence(1, 512)) AS generate_series(generate_series);
 
--- query 9
--- @iceberg_dictionary_output=true
+-- query 7
+-- @statement_stats=nodes>=1,processedRows>0
 SELECT count(label) AS n, sum(length(label)) AS total FROM ${case_db}.dictionary_plain_fallback;

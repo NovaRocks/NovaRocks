@@ -34,6 +34,107 @@ fn instance(program: &FrameFixture) -> CompiledExpressionInstance {
 }
 
 #[test]
+fn dictionary_reuse_proof_tracks_all_changing_arguments_and_original_guards() {
+    use crate::evaluator::{ObservedControl, Work, dictionary_reuse};
+    use crate::testkit::{
+        constant_policy,
+        expression_text::{TextColumn, TextContext, type_expression_text},
+    };
+    use arrow::datatypes::DataType;
+    use novarocks_expression_types::{RootOrdinal, ValueId};
+    use novarocks_type_contract::{
+        CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionValueType,
+        SemanticParameters,
+    };
+
+    let definitions = [
+        ("city", DataType::Utf8View),
+        ("label", DataType::Utf8View),
+        ("flag", DataType::Boolean),
+    ];
+    let columns = definitions
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, (name, carrier))| TextColumn {
+            name: name.into(),
+            value: ValueId::new(ordinal as u32),
+            value_type: FunctionValueType::new(carrier, true),
+        })
+        .collect::<Vec<_>>();
+    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let parameters = SemanticParameters::default();
+    let context = TextContext {
+        functions: &functions,
+        constant_policy: constant_policy(),
+        decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
+        parameters: &parameters,
+    };
+    for (sql, root_has_proof, eligible_calls) in [
+        ("reverse(upper(city))", true, 2),
+        ("concat(city, label)", false, 0),
+        (
+            "CASE WHEN flag THEN upper(city) ELSE reverse(city) END",
+            false,
+            2,
+        ),
+        (r#"TRY("normalize"(city, 'invalid form'))"#, false, 1),
+    ] {
+        let text = type_expression_text(sql, &columns, &context, &Control).unwrap();
+        let mut compile =
+            CompileCheckpoints::try_new(&Control, CompilePhase::LowerProgram).unwrap();
+        let program = crate::compile_expr_set_pure(
+            text.unit(),
+            text.environment(),
+            crate::ScopeLayouts {
+                ports: text.layout().map_or(&[], std::slice::from_ref),
+                all_ports: None,
+            },
+            context.constant_policy,
+            context.functions,
+            &mut compile,
+        )
+        .unwrap();
+        compile.finish().unwrap();
+        let root = program.root(RootOrdinal::new(0)).unwrap();
+        let evaluation = ObservedControl {
+            original: &Control,
+            refused: false.into(),
+            operation_aborted: false.into(),
+        };
+        let mut work: Work<'_, '_> = Work {
+            control: &evaluation,
+            pending: 0,
+            scalar_host: None,
+        };
+        let eligible =
+            dictionary_reuse::classify(&program, root.use_id, root.scope, &mut work).unwrap();
+        assert_eq!(eligible.contains_key(&root.use_id), root_has_proof, "{sql}");
+        assert_eq!(
+            eligible
+                .keys()
+                .filter(|id| program.calls().contains_key(id))
+                .count(),
+            eligible_calls,
+            "{sql}"
+        );
+        let city = columns[0].value;
+        let city_ordinal = program
+            .scope(root.scope)
+            .unwrap()
+            .columns()
+            .iter()
+            .find(|column| column.value == city)
+            .unwrap()
+            .ordinal as usize;
+        assert!(
+            eligible
+                .values()
+                .all(|proof| proof.input_ordinal == city_ordinal)
+        );
+    }
+}
+
+#[test]
 fn guarded_constant_rng_stays_uninstantiated_until_coalesce_really_needs_it() {
     let program = program(Shape::Random);
     let mut evaluator = instance(&program);

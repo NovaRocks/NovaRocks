@@ -92,6 +92,47 @@ impl fmt::Display for CapacityError {
     }
 }
 impl Error for CapacityError {}
+
+/// A funding request either declined this prospective commitment or met an
+/// already stopped production decision or another real failure. A Work limit
+/// refusal can occur in either case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FundingAdmissionError {
+    Declined(CapacityError),
+    Failed(CapacityError),
+}
+
+impl FundingAdmissionError {
+    pub(crate) fn into_cause(self) -> CapacityError {
+        match self {
+            Self::Declined(cause) | Self::Failed(cause) => cause,
+        }
+    }
+
+    pub(crate) fn with_requested(self, requested: u64) -> Self {
+        match self {
+            Self::Declined(cause) => Self::Declined(cause.with_requested(requested)),
+            Self::Failed(cause) => Self::Failed(cause),
+        }
+    }
+}
+
+impl fmt::Display for FundingAdmissionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Declined(cause) | Self::Failed(cause) => cause.fmt(f),
+        }
+    }
+}
+
+impl Error for FundingAdmissionError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Declined(cause) | Self::Failed(cause) => Some(cause),
+        }
+    }
+}
+
 /// An invalid authority configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {

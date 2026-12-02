@@ -348,7 +348,6 @@ fn owned_preparation_move_and_context_clear_keep_source_and_preparation_creators
     .unwrap();
     drop(source_storage);
     drop(input);
-    context.clear();
     drop(context);
     assert!(weak_source.upgrade().is_some());
     assert_eq!(source_drops.load(Ordering::SeqCst), 0);

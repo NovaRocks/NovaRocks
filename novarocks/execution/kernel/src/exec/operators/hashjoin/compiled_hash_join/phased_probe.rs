@@ -99,7 +99,6 @@ impl OperatorFactory for CompiledJoinProbeProcessorFactory {
             normal: false,
             b0_ready: false,
             awaiting_build_at_eos: false,
-            conversions: ValueConversionContext::default(),
         }))
     }
 }
@@ -298,7 +297,6 @@ struct JoinProbe {
     normal: bool,
     b0_ready: bool,
     awaiting_build_at_eos: bool,
-    conversions: ValueConversionContext,
 }
 impl JoinProbe {
     fn frame(&self) -> ExecutionResult<&Arc<JoinBuildFrame>> {
@@ -685,13 +683,14 @@ impl TransformKernel for JoinProbe {
                     .ok_or(ConstructionFailure::MissingOwner)?,
                 control: &self.control,
             };
+            let mut conversions = ValueConversionContext::default();
             let lookup = prepare_lookup(
                 &prep.definition,
                 self.roots.as_mut().expect("installed roots"),
                 self.loaded.as_ref().expect("published build"),
                 self.frame.as_ref().expect("prepared frame"),
                 chunk,
-                &mut self.conversions,
+                &mut conversions,
                 &work,
                 &self.control,
             )?;

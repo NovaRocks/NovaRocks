@@ -111,7 +111,6 @@ impl OperatorFactory for CompiledJoinInputSinkFactory {
             scopes: None,
             scope_sites: Vec::new(),
             scope_bindings: Vec::new(),
-            conversions: ValueConversionContext::default(),
             producers,
             producer_count: self
                 .producers
@@ -144,7 +143,6 @@ struct JoinInputSink {
     scopes: Option<Vec<CompiledExpressionInstance>>,
     scope_sites: Vec<ProgramRootRef>,
     scope_bindings: Vec<FunctionValueType>,
-    conversions: ValueConversionContext,
     producers: Option<BackendRuntimeFilterProducerSet>,
     producer_count: Option<u32>,
     normal: bool,
@@ -329,7 +327,6 @@ impl JoinInputSink {
         self.writer = None;
         self.values = None;
         self.scopes = None;
-        self.conversions.clear();
         let rf = self
             .producers
             .as_mut()
@@ -625,11 +622,11 @@ impl SinkKernel for JoinInputSink {
                     values: values_projection,
                 }
             };
+            let mut conversions = ValueConversionContext::default();
             self.writer
                 .as_mut()
                 .expect("actual E writer")
-                .push_evaluated(&chunk, page, &mut self.conversions, &work)?;
-            self.conversions.clear();
+                .push_evaluated(&chunk, page, &mut conversions, &work)?;
             #[cfg(novarocks_dev_controls)]
             if let Some(rows) = self.observe_retained_payload(false) {
                 self.observed_retained_rows = rows;

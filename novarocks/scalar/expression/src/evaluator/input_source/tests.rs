@@ -54,6 +54,51 @@ use std::{
 
 struct Control;
 
+#[test]
+fn checked_string_dictionary_keeps_exact_original_keys_and_weak_bottom_identity() {
+    use super::super::mapped::StringDictionary;
+    use arrow::array::{DictionaryArray, StringArray, types::Int32Type};
+    use std::sync::Weak;
+
+    let bottom: ArrayRef = Arc::new(StringArray::from(vec![
+        None,
+        Some("a long dictionary value"),
+    ]));
+    let dictionary = |keys, values| -> ArrayRef {
+        Arc::new(DictionaryArray::<Int32Type>::try_new(Int32Array::from(keys), values).unwrap())
+    };
+    let first = dictionary(vec![Some(1), None, Some(0), Some(1)], bottom.clone());
+    let second = dictionary(vec![Some(0), Some(1)], bottom.clone());
+    let equal_but_distinct = dictionary(
+        vec![Some(0), Some(1)],
+        Arc::new(StringArray::from(vec![
+            None,
+            Some("a long dictionary value"),
+        ])),
+    );
+    fn checked(array: &ArrayRef) -> StringDictionary<'_> {
+        StringDictionary::from_array(&DataType::Utf8View, array)
+            .unwrap()
+            .unwrap()
+    }
+    let first_keys = checked(&first);
+    assert_eq!(first_keys.len(), 2);
+    assert_eq!(
+        (0..4)
+            .map(|row| first_keys.key(row).unwrap())
+            .collect::<Vec<_>>(),
+        [Some(1), None, Some(0), Some(1)]
+    );
+    let source = first_keys.source();
+    assert!(Weak::ptr_eq(&source, &checked(&second).source()));
+    assert!(!Weak::ptr_eq(
+        &source,
+        &checked(&equal_but_distinct).source()
+    ));
+    drop((bottom, first, second));
+    assert!(source.upgrade().is_none());
+}
+
 impl KernelEvaluationControl for Control {
     fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
         Ok(())

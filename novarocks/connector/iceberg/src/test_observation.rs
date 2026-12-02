@@ -36,13 +36,15 @@ impl std::fmt::Debug for IcebergObservationSlot {
     }
 }
 #[derive(Deserialize)]
-#[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(tag = "action", deny_unknown_fields)]
 enum Parameters {
-    ReaderMarker {
+    #[serde(rename = "reader-marker")]
+    ReaderRange {
         range_scope: (i64, i64, u64, i64, i64, i32),
         max_markers: usize,
     },
-    ReaderStatementMarker {
+    #[serde(rename = "reader-statement-marker")]
+    ReaderStatement {
         statement_run_token: String,
         binding_root: PathBuf,
         backend_index: usize,
@@ -50,15 +52,13 @@ enum Parameters {
         node_id: Option<i32>,
         max_markers: usize,
     },
-    ReadDictionary {
-        statement_run_token: String,
-        dictionary_output: bool,
-    },
-    WriterMarker {
+    #[serde(rename = "writer-marker")]
+    WriterSession {
         write_session_id: uuid::Uuid,
         max_markers: usize,
     },
-    WriterStatementMarker {
+    #[serde(rename = "writer-statement-marker")]
+    WriterStatement {
         statement_run_token: String,
         max_markers: usize,
     },
@@ -66,20 +66,15 @@ enum Parameters {
 impl Parameters {
     fn marker_bound(&self) -> usize {
         match self {
-            Self::ReaderMarker { max_markers, .. }
-            | Self::ReaderStatementMarker { max_markers, .. }
-            | Self::WriterMarker { max_markers, .. }
-            | Self::WriterStatementMarker { max_markers, .. } => *max_markers,
-            Self::ReadDictionary { .. } => 1,
+            Self::ReaderRange { max_markers, .. }
+            | Self::ReaderStatement { max_markers, .. }
+            | Self::WriterSession { max_markers, .. }
+            | Self::WriterStatement { max_markers, .. } => *max_markers,
         }
     }
     fn statement_input_token(&self) -> Option<&str> {
         match self {
-            Self::WriterStatementMarker {
-                statement_run_token,
-                ..
-            }
-            | Self::ReadDictionary {
+            Self::WriterStatement {
                 statement_run_token,
                 ..
             } => Some(statement_run_token),
@@ -90,7 +85,7 @@ impl Parameters {
     fn reader(&self) -> bool {
         matches!(
             self,
-            Self::ReaderMarker { .. } | Self::ReaderStatementMarker { .. }
+            Self::ReaderRange { .. } | Self::ReaderStatement { .. }
         )
     }
 }
@@ -156,7 +151,7 @@ impl IcebergObservationSlot {
                 return Err("Iceberg observation action belongs to another role");
             }
             match &parameters {
-                Parameters::ReaderMarker {
+                Parameters::ReaderRange {
                     range_scope: (qh, ql, attempt, fh, fl, node),
                     ..
                 } => {
@@ -168,7 +163,7 @@ impl IcebergObservationSlot {
                         return Err("Iceberg reader observation needs an exact range scope");
                     }
                 }
-                Parameters::ReaderStatementMarker {
+                Parameters::ReaderStatement {
                     statement_run_token,
                     binding_root,
                     node_id,
@@ -182,18 +177,14 @@ impl IcebergObservationSlot {
                         return Err("Iceberg reader statement target is invalid");
                     }
                 }
-                Parameters::WriterMarker {
+                Parameters::WriterSession {
                     write_session_id, ..
                 } => {
                     if write_session_id.is_nil() {
                         return Err("Iceberg writer observation needs an exact session");
                     }
                 }
-                Parameters::WriterStatementMarker {
-                    statement_run_token,
-                    ..
-                }
-                | Parameters::ReadDictionary {
+                Parameters::WriterStatement {
                     statement_run_token,
                     ..
                 } => {
@@ -206,53 +197,41 @@ impl IcebergObservationSlot {
                 .iter()
                 .any(|old: &Observation| match (&old.parameters, &parameters) {
                     (
-                        Parameters::ReaderMarker { range_scope: a, .. },
-                        Parameters::ReaderMarker { range_scope: b, .. },
+                        Parameters::ReaderRange { range_scope: a, .. },
+                        Parameters::ReaderRange { range_scope: b, .. },
                     ) => a == b,
                     (
-                        Parameters::ReaderStatementMarker {
+                        Parameters::ReaderStatement {
                             statement_run_token: a,
                             node_id: an,
                             ..
                         },
-                        Parameters::ReaderStatementMarker {
+                        Parameters::ReaderStatement {
                             statement_run_token: b,
                             node_id: bn,
                             ..
                         },
                     ) => a == b && (an == bn || an.is_none() || bn.is_none()),
                     (
-                        Parameters::WriterMarker {
+                        Parameters::WriterSession {
                             write_session_id: a,
                             ..
                         },
-                        Parameters::WriterMarker {
+                        Parameters::WriterSession {
                             write_session_id: b,
                             ..
                         },
                     ) => a == b,
                     (
-                        Parameters::WriterStatementMarker {
+                        Parameters::WriterStatement {
                             statement_run_token: a,
                             ..
                         },
-                        Parameters::WriterStatementMarker {
+                        Parameters::WriterStatement {
                             statement_run_token: b,
                             ..
                         },
                     ) => a == b,
-                    (
-                        Parameters::ReadDictionary {
-                            statement_run_token: a,
-                            ..
-                        },
-                        Parameters::ReadDictionary {
-                            statement_run_token: b,
-                            ..
-                        },
-                    ) => a == b,
-                    (Parameters::ReadDictionary { .. }, _)
-                    | (_, Parameters::ReadDictionary { .. }) => false,
                     (a, b) => {
                         a.reader() == b.reader()
                             && std::mem::discriminant(a) != std::mem::discriminant(b)
@@ -370,40 +349,6 @@ impl IcebergObservationSlot {
         }
         Ok(())
     }
-    pub(crate) fn dictionary_output(
-        &self,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
-    ) -> Option<bool> {
-        let mut state = self.0.lock().ok()?;
-        for observation in state.as_mut()? {
-            let Parameters::ReadDictionary {
-                dictionary_output, ..
-            } = observation.parameters
-            else {
-                continue;
-            };
-            let cancellation = observation.grant.cancellation();
-            let Some(nominated) = observation.writer_nomination.as_ref() else {
-                continue;
-            };
-            if !cancellation.is_active() {
-                continue;
-            }
-            let actual =
-                context.request_scope_extension_or_insert_with(StatementWorkNomination::default);
-            if !same_nomination(nominated, &actual) {
-                continue;
-            }
-            if observation.claim.is_none() {
-                let mut claim = observation.grant.claim_once(cancellation.process()).ok()?;
-                claim.record_hit().ok()?;
-                observation.claim = Some(claim);
-            }
-            return Some(dictionary_output);
-        }
-        None
-    }
-
     pub fn close(&self) {
         if let Ok(mut state) = self.0.lock() {
             *state = Some(Vec::new());
@@ -475,8 +420,8 @@ impl IcebergObservationSlot {
     ) {
         self.record(
             |observation| match &observation.parameters {
-                Parameters::ReaderMarker { range_scope, .. } => *range_scope == scope.parts(),
-                Parameters::ReaderStatementMarker {
+                Parameters::ReaderRange { range_scope, .. } => *range_scope == scope.parts(),
+                Parameters::ReaderStatement {
                     statement_run_token,
                     binding_root,
                     backend_index,
@@ -516,10 +461,10 @@ impl IcebergObservationSlot {
     ) {
         self.record(
             |observation| match &observation.parameters {
-                Parameters::WriterMarker {
+                Parameters::WriterSession {
                     write_session_id, ..
                 } => *write_session_id.as_bytes() == session,
-                Parameters::WriterStatementMarker { .. } => {
+                Parameters::WriterStatement { .. } => {
                     let Some(nominated) = observation.writer_nomination.as_ref() else {
                         return false;
                     };

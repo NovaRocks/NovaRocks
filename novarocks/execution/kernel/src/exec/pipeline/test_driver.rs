@@ -34,6 +34,7 @@ use crate::{
         task::{ExecutionFailure, ExecutionResult},
     },
 };
+use novarocks_value_arrays::decode::ValueConversionContext;
 use std::sync::Arc;
 
 pub(crate) struct TestDriver<'a, O: Operator + ?Sized> {
@@ -43,7 +44,6 @@ pub(crate) struct TestDriver<'a, O: Operator + ?Sized> {
     next: NextStep,
     turn_pending: bool,
     failure: Option<ExecutionFailure>,
-    value_conversions: novarocks_value_arrays::decode::ValueConversionContext,
 }
 impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
     pub(crate) fn new(operator: &'a mut O, state: &RuntimeState) -> Self {
@@ -58,7 +58,6 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
             turn_pending: matches!(next, NextStep::Yield),
             next,
             failure: None,
-            value_conversions: novarocks_value_arrays::decode::ValueConversionContext::default(),
         }
     }
     /// Match the real driver's local failure notification. This stops owned
@@ -68,9 +67,12 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         if let Some(original) = &self.failure {
             return original.clone();
         }
-        DriverStep::new(&self.control, &mut self.turn, &mut self.value_conversions)
-            .report_failure(failure.clone());
-        self.value_conversions.clear();
+        DriverStep::new(
+            &self.control,
+            &mut self.turn,
+            &mut ValueConversionContext::default(),
+        )
+        .report_failure(failure.clone());
         self.failure = Some(failure.clone());
         self.operator.on_driver_failure();
         failure
@@ -95,7 +97,11 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
             self.next_turn();
         }
         let result = self.operator.try_push(
-            &mut DriverStep::new(&self.control, &mut self.turn, &mut self.value_conversions),
+            &mut DriverStep::new(
+                &self.control,
+                &mut self.turn,
+                &mut ValueConversionContext::default(),
+            ),
             input,
         );
         match &result {
@@ -121,16 +127,13 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         let result = match self.operator.drive(&mut DriverStep::new(
             &self.control,
             &mut self.turn,
-            &mut self.value_conversions,
+            &mut ValueConversionContext::default(),
         )) {
             Ok(result) => result,
             Err(failure) => return Err(self.stop_failed(failure)),
         };
         self.turn_pending = matches!(result.next, NextStep::Yield);
         self.next = result.next.clone();
-        if matches!(self.next, NextStep::Finished) {
-            self.value_conversions.clear();
-        }
         Ok(result)
     }
     pub(crate) fn signal_eos(&mut self) -> ExecutionResult<()> {
@@ -143,7 +146,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         if let Err(failure) = self.operator.finish(&mut DriverStep::new(
             &self.control,
             &mut self.turn,
-            &mut self.value_conversions,
+            &mut ValueConversionContext::default(),
         )) {
             return Err(self.stop_failed(failure));
         }

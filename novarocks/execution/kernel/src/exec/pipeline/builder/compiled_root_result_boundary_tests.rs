@@ -132,6 +132,233 @@ fn compiled_root_result_boundary_covers_nonproject_values_root() {
     assert_eq!(int64_rows(&run(&program)), vec![vec![Some(7)]]);
 }
 
+#[test]
+fn final_project_retires_unreferenced_dictionary_body_before_root_admission() {
+    use crate::exec::{
+        chunk::{
+            Chunk, ChunkConstructionFailure, ChunkSlotSchema, RootArrayStorageError,
+            RootArrayStorageLimits, borrowed_root_chunk_storage,
+        },
+        pipeline::{
+            input::RawInput,
+            step::{InputResult, NextStep},
+        },
+    };
+    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
+    use arrow::{
+        array::{Array, ArrayRef, DictionaryArray, Int32Array, StringArray, StringViewArray},
+        buffer::{MutableBuffer, OffsetBuffer},
+        datatypes::Field,
+    };
+    use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
+    use novarocks_type_contract::ValueTypeStorageLifetime;
+
+    let root_limit = novarocks_execution_contract::result_support::ResultSupportGeometry::V1
+        .root_original_input_backing_capacity_bytes as usize;
+    let limits = RootArrayStorageLimits {
+        bytes: root_limit,
+        nodes: 32,
+        depth: 8,
+    };
+    let splittable = root_limit / 2 + 4096;
+    let oversized = root_limit + 1024;
+    let offsets = [
+        0,
+        4,
+        4 + splittable,
+        4 + 2 * splittable,
+        4 + 2 * splittable + oversized,
+    ];
+    let mut payload = MutableBuffer::from_len_zeroed(offsets[4]);
+    payload[..4].copy_from_slice(b"rome");
+    payload[offsets[1]] = b'L';
+    payload[offsets[2]] = b'R';
+    let values: ArrayRef = Arc::new(StringArray::new(
+        OffsetBuffer::new(
+            offsets
+                .map(|offset| i32::try_from(offset).unwrap())
+                .to_vec()
+                .into(),
+        ),
+        payload.into(),
+        None,
+    ));
+    for mixed in [false, true] {
+        let storage = ValueTypeStorageLifetime::pure();
+        let ty = FunctionValueType::new(DataType::Utf8View, true);
+        let count = if mixed { 2 } else { 1 };
+        let make_schema = |first: Option<&DataType>| {
+            Arc::new(
+                ChunkSchema::try_new_typed(
+                    (0..count)
+                        .map(|index| {
+                            let carrier = if index == 0 {
+                                first.unwrap_or(ty.data_type())
+                            } else {
+                                ty.data_type()
+                            };
+                            ChunkSlotSchema::try_new_typed(
+                                novarocks_types::SlotId::new(index as u32 + 1),
+                                Arc::new(Field::new(
+                                    format!("column_{index}"),
+                                    carrier.clone(),
+                                    true,
+                                )),
+                                ty.typed_binding().clone(),
+                                None,
+                                storage.clone(),
+                            )
+                            .unwrap()
+                        })
+                        .collect(),
+                    storage.clone(),
+                )
+                .unwrap(),
+            )
+        };
+        let fixture = Chunk::try_new_typed_with_columns_observed::<ChunkConstructionFailure, _>(
+            make_schema(None),
+            (0..count)
+                .map(|_| Arc::new(StringViewArray::from(vec!["seed"])) as ArrayRef)
+                .collect(),
+            1,
+            |_| Ok(()),
+        )
+        .unwrap();
+        let program = super::super::family_fixture::values_chunk_program(
+            &fixture,
+            FragmentSink::RootResult(Box::new(RootOutputContract::new(
+                RootProfileId::V1,
+                FrozenRootOutput::CountOnly,
+            ))),
+        );
+        let error = Arc::new(RuntimeErrorState::default());
+        let factory = CompiledProjectProcessorFactory::try_new_final_result_boundary(
+            program.clone(),
+            error.clone(),
+        )
+        .unwrap();
+        let mut boundary = factory.create(1, 0);
+        let tracker = MemTracker::new_root("root dictionary prefix fixture");
+        tracker.install_limit_once(384 * 1024 * 1024).unwrap();
+        boundary.set_construction_factory(
+            super::super::aggregate_fixture::runtime_construction_factory(tracker, error),
+        );
+        boundary.prepare().unwrap();
+        let output_schema = boundary.prepared_schema_for_test().unwrap();
+        let state = RuntimeState::default();
+
+        let input = |keys: &[i32]| {
+            let dictionary = Arc::new(
+                DictionaryArray::try_new(Int32Array::from(keys.to_vec()), values.clone()).unwrap(),
+            );
+            let source = &output_schema.slots()[0];
+            let encoded = ChunkSlotSchema::try_new_typed(
+                source.slot_id(),
+                Arc::new(Field::new(
+                    source.name(),
+                    dictionary.data_type().clone(),
+                    true,
+                )),
+                source.typed_binding().clone(),
+                source.unique_id(),
+                storage.clone(),
+            )
+            .unwrap();
+            let mut slots = vec![encoded];
+            let mut arrays: Vec<ArrayRef> = vec![dictionary];
+            if mixed {
+                slots.push(output_schema.slots()[1].clone());
+                arrays.push(Arc::new(StringViewArray::from(vec![
+                    "a view value retained beside the dictionary";
+                    keys.len()
+                ])));
+            }
+            Chunk::try_new_typed_with_columns_observed::<ChunkConstructionFailure, _>(
+                Arc::new(ChunkSchema::try_new_typed(slots, storage.clone()).unwrap()),
+                arrays,
+                keys.len(),
+                |_| Ok(()),
+            )
+            .unwrap()
+        };
+        let sparse = input(&[0]);
+        assert_eq!(
+            borrowed_root_chunk_storage(&sparse, limits),
+            Err(RootArrayStorageError::CapacityExceeded)
+        );
+        assert!(matches!(
+            boundary.try_push_for_test(&state, RawInput::for_test(sparse)),
+            InputResult::Accepted(Ok(_))
+        ));
+        let result = boundary.drive_for_test(&state).unwrap().output.unwrap();
+        assert!(borrowed_root_chunk_storage(&result, limits).is_ok());
+        let dictionary = result.columns()[0]
+            .as_any()
+            .downcast_ref::<DictionaryArray<arrow::datatypes::Int32Type>>()
+            .unwrap();
+        let bottom = dictionary
+            .values()
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(bottom.len(), 1);
+        assert_eq!(bottom.value(0), "rome");
+        assert_eq!(bottom.values().capacity(), b"rome".len());
+        if mixed {
+            let view = result.columns()[1]
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .unwrap();
+            assert_eq!(view.value(0), "a view value retained beside the dictionary");
+            assert_eq!(
+                view.data_buffers()
+                    .iter()
+                    .map(|buffer| buffer.capacity())
+                    .sum::<usize>(),
+                view.value(0).len(),
+            );
+        }
+        assert!(matches!(
+            boundary.try_push_for_test(&state, RawInput::for_test(input(&[1, 2]))),
+            InputResult::Accepted(Ok(_))
+        ));
+        for (prefix, initial) in b"LR".iter().copied().enumerate() {
+            let output = boundary.drive_for_test(&state).unwrap();
+            assert!(matches!(
+                (prefix, output.next),
+                (0, NextStep::Runnable) | (1, NextStep::NeedInput)
+            ));
+            let chunk = output.output.unwrap();
+            assert_eq!(chunk.len(), 1);
+            assert!(borrowed_root_chunk_storage(&chunk, limits).is_ok());
+            let dictionary = chunk.columns()[0]
+                .as_any()
+                .downcast_ref::<DictionaryArray<arrow::datatypes::Int32Type>>()
+                .unwrap();
+            let value = dictionary
+                .values()
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap()
+                .value(0);
+            assert_eq!(value.len(), splittable);
+            assert_eq!(value.as_bytes()[0], initial);
+        }
+        assert!(matches!(
+            boundary.try_push_for_test(&state, RawInput::for_test(input(&[3]))),
+            InputResult::Accepted(Ok(_))
+        ));
+        let Err(failure) = boundary.drive_for_test(&state) else {
+            panic!("a single genuinely oversized Root row was admitted");
+        };
+        assert_eq!(
+            failure.failure_fact().reason(),
+            crate::runtime::task::ExecutionReason::RootStorageByteBound.reason()
+        );
+    }
+}
+
 use crate::exec::chunk::{ChunkSchema, ChunkSchemaRef};
 use crate::exec::operators::compiled_expression::CompiledProjectProcessorFactory;
 use crate::exec::pipeline::operator_factory::OperatorFactory;

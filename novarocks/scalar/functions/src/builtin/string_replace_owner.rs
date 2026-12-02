@@ -260,6 +260,10 @@ impl PreparedScalarKernel for PreparedStringReplace {
         &self.contract
     }
 
+    fn permits_selected_row_reuse(&self) -> bool {
+        true
+    }
+
     fn instance_retained_upper_bound(&self) -> usize {
         // This representational bound is not a formal Account/grant receipt.
         std::mem::size_of::<StringReplaceInstance>()

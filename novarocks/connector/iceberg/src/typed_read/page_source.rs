@@ -1192,6 +1192,10 @@ impl ParquetFileRange {
     fn is_whole_file(&self) -> bool {
         self.start == 0 && self.length == self.file_size
     }
+
+    fn read_range(&self) -> Result<FileReadRange, ConnectorError> {
+        parquet_file_read_range(self.start, self.length, self.is_whole_file())
+    }
 }
 
 struct SnapshotParquetRead {
@@ -1423,15 +1427,7 @@ pub(super) fn plan_iceberg_prepared_input(
         columns: &bound_handles,
     })?;
     let projection = FileProjection::RootIndices(binding.root_projection().to_vec());
-    let range = if split.is_whole_file() {
-        FileReadRange::WholeFile
-    } else {
-        let start = u64::try_from(split.start())
-            .map_err(|_| corrupt("iceberg split start offset is negative".to_owned()))?;
-        let length = u64::try_from(split.length())
-            .map_err(|_| corrupt("iceberg split length is negative".to_owned()))?;
-        FileReadRange::bounded(start, length).map_err(map_file_error)?
-    };
+    let range = parquet_file_read_range(split.start(), split.length(), split.is_whole_file())?;
     let file = access
         .bind_location(
             split.path(),
@@ -1463,6 +1459,21 @@ pub(super) fn plan_iceberg_prepared_input(
         .into_iter()
         .next()
         .map(|range| PlannedInput { file, range }))
+}
+
+fn parquet_file_read_range(
+    start: i64,
+    length: i64,
+    whole_file: bool,
+) -> Result<FileReadRange, ConnectorError> {
+    if whole_file {
+        return Ok(FileReadRange::WholeFile);
+    }
+    let start = u64::try_from(start)
+        .map_err(|_| corrupt("iceberg split start offset is negative".to_owned()))?;
+    let length = u64::try_from(length)
+        .map_err(|_| corrupt("iceberg split length is negative".to_owned()))?;
+    FileReadRange::bounded(start, length).map_err(map_file_error)
 }
 
 /// Parquet is implemented; the other formats keep their contract slot and a
@@ -1934,6 +1945,13 @@ impl IcebergParquetPageSource {
             partition_values: Some(&self.partition_values),
             columns: &self.bound_handles,
         })?;
+        let footer = footer
+            .with_split_layout(
+                self.file.read_range()?,
+                &FileProjection::RootIndices(binding.root_projection().to_vec()),
+                binding.dictionary_roots(self.prefix_len, self.read_projection),
+            )
+            .map_err(map_file_error)?;
 
         // A bounded split is defined by a row range, so its rows can only be
         // named by their file-level absolute positions. Deletes and row
@@ -2226,15 +2244,7 @@ impl IcebergParquetPageSource {
             ));
         };
         let projection = FileProjection::RootIndices(binding.root_projection().to_vec());
-        let range = if self.file.is_whole_file() {
-            FileReadRange::WholeFile
-        } else {
-            let start = u64::try_from(self.file.start)
-                .map_err(|_| corrupt("iceberg split start offset is negative".to_owned()))?;
-            let length = u64::try_from(self.file.length)
-                .map_err(|_| corrupt("iceberg split length is negative".to_owned()))?;
-            FileReadRange::bounded(start, length).map_err(map_file_error)?
-        };
+        let range = self.file.read_range()?;
         let file = access
             .bind_location(
                 self.file.path(),
