@@ -27,7 +27,7 @@ use novarocks_resource_contract::SharedDependency;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorIoAdmissionPort, ConnectorIoCleanupFuture,
     ConnectorIoProgressSource, ConnectorIoRequest, ConnectorIoRequestSource,
-    ConnectorMetadataMaintenanceIoProfile, ConnectorOriginalResultScope,
+    ConnectorMetadataBacking, ConnectorMetadataMaintenanceIoProfile, ConnectorOriginalResultScope,
     ConnectorOwnedMetadataInventory, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
     OriginalResultCheckClass, OriginalResultCheckError,
 };
@@ -36,7 +36,9 @@ use novarocks_workload_control::joint_admission::{
     JointTryBegin, RetainedPayloadAlias, RetainedPayloadGrant, RootDomainBinding,
     RootDomainInitialAdmission, RootDomainInitialSource, RootPayloadAdmission, RootPayloadReady,
 };
-use novarocks_workload_control::{WorkError, WorkOwner, WorkScope};
+use novarocks_workload_control::{
+    ResultPayloadBytes, ResultWindowAlias, WorkError, WorkOwner, WorkScope,
+};
 use std::{
     any::Any,
     future::Future,
@@ -87,10 +89,32 @@ pub(crate) struct MetadataIoAdmission {
     // One retention-only pin to the installed original payload. CPU creators
     // can borrow it while the same Source's progress Body is on loan.
     payload_retention: OnceLock<RetainedPayloadAlias>,
+    // Both the read facade and direct computation context use this original budget.
+    backing_budget: OnceLock<ResultWindowAlias>,
     owned_metadata_inventory: Arc<ConnectorOwnedMetadataInventory>,
     // Publication is an original journal fact, not permission minted by a loan.
     settlement: AtomicBool,
     cleanup: Mutex<CleanupReceipt>,
+}
+
+struct MetadataBacking {
+    bytes: ResultPayloadBytes,
+    root: WorkScope,
+}
+
+impl ConnectorMetadataBacking for MetadataBacking {
+    fn try_grow(&mut self, additional: u64) -> Result<(), ConnectorError> {
+        self.root.check().map_err(metadata_source_error)?;
+        self.bytes
+            .try_grow(additional)
+            .map_err(metadata_source_error)
+    }
+
+    fn release_destroyed(&mut self, bytes: u64) {
+        self.bytes
+            .release_destroyed(bytes)
+            .expect("metadata backing can release only its own charge");
+    }
 }
 #[derive(Default)]
 struct RequestIngress {
@@ -261,6 +285,18 @@ fn error(error: &WorkError) -> ConnectorError {
         error.clone(),
         "original metadata I/O admission refused",
     )
+}
+pub(crate) fn metadata_source_error(error: WorkError) -> ConnectorError {
+    let kind = match &error {
+        WorkError::Cancelled(_) | WorkError::Closed | WorkError::Released => {
+            ConnectorErrorKind::Cancelled
+        }
+        WorkError::Capacity(_) | WorkError::CapacityWaitTimeout | WorkError::ArithmeticOverflow => {
+            ConnectorErrorKind::ResourceExhausted
+        }
+        _ => ConnectorErrorKind::Internal,
+    };
+    ConnectorError::from_domain(kind, error)
 }
 fn busy() -> ConnectorError {
     ConnectorError::new(
@@ -673,6 +709,7 @@ impl MetadataIoAdmission {
             body_returned: BodyReturn::default(),
             requests: Mutex::new(RequestIngress::default()),
             payload_retention: OnceLock::new(),
+            backing_budget: OnceLock::new(),
             owned_metadata_inventory: Arc::new(ConnectorOwnedMetadataInventory::new(
                 initial_owned_bytes,
             )),
@@ -1396,10 +1433,10 @@ impl MetadataIoAdmission {
         Self::capacity_from_body(loan.body.as_ref().ok_or(WorkError::NotReady)?)
     }
 
-    pub(crate) fn poll_read_metadata_budget(
+    fn poll_metadata_budget(
         &self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<novarocks_workload_control::ResultWindowAlias, WorkError>> {
+    ) -> Poll<Result<ResultWindowAlias, WorkError>> {
         let loan = match self.try_loan_body() {
             Ok(loan) => loan,
             Err(BodyLoanError::Borrowed) => {
@@ -1410,11 +1447,9 @@ impl MetadataIoAdmission {
         };
         let body = loan.body.as_ref().ok_or(WorkError::Released)?;
         let payload = body.payload.as_ref().ok_or(WorkError::NotReady)?;
-        Poll::Ready(
-            novarocks_workload_control::ResultWindowAlias::from_internal_payload(
-                &body.root, &body.root, payload,
-            ),
-        )
+        Poll::Ready(ResultWindowAlias::from_internal_payload(
+            &body.root, &body.root, payload,
+        ))
     }
 
     fn capacity_from_body(body: &Body) -> Result<QueryResultCapacityBinding, WorkError> {
@@ -2092,6 +2127,35 @@ impl ConnectorIoAdmissionPort for MetadataIoAdmission {
         &self,
     ) -> Result<Option<Arc<ConnectorOwnedMetadataInventory>>, ConnectorError> {
         Ok(Some(Arc::clone(&self.owned_metadata_inventory)))
+    }
+    fn poll_metadata_backing_ready(
+        &self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), ConnectorError>> {
+        if self.backing_budget.get().is_none() {
+            let window =
+                std::task::ready!(self.poll_metadata_budget(cx)).map_err(metadata_source_error)?;
+            let _ = self.backing_budget.set(window);
+        }
+        Poll::Ready(Ok(()))
+    }
+    fn reserve_metadata_backing(
+        &self,
+        bytes: u64,
+    ) -> Result<Box<dyn ConnectorMetadataBacking>, ConnectorError> {
+        let window = self
+            .backing_budget
+            .get()
+            .ok_or_else(|| metadata_source_error(WorkError::NotReady))?;
+        let root = window.root_scope();
+        root.check().map_err(metadata_source_error)?;
+        let bytes = window
+            .reserve_payload_bytes(bytes)
+            .map_err(metadata_source_error)?;
+        Ok(Box::new(MetadataBacking {
+            bytes,
+            root: root.clone(),
+        }))
     }
     fn publication_obligation_started(&self) {
         self.settlement.store(true, AtomicOrdering::Release);

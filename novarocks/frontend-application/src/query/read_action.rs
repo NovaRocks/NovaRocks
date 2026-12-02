@@ -1096,15 +1096,20 @@ mod tests {
             }
         }
         assert!(ready);
+        let original = source.original().unwrap();
+        assert!(matches!(
+            original.poll_metadata_backing_ready(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
         assert!(matches!(
             source.poll_metadata_backing_ready(&mut cx),
             Poll::Ready(Ok(()))
         ));
-        let binding = source.original().unwrap().root_capacity().unwrap();
+        let binding = original.root_capacity().unwrap();
         let window = binding.window_alias();
         let limit = window.payload_capacity_bytes();
         let mut list = source.reserve_metadata_backing(limit - 2).unwrap();
-        let candidate = source.reserve_metadata_backing(2).unwrap();
+        let candidate = original.reserve_metadata_backing(2).unwrap();
         assert_eq!(window.retained_payload_bytes(), limit);
         assert_eq!(
             list.try_grow(1).unwrap_err().kind(),
@@ -1121,7 +1126,7 @@ mod tests {
         assert_eq!(window.retained_payload_bytes(), limit - 2);
         drop(list);
         assert_eq!(window.retained_payload_bytes(), 0);
-        drop((window, binding, source));
+        drop((window, binding, original, source));
         finish(control, root, driver);
     }
     #[test]
