@@ -42,11 +42,8 @@
 pub struct PlanLimits {
     /// Runtime filters in one plan.
     pub plan_runtime_filters: usize,
-    /// Total steps a plan-wide semantic trace may take before it gives up.
+    /// Work limit for TopN traces with outstanding grouped proof obligations.
     pub plan_semantic_trace_work: usize,
-
-    /// Endpoints one runtime filter may name.
-    pub runtime_filter_endpoints: usize,
 }
 
 impl PlanLimits {
@@ -56,8 +53,6 @@ impl PlanLimits {
     pub const FROZEN: Self = Self {
         plan_runtime_filters: 65_536,
         plan_semantic_trace_work: 1 << 20,
-
-        runtime_filter_endpoints: 4_096,
     };
 }
 

@@ -1668,15 +1668,6 @@ fn runtime_filter_long_lineage_checks_each_original_step_at_both_boundaries() {
     let plan = crate::tests::constant_fixture::publish_plan(builder, &constants).unwrap();
     let cuts = fragment_cuts(&plan, fragment.id()).unwrap();
     validate_fragment(&fragment, &cuts).unwrap();
-    let endpoint_limits = PlanLimits {
-        runtime_filter_endpoints: 1,
-        ..PlanLimits::FROZEN
-    };
-    let error = validate_plan_with_limits(&plan, endpoint_limits).unwrap_err();
-    assert!(error.errors().iter().any(|error| {
-        error.category() == ValidationErrorCategory::ResourceLimit
-            && error.message() == "runtime filter endpoint count exceeds the contract maximum"
-    }));
 
     let RuntimeFilterConsumerTarget::ScanField { lineage, .. } = &filter.consumers[0].target else {
         unreachable!();
