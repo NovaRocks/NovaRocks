@@ -78,9 +78,7 @@ impl Fragment {
         limits: PlanLimits,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, FragmentStructureError> {
-        Self::try_from_structure_core(input, limits, work, |fragment, work| {
-            validate_fragment_construction_observed(fragment, limits, work)
-        })
+        Self::try_from_structure_core(input, limits, work, None)
     }
 
     /// Move the same sparse source and admit actual structural scratch on the
@@ -91,26 +89,16 @@ impl Fragment {
         admit: &mut dyn FnMut(&ControlOwnedResourceFacts) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, FragmentStructureError> {
-        Self::try_from_structure_core(input, limits, work, |fragment, work| {
-            let mut errors = ValidationContext::for_construction(limits);
-            let mut resources = ControlResourceCounter::default();
-            validate_fragment_structure_into_in(
-                fragment,
-                &mut errors,
-                &mut resources,
-                admit,
-                work,
-            )?;
-            finish_fragment_construction(fragment, errors)?;
-            Ok(())
-        })
+        Self::try_from_structure_core(input, limits, work, Some(admit))
     }
 
     fn try_from_structure_core(
         input: FragmentStructureInput,
         limits: PlanLimits,
         work: &mut CompileCheckpoints<'_>,
-        validate: impl FnOnce(&Self, &mut CompileCheckpoints<'_>) -> Result<(), FragmentStructureError>,
+        mut admit: Option<
+            &mut dyn FnMut(&ControlOwnedResourceFacts) -> Result<(), CompileControlError>,
+        >,
     ) -> Result<Self, FragmentStructureError> {
         let mut errors = ValidationContext::for_construction(limits);
         // Public maps preserve sparse keys, but each key must still name
@@ -147,6 +135,14 @@ impl Fragment {
                 ValidationErrors::from_collector(errors),
             ));
         }
+        work.flush()?;
+        let mut resources = ControlResourceCounter::default();
+        if let Some(admit) = admit.as_deref_mut() {
+            let holder =
+                Self::definition_holder_layout().map_err(CompileControlError::from_domain)?;
+            resources.layout(holder, 1)?;
+            admit(&resources.facts())?;
+        }
         let fragment = Fragment::from(FragmentParts {
             id: input.id,
             root: input.root,
@@ -173,7 +169,22 @@ impl Fragment {
             ));
         }
         work.flush()?;
-        let validation = validate(&fragment, work);
+        let validation = (|| {
+            if let Some(admit) = admit {
+                let mut errors = ValidationContext::for_construction(limits);
+                validate_fragment_structure_into_in(
+                    &fragment,
+                    &mut errors,
+                    &mut resources,
+                    admit,
+                    work,
+                )?;
+                finish_fragment_construction(&fragment, errors)?;
+                Ok(())
+            } else {
+                validate_fragment_construction_observed(&fragment, limits, work)
+            }
+        })();
         if let Err(error @ FragmentStructureError::Control(_)) = validation {
             return Err(error);
         }

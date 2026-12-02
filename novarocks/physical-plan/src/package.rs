@@ -1368,6 +1368,10 @@ mod parameter_preallocation_review_tests {
         )
         .unwrap();
         assert_eq!(extracted[&fragment.id()].fragment(), package.fragment());
+        let source = &plan.fragments()[&fragment.id()];
+        let output = extracted[&fragment.id()].fragment();
+        assert!(std::ptr::eq(source.nodes(), output.nodes()));
+        assert!(std::ptr::eq(source.values(), output.values()));
         let counts = visit_fragment_parameter_references(&fragment, &Control, |_| {}).unwrap();
         assert_eq!(counts.total, 1);
         assert!(fragment.calls().entries().is_empty());

@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use novarocks_type_contract::SemanticParameters;
 
@@ -1280,11 +1283,16 @@ pub enum FragmentInputCompletion {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+struct FragmentDefinitions {
+    values: BTreeMap<ValueId, ValueDef>,
+    nodes: BTreeMap<NodeId, PhysicalNode>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Fragment {
     id: FragmentId,
     root: NodeId,
-    values: BTreeMap<ValueId, ValueDef>,
-    nodes: BTreeMap<NodeId, PhysicalNode>,
+    definitions: Arc<FragmentDefinitions>,
     sink: FragmentSink,
     summaries: Box<[crate::SummaryOutput]>,
     dop_domain: PipelineDopDomain,
@@ -1297,11 +1305,12 @@ pub struct Fragment {
 
 impl Fragment {
     pub(crate) fn into_parts(self) -> FragmentParts {
+        let FragmentDefinitions { values, nodes } = Arc::unwrap_or_clone(self.definitions);
         FragmentParts {
             id: self.id,
             root: self.root,
-            values: self.values,
-            nodes: self.nodes,
+            values,
+            nodes,
             sink: self.sink,
             summaries: self.summaries,
             dop_domain: self.dop_domain,
@@ -1322,11 +1331,11 @@ impl Fragment {
     }
 
     pub fn values(&self) -> &BTreeMap<ValueId, ValueDef> {
-        &self.values
+        &self.definitions.values
     }
 
     pub fn unit(&self, node: NodeId) -> Option<&novarocks_expression_contract::BoundExprSet> {
-        self.nodes.get(&node)?.expressions.as_deref()
+        self.nodes().get(&node)?.expressions.as_deref()
     }
     pub fn root_expression(
         &self,
@@ -1338,7 +1347,7 @@ impl Fragment {
     }
 
     pub fn nodes(&self) -> &BTreeMap<NodeId, PhysicalNode> {
-        &self.nodes
+        &self.definitions.nodes
     }
 
     pub const fn sink(&self) -> &FragmentSink {
@@ -1371,6 +1380,19 @@ impl Fragment {
 
     pub fn runtime_filters(&self) -> &[RuntimeFilterId] {
         &self.runtime_filters
+    }
+
+    pub(crate) fn install_runtime_filter_references(&mut self, references: Box<[RuntimeFilterId]>) {
+        self.runtime_filters = references;
+    }
+
+    pub(crate) fn definition_holder_layout() -> Result<
+        std::alloc::Layout,
+        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+    > {
+        novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+            FragmentDefinitions,
+        >())
     }
 }
 
@@ -2151,8 +2173,10 @@ impl From<FragmentParts> for Fragment {
         Self {
             id: parts.id,
             root: parts.root,
-            values: parts.values,
-            nodes: parts.nodes,
+            definitions: Arc::new(FragmentDefinitions {
+                values: parts.values,
+                nodes: parts.nodes,
+            }),
             sink: parts.sink,
             summaries: parts.summaries,
             dop_domain: parts.dop_domain,

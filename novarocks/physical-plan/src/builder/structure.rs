@@ -88,13 +88,13 @@ impl FragmentBuilder {
             let mut errors = ValidationContext::for_construction(limits);
             let (parts, runtime_filters) =
                 self.into_fragment_parts(root, sink, dop_domain, stage_placement);
-            let source = Fragment::from(parts);
+            let mut fragment = Fragment::from(parts);
             // Account the exact source before the new reference array exists.
             // The pending set contributes its actual reference count once;
             // the temporary construction input owns no replacement array.
             work.flush()?;
             let mut usage = crate::resource::CutResourcePreflight::new();
-            usage.add_fragment_observed(&source, &mut errors, &mut work)?;
+            usage.add_fragment_observed(&fragment, &mut errors, &mut work)?;
             usage.add_items(runtime_filters.len());
             usage.validate("fragment.structure.resources", &mut errors);
             work.step()?;
@@ -104,7 +104,6 @@ impl FragmentBuilder {
                     ValidationErrors::from_collector(errors),
                 ));
             }
-            let mut parts = source.into_parts();
             let mut references = Vec::new();
             work.flush()?;
             if references.try_reserve_exact(runtime_filters.len()).is_err() {
@@ -120,9 +119,8 @@ impl FragmentBuilder {
             work.flush()?;
             // This stock conversion can shrink allocator surplus. Its opaque
             // boundary is observed; formal allocation accounting is separate.
-            parts.runtime_filters = references.into_boxed_slice();
+            fragment.install_runtime_filter_references(references.into_boxed_slice());
             work.flush()?;
-            let fragment = Fragment::from(parts);
             let validation = validate_fragment_construction_observed(&fragment, limits, &mut work);
             if let Err(FragmentStructureError::Control(cause)) = validation {
                 return Err(FragmentStructureError::Control(cause));
