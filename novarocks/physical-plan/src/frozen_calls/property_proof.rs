@@ -465,9 +465,7 @@ impl FrozenFragmentCalls {
             }
             // These bounded header laws require no source scan. Keep their
             // ordinary refusal ahead of later controller observations.
-            if fragment.values().len() > limits.fragment_values
-                || self.entries.len() > MAX_CONTROL_USE_REFERENCES
-            {
+            if self.entries.len() > MAX_CONTROL_USE_REFERENCES {
                 return Err(FrozenCallError::TooManyItems);
             }
             if let Some((source, _)) = admission
@@ -476,17 +474,10 @@ impl FrozenFragmentCalls {
                 return Err(FrozenCallError::TooManyItems);
             }
             let counts = UnitCounts::read(fragment, work)?;
-            // Bound source cardinalities before a source validator or the new
-            // canonical node index allocates.
-            for (count, maximum) in [
-                (fragment.values().len(), limits.fragment_values),
-                (self.entries.len(), MAX_CONTROL_USE_REFERENCES),
-            ] {
-                let admitted = count <= maximum;
-                work.step()?;
-                if !admitted {
-                    return Err(FrozenCallError::TooManyItems);
-                }
+            let admitted = self.entries.len() <= MAX_CONTROL_USE_REFERENCES;
+            work.step()?;
+            if !admitted {
+                return Err(FrozenCallError::TooManyItems);
             }
             let projected = (|| {
                 if let Some((source, _)) = admission

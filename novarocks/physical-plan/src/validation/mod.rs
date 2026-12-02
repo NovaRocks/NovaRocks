@@ -730,12 +730,6 @@ fn validate_fragment_structure_into_core<S: FragmentStructureScratch>(
     scratch: &mut S,
 ) -> Result<(), S::Error> {
     let prefix = format!("fragments[{}]", fragment.id().get());
-    bounded_count(
-        errors,
-        &format!("{prefix}.values"),
-        fragment.values().len(),
-        errors.limits().fragment_values,
-    );
     if !fragment.nodes().contains_key(&fragment.root()) {
         errors.push(ValidationError::new(
             format!("{prefix}.root"),

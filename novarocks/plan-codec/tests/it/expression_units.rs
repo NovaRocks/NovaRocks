@@ -288,40 +288,6 @@ fn node_units_keep_local_zero_distinct_ports_source_pool_and_repeated_outputs() 
     );
 }
 #[test]
-fn two_small_units_round_trip_with_the_original_fragment_value_limit() {
-    let package = pair();
-    let encoded = encode_fragment_package(&package, &Control).unwrap();
-    let raw = encoded.encode_to_vec();
-    let model = FragmentDecodeResourceModel::try_new(&Control).unwrap();
-    let mut receiver = PackageDecodeLimits::FROZEN;
-    receiver.plan_limits.fragment_values = package.fragment().values().len();
-    assert!(decode_fragment_package(&raw, &model, &receiver, &Control).is_ok());
-
-    assert_eq!(package.fragment().nodes().len(), 2);
-    for node in package.fragment().nodes().values() {
-        assert_eq!(
-            node.expressions
-                .as_ref()
-                .unwrap()
-                .definitions()
-                .iter()
-                .count(),
-            1
-        );
-    }
-    receiver.plan_limits.fragment_values -= 1;
-    let result = decode_fragment_package(&raw, &model, &receiver, &Control);
-    assert!(
-        matches!(
-            &result,
-            Err(PackageDecodeError::Structure(p::FragmentStructureError::Structure(errors)))
-                if errors.has(p::ValidationErrorCategory::ResourceLimit)
-        ),
-        "{result:?}"
-    );
-}
-
-#[test]
 fn unit_root_wire_presence_and_fragment_root_header_boundary_remain_explicit() {
     let package = pair();
     let encoded = encode_fragment_package(&package, &Control).unwrap();

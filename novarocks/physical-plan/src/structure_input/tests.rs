@@ -245,39 +245,22 @@ fn receiving_structure_preserves_zero_max_namespaces_and_original_ordered_fields
 fn receiving_structure_rejects_key_drift_and_keeps_original_count_graph_and_dop_gates() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
     let exact = PlanLimits {
-        fragment_values: 2,
         plan_runtime_filters: 2,
         ..PlanLimits::FROZEN
     };
     construct(input(2, &mut fixture_constants), exact, &Control::default()).unwrap();
-    for (axis, l) in [
-        (
-            "values",
-            PlanLimits {
-                fragment_values: 1,
-                ..exact
-            },
-        ),
-        (
-            "runtime_filters",
-            PlanLimits {
-                plan_runtime_filters: 1,
-                ..exact
-            },
-        ),
-    ] {
-        let Err(FragmentStructureError::Structure(errors)) =
-            construct(input(2, &mut fixture_constants), l, &Control::default())
-        else {
-            panic!("axis {axis}")
-        };
-        assert!(
-            errors
-                .errors()
-                .iter()
-                .any(|e| e.category() == ValidationErrorCategory::ResourceLimit)
-        );
-    }
+    let below = PlanLimits {
+        plan_runtime_filters: 1,
+        ..exact
+    };
+    let Err(FragmentStructureError::Structure(errors)) =
+        construct(input(2, &mut fixture_constants), below, &Control::default())
+    else {
+        panic!("expected the runtime filter count refusal")
+    };
+    assert!(errors.errors().iter().any(|e| {
+        e.path() == "runtime_filters" && e.category() == ValidationErrorCategory::ResourceLimit
+    }));
     for fault in 0..5 {
         let mut s = input(2, &mut fixture_constants);
         match fault {

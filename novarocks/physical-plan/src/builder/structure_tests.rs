@@ -524,23 +524,6 @@ fn structure_stage_consumes_sealed_effects_without_legacy_intrinsic_authority() 
 }
 
 #[test]
-fn structure_stage_honors_explicit_count_limits_without_defaulting_zero() {
-    let exact = PlanLimits {
-        fragment_values: 1,
-        ..PlanLimits::FROZEN
-    };
-    finish(function_builder(), 0, exact, &Control::default()).unwrap();
-    let below = PlanLimits {
-        fragment_values: 0,
-        ..exact
-    };
-    assert!(matches!(
-        finish(function_builder(), 0, below, &Control::default()),
-        Err(FragmentStructureError::Structure(_))
-    ));
-}
-
-#[test]
 fn wide_fragment_nodes_keep_original_graph_control_and_resource_admission() {
     use novarocks_type_contract::CompileCheckpoints;
     use novarocks_type_contract::owned_resources::layout::LayoutResourceError;

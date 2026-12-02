@@ -113,8 +113,7 @@ impl Fragment {
         validate: impl FnOnce(&Self, &mut CompileCheckpoints<'_>) -> Result<(), FragmentStructureError>,
     ) -> Result<Self, FragmentStructureError> {
         let mut errors = ValidationContext::for_construction(limits);
-        crate::builder::admit_structure_counts(
-            input.values.len(),
+        crate::builder::admit_structure_runtime_filter_count(
             input.runtime_filters.len(),
             limits,
             &mut errors,
