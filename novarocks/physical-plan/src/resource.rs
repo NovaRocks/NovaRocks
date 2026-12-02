@@ -42,8 +42,6 @@ pub const MAX_FRAGMENT_DYNAMIC_ITEMS: usize = 4 * 1024 * 1024;
 pub const MAX_FRAGMENT_DYNAMIC_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PLAN_DYNAMIC_ITEMS: usize = 16 * 1024 * 1024;
 pub const MAX_PLAN_DYNAMIC_BYTES: usize = 256 * 1024 * 1024;
-pub const MAX_PLAN_DERIVED_CUT_ITEMS: usize = 32 * 1024 * 1024;
-pub const MAX_PLAN_DERIVED_CUT_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 struct ResourceUsage {

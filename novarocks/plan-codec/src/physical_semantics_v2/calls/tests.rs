@@ -1343,10 +1343,10 @@ fn cumulative_calls_and_environment_bounds_precede_output_allocation() {
         MAX_CONTROL_USE_REFERENCES + 1
     );
     assert_eq!(
-        count_references(MAX_PLAN_DERIVED_CUT_ITEMS - 1, 1).unwrap(),
-        MAX_PLAN_DERIVED_CUT_ITEMS
+        count_references(MAX_FROZEN_CALL_DYNAMIC_ITEMS - 1, 1).unwrap(),
+        MAX_FROZEN_CALL_DYNAMIC_ITEMS
     );
-    assert!(count_references(MAX_PLAN_DERIVED_CUT_ITEMS, 1).is_err());
+    assert!(count_references(MAX_FROZEN_CALL_DYNAMIC_ITEMS, 1).is_err());
     assert!(count_references(usize::MAX, 1).is_err());
     assert!(count_references(0, MAX_SEMANTIC_PARAMETERS + 1).is_err());
     let fixture = relation_fixture(1, 0);

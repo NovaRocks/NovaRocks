@@ -24,8 +24,7 @@ use super::{SemanticsCodecError, required_id};
 use crate::physical_control_v2::{decode_demand, encode_demand};
 use crate::physical_node_v2::{NodeProjectionFacts, NodeProjectionLimits};
 use novarocks_physical_plan::{
-    Fragment, FrozenFragmentCalls, FrozenPhysicalCall, MAX_PLAN_DERIVED_CUT_ITEMS, NodeId,
-    PhysicalCallSite,
+    Fragment, FrozenFragmentCalls, FrozenPhysicalCall, NodeId, PhysicalCallSite,
 };
 use novarocks_proto_models::{physical_control_v2 as control_wire, physical_semantics_v2 as wire};
 use novarocks_type_contract::{
@@ -37,6 +36,8 @@ use novarocks_type_contract::{
 use novarocks_type_contract::{CompileControlError, ControlOwnedResourceFacts};
 
 type E = SemanticsCodecError;
+
+const MAX_FROZEN_CALL_DYNAMIC_ITEMS: usize = 32 * 1024 * 1024;
 
 pub(super) fn encode_context(context: &ExpressionEffectContext) -> wire::ExpressionEffectContext {
     wire::ExpressionEffectContext {
@@ -521,7 +522,7 @@ fn count_dynamic_items(items: usize, additional: usize) -> Result<usize, E> {
     let count = items
         .checked_add(additional)
         .ok_or(E::InvalidShape("call reference count overflow"))?;
-    if count > MAX_PLAN_DERIVED_CUT_ITEMS {
+    if count > MAX_FROZEN_CALL_DYNAMIC_ITEMS {
         return Err(E::InvalidShape("too many call dynamic items"));
     }
     Ok(count)
