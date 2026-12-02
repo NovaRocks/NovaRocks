@@ -235,7 +235,17 @@ async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_bac
         )
     };
     let candidates = run().await.unwrap();
-    assert_eq!(candidates.files[0].deletes.member_count(), 1);
+    let retained_file = &candidates.files[0];
+    assert_eq!(
+        retained_file.partition_key,
+        iceberg_partition_key(retained_file.partition_values.as_ref().unwrap())
+    );
+    let split_view = retained_file.deletes.clone();
+    assert_eq!(split_view.member_count(), 1);
+    assert!(std::ptr::eq(
+        split_view.logical(),
+        retained_file.deletes.logical()
+    ));
     let requests = probe.lock().unwrap().requests.clone();
     let data_read = requests
         .windows(2)
@@ -248,6 +258,8 @@ async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_bac
     assert!(data_read < delete_read);
     assert!(probe.lock().unwrap().live > 0);
     drop(candidates);
+    assert!(probe.lock().unwrap().live > 0);
+    drop(split_view);
     assert_eq!(probe.lock().unwrap().live, 0);
 
     for refusal in [

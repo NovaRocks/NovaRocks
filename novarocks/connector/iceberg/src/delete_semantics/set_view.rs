@@ -79,7 +79,8 @@ impl DeleteSet {
         };
         let views = Layout::array::<BucketView>(positions.checked_add(self.equality.len())?)
             .ok()?
-            .size();
+            .size()
+            .checked_add(arc_layout(Layout::new::<DeleteSet>()).ok()?.size())?;
         let members = self.member_count();
         if members == 0 || members > statistics_members {
             return Some(views);
@@ -261,7 +262,7 @@ impl DeleteSet {
         cost.excluded_members = exclusions.len();
         cost.retained_exclusion_bytes = exclusions.retained_bytes();
         LoadView {
-            logical: self.clone(),
+            logical: Arc::new(self.clone()),
             exclusions,
             decision,
             cost,
@@ -362,7 +363,7 @@ impl Exclusions {
 /// may later be loaded by siblings, but must not affect the file's row result.
 #[derive(Clone, Debug)]
 pub struct LoadView {
-    logical: DeleteSet,
+    logical: Arc<DeleteSet>,
     exclusions: Exclusions,
     decision: StatisticsDecision,
     cost: StatisticsCost,

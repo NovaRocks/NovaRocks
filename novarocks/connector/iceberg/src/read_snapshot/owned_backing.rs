@@ -31,6 +31,7 @@ use novarocks_spi::connector::{
 };
 use novarocks_type_contract::owned_resources::{hashmap::fresh_table_layout, layout::arc_layout};
 use std::alloc::Layout;
+use std::fmt::{self, Write};
 
 use super::{ReadFailure, original_scan_failure};
 
@@ -86,6 +87,23 @@ impl<'a> ScanBacking<'a> {
         );
     }
 
+    pub(super) fn partition_key(
+        &mut self,
+        partition: &Struct,
+    ) -> Result<Option<String>, ReadFailure> {
+        if partition.fields().is_empty() {
+            return Ok(None);
+        }
+        let mut layout = DebugStringLayout(0);
+        write!(layout, "{partition:?}").map_err(|_| overflow())?;
+        self.grow(array_bytes::<u8>(layout.0)?)?;
+        let mut key = String::new();
+        key.try_reserve_exact(layout.0).map_err(|_| overflow())?;
+        write!(key, "{partition:?}").expect("String accepts the measured partition key");
+        debug_assert_eq!(key.len(), layout.0);
+        Ok(Some(key))
+    }
+
     pub(super) fn into_retention(self) -> Option<std::sync::Arc<ScanRetention>> {
         self.receipt
             .map(|receipt| std::sync::Arc::new(ScanRetention { _backing: receipt }))
@@ -104,6 +122,15 @@ impl<'a> ScanBacking<'a> {
         }
         self.release_to(retained);
         Ok(self.into_retention())
+    }
+}
+
+struct DebugStringLayout(usize);
+
+impl Write for DebugStringLayout {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        self.0 = self.0.checked_add(value.len()).ok_or(fmt::Error)?;
+        Ok(())
     }
 }
 

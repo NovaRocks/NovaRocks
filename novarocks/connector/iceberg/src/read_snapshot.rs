@@ -907,12 +907,6 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
     let mut data_copy_backing = owned_backing::ScanBacking::new(governed_scan);
     let mut skipped = false;
 
-    let field_id_to_name: HashMap<i32, String> = schema
-        .as_struct()
-        .fields()
-        .iter()
-        .map(|f| (f.id, f.name.clone()))
-        .collect();
     let nested_sizes = match purpose {
         ReadPurpose::ManifestStatistics(columns) => {
             nested_average_size_fields(&schema, columns, control)?
@@ -949,6 +943,17 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
         }
         (Some(_), Some(_)) => unreachable!("scoped observation owns its original list read"),
     };
+    let mut field_names_backing = owned_backing::ScanBacking::new(governed_scan);
+    let fields = schema.as_struct().fields();
+    if governed_scan.is_some() {
+        let bytes = fields.iter().try_fold(
+            owned_backing::table_bytes::<i32, String>(fields.len())?,
+            |total, field| owned_backing::add(total, field.name.len() as u64),
+        )?;
+        field_names_backing.grow(bytes)?;
+    }
+    let field_id_to_name: HashMap<i32, String> =
+        fields.iter().map(|f| (f.id, f.name.clone())).collect();
     if let Some(inventory) = referenced_specs.as_deref_mut() {
         let gate = io.ok_or_else(|| {
             ReadFailure::Original(
@@ -1362,12 +1367,18 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
                     .ok_or_else(owned_backing::overflow)? as u64,
             )?;
         }
+        let partition_key = if governed_scan.is_some() {
+            output_backing.partition_key(&partition_values)?
+        } else {
+            iceberg_partition_key(&partition_values)
+        };
         let mut deletes = metadata_delete_load_view(&logical);
         deletes.retain_scan_storage(output_backing.into_retention(), index_retention.clone());
         files.push(df.into_file_with_nested_sizes(
             FinalReadFileFacts {
                 partition_spec_id,
                 data_sequence_number,
+                partition_key,
                 partition_values,
                 manifest_path,
                 first_row_id,
@@ -1436,6 +1447,7 @@ pub(crate) fn metadata_delete_load_view(logical: &crate::delete_semantics::Delet
 struct FinalReadFileFacts {
     partition_spec_id: i32,
     data_sequence_number: i64,
+    partition_key: Option<String>,
     partition_values: Struct,
     manifest_path: String,
     first_row_id: Option<i64>,
@@ -1535,7 +1547,7 @@ fn project_read_file(
         ),
         column_stats: column_stats(file, field_id_to_name),
         partition_spec_id: Some(facts.partition_spec_id),
-        partition_key: iceberg_partition_key(&facts.partition_values),
+        partition_key: facts.partition_key,
         partition_values: Some(facts.partition_values),
         manifest_path: Some(facts.manifest_path),
         first_row_id: facts.first_row_id,
@@ -1612,7 +1624,7 @@ impl ObservedDataFileProjection for ScopedDataFileProjection {
             record_count: Some(record_count),
             column_stats: self.column_stats,
             partition_spec_id: Some(facts.partition_spec_id),
-            partition_key: iceberg_partition_key(&facts.partition_values),
+            partition_key: facts.partition_key,
             partition_values: Some(facts.partition_values),
             manifest_path: Some(facts.manifest_path),
             first_row_id: facts.first_row_id,
@@ -4007,6 +4019,7 @@ mod tests {
         FinalReadFileFacts {
             partition_spec_id: file.partition_spec_id.unwrap(),
             data_sequence_number: file.data_sequence_number.unwrap(),
+            partition_key: file.partition_key,
             partition_values: file.partition_values.unwrap(),
             manifest_path: file.manifest_path.unwrap(),
             first_row_id: file.first_row_id,
