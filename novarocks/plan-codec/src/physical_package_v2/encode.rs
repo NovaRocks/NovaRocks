@@ -339,6 +339,16 @@ fn encode_fragment_package_structural_in<'s>(
                     std::mem::size_of_val(predicates.as_ref()),
                 )?;
             }
+            p::NodeKind::Project { expressions } => {
+                node_source_bytes = add(
+                    node_source_bytes,
+                    crate::physical_node_v2::physical_header_floor(node)?,
+                )?;
+                node_source_bytes = add(
+                    node_source_bytes,
+                    std::mem::size_of_val(expressions.as_ref()),
+                )?;
+            }
             p::NodeKind::Values { rows } => {
                 // Even zero-column rows own their outer array.
                 node_source_bytes = add(node_source_bytes, std::mem::size_of_val(rows.as_ref()))?;

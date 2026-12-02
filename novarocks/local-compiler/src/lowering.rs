@@ -989,7 +989,12 @@ fn lower_with_creation<
     let mut scan_layouts = BTreeSet::new();
     crate::assert_rows::reserve_vec(&mut nodes, expanded_nodes, work)?;
     crate::assert_rows::reserve_vec(&mut operators, expanded_nodes, work)?;
-    crate::assert_rows::reserve_vec(&mut channels, channel_count, work)?;
+    crate::creation::reserve_vec(
+        &mut channels,
+        channel_count,
+        crate::creation::borrow_scope(&mut temporary),
+        work,
+    )?;
     for &source in order.iter().rev() {
         work.step()?;
         let node = &physical.nodes()[&source];

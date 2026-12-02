@@ -482,7 +482,8 @@ fn resolve_core_with_creation<H>(
                     ))
                     .into());
                 }
-                let mut slots = Vec::with_capacity(expressions.len());
+                let mut slots = Vec::new();
+                crate::creation::reserve_vec(&mut slots, expressions.len(), Some(creation), work)?;
                 let mut port = Port::new();
                 let mut producers = BTreeMap::<ValueId, Option<ResolvedInput>>::new();
                 for (ordinal, &(expression, value)) in expressions.iter().enumerate() {
@@ -528,24 +529,30 @@ fn resolve_core_with_creation<H>(
                         }
                         _ => None,
                     };
-                    let publication = record_producer(&mut producers, value, input);
-                    // The comparison/publication completed even when it found
-                    // an ordinary conflict. Observe that work before returning
-                    // it, so an originating control refusal remains primary.
-                    work.step()?;
-                    publication?;
+                    let new_producer =
+                        record_producer(&mut producers, value, input, work, creation)?;
                     let slot = u32::try_from(next_slot)
                         .map_err(|_| ChannelLoweringError::Invalid("slot identity exhausted"))?;
                     next_slot = next_slot
                         .checked_add(1)
                         .ok_or(ChannelLoweringError::Invalid("slot identity exhausted"))?;
                     slots.push(SlotId::new(slot));
-                    port.entry(value).or_insert(ordinal);
+                    if new_producer {
+                        crate::creation::before_tree_insert::<ValueId, usize, H>(
+                            port.len(),
+                            Some(creation),
+                            work,
+                        )?;
+                        port.insert(value, ordinal);
+                    }
                     work.step()?;
                 }
-                work.flush()?;
-                // Vec -> Arc allocation is opaque; the surrounding observations
-                // do not claim an allocation grant or internal cooperation.
+                use novarocks_type_contract::owned_resources::layout::{
+                    LayoutResourceError, arc_layout,
+                };
+                let backing = std::alloc::Layout::array::<SlotId>(slots.len())
+                    .map_err(|_| LayoutResourceError::Arithmetic)?;
+                crate::creation::request(arc_layout(backing)?, creation, work)?;
                 let slots: Arc<[SlotId]> = Arc::from(slots);
                 work.flush()?;
                 (slots, port)
@@ -1154,21 +1161,32 @@ fn input_ordinal(input: ResolvedInput) -> Result<usize, ChannelLoweringError> {
     }
 }
 
-fn record_producer(
+fn record_producer<H>(
     producers: &mut BTreeMap<ValueId, Option<ResolvedInput>>,
     value: ValueId,
     input: Option<ResolvedInput>,
-) -> Result<(), ChannelLoweringError> {
+    work: &mut CompileCheckpoints<'_>,
+    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+) -> Result<bool, crate::FragmentCreationError<H>> {
     if let Some(previous) = producers.get(&value) {
-        if input.is_none() || previous != &input {
+        let conflict = input.is_none() || previous != &input;
+        work.step()?;
+        if conflict {
             return Err(ChannelLoweringError::Invalid(
                 "independent project roots share a produced value",
-            ));
+            )
+            .into());
         }
-    } else {
-        producers.insert(value, input);
+        return Ok(false);
     }
-    Ok(())
+    crate::creation::before_tree_insert::<ValueId, Option<ResolvedInput>, H>(
+        producers.len(),
+        Some(creation),
+        work,
+    )?;
+    producers.insert(value, input);
+    work.step()?;
+    Ok(true)
 }
 
 fn exact_type(

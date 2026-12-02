@@ -8719,11 +8719,12 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
         let child = self.lower_node(&plan.children[0])?;
         let node = self.fragment_mut().reserve_node_id()?;
-        let mut expressions = Vec::with_capacity(items.len());
-        let mut output = Vec::with_capacity(items.len());
+        let mut expressions = scalar_emission::reserve_scalar_items(items.len(), &mut self.work)?;
+        let mut output = scalar_emission::reserve_scalar_items(items.len(), &mut self.work)?;
         let mut columns = BTreeMap::new();
 
         for (ordinal, (item, column)) in items.iter().zip(&plan.output_columns).enumerate() {
+            self.work.step()?;
             if item.output_column_id != column.column_id {
                 return Err(ContractLoweringError::OutputColumnMismatch {
                     node: "Project",
@@ -8790,28 +8791,35 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
 
         self.record_state_projection(node, &child, &expressions)?;
+        let mut published = scalar_emission::reserve_scalar_items(output.len(), &mut self.work)?;
+        for &value in &output {
+            published.push(value);
+            self.work.step()?;
+        }
         self.fragment_mut().add_project(
             node,
             child.node,
             expressions.into_boxed_slice(),
-            output.clone().into_boxed_slice(),
+            published.into_boxed_slice(),
         )?;
         let properties = self
             .fragment_mut()
             .node_output_properties(node)
             .expect("the projection was just inserted")
             .clone();
+        let mut display_names = scalar_emission::reserve_scalar_items(items.len(), &mut self.work)?;
+        for item in items {
+            display_names.push(novarocks_type_contract::owned_resources::copy::copy_string::<
+                ContractLoweringError,
+            >(&item.output_name, &mut self.work)?);
+        }
         Ok(LoweredNode {
             fragment: self.current_fragment,
             node,
             output: output.into_boxed_slice(),
             columns,
             properties,
-            display_names: items
-                .iter()
-                .map(|item| item.output_name.clone())
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
+            display_names: display_names.into_boxed_slice(),
         })
     }
 
