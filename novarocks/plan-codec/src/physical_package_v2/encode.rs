@@ -329,6 +329,16 @@ fn encode_fragment_package_structural_in<'s>(
     for node in fragment.nodes().values() {
         writer_ids.push(definitions.writer_type_ids_in(node, &mut budget, work)?);
         match &node.kind {
+            p::NodeKind::Filter { predicates } => {
+                node_source_bytes = add(
+                    node_source_bytes,
+                    crate::physical_node_v2::physical_header_floor(node)?,
+                )?;
+                node_source_bytes = add(
+                    node_source_bytes,
+                    std::mem::size_of_val(predicates.as_ref()),
+                )?;
+            }
             p::NodeKind::Values { rows } => {
                 // Even zero-column rows own their outer array.
                 node_source_bytes = add(node_source_bytes, std::mem::size_of_val(rows.as_ref()))?;

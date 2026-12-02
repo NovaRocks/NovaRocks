@@ -263,6 +263,134 @@ fn zero_column_values_keep_each_original_row_in_the_package() {
 }
 
 #[test]
+fn wide_filter_keeps_each_original_predicate_ordinal() {
+    use arrow::{
+        array::{Array, BooleanArray},
+        datatypes::DataType,
+    };
+    use novarocks_constant_contract::ConstantValidation;
+    use novarocks_expression_contract::{ExprKind, RootScope};
+    use novarocks_type_contract::EvaluationDemand;
+    use std::{collections::BTreeMap, sync::Arc};
+
+    let control = Control::default();
+    let id = p::FragmentId::new(1);
+    let pool = p::ConstantPoolId::new(1);
+    let boolean = p::ValueType::new(DataType::Boolean, false);
+    let mut plan = p::PlanBuilder::new(p::PlanVersionId::try_new([7; 16]).unwrap());
+    plan.insert_constant_pool(
+        pool,
+        p::ConstantPool::try_new(
+            Arc::new(boolean.try_to_field("predicate").unwrap()),
+            boolean.clone(),
+            BooleanArray::from(vec![true]).to_data(),
+            ConstantValidation::INPUT_DERIVED,
+            CompilePhase::Validate,
+            &control,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut fragment = p::FragmentBuilder::new(id);
+    let source = fragment.reserve_node_id().unwrap();
+    fragment
+        .add_values(source, Box::from([Box::default()]), Box::default())
+        .unwrap();
+    let filter = fragment.reserve_node_id().unwrap();
+    let unit = fragment.unit(filter).unwrap();
+    let predicate = unit
+        .add(
+            None,
+            boolean,
+            ExprKind::Constant(p::ConstantReference { pool, ordinal: 0 }),
+        )
+        .unwrap();
+    let predicates: Box<[_]> = (0..16_384)
+        .map(|_| {
+            unit.root(predicate, EvaluationDemand::TruthOnly, RootScope::Port(0))
+                .unwrap()
+        })
+        .collect();
+    fragment
+        .add_filter(filter, source, predicates.clone())
+        .unwrap();
+    let ports = fragment.node_ports(filter).unwrap();
+    let draft = fragment.take_unit_builder(filter).unwrap();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let unit = draft
+        .seal(ports, &mut work)
+        .unwrap()
+        .finish(BTreeMap::new(), &mut work)
+        .unwrap();
+    work.finish().unwrap();
+    fragment.install_unit(filter, Arc::new(unit)).unwrap();
+    plan.add_fragment(
+        fragment
+            .finish_structure(
+                filter,
+                p::FragmentSink::Result,
+                p::PipelineDopDomain {
+                    min: 1,
+                    max: 1,
+                    requires_power_of_two: false,
+                },
+                p::PlanLimits::FROZEN,
+                &control,
+                p::StagePlacementPolicy::Singleton,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    plan.set_result_port(p::ResultPort {
+        scalar_schema: None,
+        fragment: id,
+        output: p::OutputPort {
+            node: filter,
+            columns: Box::default(),
+        },
+        fields: Box::default(),
+    })
+    .unwrap();
+    let plan = plan.finish_observed(&control).unwrap();
+    let pruning = BTreeMap::from([(
+        id,
+        p::FrozenFragmentPruning::try_new(id, Vec::new(), &control).unwrap(),
+    )]);
+    let packages = p::extract_fragment_packages_input_derived(
+        &plan,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &pruning,
+        p::PlanLimits::FROZEN,
+        &control,
+    )
+    .unwrap();
+    let encoded = encode_fragment_package(&packages[&id], &control)
+        .unwrap()
+        .encode_to_vec();
+    let model = FragmentDecodeResourceModel::try_new(&control).unwrap();
+    let decoded = crate::physical_package_v2::decode_fragment_package(
+        &encoded,
+        &model,
+        &crate::physical_package_v2::PackageDecodeLimits::FROZEN,
+        &control,
+    )
+    .unwrap();
+    let node = &decoded.fragment().nodes()[&filter];
+    let p::NodeKind::Filter {
+        predicates: received,
+    } = &node.kind
+    else {
+        panic!("a Filter must round-trip as Filter");
+    };
+    assert_eq!(received, &predicates);
+    assert_eq!(
+        node.expressions.as_ref().unwrap().roots().len(),
+        predicates.len()
+    );
+}
+
+#[test]
 fn whole_package_preserves_declared_keyed_assertion_violation() {
     use crate::physical_package_v2::{decode_fragment_package, test_support};
     use novarocks_failure_contract::sql_reason;
