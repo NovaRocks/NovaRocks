@@ -325,18 +325,42 @@ fn encode_fragment_package_structural_in<'s>(
     writer_ids
         .try_reserve_exact(fragment.nodes().len())
         .map_err(|_| CompileControlError::ResourceExhausted)?;
-    let mut values_rows_backing = 0;
+    let mut node_source_bytes = 0;
     for node in fragment.nodes().values() {
         writer_ids.push(definitions.writer_type_ids_in(node, &mut budget, work)?);
-        if let p::NodeKind::Values { rows } = &node.kind {
-            // Rows own an outer array even when every row has zero columns.
-            // Type and expression namespaces do not account for these boxes.
-            values_rows_backing = add(values_rows_backing, std::mem::size_of_val(rows.as_ref()))?;
-            for row in rows {
-                work.step()?;
-                values_rows_backing =
-                    add(values_rows_backing, std::mem::size_of_val(row.as_ref()))?;
+        match &node.kind {
+            p::NodeKind::Values { rows } => {
+                // Even zero-column rows own their outer array.
+                node_source_bytes = add(node_source_bytes, std::mem::size_of_val(rows.as_ref()))?;
+                for row in rows {
+                    work.step()?;
+                    node_source_bytes =
+                        add(node_source_bytes, std::mem::size_of_val(row.as_ref()))?;
+                }
             }
+            p::NodeKind::Unpivot { spec } => {
+                // These original source buffers stay live alongside the wire
+                // mappings. The type and expression namespaces omit them.
+                node_source_bytes = add(
+                    node_source_bytes,
+                    crate::physical_node_v2::physical_header_floor(node)?,
+                )?;
+                for backing in [
+                    std::mem::size_of_val(spec.passthrough.as_ref()),
+                    std::mem::size_of_val(spec.literal_outputs.as_ref()),
+                    std::mem::size_of_val(spec.mappings.as_ref()),
+                ] {
+                    node_source_bytes = add(node_source_bytes, backing)?;
+                }
+                for mapping in &spec.mappings {
+                    work.step()?;
+                    node_source_bytes = add(
+                        node_source_bytes,
+                        std::mem::size_of_val(mapping.constants.as_ref()),
+                    )?;
+                }
+            }
+            _ => {}
         }
         work.step()?;
     }
@@ -348,7 +372,7 @@ fn encode_fragment_package_structural_in<'s>(
             .coexisting_source_and_request_bytes_upper_bound,
         add(
             result_source_backing(package.result(), work)?,
-            values_rows_backing,
+            node_source_bytes,
         )?,
     )?;
 

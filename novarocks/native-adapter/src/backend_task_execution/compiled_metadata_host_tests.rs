@@ -345,7 +345,7 @@ fn unpivot_map_text(index: usize) -> &'static str {
     ["λ\0selected", "", "tail"][index % 3]
 }
 
-fn selected_unpivot_collections_package() -> Vec<u8> {
+fn selected_unpivot_collections_package(mapping_count: usize, map_entries: usize) -> Vec<u8> {
     use arrow::array::{Array, Int32Builder, ListBuilder, MapBuilder, StringBuilder};
     use arrow::datatypes::{DataType, Field};
     use novarocks_physical_plan as plan;
@@ -370,7 +370,7 @@ fn selected_unpivot_collections_package() -> Vec<u8> {
     map.keys().append_value("unused");
     map.values().append_value("unused");
     map.append(true).unwrap();
-    for index in 0..UNPIVOT_MAP_ENTRIES {
+    for index in 0..map_entries {
         map.keys().append_value(format!("k{index:05}"));
         map.values().append_value(unpivot_map_text(index));
     }
@@ -441,19 +441,21 @@ fn selected_unpivot_collections_package() -> Vec<u8> {
                     passthrough: Box::default(),
                     value_output: output[0],
                     literal_outputs: Box::from([output[1], output[2]]),
-                    mappings: Box::from([plan::UnpivotValueMapping {
-                        input,
-                        constants: Box::from([
-                            plan::UnpivotConstant::Int32List(plan::ConstantReference {
-                                pool: plan::ConstantPoolId::new(7),
-                                ordinal: 1,
-                            }),
-                            plan::UnpivotConstant::Utf8Map(plan::ConstantReference {
-                                pool: plan::ConstantPoolId::new(9),
-                                ordinal: 1,
-                            }),
-                        ]),
-                    }]),
+                    mappings: (0..mapping_count)
+                        .map(|_| plan::UnpivotValueMapping {
+                            input,
+                            constants: Box::from([
+                                plan::UnpivotConstant::Int32List(plan::ConstantReference {
+                                    pool: plan::ConstantPoolId::new(7),
+                                    ordinal: 1,
+                                }),
+                                plan::UnpivotConstant::Utf8Map(plan::ConstantReference {
+                                    pool: plan::ConstantPoolId::new(9),
+                                    ordinal: 1,
+                                }),
+                            ]),
+                        })
+                        .collect(),
                     max_output_rows: 1_024,
                     max_output_bytes: 1 << 20,
                 },
@@ -521,13 +523,37 @@ fn selected_unpivot_collections_package() -> Vec<u8> {
 }
 
 #[test]
+fn wide_unpivot_package_preserves_original_mappings() {
+    let mappings = 4_096;
+    let bytes = selected_unpivot_collections_package(mappings, 1);
+    let compiler = interpreter();
+    let package = novarocks_plan_codec::physical_package_v2::decode_fragment_package(
+        &bytes,
+        &compiler.model,
+        &PackageDecodeLimits::FROZEN,
+        &Control,
+    )
+    .unwrap();
+    let fragment = package.fragment();
+    let novarocks_physical_plan::NodeKind::Unpivot { spec } =
+        &fragment.nodes()[&fragment.root()].kind
+    else {
+        panic!("expected the original Unpivot");
+    };
+    assert_eq!(spec.mappings.len(), mappings);
+    assert!(spec.mappings.iter().all(|mapping| {
+        mapping.input == spec.mappings[0].input && mapping.constants == spec.mappings[0].constants
+    }));
+}
+
+#[test]
 fn original_work_funds_selected_unpivot_collections_before_copy() {
     use novarocks_local_program::UnpivotConstant;
     use novarocks_memory::{CapacityError, LimitDimension, attribution::ATTRIBUTION_TOKEN_BYTES};
     use novarocks_type_contract::owned_resources::layout::arc_layout;
     use std::alloc::Layout;
 
-    let bytes = selected_unpivot_collections_package();
+    let bytes = selected_unpivot_collections_package(1, UNPIVOT_MAP_ENTRIES);
     let mut compiler = interpreter();
     compiler.decode_limits = PackageDecodeLimits::FROZEN;
     let roster = Layout::array::<(Arc<str>, Arc<str>)>(UNPIVOT_MAP_ENTRIES).unwrap();
