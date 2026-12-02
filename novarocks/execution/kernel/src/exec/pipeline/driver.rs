@@ -1968,6 +1968,8 @@ impl PipelineDriver {
     fn drive_dataflow(&mut self, made_progress: &mut bool) -> ExecutionResult<bool> {
         self.drive_push_edges(made_progress)?;
         if self.turn_work.funding.deferred() {
+            // The first sweep has visited independent edges. Leave the Work
+            // scope before another sweep can revisit the deferred input.
             return Ok(true);
         }
         let mut yielded = self.drive_terminal(made_progress)?;
@@ -2163,9 +2165,6 @@ impl PipelineDriver {
             }
             if self.operators[downstream_idx].is_finished() {
                 self.retire_prefix_through(downstream_idx)?;
-            }
-            if self.turn_work.funding.deferred() {
-                break;
             }
         }
 

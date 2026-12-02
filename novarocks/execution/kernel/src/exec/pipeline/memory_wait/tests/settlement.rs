@@ -16,6 +16,7 @@
 // under the License.
 
 use super::{fixtures::TURN, gate::chunk};
+use crate::exec::chunk::Chunk;
 use crate::exec::operators::{
     LocalExchangeSourceFactory,
     local_exchanger::{LocalExchangePartitionSpec, LocalExchanger},
@@ -96,6 +97,116 @@ impl StepOperator for RequestingSink {
     fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
         Ok(())
     }
+}
+
+struct SweepStage {
+    primed: Option<Chunk>,
+    accepted: Arc<AtomicUsize>,
+}
+
+impl OperatorLifecycle for SweepStage {
+    fn name(&self) -> &str {
+        "MEMORY_WAIT_SWEEP_STAGE"
+    }
+}
+
+impl StepOperator for SweepStage {
+    fn initial_step(&self) -> NextStep {
+        if self.primed.is_some() {
+            NextStep::Runnable
+        } else {
+            NextStep::NeedInput
+        }
+    }
+
+    fn try_push(&mut self, _: &mut DriverStep<'_>, _: RawInput) -> InputResult {
+        self.accepted.fetch_add(1, Ordering::Relaxed);
+        InputResult::Accepted(Ok(StepResult::new(None, NextStep::NeedInput, 1)))
+    }
+
+    fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+        Ok(StepResult::new(self.primed.take(), NextStep::NeedInput, 1))
+    }
+
+    fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_deferred_push_keeps_its_input_while_the_original_sweep_advances_another_edge() {
+    let runtime = test_execution_runtime();
+    let authority = runtime.memory_authority();
+    let node = runtime.node_memory();
+    let work = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(16 * MIB).unwrap())
+        .unwrap();
+    let backing = authority
+        .create_account(AccountKind::Service, ExternalRef::NONE)
+        .unwrap();
+    let RequestOutcome::Granted(protected) =
+        authority.request_domain_for_scope(&backing, 37 * MIB, 128)
+    else {
+        panic!("fixture requires existing rights to remain held");
+    };
+    let query_id = QueryId::new(21, 2);
+    let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
+    let binding = QueryMemoryBinding::try_new(execution, authority.clone(), work.clone()).unwrap();
+    let state = RuntimeState::for_local_execution(
+        None,
+        None,
+        Some(query_id),
+        None,
+        None,
+        None,
+        Some(runtime.clone()),
+    )
+    .with_query_memory(Some(binding));
+    let exchange =
+        LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
+    exchange.accept(None, chunk(1)).unwrap();
+    let upstream_accepted = Arc::new(AtomicUsize::new(0));
+    let offers = Arc::new(AtomicUsize::new(0));
+    let operators: Vec<Box<dyn Operator>> = vec![
+        LocalExchangeSourceFactory::new(1, 1, exchange).create(1, 0),
+        Box::new(SweepStage {
+            primed: None,
+            accepted: upstream_accepted.clone(),
+        }),
+        Box::new(SweepStage {
+            primed: Some(chunk(2)),
+            accepted: Arc::new(AtomicUsize::new(0)),
+        }),
+        Box::new(RequestingSink {
+            request: None,
+            offers: offers.clone(),
+        }),
+    ];
+    let mut driver = PipelineDriver::new(0, operators, None, Vec::new(), Arc::new(state), None);
+
+    assert_eq!(driver.process(TURN), DriverState::Ready);
+    assert_eq!(upstream_accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(offers.load(Ordering::Relaxed), 1);
+    let waits = node.waits();
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].work, work.id());
+    assert!(matches!(waits[0].phase, MemoryWaitPhase::Settling { .. }));
+
+    protected.stop_producing().unwrap();
+    for _ in 0..128 {
+        if offers.load(Ordering::Relaxed) == 2 {
+            break;
+        }
+        assert!(matches!(
+            driver.process(TURN),
+            DriverState::Ready | DriverState::Blocked(BlockedReason::InputEmpty)
+        ));
+    }
+    assert_eq!(offers.load(Ordering::Relaxed), 2);
+    assert_eq!(upstream_accepted.load(Ordering::Relaxed), 1);
+    assert!(node.waits().is_empty());
+    drop(driver);
+    runtime.shutdown_driver_execution().unwrap();
 }
 
 #[test]
